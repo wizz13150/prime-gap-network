@@ -13,6 +13,13 @@ from horizon_audit_progress import retained_scope
 from report_commitment import decimal, hash_text
 
 
+def _display_ticket_number(range_index):
+    """Use the same one-based ticket number as Network Work."""
+    if not isinstance(range_index, str) or not range_index.isascii() or not range_index.isdecimal():
+        return ""
+    return str(decimal(range_index) + 1)
+
+
 class OwnedTicketProgress:
     def __init__(self, state, read_object, emit):
         self.state = state
@@ -56,8 +63,9 @@ class OwnedTicketProgress:
             "request_id": hash_text(work["request_id"]),
             "start": str(start), "end": str(start + width), "positions_total": str(width),
         }
-        if isinstance(work.get("range"), str) and work["range"].isdigit():
-            frame["ticket_number"] = work["range"]
+        number = _display_ticket_number(work.get("range"))
+        if number:
+            frame["ticket_number"] = number
         numerator, denominator = work.get("target_numerator"), work.get("target_denominator")
         if isinstance(numerator, str) and numerator.isdigit() and isinstance(denominator, str) and denominator.isdigit():
             if int(denominator) > 0:
@@ -214,7 +222,7 @@ class OwnedTicketProgress:
         else:
             self.audit_steps.append(step)
         scope = dict(work_role="audit", request_id=request, ticket_id=audit_id, audited_ticket_id=ticket,
-                     ticket_number=assignment.get("range", ""), audit_slot=slot,
+                     ticket_number=_display_ticket_number(assignment.get("range")), audit_slot=slot,
                      start=jobs[0]["start"], end=jobs[-1]["end"],
                      positions_total=str(sum(widths)), audit_service=self.audit_service(active=display_slot))
         epoch = monotonic_ns()
