@@ -19,6 +19,30 @@ target_compile_options(pgn-blst PRIVATE $<$<COMPILE_LANGUAGE:C>:-fno-builtin>)
 target_include_directories(pgn-blst PUBLIC ${pgn_blst_SOURCE_DIR}/bindings)
 target_link_libraries(riecoin_node PUBLIC pgn-blst)
 
+# Build the same count provider used by the Windows and Ubuntu Light Miner.
+add_executable(pgn-count-proof EXCLUDE_FROM_ALL
+  ${CMAKE_CURRENT_LIST_DIR}/light/native_compact_gold_count_producer.cpp)
+target_link_libraries(pgn-count-proof PRIVATE pgn-blst)
+
+# A relay-only Core does not need a desktop secret store.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(PGN_LIGHT_SECRET QUIET IMPORTED_TARGET libsecret-1)
+  endif()
+endif()
+if(WIN32 OR TARGET PkgConfig::PGN_LIGHT_SECRET)
+  add_executable(pgn-light-key-provider EXCLUDE_FROM_ALL
+    ${CMAKE_CURRENT_LIST_DIR}/light/native_work_signer.cpp)
+  target_link_libraries(pgn-light-key-provider PRIVATE riecoin_common riecoin_util univalue)
+  if(WIN32)
+    target_link_libraries(pgn-light-key-provider PRIVATE crypt32)
+  else()
+    target_compile_definitions(pgn-light-key-provider PRIVATE PGN_LINUX_WORK_VAULT=1)
+    target_link_libraries(pgn-light-key-provider PRIVATE PkgConfig::PGN_LIGHT_SECRET)
+  endif()
+endif()
+
 # PGN public common headers expose Boost.MultiIndex types. Declare their
 # dependency explicitly so a private SDK works without global compiler headers.
 target_link_libraries(riecoin_common PUBLIC Boost::headers)
