@@ -9,11 +9,11 @@ from pathlib import Path,PurePosixPath
 import argparse,hashlib,json,os,platform,re,shutil,subprocess,sys,sysconfig,tarfile,tempfile,urllib.request
 
 ROOT=Path(__file__).resolve().parents[1]
-GENESIS='710b38654faa9f45a759ef589e818839dcc775ceebe16f7830a306ed6f8fd314'
-ABI='pgn.epoch3.2026.11'
-INPUT_URL='https://github.com/wizz13150/prime-gap-network/releases/download/v0.1.0-alpha.1/PGN-Horizon-testnet-preview-Ubuntu24.04-x86_64.tar.gz'
-INPUT_SHA='0bc3768ecb953b789b5ea79e1d506ba71333451b260b24f8ce4a8c719a0d6eee'
-INPUT_BYTES=107844589
+GENESIS='2a3185e952adac47d6b3859f89ebf5972bfa12ff62a5944f1d61659e2ae1d62b'
+ABI='pgn.gold-testnet.v1'
+INPUT_URL='https://github.com/wizz13150/prime-gap-network/releases/download/horizon-gold-testnet-components/PGN-Horizon-Gold-Beta-Ubuntu24.04-x64.tar.gz'
+INPUT_SHA='642aed88db47bf5e819609c72de90d65b09cd79839d296cdc827c12799140b1d'
+INPUT_BYTES=230973170
 def load_versions(path=ROOT/'tools/component_versions.json'):
     versions=json.loads(path.read_text(encoding='utf-8'))
     names=('ui','core','gpu','cpu')
@@ -60,7 +60,8 @@ def native_inputs(work):
             chosen=(relative.startswith(('EngineRuntime/bin/prime-gap-worker-',
                 'EngineRuntime/lib/','EngineRuntime/THIRD-PARTY-LICENSES/'))
                 or relative=='EngineRuntime/THIRD-PARTY-NOTICES.txt'
-                or relative in ('EngineRuntime/cpu/_internal/native/horizon-cpu-inventory',
+                or relative in ('EngineRuntime/network/bootstrap.json','EngineRuntime/light/gateway.json',
+                    'EngineRuntime/cpu/_internal/native/horizon-cpu-inventory',
                     'EngineRuntime/cpu/_internal/native/horizon-cpu-shared68-worker'))
             if not chosen or item.isdir():continue
             if item.issym()or not(item.isfile()or item.islnk()):raise ValueError('Unsupported native input entry')
@@ -101,15 +102,19 @@ def cpu_freeze_source(work,app,inputs):
 
 
 def build(work,jobs,inputs):
-    app=work/'app';core=work/'core';host=work/'host';updater=work/'updater';cpu=work/'cpu'
-    run('cmake','-S',ROOT,'-B',app,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release')
+    app=work/'app';core=work/'core';host=work/'host';updater=work/'updater';cpu=work/'cpu';light=work/'light'
+    run('cmake','-S',ROOT,'-B',app,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',
+        '-DPGN_GOLD_TESTNET_GENESIS='+GENESIS)
     run('cmake','--build',app,'--target','PGN-Horizon','pgn-gap-evidence','--parallel',jobs)
     run('cmake','-S',ROOT/'wallet/riecoin-core-upstream-v2606','-B',core,'-G','Ninja',
         '-DCMAKE_BUILD_TYPE=Release','-DBUILD_GUI=OFF','-DBUILD_TESTS=OFF','-DBUILD_BENCH=OFF',
         '-DBUILD_DAEMON=ON','-DBUILD_CLI=ON','-DENABLE_WALLET=ON','-DWITH_ZMQ=OFF','-DWITH_USDT=OFF')
-    run('cmake','--build',core,'--target','riecoind','riecoin-cli','--parallel',jobs)
+    run('cmake','--build',core,'--target','riecoind','riecoin-cli','pgn-light-key-provider','pgn-count-proof',
+        '--parallel',jobs)
     run(sys.executable,ROOT/'tools/build_horizon_engine_host.py','--output',host)
     run(sys.executable,ROOT/'tools/build_horizon_updater.py','--output',updater,
+        '--dependencies',sysconfig.get_path('purelib'))
+    run(sys.executable,ROOT/'tools/build_light_worker.py','--output',light,
         '--dependencies',sysconfig.get_path('purelib'))
     service,native=cpu_freeze_source(work,app,inputs)
     command=[sys.executable,'-m','PyInstaller','--noconfirm','--onedir','--console',
@@ -120,7 +125,7 @@ def build(work,jobs,inputs):
     for name in ('numpy','torch','tensorflow','matplotlib','scipy','pandas'):
         command+=['--exclude-module',name]
     run(*command,service/'service.py')
-    return app,core,host,updater,cpu
+    return app,core,host,updater,cpu,light
 
 
 def copy_tree(source,target):
@@ -129,7 +134,7 @@ def copy_tree(source,target):
     shutil.copytree(source,target,symlinks=False,dirs_exist_ok=True)
 
 
-def assemble(output,inputs,app,core,host,updater,cpu):
+def assemble(output,inputs,app,core,host,updater,cpu,light):
     if output.exists():raise ValueError('Use a new output directory; existing runtime is retained')
     output.mkdir(parents=True)
     shutil.copy2(app/'PGN-Horizon',output/'PGN-Horizon')
@@ -150,11 +155,15 @@ def assemble(output,inputs,app,core,host,updater,cpu):
     copy_tree(host/'dist/horizon-engine-host',output/'EngineRuntime/network')
     copy_tree(cpu/'dist/horizon-cpu-controller',output/'EngineRuntime/cpu')
     copy_tree(updater/'dist/horizon-updater',output/'UpdateRuntime')
-    bootstrap=dict(schema='PGN_TESTNET_BOOTSTRAP_V1',genesis=GENESIS,
-        tls=dict(host='wizz.tail6acec6.ts.net',port=443),
-        checkpoint=dict(height=13,hash='608d43b194015c381ff2a50a6506e297a7f69dca4f8521aad6cb968a4e5896fc'))
+    copy_tree(light/'dist/pgn-light-worker',output/'EngineRuntime/light')
+    for name in ('pgn-light-key-provider','pgn-count-proof'):
+        shutil.copy2(core/'bin'/name,output/'EngineRuntime/light'/name)
+    for name in ('network/bootstrap.json','light/gateway.json'):
+        descriptor=inputs/'EngineRuntime'/name
+        if json.loads(descriptor.read_bytes())['genesis']!=GENESIS:
+            raise ValueError('Connection descriptor does not target the Gold testnet')
+        shutil.copy2(descriptor,output/'EngineRuntime'/name)
     write=lambda p,v:p.write_text(json.dumps(v,sort_keys=True,separators=(',',':'))+'\n',encoding='utf-8')
-    write(output/'EngineRuntime/network/bootstrap.json',bootstrap)
     helper=output/'UpdateRuntime/horizon-updater'
     write(output/'UpdateRuntime/deployment.json',dict(schema='PGN_UPDATE_DEPLOYMENT_V1',network='testnet',
         genesis_hash=GENESIS,compatibility_set=ABI,abi=ABI,helper='UpdateRuntime/horizon-updater',
@@ -198,7 +207,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',type=Path,required=True);parser.add_argument('--work-dir',type=Path,default=ROOT/'build/linux-runtime-work')
     parser.add_argument('--jobs',type=int,default=2);parser.add_argument('--assemble-only',action='store_true')
-    for name in ('app','core','host','updater','cpu'):parser.add_argument('--'+name+'-build',type=Path)
+    components=('app','core','host','updater','cpu','light')
+    for name in components:parser.add_argument('--'+name+'-build',type=Path)
     args=parser.parse_args()
     if sys.platform!='linux'or platform.machine()!='x86_64':raise ValueError('Native Linux x86_64 build required')
     if not 1<=args.jobs<=8:raise ValueError('Choose one to eight build jobs')
@@ -207,8 +217,8 @@ def main():
     if shutil.disk_usage(work).free<3*1024**3:raise ValueError('Free at least 3 GiB before building')
     inputs=native_inputs(work)
     if args.assemble_only:
-        paths=tuple(getattr(args,name+'_build')for name in ('app','core','host','updater','cpu'))
-        if any(p is None for p in paths):raise ValueError('Assemble-only requires all five exact build folders')
+        paths=tuple(getattr(args,name+'_build')for name in components)
+        if any(p is None for p in paths):raise ValueError('Assemble-only requires the exact build folders')
     else:paths=build(work,args.jobs,inputs)
     output=args.output.resolve()
     if output.exists():raise ValueError('Use a new output directory; existing runtime is retained')

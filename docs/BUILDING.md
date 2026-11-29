@@ -1,4 +1,4 @@
-# Building the private testnet preview
+# Building the Gold testnet beta
 
 ## Source layout and provenance
 
@@ -18,7 +18,7 @@ Core, configuration, controller or update files.
 
 ```sh
 sudo apt-get install build-essential cmake ninja-build pkg-config qt6-base-dev \
-  libqt6sql6-sqlite libboost-dev libevent-dev libsqlite3-dev libgmp-dev zlib1g-dev \
+  libqt6sql6-sqlite libboost-dev libevent-dev libsqlite3-dev libgmp-dev libsecret-1-dev zlib1g-dev \
   python3-venv
 python3 -m venv build/runtime-venv
 build/runtime-venv/bin/python -m pip install -r tools/requirements-updater.txt \
@@ -28,13 +28,12 @@ build/runtime-venv/bin/python tools/build_linux_runtime.py \
 ./build/linux-runtime/launch-horizon.sh
 ```
 
-This rebuilds the UI, Core, host, updater and CPU controller from the checkout.
-It downloads one SHA256-pinned input archive for the currently qualified native
-GPU images, CPU inventory program and their libraries/licences. It rebuilds and
-tests the native CPU worker, then freezes its exact build identity into the
-controller. It never adopts the archive's old Core, wallet, network settings or
-controller. Rebuilding the CUDA images separately still requires the native
-image qualification described below.
+This rebuilds the UI, Core, Light Miner workers, host, updater and CPU controller
+from the checkout. The SHA256-pinned Ubuntu beta supplies the qualified native
+GPU images, CPU inventory program, libraries, licences and Gold connection
+descriptors. The CPU worker is rebuilt and tested, and the controller records
+its exact build identity. Light Miner stores its local signing key through the
+desktop Secret Service. Rebuilding CUDA images requires the qualification below.
 
 The launcher clears inherited Snap-specific environment paths. It does not
 remove an AppArmor confinement profile. Qt 6 runtime packages remain system
