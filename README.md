@@ -31,7 +31,7 @@ Select either image to view it at full resolution. These captures show Horizon d
 
 [Beta release](https://github.com/wizz13150/prime-gap-network/releases/tag/horizon-gold-testnet-components) · [Tester guide](docs/TESTING.md)
 
-- [Windows x64](https://github.com/wizz13150/prime-gap-network/releases/download/horizon-gold-testnet-components/PGN-Horizon-Gold-Beta-Windows-x64.zip)
+- [Windows x64](https://github.com/wizz13150/prime-gap-network/releases/download/horizon-gold-testnet-components/Horizon-Win.zip)
 - [Ubuntu 24.04 x64](https://github.com/wizz13150/prime-gap-network/releases/download/horizon-gold-testnet-components/PGN-Horizon-Gold-Beta-Ubuntu24.04-x64.tar.gz)
 
 ### Join the Gold testnet
