@@ -39,6 +39,23 @@ int main(int argc,char** argv){
     QFile other(code+"/bin/other.bin");if(!other.open(QIODevice::WriteOnly))return 17;other.write("different active build");other.close();
     if(pgn::update::inspectComponent(code,declaration,other.fileName()).value("version").isString())return 18;
     if(pgn::update::inspectComponent(code,declaration,code+"/bin/ui.bin").value("state").toString()!="matched_local_manifest")return 19;
+    for(const auto& id:QStringList{"gpu","cpu"}){
+        const QString prefix=id=="gpu"?"EngineRuntime/":"EngineRuntime/cpu/";
+        const QString root=temporary.filePath(prefix);
+        if(!QDir().mkpath(root+"bin"))return 20;
+        QFile engine(root+"bin/engine");
+        if(!engine.open(QIODevice::WriteOnly))return 21;
+        engine.write("inert code fixture");engine.close();
+        const QJsonObject local{{"path","bin/engine"},{"sha256",sha}};
+        const QJsonObject rooted{{"path",prefix+"bin/engine"},{"sha256",sha}};
+        QJsonObject installed{{"id",id},{"version","1.0.0"}};
+        for(const auto& entry:{local,rooted}){
+            installed.insert("files",QJsonArray{entry});
+            if(pgn::update::inspectComponent(root,installed,engine.fileName()).value("state")!="matched_local_manifest")return 22;
+        }
+        installed.insert("files",QJsonArray{local,rooted});
+        if(pgn::update::inspectComponent(root,installed,engine.fileName()).value("state")!="unidentified")return 23;
+    }
     if(argc>1){QFile published(QString::fromLocal8Bit(argv[1]));if(!published.open(QIODevice::ReadOnly)||published.size()>1024*1024)return 15;
         const auto real=pgn::update::publishedPackages(published.readAll(),true);if(real.contains("error")||real.value("packages").toArray().isEmpty())return 16;}
     std::cout<<"PASS component discovery: exact file hashes, unknown/mismatched versions, path boundaries, release channels, repository/HTTPS/digests; no install authority\n";

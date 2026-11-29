@@ -2,6 +2,7 @@
 #include <QApplication>
 #include <QMainWindow>
 #include <QElapsedTimer>
+#include <QCryptographicHash>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QLabel>
@@ -37,6 +38,41 @@ int main(int argc,char** argv){
 #endif
  int checks=0;const auto check=[&](bool ok){++checks;if(!ok)throw std::runtime_error("Update dialog check "+std::to_string(checks));};
  QStandardPaths::setTestModeEnabled(true);app.setApplicationName("PGN-Recovery-QA-"+QUuid::createUuid().toString(QUuid::Id128));
+ {
+  QTemporaryDir installation;check(installation.isValid());
+  pgn::ui::ComponentVersionsContext packaged;packaged.testnet=true;packaged.fetchOnOpen=false;
+  packaged.manifestPath=installation.filePath("components.json");
+  const QByteArray image="inert updater test executable";
+  const auto sha=QString::fromLatin1(QCryptographicHash::hash(image,QCryptographicHash::Sha256).toHex());
+  QJsonArray declared,updates;
+  const QMap<QString,QString> directories{{"ui",""},{"core","Core/"},{"gpu","EngineRuntime/"},{"cpu","EngineRuntime/cpu/"}};
+  for(const QString id:{"ui","core","gpu","cpu"}){
+   const auto prefix=directories.value(id);
+   const auto root=installation.filePath(prefix);
+   check(QDir().mkpath(root));
+   const auto program=root+"/"+id+".bin";
+   QFile file(program);check(file.open(QIODevice::WriteOnly));check(file.write(image)==image.size());file.close();
+   packaged.codeRoots.insert(id,root);packaged.primaryPrograms.insert(id,program);
+   const auto path=(id=="gpu"||id=="cpu"?prefix:QString{})+id+".bin";
+   declared.append(QJsonObject{{"id",id},{"version","1.0.0"},
+       {"files",QJsonArray{QJsonObject{{"path",path},{"sha256",sha}}}}});
+   updates.append(QJsonObject{{"id",id},{"version",id=="ui"?"1.0.1":"1.0.0"}});
+  }
+  QFile manifest(packaged.manifestPath);check(manifest.open(QIODevice::WriteOnly));
+  const QJsonObject document{{"schema","PGN_COMPONENT_MANIFEST_V1"},{"network","testnet"},
+      {"release_version","1.0.0"},{"published",true},{"components",declared}};
+  check(manifest.write(QJsonDocument(document).toJson())>0);manifest.close();
+  const auto local=pgn::ui::inspectLocalComponentVersions(packaged);
+  for(const auto& component:local.value("components").toArray())
+   check(component.toObject().value("state")=="matched_local_manifest");
+  pgn::ui::ComponentVersionsDialog integrated(packaged);
+  integrated.presentLocal(local);
+  integrated.presentPublished({{"schema","PGN_AUTHENTICATED_COMPONENT_VIEW_V1"},{"publisher_authenticated",true},{"components",updates}});
+  auto* list=integrated.findChild<QTableWidget*>("pgn-components-table");
+  check(list&&list->item(0,0)->checkState()==Qt::Checked);
+  for(int row=1;row<4;++row)check(list->item(row,3)->text()=="Up to date"&&!(list->item(row,0)->flags()&Qt::ItemIsUserCheckable));
+  check(integrated.findChild<QPushButton*>("pgn-components-prepare")->isEnabled());
+ }
  pgn::ui::ComponentVersionsContext context;context.testnet=true;context.fetchOnOpen=false;
  pgn::ui::ComponentVersionsDialog dialog(context);dialog.show();
  QEventLoop settle;QTimer::singleShot(100,&settle,&QEventLoop::quit);settle.exec();

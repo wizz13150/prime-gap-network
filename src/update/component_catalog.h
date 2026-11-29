@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -27,6 +28,14 @@ inline bool relativeProgramPath(const QString& path){
     if(QSet<QString>{"sqlite","db","key","log","wal","shm"}.contains(suffix))return false;
     return true;
 }
+inline QString componentRelativePath(const QString& id,const QString& path){
+    static const QHash<QString,QString> roots{
+        {"core","Core/"},{"gpu","EngineRuntime/"},{"cpu","EngineRuntime/cpu/"}
+    };
+    const auto prefix=roots.value(id);
+    if(!prefix.isEmpty()&&path.startsWith(prefix))return path.mid(prefix.size());
+    return path;
+}
 // The caller supplies a code-only installation root, never the wallet/data directory.
 // File hashing belongs in a worker task; this function does no network or mutation.
 inline QJsonObject inspectComponent(const QString& root,const QJsonObject& declaration,const QString& expectedPrimary={}){
@@ -37,8 +46,11 @@ inline QJsonObject inspectComponent(const QString& root,const QJsonObject& decla
     if(!componentId(id)||!versionText(version)||base.isEmpty()||files.isEmpty()||files.size()>512)return result;
     QSet<QString> seen,declaredFiles;qint64 total=0;
     for(const auto& value:files){
-        const auto entry=value.toObject();const auto path=entry.value("path").toString(),expected=entry.value("sha256").toString();
-        if(!relativeProgramPath(path)||!digest(expected)||seen.contains(path))return result;seen.insert(path);
+        const auto entry=value.toObject();
+        const auto declared=entry.value("path").toString();
+        const auto path=componentRelativePath(id,declared),expected=entry.value("sha256").toString();
+        if(!relativeProgramPath(declared)||!relativeProgramPath(path)||!digest(expected)||seen.contains(path))return result;
+        seen.insert(path);
         const QFileInfo info(QDir(base).filePath(path));const auto actualPath=info.canonicalFilePath();
         if(info.isSymLink()||actualPath.isEmpty()||!actualPath.startsWith(base+'/')||!info.isFile()||info.size()>512LL*1024*1024)return result;
         declaredFiles.insert(actualPath);

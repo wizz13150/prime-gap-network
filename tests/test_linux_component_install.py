@@ -19,6 +19,38 @@ from horizon_linux_lifecycle import OwnedLinuxProcess,owned_ipc
 from horizon_linux_recovery import LinuxRecovery,ui_scope_lease
 
 
+class LinuxInventoryPathTests(unittest.TestCase):
+    def test_gpu_and_cpu_inventory_accepts_both_root_layouts(self):
+        with tempfile.TemporaryDirectory(prefix="pgn-linux-inventory-") as temporary:
+            root=Path(temporary)
+            data=b"installed executable"
+            components=[]
+            for identity in ("gpu","cpu"):
+                relative=LINUX_PRIMARY[identity]
+                path=root/relative
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_bytes(data)
+                path.chmod(0o755)
+                components.append(dict(id=identity,version="1.0.0",files=[
+                    dict(path=relative,bytes=len(data),sha256=stage.sha(data))]))
+            manifest=dict(schema="PGN_COMPONENT_MANIFEST_V1",release_version="1.0.0",
+                          platform="linux-x86_64",network="testnet",published=True,components=components)
+            _write(root/"components.json",manifest)
+            normalized,files,_,_=inventory(root)
+            self.assertEqual(set(files),set(LINUX_PRIMARY[id].casefold() for id in ("gpu","cpu")))
+            for component in normalized["components"]:
+                identity=component["id"]
+                self.assertEqual(component["files"][0]["path"],LINUX_PRIMARY[identity][len(COMPONENT_PREFIX[identity]):])
+            _write(root/"components.json",normalized)
+            self.assertEqual(inventory(root)[0],normalized)
+
+            gpu=normalized["components"][0]
+            gpu["files"].append(dict(gpu["files"][0],path=LINUX_PRIMARY["gpu"]))
+            _write(root/"components.json",normalized)
+            with self.assertRaisesRegex(ValueError,"Overlapping cohort path"):
+                inventory(root)
+
+
 @unittest.skipUnless(sys.platform=='linux','Actual Linux native lifecycle')
 class LinuxInstallTests(unittest.TestCase):
     @classmethod
@@ -41,22 +73,15 @@ class LinuxInstallTests(unittest.TestCase):
         image=self.image.read_bytes();components=[]
         for identity,name in LINUX_PRIMARY.items():
             path=self.base/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(image);path.chmod(0o755)
-            components.append(dict(id=identity,version='1.0.0',files=[dict(path=name[len(COMPONENT_PREFIX[identity]):],bytes=len(image),sha256=stage.sha(image))]))
+            declared=name if identity in ('gpu','cpu') else name[len(COMPONENT_PREFIX[identity]):]
+            components.append(dict(id=identity,version='1.0.0',files=[dict(path=declared,bytes=len(image),sha256=stage.sha(image))]))
         launcher=self.base/'launch-horizon.sh';launcher.write_bytes(b'#!/bin/sh\nexit 0\n');launcher.chmod(0o755)
         next(c for c in components if c['id']=='ui')['files'].append(dict(path=launcher.name,bytes=launcher.stat().st_size,sha256=stage.sha(launcher.read_bytes())))
         _write(self.base/'components.json',dict(schema='PGN_COMPONENT_MANIFEST_V1',network='testnet',platform='linux-x86_64',release_version='1.0.0',published=True,components=components))
         self.context=dict(schema='PGN_COMPONENT_STAGE_CONTEXT_V1',network='testnet',genesis_hash='5'*64,platform='linux-x86_64',compatibility_set='qa.linux',minimum_sequence=1,installed=[dict(id=x,version='1.0.0',abi='qa.1')for x in LINUX_PRIMARY],protected_roots=[str(self.base),str(self.data)])
         self.context,self.context_sha=stage.context_from_bytes(json.dumps(self.context).encode())
         self.store=CohortStore.initialize(self.root/'installation',self.base,self.context,self.context_sha)
-        name='payload/cpu/'+LINUX_PRIMARY['cpu'];updated=image+b'NEW CPU CODE'
-        manifest=dict(schema='PGN_COMPONENT_STAGE_BUNDLE_V1',bundle_id='qa.linux',sequence=2,release_version='2.0.0',network='testnet',genesis_hash='5'*64,platform='linux-x86_64',compatibility_set='qa.linux',components=[dict(id='cpu',version='2.0.0',abi='qa.1',primary=name,dependencies=[],files=[dict(path=name,bytes=len(updated),sha256=stage.sha(updated))])])
-        archive=self.root/'update.zip'
-        with zipfile.ZipFile(archive,'w')as z:z.writestr('component-bundle.json',json.dumps(manifest));z.writestr(name,updated)
-        cache=stage.init_cache(self.root/'stage',self.context)
-        folder,plan=stage.stage_bundle(archive,stage.sha(archive.read_bytes()),self.context,self.context_sha,cache,['cpu'])
-        receipt=dict(publisher_authenticated=True,context_sha256=self.context_sha,stage=str(folder),manifest_sha256=plan['manifest_sha256'],selection=['cpu'])
-        client=type('PreparedClient',(),dict(context=self.context,context_sha256=self.context_sha,prepared=lambda ignored,selected,*,discard_after:nullcontext(deepcopy(receipt))))()
-        self.candidate=self.store.prepare(client,['cpu']);self.new=Path(self.candidate['cohort'])
+        self.candidate=self.prepare_component('cpu');self.new=Path(self.candidate['cohort'])
         self.runtime=self.data/'testnet/ui-runtime';self.runtime.mkdir(parents=True)
         self.profile=self.runtime/'wallet-core.json'
         _write(self.profile,dict(genesis_hash='5'*64,executable=str(self.base/LINUX_PRIMARY['core']),wallet='KEEP',data_directory=str(self.data/'chain')))
@@ -95,6 +120,42 @@ class LinuxInstallTests(unittest.TestCase):
 
     def lifecycle(self):
         self.life=LinuxCohortLifecycle(self.store,self.base,self.activation);return self.life
+
+    def prepare_component(self,identity):
+        name=f'payload/{identity}/'+LINUX_PRIMARY[identity]
+        payload={name:self.image.read_bytes()+b'NEW COMPONENT CODE'}
+        if identity=='ui':
+            payload['payload/ui/launch-horizon.sh']=(self.base/'launch-horizon.sh').read_bytes()
+        component=dict(id=identity,version='2.0.0',abi='qa.1',primary=name,dependencies=[],
+                       files=[dict(path=path,bytes=len(data),sha256=stage.sha(data)) for path,data in payload.items()])
+        manifest=dict(schema='PGN_COMPONENT_STAGE_BUNDLE_V1',bundle_id='qa.linux',sequence=2,
+                      release_version='2.0.0',network='testnet',genesis_hash='5'*64,platform='linux-x86_64',
+                      compatibility_set='qa.linux',components=[component])
+        archive=self.root/f'{identity}-update.zip'
+        with zipfile.ZipFile(archive,'w') as bundle:
+            bundle.writestr('component-bundle.json',json.dumps(manifest))
+            for path,data in payload.items():bundle.writestr(path,data)
+        cache=stage.init_cache(self.root/f'{identity}-stage',self.context)
+        folder,plan=stage.stage_bundle(archive,stage.sha(archive.read_bytes()),self.context,self.context_sha,cache,[identity])
+        receipt=dict(publisher_authenticated=True,context_sha256=self.context_sha,stage=str(folder),
+                     manifest_sha256=plan['manifest_sha256'],selection=[identity])
+        client=type('PreparedClient',(),dict(context=self.context,context_sha256=self.context_sha,
+                    prepared=lambda ignored,selected,*,discard_after:nullcontext(deepcopy(receipt))))()
+        return self.store.prepare(client,[identity])
+
+    def test_interface_only_restarts_and_preserves_core_gpu_and_cpu(self):
+        patch=self.prepare_component('ui')
+        updated=Path(patch['cohort'])
+        life=self.lifecycle()
+        self.assertTrue(self.store.activate(patch,life.drain,life.start_and_verify,life.restore_previous))
+        self.assertEqual(self.store.current()['cohort'],str(updated))
+        self.assertEqual(life.new_ui.executable,updated/LINUX_PRIMARY['ui'])
+        self.assertFalse(life.new_ui.exited())
+        versions={row['id']:row['version'] for row in inventory(updated)[0]['components']}
+        self.assertEqual(versions,dict(ui='2.0.0',core='1.0.0',gpu='1.0.0',cpu='1.0.0'))
+        for identity in ('core','gpu','cpu'):
+            program=LINUX_PRIMARY[identity]
+            self.assertEqual((updated/program).read_bytes(),(self.base/program).read_bytes())
 
     def test_native_install_drains_restarts_rebinds_and_retains_execute_modes(self):
         life=self.lifecycle()

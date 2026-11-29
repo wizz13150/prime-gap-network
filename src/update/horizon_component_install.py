@@ -192,7 +192,10 @@ def inventory(root, *, missing=None):
         identity=component['id'];stage.require(identity in COMPONENT_PREFIX and identity not in seen,'Duplicate/unknown cohort component');seen.add(identity);stage._version(component['version'])
         rows=component['files'];stage.require(type(rows)is list and 1<=len(rows)<=stage.MAX_ENTRIES,'Unbounded cohort inventory')
         for row in rows:
-            relative=COMPONENT_PREFIX[identity]+row['path'];stage._code_path('payload/'+identity+'/'+relative,identity)
+            prefix=COMPONENT_PREFIX[identity]
+            declared=row['path']
+            relative=declared if declared.startswith(prefix) else prefix+declared
+            stage._code_path('payload/'+identity+'/'+relative,identity)
             stage.require(type(row['bytes'])is int and 0<=row['bytes']<=stage.MAX_FILE and type(row['sha256'])is str and stage.DIGEST.fullmatch(row['sha256']),'Invalid cohort file identity')
             stage.require(relative.casefold()not in names,'Overlapping cohort path')
             path=stage._plain_chain(root/relative)
@@ -204,6 +207,7 @@ def inventory(root, *, missing=None):
                 stage.require(path.is_relative_to(root)and path.is_file()and path.stat().st_size==row['bytes']<=stage.MAX_FILE,f'Cohort file size/path differs: {identity}: {relative}')
                 stage.require(_digest(path)==row['sha256'],f'Cohort file fingerprint differs: {identity}: {relative}')
             names[relative.casefold()]=dict(relative=relative,file=path,component=identity,bytes=row['bytes'],sha256=row['sha256'])
+            row['path']=relative[len(prefix):]
             total+=row['bytes'];stage.require(total<=stage.MAX_CACHE,'Cohort byte budget exceeded')
         stage.require(primary[identity].casefold()in names,'Cohort primary is absent')
         if value.get('platform')=='linux-x86_64' and primary[identity].casefold()not in (missing or ()):
