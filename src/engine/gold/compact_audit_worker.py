@@ -66,6 +66,7 @@ class CompactAuditHandoff:
         self._files = Lock()
         self._announced = {}
         self._unacknowledged_answers = OrderedDict()
+        self._settled_conflicts = (None, set())
 
     def _active(self):
         for path in sorted((self.cycle.outbox.root / "compact-audits").glob("*.json")):
@@ -82,14 +83,26 @@ class CompactAuditHandoff:
             yield path,state,report
 
     def _inspect(self, head, *, rebind):
+        observed_head, settled_conflicts = self._settled_conflicts
+        if observed_head != head:
+            settled_conflicts = set()
+            self._settled_conflicts = (head, settled_conflicts)
         for path,state,report in self._active():
-            if not state.get("staged_parent"):
+            if not state.get("staged_parent") or report.request in settled_conflicts:
                 continue
             pledge = state.get("early_pledge")
-            if pledge is None:
-                observation = self.client.observe_compact_report(head,report)
-            else:
-                observation = self.client.observe_compact_report(head, report, early_anchor=pledge["anchor"])
+            try:
+                observation = self.client.observe_compact_report(
+                    head, report, early_anchor=pledge["anchor"] if pledge else None)
+            except WorkServiceUnavailable:
+                raise
+            except WorkConnectionError:
+                if self.client.settled_compact_report(head, report.request, report.owner) is None:
+                    raise
+                # Preserve a superseded local report and recheck after a reorg.
+                settled_conflicts.add(report.request)
+                continue
+            if pledge is not None:
                 if observation.get("confirmed_report") is None:
                     yield path, state, report, state["early_opening"]
                     continue

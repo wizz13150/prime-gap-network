@@ -115,7 +115,7 @@ def coordinator_only(method):
     return checked
 
 
-def atomic_bytes(path, data):
+def atomic_bytes(path, data, *, replace=True):
     path = state_path(path)
     with folder_lock(path.parent):
         temporary = path.with_name(
@@ -134,7 +134,10 @@ def atomic_bytes(path, data):
                 os.fsync(stream.fileno())
             for attempt in range(5):
                 try:
-                    os.replace(temporary, path)
+                    if replace:
+                        os.replace(temporary, path)
+                    else:
+                        os.link(temporary, path)
                     break
                 except OSError as error:
                     if (

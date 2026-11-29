@@ -87,12 +87,7 @@ class LightTicketCycle:
         saved = self.outbox.root / "tickets" / ticket / "network-report.json"
         retained = saved.is_file()
         if retained:
-            with saved.open("rb") as stream:
-                raw = stream.read(MAX_REPORT_BYTES + 2)
-            if len(raw) > MAX_REPORT_BYTES + 1:
-                raise ValueError("Retained report exceeds its size limit")
-            sealed = json.loads(raw)
-            body = verify_report_reveal(sealed, sealed["report_root"])
+            sealed, body = self._retained_report(ticket)
         else:
             self._announce("computing", display_work)
             computed = run_job(job)
@@ -105,7 +100,14 @@ class LightTicketCycle:
             raise ValueError("Retained planned report differs from its engine contract")
         if not retained:
             saved.parent.mkdir(parents=True, exist_ok=True)
-            atomic_bytes(saved, canonical_bytes(sealed) + b"\n")
+            try:
+                atomic_bytes(saved, canonical_bytes(sealed) + b"\n", replace=False)
+            except FileExistsError:
+                # Reuse the nonce of the report published by the first writer.
+                committed, committed_body = self._retained_report(ticket)
+                if committed_body != {**body, "commitment_nonce": committed_body["commitment_nonce"]}:
+                    raise ValueError("Concurrent computation differs from the retained planned report")
+                sealed = committed
         root = sealed["report_root"]
         self._announce("computed", display_work, root)
         if "early_audit" in assignment:
@@ -356,7 +358,7 @@ class LightTicketCycle:
         if pending.is_file():
             return self._recover_genesis_publication(pending)
         request, ticket, root = (hash_text(work[key]) for key in ("request_id", "ticket", "report_root"))
-        _, report = self._retained_report(ticket, root)
+        sealed, report = self._retained_report(ticket, root)
         if (report["genesis"] != self.client.genesis or report["request_id"] != request
                 or report["ticket"] != ticket):
             raise ValueError("Gold queue is outside the retained report scope")
@@ -375,7 +377,7 @@ class LightTicketCycle:
             raise ValueError("Signed Gold proof exceeds the transport budget")
         intent = dict(genesis=self.client.genesis, actor=self.script, parent=parent, request_id=request,
                       ticket=ticket, report_root=root, commitment=offer["commitment"], proof=proof,
-                      height=contract["height"])
+                      height=contract["height"], sealed_report=sealed)
         atomic_bytes(pending, canonical_bytes(intent) + b"\n")
         return self._recover_genesis_publication(pending)
 
@@ -434,7 +436,7 @@ class LightTicketCycle:
             if recovered is not None and recovered["request_id"] == work["request_id"]:
                 return recovered
         request, ticket = (hash_text(work[key]) for key in ("request_id", "ticket"))
-        _, body = self._retained_report(ticket, root)
+        sealed, body = self._retained_report(ticket, root)
         if body["genesis"] != self.client.genesis or body["request_id"] != request or body["ticket"] != ticket:
             raise ValueError("Compact Gold report differs from the local ticket")
         def merit(record):
@@ -452,16 +454,27 @@ class LightTicketCycle:
         parent = self._ready_head()
         signature = self.sign(owned.challenge(parent))
         pledge = state.get("early_pledge")
-        if pledge is None:
-            staged = self.client.stage_compact_report(anchor, parent, owned, signature)
-        else:
+        options = {}
+        if pledge is not None:
             quoted = EarlyAuditScope(owned.chain, pledge["anchor"], owned.request, owned.owner, pledge["challenger"])
             acknowledgement = state.get("early_ack")
             if acknowledgement is None:
                 acknowledgement = self.sign(quoted.acknowledgement(pledge["seal"], owned.identity[::-1].hex()))
                 state["early_ack"] = acknowledgement
                 atomic_bytes(path, canonical_bytes(state) + b"\n")
-            staged = self.client.stage_compact_report(anchor, parent, owned, signature, early_ack=acknowledgement)
+            options["early_ack"] = acknowledgement
+        try:
+            staged = self.client.stage_compact_report(anchor, parent, owned, signature, **options)
+        except WorkServiceUnavailable:
+            raise
+        except WorkConnectionError:
+            # A restarted worker can have a different local report for the
+            # exact ticket already settled on this branch by the same owner.
+            confirmed = self.client.settled_compact_report(parent, owned.request, owned.owner)
+            if confirmed is None:
+                raise
+            return {"report_included": True, "confirmed_report": confirmed}
+        if pledge is not None:
             opening = staged["early_audit"]
             EarlyGoldAudit.from_opening(owned, pledge, opening, self.verify)
             state.update(early_ack=acknowledgement, early_opening=opening)
@@ -491,7 +504,7 @@ class LightTicketCycle:
                 audit_receipts = audit_handoff.collect_batch(parent,owned.request,available)
         intent = dict(genesis=self.client.genesis, actor=self.script, parent=parent, request_id=owned.request,
                       ticket=work["ticket"], report_root=root, commitment=batch, proof=proof, height=contract["height"],
-                      claim=claim, audit_receipts=audit_receipts)
+                      claim=claim, audit_receipts=audit_receipts, sealed_report=sealed)
         atomic_bytes(pending, canonical_bytes(intent) + b"\n")
         accepted = self._recover_genesis_publication(pending,audit_handoff=audit_handoff)
         if accepted is None:
@@ -499,7 +512,7 @@ class LightTicketCycle:
         return accepted
 
     def _recover_genesis_publication(self, pending, *, audit_handoff=None):
-        maximum = MAX_PROOF_HEX + MAX_GOLD_CLAIM_HEX + 2 * MAX_GOLD_SCRIPT_BYTES + 4096
+        maximum = MAX_PROOF_HEX + MAX_GOLD_CLAIM_HEX + 2 * MAX_GOLD_SCRIPT_BYTES + MAX_REPORT_BYTES + 4096
         with pending.open("rb") as stream:
             raw = stream.read(maximum + 1)
         if len(raw) > maximum:
@@ -508,7 +521,13 @@ class LightTicketCycle:
         ticket = hash_text(intent["ticket"])
         if intent["genesis"] != self.client.genesis or intent["actor"] != self.script:
             raise ValueError("Retained Gold publication belongs to a different signer")
-        _, report = self._retained_report(ticket, hash_text(intent["report_root"]))
+        root = hash_text(intent["report_root"])
+        if "sealed_report" in intent:
+            # Resume the exact report signed with this submission. The latest
+            # report in the ticket folder may have been replaced independently.
+            report = verify_report_reveal(intent["sealed_report"], root)
+        else:
+            _, report = self._retained_report(ticket, root)
         if (report["genesis"] != self.client.genesis or report["request_id"] != intent["request_id"]
                 or report["ticket"] != ticket):
             raise ValueError("Retained Gold publication differs from its ticket")
@@ -518,6 +537,11 @@ class LightTicketCycle:
             receipt = self.client.submit_planned_gold(intent["parent"], intent["request_id"], intent["commitment"],
                                                       intent["proof"], intent["height"], **options)
         except WorkHeadChanged:
+            if "sealed_report" in intent:
+                try:
+                    self._retained_report(ticket, root)
+                except (ValueError, FileNotFoundError) as error:
+                    raise ValueError("The Gold parent changed and the signed report remains in its pending journal") from error
             pending.unlink()
             return None
         path = self.outbox.root / "tickets" / ticket / "gold-network-acceptance.json"
@@ -625,13 +649,13 @@ class LightTicketCycle:
         self.client.stage_opening(signed, actor_script=self.script)
         return "opening_staged"
 
-    def _retained_report(self, ticket, root):
+    def _retained_report(self, ticket, root=None):
         with (self.outbox.root / "tickets" / ticket / "network-report.json").open("rb") as stream:
             raw = stream.read(MAX_REPORT_BYTES + 2)
         if len(raw) > MAX_REPORT_BYTES + 1:
             raise ValueError("Retained report exceeds its size limit")
         sealed = json.loads(raw)
-        return sealed, verify_report_reveal(sealed, root)
+        return sealed, verify_report_reveal(sealed, sealed["report_root"] if root is None else root)
 
     def _ready_head(self):
         status = self.client.status()

@@ -550,6 +550,22 @@ class LightWorkClient:
     def planned_gold_inclusion(self, head_hash, report):
         return self.observe_compact_report(head_hash, report).get("inclusion")
 
+    def settled_compact_report(self, head_hash, request, owner):
+        _id(head_hash)
+        _id(request)
+        _script(owner)
+        result = self._exchange("POST", "/v1/planned-gold-inclusion", "PGN_LIGHT_COMPACT_INCLUSION_V1",
+                                dict(head_hash=head_hash, request_id=request))
+        if not result["ready"] or result["head_hash"] != head_hash or result.get("request_id") != request:
+            raise WorkConnectionError("Gold settlement is outside the requested head")
+        confirmed = result.get("confirmed_report")
+        if confirmed is not None:
+            if type(confirmed) is not dict:
+                raise WorkConnectionError("Invalid confirmed Gold report")
+            self._verify_confirmed_report(confirmed, result["head_height"], owner,
+                                          early_anchor=confirmed.get("challenge_anchor"))
+        return confirmed
+
     def observe_compact_report(self, head_hash, report, *, retained=None, early_anchor=None):
         _id(head_hash)
         if report.chain != self.genesis:
@@ -576,7 +592,9 @@ class LightWorkClient:
         inclusion = result.get("inclusion")
         confirmed = result.get("confirmed_report")
         if confirmed is not None:
-            self._verify_confirmed_report(report, confirmed, result["head_height"], early_anchor=early_anchor)
+            self._verify_confirmed_report(confirmed, result["head_height"], report.owner,
+                                          report_root=report.identity[::-1].hex(),
+                                          details_root=report.scientific_root, early_anchor=early_anchor)
         if inclusion is None:
             return result
         if (type(inclusion) is not dict or inclusion.get("count_root") != report.count_root
@@ -606,18 +624,22 @@ class LightWorkClient:
         return result
 
     @staticmethod
-    def _verify_confirmed_report(report, confirmed, head_height, *, early_anchor=None):
+    def _verify_confirmed_report(confirmed, head_height, owner, *,
+                                 report_root=None, details_root=None, early_anchor=None):
         try:
-            if (confirmed["miner_script"] != report.owner
-                    or confirmed["report_root"] != report.identity[::-1].hex()
-                    or confirmed["details_root"] != report.scientific_root
+            if (confirmed["miner_script"] != owner
+                    or report_root is not None and confirmed["report_root"] != report_root
+                    or details_root is not None and confirmed["details_root"] != details_root
                     or type(confirmed["commitment_height"]) is not int
                     or type(confirmed["height"]) is not int
                     or not 0 < confirmed["commitment_height"] <= confirmed["height"] <= head_height):
                 raise ValueError("Different confirmed Gold report")
+            _id(confirmed["report_root"])
+            _id(confirmed["details_root"])
             _id(confirmed["block"])
             _id(confirmed["commitment_block"])
             if early_anchor is not None:
+                _id(early_anchor)
                 if (confirmed.get("challenge_anchor") != early_anchor
                         or confirmed["block"] != confirmed["commitment_block"]
                         or confirmed["height"] != confirmed["commitment_height"]):
