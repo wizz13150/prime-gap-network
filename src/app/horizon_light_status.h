@@ -1,0 +1,511 @@
+#pragma once
+
+#include "app/horizon_light_configuration.h"
+#include "wallet/ticket_atlas_snapshot.h"
+#include "wallet/network_metrics_snapshot.h"
+#include "wallet/public_work_snapshot.h"
+#include "wallet/audit_activity_snapshot.h"
+
+#include <QCryptographicHash>
+#include <QElapsedTimer>
+#include <QHash>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QRegularExpression>
+#include <QSslConfiguration>
+#include <QSslKey>
+#include <QTimer>
+#include <functional>
+#include <memory>
+#include <optional>
+
+namespace pgn::app {
+
+class HorizonLightStatus final : public QObject
+{
+public:
+    HorizonLightStatus(QObject* parent, const QString& genesis, QUrl origin, QByteArray pin,
+                       const QList<QSslCertificate>& extraAuthorities = {}, bool monitorHead = true,
+                       const QJsonArray& fallbacks = {})
+        : QObject(parent), m_genesis(genesis.toLower())
+    {
+        const QRegularExpression hash(QStringLiteral("\\A[0-9a-f]{64}\\z"));
+        if (!hash.match(m_genesis).hasMatch() || !validLightGateway(origin, QString::fromLatin1(pin)) ||
+            fallbacks.size() > 3) {
+            return;
+        }
+        m_endpoints.append({origin, std::move(pin)});
+        for (const auto& value : fallbacks) {
+            const auto descriptor = value.toObject();
+            const QUrl other(descriptor.value("origin").toString(), QUrl::StrictMode);
+            const auto otherPin = descriptor.value("pin").toString();
+            if (!validLightGateway(other, otherPin)) return;
+            m_endpoints.append({other, otherPin.toLatin1()});
+        }
+        origin.setPath(QStringLiteral("/v1/status"));
+        m_request = QNetworkRequest(origin);
+        m_request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+        m_request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+        m_request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+        m_request.setRawHeader("Accept", "application/json");
+        // A UI read is admitted only with the certificate of its own TLS connection.
+        m_request.setRawHeader("Connection", "close");
+        auto tls = QSslConfiguration::defaultConfiguration();
+        tls.setPeerVerifyMode(QSslSocket::VerifyPeer);
+        tls.setSslOption(QSsl::SslOptionDisableSessionTickets, true);
+        tls.setSslOption(QSsl::SslOptionDisableSessionSharing, true);
+        tls.addCaCertificates(extraAuthorities);
+        m_request.setSslConfiguration(tls);
+        m_issue.clear();
+        if (!monitorHead) return;
+        auto* refresh = new QTimer(this);
+        refresh->setInterval(20000);
+        refresh->setTimerType(Qt::CoarseTimer);
+        connect(refresh, &QTimer::timeout, this, [this] { refreshHead(); });
+        refresh->start();
+        QTimer::singleShot(0, this, [this] { refreshHead(); });
+    }
+
+    qint64 height() const { return m_height; }
+    bool ready() const { return m_issue.isEmpty() && m_ready; }
+    QString issue() const { return m_issue; }
+    void observeNativeHead(qint64 height, const QString& hash)
+    {
+        if (m_request.url().isEmpty()) return;
+        m_height = height;
+        m_tip = hash;
+        m_ready = height >= 0 && !hash.isEmpty();
+    }
+    std::function<void(qint64,const QString&)> onHead;
+    std::function<void(const QJsonObject&)> onMetrics;
+
+    void readAuditBacklog(qint64 height, const QString& head, std::function<void(QJsonObject)> consume)
+    {
+        if (m_request.url().isEmpty()) {
+            consume({});
+            return;
+        }
+        if (m_readingAuditBacklog) return;
+        m_readingAuditBacklog = true;
+        auto request = m_request;
+        auto url = request.url();
+        url.setPath(QStringLiteral("/v1/audit-backlog"));
+        request.setUrl(url);
+        read(request, MaxStatusBytes, [this, height, head, consume = std::move(consume)](QNetworkReply& reply, bool pinned) {
+            m_readingAuditBacklog = false;
+            if (pinned && validResponse(reply, MaxStatusBytes)) {
+                const auto result = QJsonDocument::fromJson(reply.readAll()).object();
+                if (result.value("schema") == "PGN_LIGHT_AUDIT_BACKLOG_V1" &&
+                    result.value("genesis") == m_genesis && result.value("ready") == true &&
+                    result.value("head_height").toInteger(-1) == height &&
+                    result.value("head_hash") == head && result.value("backlog").isObject()) {
+                    consume(result.value("backlog").toObject());
+                    return;
+                }
+            }
+            consume({});
+        });
+    }
+
+    void readTicketAtlas(std::function<void(QJsonObject, QString)> consume)
+    {
+        readTicketAtlas({}, {}, 256, std::move(consume));
+    }
+
+    void readTicketAtlas(const QString& start, const QString& end, int bins,
+                         std::function<void(QJsonObject, QString)> consume)
+    {
+        if (m_request.url().isEmpty()) {
+            consume({}, QStringLiteral("The Horizon C3 gateway is not configured"));
+            return;
+        }
+        const bool scoped = !start.isEmpty() || !end.isEmpty() || bins != 256;
+        if (scoped && !ready()) {
+            consume({}, QStringLiteral("Waiting for the verified network head"));
+            return;
+        }
+        const auto tip = m_tip;
+        const auto height = m_height;
+        QByteArray body;
+        auto request = m_request;
+        auto url = request.url();
+        url.setPath(scoped ? QStringLiteral("/v1/ticket-atlas-scope") : QStringLiteral("/v1/ticket-atlas"));
+        if (scoped) {
+            request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+            const QJsonObject scope{{"head_hash", tip}, {"start", start}, {"end", end}, {"bins", bins}};
+            body = QJsonDocument(scope).toJson(QJsonDocument::Compact);
+        }
+        request.setUrl(url);
+        read(request, MaxAtlasBytes, [this, scoped, tip, height, start, end, bins,
+                                    consume = std::move(consume)](QNetworkReply& reply, bool pinned) {
+            if (!validResponse(reply, MaxAtlasBytes)) {
+                consume({}, QStringLiteral("The Horizon C3 ticket atlas is unavailable"));
+                return;
+            }
+            if (!pinned) {
+                consume({}, QStringLiteral("The Horizon C3 gateway identity does not match"));
+                return;
+            }
+            const auto result = QJsonDocument::fromJson(reply.readAll()).object();
+            const auto atlas = result.value("atlas").toObject();
+            if (result.value("schema") != QStringLiteral("PGN_LIGHT_TICKET_ATLAS_V1") ||
+                result.value("genesis") != m_genesis || result.value("ready") != QJsonValue(true) ||
+                result.value("head_height") != atlas.value("height") ||
+                result.value("head_hash") != atlas.value("bestblockhash") ||
+                (scoped && (tip != m_tip || height != m_height || result.value("head_hash") != tip ||
+                            result.value("head_height").toInteger(-1) != height))) {
+                consume({}, QStringLiteral("The Horizon C3 gateway did not return an anchored ticket atlas"));
+                return;
+            }
+            const auto error = wallet::validateTicketAtlas(atlas, m_genesis, start, end, bins);
+            consume(error.isEmpty() ? atlas : QJsonObject{}, error);
+        }, body);
+    }
+
+    void readWorkView(const QString& kind, int offset, int limit, const QString& id,
+                      std::function<void(QJsonObject, QString)> consume)
+    {
+        if (!ready() || m_tip.isEmpty()) {
+            consume({}, QStringLiteral("Waiting for the verified network head"));
+            return;
+        }
+        auto request = m_request;
+        auto url = request.url();
+        url.setPath(QStringLiteral("/v1/work-view"));
+        request.setUrl(url);
+        request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        const auto tip = m_tip;
+        const auto height = m_height;
+        QJsonObject payload{{"head_hash", tip}, {"kind", kind}, {"offset", offset}, {"limit", limit}};
+        if (!id.isEmpty()) payload.insert("request_id", id);
+        read(request, MaxAtlasBytes, [this, tip, height, kind, offset, limit, id,
+                 consume = std::move(consume)](QNetworkReply& reply, bool pinned) {
+            const auto unavailable = QStringLiteral("Verified network work is unavailable at the current head");
+            if (!pinned || !validResponse(reply, MaxAtlasBytes) || tip != m_tip || height != m_height) {
+                consume({}, unavailable);
+                return;
+            }
+            const auto result = QJsonDocument::fromJson(reply.readAll()).object();
+            const auto view = result.value("view").toObject();
+            const auto state = view.value("state").toObject();
+            if (result.value("schema") != "PGN_LIGHT_WORK_VIEW_V1" || result.value("genesis") != m_genesis ||
+                    result.value("ready") != true || result.value("head_hash") != tip ||
+                    result.value("head_height").toInteger(-1) != height || state.value("bestblockhash") != tip ||
+                    state.value("height").toInteger(-1) != height) {
+                consume({}, unavailable);
+                return;
+            }
+            const auto error = wallet::validatePublicWorkSnapshot(view, m_genesis, kind, offset, limit, id);
+            if (!error.isEmpty()) {
+                consume({}, error);
+                return;
+            }
+            auto page = state;
+            page.insert("reports", view.value("reports"));
+            page.insert("audits", view.value("audits"));
+            consume(page, {});
+        }, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    }
+
+    void readAuditActivity(qint64 after, const QString& hash, const QJsonArray& watched,
+                           std::function<void(QJsonObject, QString)> consume)
+    {
+        if (!ready() || m_tip.isEmpty()) {
+            consume({}, QStringLiteral("Waiting for the verified network head"));
+            return;
+        }
+        auto request = m_request;
+        auto url = request.url();
+        url.setPath(QStringLiteral("/v1/audit-activity"));
+        request.setUrl(url);
+        request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        const auto tip = m_tip;
+        const auto height = m_height;
+        const QJsonObject payload{{"head_hash", tip}, {"after", after}, {"after_hash", hash}, {"watched", watched}};
+        if (payload == m_activityRequest && m_activityAge.isValid() && m_activityAge.elapsed() < 1500) {
+            consume(m_activityView, {});
+            return;
+        }
+        read(request, MaxAtlasBytes, [this, tip, height, after, watched, payload,
+                 consume = std::move(consume)](QNetworkReply& reply, bool pinned) {
+            const auto unavailable = QStringLiteral("Verified audit activity is unavailable at the current head");
+            if (!pinned || !validResponse(reply, MaxAtlasBytes) || tip != m_tip || height != m_height) {
+                consume({}, unavailable);
+                return;
+            }
+            const auto result = QJsonDocument::fromJson(reply.readAll()).object();
+            const auto view = result.value("view").toObject();
+            const auto state = view.value("state").toObject();
+            if (result.value("schema") != "PGN_LIGHT_AUDIT_ACTIVITY_V1" || result.value("genesis") != m_genesis ||
+                    result.value("ready") != true || result.value("head_hash") != tip ||
+                    result.value("head_height").toInteger(-1) != height || state.value("bestblockhash") != tip ||
+                    state.value("height").toInteger(-1) != height) {
+                consume({}, unavailable);
+                return;
+            }
+            const auto error = wallet::validateAuditActivity(view, m_genesis, after, 64, watched);
+            if (error.isEmpty()) { m_activityRequest = payload; m_activityView = view; m_activityAge.start(); }
+            consume(error.isEmpty() ? view : QJsonObject{}, error);
+        }, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    }
+
+    void readNetworkHistory(int span, std::function<void(QJsonObject, QString)> consume)
+    {
+        if (!ready() || m_tip.isEmpty() || (span != 86400 && span != 604800)) {
+            consume({}, QStringLiteral("Waiting for the verified network head"));
+            return;
+        }
+        const auto cached = m_networkHistory.value(span);
+        if (cached.value("bestblockhash") == m_tip && cached.value("height").toInteger(-1) == m_height) {
+            consume(cached, {});
+            return;
+        }
+        auto request = m_request;
+        auto url = request.url();
+        url.setPath(QStringLiteral("/v1/network-history"));
+        request.setUrl(url);
+        request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        const auto tip = m_tip;
+        const auto height = m_height;
+        const QJsonObject payload{{"head_hash", tip}, {"span", span}};
+        read(request, MaxAtlasBytes, [this, tip, height, span, consume = std::move(consume)](QNetworkReply& reply, bool pinned) {
+            const auto unavailable = QStringLiteral("Verified network history is unavailable at the current head");
+            if (!pinned || !validResponse(reply, MaxAtlasBytes) || tip != m_tip || height != m_height) {
+                consume({}, unavailable);
+                return;
+            }
+            const auto result = QJsonDocument::fromJson(reply.readAll()).object();
+            const auto metrics = result.value("metrics").toObject();
+            if (result.value("schema") != "PGN_LIGHT_NETWORK_METRICS_V1" || result.value("genesis") != m_genesis ||
+                    result.value("ready") != true || result.value("head_hash") != tip ||
+                    result.value("head_height").toInteger(-1) != height || metrics.value("bestblockhash") != tip ||
+                    metrics.value("height").toInteger(-1) != height || metrics.value("span_seconds").toInt() != span ||
+                    !wallet::validateNetworkMetrics(metrics, m_genesis).isEmpty()) {
+                consume({}, unavailable);
+                return;
+            }
+            m_networkHistory.insert(span, metrics);
+            consume(metrics, {});
+        }, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    }
+
+    void readSocial(const QString& method, const QJsonArray& args,
+                    std::function<void(QJsonValue, QString)> consume)
+    {
+        const auto unavailable = QStringLiteral("Verified Gold Social connection is unavailable");
+        if (!m_ready || m_tip.isEmpty() || m_request.url().isEmpty()) {
+            consume({}, unavailable);
+            return;
+        }
+        auto request = m_request;
+        auto url = request.url();
+        url.setPath("/v1/social");
+        request.setUrl(url);
+        request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        const auto tip = m_tip;
+        const QJsonObject payload{{"head_hash", tip}, {"method", method}, {"args", args}};
+        const bool blockHash = method == "getblockhash";
+        read(request, MaxAtlasBytes, [this, tip, unavailable, blockHash, consume = std::move(consume)](QNetworkReply& reply, bool pinned) {
+            const auto bytes = reply.readAll();
+            const auto packet = QJsonDocument::fromJson(bytes).object();
+            const auto result = packet.value("result");
+            static const QRegularExpression hash(QStringLiteral("\\A[0-9a-f]{64}\\z"));
+            const bool scopedResult = blockHash ? hash.match(result.toString()).hasMatch() :
+                result.toObject().value("genesis") == m_genesis;
+            if (!pinned || reply.error() != QNetworkReply::NoError || bytes.size() > MaxAtlasBytes ||
+                packet.value("schema") != "PGN_LIGHT_SOCIAL_V1" || packet.value("genesis") != m_genesis ||
+                packet.value("ready") != true || packet.value("head_hash") != tip || m_tip != tip ||
+                !scopedResult) {
+                consume({}, unavailable);
+                return;
+            }
+            consume(result, {});
+        }, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    }
+
+private:
+    QHash<int, QJsonObject> m_networkHistory;
+    QJsonObject m_activityRequest, m_activityView;
+    QElapsedTimer m_activityAge;
+    void read(const QNetworkRequest& request, qint64 limit,
+              std::function<void(QNetworkReply&, bool)> consume, const QByteArray& body = {})
+    {
+        QList<qsizetype> order{m_preferred};
+        for (qsizetype index = 0; index < m_endpoints.size(); ++index) {
+            if (index != m_preferred) order.append(index);
+        }
+        readAt(request, limit, std::move(consume), body, std::move(order), 0);
+    }
+
+    void readAt(QNetworkRequest request, qint64 limit, std::function<void(QNetworkReply&, bool)> consume,
+                QByteArray body, QList<qsizetype> order, qsizetype attempt)
+    {
+        const auto index = order.at(attempt);
+        const auto& endpoint = m_endpoints.at(index);
+        auto url = request.url();
+        url.setHost(endpoint.origin.host());
+        url.setPort(endpoint.origin.port());
+        request.setUrl(url);
+        auto* reply = body.isEmpty() ? m_network.get(request) : m_network.post(request, body);
+        const auto handshakePin = std::make_shared<std::optional<bool>>();
+        connect(reply, &QNetworkReply::encrypted, this, [reply, pin = endpoint.pin, handshakePin] {
+            // Preserve the verified peer identity while the TLS connection is
+            // live. A backend may release the certificate before finished().
+            *handshakePin = checkPin(*reply, pin);
+            if (handshakePin->has_value() && !**handshakePin) reply->abort();
+        });
+        reply->setReadBufferSize(limit + 1);
+        QTimer::singleShot(3000, reply, [reply] { if (reply->isRunning()) reply->abort(); });
+        connect(reply, &QIODevice::readyRead, this, [reply, limit] {
+            if (reply->bytesAvailable() > limit) reply->abort();
+        });
+        connect(reply, &QNetworkReply::finished, this, [this, reply, index, limit, request, handshakePin,
+                pin = endpoint.pin, consume = std::move(consume), body = std::move(body), order, attempt]() mutable {
+            const bool pinned = handshakePin->has_value() ? **handshakePin : checkPin(*reply, pin).value_or(false);
+            const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const bool healthy = pinned && validResponse(*reply, limit);
+            const bool observesHead = reply->url().path() == "/v1/status";
+            const auto observed = healthy && observesHead ? parseStatus(reply->peek(limit + 1)) : std::nullopt;
+            const bool verifiedHead = observed && observed->ready;
+            const auto temporarilyUnavailable = !pinned || status == 409 || status == 503 ||
+                (status == 0 && reply->error() != QNetworkReply::NoError) ||
+                (observesHead && !verifiedHead);
+            if (temporarilyUnavailable && attempt + 1 < order.size()) {
+                readAt(request, limit, std::move(consume), std::move(body), std::move(order), attempt + 1);
+            } else {
+                if (verifiedHead) m_preferred = index;
+                consume(*reply, pinned);
+            }
+            reply->deleteLater();
+        });
+    }
+
+    void refreshHead()
+    {
+        if (m_request.url().isEmpty() || m_reading) return;
+        m_reading = true;
+        read(m_request, MaxStatusBytes, [this](QNetworkReply& reply, bool pinned) {
+            m_reading = false;
+            m_issue = readStatus(reply, pinned);
+            if (m_issue.isEmpty() && onHead) onHead(m_height, m_tip);
+            if (!ready() || !onMetrics) return;
+            if (m_gatewayAuditBacklog) refreshAuditBacklog();
+            // Another authenticated observation of the same tip refreshes its
+            // metrics without fetching the same chain snapshot again.
+            if (m_metrics.value("bestblockhash") == m_tip &&
+                m_metrics.value("height").toInteger(-1) == m_height)
+                publishMetrics();
+            else refreshMetrics();
+        });
+    }
+
+    void publishMetrics()
+    {
+        if (!onMetrics || !ready() || m_metrics.value("bestblockhash") != m_tip) return;
+        auto snapshot = m_metrics;
+        if (m_gatewayAuditBacklog)
+            snapshot.insert("gateway_audit_backlog", m_auditBacklog);
+        onMetrics(snapshot);
+    }
+
+    void refreshAuditBacklog()
+    {
+        readAuditBacklog(m_height, m_tip, [this, height = m_height, head = m_tip](QJsonObject backlog) {
+            if (height != m_height || head != m_tip) return;
+            m_auditBacklog = backlog.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(backlog);
+            publishMetrics();
+        });
+    }
+
+    void refreshMetrics()
+    {
+        auto request = m_request;
+        auto url = request.url();
+        url.setPath(QStringLiteral("/v1/network-metrics"));
+        request.setUrl(url);
+        read(request, MaxAtlasBytes, [this](QNetworkReply& reply, bool pinned) {
+            if (!pinned || !validResponse(reply, MaxAtlasBytes)) return;
+            const auto result = QJsonDocument::fromJson(reply.readAll()).object();
+            const auto metrics = result.value("metrics").toObject();
+            if (result.value("schema") != "PGN_LIGHT_NETWORK_METRICS_V1" ||
+                result.value("genesis") != m_genesis || result.value("ready") != true ||
+                result.value("head_height").toInteger(-1) != m_height ||
+                result.value("head_hash") != m_tip || metrics.value("height").toInteger(-1) != m_height ||
+                metrics.value("bestblockhash") != m_tip || !wallet::validateNetworkMetrics(metrics, m_genesis).isEmpty())
+                return;
+            m_metrics = metrics;
+            publishMetrics();
+        });
+    }
+
+    static bool validResponse(const QNetworkReply& reply, qint64 limit)
+    {
+        return reply.error() == QNetworkReply::NoError &&
+               reply.attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200 &&
+               reply.bytesAvailable() <= limit;
+    }
+
+    static std::optional<bool> checkPin(const QNetworkReply& reply, const QByteArray& expected)
+    {
+        const auto key = reply.sslConfiguration().peerCertificate().publicKey();
+        if (key.isNull()) return std::nullopt;
+        return QCryptographicHash::hash(key.toDer(), QCryptographicHash::Sha256).toHex() == expected;
+    }
+
+    struct HeadStatus { qint64 height; QString hash; bool ready; bool auditBacklog; };
+
+    std::optional<HeadStatus> parseStatus(const QByteArray& bytes) const
+    {
+        const auto status = QJsonDocument::fromJson(bytes).object();
+        const auto height = status.value(QStringLiteral("head_height")).toInteger(-1);
+        const auto head = status.value(QStringLiteral("head_hash")).toString();
+        const auto ready = status.value(QStringLiteral("ready"));
+        static const QRegularExpression hash(QStringLiteral("\\A[0-9a-f]{64}\\z"));
+        if (status.value(QStringLiteral("schema")).toString() != QStringLiteral("PGN_LIGHT_STATUS_V1") ||
+            status.value(QStringLiteral("genesis")).toString() != m_genesis ||
+            height < 0 || !hash.match(head).hasMatch() || head == QString(64, '0') || !ready.isBool()) {
+            return std::nullopt;
+        }
+        return HeadStatus{height, head, ready.toBool(), status.value("gateway_audit_backlog") == true};
+    }
+
+    QString readStatus(QNetworkReply& reply, bool pinned)
+    {
+        if (!validResponse(reply, MaxStatusBytes)) {
+            return QStringLiteral("The configured gateway is unavailable.");
+        }
+        if (!pinned) {
+            return QStringLiteral("The configured gateway did not prove its expected identity.");
+        }
+        const auto status = parseStatus(reply.readAll());
+        if (!status) return QStringLiteral("The configured gateway returned an invalid chain status.");
+        if (status->hash != m_tip) m_auditBacklog = QJsonValue::Null;
+        m_gatewayAuditBacklog = status->auditBacklog;
+        m_height = status->height;
+        m_tip = status->hash;
+        m_ready = status->ready;
+        return {};
+    }
+
+    static constexpr qint64 MaxStatusBytes = 4096;
+    static constexpr qint64 MaxAtlasBytes = 528 * 1024;
+    QNetworkAccessManager m_network;
+    QNetworkRequest m_request;
+    QString m_genesis;
+    struct Endpoint { QUrl origin; QByteArray pin; };
+    QList<Endpoint> m_endpoints;
+    qsizetype m_preferred = 0;
+    qint64 m_height{-1};
+    QString m_tip;
+    QJsonObject m_metrics;
+    QJsonValue m_auditBacklog{QJsonValue::Null};
+    bool m_gatewayAuditBacklog{false};
+    bool m_ready{false};
+    bool m_reading{false};
+    bool m_readingAuditBacklog{false};
+    QString m_issue{QStringLiteral("The C3 gateway is not configured.")};
+};
+
+} // namespace pgn::app

@@ -1,0 +1,89 @@
+// Copyright (c) 2026 The PGN developers. MIT.
+// Isolated PGN testnet definition. Old MAIN data and genesis remain unchanged.
+#pragma once
+#include <pgn/native_main_parameters.h>
+#include <pgn/chain_monetary_policy.h>
+#include <pgn/candidate_block_bootstrap.h>
+#include <pgn/native_compact_gold_genesis.h>
+#include <pgn/gold_testnet_scope.h>
+#include <consensus/merkle.h>
+#include <util/strencodings.h>
+#include <limits>
+
+namespace pgn::core {
+inline NativeMainParameterDefinition BuildPgnTestnetDefinition(){
+    constexpr RangePolicyReadBudget budget{32,512,65536,32768};
+    const Integer origin{"150000000000000000000"},width{"200000000000000"};
+    const Integer limit=Integer{1}<<95;
+    const RangePoolDefinition ranges{origin,width,(limit-origin+width-1)/width,2,144,GoldTestnetWindow,limit};
+    const EncodingLimits records{1000000,2000000,512,100};
+    const CommittedGapPolicy evidence{records,{{4096,4096,256},65536},{4096,256,512},{128,256},55,2};
+    const ScienceVerificationDefinition science{100,evidence,{65536,2000000,512,100}};
+    const CAmount coin=PGN_ATOMIC_UNITS_PER_COIN;
+    // Total ordinary budget includes the audit allocation. 342:128:25 of
+    // 247.5 gives 171 to gold, 64 across the near-miss pots, and 12.5 to audits.
+    const MonetaryPolicyDefinition money{99000000*coin,1000000*coin,{495*coin/2,1},
+        495,342,128,25,FeeRoutingDefinition{1,1}};
+    const NativeWorkDefinition work{arith_uint256{1}<<32,arith_uint256{1}};
+    const MeritControllerDefinition controller{55*32768,55*32768,64*65536,600,172800};
+    constexpr uint32_t bootstrap_bits=0x207fffff;
+    const auto range_script=BuildCandidateRangePolicyEnvelope(ranges,budget);
+    const auto science_script=BuildCandidateSciencePolicyEnvelope(science,budget);
+    const auto money_script=BuildCandidateMonetaryPolicyEnvelope(money,budget);
+    const auto bootstrap_script=BuildCandidateBootstrapHashPolicyEnvelope(bootstrap_bits,budget);
+    const auto work_script=BuildCandidateNativeWorkEnvelope(work,budget);
+    const auto controller_script=BuildCandidateNativeRetargetEnvelope(controller,budget);
+    if(!range_script||!science_script||!money_script||!bootstrap_script||!work_script||!controller_script)
+        throw std::logic_error("PGN testnet policy encoding failed");
+
+    // Genesis commits the detailed era/tier rules before live work is issued.
+    // Their state transitions are verified separately from this definition.
+    Bytes rewards{1};
+    const auto put=[&](uint64_t value,unsigned bytes){
+        for(unsigned i=0;i<bytes;++i)rewards.push_back(static_cast<unsigned char>(value>>(8*i)));
+    };
+    put(200000,4);put(10,4);
+    for(const CAmount amount:{171*coin,32*coin,24*coin,8*coin,125*coin,1000*coin})put(amount,8);
+    put(40*65536,4);
+    const std::string rewards_tag="PGNTESTNET-REWARDS-1";
+    const auto audits=BuildCandidateAuditSettlementPolicy(128,true);
+    if (!audits) throw std::logic_error("Could not encode the native audit settlement policy");
+    CMutableTransaction coinbase;coinbase.vin.resize(1);coinbase.vin[0].prevout.SetNull();
+    const std::string identity="PGN HORIZON / Gold testnet / random ticket window 10000";
+    const std::string initial_lanes_tag="PGN-GENESIS-TICKET-LANES-1";
+    namespace lanes=audit_opening_candidate;
+    const auto first_issuer=ParseHex("00145c9bc0b71e4ebd6c75f306f1de798afc2c5413c8");
+    const auto second_issuer=ParseHex("00147a8695d53c1a6c16e302fc6ce949a96f3786ee6e");
+    constexpr auto reserve_rounds=lanes::GoldReserveLayout::PageSize/2;
+    constexpr auto planned_rounds=uint32_t(std::numeric_limits<uint32_t>::max()-reserve_rounds);
+    const lanes::TicketLanePlan plan{0,planned_rounds,std::numeric_limits<int32_t>::max(),{
+        CScript{first_issuer.begin(),first_issuer.end()},CScript{second_issuer.begin(),second_issuer.end()}}};
+    const auto initial_lanes=lanes::GenesisTicketLanePlanRoot(plan);
+    const auto public_plan=compact_gold_audit::BuildGenesisPlanScript(plan);
+    if(!public_plan)throw std::logic_error("Could not encode the Gold testnet genesis ticket plan");
+    coinbase.vin[0].scriptSig=CScript{}<<OP_0<<Bytes{identity.begin(),identity.end()};
+    coinbase.vout={{0,*range_script},{0,*science_script},{0,*money_script},{0,*bootstrap_script},
+        {0,*work_script},{0,*controller_script},{0,NativeGoldOnlyGenesisMarker()},
+        {0,CScript{}<<OP_RETURN<<Bytes{initial_lanes_tag.begin(),initial_lanes_tag.end()}<<Bytes{initial_lanes.begin(),initial_lanes.end()}},
+        {0,*public_plan},
+        {0,CScript{}<<OP_RETURN<<Bytes{rewards_tag.begin(),rewards_tag.end()}<<rewards}};
+    coinbase.vout.emplace_back(0,*audits);
+    CBlock genesis;genesis.nVersion=4;genesis.nTime=1795708800;
+    genesis.nBits=bootstrap_bits;genesis.nNonce=NativeBootstrapNonce(0);
+    genesis.vtx={MakeTransactionRef(coinbase)};genesis.hashMerkleRoot=BlockMerkleRoot(genesis);
+    const auto target=*CanonicalBootstrapHashTarget(bootstrap_bits);
+    for(uint64_t counter=0;UintToArith256(genesis.GetHash())>target;++counter){
+        if(counter==1000000)throw std::logic_error("PGN testnet genesis bootstrap exhausted");
+        // Genesis keeps the canonical zero header counter. The deterministic
+        // construction salt belongs to its committed coinbase instead.
+        coinbase.vin[0].scriptSig=CScript{}<<OP_0<<Bytes{identity.begin(),identity.end()}<<int64_t(counter+1);
+        genesis.vtx[0]=MakeTransactionRef(coinbase);
+        genesis.hashMerkleRoot=BlockMerkleRoot(genesis);
+    }
+    const auto id=genesis.GetHash();
+    const auto addresses=PgnTestnetAddressPolicy();
+    return {genesis,id,{0xfb,0x47,0x50,0x26},49381,49382,addresses,
+        {Bytes{0x04,0x35,0x87,0xcf},Bytes{0x04,0x35,0x83,0x94}},
+        {128},AtomicFeeRatePolicy{coin,{128}},budget};
+}
+}

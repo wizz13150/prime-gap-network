@@ -1,0 +1,156 @@
+// Copyright (c) 2026 The PGN developers. MIT.
+#pragma once
+
+#include "gold_rosette_claim.h"
+#include <pgn/canonical_encoding.h>
+#include <primitives/transaction.h>
+
+#include <tuple>
+
+namespace pgn::core {
+struct GoldRosetteClaimProof {
+    uint256 request;
+    EncodedCommittedGapEvidence evidence;
+
+    auto Order() const {
+        return std::tie(request, evidence.inclusion.index, evidence.record_index);
+    }
+};
+
+struct GoldRosetteClaimBudget {
+    uint64_t payload_bytes;
+    uint64_t claims;
+    uint64_t segment_bytes;
+    uint64_t scientific_bytes;
+};
+
+namespace rosette_wire {
+inline constexpr std::string_view Domain{"PGN/GOLD-ROSETTE-CLAIMS/1"};
+inline constexpr std::string_view CoinbaseTag{"PGN-GOLD-ROSETTE-CLAIMS-1"};
+inline constexpr size_t MaximumBranch = 32;
+
+inline void WriteField(detail::Writer& out, const Bytes& bytes, uint64_t maximum)
+{
+    detail::encodingRequire(!bytes.empty() && bytes.size() <= maximum, "Invalid claim proof field");
+    out.count(bytes.size());
+    out.raw(bytes);
+}
+
+inline Bytes ReadField(detail::Reader& in, uint64_t maximum)
+{
+    const auto size = in.count();
+    detail::encodingRequire(size > 0 && size <= maximum && size <= in.data.size() - in.position,
+                            "Invalid claim proof field");
+    const auto bytes = in.data.subspan(in.position, size);
+    in.position += size;
+    return {bytes.begin(), bytes.end()};
+}
+}
+
+inline std::optional<Bytes> EncodeGoldRosetteClaims(
+    std::span<const GoldRosetteClaimProof> claims, GoldRosetteClaimBudget budget)
+{
+    using namespace rosette_wire;
+    if (claims.empty() || claims.size() > budget.claims) return {};
+    try {
+        const EncodingLimits limits{0, budget.payload_bytes, 0, 0};
+        detail::Writer out{{}, limits};
+        out.domain(Domain);
+        out.count(claims.size());
+        const GoldRosetteClaimProof* previous = nullptr;
+        for (const auto& claim : claims) {
+            const auto& proof = claim.evidence;
+            if (claim.request.IsNull() || (previous && !(previous->Order() < claim.Order())) ||
+                proof.inclusion.siblings.size() > MaximumBranch) return {};
+            out.raw({claim.request.begin(), claim.request.size()});
+            out.little(proof.inclusion.index, 4);
+            out.count(proof.record_index);
+            out.count(proof.inclusion.siblings.size());
+            for (const auto& sibling : proof.inclusion.siblings) out.raw(sibling);
+            WriteField(out, proof.segment_bytes, budget.segment_bytes);
+            WriteField(out, proof.scientific_bytes, budget.scientific_bytes);
+            previous = &claim;
+        }
+        return std::move(out.data);
+    } catch (const std::invalid_argument&) {
+        return {};
+    }
+}
+
+inline std::optional<std::vector<GoldRosetteClaimProof>> DecodeGoldRosetteClaims(
+    std::span<const uint8_t> bytes, GoldRosetteClaimBudget budget)
+{
+    using namespace rosette_wire;
+    if (bytes.size() > budget.payload_bytes) return {};
+    try {
+        const EncodingLimits limits{0, budget.payload_bytes, 0, 0};
+        detail::Reader in{bytes, limits};
+        in.domain(Domain);
+        const auto count = in.count();
+        // Request, segment index, four CompactSize values and two nonempty fields.
+        constexpr size_t MinClaimSize = 32 + 4 + 4 + 2;
+        if (count == 0 || count > budget.claims || count > (bytes.size() - in.position) / MinClaimSize) return {};
+        std::vector<GoldRosetteClaimProof> claims;
+        claims.reserve(count);
+        for (uint64_t i = 0; i < count; ++i) {
+            GoldRosetteClaimProof claim;
+            claim.request = uint256{in.digest()};
+            auto& proof = claim.evidence;
+            proof.inclusion.index = in.little(4);
+            proof.record_index = in.count();
+            const auto branches = in.count();
+            if (branches > MaximumBranch || branches > (bytes.size() - in.position) / 32) return {};
+            proof.inclusion.siblings.reserve(branches);
+            for (uint64_t sibling = 0; sibling < branches; ++sibling) proof.inclusion.siblings.push_back(in.digest());
+            proof.segment_bytes = ReadField(in, budget.segment_bytes);
+            proof.scientific_bytes = ReadField(in, budget.scientific_bytes);
+            if (claim.request.IsNull() || (!claims.empty() && !(claims.back().Order() < claim.Order()))) return {};
+            claims.push_back(std::move(claim));
+        }
+        if (in.position != bytes.size()) return {};
+        return claims;
+    } catch (const std::invalid_argument&) {
+        return {};
+    }
+}
+
+inline std::optional<CScript> BuildGoldRosetteOutput(
+    std::span<const GoldRosetteClaimProof> claims, GoldRosetteClaimBudget budget)
+{
+    const auto payload = EncodeGoldRosetteClaims(claims, budget);
+    if (!payload) return {};
+    const auto tag = rosette_wire::CoinbaseTag;
+    return CScript{} << OP_RETURN << Bytes{tag.begin(), tag.end()} << *payload;
+}
+
+// Empty is a valid coinbase without rosettes. Null means a malformed or repeated claim output.
+inline std::optional<std::vector<GoldRosetteClaimProof>> ReadGoldRosetteOutputs(
+    const CTransaction& coinbase, GoldRosetteClaimBudget budget)
+{
+    std::vector<GoldRosetteClaimProof> result;
+    if (!coinbase.IsCoinBase()) return {};
+    const auto tag = rosette_wire::CoinbaseTag;
+    for (const auto& output : coinbase.vout) {
+        const auto& script = output.scriptPubKey;
+        auto cursor = script.begin();
+        opcodetype op;
+        Bytes value;
+        if (script.empty() || script.front() != OP_RETURN || !script.GetOp(cursor, op) ||
+            !script.GetOp(cursor, op, value) || !std::ranges::equal(value, tag)) continue;
+        if (!result.empty() || output.nValue != 0 || script.size() > budget.payload_bytes + tag.size() + 8 ||
+            !script.GetOp(cursor, op, value) || cursor != script.end()) return {};
+        auto claims = DecodeGoldRosetteClaims(value, budget);
+        if (!claims || BuildGoldRosetteOutput(*claims, budget) != script) return {};
+        result = std::move(*claims);
+    }
+    return result;
+}
+
+inline std::optional<GoldRosetteClaim> VerifyGoldRosetteClaimProof(
+    const uint256& authenticated_request, const ScientificFactContext& context,
+    const GoldRosetteClaimProof& proof, const CScript& recipient)
+{
+    if (proof.request != authenticated_request) return {};
+    return VerifyGoldRosetteEvidence(context, proof.evidence, recipient);
+}
+}

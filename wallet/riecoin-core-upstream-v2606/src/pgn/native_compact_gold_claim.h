@@ -1,0 +1,155 @@
+// MIT. The winning Gold may publish its own report commitment before its audits.
+#pragma once
+
+#include "native_compact_gold_audit_batch.h"
+#include <pgn/native_gold_ticket_assignment.h>
+
+namespace pgn::core::compact_gold_audit {
+
+inline constexpr std::string_view GoldClaimTag{"PGN-GOLD-CLAIM-1"};
+
+inline constexpr std::string_view AssignedGoldClaimTag{"PGN-GOLD-CLAIM-2"};
+
+struct GoldClaimLease {
+    uint64_t deadline{};
+    CScript issuer;
+    std::array<unsigned char, 16> generation{};
+    std::vector<unsigned char> signature;
+};
+
+inline GoldClaimLease ReadGoldClaimLease(DataStream& stream, ScriptWorkBudget budget)
+{
+    GoldClaimLease lease;
+    stream >> lease.deadline;
+    lease.issuer = wire_detail::ReadScript(stream,budget.script_bytes);
+    stream >> lease.generation;
+    lease.signature = wire_detail::ReadBytes(stream,budget.signature_bytes);
+    return lease;
+}
+
+struct GoldClaim {
+    uint256 request;
+    uint64_t range{};
+    uint32_t round{};
+    CScript owner;
+    ReportCommitmentProof proof;
+    std::optional<GoldClaimLease> lease;
+};
+
+inline void WriteGoldClaimLease(DataStream& stream, const GoldClaimLease& lease)
+{
+    stream << lease.deadline << lease.issuer << lease.generation << lease.signature;
+}
+
+inline bool VerifyAssignedGoldClaim(const GoldClaim& claim,
+    const audit_opening_candidate::VerifiedTicketLanes& plan, ScriptWorkBudget budget)
+{
+    if (!claim.lease) return plan.Range(claim.owner,claim.round) == std::optional{claim.range};
+    const auto& lease = *claim.lease;
+    const GoldTicketAssignment assignment{claim.request,claim.range,lease.deadline,
+        claim.owner,lease.issuer,lease.generation};
+    return UsesGoldTestnet(plan.Chain()) &&
+        plan.Range(lease.issuer,claim.round) == std::optional{claim.range} &&
+        VerifyGoldTicketAssignment(plan.Chain(),plan.Anchor(),std::numeric_limits<uint64_t>::max(),
+            plan.Actors(),assignment,lease.signature,budget);
+}
+
+inline bool ValidGoldClaimShape(const GoldClaim& claim, ScriptWorkBudget budget)
+{
+    return !claim.request.IsNull() && !claim.owner.empty() && !claim.owner.IsUnspendable() &&
+        claim.owner.size() <= budget.script_bytes && wire_detail::ReportProofShape(claim.proof,budget);
+}
+
+inline std::optional<CScript> BuildGoldClaimScript(const GoldClaim& claim, WireBudget budget)
+{
+    if (!ValidGoldClaimShape(claim,budget.scripts)) return {};
+    DataStream stream;
+    stream << claim.request << claim.range << claim.round << claim.owner;
+    wire_detail::WriteReportProof(stream,claim.proof);
+    if (claim.lease) {
+        const auto& lease = *claim.lease;
+        if (lease.issuer.empty() || lease.issuer.size() > budget.scripts.script_bytes ||
+            lease.signature.empty() || lease.signature.size() > budget.scripts.signature_bytes) return {};
+        WriteGoldClaimLease(stream,lease);
+    }
+    if (stream.size() > budget.payload_bytes) return {};
+    const auto* data = reinterpret_cast<const uint8_t*>(stream.data());
+    const auto tag = claim.lease ? AssignedGoldClaimTag : GoldClaimTag;
+    return CScript{} << OP_RETURN << std::vector<uint8_t>{tag.begin(),tag.end()}
+                      << std::vector<uint8_t>{data,data+stream.size()};
+}
+
+inline bool HasGoldClaim(const CTransaction& coinbase)
+{
+    for (const auto& output : coinbase.vout) {
+        CScript::const_iterator cursor;
+        opcodetype op;
+        if (wire_detail::IsTag(output.scriptPubKey,cursor,op,GoldClaimTag) ||
+            wire_detail::IsTag(output.scriptPubKey,cursor,op,AssignedGoldClaimTag)) return true;
+    }
+    return false;
+}
+
+inline std::optional<GoldClaim> ReadGoldClaim(const CTransaction& coinbase, WireBudget budget)
+{
+    std::optional<GoldClaim> result;
+    for (const auto& output : coinbase.vout) {
+        const auto& script = output.scriptPubKey;
+        CScript::const_iterator cursor;
+        opcodetype op;
+        const bool assigned = wire_detail::IsTag(script,cursor,op,AssignedGoldClaimTag);
+        if (!assigned && !wire_detail::IsTag(script,cursor,op,GoldClaimTag)) continue;
+        const auto tag = assigned ? AssignedGoldClaimTag : GoldClaimTag;
+        if (result || output.nValue != 0 || op != tag.size() ||
+            (size_t(script.end()-cursor) > budget.payload_bytes &&
+             size_t(script.end()-cursor)-budget.payload_bytes > 5)) return {};
+        std::vector<uint8_t> payload;
+        if (!script.GetOp(cursor,op,payload) || cursor != script.end() || !CheckMinimalPush(payload,op) ||
+            payload.empty() || payload.size() > budget.payload_bytes) return {};
+        try {
+            DataStream stream{std::as_bytes(std::span{payload})};
+            GoldClaim claim;
+            stream >> claim.request >> claim.range >> claim.round;
+            claim.owner = wire_detail::ReadScript(stream,budget.scripts.script_bytes);
+            wire_detail::ReadReportProof(stream,claim.proof,budget.scripts);
+            if (assigned) claim.lease = ReadGoldClaimLease(stream,budget.scripts);
+            if (!stream.empty() || !ValidGoldClaimShape(claim,budget.scripts)) return {};
+            result = std::move(claim);
+        } catch (const std::ios_base::failure&) {
+            return {};
+        }
+    }
+    return result;
+}
+
+inline uint256 GoldPhysicalClaimKey(const uint256& chain, uint64_t range)
+{
+    HashWriter writer{TaggedHash("PGN/GOLD/PHYSICAL-RANGE-CLAIM/1")};
+    return (writer << chain << range).GetHash();
+}
+
+inline std::optional<uint64_t> GoldPhysicalRange(const RangePoolDefinition& domain, const Integer& start)
+{
+    if (domain.width <= 0 || start < domain.origin) return {};
+    const Integer offset = start-domain.origin;
+    if (offset % domain.width != 0) return {};
+    const Integer index = offset/domain.width;
+    if (index >= domain.slots || index > std::numeric_limits<uint64_t>::max()) return {};
+    return index.convert_to<uint64_t>();
+}
+
+inline bool VerifyGoldClaim(const GoldClaim& claim, const CCoinsView& view, const CBlockIndex& parent,
+    const audit_opening_candidate::VerifiedTicketLanes& plan, const ChainRangePolicy& policy,
+    const Hash& report_batch_root, ScriptWorkBudget budget)
+{
+    if (plan.Chain() != policy.Chain() || !ChainRangePolicyOnBranch(view,parent,policy) ||
+        int64_t(parent.nHeight)+1 > plan.LastReportHeight() ||
+        plan.RequestIdentity(claim.range) != claim.request ||
+        view.GetPgnFact(GoldPhysicalClaimKey(policy.Chain(),claim.range))) return false;
+    if (!VerifyAssignedGoldClaim(claim,plan,budget)) return false;
+    const ReportScope scope{ToHash(policy.Chain()),ToHash(claim.request)};
+    return VerifyReportCommitment(claim.proof,scope,report_batch_root,parent.GetBlockHash(),claim.owner,budget);
+}
+
+} // namespace pgn::core::compact_gold_audit
+

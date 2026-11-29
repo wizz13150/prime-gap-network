@@ -1,0 +1,522 @@
+"""Prepare and admit scoped Gold blocks through the native Core RPC."""
+
+from contextlib import closing
+from hashlib import sha256
+import json
+import sqlite3
+import struct
+from time import time
+
+from compact_gold_batches import CompactGoldBatches
+from compact_receipt_queue import CompactReceiptQueue
+from compact_gold_rosettes import CompactGoldRosettes
+from gold_audit_dialogue import serialize
+from gold_audit_proof import (ASSIGNED_CLAIM_TAG, CLAIM_TAG, GoldReport, MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES, RECEIPT_TAG,
+                              publication_receipt_budget)
+from gold_publication import MAX_PROOF_HEX, pushed_payload
+from horizon_gold_proof import canonical_hex, push
+from light_gateway import CoreObservationError, HeadChanged, InvalidScope, _hash, _validate_signature, _wire
+from ticket_intent import _id
+
+
+def witness_candidate(genesis, parent, timestamp, witness):
+    commitment = sha256(serialize(b"PGN_DETACHED_AUDIT_BLOCK_V1") +
+                        _id(genesis) + _id(parent) + witness).digest()
+    output = b"\x6a" + push(b"PGN-AUDIT-SETTLEMENT-1") + push(commitment)
+    coinbase = (struct.pack("<I", 2) + b"\x01" + bytes(32) + bytes([255]) * 4
+                + serialize(b"\x51\x51") + bytes([255]) * 4 + b"\x01"
+                + bytes(8) + serialize(output) + bytes(4))
+    root = sha256(sha256(coinbase).digest()).digest()
+    header = struct.pack("<i", 4) + _id(parent) + root + struct.pack("<q", timestamp) + bytes(36)
+    return (header + b"\x01" + coinbase).hex(), commitment.hex()
+
+
+def _compact_envelope(script, tag, maximum):
+    if type(script) is not str or not 0 < len(script) <= maximum:
+        raise InvalidScope("Expected a bounded compact Gold proof")
+    try:
+        raw = canonical_hex(script)
+        return pushed_payload(raw, tag)
+    except ValueError:
+        raise InvalidScope("Expected a canonical compact Gold proof") from None
+
+
+def _compact_claim(payload, request):
+    claim = payload["claim"]
+    wire = _claim_payload(claim)
+    if len(wire) < 32 or wire[:32] != _id(request):
+        raise InvalidScope("Compact Gold claim differs from the requested report")
+    return claim
+
+
+def _claim_payload(claim):
+    prefix = (bytes((106, len(ASSIGNED_CLAIM_TAG))) + ASSIGNED_CLAIM_TAG).hex()
+    tag = ASSIGNED_CLAIM_TAG if isinstance(claim, str) and claim.startswith(prefix) else CLAIM_TAG
+    return _compact_envelope(claim, tag, MAX_GOLD_CLAIM_HEX)
+
+
+class RecentGoldReports:
+    window_seconds = 600
+
+    def __init__(self, database, genesis, *, clock=time):
+        self.database = database
+        self.genesis = genesis
+        self.clock = clock
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_observation_start (
+                          genesis TEXT PRIMARY KEY, started INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_recent_reports (
+                          genesis TEXT NOT NULL, request_id TEXT NOT NULL, actor TEXT NOT NULL,
+                          received INTEGER NOT NULL, positions TEXT NOT NULL,
+                          PRIMARY KEY(genesis,request_id))""")
+            db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_recent_window
+                          ON compact_gold_recent_reports(genesis,received)""")
+            db.execute("INSERT OR IGNORE INTO compact_gold_observation_start VALUES (?,?)",
+                       (genesis, int(clock())))
+            self._prune(db, int(clock()))
+
+    def _prune(self, db, now):
+        db.execute("DELETE FROM compact_gold_recent_reports WHERE genesis=? AND received<=?",
+                   (self.genesis, now - self.window_seconds))
+
+    def record(self, db, request, positions, actor):
+        # Commit the observed work together with the signed report. Two
+        # gateways on the same Core can neither lose it at restart nor count it twice.
+        now = int(self.clock())
+        self._prune(db, now)
+        db.execute("INSERT INTO compact_gold_recent_reports VALUES (?,?,?,?,?)",
+                   (self.genesis, request, actor, now, str(positions)))
+
+    def snapshot(self):
+        now = int(self.clock())
+        try:
+            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+                db.execute("BEGIN")
+                started, = db.execute("SELECT started FROM compact_gold_observation_start WHERE genesis=?",
+                                      (self.genesis,)).fetchone()
+                rows = db.execute("""SELECT actor,positions FROM compact_gold_recent_reports
+                                     WHERE genesis=? AND received>? AND received<=?""",
+                                  (self.genesis, now - self.window_seconds, now)).fetchall()
+        except sqlite3.Error as error:
+            raise CoreObservationError("Recent signed Gold reports unavailable") from error
+        return {"scope": "gateway_signed_search_reports", "window_seconds": self.window_seconds,
+                "coverage_seconds": min(self.window_seconds, max(0, now - started)),
+                "reported_positions": str(sum(int(positions) for _, positions in rows)),
+                "reports": len(rows), "reporting_miners": len({actor for actor, _ in rows})}
+
+
+class PlannedGoldSettlement:
+    def __init__(self, gateway, database, approved_report_batch=None, *, plan_approvals=None, rosettes=False):
+        if approved_report_batch is not None and (
+                type(approved_report_batch) is not tuple or len(approved_report_batch) != 2
+                or not all(_hash(value) for value in approved_report_batch)):
+            raise ValueError("Expected an approved report plan and exact Gold parent")
+        self.gateway = gateway
+        self.database = database
+        self.approved_report_batch = approved_report_batch
+        self.plan_approvals = plan_approvals
+        self.recent_reports = RecentGoldReports(database, gateway.genesis) if gateway.archive_free_gold else None
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE IF NOT EXISTS genesis_gold_publications (
+                genesis TEXT NOT NULL, request_id TEXT NOT NULL, parent TEXT NOT NULL, root TEXT NOT NULL,
+                proof_hash TEXT, candidate_hash TEXT, candidate_block TEXT, candidate_height INTEGER, report_batch TEXT,
+                PRIMARY KEY(genesis, request_id, parent, root))""")
+            if not any(row[1] == "report_batch" for row in db.execute("PRAGMA table_info(genesis_gold_publications)")):
+                db.execute("ALTER TABLE genesis_gold_publications ADD COLUMN report_batch TEXT")
+            db.execute("""CREATE TABLE IF NOT EXISTS genesis_gold_batch_reports (
+                genesis TEXT NOT NULL, request_id TEXT NOT NULL, block_hash TEXT NOT NULL,
+                height INTEGER NOT NULL, PRIMARY KEY(genesis,request_id,block_hash))""")
+            if gateway.archive_free_gold:
+                db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_reports (
+                    genesis TEXT NOT NULL, request_id TEXT NOT NULL, plan_anchor TEXT NOT NULL,
+                    range_hex TEXT NOT NULL, round INTEGER NOT NULL, actor_script TEXT NOT NULL,
+                    count_root TEXT NOT NULL, scientific_root TEXT NOT NULL,
+                    parent TEXT NOT NULL, signature TEXT NOT NULL,
+                    PRIMARY KEY(genesis,request_id))""")
+                db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_assignments (
+                    genesis TEXT NOT NULL, request_id TEXT NOT NULL, proof TEXT NOT NULL,
+                    PRIMARY KEY(genesis,request_id))""")
+                if plan_approvals is not None:
+                    db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_plan_round
+                        ON compact_gold_reports(genesis,plan_anchor,round)""")
+        self.batches = CompactGoldBatches(gateway,database) if gateway.archive_free_gold else None
+        self.receipts = CompactReceiptQueue(gateway,database) if gateway.archive_free_gold else None
+        self.rosettes = CompactGoldRosettes(gateway,database) if rosettes else None
+
+    def plan_nears_exhaustion(self, anchor, first_late_round, rounds):
+        try:
+            with closing(sqlite3.connect(self.database, timeout=0.05)) as db:
+                return db.execute("""SELECT 1 FROM compact_gold_reports
+                    WHERE genesis=? AND plan_anchor=? AND round>=? AND round<? LIMIT 1""",
+                                  (self.gateway.genesis, anchor, first_late_round, rounds)).fetchone() is not None
+        except sqlite3.Error:
+            return False
+
+    def stage_report(self, payload):
+        scope = {"anchor", "actor_script", "round", "head_hash"}
+        g = self.gateway
+        fields = scope | {"count_root", "scientific_root", "signature"}
+        early = g.early_audit_challenges is not None
+        if early:
+            fields.add("early_ack")
+        if (type(payload) is not dict or not fields.issubset(payload) or set(payload) - fields - {"assigned_ticket"}
+                or any(not _hash(payload[key]) for key in ("count_root", "scientific_root"))):
+            raise InvalidScope("Expected signed compact report roots")
+        _validate_signature(payload["signature"])
+        if early:
+            _validate_signature(payload["early_ack"])
+        observation = g.planned_work({key: payload[key] for key in scope | {"assigned_ticket"} if key in payload})
+        work = observation["work"]
+        parent, signature = observation["head_hash"], payload["signature"]
+        actor = payload["actor_script"]
+        claim = GoldReport(g.genesis, work["request_id"], int(work["range"]), payload["round"], actor,
+                           payload["count_root"], payload["scientific_root"], payload.get("assigned_ticket"))
+        address = g._call("decodescript", [actor]).get("address")
+        _wire(isinstance(address, str) and bool(address), "compact Gold signer address")
+        if g._call("verifymessage", [address, signature, claim.challenge(parent)]) is not True:
+            raise InvalidScope("Compact report signature differs from its assigned owner and parent")
+        confirmed = self.batches.has_canonical(claim.request, observation)
+        g._ready_head(parent, "compact report staging")
+        if g.ticket_assignments is not None:
+            with closing(sqlite3.connect(self.database)) as db:
+                g.ticket_assignments.require_current(db, claim, early=early)
+        opening = g.early_audit_challenges.acknowledge(observation, claim, payload["early_ack"]) if early else None
+        key = g.genesis, claim.request
+        immutable = (payload["anchor"], f"{claim.range_number:016x}", claim.round_index, actor,
+                     claim.count_root, claim.scientific_root)
+        try:
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                if g.ticket_assignments is not None:
+                    g.ticket_assignments.require_current(db, claim, early=early)
+                stored = db.execute("""SELECT plan_anchor,range_hex,round,actor_script,count_root,scientific_root
+                                       FROM compact_gold_reports WHERE genesis=? AND request_id=?""", key).fetchone()
+                if stored is not None and stored != immutable:
+                    raise InvalidScope("This ticket already has a different committed report")
+                prior_assignment = db.execute("SELECT proof FROM compact_gold_assignments WHERE genesis=? AND request_id=?",
+                                              key).fetchone()
+                if stored is not None and (prior_assignment[0] if prior_assignment else None) != claim.assigned_ticket:
+                    raise InvalidScope("This report belongs to an earlier ticket assignment")
+                if stored is None:
+                    db.execute("INSERT INTO compact_gold_reports VALUES (?,?,?,?,?,?,?,?,?,?)",
+                               (*key,*immutable,parent,signature))
+                    if claim.assigned_ticket is not None:
+                        db.execute("INSERT INTO compact_gold_assignments VALUES (?,?,?)", (*key,claim.assigned_ticket))
+                    self.recent_reports.record(db, claim.request, int(work["end"]) - int(work["start"]), actor)
+                elif not confirmed:
+                    db.execute("""UPDATE compact_gold_reports SET parent=?,signature=?
+                                  WHERE genesis=? AND request_id=? AND parent<>?""",
+                               (parent,signature,*key,parent))
+                if g.ticket_assignments is not None:
+                    g.ticket_assignments.mark_submitted(db, *key)
+        except sqlite3.Error as error:
+            raise CoreObservationError("Compact report staging unavailable") from error
+        result = {**observation, "report_staged": True, "count_root": claim.count_root,
+                  "scientific_root": claim.scientific_root, "report_included": confirmed}
+        if opening is not None:
+            result["early_audit"] = opening
+            if stored is None:
+                self.batches.early_reports_changed()
+        return result
+
+    def prepare(self, payload):
+        if type(payload) is dict and "claim" in payload:
+            if not self.gateway.archive_free_gold:
+                raise InvalidScope("This gateway does not accept compact Gold claims")
+            return self.prepare_compact(payload)
+        if self.gateway.archive_free_gold:
+            raise InvalidScope("A signed compact Gold report is required")
+        if (type(payload) is not dict or set(payload) != {"head_hash", "request_id"}
+                or any(not _hash(value) for value in payload.values())):
+            raise InvalidScope("Expected an exact Gold request and parent")
+        g = self.gateway
+        parent, request = payload["head_hash"], payload["request_id"]
+        head = g._ready_head(parent, "Gold scientific work")
+        header = g._call("getblockheader", [parent])
+        signing = g.audit_queue.ready_batch(request, head)
+        requests = list(signing)
+        for group in (requests, [request]) if len(requests) > 1 else (requests,):
+            witness = g.audit_queue.witness(group, parent, head["head_height"], g.initial_plan,
+                                             signing_by_request=signing)
+            candidate, root = witness_candidate(g.genesis, parent, header["time"] + 1, witness)
+            retained = g._call("pgnpreviewauditcandidate", [candidate, witness.hex(), "retain"])
+            if retained.get("status") == "retained" and retained.get("parent") == parent:
+                break
+        else:
+            raise InvalidScope("No native verified Gold audit settlement is ready")
+        work = g._call("getpgnscientificwork", [request, "0" * 64, root])
+        _wire(type(work) is dict and work.get("schema") == "PGN_NATIVE_SCIENTIFIC_WORK1"
+              and work.get("parent") == parent and work.get("request_id") == request
+              and work.get("genesis") == g.genesis and work.get("accepted") is False, "native Gold scientific work")
+        retained_batch = None
+        if self.approved_report_batch is not None and self.approved_report_batch[1] == parent:
+            batch = g.prepare_report_batch(self.approved_report_batch[0], parent, exclude_requests=group)
+            if batch is not None:
+                retained_batch = json.dumps({**batch, "witness": batch["witness"].hex()}, separators=(",", ":"))
+        g._ready_head(parent, "Gold scientific work")
+        try:
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.execute("""INSERT OR IGNORE INTO genesis_gold_publications (genesis,request_id,parent,root,report_batch)
+                              VALUES (?,?,?,?,?)""", (g.genesis, request, parent, root, retained_batch))
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold publication storage unavailable") from error
+        return {"schema": "PGN_LIGHT_GOLD_WORK_V1", **head, "commitment": root, "work": work,
+                "settlement_count": len(group)}
+
+    def prepare_compact(self, payload):
+        identities = {"head_hash", "request_id", "commitment", "scientific_root"}
+        if set(payload) != identities | {"claim"} or any(not _hash(payload[key]) for key in identities):
+            raise InvalidScope("Expected a scoped and signed compact Gold report")
+        parent, request, root, scientific_root = (payload[key] for key in
+                                                  ("head_hash", "request_id", "commitment", "scientific_root"))
+        claim = _compact_claim(payload, request)
+        g = self.gateway
+        head = g._ready_head(parent, "compact Gold work")
+        self.batches.require((g.genesis,parent,request), root)
+        work = g._call("getpgnscientificwork", [request, scientific_root, None, claim, root])
+        _wire(type(work) is dict and work.get("schema") == "PGN_NATIVE_SCIENTIFIC_WORK1"
+              and work.get("parent") == parent and work.get("request_id") == request
+              and work.get("genesis") == g.genesis and work.get("accepted") is False
+              and work.get("report_root") == scientific_root
+              and work.get("height") == head["head_height"] + 1, "native compact Gold work")
+        g._ready_head(parent, "compact Gold work")
+        try:
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.execute("""INSERT OR IGNORE INTO genesis_gold_publications (genesis,request_id,parent,root)
+                              VALUES (?,?,?,?)""", (g.genesis, request, parent, root))
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold publication storage unavailable") from error
+        return {"schema": "PGN_LIGHT_GOLD_WORK_V1", **head, "commitment": root, "work": work,
+                "settlement_count": 0}
+
+    def submit(self, payload):
+        names = {"head_hash", "request_id", "commitment", "proof"}
+        compact = type(payload) is dict and "claim" in payload
+        if compact != self.gateway.archive_free_gold:
+            raise InvalidScope("Wrong Gold proof format for the selected network")
+        allowed = names | {"claim", "audit_receipts"} if compact else names
+        if (type(payload) is not dict or set(payload) != allowed
+                or any(not _hash(payload[key]) for key in names - {"proof"})
+                or type(payload["proof"]) is not str or not 0 < len(payload["proof"]) <= MAX_PROOF_HEX):
+            raise InvalidScope("Expected a bounded scoped signed Gold proof")
+        request, parent, root, proof = (payload[k] for k in ("request_id", "head_hash", "commitment", "proof"))
+        try:
+            raw = canonical_hex(proof)
+            if not pushed_payload(raw, b"PGNPROOF-UNAPPROVED-1").startswith(b"PGN/SCIENCE-BLOCK/1\0" + _id(request)):
+                raise ValueError("Gold proof covers a different report")
+        except ValueError:
+            raise InvalidScope("Expected a native proof for the reserved Gold report") from None
+        g = self.gateway
+        claim = audits = None
+        if compact:
+            claim = _compact_claim(payload, request)
+            self.batches.require((g.genesis,parent,request),root)
+            audits = payload["audit_receipts"]
+            if audits is not None:
+                _compact_envelope(audits, RECEIPT_TAG, 2 * MAX_GOLD_SCRIPT_BYTES)
+        digest = (sha256(serialize(raw) + serialize(bytes.fromhex(claim)) +
+                         serialize(bytes.fromhex(audits) if audits else b"")).hexdigest()
+                  if compact else sha256(raw).hexdigest())
+        key = g.genesis, request, parent, root
+        read = """SELECT proof_hash,candidate_hash,candidate_block,candidate_height,report_batch FROM genesis_gold_publications
+                  WHERE genesis=? AND request_id=? AND parent=? AND root=?"""
+        try:
+            with closing(sqlite3.connect(self.database)) as db:
+                stored = db.execute(read, key).fetchone()
+            if stored is None:
+                raise InvalidScope("Unknown prepared Gold publication")
+            if stored[0] is not None and stored[0] != digest:
+                raise InvalidScope("Gold publication already holds a different proof")
+            retry_after_reorg = (compact and stored[0] is not None and stored[2] is None
+                                 and g._head()["head_hash"] == parent)
+            if stored[0] is None or retry_after_reorg:
+                head = g._ready_head(parent, "Gold publication")
+                if compact:
+                    budget = publication_receipt_budget(proof, claim)
+                    successor = ()
+                    if self.plan_approvals is not None:
+                        claim_payload = _claim_payload(claim)
+                        proposed = self.plan_approvals.scripts_for(head, claim_payload, self.plan_nears_exhaustion)
+                        # Two extra outputs plus the native commitment output.
+                        successor_bytes = sum(map(len, proposed)) + 128
+                        if proposed and successor_bytes <= budget:
+                            successor = tuple(script.hex() for script in proposed)
+                            budget -= successor_bytes
+                    if audits is not None and len(audits) // 2 > budget:
+                        # Keep all valid receipts from a retained legacy intent.
+                        # Its original digest still keys retries of this candidate.
+                        self.receipts.stage({"head_hash": parent, "receipt": audits})
+                        audits = self.receipts.collect({"head_hash": parent, "winner": request,
+                                                        "max_bytes": budget})["receipt"] if budget else None
+                    parameters = [proof, None, None, None, claim, root, audits, *successor]
+                    rosette_script = None
+                    if self.rosettes is not None:
+                        rosette_budget = budget - (len(audits) // 2 if audits else 0)
+                        try:
+                            rosette_script = self.rosettes.for_block(parent, rosette_budget)
+                        except CoreObservationError:
+                            # A relay fault leaves its claims queued for a later Gold.
+                            rosette_script = None
+                        if rosette_script is not None:
+                            parameters = [proof, None, None, None, claim, root, audits,
+                                          *(successor or (None,None)), rosette_script]
+                    if g.early_audit_challenges is not None:
+                        other = (len(audits) // 2 if audits else 0) + (len(rosette_script) // 2 if rosette_script else 0)
+                        witness_budget = 4 * (budget - other) - 9
+                        witness = (g.early_audit_challenges.collect(head, request, witness_budget)
+                                   if witness_budget > 0 else None)
+                        if witness is not None:
+                            parameters.extend([None] * (10 - len(parameters)))
+                            parameters.append(witness)
+                elif stored[4] is not None:
+                    parameters = [proof, root, None, json.loads(stored[4])["commitment"]]
+                else:
+                    parameters = [proof, root]
+                template = g._call("getpgnscientifictemplate", parameters)
+                _wire(type(template) is dict and template.get("work_verified") is True
+                      and template.get("accepted") is False and template.get("parent") == parent
+                      and template.get("height") == head["head_height"] + 1 and _hash(template.get("hash"))
+                      and type(template.get("block")) is str, "native signed Gold template")
+                with closing(sqlite3.connect(self.database)) as db, db:
+                    db.execute("""UPDATE genesis_gold_publications
+                                  SET proof_hash=?,candidate_hash=?,candidate_block=?,candidate_height=?
+                                  WHERE genesis=? AND request_id=? AND parent=? AND root=?
+                                  AND (proof_hash IS NULL OR (proof_hash=? AND candidate_block IS NULL))""",
+                               (digest, template["hash"], template["block"], template["height"], *key, digest))
+                    stored = db.execute(read, key).fetchone()
+                if stored[0] != digest:
+                    raise InvalidScope("Gold publication already holds a different proof")
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold publication storage unavailable") from error
+        _, block_hash, block, height, retained_batch = stored
+        head = g._head()
+        if not self.included(head, height, block_hash):
+            if head["head_hash"] != parent or not head["ready"]:
+                raise HeadChanged("The reserved Gold parent moved before admission")
+            if block is None:
+                raise HeadChanged("Gold was removed while confirming the submission")
+            decision = g._call("submitblock", [block])
+            head = g._head()
+            if not self.included(head, height, block_hash):
+                if decision is not None:
+                    raise InvalidScope("Core refused the signed Gold candidate")
+                raise CoreObservationError("Gold inclusion is still unconfirmed")
+        if compact:
+            # Leave only the receipt identifiers for idempotent retries.
+            try:
+                with closing(sqlite3.connect(self.database)) as db, db:
+                    self.batches.accept(db,(g.genesis,parent,request),root,block_hash,height)
+                    db.execute("""UPDATE genesis_gold_publications SET candidate_block=NULL
+                                  WHERE genesis=? AND request_id=? AND parent=? AND root=?""", key)
+            except sqlite3.Error as error:
+                raise CoreObservationError("Could not clear accepted compact Gold bytes") from error
+            if audits is not None:
+                self.receipts.settled(head["head_hash"])
+        elif retained_batch is not None:
+            batch = json.loads(retained_batch)
+            plan = g.initial_plan if batch["anchor"] == g.genesis else ""
+            verified = g._call("pgnpreviewticketlane", [batch["anchor"], plan, batch["signer"], batch["round"],
+                           None, None, batch["witness"], block_hash, None, True, head["head_hash"]])
+            _wire(type(verified) is dict and verified.get("batch_anchor_verified") is True
+                  and verified.get("batch_count") == batch["count"], "retained Gold report batch")
+            requests = verified.get("batch_requests")
+            if batch["anchor"] == g.genesis and requests is not None:
+                _wire(type(requests) is list and len(requests) == batch["count"]
+                      and all(_hash(request) for request in requests)
+                      and len(set(requests)) == len(requests), "authenticated Gold batch requests")
+                self.index_batch(block_hash, height, requests)
+        return {"schema": "PGN_LIGHT_GOLD_SUBMIT_V1", **head, "request_id": request, "block": block_hash,
+                "height": height, "parent": parent, "accepted": True}
+
+    def index_batch(self, block_hash, height, requests):
+        try:
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.executemany("""INSERT OR IGNORE INTO genesis_gold_batch_reports
+                    (genesis,request_id,block_hash,height) VALUES (?,?,?,?)""",
+                    ((self.gateway.genesis, request, block_hash, height) for request in requests))
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report batch index unavailable") from error
+
+    def recheck_quote(self, head, request, report, batch_anchor):
+        g = self.gateway
+        owner,root,ticket,_,round_index,_=report
+        quote = g.planned_work(dict(anchor=g.genesis,actor_script=owner,round=round_index,
+            head_hash=head["head_hash"],batch_anchor=batch_anchor,engine_contract=True))["work"]
+        _wire(quote.get("request_id")==request and quote.get("ticket_id")==ticket
+              and quote.get("committed_report_root")==root, "exact Gold recheck report")
+        return quote.get("self_recheck_permitted") is True and _hash(quote.get("audit_seed"))
+
+    def verify_recheck(self, head, request, batch_anchor):
+        g = self.gateway
+        try:
+            with closing(sqlite3.connect(self.database)) as db:
+                accepted = g.audit_queue.recheck_scope(db,request,head["head_hash"])
+                if accepted is not None:
+                    if accepted != batch_anchor:
+                        raise InvalidScope("Gold audit cannot switch its signed batch")
+                    # This scope was persisted only after Core verified the
+                    # batch at this exact predecessor and the owner signed.
+                    return
+                report = g.audit_queue.report(db,request)
+                row = db.execute("""SELECT height FROM genesis_gold_batch_reports
+                      WHERE genesis=? AND request_id=? AND block_hash=?""",
+                    (g.genesis,request,batch_anchor)).fetchone()
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report batch index unavailable") from error
+        if (row is None or not 0 < row[0] < head["head_height"]
+                or g._call("getblockhash",[row[0]]) != batch_anchor
+                or not self.recheck_quote(head,request,report,batch_anchor)):
+            raise InvalidScope("The Gold recheck requires a verified batch and later seed")
+
+    def recheck_work(self, actor, head, after):
+        """Find an owner assignment backed by a confirmed report and a later seed."""
+        g = self.gateway
+        cursor = ("" if after is None else f"{after:016x}", 1 << 31, "")
+        canonical = {}
+        try:
+            while True:
+                with closing(sqlite3.connect(self.database)) as db:
+                    page = db.execute("""SELECT r.request_id,r.ticket_id,r.range_hex,r.actor_script,r.round,
+                                r.report_root,r.signature,b.block_hash,b.height,s.batch_anchor
+                            FROM planned_reports r JOIN genesis_gold_batch_reports b USING(genesis,request_id)
+                            LEFT JOIN genesis_audit_rechecks s ON s.genesis=r.genesis AND s.request_id=r.request_id
+                                AND s.parent=?
+                            WHERE r.genesis=? AND r.anchor=? AND r.actor_script=?
+                                AND (r.range_hex,b.height,b.block_hash) > (?,?,?)
+                                AND b.height<? AND (s.batch_anchor=b.block_hash OR (s.batch_anchor IS NULL
+                                  AND NOT EXISTS (SELECT 1 FROM genesis_audit_nonces n
+                                    WHERE n.genesis=r.genesis AND n.request_id=r.request_id)))
+                            ORDER BY r.range_hex,b.height,b.block_hash LIMIT 32""",
+                        (head["head_hash"],g.genesis,g.genesis,actor,*cursor,head["head_height"])).fetchall()
+                if not page:
+                    return None
+                cursor = (page[-1][2],page[-1][8],page[-1][7])
+                settled = g.audit_queue.settled_requests(list(dict.fromkeys(row[0] for row in page)),
+                                                        head["head_hash"])
+                for request,ticket,number,owner,round_index,root,signature,anchor,height,bound in page:
+                    if request in settled:
+                        continue
+                    if height not in canonical:
+                        canonical[height] = g._call("getblockhash",[height])
+                    if canonical[height] != anchor:
+                        continue
+                    with closing(sqlite3.connect(self.database)) as db:
+                        phases = set(db.execute("""SELECT phase,slot FROM genesis_audit_dialogue
+                            WHERE genesis=? AND request_id=? AND parent=?""",
+                            (g.genesis,request,head["head_hash"])))
+                    phase = "reveal" if ("release",0) in phases else "commit"
+                    slot = next((i for i in (0,1) if (phase,i) not in phases),None)
+                    if slot is None:
+                        continue
+                    if bound!=anchor and not self.recheck_quote(
+                            head,request,(owner,root,ticket,number,round_index,signature),anchor):
+                        continue
+                    return dict(request_id=request,ticket_id=ticket,range=str(int(number,16)),owner=owner,
+                                round=round_index,report_root=root,report_signature=signature,slot=slot,
+                                batch_anchor=anchor,nonce=None,quotes=None)
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report batch index unavailable") from error
+
+    def included(self, head, height, block_hash):
+        return head["head_height"] >= height and self.gateway._call("getblockhash", [height]) == block_hash

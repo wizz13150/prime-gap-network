@@ -1,0 +1,501 @@
+"""Keep searchable report proofs only while Gold coordination is active."""
+
+from contextlib import closing
+from functools import lru_cache
+from itertools import islice
+import json
+import sqlite3
+from threading import Lock
+from time import monotonic
+
+from genesis_audit_queue import exact_audit_states, settled_audit_requests
+from gold_audit_proof import GoldReport, MAX_GOLD_CLAIM_HEX, MAX_REPORT_BATCH, ReportBatch
+from horizon_gold_proof import canonical_hex
+from light_gateway import CoreObservationError, InvalidScope, _hash, _uint, _wire
+
+
+MAX_CACHED_SETTLED = 65_536
+
+
+class CompactGoldBatches:
+    def __init__(self, gateway, database):
+        self.gateway, self.database = gateway, database
+        self._pending_lock = Lock()
+        self._pending_projection = None
+        self._early_projection = None
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_batches (
+                genesis TEXT NOT NULL, parent TEXT NOT NULL, winner TEXT NOT NULL, root TEXT NOT NULL,
+                block TEXT, height INTEGER, PRIMARY KEY(genesis,parent,winner))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_batch_members (
+                genesis TEXT NOT NULL, parent TEXT NOT NULL, winner TEXT NOT NULL, request_id TEXT NOT NULL,
+                position INTEGER NOT NULL, path TEXT NOT NULL, signature TEXT NOT NULL,
+                PRIMARY KEY(genesis,parent,winner,request_id))""")
+            db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_report_inclusion
+                ON compact_gold_batch_members(genesis,request_id)""")
+            db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_batch_height
+                ON compact_gold_batches(genesis,height) WHERE height IS NOT NULL""")
+            db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_ready_reports
+                ON compact_gold_reports(genesis,parent,range_hex)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_batch_revision (
+                genesis TEXT PRIMARY KEY, revision INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_batch_changes (
+                genesis TEXT PRIMARY KEY, revision INTEGER NOT NULL, changed_height INTEGER)""")
+            # A second gateway can index an accepted batch after Core reaches
+            # the tip. Invalidate both readers, including during rolling upgrades.
+            db.execute("""CREATE TRIGGER IF NOT EXISTS compact_gold_batch_index_changed
+                AFTER UPDATE OF block,height ON compact_gold_batches
+                WHEN OLD.block IS NOT NEW.block OR OLD.height IS NOT NEW.height
+                BEGIN
+                    INSERT INTO compact_gold_batch_revision VALUES (NEW.genesis,1)
+                    ON CONFLICT(genesis) DO UPDATE SET revision=revision+1;
+                END""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS compact_gold_batch_change_height
+                AFTER UPDATE OF block,height ON compact_gold_batches
+                WHEN OLD.block IS NOT NEW.block OR OLD.height IS NOT NEW.height
+                BEGIN
+                    INSERT INTO compact_gold_batch_changes VALUES (NEW.genesis,1,
+                        min(COALESCE(OLD.height,NEW.height),COALESCE(NEW.height,OLD.height)))
+                    ON CONFLICT(genesis) DO UPDATE SET revision=revision+1,changed_height=excluded.changed_height;
+                END""")
+
+    def prepare(self, payload):
+        if type(payload) is not dict or payload.keys() != {"head_hash", "request_id"} or not all(map(_hash, payload.values())):
+            raise InvalidScope("Expected a Gold winner and exact parent")
+        g = self.gateway
+        parent, winner = payload["head_hash"], payload["request_id"]
+        head = g._ready_head(parent, "Gold report batch")
+        key = g.genesis,parent,winner
+        try:
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                batch = self._find(db, key)
+                if batch is None:
+                    batch_owner = winner
+                    root = self._create(db, key)
+                else:
+                    batch_owner, root = batch
+                position,path = db.execute("""SELECT position,path FROM compact_gold_batch_members
+                                              WHERE genesis=? AND parent=? AND winner=? AND request_id=?""",
+                                           (g.genesis,parent,batch_owner,winner)).fetchone()
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report batch unavailable") from error
+        g._ready_head(parent, "Gold report batch")
+        return {"schema": "PGN_LIGHT_COMPACT_BATCH_V1", **head, "request_id": winner,
+                "commitment": root, "position": position, "path": json.loads(path)}
+
+    def _create(self, db, key):
+        genesis,parent,winner=key
+        def report(row):
+            request,number,round_index,actor,count,science,_ = row
+            return GoldReport(genesis,request,int(number,16),round_index,actor,count,science)
+
+        fields = "request_id,range_hex,round,actor_script,count_root,scientific_root,signature"
+        selected = db.execute(f"""SELECT {fields} FROM compact_gold_reports
+                                 WHERE genesis=? AND parent=? AND request_id=?""", key).fetchone()
+        if selected is None:
+            raise InvalidScope("Stage the signed winning report on the exact Gold parent")
+        # Contenders covered by the shared snapshot reuse it. A winner that
+        # arrives after that snapshot may still publish its own report.
+        frozen = db.execute("SELECT 1 FROM compact_gold_batches WHERE genesis=? AND parent=? LIMIT 1",
+                            (genesis,parent)).fetchone()
+        early = getattr(self.gateway, "early_audit_challenges", None) is not None
+        others = [] if frozen or early else db.execute(f"""SELECT {fields} FROM compact_gold_reports r
+                                WHERE r.genesis=? AND r.parent=? AND r.request_id<>?
+                                ORDER BY r.range_hex,r.request_id LIMIT ?""", (*key,MAX_REPORT_BATCH-1)).fetchall()
+        candidates = [selected, *others]
+        batch = ReportBatch(report(row) for row in candidates)
+        db.execute("INSERT INTO compact_gold_batches(genesis,parent,winner,root) VALUES (?,?,?,?)", (*key,batch.root))
+        paths = ((*key,row[0],position,json.dumps(path,separators=(",", ":")),row[-1])
+                 for row in candidates for position,path in (batch.path_for(row[0]),))
+        db.executemany("INSERT INTO compact_gold_batch_members VALUES (?,?,?,?,?,?,?)", paths)
+        return batch.root
+
+    @staticmethod
+    def _find(db, key):
+        return db.execute("""SELECT b.winner,b.root FROM compact_gold_batch_members m
+                             JOIN compact_gold_batches b USING(genesis,parent,winner)
+                             WHERE m.genesis=? AND m.parent=? AND m.request_id=?
+                             ORDER BY b.winner LIMIT 1""", key).fetchone()
+
+    def require(self, key, root):
+        try:
+            with closing(sqlite3.connect(self.database)) as db:
+                batch = self._find(db, key)
+                if batch is None or batch[1] != root:
+                    raise InvalidScope("Gold claim does not match the prepared report batch")
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report batch unavailable") from error
+
+    def accept(self, db, key, root, block, height):
+        genesis,parent,_ = key
+        batch = self._find(db, key)
+        if batch is None or batch[1] != root:
+            raise CoreObservationError("Accepted Gold is missing its active report batch")
+        result = db.execute("""UPDATE compact_gold_batches SET block=?,height=?
+                               WHERE genesis=? AND parent=? AND winner=? AND root=?""",
+                            (block,height,genesis,parent,batch[0],root))
+        if result.rowcount != 1:
+            raise CoreObservationError("Accepted Gold is missing its active report batch")
+
+    def has_canonical(self, request, head):
+        g = self.gateway
+        try:
+            with closing(sqlite3.connect(self.database)) as db:
+                entries = db.execute("""SELECT b.block,b.height FROM compact_gold_batch_members m
+                                       JOIN compact_gold_batches b USING(genesis,parent,winner)
+                                       WHERE m.genesis=? AND m.request_id=? AND b.block IS NOT NULL AND b.height<=?
+                                       ORDER BY b.height DESC""", (g.genesis,request,head["head_height"])).fetchall()
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report inclusion unavailable") from error
+        return any(g._call("getblockhash",[height]) == block for block,height in entries)
+
+    def pending_work(self, head, request_id=None, *, newest_first=False):
+        """Read unsettled reports at the relay's exact canonical tip."""
+        broker = getattr(self.gateway, "early_audit_challenges", None)
+        if broker is not None:
+            with self._pending_lock:
+                rows = self._early_pending_at(head, broker.store)
+                selected = rows if request_id is None else [row for row in rows if row[2].request == request_id]
+                if newest_first:
+                    selected = sorted(selected, key=lambda row: row[4], reverse=True)
+                return len(selected), [row[:4] for row in selected]
+        if request_id is not None:
+            return self._pending_work(head, request_id)
+        with self._pending_lock:
+            count, rows = self._pending_work(head, None)
+            return count, sorted(rows, key=lambda row: row[1], reverse=True) if newest_first else rows
+
+    def early_reports_changed(self):
+        with self._pending_lock:
+            self._early_projection = None
+
+    def _early_pending_at(self, head, store):
+        g = self.gateway
+        tip = head["head_hash"]
+        cached = self._early_projection
+        if cached is not None and cached[0] == tip and monotonic() < cached[1]:
+            return cached[2]
+        try:
+            pending = {request: (anchor, owner, identity, bool(ready))
+                       for anchor, request, owner, identity, ready in store.active_reports(g.genesis)}
+            rows = []
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.execute("BEGIN")
+                requests = list(pending)
+                for first in range(0, len(requests), 100):
+                    group = requests[first:first + 100]
+                    rows.extend(db.execute("""SELECT request_id,range_hex,round,actor_script,count_root,scientific_root,rowid
+                        FROM compact_gold_reports WHERE genesis=? AND request_id IN (""" + ",".join("?" for _ in group)
+                        + ")", (g.genesis, *group)).fetchall())
+            settled = {}
+            for first in range(0, len(requests), 100):
+                states = exact_audit_states(g._call, requests[first:first + 100], tip)
+                settled.update((row["request_id"], row) for row in states if row["audited"])
+            branch = {}
+            active = []
+            for request, number, round_index, owner, count, science, arrival in rows:
+                if request in settled:
+                    continue
+                anchor, pledged_owner, identity, ready = pending[request]
+                report = GoldReport(g.genesis, request, int(number, 16), round_index, owner, count, science)
+                if owner != pledged_owner or report.identity[::-1].hex() != identity:
+                    continue
+                if anchor not in branch:
+                    header = g._call("getblockheader", [anchor])
+                    _wire(type(header) is dict and header.get("hash") == anchor
+                          and type(header.get("confirmations")) is int
+                          and _uint(header.get("height"), 1 << 31), "early audit anchor")
+                    branch[anchor] = header["height"] if header["confirmations"] > 0 else None
+                height = branch[anchor]
+                if height is not None:
+                    active.append((anchor, height, report, ready, arrival))
+        except (sqlite3.Error, ValueError) as error:
+            raise CoreObservationError("Early audit backlog unavailable") from error
+        g._ready_head(tip, "early audit projection")
+        for request, observed in settled.items():
+            anchor, owner, identity, _ = pending[request]
+            if (observed.get("certified_report") == identity and observed.get("challenge_anchor") == anchor
+                    and observed.get("certified_owner") == owner and _hash(observed.get("settlement_block"))):
+                g.retire_early_audit(request, identity, anchor, owner)
+        active.sort(key=lambda row: (row[1], row[2].range_number))
+        self._early_projection = tip, monotonic() + 1, active
+        return active
+
+    def retire_early_metadata(self, scope):
+        try:
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.execute("PRAGMA secure_delete=ON")
+                db.execute("""DELETE FROM compact_gold_reports AS r
+                    WHERE genesis=? AND request_id=? AND actor_script=?
+                    AND NOT EXISTS (SELECT 1 FROM compact_gold_batch_members m
+                                    WHERE m.genesis=r.genesis AND m.request_id=r.request_id)""",
+                           (scope.chain, scope.request, scope.owner))
+        except sqlite3.Error as error:
+            raise CoreObservationError("Could not retire confirmed report metadata") from error
+
+    def _pending_work(self, head, request_id):
+        g = self.gateway
+        cached = self._pending_projection if request_id is None else None
+        tip = head["head_hash"]
+        prior = incremental = None
+        if cached is not None:
+            (old_tip, old_revision, old_changes), old_projection, old_height, old_proof = cached
+            if old_tip == tip or (old_height < head["head_height"]
+                    and g._call("getblockhash",[old_height]) == old_tip):
+                prior = old_proof
+        try:
+            with closing(sqlite3.connect(self.database,timeout=0.1)) as db:
+                db.execute("BEGIN")
+                projection = None
+                if request_id is None:
+                    revision, changes, changed_height = db.execute("""SELECT r.revision,COALESCE(c.revision,0),c.changed_height
+                        FROM compact_gold_batch_revision r LEFT JOIN compact_gold_batch_changes c USING(genesis)
+                        WHERE r.genesis=?""", (g.genesis,)).fetchone() or (0, 0, None)
+                    key = tip, revision, changes
+                    if cached is not None and cached[0] == key:
+                        projection = cached[1]
+                    elif prior is not None and ((revision, changes) == (old_revision, old_changes) or (
+                            revision == old_revision + 1 and changes == old_changes + 1
+                            and changed_height is not None and changed_height >= old_height)):
+                        # A later root may cover an already counted request.
+                        # Rebuild in that case to preserve exact deduplication.
+                        overlaps = db.execute("""SELECT 1 FROM compact_gold_batches b
+                            JOIN compact_gold_batch_members m USING(genesis,parent,winner)
+                            JOIN compact_gold_batch_members earlier ON earlier.genesis=m.genesis
+                                AND earlier.request_id=m.request_id
+                            JOIN compact_gold_batches previous ON previous.genesis=earlier.genesis
+                                AND previous.parent=earlier.parent AND previous.winner=earlier.winner
+                            WHERE b.genesis=? AND b.height>=? AND b.height<? AND previous.height<?
+                            LIMIT 1""", (g.genesis,old_height,head["head_height"],old_height)).fetchone()
+                        if overlaps is None:
+                            incremental = old_projection
+                if projection is None:
+                    sql = """SELECT b.block,b.height,m.request_id,r.range_hex,r.round,
+                        r.actor_script,r.count_root,r.scientific_root FROM compact_gold_batches b
+                        JOIN compact_gold_batch_members m USING(genesis,parent,winner)
+                        JOIN compact_gold_reports r ON r.genesis=m.genesis AND r.request_id=m.request_id
+                        WHERE b.genesis=? AND b.height<?"""
+                    params = (g.genesis,head["head_height"])
+                    if request_id is not None:
+                        sql += " AND m.request_id=?"
+                        params += (request_id,)
+                    if incremental is not None:
+                        sql += " AND b.height>=?"
+                        params += (old_height,)
+                    entries = db.execute(sql+" ORDER BY b.height DESC,r.range_hex",params).fetchall()
+                ready = {request for request, in db.execute("""SELECT request_id FROM compact_gold_receipts
+                    WHERE genesis=? AND checked_head=?""",(g.genesis,head["head_hash"]))}
+        except sqlite3.Error as error:
+            raise CoreObservationError("Compact Gold backlog unavailable") from error
+        if projection is None:
+            projection, proof = self._build_pending_projection(entries,head,prior,incremental)
+            if request_id is None:
+                g._ready_head(head["head_hash"], "compact Gold audit projection")
+                self._pending_projection = key, projection, head["head_height"], proof
+        checked, pending = projection
+        return checked, [(block,height,report,report.request in ready) for block,height,report in pending]
+
+    def _build_pending_projection(self, entries, head, prior, incremental):
+        g = self.gateway
+        verified_blocks, verified_settled = prior if prior is not None else ({}, frozenset())
+        known_blocks, requests = {}, {}
+        for block,height,request,number,ordinal,owner,count,science in entries:
+            if height not in known_blocks:
+                known_blocks[height] = verified_blocks.get(height) or g._call("getblockhash",[height])
+            if known_blocks[height] == block and request not in requests:
+                requests[request] = (block, height, number, ordinal, owner, count, science)
+        carried = incremental[1] if incremental is not None else ()
+        waiting = sorted([request for request in requests if request not in verified_settled] +
+                         [report.request for _,_,report in carried])
+        settled = {request for request in requests if request in verified_settled}
+        for first in range(0,len(waiting),100):
+            settled.update(settled_audit_requests(g._call,waiting[first:first+100],head["head_hash"]))
+        pending = tuple(
+            (block, height, GoldReport(g.genesis,request,int(number,16),ordinal,owner,count,science))
+            for request, (block, height, number, ordinal, owner, count, science) in requests.items()
+            if request not in settled
+        ) + tuple(entry for entry in carried if entry[2].request not in settled)
+        if incremental is not None:
+            return (incremental[0]+len(requests), pending), prior
+        # The database returns the newest inclusions first. Only verified results
+        # on an ancestor of the current tip can survive a refresh.
+        recent = frozenset(islice((request for request in requests if request in settled), MAX_CACHED_SETTLED))
+        recent_blocks = dict(islice(known_blocks.items(), MAX_CACHED_SETTLED))
+        return (len(requests), pending), (recent_blocks, recent)
+
+    def backlog_snapshot(self, head):
+        return self.describe_backlog(*self.pending_work(head))
+
+    @staticmethod
+    def describe_backlog(checked, rows):
+        unsettled = sum(not ready for _,_,_,ready in rows)
+        return {"scope":"gateway_signed_reports","checked":checked,"unsettled":unsettled,
+                "complete":True,"pending_audits":2*unsettled}
+
+    def early_audit_assignment(self, head, job):
+        g = self.gateway
+        broker = g.early_audit_challenges
+        request, identity, anchor = job["request_id"], job["report_block"], job["seed_block"]
+        scope = broker.store.pending_scope(g.genesis, request)
+        if scope is None or scope.head != anchor or not broker.authorize(scope, head):
+            return None
+        if request in settled_audit_requests(g._call, [request], head["head_hash"]):
+            return None
+        try:
+            with closing(sqlite3.connect(self.database)) as db:
+                row = db.execute("""SELECT plan_anchor,range_hex,round,actor_script,count_root,scientific_root
+                    FROM compact_gold_reports WHERE genesis=? AND request_id=?""", (g.genesis, request)).fetchone()
+                grant = db.execute("SELECT proof FROM compact_gold_assignments WHERE genesis=? AND request_id=?",
+                                   (g.genesis,request)).fetchone()
+            if row is None:
+                return None
+            plan, number, round_index, owner, counts, science = row
+            report = GoldReport(g.genesis, request, int(number, 16), round_index, owner, counts, science)
+            if owner != scope.owner or report.identity[::-1].hex() != identity:
+                return None
+            nonce, signed_pledge = broker.store.receipt_context(scope, identity)
+        except (sqlite3.Error, ValueError) as error:
+            raise CoreObservationError("Early audit assignment unavailable") from error
+        header = g._call("getblockheader", [anchor])
+        if header.get("hash") != anchor or not _uint(header.get("height"), 1 << 31) or header["confirmations"] <= 0:
+            return None
+        work_request = dict(anchor=plan,actor_script=owner,round=round_index,head_hash=head["head_hash"],engine_contract=True)
+        if grant is not None:
+            work_request["assigned_ticket"] = grant[0]
+        work = g.planned_work(work_request,audit_assignment=True)["work"]
+        _wire(work.get("request_id") == request and work.get("range") == str(report.range_number)
+              and all(work.get(k) == job[k] for k in ("start", "end")), "canonical early audit range")
+        return dict(owner=owner, height=header["height"], range=str(report.range_number), round=round_index,
+                    count_root=counts, scientific_root=science,
+                    pledge=dict(anchor=anchor, challenger=scope.challenger, seal=scope.digest("SEAL", nonce),
+                                pledge=signed_pledge),
+                    opening=dict(anchor=anchor, challenger=scope.challenger, nonce=nonce, report=identity),
+                    work={**work, "ticket": work["ticket_id"]}, audit_centiles=4)
+
+    def _settlement(self, report, head):
+        g = self.gateway
+        request = report.request
+        rows = g._call("getpgnauditstate", [0,1,request,None,head["head_hash"]])
+        if not rows or rows[0].get("audited") is not True:
+            return None
+        row = rows[0]
+        jobs = row.get("jobs", [])
+        if (row.get("request_id") != request or row.get("details_root") != report.scientific_root or len(jobs) != 2
+                or {job.get("slot") for job in jobs} != {0,1}
+                or any(job.get("state") != "passed" for job in jobs)):
+            raise CoreObservationError("Compact audit settlement differs from its requested report")
+        heights = {job.get("passed_height") for job in jobs}
+        if len(heights) != 1:
+            raise CoreObservationError("Compact audit slots have an inconsistent settlement height")
+        height, = heights
+        if type(height) is not int or not 0 < height <= head["head_height"]:
+            raise CoreObservationError("Invalid compact audit settlement height")
+        block = g._call("getblockhash",[height])
+        view = g._call("getpgnworkview",["audits",0,1,request])
+        candidates = view.get("reports",[])
+        if (view.get("state",{}).get("bestblockhash") != head["head_hash"] or len(candidates) != 1
+                or candidates[0].get("request_id") != request or candidates[0].get("miner_script") != report.owner
+                or candidates[0].get("report_root") != report.identity[::-1].hex()
+                or candidates[0].get("block") != block or candidates[0].get("height") != height):
+            raise CoreObservationError("Compact audit settlement belongs to a different report or branch")
+        return dict(height=height,block=block)
+
+    def inclusion(self, payload):
+        required = {"head_hash","request_id"}
+        if (type(payload) is not dict or not required <= payload.keys()
+                or payload.keys() - required - {"retained"}
+                or not all(_hash(payload[key]) for key in required)):
+            raise InvalidScope("Expected an exact Gold report lookup")
+        retained = payload.get("retained")
+        if "retained" in payload and (
+                type(retained) is not dict or retained.keys() != {"block","height","claim"}
+                or not _hash(retained["block"]) or not _uint(retained["height"],1<<31) or not retained["height"]
+                or type(retained["claim"]) is not str
+                or not 0<len(retained["claim"])<=MAX_GOLD_CLAIM_HEX):
+            raise InvalidScope("Expected a bounded retained Gold report anchor")
+        if retained is not None:
+            try:
+                canonical_hex(retained["claim"])
+            except ValueError as error:
+                raise InvalidScope("Invalid retained report claim encoding") from error
+        g = self.gateway
+        request = payload["request_id"]
+        head = g._ready_head(payload["head_hash"], "Gold report inclusion")
+        early = getattr(g, "early_audit_challenges", None) is not None
+        try:
+            with closing(sqlite3.connect(self.database)) as db:
+                db.execute("BEGIN")
+                staged_here = db.execute("""SELECT 1 FROM compact_gold_reports
+                    WHERE genesis=? AND request_id=? AND parent=?""",
+                    (g.genesis,request,head["head_hash"])).fetchone() is not None
+                rows = [] if early else db.execute("""SELECT b.root,b.block,b.height,b.parent,m.position,m.path,m.signature,
+                                            r.count_root,r.scientific_root,r.actor_script,r.range_hex,r.round,r.plan_anchor
+                                     FROM compact_gold_batch_members m JOIN compact_gold_batches b USING(genesis,parent,winner)
+                                     JOIN compact_gold_reports r USING(genesis,request_id)
+                                     WHERE m.genesis=? AND m.request_id=? AND b.height<=? AND b.block IS NOT NULL
+                                     ORDER BY b.height DESC""", (g.genesis,request,head["head_height"])).fetchall()
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report inclusion unavailable") from error
+        inclusion = None
+        for root,block,height,parent,position,path,signature,count,science,actor,number,round_index,anchor in rows:
+            if g._call("getblockhash",[height]) != block:
+                continue
+            inclusion = dict(commitment=root, block=block, height=height, parent=parent, position=position,
+                             path=json.loads(path), signature=signature, count_root=count, scientific_root=science,
+                             owner=actor, range=str(int(number,16)), round=round_index, anchor=anchor)
+            if head["head_height"] > height:
+                inclusion["seed"] = g._call("getpgngoldauditseed",[height + 1,head["head_hash"]])
+                inclusion["audit_centiles"] = g.gold_audit_centiles_at(head)
+            settled_candidate = GoldReport(g.genesis,request,int(number,16),round_index,actor,count,science)
+            settlement = self._settlement(settled_candidate,head)
+            if settlement is not None:
+                inclusion["settlement"] = settlement
+            break
+        canonical = None
+        if inclusion is None:
+            canonical = self._confirmed_report(head["head_hash"], request)
+        recoverable = g.gold_audit_anchor_recovery_at(head)
+        if inclusion is None and canonical is None and retained is not None and recoverable:
+            native = g._call("getpgngoldreportanchor",
+                             [head["head_hash"],retained["height"],retained["block"],retained["claim"]])
+            _wire(type(native) is dict and native.get("head_hash")==head["head_hash"]
+                  and native.get("genesis")==g.genesis and native.get("request_id")==request
+                  and "inclusion" in native,"native Gold report anchor")
+            inclusion = native["inclusion"]
+            _wire(inclusion is None or (type(inclusion) is dict and inclusion.get("height")==retained["height"]
+                                      and inclusion.get("block")==retained["block"]),"recovered Gold report anchor")
+        g._ready_head(head["head_hash"], "Gold report inclusion")
+        return {"schema": "PGN_LIGHT_COMPACT_INCLUSION_V1", **head, "request_id": request,
+                "inclusion": inclusion, "staged_here": staged_here, "confirmed_report": canonical,
+                "audit_anchor_recovery": recoverable}
+
+    @lru_cache(maxsize=4096)
+    def _confirmed_report(self, head_hash, request):
+        """Recover a terminal report from Core when this relay never handled it."""
+        g = self.gateway
+        view = g._call("getpgnworkview", ["audits",0,1,request])
+        if view.get("state",{}).get("bestblockhash") != head_hash:
+            raise CoreObservationError("Gold report lookup changed branch")
+        reports, audits = view.get("reports",[]), view.get("audits",[])
+        if not audits:
+            return None
+        if (len(audits) != 1 or audits[0].get("request_id") != request
+                or type(audits[0].get("audited")) is not bool):
+            raise CoreObservationError("Invalid exact Core audit projection")
+        audit, = audits
+        if not audit["audited"]:
+            return None
+        if len(reports) != 1 or reports[0].get("request_id") != request:
+            raise CoreObservationError("Confirmed audit has no matching Core report")
+        report, = reports
+        fields = ("block","height","commitment_block","commitment_height","report_root","miner_script")
+        if not all(key in report for key in fields) or not _hash(audit.get("details_root")):
+            raise CoreObservationError("Confirmed audit is missing its Gold anchors")
+        confirmed = {**{key: report[key] for key in fields}, "details_root": audit["details_root"]}
+        if "challenge_anchor" in report:
+            if not _hash(report["challenge_anchor"]):
+                raise CoreObservationError("Confirmed early audit has an invalid challenge anchor")
+            confirmed["challenge_anchor"] = report["challenge_anchor"]
+        return confirmed

@@ -1,0 +1,916 @@
+"""Private gateway for a native, previously retained Gold ticket plan."""
+
+from base64 import b64decode
+from contextlib import closing
+from hashlib import sha256
+import sqlite3
+import struct
+from threading import Lock
+from time import monotonic
+
+from compact_audit_relay import CompactAuditRelay
+from genesis_audit_queue import GenesisAuditQueue
+from gold_audit_proof import EarlyAuditScope, MAX_GOLD_CLAIM_HEX
+from gold_plan_approvals import GoldPlanApprovals
+from gold_ticket_plan import GoldTicketPlan
+from horizon_gold_proof import canonical_hex, compact
+from light_gateway import (DECIMAL, SCRIPT, CoreObservationError, HeadChanged, InvalidScope,
+                           LightGateway, _hash, _uint, _validate_signature, _wire)
+from planned_gold_settlement import PlannedGoldSettlement
+from ticket_intent import _id, _script, early_ticket_challenge, genesis_audit_seed
+
+
+class PlannedWorkGateway(LightGateway):
+    def __init__(self, rpc, expected_genesis, *, report_database=None, atomic_reads=True, initial_plan=None,
+                 approved_report_batch=None, archive_free_gold=False, plan_renewal=False, rosettes=False,
+                 early_audit_challenges=None, plan_signer=None, ticket_assignments=None):
+        if initial_plan is not None and (not isinstance(initial_plan, str) or not initial_plan or
+                len(initial_plan) > 8192 or bytes.fromhex(initial_plan).hex() != initial_plan):
+            raise ValueError("Expected a bounded canonical genesis lane witness")
+        if archive_free_gold and (approved_report_batch is not None or report_database is None):
+            raise ValueError("Block-only Gold requires local publication metadata")
+        if plan_renewal and not archive_free_gold:
+            raise ValueError("Gold plan approvals require a block-only Gold gateway")
+        if rosettes and not archive_free_gold:
+            raise ValueError("Rosettes require a block-only Gold gateway")
+        if early_audit_challenges is not None and not archive_free_gold:
+            raise ValueError("Early audit challenges require a block-only Gold gateway")
+        if ticket_assignments is not None and early_audit_challenges is None:
+            raise ValueError("Open ticket assignments need the existing early audit authority")
+        super().__init__(rpc, expected_genesis, genesis_work=archive_free_gold or initial_plan is not None)
+        self.report_database = report_database
+        self.atomic_reads = atomic_reads
+        self.initial_plan = initial_plan
+        self.archive_free_gold = archive_free_gold
+        self.early_audit_challenges = early_audit_challenges
+        self.ticket_assignments = ticket_assignments
+        self.audit_queue = (GenesisAuditQueue(report_database, self.genesis, initial_plan, self._call)
+                            if not archive_free_gold and initial_plan is not None and report_database is not None else None)
+        if approved_report_batch is not None and self.audit_queue is None:
+            raise ValueError("Gold report batch publication requires the native audit queue")
+        self.plan_approvals = GoldPlanApprovals(self, plan_signer) if plan_renewal else None
+        self.gold_settlement = (PlannedGoldSettlement(self, report_database, approved_report_batch,
+                                                      plan_approvals=self.plan_approvals, rosettes=rosettes)
+                                if archive_free_gold or self.audit_queue is not None else None)
+        self.compact_audits = (CompactAuditRelay(self,self.gold_settlement,report_database)
+                               if archive_free_gold else None)
+        self._backlog_refresh = Lock()
+        self._backlog_cache = None
+        self._gold_plan_refresh = Lock()
+        self._gold_plan_cache = None
+        self._audit_animation_refresh = Lock()
+        self._audit_animation_cache = None
+        self._confirmed_audit_refresh = Lock()
+        self._confirmed_audit_cache = {}
+        self._coverage_refresh = Lock()
+        self._coverage_cache = None
+
+    def status(self):
+        status = {**super().status(), "gateway_audit_backlog": self.archive_free_gold or self.audit_queue is not None}
+        if self.archive_free_gold:
+            status["archive_free_gold"] = True
+            if self.early_audit_challenges is not None:
+                status["early_gold_audits"] = True
+            if status["ready"]:
+                anchor, plan = self.gold_plan_at(status)
+                status["ticket_plan"] = dict(anchor)
+                status["ticket_plan_rounds"] = plan.rounds
+                status["ticket_work_rounds"] = self.gold_ticket_round_limit_at(status)
+                status["gold_audit_centiles"] = self.gold_audit_centiles_at(status)
+                if self.plan_approvals is not None:
+                    status["gold_plan_renewal"] = True
+                if self.gold_settlement.rosettes is not None:
+                    status["gold_rosettes"] = True
+        return status
+
+    def gold_plan_at(self, head):
+        tip = head["head_hash"]
+        cached = self._gold_plan_cache
+        if cached is None or cached[0] != tip:
+            with self._gold_plan_refresh:
+                cached = self._gold_plan_cache
+                if cached is None or cached[0] != tip:
+                    plan = self._call("getpgngoldticketplan", [tip])
+                    _wire(type(plan) is dict and plan.get("head_hash") == tip
+                          and _hash(plan.get("anchor")) and _uint(plan.get("anchor_height"), 1 << 31)
+                          and plan["anchor_height"] <= head["head_height"]
+                          and ((plan["anchor_height"] == 0) == (plan["anchor"] == self.genesis)),
+                          "active Gold ticket plan")
+                    try:
+                        verified_plan = GoldTicketPlan.from_hex(plan.get("plan"))
+                    except ValueError as error:
+                        raise CoreObservationError("Invalid Gold ticket plan structure") from error
+                    centiles = plan.get("audit_centiles",5)
+                    _wire(type(centiles) is int and centiles in (4,5), "active Gold audit profile")
+                    recovery = plan.get("audit_anchor_recovery",False)
+                    _wire(type(recovery) is bool, "Gold audit anchor recovery capability")
+                    work_rounds = plan.get("work_rounds", verified_plan.rounds)
+                    _wire(type(work_rounds) is int and verified_plan.rounds <= work_rounds < 2**32,
+                          "active Gold ticket reserve limit")
+                    cached = (tip, {"anchor": plan["anchor"], "anchor_height": plan["anchor_height"]},
+                              verified_plan, centiles, recovery, work_rounds)
+                    self._gold_plan_cache = cached
+        return cached[1], cached[2]
+
+    def gold_audit_centiles_at(self, head):
+        self.gold_plan_at(head)
+        cached = self._gold_plan_cache
+        if cached is None or cached[0] != head["head_hash"]:
+            raise HeadChanged("Gold audit profile changed while reading the plan")
+        return cached[3]
+
+    def gold_audit_anchor_recovery_at(self, head):
+        self.gold_plan_at(head)
+        cached = self._gold_plan_cache
+        if cached is None or cached[0] != head["head_hash"]:
+            raise HeadChanged("Gold audit recovery changed while reading the plan")
+        return cached[4]
+
+    def gold_ticket_round_limit_at(self, head):
+        self.gold_plan_at(head)
+        cached = self._gold_plan_cache
+        if cached is None or cached[0] != head["head_hash"]:
+            raise HeadChanged("Gold ticket reserve changed while reading the plan")
+        return cached[5]
+
+    def stage_gold_plan_approval(self, payload):
+        if self.plan_approvals is None:
+            raise InvalidScope("Gold plan renewal is unavailable")
+        return self.plan_approvals.stage(payload)
+
+    def gold_plan_for_approval(self, payload):
+        if (self.plan_approvals is None or type(payload) is not dict or set(payload) != {"head_hash"}
+                or not _hash(payload["head_hash"])):
+            raise InvalidScope("Expected an active Gold plan approval scope")
+        head = self._ready_head(payload["head_hash"], "Gold plan approval")
+        anchor, plan = self.gold_plan_at(head)
+        return {"schema": "PGN_LIGHT_GOLD_PLAN_SCOPE_V1", **head, **anchor, "plan": plan.encode().hex()}
+
+    def audit_backlog(self):
+        if self.audit_queue is None and not self.archive_free_gold:
+            raise InvalidScope("Gold audit queue is unavailable")
+        head = self._ready_head(None, "Gold audit backlog")
+        snapshot = self._audit_backlog_at(head)
+        if self.archive_free_gold and snapshot is not None:
+            snapshot = {**snapshot, "gateway_recent_search": self.gold_settlement.recent_reports.snapshot()}
+        return {"schema": "PGN_LIGHT_AUDIT_BACKLOG_V1", **head, "backlog": snapshot}
+
+    def _audit_backlog_at(self, head):
+        if self.early_audit_challenges is not None:
+            return self.gold_settlement.batches.backlog_snapshot(head)
+        tip = head["head_hash"]
+        cache = self._backlog_cache
+        snapshot = cache[2] if cache is not None and cache[0] == tip else None
+        if snapshot is not None and monotonic() < cache[1]:
+            return snapshot
+        if self._backlog_refresh.acquire(blocking=False):
+            try:
+                snapshot = (self.gold_settlement.batches.backlog_snapshot(head) if self.archive_free_gold
+                            else self.audit_queue.backlog_snapshot(tip))
+                self._ready_head(tip, "Gold audit backlog")
+                self._backlog_cache = tip, monotonic() + 10, snapshot
+            finally:
+                self._backlog_refresh.release()
+        # While a concurrent request refreshes the ledger, keep the last
+        # verified snapshot for this exact Gold tip.
+        return snapshot
+
+    def planned_gold_work(self, payload):
+        if self.gold_settlement is None:
+            raise InvalidScope("Gold publication is unavailable")
+        return self.gold_settlement.prepare(payload)
+
+    def planned_gold_batch(self, payload):
+        if not self.archive_free_gold:
+            raise InvalidScope("Compact Gold batches are unavailable")
+        return self.gold_settlement.batches.prepare(payload)
+
+    def planned_gold_inclusion(self, payload):
+        if not self.archive_free_gold:
+            raise InvalidScope("Compact Gold inclusion is unavailable")
+        result = self.gold_settlement.batches.inclusion(payload)
+        inclusion = result["inclusion"]
+        if inclusion and "settlement" in inclusion:
+            self.compact_audits.retire(result["request_id"],inclusion["block"],inclusion["seed"]["block"])
+        confirmed = result.get("confirmed_report")
+        if self.early_audit_challenges is not None and confirmed and "challenge_anchor" in confirmed:
+            self.retire_early_audit(result["request_id"], confirmed["report_root"],
+                                    confirmed["challenge_anchor"], confirmed["miner_script"])
+        return result
+
+    def retire_early_audit(self, request, identity, anchor, owner):
+        store = self.early_audit_challenges.store
+        scope = store.pending_scope(self.genesis, request)
+        if scope is None or scope.head != anchor or scope.owner != owner:
+            return
+        try:
+            store.receipt_context(scope, identity)
+        except ValueError:
+            return
+        if self.ticket_assignments is not None:
+            self.ticket_assignments.close_submitted(self.genesis, request)
+        # Keep the scope until the local relay rows and report metadata are gone.
+        self.compact_audits.retire(request, identity, anchor)
+        self.gold_settlement.batches.retire_early_metadata(scope)
+        store.retire_settled(scope, identity)
+
+    def compact_audit_offer(self, payload):
+        if self.compact_audits is None:
+            raise InvalidScope("Compact Gold audits are unavailable")
+        return self.compact_audits.offer(payload)
+
+    def retain_early_replica(self, payload):
+        broker = self.early_audit_challenges
+        if broker is not None and type(payload) is dict and payload.keys() == {"head_hash", "early_audit"}:
+            settled = self.stage_compact_receipts(payload, replicate=False)
+            return {**settled, "schema": "PGN_EARLY_AUDIT_REPLICA_V1",
+                    "request_id": settled["staged"][0], "retained": True}
+        common = {"chain", "anchor", "request", "owner", "challenger", "nonce"}
+        pledge_fields = common | {"pledge"}
+        report_fields = common | {"report", "owner_signature", "attestation"}
+        if (broker is None or type(payload) is not dict
+                or payload.keys() not in (pledge_fields, pledge_fields | {"ticket"}, report_fields)
+                or payload["chain"] != self.genesis
+                or any(not _hash(payload[key]) for key in ("anchor", "request", "nonce"))
+                or any(type(payload[key]) is not str or not SCRIPT.fullmatch(payload[key])
+                       for key in ("owner", "challenger"))):
+            raise InvalidScope("Expected an authenticated early audit replica")
+        scope = EarlyAuditScope(self.genesis, payload["anchor"], payload["request"],
+                                payload["owner"], payload["challenger"])
+        head = self._ready_head(None, "early audit replica")
+        registry = self.ticket_assignments
+        bind = None
+        if "ticket" in payload:
+            if registry is None:
+                raise InvalidScope("Signed ticket replication is unavailable")
+            ticket = payload["ticket"]
+            deadline = registry.verify_replica(self, head, scope, ticket)
+            bind = lambda db: registry.retain_replica(db, scope, ticket, deadline)
+        elif not broker.authorize(scope, head) and not (
+                "report" in payload and registry is not None
+                and registry.assigned_owner(scope, for_attestation=True)
+                and registry.issuer.authorize(scope, head, assigned=True)):
+            raise InvalidScope("Early audit replica is outside the accepted ticket plan")
+        verify_owner = lambda signature, challenge: broker.verify(scope.owner, signature, challenge)
+        verify_issuer = lambda signature, challenge: broker.verify(scope.challenger, signature, challenge)
+        try:
+            if "pledge" in payload:
+                _validate_signature(payload["pledge"])
+                broker.store.retain_pledge(scope, payload["nonce"], payload["pledge"], verify_issuer, bind=bind)
+            else:
+                if not _hash(payload["report"]):
+                    raise InvalidScope("Expected the exact early audit report")
+                _validate_signature(payload["owner_signature"])
+                _validate_signature(payload["attestation"])
+                broker.store.retain_replica(scope, payload["nonce"], payload["report"], payload["owner_signature"],
+                                            payload["attestation"], verify_owner, verify_issuer)
+        except (ValueError, sqlite3.Error) as error:
+            raise InvalidScope("Early audit replica conflicts with its signed scope") from error
+        return {"schema": "PGN_EARLY_AUDIT_REPLICA_V1", **head, "request_id": scope.request, "retained": True}
+
+    def compact_audit_take(self, payload):
+        if self.compact_audits is None:
+            raise InvalidScope("Compact Gold audits are unavailable")
+        return self.compact_audits.take(payload)
+
+    def compact_audit_reply(self, payload):
+        if self.compact_audits is None:
+            raise InvalidScope("Compact Gold audits are unavailable")
+        return self.compact_audits.reply(payload)
+
+    def stage_compact_receipts(self, payload, *, replicate=True):
+        if not self.archive_free_gold:
+            raise InvalidScope("Compact Gold receipts are unavailable")
+        if type(payload) is dict and "early_audit" in payload:
+            proof = payload["early_audit"]
+            keys = {"request_id", "report_id", "claim", "opening", "answers"}
+            if (self.early_audit_challenges is None or payload.keys() != {"head_hash", "early_audit"}
+                    or not _hash(payload["head_hash"]) or type(proof) is not dict or proof.keys() != keys
+                    or not _hash(proof["request_id"]) or not _hash(proof["report_id"])
+                    or type(proof["claim"]) is not str or not 0 < len(proof["claim"]) <= MAX_GOLD_CLAIM_HEX
+                    or type(proof["opening"]) is not str or len(proof["opening"]) != 322
+                    or type(proof["answers"]) is not list or len(proof["answers"]) != 2):
+                raise InvalidScope("Expected one complete early Gold audit")
+            for answer in proof["answers"]:
+                if (type(answer) is not dict or answer.keys() != {"actor", "signature"}
+                        or type(answer["actor"]) is not str or not SCRIPT.fullmatch(answer["actor"])):
+                    raise InvalidScope("Expected the two signed early Gold audit answers")
+                _validate_signature(answer["signature"])
+            head = self._ready_head(payload["head_hash"], "early Gold receipt")
+            def verify(args):
+                checked = self._call("pgnpreviewearlyaudit", args)
+                self._ready_head(head["head_hash"], "early Gold receipt")
+                return checked
+            self.early_audit_challenges.complete(head, proof["request_id"], proof["report_id"],
+                                                 proof["claim"], proof["opening"], proof["answers"], verify,
+                                                 replicate=replicate)
+            self.gold_settlement.batches.early_reports_changed()
+            return {"schema": "PGN_LIGHT_COMPACT_RECEIPTS_V1", **head, "staged": [proof["request_id"]]}
+        return self.gold_settlement.receipts.stage(payload)
+
+    def collect_compact_receipts(self, payload):
+        if not self.archive_free_gold:
+            raise InvalidScope("Compact Gold receipts are unavailable")
+        return self.gold_settlement.receipts.collect(payload)
+
+    def stage_rosette_claims(self, payload):
+        if self.gold_settlement is None or self.gold_settlement.rosettes is None:
+            raise InvalidScope("Gold rosette claims are unavailable")
+        return self.gold_settlement.rosettes.stage(payload)
+
+    def planned_gold_submit(self, payload):
+        if self.gold_settlement is None:
+            raise InvalidScope("Gold publication is unavailable")
+        return self.gold_settlement.submit(payload)
+
+    def planned_audit_ticket(self, payload):
+        fields = {"head_hash", "auditor", "after"}
+        if (self.audit_queue is None or type(payload) is not dict
+                or not (fields <= payload.keys() <= fields | {"pending_only","batch_recheck"})
+                or type(payload.get("pending_only", False)) is not bool or not _hash(payload["head_hash"])
+                or type(payload.get("batch_recheck",False)) is not bool
+                or (payload.get("batch_recheck") is True and payload.get("pending_only") is not True)
+                or not isinstance(payload["auditor"], str)):
+            raise InvalidScope("Expected a scoped Gold audit queue lookup")
+        head = self._ready_head(payload["head_hash"], "Gold audit queue")
+        pending_at = head["head_hash"] if payload.get("pending_only") else None
+        completed_at = self.audit_queue.signing_anchors(head) if pending_at is not None else ()
+        work = self.audit_queue.work(payload["auditor"], payload["after"], pending_at=pending_at,
+                                     completed_at=completed_at)
+        if work is None and payload.get("batch_recheck") is True:
+            work = self.gold_settlement.recheck_work(payload["auditor"],head,payload["after"])
+        if pending_at is not None:
+            self._ready_head(head["head_hash"], "Gold audit queue")
+        return {"schema": "PGN_LIGHT_PLANNED_AUDIT_TICKET_V1", **head, "work": work}
+
+    def planned_audit_nonce(self, payload):
+        if (self.audit_queue is None or type(payload) is not dict
+                or set(payload) != {"head_hash", "request_id", "slot", "nonce", "signature"}
+                or not _hash(payload["head_hash"])):
+            raise InvalidScope("Expected a scoped signed Gold audit nonce")
+        head = self._ready_head(payload["head_hash"], "Gold audit nonce")
+        self.audit_queue.retain(payload["request_id"],payload["slot"],payload["nonce"],payload["signature"],
+                                parent=head["head_hash"])
+        return {"schema": "PGN_LIGHT_PLANNED_AUDIT_NONCE_V1", **head,
+                **{key: payload[key] for key in ("request_id", "slot", "nonce")}}
+
+    def planned_audit_state(self, payload):
+        if (self.audit_queue is None or type(payload) is not dict
+                or set(payload) != {"head_hash", "request_id"} or not _hash(payload["head_hash"])):
+            raise InvalidScope("Expected an exact Gold audit state lookup")
+        head = self._ready_head(payload["head_hash"], "Gold audit state")
+        return {"schema": "PGN_LIGHT_PLANNED_AUDIT_STATE_V1", **head, "request_id": payload["request_id"],
+                "audit": self.audit_queue.state(payload["request_id"], head["head_hash"])}
+
+    def planned_owner_opening(self, payload):
+        if (self.audit_queue is None or type(payload) is not dict
+                or set(payload) != {"head_hash", "owner"} or not _hash(payload["head_hash"])
+                or not isinstance(payload["owner"], str)):
+            raise InvalidScope("Expected a scoped Gold report opening lookup")
+        head = self._ready_head(payload["head_hash"], "Gold report opening")
+        job = self.audit_queue.owner_opening(payload["owner"], head["head_hash"])
+        return {"schema": "PGN_LIGHT_PLANNED_OWNER_OPENING_V1", **head, "work": job}
+
+    def planned_owner_gold(self, payload):
+        if (self.audit_queue is None or type(payload) is not dict
+                or set(payload) != {"head_hash", "owner", "after", "queue"} or not _hash(payload["head_hash"])
+                or not isinstance(payload["owner"], str)):
+            raise InvalidScope("Expected a scoped Gold publication lookup")
+        head = self._ready_head(payload["head_hash"], "Gold publication queue")
+        job = self.audit_queue.owner_gold(payload["owner"], head, payload["after"], payload["queue"])
+        self._ready_head(head["head_hash"], "Gold publication queue")
+        return {"schema": "PGN_LIGHT_PLANNED_OWNER_GOLD_V1", **head, "work": job, "queue": self.audit_queue.identity}
+
+    def planned_audit_message(self, payload):
+        fields={"head_hash","request_id","phase","slot","message"}
+        if (self.audit_queue is None or type(payload) is not dict
+                or not (fields <= payload.keys() <= fields | {"batch_anchor"})
+                or not all(_hash(payload[key]) for key in ("head_hash","request_id"))
+                or ("batch_anchor" in payload and not _hash(payload["batch_anchor"]))):
+            raise InvalidScope("Expected an exact signed Gold audit message")
+        head = self._ready_head(payload["head_hash"], "Gold audit message")
+        batch_anchor=payload.get("batch_anchor")
+        if batch_anchor is not None:
+            self.gold_settlement.verify_recheck(head,payload["request_id"],batch_anchor)
+        self.audit_queue.remember_anchor(head["head_hash"])
+        self.audit_queue.retain_message(payload["request_id"], head["head_hash"], payload["phase"],
+                                        payload["slot"],payload["message"],batch_anchor=batch_anchor)
+        receipt={"schema":"PGN_LIGHT_PLANNED_AUDIT_MESSAGE_V1",**head,
+                 **{key:payload[key] for key in ("request_id","phase","slot")}}
+        if batch_anchor is not None:
+            receipt["batch_anchor"]=batch_anchor
+        return receipt
+
+    def ticket_atlas(self, payload=None):
+        arguments = ()
+        anchor = None
+        if payload is not None:
+            if (type(payload) is not dict or set(payload) != {"head_hash", "start", "end", "bins"}
+                    or not _hash(payload["head_hash"]) or not _uint(payload["bins"], 513)
+                    or payload["bins"] < 1):
+                raise InvalidScope("Expected a bounded ticket atlas at the current head")
+            start, end = payload["start"], payload["end"]
+            if (type(start) is not str or type(end) is not str or bool(start) != bool(end)
+                    or (start and (not DECIMAL.fullmatch(start) or not DECIMAL.fullmatch(end)
+                                   or int(start) >= int(end)))):
+                raise InvalidScope("Expected both canonical ticket atlas bounds")
+            anchor = payload["head_hash"]
+            arguments = [start or None, end or None, payload["bins"]]
+        head = self._ready_head(anchor, "ticket atlas")
+        atlas = self._call("getpgnticketatlas", arguments)
+        _wire(type(atlas) is dict and atlas.get("schema") == "PGN_TICKET_ATLAS_V1"
+              and atlas.get("genesis") == self.genesis, "native ticket atlas")
+        if atlas.get("bestblockhash") != head["head_hash"] or atlas.get("height") != head["head_height"]:
+            raise HeadChanged("Core moved while reading the ticket atlas")
+        return {"schema": "PGN_LIGHT_TICKET_ATLAS_V1", **head, "atlas": atlas}
+
+    def network_metrics(self):
+        return self._network_metrics(None, 600)
+
+    def network_history(self, payload):
+        if (type(payload) is not dict or set(payload) != {"head_hash", "span"}
+                or not _hash(payload["head_hash"]) or type(payload["span"]) is not int
+                or payload["span"] not in (86400, 604800)):
+            raise InvalidScope("Expected a verified network history window")
+        return self._network_metrics(payload["head_hash"], payload["span"])
+
+    def _network_metrics(self, expected_head, span):
+        head = self._ready_head(expected_head, "network metrics")
+        metrics = self._call("getpgnnetworkmetrics", [256, span, 600])
+        _wire(type(metrics) is dict and metrics.get("schema") == "PGN_NETWORK_METRICS_V1"
+              and metrics.get("genesis") == self.genesis, "native network metrics")
+        if metrics.get("bestblockhash") != head["head_hash"] or metrics.get("height") != head["head_height"]:
+            raise HeadChanged("Core moved while reading network metrics")
+        if self.archive_free_gold:
+            # Keep the wall-clock gateway sample outside the chain history.
+            metrics = {**metrics, "gateway_recent_search": self.gold_settlement.recent_reports.snapshot()}
+        return {"schema": "PGN_LIGHT_NETWORK_METRICS_V1", **head, "metrics": metrics}
+
+    def work_view(self, payload):
+        fields = {"head_hash", "kind", "offset", "limit"}
+        if (type(payload) is not dict or not fields.issubset(payload)
+                or payload.keys() - fields - {"request_id"}
+                or payload["kind"] not in ("tickets", "audits")
+                or not _hash(payload["head_hash"]) or not _uint(payload["offset"], 1 << 31)
+                or type(payload["limit"]) is not int or not 1 <= payload["limit"] <= 100
+                or ("request_id" in payload and (not _hash(payload["request_id"])
+                    or payload["offset"] != 0 or payload["limit"] != 1))):
+            raise InvalidScope("Expected a bounded public work page at an exact head")
+        head = self._ready_head(payload["head_hash"], "public work page")
+        core_offset, core_limit = payload["offset"], payload["limit"]
+        pending = []
+        pending_rank = None
+        if self.archive_free_gold and self.audit_queue is None:
+            request_id = payload.get("request_id")
+            _, pending = self.gold_settlement.batches.pending_work(
+                head, newest_first=True)
+            # A report still awaiting audits belongs ahead of completed work.
+            # The existing recency order remains stable within each group.
+            pending = sorted(pending, key=lambda row: row[3])
+            if request_id is not None:
+                pending_rank = next((index for index, row in enumerate(pending)
+                                     if row[2].request == request_id), None)
+                pending = [] if pending_rank is None else [pending[pending_rank]]
+            core_offset = max(0, core_offset - len(pending))
+            pending_page = pending[payload["offset"]:payload["offset"] + payload["limit"]]
+            core_limit -= len(pending_page)
+        else:
+            pending_page = []
+        view = self._call("getpgnworkview", [payload["kind"], core_offset, max(1, core_limit),
+                                            payload.get("request_id")])
+        _wire(type(view) is dict and view.get("schema") == "PGN_WORK_VIEW_V1"
+              and all(view.get(key) == payload.get(key) for key in ("kind", "request_id"))
+              and view.get("offset") == core_offset and view.get("limit") == max(1, core_limit)
+              and type(view.get("state")) is dict and view["state"].get("genesis") == self.genesis
+              and all(type(view.get(key)) is list and len(view[key]) <= payload["limit"]
+                      for key in ("reports", "audits")), "native public work page")
+        state = view["state"]
+        if state.get("height") != head["head_height"] or state.get("bestblockhash") != head["head_hash"]:
+            raise HeadChanged("Core moved while reading the public work page")
+        if self.audit_queue is not None:
+            self._append_pending_work(view, payload, head)
+        elif self.archive_free_gold:
+            if core_limit == 0:
+                # The native query still provides the branch identity and total.
+                state["leases"] = []
+                view["reports"] = []
+                view["audits"] = []
+            self._append_compact_pending_work(view, pending_page, len(pending))
+            if pending_rank is not None:
+                state["leases"][0]["work_page_offset"] = pending_rank // 100 * 100
+            state["work_order"] = "live_then_confirmed"
+            state["lease_offset"] = view["offset"] = payload["offset"]
+            view["limit"] = payload["limit"]
+            if self.ticket_assignments is not None:
+                leases = state["leases"]
+                deadlines = self.ticket_assignments.public_deadlines(
+                    self.genesis, [lease["request"] for lease in leases])
+                duration = state.get("ticket_lease_seconds")
+                for lease in leases:
+                    deadline = deadlines.get((lease["request"], lease.get("miner_script")))
+                    if deadline is not None:
+                        lease.update(deadline_clock="issuer_time", deadline_time=deadline)
+                        if type(duration) is int and 0 < duration < deadline:
+                            lease["issued_time"] = deadline - duration
+        if payload["kind"] == "tickets" and "request_id" not in payload:
+            coverage = self._scientific_coverage_at(head)
+            if coverage is not None:
+                state["scientific_coverage"] = coverage
+        self._ready_head(head["head_hash"], "public work page")
+        return {"schema": "PGN_LIGHT_WORK_VIEW_V1", **head, "view": view}
+
+    def _scientific_coverage_at(self, head):
+        tip = head["head_hash"]
+        with self._coverage_refresh:
+            cached = self._coverage_cache
+            if cached is not None and cached["bestblockhash"] == tip:
+                return cached
+            try:
+                coverage = self._call("getpgncoverage")
+            except CoreObservationError:
+                return None
+            if (type(coverage) is not dict or coverage.get("genesis") != self.genesis or
+                    coverage.get("bestblockhash") != tip or coverage.get("height") != head["head_height"]):
+                return None
+            self._coverage_cache = coverage
+            return coverage
+
+    def _append_pending_work(self, view, payload, head):
+        state = view["state"]
+        leases = state.get("leases")
+        total = state.get("active_lease_count")
+        _wire(type(leases) is list and _uint(total, 1 << 31) and len(leases) <= payload["limit"],
+              "bounded Core ticket page")
+        rows = self.audit_queue.pending_work(head["head_hash"], payload.get("request_id"))
+        state["active_lease_count"] = total + len(rows)
+        first = max(0, payload["offset"] - total)
+        remaining = payload["limit"] - len(leases)
+        if not remaining or first >= len(rows):
+            return
+        try:
+            origin, width, domain_end = (int(state[key]) for key in ("range_origin", "ticket_width", "range_limit"))
+        except (KeyError, TypeError, ValueError) as error:
+            raise CoreObservationError("Native range policy unavailable") from error
+        _wire(0 <= origin < domain_end and width > 0, "native range policy")
+        for request_id, ticket, range_hex, owner, root in rows[first:first + remaining]:
+            _wire(all(_hash(value) for value in (request_id, ticket, root)) and owner in self.audit_queue.actors,
+                  "gateway report identity")
+            number = int(range_hex, 16)
+            start = origin + number * width
+            end = min(domain_end, start + width)
+            _wire(start < end, "gateway work range")
+            leases.append({"request": request_id, "ticket_number": str(number+1), "start": str(start), "end": str(end),
+                           "miner_script": owner, "report_root": root, "state": "submitted_pending_audits",
+                           "source": "gateway_pending"})
+            view["reports"].append({"request_id": request_id, "ticket": ticket, "report_root": root,
+                                    "miner_script": owner, "state": "pending_independent_audits",
+                                    "scientific_accepted": False, "source": "gateway_pending"})
+            view["audits"].append({"request_id": request_id, "audited": False, "jobs": []})
+
+    def _append_compact_pending_work(self, view, rows, pending_count):
+        state = view["state"]
+        leases = state.get("leases")
+        total = state.get("active_lease_count")
+        _wire(type(leases) is list and _uint(total,1<<31),
+              "bounded Gold ticket page")
+        state["active_lease_count"] = total + pending_count
+        if not rows:
+            return
+        try:
+            origin,width,limit = (int(state[key]) for key in ("range_origin","ticket_width","range_limit"))
+        except (KeyError,ValueError,TypeError) as error:
+            raise CoreObservationError("Native range policy unavailable") from error
+        _wire(0<=origin<limit and width>0,"native range policy")
+        jobs = self._compact_public_slots(rows)
+        broker = self.early_audit_challenges
+        verified = self._verified_receipt_auditors(rows)
+        pending_leases, pending_reports, pending_audits = [], [], []
+        for block,height,report,ready in rows:
+            start = origin + report.range_number*width
+            end = min(limit,start+width)
+            _wire(start<end,"compact Gold range")
+            root = report.identity[::-1].hex()
+            report_jobs = jobs[report.request]
+            lease = dict(request=report.request,ticket_number=str(report.range_number+1),start=str(start),end=str(end),
+                         miner_script=report.owner,report_root=root,
+                         state="audits_passed" if ready else "submitted_pending_audits", source="gateway_pending")
+            if ready:
+                if broker is not None:
+                    report_jobs = [dict(slot=slot, actor=actor, state="passed", issued=height)
+                                   for slot, actor in enumerate(verified.get(report.request, ()))]
+                else:
+                    report_jobs = [{**job, "state": "passed", "expired": False} for job in report_jobs
+                                   if job["state"] == "committed"]
+            else:
+                active = [job["deadline_time"] for job in report_jobs
+                          if job["state"] == "assigned" and not job["expired"]]
+                if active:
+                    lease.update(audit_deadline_time=min(active))
+            pending_leases.append(lease)
+            observation = dict(request_id=report.request, report_root=root, miner_script=report.owner,
+                               scientific_accepted=False, source="gateway_pending")
+            if self.early_audit_challenges is None:
+                observation.update(commitment_height=height, commitment_block=block)
+            else:
+                observation.update(challenge_anchor=block, challenge_height=height)
+            pending_reports.append(observation)
+            pending_audits.append(dict(request_id=report.request,audited=ready,jobs=report_jobs))
+        state["leases"] = pending_leases + leases
+        view["reports"] = pending_reports + view["reports"]
+        view["audits"] = pending_audits + view["audits"]
+
+    def _compact_public_slots(self, rows):
+        early = self.early_audit_challenges is not None
+        if early:
+            scopes = [(report.request, report.identity[::-1].hex(), block) for block, _, report, _ in rows]
+        else:
+            seeds = {height: self._call("getblockhash", [height + 1]) for height in {row[1] for row in rows}}
+            scopes = [(report.request, block, seeds[height]) for block, height, report, _ in rows]
+        jobs = self.compact_audits.public_slots(scopes)
+        for _, height, report, _ in rows:
+            for job in jobs[report.request]:
+                job["issued"] = height if early else height + 1
+        return jobs
+
+    def _verified_receipt_auditors(self, rows):
+        broker = self.early_audit_challenges
+        if broker is None:
+            return {}
+        return broker.store.receipt_auditors(self.genesis, [
+            (report.request, report.identity[::-1].hex(), block)
+            for block, _, report, ready in rows if ready
+        ])
+
+    def _live_audit_sample(self, head):
+        tip = head["head_hash"]
+        with self._audit_animation_refresh:
+            cached = self._audit_animation_cache
+            if cached is not None and cached[0] == tip and monotonic() < cached[1]:
+                return cached[2]
+            checked, pending = self.gold_settlement.batches.pending_work(head, newest_first=True)
+            waiting = [row for row in pending if not row[3]]
+            ready = [row for row in pending if row[3]] if self.early_audit_challenges is not None else []
+            candidates = (waiting + ready)[:64]
+            verified = self._verified_receipt_auditors(candidates)
+            slots = self._compact_public_slots(candidates)
+            domain = None
+            if any(not slots[report.request] for _, _, report, _ in candidates):
+                state = self._call("getpgnstate", [0, 1])
+                _wire(type(state) is dict and state.get("bestblockhash") == tip,
+                      "branch-scoped live audit ranges")
+                try:
+                    domain = tuple(int(state[key]) for key in ("range_origin", "ticket_width", "range_limit"))
+                except (KeyError, ValueError, TypeError) as error:
+                    raise CoreObservationError("Native range policy unavailable") from error
+            sample = []
+            for _, height, report, audited in candidates:
+                jobs = slots[report.request]
+                if jobs:
+                    start, end = jobs[0]["start"], jobs[0]["end"]
+                else:
+                    origin, width, limit = domain
+                    lower = origin + report.range_number * width
+                    start, end = str(lower), str(min(limit, lower + width))
+                _wire(type(start) is str and type(end) is str and DECIMAL.fullmatch(start) and
+                      DECIMAL.fullmatch(end) and 0 < int(start) < int(end) and
+                      all(job["start"] == start and job["end"] == end for job in jobs), "live audit interval")
+                if audited:
+                    actors = verified.get(report.request, ())
+                    if len(actors) != 2:
+                        continue
+                    public_jobs = [{"slot": slot, "actor": actor, "state": "passed",
+                                    "expired": False, "attempt": 0, "issued": height}
+                                   for slot, actor in enumerate(actors)]
+                else:
+                    public_jobs = [{"slot": job["slot"], "actor": job["actor"], "state": job["state"],
+                                    "expired": job["expired"], "attempt": 0, "issued": job["issued"],
+                                    "lease_deadline": job["deadline_time"]} for job in jobs]
+                sample.append({"request_id": report.request, "start": start, "end": end,
+                               "audited": audited, "jobs": public_jobs})
+            value = ({"rows": sample, "truncated": len(waiting) + len(ready) > len(sample)},
+                     self.gold_settlement.batches.describe_backlog(checked, pending))
+            self._audit_animation_cache = tip, monotonic() + 1, value
+            return value
+
+    def audit_activity(self, payload):
+        if (type(payload) is not dict or set(payload) != {"head_hash", "after", "after_hash", "watched"}
+                or not _hash(payload["head_hash"]) or not _uint(payload["after"], 1 << 31)
+                or (payload["after"] and not _hash(payload["after_hash"]))
+                or type(payload["watched"]) is not list or len(payload["watched"]) > 48
+                or any(not _hash(item) for item in payload["watched"])):
+            raise InvalidScope("Expected a bounded audit animation cursor at an exact head")
+        head = self._ready_head(payload["head_hash"], "audit activity")
+        key = (head["head_hash"], payload["after"], payload["after_hash"], tuple(payload["watched"]))
+        with self._confirmed_audit_refresh:
+            confirmed = self._confirmed_audit_cache.get(key)
+            if confirmed is None:
+                confirmed = self._call("getpgnauditactivity", [payload["after"], 64, payload["watched"]])
+                _wire(type(confirmed) is dict and type(confirmed.get("state")) is dict and
+                      confirmed["state"].get("genesis") == self.genesis, "native audit activity")
+                if (confirmed["state"].get("height") != head["head_height"] or
+                        confirmed["state"].get("bestblockhash") != head["head_hash"]):
+                    raise HeadChanged("Core moved while reading audit activity")
+                if payload["after"] and not confirmed.get("rebase"):
+                    ancestor = (head["head_hash"] if payload["after"] == head["head_height"]
+                                else self._call("getblockhash", [payload["after"]]))
+                    if ancestor != payload["after_hash"]:
+                        confirmed["rebase"] = True
+                if len(self._confirmed_audit_cache) >= 8:
+                    del self._confirmed_audit_cache[next(iter(self._confirmed_audit_cache))]
+                self._confirmed_audit_cache[key] = confirmed
+        view = dict(confirmed)
+        if self.archive_free_gold:
+            view["live_audits"], view["gateway_audit_backlog"] = self._live_audit_sample(head)
+        self._ready_head(head["head_hash"], "audit activity")
+        return {"schema": "PGN_LIGHT_AUDIT_ACTIVITY_V1", **head, "view": view}
+
+    def planned_work(self, payload, *, accepted_report=None, audit_assignment=False):
+        required = {"anchor", "actor_script", "round", "head_hash"}
+        quoted = type(payload) is dict and "genesis_audit_quotes" in payload
+        if (type(payload) is not dict or not required.issubset(payload)
+                or payload.keys() - required - {"report_root", "signature", "batch_anchor", "engine_contract",
+                                                "genesis_audit_quotes", "ticket_authorization", "assigned_ticket"}
+                or not all(_hash(payload[key]) for key in ("anchor", "head_hash"))
+                or not isinstance(payload["actor_script"], str) or not SCRIPT.fullmatch(payload["actor_script"])
+                or not _uint(payload["round"], 1 << 32)
+                or ("report_root" in payload and not _hash(payload["report_root"]))
+                or ("engine_contract" in payload and (payload["engine_contract"] is not True
+                    or ("report_root" in payload or "signature" in payload) and not quoted))
+                or ("batch_anchor" in payload and (not _hash(payload["batch_anchor"])
+                    or "report_root" in payload or "signature" in payload))
+                or ("signature" in payload and ("report_root" not in payload
+                    or not isinstance(payload["signature"], str)))
+                or ("ticket_authorization" in payload and (self.early_audit_challenges is None
+                    or "engine_contract" not in payload or "report_root" in payload or "batch_anchor" in payload))
+                or (quoted and (self.initial_plan is None or payload["anchor"] != self.genesis
+                    or "signature" not in payload or "batch_anchor" in payload
+                    or type(payload["genesis_audit_quotes"]) is not str
+                    or not 136 <= len(payload["genesis_audit_quotes"]) <= 2048))):
+            raise InvalidScope("Expected the exact Gold plan and local actor")
+        assignment = payload.get("assigned_ticket")
+        issued_round = payload["round"]
+        if "assigned_ticket" in payload:
+            if not self.archive_free_gold or type(assignment) is not str or not 0 < len(assignment) <= MAX_GOLD_CLAIM_HEX:
+                raise InvalidScope("Expected a bounded signed ticket assignment")
+            try:
+                canonical_hex(assignment)
+            except ValueError as error:
+                raise InvalidScope("Ticket assignment is malformed") from error
+        if assignment is None and self.ticket_assignments is not None and "ticket_authorization" in payload:
+            observed = self._ready_head(payload["head_hash"], "open ticket assignment")
+            _, plan = self.gold_plan_at(observed)
+            if payload["actor_script"] not in plan.actors:
+                issued_round, assignment = self.ticket_assignments.accept(self,observed,payload["anchor"],
+                    payload["actor_script"],payload["round"],payload["ticket_authorization"])
+        witness = self.initial_plan if payload["anchor"] == self.genesis and self.initial_plan else ""
+        if accepted_report is not None and (not self.archive_free_gold or not _hash(accepted_report)):
+            raise InvalidScope("Expected an authenticated historical Gold report block")
+        args = [payload["anchor"], witness, payload["actor_script"], issued_round]
+        if "report_root" in payload:
+            args.append(payload["report_root"])
+        if "signature" in payload:
+            args.append(payload["signature"])
+        if "batch_anchor" in payload:
+            args.extend([None, None, "", payload["batch_anchor"]])
+        if "engine_contract" in payload:
+            args.extend([None] * (9 - len(args)))
+            args.append(True)
+        if self.atomic_reads or accepted_report is not None or assignment is not None:
+            args.extend([None] * (10 - len(args)))
+            args.append(payload["head_hash"])
+            if quoted:
+                args.append(payload["genesis_audit_quotes"])
+            if accepted_report is not None:
+                args.extend([None] * (12 - len(args)))
+                args.append(accepted_report)
+            if assignment is not None:
+                args.extend([None] * (13 - len(args)))
+                args.append(assignment)
+            quote = self._call("pgnpreviewticketlane", args)
+            _wire(type(quote) is dict and quote.get("verified_head") == payload["head_hash"]
+                  and (accepted_report is None or quote.get("verified_report_block") == accepted_report)
+                  and _uint(quote.get("verified_height"), 1 << 31), "exact ready planned head")
+            quote = dict(quote)
+            head = {"genesis": self.genesis, "head_hash": quote.pop("verified_head"),
+                    "head_height": quote.pop("verified_height"), "ready": True}
+        else:
+            head = self._ready_head(payload["head_hash"], "planned work")
+            if quoted:
+                args.extend([None] * (11 - len(args)))
+                args.append(payload["genesis_audit_quotes"])
+            quote = self._call("pgnpreviewticketlane", args)
+            if self._head() != head:
+                raise HeadChanged("Core moved while reading the Gold plan")
+        _wire(type(quote) is dict and quote.get("genesis") == self.genesis and quote.get("anchor") == payload["anchor"]
+              and all(_hash(quote.get(key)) for key in ("request_id", "ticket_id"))
+              and all(isinstance(quote.get(key), str) and DECIMAL.fullmatch(quote[key])
+                      for key in ("range", "start", "end"))
+              and int(quote["start"]) < int(quote["end"])
+              and ("report_root" not in payload or (_hash(quote.get("report_id"))
+                   and isinstance(quote.get("challenge"), str)))
+              and ("signature" not in payload or quote.get("signature_verified") is True)
+              and ("batch_anchor" not in payload or (quote.get("batch_anchor_verified") is True
+                   and _hash(quote.get("committed_report_root")))), "planned work")
+        if self.archive_free_gold and "engine_contract" in payload:
+            quote["gold_audit_centiles"] = self.gold_audit_centiles_at(head)
+            if (self.early_audit_challenges is not None and accepted_report is None and not audit_assignment
+                    and "batch_anchor" not in payload):
+                signature = payload.get("ticket_authorization")
+                _validate_signature(signature)
+                actor = payload["actor_script"]
+                challenge = early_ticket_challenge(self.genesis, payload["anchor"], payload["round"],
+                                                   head["head_hash"], actor)
+                if not self.early_audit_challenges.verify(actor, signature, challenge):
+                    raise InvalidScope("Early audit ticket must be authorized by its assigned miner")
+                if assignment is None:
+                    quote["early_audit"] = self.early_audit_challenges.offer(head, quote["request_id"], actor)
+                else:
+                    ticket = {"anchor": payload["anchor"], "round": issued_round, "proof": assignment}
+                    quote["early_audit"] = self.early_audit_challenges.offer(
+                        head, quote["request_id"], actor, ticket=ticket)
+        if assignment is not None:
+            quote.update(assigned_ticket=assignment, issued_round=issued_round)
+        if quoted:
+            try:
+                seed = genesis_audit_seed(self.genesis, quote["request_id"], payload["report_root"],
+                                          payload["genesis_audit_quotes"])
+            except ValueError as error:
+                raise InvalidScope("Malformed signed audit quotes") from error
+            _wire(quote.get("audit_seed") == seed and type(quote.get("audit_slots")) is list
+                  and len(quote["audit_slots"]) == 2, "signed audit quote")
+        return {"schema": "PGN_LIGHT_PLANNED_WORK_V1", **head, "work": quote}
+
+    def planned_report(self, payload):
+        if self.archive_free_gold:
+            return self.gold_settlement.stage_report(payload)
+        if (self.report_database is None or type(payload) is not dict or "signature" not in payload
+                or "genesis_audit_quotes" in payload):
+            raise InvalidScope("Signed planned report staging is unavailable")
+        observation = self.planned_work(payload)
+        quote = observation["work"]
+        record = (self.genesis, quote["request_id"], payload["anchor"], quote["ticket_id"],
+                  f"{int(quote['range']):016x}", payload["actor_script"], payload["round"],
+                  payload["report_root"], quote["report_id"])
+        # Commit before acknowledgement. Another valid signature over identical
+        # work recovers the original row, it cannot replace a report commitment.
+        try:
+            with closing(sqlite3.connect(self.report_database)) as db, db:
+                db.execute("""CREATE TABLE IF NOT EXISTS planned_reports (
+                    genesis TEXT NOT NULL, request_id TEXT NOT NULL, anchor TEXT NOT NULL,
+                    ticket_id TEXT NOT NULL, range_hex TEXT NOT NULL, actor_script TEXT NOT NULL,
+                    round INTEGER NOT NULL, report_root TEXT NOT NULL, report_id TEXT NOT NULL,
+                    signature TEXT NOT NULL, PRIMARY KEY (genesis, request_id))""")
+                db.execute("""INSERT INTO planned_reports VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                              ON CONFLICT (genesis, request_id) DO NOTHING""", (*record, payload["signature"]))
+                staged = db.execute("""SELECT genesis, request_id, anchor, ticket_id, range_hex, actor_script,
+                                              round, report_root, report_id FROM planned_reports
+                                       WHERE genesis = ? AND request_id = ?""", record[:2]).fetchone()
+                if staged != record:
+                    raise InvalidScope("A different signed report already owns this ticket")
+        except sqlite3.Error as error:
+            raise CoreObservationError("Signed report storage unavailable") from error
+        return {**observation, "report_staged": True}
+
+    def prepare_report_batch(self, anchor, head_hash, *, exclude_requests=None):
+        """Encode the candidate witness without a chain write or acceptance claim."""
+        if self.report_database is None or not _hash(anchor) or not _hash(head_hash):
+            raise InvalidScope("Expected an exact plan and batch parent")
+        head = self._ready_head(head_hash, "planned report batch")
+        try:
+            with closing(sqlite3.connect(self.report_database)) as db:
+                rows = db.execute("""SELECT request_id, range_hex, actor_script, round, report_root, signature
+                                     FROM planned_reports WHERE genesis = ? AND anchor = ?
+                                     ORDER BY range_hex""", (self.genesis, anchor)).fetchall()
+        except sqlite3.Error as error:
+            raise CoreObservationError("Signed report storage unavailable") from error
+        if exclude_requests is not None:
+            excluded = set(exclude_requests) | self.audit_queue.settled_snapshot([row[0] for row in rows], head_hash)
+            rows = [row for row in rows if row[0] not in excluded]
+            if not rows:
+                return None
+        if not rows:
+            raise InvalidScope("No signed reports are pending for this plan")
+        _, _, signer, signer_round, _, _ = rows[0]
+        witness = bytearray(_id(anchor) + compact(len(rows)))
+        previous = -1
+        for _, range_hex, actor, round_index, root, signature in rows:
+            number = int(range_hex, 16)
+            if number <= previous:
+                raise InvalidScope("Duplicate range in pending report batch")
+            previous = number
+            signed = b64decode(signature, validate=True)
+            witness.extend(struct.pack("<QI", number, round_index))
+            witness.extend(_script(actor))
+            witness.extend(_id(root))
+            witness.extend(compact(len(signed)))
+            witness.extend(signed)
+        domain = b"PGN_TICKET_REPORT_BATCH_V1"
+        commitment = sha256(compact(len(domain)) + domain + _id(self.genesis) + _id(head_hash) + witness).hexdigest()
+        plan = self.initial_plan if anchor == self.genesis and self.initial_plan else ""
+        verified = self._call("pgnpreviewticketlane", [anchor, plan, signer, signer_round, None, None, witness.hex()])
+        if self._head() != head:
+            raise HeadChanged("Core moved while forming the planned report batch")
+        _wire(type(verified) is dict and verified.get("batch_commitment") == commitment
+              and verified.get("batch_count") == len(rows), "planned report batch")
+        return {"anchor": anchor, "parent": head_hash, "count": len(rows), "commitment": commitment,
+                "witness": bytes(witness), "signer": signer, "round": signer_round}

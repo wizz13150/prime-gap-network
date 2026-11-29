@@ -1,0 +1,201 @@
+#pragma once
+
+#include "app/horizon_c3_executor.h"
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QObject>
+#include <QProcess>
+#include <QTimer>
+
+#include <functional>
+#include <utility>
+#include <vector>
+
+namespace pgn::app {
+
+class HorizonLightWallet final : public QObject {
+public:
+    using Reply = std::function<void(QJsonValue, QString)>;
+
+    HorizonLightWallet(QObject* parent, const QString& root, const QString& state, const QString& genesis,
+                       const QProcessEnvironment& environment,
+                       const std::optional<HorizonC3Command>& paired = {}) : QObject(parent), m_paired(paired.has_value())
+    {
+        m_process.setProgram(QDir(root).filePath(QStringLiteral("EngineRuntime/light/pgn-light-worker"
+#ifdef Q_OS_WIN
+            ".exe"
+#endif
+        )));
+        m_process.setProcessEnvironment(environment);
+        m_process.setArguments({"--wallet", "--state-root", state, "--genesis", genesis, "--bundle",
+                                QDir(root).filePath("EngineRuntime")});
+        if (paired) {
+            m_process.setProgram(paired->program);
+            m_process.setArguments(paired->arguments);
+        }
+        connect(&m_process, &QProcess::started, this, [this] {
+            m_process.write(m_message);
+            m_process.closeWriteChannel();
+            m_message.clear();
+        });
+        connect(&m_process, &QProcess::readyReadStandardError, this, [this] { m_process.readAllStandardError(); });
+        connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart) finish({}, tr("Could not start the protected wallet provider."));
+        });
+        connect(&m_process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+                [this](int, QProcess::ExitStatus exit) {
+            const auto bytes = m_process.readAllStandardOutput();
+            const auto result = QJsonDocument::fromJson(bytes).object();
+            if (bytes.size() > 32768 || exit != QProcess::NormalExit ||
+                result.value("schema") != "PGN_LIGHT_WALLET_RESULT_V1") {
+                finish({}, tr("The wallet operation was interrupted."));
+                return;
+            }
+            finish(result, result.value("error").toString());
+        });
+    }
+
+    bool busy() const { return !m_operation.isEmpty(); }
+    bool finishBeforeClose(std::function<void()> close)
+    {
+        if (!busy()) return true;
+        if (afterIdle) return false;
+        afterIdle = std::move(close);
+        if (m_operation == "summary") {
+            m_process.terminate();
+            QTimer::singleShot(750, this, [this] {
+                if (afterIdle && m_operation == "summary" && m_process.state() != QProcess::NotRunning)
+                    m_process.kill();
+            });
+        }
+        return false;
+    }
+
+    void request(const QString& method, const QJsonArray& args, Reply reply)
+    {
+        if (afterIdle) {
+            reply({}, tr("The wallet is closing."));
+            return;
+        }
+        if (!QFileInfo(m_process.program()).isExecutable()) {
+            reply({}, tr("The protected wallet provider is unavailable."));
+            return;
+        }
+        if (method == "getwalletinfo" || method == "getbalances" ||
+            method == "listtransactions" || method == "listreceivedbyaddress") {
+            m_reads.emplace_back(method, std::move(reply));
+            requestSummary();
+            return;
+        }
+        if (busy()) {
+            reply({}, tr("The wallet is already handling a request."));
+            return;
+        }
+        QJsonObject payload;
+        QString operation;
+        if (method == "getnewaddress") operation = "create";
+        else if (method == "socialIdentity" && args.isEmpty()) operation = "social_identity";
+        else if (method == "signSocial" && args.size() == 2) {
+            operation = "sign_social";
+            payload = {{"script", args.at(0)}, {"message_hex", args.at(1)}};
+        }
+        else if (method == "quotePayment" && args.size() == 2) {
+            operation = "quote";
+            payload = {{"recipient", args.at(0)}, {"amount_atomic", args.at(1)}};
+        } else if (method == "commitPayment" && args.size() == 1 && args.at(0).isObject()) {
+            operation = "pay";
+            payload = args.at(0).toObject();
+        } else if (method == "retryPayment") operation = "retry";
+        else {
+            reply({}, tr("The wallet operation is unavailable."));
+            return;
+        }
+        m_action = std::move(reply);
+        run(operation, std::move(payload));
+    }
+
+private:
+    void run(const QString& operation, QJsonObject payload = {})
+    {
+        m_operation = operation;
+        payload.insert("operation", operation);
+        m_message = QJsonDocument(payload).toJson(QJsonDocument::Compact) + '\n';
+        m_process.start();
+    }
+
+    void requestSummary()
+    {
+        if (!busy() && !m_reads.empty()) run("summary");
+    }
+
+    QJsonValue accountResult(const QString& method, const QJsonObject& result)
+    {
+        const auto summary = result.value("summary").toObject();
+        const auto address = result.value("address").toString();
+        const auto through = summary.value("scanned_through").toInteger(-1);
+        const auto height = summary.value("chain_height").toInteger(-1);
+        if (method == "getwalletinfo") {
+            const auto protection = m_paired ? tr("Wallet keys protected on the paired computer") :
+                                               tr("Wallet keys protected on this computer");
+            const auto status = address.isEmpty() ? tr("Set up a receiving address in Receive.") :
+                through != height ? tr("Reading confirmed wallet activity · %1 / %2 blocks").arg(through).arg(height) :
+                protection;
+            return QJsonObject{{"account_status", status}, {"payment_pending", result.value("pending")}};
+        }
+        if (method == "getbalances") {
+            const QJsonObject exact{{"trusted", summary.value("available_atomic")},
+                                    {"immature", summary.value("immature_atomic")}};
+            return QJsonObject{{"mine", QJsonObject{{"_pgn_atomic", exact}}}};
+        }
+        if (method == "listreceivedbyaddress") {
+            return address.isEmpty() ? QJsonValue(QJsonArray{}) :
+                QJsonValue(QJsonArray{QJsonObject{{"label", tr("Local wallet")}, {"address", address}}});
+        }
+        QJsonArray entries;
+        for (const auto& item : summary.value("entries").toArray()) {
+            const auto entry = item.toObject();
+            const bool sent = entry.value("kind") == "spend";
+            const auto confirmations = entry.value("confirmations");
+            const auto category = sent ? QString("send") : !entry.value("coinbase").toBool() ? QString("receive") :
+                confirmations.toInteger() >= 101 ? QString("generate") : QString("immature");
+            const auto amount = entry.value("amount_atomic").toString();
+            entries.append(QJsonObject{{"category", category}, {"txid", entry.value("txid")},
+                {"address", sent ? QString{} : address}, {"time", entry.value("time")},
+                {"confirmations", confirmations}, {"_pgn_atomic", QJsonObject{{"amount", sent && amount != "0" ? "-" + amount : amount}}}});
+        }
+        return entries;
+    }
+
+    void finish(const QJsonObject& result, const QString& error)
+    {
+        const auto operation = std::exchange(m_operation, {});
+        if (operation == "summary") {
+            auto reads = std::exchange(m_reads, {});
+            for (const auto& [method, reply] : reads)
+                reply(error.isEmpty() ? accountResult(method, result) : QJsonValue{}, error);
+        } else if (m_action) {
+            auto reply = std::exchange(m_action, {});
+            if (operation == "social_identity" || operation == "sign_social") {
+                reply(error.isEmpty() ? QJsonValue(result) : QJsonValue{}, error);
+            } else {
+                const auto key = operation == "create" ? "address" : operation == "quote" ? "quote" : "txid";
+                reply(result.value(key), error);
+            }
+        }
+        if (afterIdle) QTimer::singleShot(0, this, std::exchange(afterIdle, {}));
+        else requestSummary();
+    }
+
+    const bool m_paired;
+    QProcess m_process;
+    QByteArray m_message;
+    QString m_operation;
+    std::function<void()> afterIdle;
+    Reply m_action;
+    std::vector<std::pair<QString, Reply>> m_reads;
+};
+
+} // namespace pgn::app

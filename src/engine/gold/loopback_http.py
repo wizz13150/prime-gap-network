@@ -1,0 +1,210 @@
+"""Private HTTP harness for exercising the light-miner gateway routes."""
+
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import re
+
+from gold_audit_proof import MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES
+from gold_publication import MAX_PROOF_HEX
+from light_gateway import ActorOrRoundNotAssigned, CoreObservationError, HeadChanged, InvalidScope, TicketPlanInactive
+
+
+MAX_BODY_BYTES = 4096
+MAX_OPENING_BODY_BYTES = 131072 + MAX_BODY_BYTES
+CONTENT_LENGTH = re.compile(r"0|[1-9][0-9]*")
+JSON_TYPE = re.compile(r'application/json(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?',
+                       re.IGNORECASE)
+POST_OPERATIONS = {"/v1/reconcile": "reconcile", "/v1/prepare": "prepare", "/v1/audit-work": "audit_work",
+                   "/v1/submit-report": "submit_report", "/v1/submit-ticket": "submit_ticket",
+                   "/v1/submit-audit-commit": "submit_audit_commit", "/v1/ticket-work": "ticket_work",
+                   "/v1/prepare-opening": "prepare_opening", "/v1/submit-opening": "submit_opening",
+                   "/v1/wallet-coin": "wallet_coin", "/v1/wallet-submit": "wallet_submit",
+                   "/v1/wallet-activity": "wallet_activity", "/v1/wallet-fee": "wallet_fee",
+                   "/v1/planned-work": "planned_work", "/v1/planned-report": "planned_report",
+                   "/v1/planned-audit-ticket": "planned_audit_ticket", "/v1/planned-audit-nonce": "planned_audit_nonce",
+                   "/v1/planned-audit-state": "planned_audit_state", "/v1/planned-audit-message": "planned_audit_message",
+                   "/v1/planned-owner-opening": "planned_owner_opening", "/v1/planned-owner-gold": "planned_owner_gold",
+                   "/v1/planned-gold-work": "planned_gold_work", "/v1/planned-gold-submit": "planned_gold_submit",
+                   "/v1/planned-gold-batch": "planned_gold_batch", "/v1/planned-gold-inclusion": "planned_gold_inclusion",
+                   "/v1/gold-plan-approval": "stage_gold_plan_approval",
+                   "/v1/gold-plan-approval-scope": "gold_plan_for_approval",
+                   "/v1/compact-audit-offer": "compact_audit_offer", "/v1/compact-audit-take": "compact_audit_take",
+                   "/v1/compact-audit-reply": "compact_audit_reply",
+                   "/v1/early-audit-replica": "retain_early_replica",
+                   "/v1/compact-receipts-stage": "stage_compact_receipts",
+                   "/v1/compact-receipts-collect": "collect_compact_receipts",
+                   "/v1/rosette-claims": "stage_rosette_claims",
+                   "/v1/work-view": "work_view", "/v1/audit-activity": "audit_activity",
+                   "/v1/social": "social",
+                   "/v1/ticket-atlas-scope": "ticket_atlas",
+                   "/v1/network-history": "network_history"}
+GET_OPERATIONS = {"/v1/status": "status", "/v1/ticket-atlas": "ticket_atlas",
+                  "/v1/network-metrics": "network_metrics", "/v1/audit-backlog": "audit_backlog"}
+ROUTES = {**dict.fromkeys(GET_OPERATIONS, "GET"), **dict.fromkeys(POST_OPERATIONS, "POST")}
+
+
+def _distinct_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(_value):
+    raise ValueError("Non-JSON number")
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        self.request.settimeout(2.0)
+        super().setup()
+
+    def log_message(self, _format, *_args):
+        # This harness emits no identities, request bodies, or transport logs.
+        pass
+
+    def _send_json(self, status, result, allow=None):
+        body = json.dumps(result, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        self.close_connection = True
+        self.send_response_only(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        if allow is not None:
+            self.send_header("Allow", allow)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _error(self, status, error, allow=None):
+        self._send_json(status, {"schema": "PGN_LIGHT_ERROR_V1", "error": error}, allow)
+
+    def send_error(self, code, message=None, explain=None):
+        self._error(code, "invalid_http_request")
+
+    def _route(self):
+        target = self.requestline.split()
+        if len(target) != 3 or self.headers.defects:
+            self._error(HTTPStatus.BAD_REQUEST, "invalid_http_request")
+            return
+        method, path, version = target
+        if path not in ROUTES:
+            self._error(HTTPStatus.NOT_FOUND, "unknown_route")
+            return
+        if method != ROUTES[path]:
+            self._error(HTTPStatus.METHOD_NOT_ALLOWED, "wrong_method", ROUTES[path])
+            return
+        expected_host = getattr(self.server, "expected_host", f"127.0.0.1:{self.server.server_port}")
+        host = self.headers.get_all("Host", [])
+        accepted_hosts = getattr(self.server, "accepted_hosts", (expected_host,))
+        if version != "HTTP/1.1" or len(host) != 1 or host[0] not in accepted_hosts:
+            self._error(HTTPStatus.BAD_REQUEST, "invalid_loopback_request")
+            return
+        if self.headers.get_all("Transfer-Encoding") is not None:
+            self._error(HTTPStatus.BAD_REQUEST, "unsupported_transfer_encoding")
+            return
+        if self.headers.get_all("Expect") is not None:
+            self._error(HTTPStatus.EXPECTATION_FAILED, "unsupported_expectation")
+            return
+        lengths = self.headers.get_all("Content-Length", [])
+        if method == "GET" and not lengths:
+            self._get(path)
+            return
+        extended = ("/v1/prepare-opening", "/v1/submit-opening", "/v1/planned-audit-message")
+        limits = {item: MAX_OPENING_BODY_BYTES for item in extended}
+        limits["/v1/planned-gold-submit"] = MAX_PROOF_HEX + MAX_BODY_BYTES
+        if getattr(self.server.gateway, "archive_free_gold", False):
+            limits["/v1/social"] = 2 * 24576 + MAX_BODY_BYTES
+            limits["/v1/planned-gold-work"] = MAX_GOLD_CLAIM_HEX + MAX_BODY_BYTES
+            limits["/v1/planned-gold-inclusion"] = MAX_GOLD_CLAIM_HEX + MAX_BODY_BYTES
+            limits["/v1/planned-gold-submit"] += MAX_GOLD_CLAIM_HEX + 2 * MAX_GOLD_SCRIPT_BYTES
+            limits["/v1/compact-receipts-stage"] = 2 * MAX_GOLD_SCRIPT_BYTES + MAX_BODY_BYTES
+            limits["/v1/rosette-claims"] = 2 * MAX_GOLD_SCRIPT_BYTES + MAX_BODY_BYTES
+        limit = limits.get(path, MAX_BODY_BYTES)
+        raw = self._read_body(lengths, limit)
+        if raw is None:
+            return
+        if method == "POST":
+            self._post(path, raw)
+        elif raw:
+            self._error(HTTPStatus.BAD_REQUEST, "unexpected_body")
+        else:
+            self._get(path)
+
+    def _get(self, path):
+        operation = getattr(self.server.gateway, GET_OPERATIONS[path], None)
+        if operation is None:
+            self._error(HTTPStatus.NOT_FOUND, "capability_unavailable")
+        else:
+            self._invoke(operation)
+
+    def _read_body(self, lengths, limit):
+        if not lengths:
+            self._error(HTTPStatus.LENGTH_REQUIRED, "content_length_required")
+            return None
+        if len(lengths) != 1 or CONTENT_LENGTH.fullmatch(lengths[0]) is None:
+            self._error(HTTPStatus.BAD_REQUEST, "invalid_content_length")
+            return None
+        size = lengths[0]
+        if len(size) > len(str(limit)) or int(size) > limit:
+            self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "body_too_large")
+            return None
+        size = int(size)
+        try:
+            # For a bounded request, consuming the declared bytes before a
+            # rejection keeps Windows from aborting an unread TCP connection.
+            raw = self.rfile.read(size)
+        except TimeoutError:
+            self._error(HTTPStatus.REQUEST_TIMEOUT, "incomplete_body")
+            return None
+        if len(raw) != size:
+            self._error(HTTPStatus.BAD_REQUEST, "incomplete_body")
+            return None
+        return raw
+
+    def _post(self, path, raw):
+        types = self.headers.get_all("Content-Type", [])
+        if len(types) != 1 or JSON_TYPE.fullmatch(types[0].strip()) is None:
+            self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "json_required")
+            return
+        try:
+            payload = json.loads(raw.decode("utf-8"), object_pairs_hook=_distinct_object,
+                                 parse_constant=_reject_constant)
+        except (ValueError, RecursionError):
+            self._error(HTTPStatus.BAD_REQUEST, "invalid_json")
+            return
+        operation = getattr(self.server.gateway, POST_OPERATIONS[path], None)
+        if operation is None:
+            self._error(HTTPStatus.NOT_FOUND, "capability_unavailable")
+            return
+        self._invoke(operation, payload)
+
+    def _invoke(self, operation, *args):
+        try:
+            result = operation(*args)
+        except InvalidScope:
+            self._error(HTTPStatus.BAD_REQUEST, "invalid_scope")
+        except HeadChanged:
+            self._error(HTTPStatus.CONFLICT, "head_changed")
+        except ActorOrRoundNotAssigned:
+            self._error(HTTPStatus.FORBIDDEN, "actor_or_round_not_assigned")
+        except TicketPlanInactive:
+            self._error(HTTPStatus.FORBIDDEN, "ticket_plan_inactive")
+        except CoreObservationError:
+            self._error(HTTPStatus.SERVICE_UNAVAILABLE, "core_observation_unavailable")
+        else:
+            self._send_json(HTTPStatus.OK, result)
+
+    do_GET = do_POST = do_HEAD = do_OPTIONS = _route
+
+
+class LoopbackHttpHarness(HTTPServer):
+    """Construction binds only a transient IPv4 localhost port. There is no CLI."""
+
+    def __init__(self, gateway):
+        self.gateway = gateway
+        super().__init__(("127.0.0.1", 0), _Handler)

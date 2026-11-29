@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/">
+    <file alias="number-lens.html">number-lens.html</file>
+  </qresource>
+</RCC>

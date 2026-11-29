@@ -1,0 +1,70 @@
+#pragma once
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QStringList>
+#include <QUrl>
+#include <optional>
+
+namespace pgn::app {
+
+inline QJsonObject readGoldHostConfig(const QString& directory, const QString& genesis)
+{
+    const QFileInfo descriptor(QDir(directory).filePath(QStringLiteral("serve.json")));
+    if (!descriptor.isFile() || descriptor.isSymLink() || descriptor.isJunction() ||
+        descriptor.size() <= 0 || descriptor.size() > 4096 || genesis.isEmpty()) return {};
+    QFile file(descriptor.absoluteFilePath());
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    const auto raw = file.read(4097);
+    if (raw.size() > 4096 || file.error() != QFile::NoError) return {};
+    const auto config = QJsonDocument::fromJson(raw).object();
+    if (config.value("schema") != "PGN_HORIZON_GOLD_GATEWAY_V1" || config.value("genesis") != genesis) return {};
+    return config;
+}
+
+inline std::optional<QStringList> goldGatewayFeatureArguments(const QJsonObject& config)
+{
+    QStringList arguments;
+    for (const auto& name : {QStringLiteral("gold_plan_renewal"), QStringLiteral("gold_rosettes")}) {
+        const auto value = config.value(name);
+        if (value.isUndefined()) continue;
+        if (!value.isBool()) return {};
+        if (value.toBool()) {
+            auto option = name;
+            arguments.append("--" + option.replace('_', '-'));
+        }
+    }
+
+    const auto value = config.value("early_audit");
+    if (value.isUndefined()) return arguments;
+    if (!value.isObject()) return {};
+    const auto audit = value.toObject();
+    const QString wallet = audit.value("wallet").toString();
+    const QString address = audit.value("address").toString();
+    static const QRegularExpression walletName("\\A[a-zA-Z0-9_-]{1,64}\\z");
+    static const QRegularExpression addressText("\\A[a-zA-Z0-9]{1,128}\\z");
+    static const QRegularExpression pinText("\\A[0-9a-f]{64}\\z");
+    if (!walletName.match(wallet).hasMatch() || !addressText.match(address).hasMatch()) return {};
+    arguments += {"--early-audit-wallet", wallet, "--early-audit-address", address};
+    const auto peers = audit.value("peers");
+    if (peers.isUndefined()) return arguments;
+    if (!peers.isArray() || peers.toArray().size() > 3) return {};
+    for (const auto& peer : peers.toArray()) {
+        const auto descriptor = peer.toObject();
+        const QString origin = descriptor.value("origin").toString();
+        const QString pin = descriptor.value("pin").toString();
+        const QUrl url(origin, QUrl::StrictMode);
+        if (!url.isValid() || url.scheme() != "https" || url.host().isEmpty()
+            || !url.userInfo().isEmpty() || url.hasQuery() || url.hasFragment()
+            || (!url.path().isEmpty() && url.path() != "/") || !pinText.match(pin).hasMatch()) return {};
+        arguments += {"--early-audit-peer", origin, pin};
+    }
+    return arguments;
+}
+
+} // namespace pgn::app
