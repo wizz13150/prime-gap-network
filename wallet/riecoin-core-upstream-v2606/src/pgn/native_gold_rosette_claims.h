@@ -3,6 +3,7 @@
 
 #include "gold_rosette_claim_wire.h"
 #include "gold_rosette_fact.h"
+#include "native_gold_rosette_ordered.h"
 
 #include <chain.h>
 #include <coins.h>
@@ -18,7 +19,7 @@ namespace pgn::core {
 template <typename ReadSciencePolicy>
 std::optional<std::vector<VerifiedGoldRosetteClaim>> VerifyNativeGoldRosetteClaims(
     const CTransaction& coinbase, const CBlockIndex& parent, const NativeAuditLedger& audits,
-    GoldRosetteClaimBudget budget, ReadSciencePolicy&& read_science_policy)
+    GoldRosetteClaimBudget budget, ReadSciencePolicy&& read_science_policy, NativeGoldRosetteWork* work = nullptr)
 {
     auto encoded = ReadGoldRosetteOutputs(coinbase, budget);
     if (!encoded) return {};
@@ -30,7 +31,12 @@ std::optional<std::vector<VerifiedGoldRosetteClaim>> VerifyNativeGoldRosetteClai
     std::set<uint256> gaps;
     std::vector<VerifiedGoldRosetteClaim> claims;
     claims.reserve(encoded->size());
-    for (const auto& item : *encoded) {
+    struct PreparedClaim {
+        ScientificFactContext context;
+        const CScript& owner;
+    };
+    const auto prepare = [&](std::size_t index) -> std::optional<PreparedClaim> {
+        const auto& item = (*encoded)[index];
         const auto found = audits.find(item.request);
         if (found == audits.end()) return {};
         const auto& audit = found->second;
@@ -61,12 +67,19 @@ std::optional<std::vector<VerifiedGoldRosetteClaim>> VerifyNativeGoldRosetteClai
         }
         const auto& science = policy->second.Definition();
         if (science.segments != audit.range.segments) return {};
-        const ScientificFactContext context{audits.audit_chain, audit.range, *audit.details_root,
-                                            science.evidence, science.proof};
-        auto checked = VerifyGoldRosetteClaimProof(item.request, context, item, audit.owner);
-        if (!checked || !gaps.insert(checked->gap_id).second) return {};
-        claims.push_back({item.request, std::move(*checked)});
-    }
+        return PreparedClaim{{audits.audit_chain, audit.range, *audit.details_root, science.evidence, science.proof},
+                             audit.owner};
+    };
+    const auto verify = [&](std::size_t index, const PreparedClaim& prepared) {
+        const auto& item = (*encoded)[index];
+        return VerifyGoldRosetteClaimProof(item.request, prepared.context, item, prepared.owner);
+    };
+    const auto consume = [&](std::size_t index, std::optional<GoldRosetteClaim> checked) {
+        if (!checked || !gaps.insert(checked->gap_id).second) return false;
+        claims.push_back({(*encoded)[index].request, std::move(*checked)});
+        return true;
+    };
+    if (!VerifyNativeGoldRosetteInOrder(encoded->size(), work, prepare, verify, consume)) return {};
     return claims;
 }
 
@@ -77,7 +90,7 @@ template <typename ReadSciencePolicy>
 std::optional<std::vector<GoldRosetteClaim>> ReadNativeGoldRosetteSettlement(
     const CCoinsView& view, const CBlockIndex& parent, const NativeRequestHistoryArchive& history,
     RequestHistoryArchiveBudget history_budget, const NativeAuditLedger& audits,
-    GoldRosetteClaimBudget budget, ReadSciencePolicy&& read_science_policy)
+    GoldRosetteClaimBudget budget, ReadSciencePolicy&& read_science_policy, NativeGoldRosetteWork* work = nullptr)
 {
     const auto head = view.GetPgnFactHead();
     if (!head || !head->Valid() || !parent.phashBlock || head->tip != parent.GetBlockHash() ||
@@ -88,7 +101,7 @@ std::optional<std::vector<GoldRosetteClaim>> ReadNativeGoldRosetteSettlement(
     const auto stored = history.Load(view, parent, parent.nHeight, history_budget).block;
     if (!stored || !stored->Coinbase() || stored->Block() != head->tip || stored->Chain() != head->chain) return {};
     const auto claims = VerifyNativeGoldRosetteClaims(*stored->Coinbase(), *parent.pprev, audits, budget,
-                                                      std::forward<ReadSciencePolicy>(read_science_policy));
+                                                      std::forward<ReadSciencePolicy>(read_science_policy), work);
     if (!claims || !MatchesGoldRosetteCohort(*head, *claims, root)) return {};
     std::vector<GoldRosetteClaim> settlement;
     settlement.reserve(claims->size());

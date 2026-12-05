@@ -10,6 +10,7 @@
 #include <consensus/amount.h>
 #include <net.h>
 #include <node/txorphanage.h>
+#include <pgn/work_transport.h>
 #include <private_broadcast.h>
 #include <protocol.h>
 #include <uint256.h>
@@ -96,6 +97,8 @@ public:
         uint32_t max_headers_result{MAX_HEADERS_RESULTS};
         //! Whether private broadcast is used for sending transactions.
         bool private_broadcast{DEFAULT_PRIVATE_BROADCAST};
+        //! Enable the optional Work protocol over established peers.
+        bool pgn_work_p2p{false};
     };
 
     static std::unique_ptr<PeerManager> make(CConnman& connman, AddrMan& addrman,
@@ -153,6 +156,11 @@ public:
 
     /** Send ping message to all peers */
     virtual void SendPings() = 0;
+
+    virtual std::vector<NodeId> GetPgnWorkPeers() const = 0;
+    virtual bool SendPgnWork(NodeId peer, const pgn::work::RequestId& id, bool reply, std::string payload) = 0;
+    virtual std::optional<pgn::work::Message> PollPgnWork(bool reply, std::chrono::milliseconds wait,
+        const std::optional<pgn::work::ExchangeId>& filter) = 0;
 
     /** Set the height of the best block and its time (seconds since epoch). */
     virtual void SetBestBlock(int height, std::chrono::seconds time) = 0;

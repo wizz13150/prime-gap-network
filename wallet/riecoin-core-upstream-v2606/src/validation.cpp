@@ -37,6 +37,7 @@
 #include <pgn/issuance_disconnect.h>
 #include <pgn/fact_connect.h>
 #include <pgn/candidate_block_science.h>
+#include <pgn/native_gold_rosette_work_owner.h>
 #include <pgn/candidate_block_bootstrap.h>
 #include <pgn/native_zero_issuance.h>
 #include <pgn/native_science_monetary_plan.h>
@@ -3298,7 +3299,8 @@ bool Chainstate::ConnectTip(
                     }
                     reconstructed_bootstrap=std::move(bootstrap.candidate);
                 }else{
-                auto checked=VerifyNativeCandidateBlockScience(view,*pindexNew->pprev,*archive,*block_to_connect,*configured);
+                auto checked=VerifyNativeCandidateBlockScience(view,*pindexNew->pprev,*archive,*block_to_connect,
+                    *configured,NativeGoldRosetteWorkFor(configured,m_chainman));
                 if(!checked.candidate) {
                     if(checked.verdict==NativeBlockScienceVerdict::NativeHistoryHeld||
                        checked.verdict==NativeBlockScienceVerdict::BudgetExceeded)
@@ -4705,7 +4707,8 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
         NativeBlockScienceCheck verified{NativeBlockScienceVerdict::MissingProof,{},{}};
         if(!m_options.pgn_candidate_bootstrap_budget||
            !CanDispatchDirectlyToNativeBootstrap(block,*parent,*budget))
-            verified=VerifyNativeCandidateBlockScience(parent_view,*parent,*history,block,*budget);
+            verified=VerifyNativeCandidateBlockScience(parent_view,*parent,*history,block,*budget,
+                NativeGoldRosetteWorkFor(budget,*this));
         if(!verified.candidate){
             if(!HasNativeCandidateBlockScienceEnvelope(block)&&m_options.pgn_candidate_bootstrap_budget){
                 auto bootstrap=VerifyNativeBootstrapBlock(parent_view,*parent,*history,block,*m_options.pgn_candidate_bootstrap_budget,&*m_options.pgn_candidate_science_budget);
@@ -6707,6 +6710,10 @@ ChainstateManager::ChainstateManager(const util::SignalInterrupt& interrupt, Opt
 
 ChainstateManager::~ChainstateManager()
 {
+    if (auto* work = pgn::core::NativeGoldRosetteWorkFor(m_options.pgn_candidate_science_budget,*this)) {
+        AssertLockNotHeld(::cs_main);
+        work->Stop();
+    }
     LOCK(::cs_main);
 
     m_versionbitscache.Clear();

@@ -31,6 +31,7 @@
 #include <rpc/util.h>
 #include <sync.h>
 #include <univalue.h>
+#include <univalue_utffilter.h>
 #include <util/asmap.h>
 #include <util/chaintype.h>
 #include <util/strencodings.h>
@@ -1259,10 +1260,122 @@ static RPCMethod getrawaddrman()
     };
 }
 
+static pgn::work::RequestId ParsePgnWorkId(std::string_view text)
+{
+    pgn::work::RequestId id{};
+    if (text.size() != id.size() * 2) throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected a 32-character Work id");
+    const auto parsed = TryParseHex<unsigned char>(text);
+    if (!parsed || parsed->size() != id.size() || HexStr(*parsed) != text) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected a lowercase 32-character Work id");
+    }
+    std::copy(parsed->begin(), parsed->end(), id.begin());
+    return id;
+}
+
+static RPCMethod getpgnworkpeers()
+{
+    return RPCMethod{
+        "getpgnworkpeers",
+        "List established peer IDs that negotiated the optional Work transport.",
+        {},
+        RPCResult{RPCResult::Type::ARR, "", "Negotiated peer IDs", {
+            {RPCResult::Type::NUM, "id", "Core peer ID"},
+        }},
+        RPCExamples{HelpExampleCli("getpgnworkpeers", "")},
+        [](const RPCMethod&, const JSONRPCRequest& request) -> UniValue {
+            auto& peerman = EnsurePeerman(EnsureAnyNodeContext(request.context));
+            UniValue result{UniValue::VARR};
+            for (const auto peer : peerman.GetPgnWorkPeers()) result.push_back(peer);
+            return result;
+        },
+    };
+}
+
+static RPCMethod pgnworksend()
+{
+    return RPCMethod{
+        "pgnworksend",
+        "Queue an opaque Work offer or its response for a negotiated peer.",
+        {
+            {"peer", RPCArg::Type::NUM, RPCArg::Optional::NO, "Core peer ID"},
+            {"id", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Lowercase 32-character transport id"},
+            {"reply", RPCArg::Type::BOOL, RPCArg::Optional::NO, "Queue the response to a consumed offer"},
+            {"payload", RPCArg::Type::STR, RPCArg::Optional::NO, "Opaque UTF-8 data (1 through 65536 bytes)"},
+        },
+        RPCResult{RPCResult::Type::BOOL, "", "Whether the message was queued"},
+        RPCExamples{""},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue {
+            const auto peer = self.Arg<UniValue>("peer").getInt<int64_t>();
+            const auto id = ParsePgnWorkId(self.Arg<std::string_view>("id"));
+            const auto payload = self.Arg<std::string_view>("payload");
+            if (peer < 0 || payload.empty() || payload.size() > pgn::work::MAX_PAYLOAD) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid Work peer or payload size");
+            }
+            auto& peerman = EnsurePeerman(EnsureAnyNodeContext(request.context));
+            return peerman.SendPgnWork(peer, id, self.Arg<bool>("reply"), std::string{payload});
+        },
+    };
+}
+
+static RPCMethod pgnworkpoll()
+{
+    return RPCMethod{
+        "pgnworkpoll",
+        "Consume one Work offer or response; optionally match a response by peer and id.",
+        {
+            {"reply", RPCArg::Type::BOOL, RPCArg::Optional::NO, "Whether to poll responses"},
+            {"wait_ms", RPCArg::Type::NUM, RPCArg::Default{0}, "Maximum wait (0 through 250 milliseconds)"},
+            {"peer", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Response peer filter"},
+            {"id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Response id filter"},
+        },
+        RPCResults{
+            RPCResult{"message available", RPCResult::Type::OBJ, "", "Queued message", {
+                {RPCResult::Type::NUM, "peer", "Core peer ID"},
+                {RPCResult::Type::STR_HEX, "id", "Transport id"},
+                {RPCResult::Type::STR, "payload", "Opaque UTF-8 data"},
+            }},
+            RPCResult{"no message available", RPCResult::Type::NONE, "", "No matching message"},
+        },
+        RPCExamples{""},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue {
+            const bool reply = self.Arg<bool>("reply");
+            const auto wait = self.Arg<int>("wait_ms");
+            const auto peer = self.MaybeArg<int64_t>("peer");
+            const auto id = self.MaybeArg<std::string_view>("id");
+            if (bool(peer) != bool(id) || (peer && (!reply || *peer < 0)) ||
+                wait < 0 || wait > pgn::work::MAX_WAIT.count()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid Work poll duration or response filter");
+            }
+            std::optional<pgn::work::ExchangeId> filter;
+            if (peer) filter.emplace(*peer, ParsePgnWorkId(*id));
+            auto& peerman = EnsurePeerman(EnsureAnyNodeContext(request.context));
+            auto message = peerman.PollPgnWork(reply, std::chrono::milliseconds{wait}, filter);
+            if (!message) return UniValue::VNULL;
+
+            // Convert only a valid UTF-8 byte sequence to an RPC string.
+            // JSON decoding of the opaque Work body belongs to the local Work service.
+            std::string checked;
+            checked.reserve(message->payload.size());
+            JSONUTF8StringFilter utf8{checked};
+            for (unsigned char ch : message->payload) utf8.push_back(ch);
+            if (!utf8.finalize() || message->payload != checked) return UniValue::VNULL;
+
+            UniValue result{UniValue::VOBJ};
+            result.pushKV("peer", message->peer);
+            result.pushKV("id", HexStr(message->id));
+            result.pushKV("payload", message->payload);
+            return result;
+        },
+    };
+}
+
 void RegisterNetRPCCommands(CRPCTable& t)
 {
     static const CRPCCommand commands[]{
         {"network", &getconnectioncount},
+        {"network", &getpgnworkpeers},
+        {"network", &pgnworksend},
+        {"network", &pgnworkpoll},
         {"network", &ping},
         {"network", &getpeerinfo},
         {"network", &addnode},

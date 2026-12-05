@@ -32,6 +32,7 @@ struct CommittedGapCheck {
   CommittedGapVerdict verdict;
   std::uint64_t interior_positions_examined;
 };
+CommittedGapCheck verifyCertifiedGapAtTarget(const CertifiedGap&,const CommittedGapPolicy&);
 // Candidate composition, NOT chain admission. Caller must obtain the actual
 // ticket/range, committed report root and explicit policy from trusted chain
 // state. This does not establish ticket eligibility, report completeness,

@@ -38,9 +38,13 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
         elif method == "getsocialpeers":
             allowed = not args
         elif method == "getsocialdisplaylinks":
-            allowed = (len(args) == 1 and type(args[0]) is list and 0 < len(args[0]) <= 100 and
-                       all(type(script) is str and len(script) == 44 and script.startswith("0014") and
-                           all(ch in "0123456789abcdef" for ch in script) for script in args[0]))
+            if (len(args) in (1, 2) and type(args[0]) is list and 0 < len(args[0]) <= 100):
+                if len(args) == 1:
+                    allowed = all(type(script) is str and len(script) == 44 and script.startswith("0014") and
+                                  all(ch in "0123456789abcdef" for ch in script) for script in args[0])
+                else:
+                    allowed = (args[1] == payload["head_hash"] and all(_hash(op) for op in args[0]) and
+                               len(set(args[0])) == len(args[0]))
         elif method == "getblockhash":
             allowed = len(args) == 1 and _uint(args[0], 1 << 31)
         elif method == "getpgnleaderboard":

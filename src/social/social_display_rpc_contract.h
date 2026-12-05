@@ -21,12 +21,21 @@ inline bool displayChallenge(const QByteArray& bytes,const QString& genesis){
 // import, file access, template, mining or arbitrary RPC is exposed.
 inline bool validDisplayRpcArguments(const QString& method,const QJsonArray& args,const QString& genesis){
  if(method=="getsocialdisplaylinks"){
-  if(args.size()!=1||!args[0].isArray()||args[0].toArray().isEmpty()||args[0].toArray().size()>100)return false;
-  QSet<QString> seen;for(const auto& v:args[0].toArray()){if(!v.isString()||!displayScript(v.toString())||seen.contains(v.toString()))return false;seen.insert(v.toString());}return true;
+  if((args.size()!=1&&args.size()!=2)||!args[0].isArray()||args[0].toArray().isEmpty()||args[0].toArray().size()>100)return false;
+  const bool operatorNames=args.size()==2;
+  if(operatorNames&&!hexField(args[1].toString(),64))return false;
+  QSet<QString> seen;
+  for(const auto& v:args[0].toArray()){
+   const auto id=v.toString();
+   if(!(operatorNames?hexField(id,64):displayScript(id))||seen.contains(id))return false;
+   seen.insert(id);
+  }
+  return true;
  }
  if(method=="submitsocialdisplaylink"){
-  if(args.size()!=1||!args[0].isString())return false;NameLinkPacket p;
+  if((args.size()!=1&&args.size()!=2)||!args[0].isString())return false;NameLinkPacket p;
   if(!decodeNameLinkPacket(args[0].toString().toUtf8(),genesis,p).isEmpty())return false;
+  if(args.size()==2&&(!args[1].isObject()||nameOpeningLabel(p.statement,args[1].toObject()).isEmpty()))return false;
   return p.action=="bind"?(!p.certificate["social_proof"].toString().isEmpty()&&!p.certificate["operator_proof"].toString().isEmpty()):!p.certificate["authorization_proof"].toString().isEmpty();
  }
  if(method=="getblockhash")return args.size()==1&&args[0].isDouble()&&args[0].toInteger(-1)>=0&&args[0].toInteger()<=2147483647&&args[0].toDouble()==double(args[0].toInteger());

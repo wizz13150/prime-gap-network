@@ -72,6 +72,8 @@ inline constexpr const char* VERACK{"verack"};
  * ABI unchanged: this extension uses the existing unknown-command transport.
  * Its own diagnostics are available through getsocialpeers. */
 inline constexpr const char* PGNSOCIAL{"pgnsocial"};
+/** Negotiated Work messages use the established extension-command encoding. */
+inline constexpr const char* PGNWORK{"pgnwork"};
 /**
  * The addr (IP address) message relays connection information for peers on the
  * network.

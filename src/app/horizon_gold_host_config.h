@@ -13,6 +13,20 @@
 
 namespace pgn::app {
 
+inline constexpr auto GoldTestnetGenesis =
+    "7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b";
+
+inline QStringList fullNodePeerArguments(bool gold, int relayPort, int rpcPort, const QStringList& peers)
+{
+    const bool localRelay = relayPort > 0 && relayPort <= 65535 && relayPort != rpcPort;
+    QStringList arguments{gold || localRelay ? "-listen=1" : "-listen=0",
+                          gold && !localRelay ? "-discover=1" : "-discover=0"};
+    if (localRelay) arguments.append("-bind=127.0.0.1:" + QString::number(relayPort));
+    const QString peerArgument = gold ? "-addnode=" : "-connect=";
+    for (const auto& peer : peers) arguments.append(peerArgument + peer);
+    return arguments;
+}
+
 inline QJsonObject readGoldHostConfig(const QString& directory, const QString& genesis)
 {
     const QFileInfo descriptor(QDir(directory).filePath(QStringLiteral("serve.json")));
@@ -30,7 +44,7 @@ inline QJsonObject readGoldHostConfig(const QString& directory, const QString& g
 inline std::optional<QStringList> goldGatewayFeatureArguments(const QJsonObject& config)
 {
     QStringList arguments;
-    for (const auto& name : {QStringLiteral("gold_plan_renewal"), QStringLiteral("gold_rosettes")}) {
+    for (const auto& name : {QStringLiteral("gold_plan_renewal"), QStringLiteral("gold_rosettes"), QStringLiteral("common_owned_work")}) {
         const auto value = config.value(name);
         if (value.isUndefined()) continue;
         if (!value.isBool()) return {};

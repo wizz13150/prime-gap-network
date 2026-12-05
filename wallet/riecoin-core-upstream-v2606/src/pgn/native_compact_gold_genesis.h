@@ -5,6 +5,7 @@
 
 #include <crypto/common.h>
 #include <pgn/candidate_block_bootstrap.h>
+#include <pgn/native_gold_plan_state.h>
 
 namespace pgn::core::compact_gold_audit {
 
@@ -107,28 +108,30 @@ inline uint256 GoldPlanFactKey(const uint256& chain, const uint256& block)
 
 inline uint256 EncodeGoldPlanHeight(int32_t height)
 {
-    Hash bytes{};
-    WriteLE32(bytes.data(),uint32_t(height)+1);
-    return uint256{bytes};
+    return EncodeGoldPlanState({height, std::nullopt});
 }
 
 // Each Gold records the plan active immediately after it in derived Core
 // state. Undo drops the losing block's key and needs no mutable global pointer.
-inline std::optional<int32_t> GoldPlanHeightAt(const CCoinsView& view, const CBlockIndex& tip,
+inline std::optional<GoldPlanState> GoldPlanStateAt(const CCoinsView& view, const CBlockIndex& tip,
     const CBlockIndex& assignment_parent, const uint256& chain)
 {
     const auto head = view.GetPgnFactHead();
     if (!head || head->chain != chain || !tip.phashBlock || head->tip != tip.GetBlockHash() ||
         head->tip != view.GetBestBlock() || assignment_parent.nHeight < 0 ||
         !assignment_parent.phashBlock || tip.GetAncestor(assignment_parent.nHeight) != &assignment_parent) return {};
-    if (!assignment_parent.nHeight) return assignment_parent.GetBlockHash() == chain ? std::optional{0} : std::nullopt;
+    if (!assignment_parent.nHeight) return assignment_parent.GetBlockHash() == chain ? std::optional{GoldPlanState{0, std::nullopt}} : std::nullopt;
     const auto& parent_hash = assignment_parent.GetBlockHash();
     const auto fact = view.GetPgnFact(GoldPlanFactKey(chain,parent_hash));
     if (!fact || fact->block != parent_hash) return {};
-    const uint32_t encoded = ReadLE32(fact->work.begin());
-    if (!encoded || encoded-1 > uint32_t(assignment_parent.nHeight) ||
-        fact->work != EncodeGoldPlanHeight(int32_t(encoded-1))) return {};
-    return int32_t(encoded-1);
+    return DecodeGoldPlanState(fact->work, assignment_parent.nHeight);
+}
+
+inline std::optional<int32_t> GoldPlanHeightAt(const CCoinsView& view, const CBlockIndex& tip,
+    const CBlockIndex& assignment_parent, const uint256& chain)
+{
+    const auto state = GoldPlanStateAt(view, tip, assignment_parent, chain);
+    return state ? std::optional{state->plan_height} : std::nullopt;
 }
 
 using GoldPlanCache = std::map<int32_t,audit_opening_candidate::VerifiedTicketLanes>;

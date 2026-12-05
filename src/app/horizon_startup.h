@@ -1,7 +1,9 @@
 #pragma once
 #include "wallet/core_bundle_template.h"
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QStringList>
 #include <optional>
 
@@ -33,6 +35,16 @@ inline QString resolveHorizonApplicationRoot(const QStringList& arguments,const 
     const auto parent=QDir::cleanPath(application.filePath(".."));
     if(application.dirName().compare("bin",Qt::CaseInsensitive)==0&&hasHorizonCoreCodeMarker(parent))return parent;
     return application.absolutePath();
+}
+
+inline bool isManagedHorizonCohort(const QString& applicationDirectory) {
+    const QDir code(applicationDirectory);
+    if (!QRegularExpression("^[0-9a-f]{20}$").match(code.dirName()).hasMatch()) return false;
+    if (QDir(QDir::cleanPath(code.filePath(".."))).dirName() != QStringLiteral("cohorts")) return false;
+    QFile owner(code.filePath("../../.owner"));
+    return !QFileInfo(owner).isSymLink() && owner.open(QIODevice::ReadOnly) &&
+           owner.read(128) == "PGN_COMPONENT_INSTALL_STORE_V1\n" &&
+           hasHorizonCoreCodeMarker(code.absolutePath());
 }
 
 // This Horizon release is a testnet application. Missing installation metadata

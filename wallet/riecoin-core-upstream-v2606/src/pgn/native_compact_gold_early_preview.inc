@@ -92,11 +92,24 @@ RPCMethod pgnpreviewearlyaudit()
             const auto policy=ReadChainRangePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy);
             if (!policy.policy) throw JSONRPCError(RPC_MISC_ERROR,"Native range policy is unavailable");
             GoldPlanCache plans;
-            const auto* lane=ReadGoldPlanForRequest(view,tip,*anchor,history.archive,budget.schedule.archive,
-                *policy.policy,budget.signature,report->range,report->request,plans);
-            if (!lane || tip.nHeight>=lane->LastReportHeight() ||
-                !VerifyAssignedGoldClaim(*report,*lane,budget.signature) ||
-                !lane->Range(*challenger,0))
+            const auto reference=report->lease ? report->lease->epoch : std::nullopt;
+            const auto read_lease_policy = [&](const CBlockIndex& target) {
+                return reference
+                    ? ReadGoldLeasePolicyByIdentityAt(view,tip,target,reference->identity,history.archive,*policy.policy,
+                        budget.schedule.archive,budget.signature)
+                    : ReadGoldLeasePolicyAt(view,tip,target,history.archive,*policy.policy,
+                        budget.schedule.archive,budget.signature);
+            };
+            const auto active=read_lease_policy(tip);
+            const auto challenged=read_lease_policy(*anchor);
+            const auto* lane=reference
+                ? ReadGoldLeaseCarrierPlan(view,tip,*anchor,challenged,history.archive,*policy.policy,
+                    budget.schedule.archive,budget.signature,plans)
+                : ReadGoldPlanForRequest(view,tip,*anchor,history.archive,budget.schedule.archive,
+                    *policy.policy,budget.signature,report->range,report->request,plans);
+            if (!lane || !active.available || !challenged.available || tip.nHeight>=lane->LastReportHeight() ||
+                !VerifyAssignedGoldClaim(*report,*lane,active.Policy(),budget.signature) ||
+                !GoldClaimChallenger(*report,*lane,challenged.Policy(),*challenger))
                 throw JSONRPCError(RPC_VERIFY_ERROR,"Early audit roles differ from the current Gold plan");
 
             const auto ledger=ReadRpcAuditLedger(manager,history,tip);
@@ -163,12 +176,12 @@ RPCMethod pgnpreviewearlyaudit()
                         ToHash(anchor->GetBlockHash()),ToHash(*seed),report->proof.count_root,report->proof.scientific_root};
                     std::array<CScript,SlotCount> actors;
                     std::array<Bytes,SlotCount> signatures;
+                    const bool open_answers=OpenEarlyGoldAuditAnswers(chain,tip);
                     for (size_t slot = 0; slot < answers.size(); ++slot) {
                         const auto& answer = answers[slot].get_obj();
                         const auto actor = ReadNativeGoldScript(answer["actor"],budget.signature.script_bytes);
                         const auto encoded = answer["signature"].get_str();
-                        const bool verified_owner = actor && report->lease && *actor == report->owner;
-                        if (!actor || (!verified_owner && !lane->Range(*actor,0)) ||
+                        if (!actor || !EarlyGoldAnswerAllowed(*lane,*report,*actor,open_answers) ||
                             encoded.size() > 4*((budget.signature.signature_bytes+2)/3)) {
                             throw JSONRPCError(RPC_INVALID_PARAMETER,"Early audit answer uses an invalid signer or signature");
                         }

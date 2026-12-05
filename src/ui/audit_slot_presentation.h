@@ -21,7 +21,7 @@ inline AuditSlotIndicator auditSlotIndicator(const QJsonObject& report,int slot,
   const auto p=auditStatusPresentation("awaiting");return {"awaiting",p.text,p.tooltip,p.color};
  }
  const auto state=found.value("state").toString();
- if(state=="assigned"&&found.value("expired").toBool())return {"expired","Assignment expired","The reservation expired; no successful audit is inferred.",QColor("#e6bd64")};
+  if(state=="assigned"&&found.value("expired").toBool()){const auto p=auditStatusPresentation("expired");return {"expired",p.text,p.tooltip,p.color};}
  if(state!="assigned"&&state!="committed"&&state!="passed"&&state!="failed")return unavailable("Unrecognized audit slot state.");
  const auto p=auditStatusPresentation(state);return {state,state=="passed"?"Passed":p.text,p.tooltip,p.color};
 }

@@ -467,14 +467,18 @@ class EngineService:
         folder = self.root / "tickets" / configuration["ticket_id"]
         folder.mkdir(parents=True, exist_ok=True)
         with self.archives.use_ticket(folder):
-            result = (self._run_reserved_ticket(folder, configuration, maximum_piece)
-                      if should_yield is None else
-                      self._run_reserved_ticket(folder, configuration, maximum_piece, should_yield))
+            if "gold_target" in ticket:
+                result = self._run_reserved_ticket(folder, configuration, maximum_piece, should_yield,
+                                                   retain_gold=True)
+            else:
+                result = (self._run_reserved_ticket(folder, configuration, maximum_piece)
+                          if should_yield is None else
+                          self._run_reserved_ticket(folder, configuration, maximum_piece, should_yield))
         if result.get("state") not in ("PAUSED", "YIELDED"):
             self.archives.offer(folder)
         return result
 
-    def _run_reserved_ticket(self, folder, configuration, maximum_piece, should_yield=None):
+    def _run_reserved_ticket(self, folder, configuration, maximum_piece, should_yield=None, *, retain_gold=False):
         controller = SessionControllerLock(folder)
         store = None
         try:
@@ -490,6 +494,8 @@ class EngineService:
             from horizon_ticket_archive import same_computation
             if not same_computation(store.meta["configuration"], configuration):
                 raise ValueError("Ticket configuration changed")
+            if retain_gold:
+                return self._run(store, maximum_piece, should_yield, retain_gold=True)
             return (self._run(store, maximum_piece) if should_yield is None else
                     self._run(store, maximum_piece, should_yield))
         finally:
@@ -497,7 +503,7 @@ class EngineService:
                 store.close()
             controller.release()
 
-    def _run(self, store, maximum_piece, should_yield=None):
+    def _run(self, store, maximum_piece, should_yield=None, *, retain_gold=False):
         from pgn_owner_recovery import recover
         cfg = store.meta["configuration"]
         pin, start, end = cfg["threshold_policy"], int(cfg["start"]), int(cfg["end"])
@@ -687,14 +693,18 @@ class EngineService:
                     return {"state": "YIELDED", "ticket_id": cfg["ticket_id"]}
             self.boundary(store, end)
             store.closed("COMPLETE", active, paused)
-            records = [dict(gap=g, lower_prime=str(lo), upper_prime=str(lo + g))
-                       for g, merit, lo in store.gaps.policy_top("detail", end, 100)]
-            body = dict(schema="PGN_HORIZON_COMPUTED_REPORT_V1", ticket_id=cfg["ticket_id"],
-                        start=str(start), end=str(end), policy_sha256=pin["sha256"], positions=str(end - start),
-                        counts=[str(n) for n in store.gaps.policy_bin_counts("count", end)], best=records)
-            encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
-            report = dict(body=body, sha256=hashlib.sha256(encoded).hexdigest(), network_accepted=False)
-            atomic_bytes(store.folder / "report.json", (json.dumps(report, indent=2) + "\n").encode())
+            if retain_gold:
+                from horizon_gold_candidates import write_completed_report
+                report = write_completed_report(store)
+            else:
+                records = [dict(gap=g, lower_prime=str(lo), upper_prime=str(lo + g))
+                           for g, merit, lo in store.gaps.policy_top("detail", end, 100)]
+                body = dict(schema="PGN_HORIZON_COMPUTED_REPORT_V1", ticket_id=cfg["ticket_id"],
+                            start=str(start), end=str(end), policy_sha256=pin["sha256"], positions=str(end - start),
+                            counts=[str(n) for n in store.gaps.policy_bin_counts("count", end)], best=records)
+                encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+                report = dict(body=body, sha256=hashlib.sha256(encoded).hexdigest(), network_accepted=False)
+                atomic_bytes(store.folder / "report.json", (json.dumps(report, indent=2) + "\n").encode())
             self.publish(store, "COMPUTED", report_sha256=report["sha256"])
             return report
         except SessionIndexWalBudgetExceeded:

@@ -1,10 +1,18 @@
 
 #pragma once
 #include <QJsonObject>
+#include <QLocale>
 #include <QString>
+#include <QVariant>
 #include "wallet/chain_observation.h"
 
 namespace pgn::ui {
+inline QString chainDiskUsageLine(const QVariant& size){
+    const auto value=size.isValid()?QLocale::c().formattedDataSize(size.toLongLong(),1,QLocale::DataSizeSIFormat)
+                                  :QStringLiteral("unavailable");
+    return QStringLiteral("\nChain size on disk: %1").arg(value);
+}
+
 inline QString nativeBlockStorageSuffix(const QJsonObject& totals,const pgn::wallet::ChainObservation& anchor,
                                         const QString& field){
     if(totals.value("genesis")!=anchor.genesis||totals.value("anchor_hash")!=anchor.tipHash||

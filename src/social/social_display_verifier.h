@@ -60,9 +60,13 @@ class PublicDisplayVerifier:public QObject {
 public:
  explicit PublicDisplayVerifier(PublicDisplayRpc rpc,Identity identity,QObject* parent=nullptr):QObject(parent),rpc_(std::move(rpc)),identity_(std::move(identity)){}
  void invalidate(){++generation_;}
- void verify(QByteArray source,std::function<void(DisplayProjection,QString)> done){
+ void verify(QByteArray source,std::function<void(DisplayProjection,QString)> done,const QJsonObject& opening={}){
   auto j=std::make_shared<Job>();j->owner=this;j->generation=generation_;j->done=std::move(done);
   const auto invalid=decodeNameLinkPacket(source,identity_.genesis,j->packet);if(!invalid.isEmpty()){complete(j,invalid);return;}
+  if(!opening.isEmpty()){
+   j->label=nameOpeningLabel(j->packet.statement,opening);
+   if(j->label.isEmpty()){complete(j,"The name differs from the signed consent.");return;}
+  }
   call(j,"getblockhash",{0},[this,j](QJsonValue v){if(v.toString()!=identity_.genesis){complete(j,"Native network context changed.");return;}
    call(j,"getblockhash",{j->packet.statement["anchor_height"]},[this,j](QJsonValue v){if(v!=j->packet.statement["anchor_hash"]){complete(j,"Consent anchor is not canonical.");return;}
     address(j,j->packet.nativeScript,[this,j](QString address){
@@ -72,7 +76,9 @@ public:
       // NativeAuditOperator exact public fallback; never username/alias matching.
       QString op=QString::fromLatin1(QCryptographicHash::hash(QByteArray::fromHex(j->packet.nativeScript.toLatin1()),QCryptographicHash::Sha256).toHex());
       if(!rows.isEmpty()){const auto row=rows[0].toObject();if(row["signing_script"]!=j->packet.nativeScript||!hexField(row["operator_id"].toString(),64)){complete(j,"Current Native membership target changed.");return;}op=row["operator_id"].toString();}
-      if(op!=j->packet.operatorId){complete(j,"Signed operator does not match Native K at the current snapshot.");return;}page(j);
+      if(op!=j->packet.operatorId){complete(j,"Signed operator does not match Native K at the current snapshot.");return;}
+      if(!j->label.isEmpty()||j->packet.action=="withdraw")signatures(j);
+      else page(j);
      });
     });
    });

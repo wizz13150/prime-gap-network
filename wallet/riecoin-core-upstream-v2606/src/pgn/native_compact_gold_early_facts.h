@@ -4,6 +4,7 @@
 #include <coins.h>
 #include <hash.h>
 #include <pgn/fact_chainstate.h>
+#include <pgn/native_gold_claim_lease.h>
 
 #include <algorithm>
 #include <set>
@@ -15,6 +16,18 @@ struct EarlyGoldAuditFact {
     uint64_t range;
     uint256 request;
     uint256 report;
+    std::optional<GoldLeaseEpochReference> epoch;
+    uint256 lease_binding;
+    CScript owner;
+    std::array<CScript, 2> auditors;
+
+    bool MatchesClaim(const std::optional<GoldLeaseEpochReference>& reference, const uint256& binding,
+                      const CScript& script, const uint256& requested, uint64_t claimed_range,
+                      const uint256& claimed_report) const
+    {
+        return epoch == reference && lease_binding == binding && owner == script &&
+               request == requested && range == claimed_range && report == claimed_report;
+    }
 };
 
 inline uint256 EarlyGoldAuditRangeKey(const uint256& chain, uint64_t range)

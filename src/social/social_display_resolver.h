@@ -1,5 +1,6 @@
 #pragma once
 #include "social/social_display_verifier.h"
+#include "social/social_leaderboard_names.h"
 #include <QSet>
 #include <algorithm>
 #include <memory>
@@ -16,15 +17,17 @@ class NativeDisplayResolver final:public QObject {
 
  static bool script(const QString& value){return QRegularExpression("^0014[0-9a-f]{40}$").match(value).hasMatch();}
  static bool hash(const QString& value){return QRegularExpression("^[0-9a-f]{64}$").match(value).hasMatch();}
- void submitOne(QByteArray source,QString id,int attempts,std::function<void(QJsonObject,QString)> done){
+ void submitOne(QByteArray source,QString id,QJsonObject opening,int attempts,std::function<void(QJsonObject,QString)> done){
   const QPointer<NativeDisplayResolver> weak(this);
-  rpc_("submitsocialdisplaylink",{QString::fromUtf8(source)},[weak,source,id,attempts,done](QJsonValue value,QString error){
+  QJsonArray args{QString::fromUtf8(source)};
+  if(!opening.isEmpty())args.append(opening);
+  rpc_("submitsocialdisplaylink",args,[weak,source,id,opening,attempts,done](QJsonValue value,QString error){
    if(!weak)return;const auto answer=value.toObject();
    if(!error.isEmpty()){done({},error);return;}
    const auto state=answer["state"].toString();
    if(state=="queued"){
     if(attempts<=0){done({},"Native display admission is still pending; keep the signed packet.");return;}
-    QTimer::singleShot(100,weak,[weak,source,id,attempts,done]{if(weak)weak->submitOne(source,id,attempts-1,done);});return;
+    QTimer::singleShot(100,weak,[weak,source,id,opening,attempts,done]{if(weak)weak->submitOne(source,id,opening,attempts-1,done);});return;
    }
    if(answer["schema"]!="PGN_SOCIAL_DISPLAY_SUBMIT_2"||answer["genesis"]!=weak->identity_.genesis||answer["event_id"]!=id||!answer["permissions_granted"].isBool()||answer["permissions_granted"].toBool()){
     done({},"Native display response changed identity, content or purpose.");return;
@@ -35,9 +38,48 @@ class NativeDisplayResolver final:public QObject {
  }
 public:
  NativeDisplayResolver(PublicDisplayRpc rpc,Identity identity,QObject* parent=nullptr):QObject(parent),rpc_(std::move(rpc)),identity_(std::move(identity)){}
- void submit(QByteArray source,std::function<void(QJsonObject,QString)> done){
+ void readOperatorNames(LeaderboardPeriod period,QStringList operators,LeaderboardNamesReply done,
+                        std::function<QString()> readCurrentTip={}){
+  QSet<QString> selected;QJsonArray ids;
+  for(const auto& id:operators){
+   if(!hash(id)||selected.contains(id)){done({},"Invalid public operator scope");return;}
+   selected.insert(id);ids.append(id);
+  }
+  if(ids.isEmpty()||ids.size()>100||!hash(period.anchor)||period.height<0||period.height>2147483647){
+   done({},"Invalid public leaderboard anchor");return;
+  }
+  const auto nameTip=readCurrentTip?readCurrentTip():period.anchor;
+  if(!hash(nameTip)){done({},"Current operator names are unavailable");return;}
+  const QPointer<NativeDisplayResolver> weak(this);
+  rpc_("getsocialdisplaylinks",{ids,nameTip},[weak,period,nameTip,selected,done,readCurrentTip](QJsonValue reply,QString error){
+   if(!weak||!error.isEmpty()){done({},"Current operator names are unavailable");return;}
+   const auto root=reply.toObject();const auto rows=root["results"].toArray();
+   if(root["schema"]!="PGN_SOCIAL_CURRENT_OPERATOR_NAMES_1"||root["genesis"]!=weak->identity_.genesis||
+      root["bestblockhash"]!=nameTip||root["current_display_only"]!=true||root["permissions_granted"]!=false||
+      !root["results"].isArray()||rows.size()>selected.size()){
+    done({},"Current operator response belongs to a different snapshot");return;
+   }
+   QHash<QString,QString> names;
+   for(const auto& item:rows){
+    const auto row=item.toObject();const auto id=row["operator_id"].toString(),name=row["display_name"].toString();
+    if(!selected.contains(id)||names.contains(id)||!publicLabel(name)||name.toUtf8().size()>192){
+     done({},"Current operator response contains an invalid name");return;
+    }
+    names.insert(id,name);
+   }
+   // The current name is independent of the displayed snapshot, whose block must still be canonical.
+   weak->rpc_("getblockhash",{period.height},[weak,period,nameTip,names,done,readCurrentTip](QJsonValue tip,QString error){
+    if(!weak||!error.isEmpty()||tip.toString()!=period.anchor||
+       (readCurrentTip&&readCurrentTip()!=nameTip)){done({},"The Native name anchor changed");return;}
+    done(names,{});
+   });
+  });
+ }
+ void submit(QByteArray source,std::function<void(QJsonObject,QString)> done,const QJsonObject& opening={}){
   NameLinkPacket packet;const auto error=decodeNameLinkPacket(source,identity_.genesis,packet);
-  if(!error.isEmpty()){done({},error);return;}submitOne(std::move(source),packet.id,40,std::move(done));
+  if(!error.isEmpty()){done({},error);return;}
+  if(!opening.isEmpty()&&nameOpeningLabel(packet.statement,opening).isEmpty()){done({},"The name differs from the signed consent.");return;}
+  submitOne(std::move(source),packet.id,opening,40,std::move(done));
  }
  void decorate(Snapshot snapshot,std::function<void(Snapshot,QString)> done){
   if(snapshot.identity!=identity_||snapshot.section!=Section::Chat){done(std::move(snapshot),{});return;}

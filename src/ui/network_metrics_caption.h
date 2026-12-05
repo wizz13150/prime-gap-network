@@ -1,4 +1,7 @@
 #pragma once
+#include "wallet/network_metrics_snapshot.h"
+#include <QDateTime>
+#include <QLocale>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
@@ -19,12 +22,28 @@ inline std::optional<qint64> networkGoldCount(const QJsonObject& snapshot) {
     ||last.value("hash")!=snapshot.value("bestblockhash"))return {};
  return gold;
 }
-inline QString networkMetricsCaption(const QJsonObject& snapshot,const QString& error) {
+inline QString networkMetricsCaption(const QJsonObject& snapshot,const QString& error,
+                                     const QDateTime& now=QDateTime::currentDateTimeUtc()) {
  if(!error.isEmpty())return QString("Network metrics unavailable · %1%2").arg(error,
    snapshot.isEmpty()?QString{}:QString(" · last verified snapshot retained"));
  const auto gold=networkGoldCount(snapshot);
- return gold?QString("Network · Gold blocks %1 · 10-minute chain-time estimate").arg(*gold)
-            :QString("Network · Gold block count unavailable");
+ if(!gold)return "Network · Gold block count unavailable · Chain hashrate unavailable";
+ auto caption=QString("Network · Gold blocks %1").arg(*gold);
+ const auto last=snapshot.value("points").toArray().last().toObject();
+ const auto window=last.value("window_seconds").toInteger();
+ const auto timestamp=last.value("time");
+ const auto positions=last.value("reported_positions");
+ if(last.value("height").toInteger()<=0||window<=0||!pgn::wallet::metricInteger(timestamp)
+    ||timestamp.toInteger()<=0||!pgn::wallet::metricPositions(positions))
+     return caption+" · Chain hashrate unavailable";
+ const auto end=QDateTime::fromSecsSinceEpoch(timestamp.toInteger(),Qt::UTC);
+ if(!end.isValid())return caption+" · Chain hashrate unavailable";
+ const auto age=end.secsTo(now);
+ const auto date=QLocale::c().toString(end,"d MMM HH:mm")+" UTC";
+ caption+=QString(age>=window?" · Historical chain hashrate through %1"
+                              :" · Chain hashrate through %1").arg(date);
+ if(positions.toString()=="0")caption+=" · No positions reported in the latest chain window";
+ return caption;
 }
 inline QString networkMetricsTechnicalTip(const QJsonObject& snapshot) {
  const auto height=snapshot.value("height").toInteger(-1);

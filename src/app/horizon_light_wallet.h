@@ -22,7 +22,8 @@ public:
 
     HorizonLightWallet(QObject* parent, const QString& root, const QString& state, const QString& genesis,
                        const QProcessEnvironment& environment,
-                       const std::optional<HorizonC3Command>& paired = {}) : QObject(parent), m_paired(paired.has_value())
+                       const std::optional<HorizonC3Command>& paired = {})
+        : QObject(parent), m_paired(paired.has_value()), m_state(state)
     {
         m_process.setProgram(QDir(root).filePath(QStringLiteral("EngineRuntime/light/pgn-light-worker"
 #ifdef Q_OS_WIN
@@ -59,6 +60,22 @@ public:
     }
 
     bool busy() const { return !m_operation.isEmpty(); }
+    void observeHead(const QString& tip)
+    {
+        if (m_paired || tip.isEmpty() || tip == m_observedHead || afterIdle) return;
+        const auto vault = QDir(m_state).filePath(QStringLiteral(
+#ifdef Q_OS_WIN
+            "work-key.dpapi"
+#else
+            "work-key.secret-ref"
+#endif
+        ));
+        if (!QFileInfo(vault).isFile() || !QFileInfo(m_process.program()).isExecutable()) return;
+        m_observedHead = tip;
+        m_historyRefreshPending = true;
+        requestSummary();
+    }
+
     bool finishBeforeClose(std::function<void()> close)
     {
         if (!busy()) return true;
@@ -97,6 +114,7 @@ public:
         QJsonObject payload;
         QString operation;
         if (method == "getnewaddress") operation = "create";
+        else if (method == "miningIdentity" && args.isEmpty() && !m_paired) operation = "identity";
         else if (method == "socialIdentity" && args.isEmpty()) operation = "social_identity";
         else if (method == "signSocial" && args.size() == 2) {
             operation = "sign_social";
@@ -128,7 +146,9 @@ private:
 
     void requestSummary()
     {
-        if (!busy() && !m_reads.empty()) run("summary");
+        if (busy() || (m_reads.empty() && !m_historyRefreshPending)) return;
+        m_historyRefreshPending = false;
+        run("summary");
     }
 
     QJsonValue accountResult(const QString& method, const QJsonObject& result)
@@ -181,7 +201,8 @@ private:
             if (operation == "social_identity" || operation == "sign_social") {
                 reply(error.isEmpty() ? QJsonValue(result) : QJsonValue{}, error);
             } else {
-                const auto key = operation == "create" ? "address" : operation == "quote" ? "quote" : "txid";
+                const auto key = (operation == "create" || operation == "identity") ? "address"
+                                 : operation == "quote" ? "quote" : "txid";
                 reply(result.value(key), error);
             }
         }
@@ -190,6 +211,9 @@ private:
     }
 
     const bool m_paired;
+    const QString m_state;
+    QString m_observedHead;
+    bool m_historyRefreshPending{};
     QProcess m_process;
     QByteArray m_message;
     QString m_operation;

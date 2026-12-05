@@ -10,9 +10,9 @@ namespace pgn::ui {
 inline void presentMiningStartup(QWidget* canvas,QLabel* notice,const QString& stage,const QString& detail){
  canvas->setProperty("pgn_local_runtime_stage",stage);
  canvas->setProperty("pgn_local_runtime_status",detail.left(600));
- const bool ready=stage=="ready";
- notice->setText(ready?QString{}:QString("Mining · %1").arg(detail.left(600)));
- notice->setVisible(!ready);
+ const bool quiet=stage=="ready"||stage=="monitor_only";
+ notice->setText(quiet?QString{}:QString("Mining · %1").arg(detail.left(600)));
+ notice->setVisible(!quiet);
 }
 inline QString diagnosticStatusText(QString text){
  text=text.left(600);

@@ -3,7 +3,10 @@ RPCMethod getpgngoldticketplan()
     return RPCMethod{
         "getpgngoldticketplan","Read the current ticket plan committed in the Gold chain.",
         {{"head_hash",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"Exact accepted chain tip"},
-         {"challenge_anchor",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Exact accepted ancestor for a pending audit"}},
+         {"challenge_anchor",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Exact accepted ancestor for a pending audit"},
+         {"lease_successor",RPCArg::Type::BOOL,RPCArg::Optional::OMITTED,"Derive the next bounded lease output for the current tip"},
+         {"common_work_window",RPCArg::Type::BOOL,RPCArg::Optional::OMITTED,"Resolve a page of the current V4 window in physical order"},
+         {"common_after_range",RPCArg::Type::STR,RPCArg::Optional::OMITTED,"Exclusive physical range cursor for the same ready head"}},
         RPCResult{RPCResult::Type::OBJ,"","Active Gold ticket plan",{
             {RPCResult::Type::STR_HEX,"head_hash","Accepted tip"},
             {RPCResult::Type::STR_HEX,"challenge_anchor",true,"Exact accepted ancestor selected for a pending audit"},
@@ -11,7 +14,20 @@ RPCMethod getpgngoldticketplan()
             {RPCResult::Type::NUM,"anchor_height","Height of the plan carrier"},
             {RPCResult::Type::NUM,"audit_centiles","Search centiles per compact audit slot"},
             {RPCResult::Type::BOOL,"audit_anchor_recovery","Canonical report anchor recovery is supported"},
-            {RPCResult::Type::STR_HEX,"plan","Canonical ticket plan"}}},
+            {RPCResult::Type::BOOL,"gold_followups","Audited Gold follow-up settlement is active"},
+            {RPCResult::Type::BOOL,"open_early_audit_answers",true,"Verify an eligible answer from outside the historical plan"},
+            {RPCResult::Type::STR_HEX,"plan","Canonical ticket plan"},
+            {RPCResult::Type::OBJ,"lease_epoch",true,"Authenticated Work handover at the selected branch",{
+                {RPCResult::Type::STR_HEX,"identity","Committed epoch descriptor identity"},
+                {RPCResult::Type::STR_HEX,"checkpoint","Exact accepted checkpoint"},
+                {RPCResult::Type::STR_HEX,"descriptor","Canonical epoch descriptor"},
+                {RPCResult::Type::NUM,"plan_first_range_68",true,"Native plan floor when the epoch starts above it"}}},
+            {RPCResult::Type::STR_HEX,"lease_successor",true,"Canonical candidate coinbase output for the next physical lease range"},
+            {RPCResult::Type::ARR,"common_work_window",true,"Up to 100 native unretired ranges after the cursor, before filtering active signed grants",{
+                {RPCResult::Type::OBJ,"","Available physical range",{
+                    {RPCResult::Type::STR,"range","Zero-based physical range"},
+                    {RPCResult::Type::NUM,"ordinal","Native plan ordinal"},
+                    {RPCResult::Type::STR_HEX,"issuer","Native issuer script"}}}}}}},
         RPCExamples{""}, [](const RPCMethod&,const JSONRPCRequest& request)->UniValue {
             using namespace compact_gold_audit;
             auto& manager=EnsureAnyChainman(request.context);
@@ -31,6 +47,20 @@ RPCMethod getpgngoldticketplan()
                 if (!target || tip.GetAncestor(target->nHeight)!=target)
                     throw JSONRPCError(RPC_VERIFY_ERROR,"Audit challenge is outside the accepted chain");
             }
+            const bool wants_successor=!request.params[2].isNull() && request.params[2].get_bool();
+            const bool wants_window=!request.params[3].isNull() && request.params[3].get_bool();
+            std::optional<uint64_t> after_range;
+            if (!request.params[4].isNull()) {
+                const auto& text=request.params[4].get_str();
+                after_range=text.size()<=20 ? ToIntegral<uint64_t>(text) : std::nullopt;
+                if (!wants_window || !after_range || std::to_string(*after_range)!=text)
+                    throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected the exact common Work page cursor");
+            }
+            if (wants_successor && target!=&tip)
+                throw JSONRPCError(RPC_INVALID_PARAMETER,"Lease succession requires the current tip");
+            if (wants_window && (target!=&tip || !manager.m_best_header ||
+                manager.m_best_header->nHeight!=tip.nHeight || manager.IsInitialBlockDownload()))
+                throw JSONRPCError(RPC_VERIFY_ERROR,"The common Work window requires the exact ready chain tip");
             const auto& view=manager.ActiveChainstate().CoinsTip();
             const auto height=GoldPlanHeightAt(view,tip,*target,chain);
             if (!height) throw JSONRPCError(RPC_VERIFY_ERROR,"Active Gold ticket plan is unavailable");
@@ -51,7 +81,70 @@ RPCMethod getpgngoldticketplan()
             result.pushKV("anchor_height",*height);
             result.pushKV("audit_centiles",uint64_t(GoldAuditCentiles));
             result.pushKV("audit_anchor_recovery",true);
+            result.pushKV("gold_followups",NativeGoldFollowupsActive(chain,tip,budget));
+            if (OpenEarlyGoldAuditAnswers(chain,tip)) result.pushKV("open_early_audit_answers",true);
             result.pushKV("plan",HexStr(std::span{bytes,encoded.size()}));
+            const auto ranges=ReadChainRangePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy);
+            if (!ranges.policy) throw JSONRPCError(RPC_MISC_ERROR,"Native range policy is unavailable");
+            const auto leases=ReadGoldLeasePolicyAt(view,tip,*target,history.archive,*ranges.policy,
+                budget.schedule.archive,budget.signature);
+            if (!leases.available) throw JSONRPCError(RPC_VERIFY_ERROR,"Gold lease history is unavailable");
+            if (wants_window && (!leases.Policy() || !leases.Policy()->epoch.end_range_68 ||
+                leases.Policy()->epoch.width!=100))
+                throw JSONRPCError(RPC_VERIFY_ERROR,"An accepted V4 Work window of 100 is required");
+            if (const auto* lease = leases.Policy()) {
+                GoldPlanCache plans;
+                const auto* lease_plan = ReadGoldLeaseCarrierPlan(view,tip,*target,leases,history.archive,
+                    *ranges.policy,budget.schedule.archive,budget.signature,plans);
+                if (!lease_plan || lease->epoch.anchor != lease_plan->Anchor() ||
+                    !lease->Authorizes(lease_plan->Actors()) || !GoldEpochFitsNativePlan(lease->epoch,*lease_plan))
+                    throw JSONRPCError(RPC_VERIFY_ERROR,"Gold handover plan or authority is invalid");
+                UniValue epoch{UniValue::VOBJ};
+                epoch.pushKV("identity",lease->epoch.identity.GetHex());
+                epoch.pushKV("checkpoint",lease->epoch.checkpoint.GetHex());
+                epoch.pushKV("descriptor",HexStr(leases.handover->descriptor));
+                const auto floor = lease_plan->FirstOrdinaryRange();
+                if (lease->epoch.end_range_68 && lease->epoch.first_range_68 != std::optional{floor})
+                    epoch.pushKV("plan_first_range_68",floor);
+                result.pushKV("lease_epoch",std::move(epoch));
+                if (wants_window) {
+                    if (lease_plan->Anchor()!=block->Block())
+                        throw JSONRPCError(RPC_VERIFY_ERROR,"The V4 Work window belongs to a different plan");
+                    const auto verified_fact = [&](const std::optional<FactClaim>& fact) {
+                        if (!fact) return false;
+                        const auto* carrier=manager.m_blockman.LookupBlockIndex(fact->block);
+                        if (!carrier || tip.GetAncestor(carrier->nHeight)!=carrier ||
+                            !carrier->IsValid(BLOCK_VALID_SCRIPTS))
+                            throw JSONRPCError(RPC_VERIFY_ERROR,"The physical Work fact is outside the verified branch");
+                        return true;
+                    };
+                    const auto slots=GoldCommonWorkWindow(lease->epoch,*lease_plan,[&](uint64_t range) {
+                        if (verified_fact(view.GetPgnFact(GoldPhysicalClaimKey(chain,range)))) return true;
+                        const auto fact=view.GetPgnFact(EarlyGoldAuditRangeKey(chain,range));
+                        if (!verified_fact(fact)) return false;
+                        if (view.GetPgnFact(EarlyGoldAuditRequestKey(chain,lease_plan->RequestIdentity(range)))!=fact)
+                            throw JSONRPCError(RPC_VERIFY_ERROR,"The physical audit differs from the native Work request");
+                        return true;
+                    },after_range);
+                    UniValue common{UniValue::VARR};
+                    for (const auto& slot : slots) {
+                        UniValue row{UniValue::VOBJ};
+                        row.pushKV("range",std::to_string(slot.range));
+                        row.pushKV("ordinal",slot.ordinal);
+                        row.pushKV("issuer",HexStr(slot.issuer));
+                        common.push_back(std::move(row));
+                    }
+                    result.pushKV("common_work_window",std::move(common));
+                }
+                if (wants_successor && lease->epoch.end_range_68 && lease_plan->Anchor()==block->Block()) {
+                    const auto authorities=ReadGoldLeaseAuthorities(view,tip,history.archive,budget.policy,
+                        budget.schedule,budget.signature);
+                    if (!authorities) throw JSONRPCError(RPC_MISC_ERROR,"Native Work authority history is unavailable");
+                    const auto next=DeriveGoldLeaseSuccessor(*leases.handover,tip.GetBlockHash(),*lease_plan,
+                        *authorities,MAX_BLOCK_WEIGHT / WITNESS_SCALE_FACTOR,budget.signature);
+                    if (next) result.pushKV("lease_successor",HexStr(BuildGoldLeaseSuccessorScript(*next)));
+                }
+            }
             return result;
         }
     };
@@ -117,10 +210,19 @@ RPCMethod getpgngoldreportanchor()
             const auto policy=ReadChainRangePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy);
             if (!policy.policy) throw JSONRPCError(RPC_MISC_ERROR,"Native range policy is unavailable");
             GoldPlanCache plans;
-            const auto* lane=ReadGoldPlanForRequest(view,tip,*carrier->pprev,history.archive,budget.schedule.archive,
-                *policy.policy,budget.signature,claim->range,claim->request,plans);
-            if (!lane || height>lane->LastReportHeight() ||
-                lane->Range(claim->owner,claim->round)!=std::optional{claim->range}) return absent();
+            const auto reference=claim->lease ? claim->lease->epoch : std::nullopt;
+            const auto leases=reference
+                ? ReadGoldLeasePolicyByIdentityAt(view,tip,*carrier->pprev,reference->identity,history.archive,*policy.policy,
+                    budget.schedule.archive,budget.signature)
+                : ReadGoldLeasePolicyAt(view,tip,*carrier->pprev,history.archive,*policy.policy,
+                    budget.schedule.archive,budget.signature);
+            const auto* lane=reference
+                ? ReadGoldLeaseCarrierPlan(view,tip,*carrier->pprev,leases,history.archive,*policy.policy,
+                    budget.schedule.archive,budget.signature,plans)
+                : ReadGoldPlanForRequest(view,tip,*carrier->pprev,history.archive,budget.schedule.archive,
+                    *policy.policy,budget.signature,claim->range,claim->request,plans);
+            if (!lane || !leases.available || height>lane->LastReportHeight() ||
+                !VerifyAssignedGoldClaim(*claim,*lane,leases.Policy(),budget.signature)) return absent();
 
             UniValue inclusion{UniValue::VOBJ},path{UniValue::VARR},seed{UniValue::VOBJ};
             for (const auto& sibling : claim->proof.report_path) path.push_back(HexStr(sibling));

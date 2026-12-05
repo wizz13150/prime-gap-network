@@ -14,15 +14,16 @@ class CurrentDisplayConsent:public QObject{
    current_=p.packet;
    NameLinkPrepared prepared{p.packet,p.label,p.anchor,p.height,!p.packet.certificate["social_proof"].toString().isEmpty(),!p.packet.certificate["operator_proof"].toString().isEmpty(),!p.packet.certificate["authorization_proof"].toString().isEmpty(),false};
    const QPointer<CurrentDisplayConsent> weak(this);
-   rpc_("getsocialdisplaylinks",{QJsonValue(QJsonArray{p.packet.socialScript})},[weak,prepared,done](QJsonValue value,QString error)mutable{
+   rpc_("getsocialdisplaylinks",{QJsonValue(QJsonArray{p.packet.socialScript})},[weak,prepared,intent,done](QJsonValue value,QString error)mutable{
     if(!weak)return;const auto root=value.toObject();const auto rows=root["results"].toArray();
     if(!error.isEmpty()||root["state"]=="loading"||root["schema"]!="PGN_SOCIAL_CURRENT_DISPLAY_1"||root["genesis"]!=weak->identity_.genesis||rows.size()!=1){done({},error.isEmpty()?QString("Native display registry unavailable; Chat is still usable."):error);return;}
     const auto row=rows[0].toObject();if(row["social_script"]!=prepared.packet.socialScript){done({},"Display registry returned another identity.");return;}
     const auto state=row["state"].toString();const auto currentHead=state=="unlinked"?QString(64,'0'):row["certificate_id"].toString();
     if((state!="unlinked"&&state!="linked"&&state!="withdrawn")||!hexField(currentHead,64)||(prepared.packet.previous!=currentHead&&prepared.packet.id!=currentHead)){done({},"The Native association head changed or is conflicting. Keep the public packet; no replacement or fork is chosen automatically.");return;}
-    prepared.displayVerified=row["certificate_id"]==prepared.packet.id&&(row["state"]=="linked"||row["state"]=="withdrawn");done(std::move(prepared),{});
+    prepared.displayVerified=row["certificate_id"]==prepared.packet.id&&(row["state"]=="linked"||row["state"]=="withdrawn")&&
+      (intent.nameOpening.isEmpty()||row["display_name"]==prepared.displayName);done(std::move(prepared),{});
    });
-  });
+  },intent.nameOpening);
  }
 
 public:
@@ -44,7 +45,8 @@ public:
       QString op=QString::fromLatin1(QCryptographicHash::hash(QByteArray::fromHex(intent.nativeScript.toLatin1()),QCryptographicHash::Sha256).toHex());
       if(!rows.isEmpty()){const auto row=rows[0].toObject();if(row["signing_script"]!=intent.nativeScript){done({},"Native lookup returned another key.");return;}op=row["operator_id"].toString();}
       QString nonce;for(int i=0;i<4;++i)nonce+=QString("%1").arg(QRandomGenerator::system()->generate64(),16,16,QLatin1Char('0'));
-      const QJsonObject statement{{"v",2},{"genesis",intent.session.genesis},{"origin","pgn-social://"+intent.session.genesis},{"scope","display_link_for_script_history"},{"action",intent.action},{"social_script",intent.socialScript},{"operator_script",intent.nativeScript},{"operator_id",op},{"anchor_hash",root["bestblockhash"]},{"anchor_height",root["height"]},{"previous_link",intent.previousHead},{"nonce",nonce}};
+      QJsonObject statement{{"v",2},{"genesis",intent.session.genesis},{"origin","pgn-social://"+intent.session.genesis},{"scope","display_link_for_script_history"},{"action",intent.action},{"social_script",intent.socialScript},{"operator_script",intent.nativeScript},{"operator_id",op},{"anchor_hash",root["bestblockhash"]},{"anchor_height",root["height"]},{"previous_link",intent.previousHead},{"nonce",nonce}};
+      if(!intent.nameOpening.isEmpty())statement.insert("nonce",nameOpeningNonce(statement,intent.nameOpening));
       const auto source=canonical(QJsonObject{{"statement",statement},{"social_proof",""},{"operator_proof",""},{"authorizer_script",intent.action=="withdraw"?intent.nativeScript:QString{}},{"authorization_proof",""}});
       weak->project(intent,source,done);
      });
@@ -66,7 +68,7 @@ public:
     // Native performs durable proof admission and P2P relay. No second bounded
     // history cache can erase or prevent a legitimate future transition.
     answer.insert("state","verified_local");if(weak->changed)weak->changed();done(answer,{});
-   });
+   },intent.nameOpening);
   };
   return result;
  }

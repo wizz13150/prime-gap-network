@@ -2,6 +2,7 @@
 #pragma once
 #include <pgn/chain_range_policy.h>
 #include <pgn/candidate_range_plan.h>
+#include <pgn/fact_chainstate.h>
 #include <pgn/request_registry.h>
 #include <pgn/work_lease_clock.h>
 #include <pgn/range_commitment.h>
@@ -60,13 +61,14 @@ CandidateReservationCheck DeriveNativeCompactGoldReservation(const CCoinsView&,c
     const ChainRangePolicy&,const NativeRequestHistoryArchive&,RequestHistoryArchiveBudget,ScriptWorkBudget,
     const compact_gold_audit::GoldClaim&,const Digest&);
 class NativeCandidateReservation {
-    enum class CompactGoldSource { None, CommittedReport, StagedClaim };
+    enum class CompactGoldSource { None, CommittedReport, StagedClaim, AuditedFollowup };
     struct PlannedRange {
         RangeContract range;
         CScript actor;
         int32_t plan_height, report_height;
         uint256 plan_anchor, report_anchor;
         CompactGoldSource compact_gold{CompactGoldSource::None};
+        std::optional<FactClaim> gold_opening;
     };
     uint256 m_parent,m_policy,m_ticket;
     std::variant<CandidateRangeLease, PlannedRange> m_lease;
@@ -81,6 +83,9 @@ class NativeCandidateReservation {
     friend CandidateReservationCheck DeriveNativeCompactGoldReservation(const CCoinsView&,const CBlockIndex&,
         const ChainRangePolicy&,const NativeRequestHistoryArchive&,RequestHistoryArchiveBudget,ScriptWorkBudget,
         const compact_gold_audit::GoldClaim&,const Digest&);
+    friend CandidateReservationCheck DeriveNativeAuditedGoldFollowupReservation(const CCoinsView&,const CBlockIndex&,
+        const ChainRangePolicy&,const NativeRequestHistoryArchive&,RequestHistoryArchiveBudget,ScriptWorkBudget,
+        const NativeAuditLedger&,const uint256&,const Digest&);
     friend bool NativeCandidateReservationAtParent(const CCoinsView&,const CBlockIndex&,const ChainRangePolicy&,
         const NativeCandidateReservation&);
 public:
@@ -89,6 +94,10 @@ public:
     const uint256& Parent()const{return m_parent;}
     const uint256& Policy()const{return m_policy;}
     const uint256& Ticket()const{return m_ticket;}
+    const FactClaim* AuditedGoldOpening()const {
+        const auto* planned=std::get_if<PlannedRange>(&m_lease);
+        return planned && planned->gold_opening ? &*planned->gold_opening : nullptr;
+    }
     const CandidateRangeLease& Lease()const{return std::get<CandidateRangeLease>(m_lease);}
     const CScript& MinerScript() const
     {
@@ -125,6 +134,9 @@ CandidateReservationCheck DeriveNativeCandidateReservation(const CCoinsView&,con
 // detached settlement. Planned payouts pay the actor named by the Gold plan.
 CandidateReservationCheck DeriveNativePlannedReservation(const CCoinsView&,const CBlockIndex&,
     const ChainRangePolicy&,const NativeAuditLedger&,const uint256& request,const Digest& root);
+CandidateReservationCheck DeriveNativeAuditedGoldFollowupReservation(const CCoinsView&,const CBlockIndex&,
+    const ChainRangePolicy&,const NativeRequestHistoryArchive&,RequestHistoryArchiveBudget,ScriptWorkBudget,
+    const NativeAuditLedger&,const uint256& request,const Digest& root);
 bool NativeCandidateReservationAtParent(const CCoinsView&,const CBlockIndex&,const ChainRangePolicy&,
     const NativeCandidateReservation&);
 }

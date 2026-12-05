@@ -1,12 +1,12 @@
 #pragma once
-#include "social/social_link_packet.h"
+#include "social/social_name_opening.h"
 #include <QObject>
 #include <QPointer>
 #include <memory>
 namespace pgn::social {
 enum class NameLinkSide {Social,Native,Transition};
 enum class NameLinkPhase {Idle,Preparing,NeedsNativeConsent,ReadyForSocialConsent,NativeConsentReady,Signing,Submitting,Pending,Included,Blocked,Uncertain,VerifiedLocal};
-struct NameLinkIntent {Identity session;QString socialScript,nativeScript,action{"bind"},previousHead{QString(64,'0')};bool operator==(const NameLinkIntent&)const=default;};
+struct NameLinkIntent {Identity session;QString socialScript,nativeScript,action{"bind"},previousHead{QString(64,'0')};QJsonObject nameOpening;bool operator==(const NameLinkIntent&)const=default;};
 struct NameLinkPrepared {NameLinkPacket packet;QString displayName,anchor;int height{-1};bool socialVerified{},nativeVerified{},transitionVerified{},included{},displayVerified{};};
 using NameLinkPreparedReply=std::function<void(NameLinkPrepared,QString)>;
 struct NameLinkServices {
@@ -35,6 +35,10 @@ class NameLinkFlow final:public QObject {
    if(!error.isEmpty()){weak->fail(error);return;}if(!weak->bound(answer)){weak->fail("The Native response does not match this network, keys, action and current head.");return;}
    NameLinkPacket parsed;const auto invalid=decodeNameLinkPacket(answer.packet.source,weak->intent_.session.genesis,parsed);if(!invalid.isEmpty()||parsed.id!=answer.packet.id){weak->fail(invalid.isEmpty()?QString("Consent content ID changed."):invalid);return;}
    answer.packet=std::move(parsed);if(!weak->bound(answer)){weak->fail("The canonical certificate differs from the requested Native keys or head.");return;}
+   if(!weak->intent_.nameOpening.isEmpty()){
+    const auto name=nameOpeningLabel(answer.packet.statement,weak->intent_.nameOpening);
+    if(name.isEmpty()||name!=answer.displayName){weak->fail("The displayed name differs from the signed consent.");return;}
+   }
    const auto& cert=answer.packet.certificate;if(answer.socialVerified!=!cert.value("social_proof").toString().isEmpty()||answer.nativeVerified!=!cert.value("operator_proof").toString().isEmpty()||answer.transitionVerified!=!cert.value("authorization_proof").toString().isEmpty()){weak->fail("Native consent coverage does not match the signed packet.");return;}
    if(answer.included&&!(weak->intent_.action=="bind"?answer.socialVerified&&answer.nativeVerified:answer.transitionVerified)){weak->fail("Incomplete consent cannot be included.");return;}
    weak->prepared_=std::move(answer);weak->preparedPhase();

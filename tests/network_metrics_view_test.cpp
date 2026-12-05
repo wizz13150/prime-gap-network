@@ -35,6 +35,28 @@ int main(int argc,char** argv){
     answer(snapshot);if(!pending.empty())answer(snapshot);
     require(networkGoldCount(snapshot)==2,"Primary Gold count must not be the coordination ledger height");
     require(networkMetricsCaption(snapshot,{}).contains("Gold blocks 2"),"Primary caption does not show Gold blocks");
+    const auto sampleEnd=QDateTime::fromSecsSinceEpoch(1793550600,Qt::UTC);
+    auto zeroLast=points.last().toObject();
+    zeroLast.insert("reported_positions","0");
+    zeroLast.insert("audited_positions","0");
+    auto zeroPoints=points;
+    zeroPoints.replace(2,zeroLast);
+    auto zeroSnapshot=snapshot;
+    zeroSnapshot.insert("points",zeroPoints);
+    const auto freshZero=networkMetricsCaption(zeroSnapshot,{},sampleEnd.addSecs(120));
+    require(freshZero.contains("Chain hashrate through 1 Nov 16:30 UTC")&&
+            !freshZero.contains("Historical")&&freshZero.contains("No positions reported"),
+            "A real zero must remain visible and dated");
+    const auto oldZero=networkMetricsCaption(zeroSnapshot,{},sampleEnd.addSecs(16*3600));
+    require(oldZero.contains("Historical chain hashrate through")&&oldZero.contains("No positions reported"),
+            "A stale zero must carry the age context of the historical sample");
+    zeroLast.remove("reported_positions");
+    zeroPoints.replace(2,zeroLast);
+    auto unavailable=zeroSnapshot;
+    unavailable.insert("points",zeroPoints);
+    const auto unknown=networkMetricsCaption(unavailable,{},sampleEnd.addSecs(16*3600));
+    require(unknown.contains("Chain hashrate unavailable")&&!unknown.contains("No positions reported"),
+            "A missing reading must never be shown as zero");
     auto malformed=snapshot;auto badPoints=points;auto bad=badPoints.last().toObject();bad.remove("gold_count");badPoints.replace(2,bad);malformed.insert("points",badPoints);
     require(!networkGoldCount(malformed)&&networkMetricsCaption(malformed,{}).contains("unavailable"),"Absent Gold data invented a count");
     bad.insert("gold_count",0);badPoints.replace(2,bad);malformed.insert("points",badPoints);require(networkGoldCount(malformed)==0,"Verified zero Gold count was hidden");
@@ -50,6 +72,14 @@ int main(int argc,char** argv){
         const auto labels=view->findChildren<QLabel*>();
         return std::any_of(labels.begin(),labels.end(),[&](const auto* label){return label->text().contains(text);});
     };
+    hub.refresh();
+    answer(zeroSnapshot);
+    require(shows(home,"Historical chain hashrate")&&shows(history,"No positions reported"),
+            "Both Wallet charts must expose stale zero in the visible caption");
+    require(home->property("pgn_network_metrics_snapshot").toJsonObject().value("points").toArray()==
+            zeroSnapshot.value("points").toArray(),"Historical zero samples must be preserved");
+    hub.refresh();
+    answer(snapshot);
     QJsonObject reported{{"scope","gateway_signed_search_reports"},{"window_seconds",600},
         {"coverage_seconds",2},{"reports",1},{"reported_positions","600000000000000"}};
     hub.observeGatewaySearch(QString(64,'b'),reported);

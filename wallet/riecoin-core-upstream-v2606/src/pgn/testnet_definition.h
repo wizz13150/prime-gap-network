@@ -13,9 +13,9 @@
 namespace pgn::core {
 inline NativeMainParameterDefinition BuildPgnTestnetDefinition(){
     constexpr RangePolicyReadBudget budget{32,512,65536,32768};
-    const Integer origin{"150000000000000000000"},width{"200000000000000"};
+    const Integer origin{"150000000000000000000"},width{"250000000000000"};
     const Integer limit=Integer{1}<<95;
-    const RangePoolDefinition ranges{origin,width,(limit-origin+width-1)/width,2,144,GoldTestnetWindow,limit};
+    const RangePoolDefinition ranges{origin,width,(limit-origin+width-1)/width,2,144,100,limit};
     const EncodingLimits records{1000000,2000000,512,100};
     const CommittedGapPolicy evidence{records,{{4096,4096,256},65536},{4096,256,512},{128,256},55,2};
     const ScienceVerificationDefinition science{100,evidence,{65536,2000000,512,100}};
@@ -49,11 +49,11 @@ inline NativeMainParameterDefinition BuildPgnTestnetDefinition(){
     const auto audits=BuildCandidateAuditSettlementPolicy(128,true);
     if (!audits) throw std::logic_error("Could not encode the native audit settlement policy");
     CMutableTransaction coinbase;coinbase.vin.resize(1);coinbase.vin[0].prevout.SetNull();
-    const std::string identity="PGN HORIZON / Gold testnet / random ticket window 10000";
+    const std::string identity="PGN HORIZON / Gold Testnet / 2026-12-05A";
     const std::string initial_lanes_tag="PGN-GENESIS-TICKET-LANES-1";
     namespace lanes=audit_opening_candidate;
-    const auto first_issuer=ParseHex("00145c9bc0b71e4ebd6c75f306f1de798afc2c5413c8");
-    const auto second_issuer=ParseHex("00147a8695d53c1a6c16e302fc6ce949a96f3786ee6e");
+    const auto first_issuer=ParseHex("00141f02fa1e8effad14d343513b3f5ad5813f9cb1ec");
+    const auto second_issuer=ParseHex("00144cca3639e3fea2b9dbd6b7c904539aec0787a138");
     constexpr auto reserve_rounds=lanes::GoldReserveLayout::PageSize/2;
     constexpr auto planned_rounds=uint32_t(std::numeric_limits<uint32_t>::max()-reserve_rounds);
     const lanes::TicketLanePlan plan{0,planned_rounds,std::numeric_limits<int32_t>::max(),{
@@ -68,7 +68,7 @@ inline NativeMainParameterDefinition BuildPgnTestnetDefinition(){
         {0,*public_plan},
         {0,CScript{}<<OP_RETURN<<Bytes{rewards_tag.begin(),rewards_tag.end()}<<rewards}};
     coinbase.vout.emplace_back(0,*audits);
-    CBlock genesis;genesis.nVersion=4;genesis.nTime=1795708800;
+    CBlock genesis;genesis.nVersion=4;genesis.nTime=1796443977;
     genesis.nBits=bootstrap_bits;genesis.nNonce=NativeBootstrapNonce(0);
     genesis.vtx={MakeTransactionRef(coinbase)};genesis.hashMerkleRoot=BlockMerkleRoot(genesis);
     const auto target=*CanonicalBootstrapHashTarget(bootstrap_bits);
@@ -82,7 +82,7 @@ inline NativeMainParameterDefinition BuildPgnTestnetDefinition(){
     }
     const auto id=genesis.GetHash();
     const auto addresses=PgnTestnetAddressPolicy();
-    return {genesis,id,{0xfb,0x47,0x50,0x26},49381,49382,addresses,
+    return {genesis,id,{0xb1,0xe6,0x45,0x76},49591,49592,addresses,
         {Bytes{0x04,0x35,0x87,0xcf},Bytes{0x04,0x35,0x83,0x94}},
         {128},AtomicFeeRatePolicy{coin,{128}},budget};
 }

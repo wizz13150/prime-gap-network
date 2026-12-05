@@ -147,8 +147,9 @@ public:
             sample.timeMs = source.value("time").toDouble() * 1000.;
             sample.target = source.value("merit_target_q16").toDouble() / 65536.;
             const auto seconds = source.value("window_seconds").toDouble();
-            if (seconds > 0.) {
-                sample.rate = source.value("reported_positions").toString().toDouble() / seconds;
+            const auto positions = source.value("reported_positions");
+            if (seconds > 0. && pgn::wallet::metricPositions(positions)) {
+                sample.rate = positions.toString().toDouble() / seconds;
                 sample.smoothed = sample.rate;
                 if (!samples_.empty() && samples_.back().smoothed) {
                     const auto& previous = samples_.back();
@@ -203,7 +204,7 @@ protected:
         painter.setFont(QFont("Segoe UI", 9, QFont::DemiBold));
         painter.setPen(rateColor());
         painter.drawText(card.adjusted(12, 6, -12, 0), Qt::AlignLeft | Qt::AlignTop,
-                         "CONFIRMED NETWORK SEARCH · pos/s");
+                         "CHAIN-REPORTED SEARCH · pos/s");
         painter.setPen(meritColor());
         painter.drawText(card.adjusted(12, 6, -12, 0), Qt::AlignRight | Qt::AlignTop,
                          "DIFFICULTY · merit");

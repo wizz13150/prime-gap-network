@@ -58,6 +58,12 @@ public:
 static const CRPCConvertParam vRPCConvertParams[] =
 {
     { "getpgnbootstraptemplate", 0, "requests" },
+    { "pgnworksend", 0, "peer" },
+    { "pgnworksend", 2, "reply" },
+    { "pgnworksend", 3, "payload", ParamFormat::STRING },
+    { "pgnworkpoll", 0, "reply" },
+    { "pgnworkpoll", 1, "wait_ms" },
+    { "pgnworkpoll", 2, "peer" },
     { "getpgnticketrequest", 2, "signature", ParamFormat::STRING },
     { "setmocktime", 0, "timestamp" },
     { "mockscheduler", 0, "delta_time" },

@@ -406,7 +406,8 @@ inline void ApplyAncestorBoundNativeAuditOpening(NativeAuditLedger& ledger, cons
 struct NativeAuditInitialState {NativeAuditLedger ledger;uint256 chain;};
 inline std::optional<NativeAuditInitialState> InitializeNativeAuditLedger(
     const CCoinsView& view,const CBlockIndex& parent,const NativeRequestHistoryArchive& history,
-    const RangePolicyReadBudget& policy_budget,const RangeScheduleBudget& schedule_budget)
+    const RangePolicyReadBudget& policy_budget,const RangeScheduleBudget& schedule_budget,
+    const NativeAuditLedger* verified_prefix=nullptr,int32_t verified_height=-1)
 {
     try{
         auto reports=ReadConfirmedNativeReports(view,parent,history,schedule_budget);if(!reports)return {};
@@ -418,10 +419,21 @@ inline std::optional<NativeAuditInitialState> InitializeNativeAuditLedger(
                 ledger.public_admission=true;
             }
             if(ledger.audit_operator_rules&&ledger.audit_operator_rules->chain!=ledger.audit_chain)return {};}
-        for(int32_t height=0;height<=parent.nHeight&&ledger.authority.empty();++height){
-            const auto loaded=history.Load(view,parent,height,schedule_budget.archive);if(!loaded.block)return {};
+        // The incremental caller checked the archive, budgets and authenticated ancestor.
+        // Only the immutable first request is inherited. Rebuild all current report state.
+        if (verified_prefix && !verified_prefix->authority.empty()) {
+            ledger.authority=verified_prefix->authority;
+            ledger.authority_request=verified_prefix->authority_request;
+            ledger.authority_height=verified_prefix->authority_height;
+            const auto operator_id=NativeAuditOperator(ledger,ledger.authority);
+            ledger.participants.emplace(Bytes{ledger.authority.begin(),ledger.authority.end()},
+                                        NativeAuditMembership{operator_id,false});
+        }
+        const int64_t first=verified_prefix ? int64_t(verified_height)+1 : 0;
+        for(int64_t height=first;height<=parent.nHeight&&ledger.authority.empty();++height){
+            const auto loaded=history.Load(view,parent,int32_t(height),schedule_budget.archive);if(!loaded.block)return {};
             const auto scan=ScanConfirmedTicketRequests(view,parent,*loaded.block,schedule_budget.scan);if(!scan.batch)return {};
-            if(!scan.batch->Requests().empty()){const auto& first=scan.batch->Requests().front().Request();ledger.authority=first.Request().miner;ledger.authority_request=first.Id();ledger.authority_height=height;
+            if(!scan.batch->Requests().empty()){const auto& first=scan.batch->Requests().front().Request();ledger.authority=first.Request().miner;ledger.authority_request=first.Id();ledger.authority_height=int32_t(height);
                 const auto operator_id=NativeAuditOperator(ledger,ledger.authority);ledger.participants.emplace(Bytes{ledger.authority.begin(),ledger.authority.end()},NativeAuditMembership{operator_id,false});}
         }
         const auto policy=ReadChainRangePolicy(view,parent,history,schedule_budget.archive,policy_budget);if(!policy.policy)return {};
@@ -594,8 +606,9 @@ inline std::optional<LedgerState<Extra>> ReadIncremental(
     std::optional<LedgerState<Extra>> result;
     if(reuse){
         try{
-            auto initial=InitializeNativeAuditLedger(view,parent,history,policy_budget,schedule_budget);
             const auto& old=cached.state->audits;
+            auto initial=InitializeNativeAuditLedger(view,parent,history,policy_budget,schedule_budget,
+                NativeArchiveFreeGold(head->chain) ? &old : nullptr,cached.height);
             if(!initial||initial->chain!=head->chain||initial->ledger.authority!=old.authority||
                initial->ledger.authority_request!=old.authority_request||initial->ledger.authority_height!=old.authority_height||
                initial->ledger.public_admission!=old.public_admission)reuse=false;

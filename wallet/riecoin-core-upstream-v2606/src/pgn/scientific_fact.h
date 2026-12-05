@@ -7,6 +7,7 @@
 
 class CBlockIndex;
 namespace pgn::core {
+uint256 ScientificGapFactKey(const Integer& lower,const Integer& gap,const EncodingLimits& limits);
 struct ScientificFactContext {
     uint256 chain;
     RangeContract range;
@@ -17,6 +18,13 @@ struct ScientificFactContext {
 // Hashes once per submitted report/context, never a new GPU/hash-PoW loop.
 // Commits ALL science-verifier limits/target, range/ticket, report root and chain.
 std::optional<uint256> ScientificWorkIdentity(const ScientificFactContext&);
+std::optional<uint256> AuditedGoldWorkIdentity(const ScientificFactContext&,const Integer& lower,const Integer& gap);
+struct GoldCandidateMembership {
+    uint64_t count,index;
+    std::vector<Digest> siblings;
+    Digest legacy_root;
+};
+Digest CombinedGoldScientificRoot(const Digest& legacy,const Digest& membership);
 enum class ScientificFactVerdict { Verified, InvalidContext, OwnerMismatch, StaleOwner, InvalidEvidence };
 struct ScientificFactCheck;
 class VerifiedScientificFact {
@@ -51,6 +59,10 @@ class VerifiedScientificEvidence {
     uint256 m_chain,m_work,m_key;
     VerifiedScientificEvidence(uint256 chain,uint256 work,uint256 key):m_chain(chain),m_work(work),m_key(key){}
     friend ScientificEvidenceCheck VerifyScientificEvidence(const ScientificFactContext&,const EncodedCommittedGapEvidence&);
+    friend ScientificEvidenceCheck VerifyAuditedGoldEvidence(const ScientificFactContext&,std::span<const uint8_t>,
+        const GoldCandidateMembership&);
+    friend ScientificEvidenceCheck VerifyAuditedLegacyGoldEvidence(const ScientificFactContext&,
+        const EncodedCommittedGapEvidence&);
     friend ScriptScientificCheck VerifyScriptScientificCandidate(const uint256&,const VerifiedScriptWork&,
         const ScientificFactContext&,const EncodedCommittedGapEvidence&);
 public:
@@ -64,6 +76,12 @@ struct ScientificEvidenceCheck {
     std::optional<VerifiedScientificEvidence> evidence;
 };
 ScientificEvidenceCheck VerifyScientificEvidence(const ScientificFactContext&,const EncodedCommittedGapEvidence&);
+// Checks the certificate and its membership in the complete retained-pair
+// commitment. The caller must separately authenticate the audited report.
+ScientificEvidenceCheck VerifyAuditedGoldEvidence(const ScientificFactContext&,std::span<const uint8_t>,
+    const GoldCandidateMembership&);
+ScientificEvidenceCheck VerifyAuditedLegacyGoldEvidence(const ScientificFactContext&,
+    const EncodedCommittedGapEvidence&);
 class VerifiedScriptScientificCandidate {
     VerifiedScientificEvidence m_science;VerifiedScriptWork m_owner;
     VerifiedScriptScientificCandidate(VerifiedScientificEvidence science,VerifiedScriptWork owner):m_science(std::move(science)),m_owner(std::move(owner)){}

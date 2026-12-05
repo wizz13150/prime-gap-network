@@ -38,23 +38,39 @@ def proof_builder_for(bundle):
     native = bundle.parent / ("pgn-native-gap-evidence" + suffix)
     return native if native.is_file() else entry
 
-def assemble(work, evidence, signature):
+def assemble(work, evidence, signature, *, membership=None):
     if evidence.get("verified") is not True or evidence.get("network_accepted") is not False:
         raise ValueError("Exact local gap evidence is required")
-    root = canonical_hex(evidence["details_root"], 32)
-    if root.hex() != work["report_root"]:
-        raise ValueError("Evidence root differs from the audited details commitment")
+    root = canonical_hex(work["report_root"], 32)
     signed = base64.b64decode(signature, validate=True)
     if base64.b64encode(signed).decode() != signature or not 0 < len(signed) <= 10000:
         raise ValueError("Canonical bounded BIP322 signature required")
-    segment = canonical_hex(evidence["segment_bytes"])
     scientific = canonical_hex(evidence["scientific_bytes"])
+    def field(value):
+        return compact(len(value)) + value
+    request = canonical_hex(work["request_id"], 32)[::-1]
+    if membership is not None:
+        from horizon_gold_candidates import combined_scientific_root
+
+        legacy = canonical_hex(membership["legacy_root"], 32)
+        if combined_scientific_root(legacy.hex(), membership["root"]) != root.hex():
+            raise ValueError("Gold membership differs from the audited details commitment")
+        count, index = membership["count"], membership["index"]
+        siblings = [canonical_hex(s, 32) for s in membership["siblings"]]
+        if (type(count) is not int or type(index) is not int or not 0 <= index < count < 1 << 64
+                or len(siblings) > 64 or not scientific):
+            raise ValueError("Invalid retained Gold position")
+        payload = (b"PGN/SCIENCE-BLOCK/2\0" + request + root + field(signed) + legacy
+                   + count.to_bytes(8, "little") + index.to_bytes(8, "little")
+                   + compact(len(siblings)) + b"".join(siblings) + field(scientific))
+        return (b"\x6a" + push(b"PGNPROOF-UNAPPROVED-1") + push(payload)).hex()
+    if canonical_hex(evidence["details_root"], 32) != root:
+        raise ValueError("Evidence root differs from the audited details commitment")
+    segment = canonical_hex(evidence["segment_bytes"])
     siblings = [canonical_hex(s, 32) for s in evidence["siblings"]]
     if not 0 <= evidence["segment_index"] < 100 or len(siblings) > 32 or not 0 <= evidence["record_index"] < 100:
         raise ValueError("Invalid committed gap position")
-    def field(value):
-        return compact(len(value)) + value
-    payload = (b"PGN/SCIENCE-BLOCK/1\0" + canonical_hex(work["request_id"], 32)[::-1] + root + field(signed) + field(segment) + evidence["segment_index"].to_bytes(4, "little") + compact(len(siblings)) + b"".join(siblings) + evidence["record_index"].to_bytes(8, "little") + field(scientific))
+    payload = (b"PGN/SCIENCE-BLOCK/1\0" + request + root + field(signed) + field(segment) + evidence["segment_index"].to_bytes(4, "little") + compact(len(siblings)) + b"".join(siblings) + evidence["record_index"].to_bytes(8, "little") + field(scientific))
     return (b"\x6a" + push(b"PGNPROOF-UNAPPROVED-1") + push(payload)).hex()
 
 def _builder_reply(builder, request):

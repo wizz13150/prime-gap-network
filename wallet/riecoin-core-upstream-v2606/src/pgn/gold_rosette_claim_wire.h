@@ -11,6 +11,7 @@ namespace pgn::core {
 struct GoldRosetteClaimProof {
     uint256 request;
     EncodedCommittedGapEvidence evidence;
+    std::optional<std::pair<Digest,Digest>> opened_roots{};
 
     auto Order() const {
         return std::tie(request, evidence.inclusion.index, evidence.record_index);
@@ -22,10 +23,13 @@ struct GoldRosetteClaimBudget {
     uint64_t claims;
     uint64_t segment_bytes;
     uint64_t scientific_bytes;
+    bool allow_combined_roots{};
 };
 
 namespace rosette_wire {
 inline constexpr std::string_view Domain{"PGN/GOLD-ROSETTE-CLAIMS/1"};
+inline constexpr std::string_view CombinedDomain{"PGN/GOLD-ROSETTE-CLAIMS/2"};
+inline constexpr uint32_t CombinedRootFlag{uint32_t{1}<<31};
 inline constexpr std::string_view CoinbaseTag{"PGN-GOLD-ROSETTE-CLAIMS-1"};
 inline constexpr size_t MaximumBranch = 32;
 
@@ -52,23 +56,31 @@ inline std::optional<Bytes> EncodeGoldRosetteClaims(
 {
     using namespace rosette_wire;
     if (claims.empty() || claims.size() > budget.claims) return {};
+    const bool combined=std::ranges::any_of(claims,[](const auto& item){return item.opened_roots.has_value();});
+    if(combined&&!budget.allow_combined_roots)return {};
     try {
         const EncodingLimits limits{0, budget.payload_bytes, 0, 0};
         detail::Writer out{{}, limits};
-        out.domain(Domain);
+        out.domain(combined?CombinedDomain:Domain);
         out.count(claims.size());
         const GoldRosetteClaimProof* previous = nullptr;
         for (const auto& claim : claims) {
             const auto& proof = claim.evidence;
             if (claim.request.IsNull() || (previous && !(previous->Order() < claim.Order())) ||
+                (proof.inclusion.index&CombinedRootFlag) ||
                 proof.inclusion.siblings.size() > MaximumBranch) return {};
             out.raw({claim.request.begin(), claim.request.size()});
-            out.little(proof.inclusion.index, 4);
+            out.little(proof.inclusion.index|(claim.opened_roots?CombinedRootFlag:0), 4);
             out.count(proof.record_index);
             out.count(proof.inclusion.siblings.size());
             for (const auto& sibling : proof.inclusion.siblings) out.raw(sibling);
             WriteField(out, proof.segment_bytes, budget.segment_bytes);
             WriteField(out, proof.scientific_bytes, budget.scientific_bytes);
+            if(const auto& roots=claim.opened_roots){
+                if(roots->first==Digest{}||roots->second==Digest{})return {};
+                out.raw(roots->first);
+                out.raw(roots->second);
+            }
             previous = &claim;
         }
         return std::move(out.data);
@@ -85,7 +97,10 @@ inline std::optional<std::vector<GoldRosetteClaimProof>> DecodeGoldRosetteClaims
     try {
         const EncodingLimits limits{0, budget.payload_bytes, 0, 0};
         detail::Reader in{bytes, limits};
-        in.domain(Domain);
+        const bool combined=bytes.size()>CombinedDomain.size()&&
+            std::ranges::equal(bytes.first(CombinedDomain.size()),CombinedDomain);
+        if(combined&&!budget.allow_combined_roots)return {};
+        in.domain(combined?CombinedDomain:Domain);
         const auto count = in.count();
         // Request, segment index, four CompactSize values and two nonempty fields.
         constexpr size_t MinClaimSize = 32 + 4 + 4 + 2;
@@ -96,7 +111,10 @@ inline std::optional<std::vector<GoldRosetteClaimProof>> DecodeGoldRosetteClaims
             GoldRosetteClaimProof claim;
             claim.request = uint256{in.digest()};
             auto& proof = claim.evidence;
-            proof.inclusion.index = in.little(4);
+            const uint32_t encoded_index=in.little(4);
+            const bool opens_root=(encoded_index&CombinedRootFlag)!=0;
+            if(opens_root&&!combined)return {};
+            proof.inclusion.index = encoded_index&~CombinedRootFlag;
             proof.record_index = in.count();
             const auto branches = in.count();
             if (branches > MaximumBranch || branches > (bytes.size() - in.position) / 32) return {};
@@ -104,6 +122,11 @@ inline std::optional<std::vector<GoldRosetteClaimProof>> DecodeGoldRosetteClaims
             for (uint64_t sibling = 0; sibling < branches; ++sibling) proof.inclusion.siblings.push_back(in.digest());
             proof.segment_bytes = ReadField(in, budget.segment_bytes);
             proof.scientific_bytes = ReadField(in, budget.scientific_bytes);
+            if(opens_root){
+                const auto legacy=in.digest(), membership=in.digest();
+                if(legacy==Digest{}||membership==Digest{})return {};
+                claim.opened_roots.emplace(legacy,membership);
+            }
             if (claim.request.IsNull() || (!claims.empty() && !(claims.back().Order() < claim.Order()))) return {};
             claims.push_back(std::move(claim));
         }
@@ -151,6 +174,12 @@ inline std::optional<GoldRosetteClaim> VerifyGoldRosetteClaimProof(
     const GoldRosetteClaimProof& proof, const CScript& recipient)
 {
     if (proof.request != authenticated_request) return {};
+    if(const auto& roots=proof.opened_roots){
+        if(CombinedGoldScientificRoot(roots->first,roots->second)!=context.report_root)return {};
+        auto legacy=context;
+        legacy.report_root=roots->first;
+        return VerifyGoldRosetteEvidence(legacy,proof.evidence,recipient);
+    }
     return VerifyGoldRosetteEvidence(context, proof.evidence, recipient);
 }
 }

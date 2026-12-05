@@ -20,7 +20,7 @@ RPCMethod getpgnrosetteclaims()
             const auto history=ReadOwnHistory(manager);
             const auto& budget=*manager.m_options.pgn_candidate_science_budget;
             const GoldRosetteClaimBudget limits{budget.maximum_payload_bytes,budget.maximum_coinbase_outputs,
-                budget.maximum_payload_bytes,budget.maximum_payload_bytes};
+                budget.maximum_payload_bytes,budget.maximum_payload_bytes,NativeGoldFollowupsActive(chain,tip,budget)};
             const auto script=ReadNativeGoldScript(request.params[1],budget.maximum_script_bytes);
             CMutableTransaction candidate;
             candidate.vin.resize(1);

@@ -6,18 +6,33 @@
 namespace pgn::core {
 ReservedScienceCheck VerifyNativeReservedScience(const CCoinsView& view,const CBlockIndex& parent,const ChainRangePolicy& policy,
     const NativeCandidateReservation& reservation,const ScientificFactContext& context,std::span<const unsigned char> signature,
-    const EncodedCommittedGapEvidence& evidence,ScriptWorkBudget budget){
+    const EncodedCommittedGapEvidence& evidence,ScriptWorkBudget budget,const GoldCandidateMembership* membership){
     AssertLockHeld(cs_main);
     if(!NativeCandidateReservationAtParent(view,parent,policy,reservation))return {ReservedScienceVerdict::InvalidParent,{},{}};
     if(context.chain!=policy.Chain()||context.range.start!=reservation.Start()||
        context.range.length!=reservation.Length()||
        !std::equal(context.range.ticket_id.begin(),context.range.ticket_id.end(),reservation.Ticket().begin()))
         return {ReservedScienceVerdict::RangeMismatch,{},{}};
-    const auto work=ScientificWorkIdentity(context);
+    const bool individual_gold=membership||reservation.AuditedGoldOpening();
+    auto work=ScientificWorkIdentity(context);
+    if(individual_gold){
+        try{
+            const auto gap=decodeCertifiedGap(evidence.scientific_bytes,{context.proof_encoding,context.policy.scientific});
+            work=AuditedGoldWorkIdentity(context,gap.lower,gap.gap);
+        }catch(const std::invalid_argument&){
+            return {ReservedScienceVerdict::InvalidEvidence,{},CommittedGapVerdict::InvalidEncoding};
+        }
+    }
     if(!work)return {ReservedScienceVerdict::InvalidContext,{},{}};
     auto owner=VerifyScriptWork({context.chain,*work,parent.GetBlockHash()},reservation.MinerScript(),signature,budget);
     if(!owner.proof)return {ReservedScienceVerdict::InvalidSignature,{},{}};
-    auto science=VerifyScriptScientificCandidate(parent.GetBlockHash(),*owner.proof,context,evidence);
+    ScriptScientificCheck science{};
+    if(individual_gold){
+        const auto checked=membership ? VerifyAuditedGoldEvidence(context,evidence.scientific_bytes,*membership)
+                                      : VerifyAuditedLegacyGoldEvidence(context,evidence);
+        if(!checked.evidence)return {ReservedScienceVerdict::InvalidEvidence,{},checked.evidence_verdict};
+        science=BindScientificEvidenceToScript(parent.GetBlockHash(),*owner.proof,*checked.evidence);
+    }else science=VerifyScriptScientificCandidate(parent.GetBlockHash(),*owner.proof,context,evidence);
     if(!science.candidate)return {ReservedScienceVerdict::InvalidEvidence,{},science.evidence_verdict};
     const auto state=InspectScientificCandidateParent(view,*science.candidate);
     if(state==ScientificParentVerdict::AlreadyClaimed)return {ReservedScienceVerdict::AlreadyClaimed,{},science.evidence_verdict};
@@ -56,10 +71,11 @@ std::optional<ScientificFactContext> NativeProfiledWorkContext(const CCoinsView&
 }
 ProfiledScienceCheck VerifyNativeProfiledScience(const CCoinsView& view,const CBlockIndex& parent,
     const ChainRangePolicy& ranges,const ChainSciencePolicy& science,const NativeCandidateReservation& reservation,const Digest& root,
-    std::span<const unsigned char> signature,const EncodedCommittedGapEvidence& evidence,ScriptWorkBudget budget){
+    std::span<const unsigned char> signature,const EncodedCommittedGapEvidence& evidence,ScriptWorkBudget budget,
+    const GoldCandidateMembership* membership){
     const auto context=NativeProfiledWorkContext(view,parent,ranges,science,reservation,root);
     if(!context)return {ReservedScienceVerdict::InvalidParent,{},{}};
-    auto checked=VerifyNativeReservedScience(view,parent,ranges,reservation,*context,signature,evidence,budget);
+    auto checked=VerifyNativeReservedScience(view,parent,ranges,reservation,*context,signature,evidence,budget,membership);
     if(!checked.candidate)return {checked.verdict,{},checked.evidence};
     return {ReservedScienceVerdict::VerifiedCandidate,VerifiedNativeProfiledScience{science.Id(),std::move(*checked.candidate)},checked.evidence};
 }

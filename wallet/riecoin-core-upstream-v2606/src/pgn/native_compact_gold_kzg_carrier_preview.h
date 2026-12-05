@@ -29,7 +29,8 @@ inline std::optional<VerifiedPrivateGoldReceipt> ReadPrivateGoldFixtureWitness(s
     const auto& terms=receipt->terms;
     const auto* anchor=manager.m_blockman.LookupBlockIndex(terms.challenge_anchor);
     if (!anchor || !EarlyAuditMatchesPlan(view,parent,*anchor,history,ranges,policy.schedule.archive,
-                                         policy.signature,terms,plans)) return {};
+                                         policy.signature,terms,plans,
+                                         OpenEarlyGoldAuditAnswers(chain,parent))) return {};
     const auto& report=terms.report;
     const ReportScope report_scope{ToHash(chain),ToHash(report.request)};
     const auto identity=ReportIdentity(report_scope,report.proof.count_root,report.proof.scientific_root);
@@ -132,7 +133,13 @@ inline std::optional<std::vector<EarlyGoldAuditFact>> ReadEarlyGoldFacts(
         const auto& claim=decoded->terms.report;
         const auto identity=ReportIdentity({ToHash(chain),ToHash(claim.request)},
             claim.proof.count_root,claim.proof.scientific_root);
-        result.push_back({claim.range,claim.request,uint256{identity}});
+        EarlyGoldAuditFact fact{claim.range, claim.request, uint256{identity}, {}, {}, claim.owner,
+                               decoded->terms.auditors};
+        if (claim.lease) {
+            fact.epoch = claim.lease->epoch;
+            fact.lease_binding = GoldClaimLeaseBinding(*claim.lease);
+        }
+        result.push_back(std::move(fact));
         return true;
     };
     if (IsCompactEarlyReceipt(stack[1])) return append(stack[1]) ?

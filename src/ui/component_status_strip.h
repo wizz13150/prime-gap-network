@@ -15,7 +15,7 @@
 #include <stdexcept>
 
 namespace pgn::ui {
-// A compact view of the SAME verified local inventory used by Components.
+// A compact view of the verified files in the installed update package.
 // Unknown remote metadata is deliberately never rendered as "up to date".
 class ComponentStatusStrip final:public QWidget {
 public:
@@ -68,7 +68,7 @@ public:
    if(localAgain_||revision!=profileRevision_){localAgain_=false;refreshLocal();return;}
    if(context_.fetchOnOpen&&!remoteFresh_&&!(retry_&&retry_->isActive()))checkSignedUpdates();
   });
-  watcher->setFuture(QtConcurrent::run([context=context_]{return inspectLocalComponentVersions(context);}));
+  watcher->setFuture(QtConcurrent::run([context=context_]{return inspectInstalledPackageComponentVersions(context);}));
  }
  void presentLocal(const QJsonObject& snapshot){
   setProperty("pgn_component_local_snapshot",snapshot);
@@ -87,16 +87,18 @@ public:
     const auto row=value.toObject();
     available.insert(row.value("id").toString(),row.value("version").toString());
    }
-   int changes=0,unknown=0;
+   int changes=0,unknown=0,ahead=0;
    for(const auto& id:componentIds()){
     const auto row=installed(id);
     const auto comparison=row.value("state")=="matched_local_manifest"?
         pgn::update::componentVersionComparison(row.value("version").toString(),available.value(id)):std::optional<int>{};
-    if(!comparison||*comparison>0)++unknown;
+    if(!comparison)++unknown;
     else if(*comparison<0)++changes;
+    else if(*comparison>0)++ahead;
    }
    if(changes)presentUpdateStatus(QString("Updates · %1 available").arg(changes),"update");
    else if(unknown)presentUpdateStatus("Updates · partially verified","unknown");
+   else if(ahead)presentUpdateStatus("Updates · newer installed","current");
    else presentUpdateStatus("Updates · up to date","current");
    return;
   }
@@ -158,10 +160,10 @@ public:
   if(retry_)retry_->stop();
   dialog_=new ComponentVersionsDialog(context_,this);dialog_->setAttribute(Qt::WA_DeleteOnClose);
   const QPointer<ComponentStatusStrip> guard(this);
-  dialog_->onLocalSnapshot=[guard](const QJsonObject& value){if(guard&&value.value("inventory_mode")!="manifest")guard->presentLocal(value);};
   dialog_->onPublishedCatalog=[guard](const QJsonObject& value){if(guard)guard->presentPublished(value);};
   dialog_->onPublishedFailure=[guard](const QString& error){if(guard)guard->presentUpdateFailure(error);};
   connect(dialog_,&QObject::destroyed,this,[this]{QTimer::singleShot(0,this,[this]{
+   refreshLocal();
    if(context_.fetchOnOpen&&!remoteFresh_&&lastFailure_.isEmpty())checkSignedUpdates();
    else scheduleRetry();
   });});
@@ -186,7 +188,7 @@ private:
        row.isEmpty()?QString("checking"):row.value("code_root").toString().isEmpty()?QString("not configured"):QString("unverified");
    lines<<id.toUpper()+" · "+version;
   }
-  lines<<"Open to manage software updates.";
+  lines<<"Open to manage the installed update package.";
   updates_->setToolTip(lines.join('\n'));
  }
  void presentUpdateStatus(const QString& label,const char* state,const QString& detail={}){

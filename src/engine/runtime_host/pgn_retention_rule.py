@@ -12,7 +12,7 @@ if _source_directory is not None:
 try:
     from merit_policy import (
         DOMAIN_END, DOMAIN_START, MINIMUM_MERIT, LogicalPiece,
-        minimum_gap, next_threshold_integer, next_piece, pieces,
+        minimum_gap, minimum_gap_ratio, next_threshold_integer, next_piece, pieces,
     )
 finally:
     if _source_directory is not None:

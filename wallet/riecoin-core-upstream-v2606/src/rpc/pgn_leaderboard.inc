@@ -16,8 +16,12 @@ std::pair<Integer,Integer> ReadLeaderboardGap(std::span<const uint8_t> scientifi
  if(lower<3||gap<=0||gap>(Integer{1}<<32))throw std::invalid_argument("Invalid accepted Gold gap");
  return {std::move(lower),std::move(gap)};
 }
-std::pair<uint256,std::pair<Integer,Integer>> ReadLeaderboardWinner(const CTransaction& coinbase,
-                                                                  const EncodingLimits& limits)
+struct LeaderboardWinner {
+ uint256 request;
+ Digest report_root;
+ std::pair<Integer,Integer> gap;
+};
+LeaderboardWinner ReadLeaderboardWinner(const CTransaction& coinbase, const EncodingLimits& limits)
 {
  for(const auto& output:coinbase.vout){
   const auto& script=output.scriptPubKey;auto cursor=script.begin();opcodetype op;Bytes payload;
@@ -25,16 +29,28 @@ std::pair<uint256,std::pair<Integer,Integer>> ReadLeaderboardWinner(const CTrans
      !std::ranges::equal(payload,BlockScienceEnvelopeTag))continue;
   if(!script.GetOp(cursor,op,payload)||cursor!=script.end())break;
   pgn::core::detail::Reader reader{payload,limits};
-  reader.domain("PGN/SCIENCE-BLOCK/1");const uint256 request{reader.digest()};reader.digest();
+  constexpr std::string_view membership_domain{"PGN/SCIENCE-BLOCK/2"};
+  const bool membership=payload.size()>membership_domain.size()&&
+      std::equal(membership_domain.begin(),membership_domain.end(),payload.begin());
+  reader.domain(membership?membership_domain:"PGN/SCIENCE-BLOCK/1");
+  const uint256 request{reader.digest()};
+  const auto report_root=reader.digest();
   ReadLeaderboardField(reader,reader.count()); // signature
-  ReadLeaderboardField(reader,reader.count()); // segment
-  reader.little(4);
+  if(membership){
+   reader.digest(); // legacy root
+   const auto count=reader.little(8);
+   if(reader.little(8)>=count)break;
+  }else{
+   ReadLeaderboardField(reader,reader.count()); // segment
+   reader.little(4);
+  }
   const auto siblings=reader.count();
-  if(siblings>32)break;
-  ReadLeaderboardField(reader,siblings*32);reader.little(8);
+  if(siblings>(membership?64:32))break;
+  ReadLeaderboardField(reader,siblings*32);
+  if(!membership)reader.little(8);
   const auto proof=ReadLeaderboardField(reader,reader.count());
   if(reader.position!=payload.size())break;
-  return {request,ReadLeaderboardGap(proof,limits)};
+  return {request,report_root,ReadLeaderboardGap(proof,limits)};
  }
  throw std::invalid_argument("Accepted Gold block is missing its winning gap");
 }
@@ -44,8 +60,11 @@ void ObserveLeaderboardGoldRecords(const ChainstateManager& manager,const Verifi
     std::map<int32_t,ChainSciencePolicy>& policies)
 {
  const EncodingLimits limits{0,budget.maximum_payload_bytes,32,0};
+ const auto* parent=anchor.GetAncestor(block.Height()-1);
+ if(!parent)throw std::runtime_error("Accepted Gold parent unavailable");
+ const bool followups=NativeGoldFollowupsActive(manager.GetConsensus().hashGenesisBlock,*parent,budget);
  const GoldRosetteClaimBudget rosette_budget{budget.maximum_payload_bytes,budget.maximum_coinbase_outputs,
-                                             budget.maximum_payload_bytes,budget.maximum_payload_bytes};
+                                             budget.maximum_payload_bytes,budget.maximum_payload_bytes,followups};
  const auto& coinbase=*block.Coinbase();
  const auto owner=[&](const uint256& request)->const NativeReportAudit&{
   const auto report=ledger.find(request);
@@ -59,8 +78,7 @@ void ObserveLeaderboardGoldRecords(const ChainstateManager& manager,const Verifi
   auto& stats=row.rosettes;
   row.signing_scripts.emplace(script.begin(),script.end());
   row.last_activity_height=std::max(row.last_activity_height,block.Height());
-  const auto gap=record.second.convert_to<uint64_t>();
-  stats.largest_gap=std::max(stats.largest_gap,gap);
+  stats.ObserveLargestGap(record.first,record.second.convert_to<uint64_t>());
   const auto increment=[&](size_t which){
    if(stats.counts[which]==std::numeric_limits<uint64_t>::max())throw std::overflow_error("Leaderboard counter exhausted");
    ++stats.counts[which];
@@ -72,11 +90,19 @@ void ObserveLeaderboardGoldRecords(const ChainstateManager& manager,const Verifi
  };
  // The archived coinbase is already authenticated against a script-valid
  // block. Read the public evidence fields without rerunning primality checks.
- const auto [request,winner]=ReadLeaderboardWinner(coinbase,limits);
+ const auto [request,report_root,winner]=ReadLeaderboardWinner(coinbase,limits);
  const auto winning_claim=compact_gold_audit::ReadGoldClaim(coinbase,{budget.maximum_payload_bytes,1,budget.signature});
- if(!winning_claim||winning_claim->request!=request)
-  throw std::runtime_error("Accepted Gold winner attribution unavailable");
- tally(winning_claim->owner,block.Height(),winner,1);
+ if(winning_claim){
+  if(winning_claim->request!=request)throw std::runtime_error("Accepted Gold winner request differs");
+  tally(winning_claim->owner,block.Height(),winner,1);
+ }else{
+  if(!followups||compact_gold_audit::HasGoldClaim(coinbase))
+   throw std::runtime_error("Accepted Gold winner attribution unavailable");
+  const auto& report=owner(request);
+  if(report.details_root!=report_root||!NativeAuditReportQualified(ledger,report))
+   throw std::runtime_error("Accepted Gold follow-up differs from its audited report");
+  tally(report.owner,block.Height(),winner,1);
+ }
  const auto claims=ReadGoldRosetteOutputs(coinbase,rosette_budget);
  if(!claims)throw std::runtime_error("Accepted Gold rosette records unavailable");
  for(const auto& claim:*claims){

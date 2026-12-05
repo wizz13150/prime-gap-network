@@ -163,7 +163,13 @@ static void observeMiningGaps(FrontierTelemetrySnapshot& lane,pgn::mining::GapRa
  lane.raw.insert("pgn_source_interval_ns",span);
 }
 
-int main(int argc,char** argv) {
+struct HorizonRestart {
+ QString program;
+ QStringList arguments;
+ QString workingDirectory;
+};
+
+static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restart) {
  // Owned-process lifecycle endpoint. Normal close preserves the user's STOP
  // contract; developer maintenance is a DISTINCT observer-only drain, never
  // an implicit normal Close/Quit interception during UI replacement.
@@ -414,14 +420,16 @@ int main(int argc,char** argv) {
  if(!lifecycle.listen("pgn-horizon-"+QString::number(QCoreApplication::applicationPid())))return 6;
  const auto applicationDirectory=QCoreApplication::applicationDirPath();
  const auto startupArguments=QCoreApplication::arguments();
- const QString root=pgn::app::resolveHorizonApplicationRoot(startupArguments,applicationDirectory);
+ const bool explicitLegacyRoot=startupArguments.size()>1&&!startupArguments[1].startsWith("--");
+ const bool separateLegacyData=explicitLegacyRoot&&pgn::app::isManagedHorizonCohort(applicationDirectory);
+ const QString root=separateLegacyData?applicationDirectory:pgn::app::resolveHorizonApplicationRoot(startupArguments,applicationDirectory);
  const auto installedTemplate=pgn::wallet::readCoreBundleTemplate(root);
  const auto startup=pgn::app::resolveHorizonStartup(startupArguments,installedTemplate);
  const bool testnetMode=startup.testnet;
  const auto installedGenesis=installedTemplate?pgn::wallet::coreTemplateGenesis(*installedTemplate,testnetMode):QString{};
  const bool goldOnlyTestnet=testnetMode&&installedGenesis==QStringLiteral(PGN_GOLD_TESTNET_GENESIS);
- const bool explicitLegacyRoot=startupArguments.size()>1&&!startupArguments[1].startsWith("--");
- if(!pgn::app::bindMutableDataRoot(root,installedGenesis,explicitLegacyRoot,testnetMode)){std::cerr<<"User-data path binding unavailable\n";return 7;}
+ if(!pgn::app::bindMutableDataRoot(root,installedGenesis,explicitLegacyRoot,testnetMode,
+                                  separateLegacyData?startupArguments[1]:QString{})){std::cerr<<"User-data path binding unavailable\n";return 7;}
  const auto updateState=pgn::update::updateStateDirectory(installedGenesis);
  markStartup(2,"Verifying the selected application components");
  const auto updateSelection=updateState.isEmpty()?pgn::app::SelectedCohort{}:pgn::app::selectedUpdateCohort(applicationDirectory,updateState+"/installation",testnetMode?"testnet":"main",installedGenesis,startupArguments.contains("--update-healthcheck"));
@@ -473,34 +481,59 @@ int main(int argc,char** argv) {
  window.setProperty("pgn_update_core_runtime_directory",pgn::wallet::coreRuntimeDirectory(root,testnetMode));
  window.setProperty("pgn_update_genesis",installedGenesis);
  window.setProperty("pgn_update_explicit_root",explicitLegacyRoot);
- struct CoreUpdateDrain {bool pending{},ready{};};
- const auto coreUpdate=std::make_shared<CoreUpdateDrain>();
- new pgn::ui::MiningWorkerCloseGuard(&window,[&window,&inspectWallet,&roleNotice,closeOwned,coreUpdate,roleTransition,useLocalCore]{
-  if(!useLocalCore)return true;
-  const bool roleClose=roleTransition->needsOwnedCoreStop();
-  if((!window.property("pgn_update_shutdown").toBool()&&!roleClose)||coreUpdate->ready)return true;
-  if(!coreUpdate->pending){
-   coreUpdate->pending=true;const QPointer<QWidget> alive(&window);const auto epoch=window.property("pgn_worker_close_epoch").toULongLong();
-   const QPointer<QLabel> notice(roleNotice);
-   pgn::ui::stopWalletCoreForUpdate(inspectWallet,[alive,notice,closeOwned,coreUpdate,epoch,roleClose,roleTransition](QString error){
-    if(!alive||epoch!=alive->property("pgn_worker_close_epoch").toULongLong()||
-       (!alive->property("pgn_update_shutdown").toBool()&&!roleClose))return;
-    coreUpdate->pending=false;
-    if(error.isEmpty()&&roleClose&&!roleTransition->finishAfterOwnedCoreStop())
-     error=QStringLiteral("Core stopped. Horizon could not save the selected startup mode.");
-    if(!error.isEmpty()&&roleClose&&notice){notice->setText(error);notice->show();}
-    if(!error.isEmpty()){pgn::ui::abortMiningUpdateShutdown(alive.data(),error);return;}
-    coreUpdate->ready=true;QTimer::singleShot(0,alive.data(),[alive,closeOwned,epoch,roleClose]{if(alive&&epoch==alive->property("pgn_worker_close_epoch").toULongLong()&&(roleClose||alive->property("pgn_update_shutdown").toBool()))closeOwned();});
+ struct CoreCloseDrain {qulonglong epoch{};bool pending{},ready{};};
+ const auto coreClose=std::make_shared<CoreCloseDrain>();
+ new pgn::ui::MiningWorkerCloseGuard(&window,[&window,&inspectWallet,&roleNotice,&restart,closeOwned,coreClose,roleTransition,useLocalCore,goldOnlyTestnet]{
+  const auto epoch=window.property("pgn_worker_close_epoch").toULongLong();
+  const bool roleClose=roleTransition->pending(epoch);
+  const auto finish=[&]{
+   if(!roleClose)return true;
+   if(!roleTransition->commit(epoch)){
+    const auto error=QStringLiteral("Horizon could not save the selected startup mode.");
+    if(roleNotice){roleNotice->setText(error);roleNotice->show();}
+    pgn::ui::abortMiningUpdateShutdown(&window,error);
+    return false;
+   }
+   auto args=QCoreApplication::arguments().mid(1);
+   args.removeAll(QStringLiteral("--start-hidden"));
+   args.removeAll(QStringLiteral("--start-minimized"));
+   args.removeAll(QStringLiteral("--update-healthcheck"));
+   restart=HorizonRestart{QCoreApplication::applicationFilePath(),std::move(args),QDir::currentPath()};
+   return true;
+  };
+  if(!useLocalCore)return finish();
+  if(!goldOnlyTestnet&&!window.property("pgn_update_shutdown").toBool())return true;
+  if(coreClose->epoch!=epoch)*coreClose={epoch};
+  if(coreClose->ready)return finish();
+  if(coreClose->pending)return false;
+  coreClose->pending=true;
+  const QPointer<QWidget> alive(&window);
+  const QPointer<QLabel> notice(roleNotice);
+  auto done=[alive,notice,closeOwned,coreClose,epoch,goldOnlyTestnet](QString error){
+   if(!alive||epoch!=alive->property("pgn_worker_close_epoch").toULongLong())return;
+   coreClose->pending=false;
+   if(!error.isEmpty()){
+    if(goldOnlyTestnet&&notice){notice->setText(error);notice->show();}
+    pgn::ui::abortMiningUpdateShutdown(alive.data(),error);
+    return;
+   }
+   coreClose->ready=true;
+   QTimer::singleShot(0,alive.data(),[alive,closeOwned,epoch]{
+    if(alive&&epoch==alive->property("pgn_worker_close_epoch").toULongLong())closeOwned();
    });
-  }
+  };
+  if(goldOnlyTestnet)pgn::ui::stopWalletCoreForClose(inspectWallet,std::move(done));
+  else pgn::ui::stopWalletCoreForUpdate(inspectWallet,std::move(done));
   return false;
  });
- updateOwned=[&window,&inspectWallet,&captureMiningUpdate,pendingUpdateResume,closeOwned,coreUpdate]{
+ updateOwned=[&window,&inspectWallet,&captureMiningUpdate,pendingUpdateResume,closeOwned,roleTransition]{
   if(!inspectWallet)return QJsonObject{{"accepted",false},{"error","Wallet lifecycle is not ready"}};
+  if(roleTransition->pending(window.property("pgn_worker_close_epoch").toULongLong()))
+   return QJsonObject{{"accepted",false},{"error","Horizon is already restarting to change modes"}};
   if(!window.property("pgn_update_shutdown").toBool()){
    try{const auto choices=captureMiningUpdate?captureMiningUpdate():QJsonArray{};pgn::update::saveMiningUpdateResume(window.property("pgn_update_data_root").toString(),window.property("pgn_update_genesis").toString(),choices);*pendingUpdateResume=choices;window.setProperty("pgn_update_abort_resume_ready",true);}
    catch(const std::exception& error){return QJsonObject{{"accepted",false},{"error",QString::fromUtf8(error.what())}};}
-   coreUpdate->pending=false;coreUpdate->ready=false;window.setProperty("pgn_update_shutdown_error",QString{});window.setProperty("pgn_update_shutdown",true);
+   window.setProperty("pgn_update_shutdown_error",QString{});window.setProperty("pgn_update_shutdown",true);
    QTimer::singleShot(50,&window,closeOwned);
   }
   return QJsonObject{{"accepted",true},{"scope","ORDERED_MINING_DRAIN_THEN_OWNED_CORE_STOP"}};
@@ -631,7 +664,8 @@ int main(int argc,char** argv) {
    const auto goldHint=gold&&!gold->atTip?
       QString(goldOnlyTestnet?"\nGold blocks last verified at height %1. Refreshing for the current tip.":
         "\nGold blocks last verified at coordination block %1. Refreshing for the current tip.").arg(gold->height):QString{};
-   networkSummary->setToolTip((idleChain?idleHint:QString{})+verifiedTip+goldHint);
+   const auto chainSize=inspectWallet?inspectWallet->property("pgn_chain_size_bytes"):QVariant{};
+   networkSummary->setToolTip((idleChain?idleHint:QString{})+verifiedTip+pgn::ui::chainDiskUsageLine(chainSize)+goldHint);
   };
   auto* networkClock=new QTimer(&window);networkClock->setInterval(1000);QObject::connect(networkClock,&QTimer::timeout,&window,displayNetwork);networkClock->start();
  walletButton->setToolTip("Native PGN wallet integrated here, with verified chain identity and protected local keys.");
@@ -670,19 +704,26 @@ int main(int argc,char** argv) {
  QWidget* community=nullptr;QTableWidget* testnetTickets=nullptr;
  pgn::ui::NetworkWorkView* networkWork=nullptr;pgn::ui::AuditAnimationView* auditAnimation=nullptr;
  if(testnetMode){
-  const auto workReader=[&inspectWallet,useLocalCore,workGateway=goldOnlyTestnet?gatewayStatus:lightStatus]
+  const auto workReader=[&inspectWallet,useLocalCore,goldOnlyTestnet,workGateway=goldOnlyTestnet?gatewayStatus:lightStatus,
+                         seenWorkPage=std::make_shared<bool>(false)]
       (int offset,const QString& id,std::function<void(QJsonObject,QString)> consume){
    const auto local=[&inspectWallet,offset,id](auto done){
     if(id.isEmpty())pgn::ui::readWalletTicketPage(inspectWallet,offset,std::move(done));
     else pgn::ui::readWalletTicketDetails(inspectWallet,id,std::move(done));
    };
+   // The Core can open the table with historical rows. Once the live view is
+   // loaded, keep its pending rows and dates during a temporary relay outage.
+   const auto mayReadLocal=[useLocalCore,goldOnlyTestnet,seenWorkPage]{
+    return useLocalCore&&(!goldOnlyTestnet||!*seenWorkPage);
+   };
    if(workGateway&&workGateway->ready()){
     workGateway->readWorkView("tickets",offset,id.isEmpty()?100:1,id,
-      [useLocalCore,local,consume=std::move(consume)](QJsonObject view,QString error)mutable{
-       if(!error.isEmpty()&&useLocalCore)local(std::move(consume));
-       else consume(view,error);
+      [mayReadLocal,local,seenWorkPage,page=id.isEmpty(),consume=std::move(consume)](QJsonObject view,QString error)mutable{
+       if(error.isEmpty()&&page)*seenWorkPage=true;
+       if(!error.isEmpty()&&mayReadLocal())local(std::move(consume));
+       else consume(std::move(view),std::move(error));
       });
-   }else if(useLocalCore)local(std::move(consume));
+   }else if(mayReadLocal())local(std::move(consume));
    else consume({},QStringLiteral("Verified network work is unavailable"));
   };
   networkWork=new pgn::ui::NetworkWorkView([workReader](int offset,auto consume){
@@ -693,11 +734,12 @@ int main(int argc,char** argv) {
    if(lightStatus)lightStatus->readTicketAtlas(start,end,bins,std::move(consume));
    else pgn::ui::readWalletTicketAtlas(inspectWallet,start,end,bins,std::move(consume));
   });
-  if(useLocalCore)networkWork->setTicketNumberReader([&inspectWallet](const QString& number,auto done,auto summary){pgn::ui::readWalletTicketNumber(inspectWallet,number,std::move(done),std::move(summary));});
-  else if(lightStatus)networkWork->setTicketNumberReader([lightStatus,workReader](const QString& number,auto done,auto summary){
+  if(useLocalCore&&!goldOnlyTestnet)networkWork->setTicketNumberReader([&inspectWallet](const QString& number,auto done,auto summary){pgn::ui::readWalletTicketNumber(inspectWallet,number,std::move(done),std::move(summary));});
+  else if(useLocalCore||lightStatus)networkWork->setTicketNumberReader([&inspectWallet,useLocalCore,lightStatus,workReader](const QString& number,auto done,auto summary){
    pgn::wallet::readTicketNumberFromAtlas(number,{},
-    [lightStatus](const QString& start,const QString& end,int bins,pgn::wallet::TicketAtlasReply reply){
-     lightStatus->readTicketAtlas(start,end,bins,std::move(reply));
+    [&inspectWallet,useLocalCore,lightStatus](const QString& start,const QString& end,int bins,pgn::wallet::TicketAtlasReply reply){
+     if(useLocalCore)pgn::ui::readWalletTicketAtlas(inspectWallet,start,end,bins,std::move(reply));
+     else lightStatus->readTicketAtlas(start,end,bins,std::move(reply));
     },[workReader](const QString& request,pgn::wallet::TicketAtlasReply reply){workReader(0,request,std::move(reply));},
     std::move(done),std::move(summary));
   });
@@ -740,7 +782,10 @@ int main(int argc,char** argv) {
     });
   }else if(gatewayStatus)gatewayStatus->readAuditActivity(height,hash,watched,std::move(done));
   else done({},QStringLiteral("Verified audit activity is unavailable"));
- },[networkWork](const QJsonArray& rows,QWidget* surface){return networkWork->auditProjection(rows,surface);});networkWork->onAtlasProjectionChanged=[animation]{animation->reproject();};animation->onAtlasCommand=[networkWork](const QJsonObject& command){networkWork->atlasCommand(command);};networkWork->setAuditAnimation(animation);auditAnimation=animation;}
+ },[networkWork,goldOnlyTestnet](const QJsonArray& rows,QWidget* surface){
+  if(goldOnlyTestnet)networkWork->observeAuditRows(rows);
+  return networkWork->auditProjection(rows,surface);
+ });networkWork->onAtlasProjectionChanged=[animation]{animation->reproject();};animation->onAtlasCommand=[networkWork](const QJsonObject& command){networkWork->atlasCommand(command);};networkWork->setAuditAnimation(animation);auditAnimation=animation;}
 #endif
  bookings->onSelect=[tabs,community](const QString& id){tabs->setCurrentWidget(community);pgn::ui::selectCommunityBooking(community,id);};
   bookings->onMining=[tabs,miningPage]{tabs->setCurrentWidget(miningPage);};
@@ -767,14 +812,20 @@ int main(int argc,char** argv) {
  auto* benchmark=pgn::ui::createBenchmarkView(root);tabs->addTab(benchmark,"Benchmark");
  // Removed inherited navigation does not erase the underlying PGN tools.
  // Persistent nonmodal dialogs preserve selections/history across closing.
- auto* toolsButton=pgn::ui::createPublicProfileButton(top);auto* toolsMenu=toolsButton->menu();topBox->addWidget(toolsButton);
  if(goldOnlyTestnet){
   roleNotice=new QLabel(shell);roleNotice->setTextFormat(Qt::PlainText);roleNotice->setWordWrap(true);
   roleNotice->setObjectName("pgn-startup-role-notice");
   roleNotice->setStyleSheet("QLabel{background:#101c21;color:#ffbd69;padding:6px 14px;}");
   topBox->addWidget(new pgn::ui::HorizonRoleSelector(startupRole,
-      [roleTransition](pgn::app::HorizonRole role){return roleTransition->stage(role);},roleNotice,top));
+      [&window,roleTransition,closeOwned](pgn::app::HorizonRole role){
+       if(window.property("pgn_closing").toBool()||window.property("pgn_update_shutdown").toBool())return false;
+       const auto epoch=window.property("pgn_worker_close_epoch").toULongLong();
+       if(!roleTransition->stage(role,epoch))return false;
+       QTimer::singleShot(0,&window,closeOwned);
+       return true;
+      },roleNotice,top));
  }
+ auto* toolsButton=pgn::ui::createPublicProfileButton(top);auto* toolsMenu=toolsButton->menu();topBox->addWidget(toolsButton);
  const auto addTool=[&](const QString& title,QWidget* contents){auto* dialog=new QDialog(&window);dialog->setWindowTitle(title);dialog->resize(1180,820);
   auto* layout=new QVBoxLayout(dialog);layout->setContentsMargins(0,0,0,0);layout->addWidget(contents);
   QObject::connect(toolsMenu->addAction(title),&QAction::triggered,dialog,[dialog]{dialog->show();dialog->raise();dialog->activateWindow();});};
@@ -791,7 +842,8 @@ int main(int argc,char** argv) {
    for(const auto& argument:object.value("arguments").toArray())endpoint.arguments.append(argument.toString());
    if(!endpoint.program.isEmpty()&&endpoint.arguments.size()<=32)cpuEndpoints->append(endpoint);
   }
- }else{
+ }
+ if(cpuEndpoints->isEmpty()){
   const QString localProbe=QCoreApplication::applicationDirPath()+"/EngineRuntime/cpu/_internal/native/horizon-cpu-inventory"
 #ifdef _WIN32
    ".exe"
@@ -849,6 +901,12 @@ int main(int argc,char** argv) {
  miningBox->addWidget(tabs,1);
  auto* major=new QStackedWidget;major->setObjectName("pgn-primary-workspaces");major->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);major->addWidget(miningWorkspace);
   markStartup(4,"Opening the wallet connection and device controls");
+  const auto attachAuditIdentity=[canvas,toolsButton](const QJsonObject& identityData){
+   const auto address=identityData.value("address").toString(),genesis=identityData.value("genesis").toString();
+   if(address.isEmpty()||!QRegularExpression("^[0-9a-f]{64}$").match(genesis).hasMatch())return;
+   toolsButton->setProperty("pgn_public_mining_genesis",genesis);pgn::ui::presentPublicAuditIdentity(toolsButton,address);
+   canvas->setProperty("pgn_cpu_audit_network_status","CPU qualification belongs to the normal ticket cycle; standalone audit allocation is disabled");
+  };
   pgn::ui::WalletAccountRequest protectedWallet;
   const auto pairedWallet=pairedExecutor?pairedExecutor->wallet(installedGenesis):std::nullopt;
   const bool hasProtectedWallet=goldOnlyTestnet&&(pairedWallet||QFileInfo(QDir(lightState).filePath(
@@ -858,9 +916,29 @@ int main(int argc,char** argv) {
       "work-key.secret-ref"
 #endif
   )).isFile());
+  const auto presentWalletIdentity=[toolsButton,installedGenesis,attachAuditIdentity]
+      (const QJsonValue& value,const QString& error){
+   if(error.isEmpty()&&value.isString()&&toolsButton->property("pgn_public_audit_address").toString().isEmpty())
+    attachAuditIdentity(QJsonObject{{"address",value.toString()},{"genesis",installedGenesis}});
+  };
   if(goldOnlyTestnet){
    auto* wallet=new pgn::app::HorizonLightWallet(&window,root,lightState,installedGenesis,lightEnvironment,pairedWallet);
-   protectedWallet=[wallet](const QString& method,const QJsonArray& args,auto consume){
+   if(lightStatus){
+    const auto previous=std::move(lightStatus->onHead);
+    lightStatus->onHead=[previous,wallet](qint64 height,const QString& tip){
+     if(previous)previous(height,tip);
+     wallet->observeHead(tip);
+    };
+   }
+   protectedWallet=[wallet,useLocalCore,presentWalletIdentity]
+      (const QString& method,const QJsonArray& args,auto consume){
+    if(!useLocalCore&&method=="getnewaddress"){
+     wallet->request(method,args,[presentWalletIdentity,consume=std::move(consume)](QJsonValue value,QString error){
+      presentWalletIdentity(value,error);
+      consume(std::move(value),std::move(error));
+     });
+     return;
+    }
     wallet->request(method,args,std::move(consume));
    };
    new pgn::ui::MiningWorkerCloseGuard(&window,[wallet,closeOwned]{
@@ -895,7 +973,7 @@ int main(int argc,char** argv) {
   }
   if(useLocalCore){
    if(goldOnlyTestnet)new pgn::app::HorizonGoldGateway(&window,inspectWallet,root,
-        QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/gold-gateway"),installedGenesis);
+        QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/gold-gateway"),installedGenesis,lightState);
    auto snapshot=std::make_shared<QJsonObject>();
    const auto refreshBacklog=[gatewayStatus,snapshot,networkObservation,view=QPointer<QWidget>(miningResults),
                               wallet=QPointer<QWidget>(inspectWallet)]{
@@ -973,6 +1051,18 @@ int main(int argc,char** argv) {
  socialServices.sendChat=[socialConnection](auto request,auto done){if(*socialConnection)(*socialConnection)->services().sendChat(std::move(request),std::move(done));else done({request.identity,request.channel,request.requestId,pgn::social::SendOutcome::Uncertain,{},"Wallet connection changed; draft retained."});};
  const auto socialRoot=pgn::app::mutableDataRoot(root)+"/social";
  auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices));
+ std::function<QString()> currentNameTip;
+ if(goldOnlyTestnet)currentNameTip=[light=QPointer<pgn::app::HorizonLightStatus>(lightStatus),networkObservation,installedGenesis]{
+  if(light)return light->verifiedTip();
+  const auto& observation=*networkObservation;
+  return observation&&observation->genesis==installedGenesis?observation->tipHash:QString{};
+ };
+ social->setLeaderboardTipReader(currentNameTip);
+ social->setLeaderboardNameReader([displayConnection,lightDisplay,currentNameTip](auto period,auto operators,auto done){
+  if(*displayConnection)(*displayConnection)->readOperatorNames(std::move(period),std::move(operators),std::move(done),currentNameTip);
+  else if(*lightDisplay)(*lightDisplay)->readOperatorNames(std::move(period),std::move(operators),std::move(done),currentNameTip);
+  else done({},"Verified operator names are unavailable");
+ });
  social->setLeaderboardCacheScope(socialRoot+"/leaderboard",installedGenesis);
  major->addWidget(social);
  auto socialBinding=std::make_shared<QString>();auto socialPreparing=std::make_shared<bool>(false);auto socialEpoch=std::make_shared<quint64>(0);
@@ -1031,12 +1121,6 @@ int main(int argc,char** argv) {
  if(useLocalCore){auto* socialBindingTimer=new QTimer(social);socialBindingTimer->setInterval(3000);QObject::connect(socialBindingTimer,&QTimer::timeout,social,[syncSocial]{(*syncSocial)();});socialBindingTimer->start();}
  else if(goldOnlyTestnet)pgn::app::bindLightSocial(social,lightStatus,protectedWallet,root,lightState,
      pgn::app::mutableDataRoot(root),installedGenesis,socialConnection,lightDisplay);
- const auto attachAuditIdentity=[canvas,toolsButton](const QJsonObject& identityData){
-  const auto address=identityData.value("address").toString(),genesis=identityData.value("genesis").toString();
-  if(address.isEmpty()||!QRegularExpression("^[0-9a-f]{64}$").match(genesis).hasMatch())return;
-  toolsButton->setProperty("pgn_public_mining_genesis",genesis);pgn::ui::presentPublicAuditIdentity(toolsButton,address);
-  canvas->setProperty("pgn_cpu_audit_network_status","CPU qualification belongs to the normal ticket cycle; standalone audit allocation is disabled");
- };
  if(testnetMode){
   QFile identityFile(pgn::app::mutableDataRoot(root)+"/testnet/ui-runtime/mining-address.json");
   if(identityFile.open(QIODevice::ReadOnly)&&identityFile.size()<=8192)attachAuditIdentity(QJsonDocument::fromJson(identityFile.readAll()).object());
@@ -1049,6 +1133,8 @@ int main(int argc,char** argv) {
     if(!address.isEmpty())attachAuditIdentity(QJsonObject{{"address",address},{"genesis",genesis}});
    }
   }
+  if(!useLocalCore&&hasProtectedWallet&&!pairedWallet&&toolsButton->property("pgn_public_audit_address").toString().isEmpty())
+   protectedWallet("miningIdentity",{},presentWalletIdentity);
  }
  if(testnetMode){
   const auto exporter=QCoreApplication::applicationDirPath()+"/EngineRuntime/network/horizon-engine-host"
@@ -1080,7 +1166,7 @@ int main(int argc,char** argv) {
    return QJsonObject{{"network",network},{"software",software},{"hardware",canvas->property("pgn_diagnostic_hardware").toJsonObject()},{"cpu",cpus},{"mining_control",pgn::ui::diagnosticMiningStartup(canvas)},
     {"ticket",select(canvas->property("pgn_network_ticket_frame").toJsonObject(),{"ticket_number","ticket_id","work_role","phase","bits","start","end","positions","positions_total","current","minimum_gap","speed_rate","average_rate","compute_tests_rate","source_age_ns","network_notice"})}};
   });
-  pgn::ui::setDiagnosticContextProvider(diagnostics,[&startupHistory,&window,inspectWallet,updateState,updateSelection]{
+  pgn::ui::setDiagnosticContextProvider(diagnostics,[&startupHistory,&window,inspectWallet,updateState,updateSelection,lightState,goldOnlyTestnet,root]{
    const auto linkHistory=[inspectWallet](const char* property){
     static const QRegularExpression networkError(R"(Core RPC read failed \(([0-9]{1,3})\))");
     QJsonArray trace;
@@ -1100,16 +1186,23 @@ int main(int argc,char** argv) {
       updateSelection.error.isEmpty()?QString("ordinary"):
       updateSelection.error.contains("outside its installation store")?QString("outside_installation_store"):QString("saved_selection_unusable");
    // Paths are only sent to the bundled exporter for bounded local checks.
-   // The exporter includes relation IDs and state, never these path strings.
+   // The exporter includes the program folder name, anonymized location IDs
+   // and exact mining program path lengths, never the full local paths.
    const QJsonObject locations{{"program",QCoreApplication::applicationDirPath()},
+      {"engine_installation",pgn::app::cleanApplicationRoot(root)},
       {"installation",updateState.isEmpty()?QString{}:updateState+"/installation"},
       {"core_runtime",window.property("pgn_update_core_runtime_directory").toString()},
       {"application_data",window.property("pgn_update_data_root").toString()}};
-   return QJsonObject{{"startup",startupHistory},{"core_first",linkHistory("pgn_core_first_transitions")},
+   QJsonObject context{{"startup",startupHistory},{"core_first",linkHistory("pgn_core_first_transitions")},
      {"core_link_history",linkHistory("pgn_core_link_transitions")},{"selector_outcome",selectorStatus},
      {"update_history",pgn::update::componentUpdateDiagnosticHistory(window.property("pgn_update_genesis").toString())},
      {"core_rpc_history",pgn::ui::walletCoreRpcDiagnosticHistory(inspectWallet)},
      {"observed_core_pid",inspectWallet->property("pgn_wallet_embedded_pid").toLongLong()},{"local_paths",locations}};
+   if(goldOnlyTestnet){
+    const auto failure=pgn::app::readLightWorkerFailure(lightState);
+    if(!failure.isEmpty())context.insert("last_light_worker_failure",failure);
+   }
+   return context;
   });
   pgn::ui::setDiagnosticStorageRoots(diagnostics,[inspectWallet]{
    return pgn::ui::walletStorageDirectories(inspectWallet);
@@ -1680,6 +1773,13 @@ int main(int argc,char** argv) {
   const auto& paired=pairedExecutor;
   const auto remoteMining=paired?paired->mining(installedGenesis):std::nullopt;
   auto* lightWorker=new pgn::app::HorizonLightWorker(&window,root,state,installedGenesis,miningToggle,testnetSummary,lightEnvironment,remoteMining);
+  if(useLocalCore&&!paired){
+   const auto directory=QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/gold-gateway");
+   lightWorker->beforeLaunch=[&window,installedGenesis,directory](QProcessEnvironment& environment){
+    if(window.property("pgn_owned_work_supported").toBool())
+     pgn::app::preferOwnedGoldWork(environment,directory,installedGenesis);
+   };
+  }
   miningToggle->hide();testnetSummary->hide();
   auto* lightMining=new pgn::ui::HorizonLightMiningPresentation(&window);
   auto device=std::make_shared<FrontierResourceDevice>();
@@ -1713,7 +1813,7 @@ int main(int argc,char** argv) {
         lightWorker->reconnecting()?QString("Reconnecting"):retained?QString("Report ready"):
         active?QString("Searching"):lightMining->active()?(phase=="computing"?QString("Waiting for current telemetry"):QString("Starting")):
         message.contains("needs attention",Qt::CaseInsensitive)?QString("Needs attention"):
-        phase=="computing"?QString("Paused"):QString("Waiting for a ticket"));
+        (!lightWorker->requested()||phase=="computing")?QString("Paused"):QString("Waiting for a ticket"));
     packet.insert("message",message);
     if(!observed.isEmpty()){
      const auto start=pgn::wallet::atlasInteger(observed.value("start"));
@@ -1902,9 +2002,11 @@ int main(int argc,char** argv) {
       pgn::ui::presentResources(canvas,*sample);
       pgn::ui::presentBenchmarkResources(benchmark,*sample);
       if(paired&&!remotelyConfigured){
-       pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"gpu_unavailable",
-         sample->devices.isEmpty()?QString("The paired GPU is unavailable"):
-          QString("GPU detected on %1 · waiting for work").arg(paired->computer));
+       if(sample->devices.isEmpty())
+        pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"gpu_unavailable","The paired GPU is unavailable");
+       else
+        pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"monitor_only",
+          QString("GPU telemetry from %1 · monitor only").arg(paired->computer));
        pgn->present(pgn::ui::miningCardStates(canvas));
        return;
       }
@@ -1955,7 +2057,25 @@ int main(int argc,char** argv) {
    };
    QObject::connect(hardwareTimer,&QTimer::timeout,lightWorker,readHardware);
    hardwareTimer->start();QTimer::singleShot(0,lightWorker,readHardware);
-   pgn::ui::bindMiningResourceControls(canvas,[canvas,lightWorker,device,pendingControl,requestLightMining](const QString& deviceId,const QString& id,bool on,int){
+   const auto localWorkKey=QDir(state).filePath(QStringLiteral(
+#ifdef Q_OS_WIN
+       "work-key.dpapi"
+#else
+       "work-key.secret-ref"
+#endif
+   ));
+   pgn::ui::bindMiningResourceControls(canvas,[canvas,lightWorker,device,pendingControl,requestLightMining,
+       localWorkKey,needsLocalWallet=!pairedWallet,major,walletButton,toolsButton,inspectWallet]
+       (const QString& deviceId,const QString& id,bool on,int){
+    if(on&&deviceId==device->deviceId&&needsLocalWallet&&!QFileInfo(localWorkKey).isFile()){
+     pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,"Set up a receiving address to start mining");
+     if(pgn::ui::showProtectedWalletReceive(inspectWallet)){
+      major->setCurrentWidget(inspectWallet);
+      walletButton->setChecked(true);
+      toolsButton->show();
+     }
+     return;
+    }
     if(deviceId!=device->deviceId||!requestLightMining(on)){
      pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,"No active Light Miner worker for this device");return;
     }
@@ -2475,4 +2595,15 @@ int main(int argc,char** argv) {
   });
  });
  return app.exec();
+}
+
+int main(int argc,char** argv) {
+ std::optional<HorizonRestart> restart;
+ const int status=runHorizon(argc,argv,restart);
+ // runHorizon has released the UI scope lease, window and all owned resources.
+ if(status==0&&restart&&!QProcess::startDetached(restart->program,restart->arguments,restart->workingDirectory)){
+  std::cerr<<"Could not restart Horizon. Open Horizon again to use the selected startup mode.\n";
+  return 9;
+ }
+ return status;
 }

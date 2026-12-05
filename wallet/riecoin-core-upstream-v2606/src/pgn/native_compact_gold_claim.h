@@ -2,30 +2,14 @@
 #pragma once
 
 #include "native_compact_gold_audit_batch.h"
-#include <pgn/native_gold_ticket_assignment.h>
+#include <pgn/native_gold_lease_epoch.h>
+#include <pgn/native_gold_lease_policy.h>
 
 namespace pgn::core::compact_gold_audit {
 
 inline constexpr std::string_view GoldClaimTag{"PGN-GOLD-CLAIM-1"};
 
 inline constexpr std::string_view AssignedGoldClaimTag{"PGN-GOLD-CLAIM-2"};
-
-struct GoldClaimLease {
-    uint64_t deadline{};
-    CScript issuer;
-    std::array<unsigned char, 16> generation{};
-    std::vector<unsigned char> signature;
-};
-
-inline GoldClaimLease ReadGoldClaimLease(DataStream& stream, ScriptWorkBudget budget)
-{
-    GoldClaimLease lease;
-    stream >> lease.deadline;
-    lease.issuer = wire_detail::ReadScript(stream,budget.script_bytes);
-    stream >> lease.generation;
-    lease.signature = wire_detail::ReadBytes(stream,budget.signature_bytes);
-    return lease;
-}
 
 struct GoldClaim {
     uint256 request;
@@ -36,22 +20,38 @@ struct GoldClaim {
     std::optional<GoldClaimLease> lease;
 };
 
-inline void WriteGoldClaimLease(DataStream& stream, const GoldClaimLease& lease)
-{
-    stream << lease.deadline << lease.issuer << lease.generation << lease.signature;
-}
-
 inline bool VerifyAssignedGoldClaim(const GoldClaim& claim,
-    const audit_opening_candidate::VerifiedTicketLanes& plan, ScriptWorkBudget budget)
+    const audit_opening_candidate::VerifiedTicketLanes& plan, const GoldLeasePolicy* policy, ScriptWorkBudget budget)
 {
-    if (!claim.lease) return plan.Range(claim.owner,claim.round) == std::optional{claim.range};
+    if (policy && policy->epoch.anchor != plan.Anchor()) policy = nullptr;
+    if (policy && !policy->Authorizes(plan.Actors())) return false;
+    if (!claim.lease) return (!policy || policy->KeepsLegacyLane(plan.LaneIndex(claim.owner))) &&
+        plan.Range(claim.owner,claim.round) == std::optional{claim.range};
     const auto& lease = *claim.lease;
+    if (lease.epoch) {
+        if (!policy || lease.epoch->identity != policy->epoch.identity ||
+            lease.epoch->ordinal / policy->epoch.lanes != claim.round) return false;
+        const auto assigned = VerifyGoldEpochLease(policy->epoch, plan, lease.epoch->ordinal, claim.owner, lease,
+            std::numeric_limits<uint64_t>::max(), budget);
+        return assigned && assigned->range == claim.range && assigned->request == claim.request;
+    }
+    if (policy && !policy->AllowsLegacyLease(claim.request, lease, plan.LaneIndex(lease.issuer))) return false;
     const GoldTicketAssignment assignment{claim.request,claim.range,lease.deadline,
         claim.owner,lease.issuer,lease.generation};
     return UsesGoldTestnet(plan.Chain()) &&
         plan.Range(lease.issuer,claim.round) == std::optional{claim.range} &&
         VerifyGoldTicketAssignment(plan.Chain(),plan.Anchor(),std::numeric_limits<uint64_t>::max(),
             plan.Actors(),assignment,lease.signature,budget);
+}
+
+inline bool GoldClaimChallenger(const GoldClaim& claim, const audit_opening_candidate::VerifiedTicketLanes& plan,
+    const GoldLeasePolicy* policy, const CScript& challenger)
+{
+    if (challenger == claim.owner) return false;
+    if (!claim.lease || !claim.lease->epoch) return plan.Range(challenger, 0).has_value();
+    return policy && policy->epoch.anchor == plan.Anchor() && policy->Authorizes(plan.Actors()) &&
+        policy->epoch.identity == claim.lease->epoch->identity &&
+        std::ranges::find(policy->epoch.issuers, challenger) != policy->epoch.issuers.end();
 }
 
 inline bool ValidGoldClaimShape(const GoldClaim& claim, ScriptWorkBudget budget)
@@ -140,13 +140,13 @@ inline std::optional<uint64_t> GoldPhysicalRange(const RangePoolDefinition& doma
 
 inline bool VerifyGoldClaim(const GoldClaim& claim, const CCoinsView& view, const CBlockIndex& parent,
     const audit_opening_candidate::VerifiedTicketLanes& plan, const ChainRangePolicy& policy,
-    const Hash& report_batch_root, ScriptWorkBudget budget)
+    const Hash& report_batch_root, const GoldLeasePolicy* leases, ScriptWorkBudget budget)
 {
     if (plan.Chain() != policy.Chain() || !ChainRangePolicyOnBranch(view,parent,policy) ||
         int64_t(parent.nHeight)+1 > plan.LastReportHeight() ||
         plan.RequestIdentity(claim.range) != claim.request ||
         view.GetPgnFact(GoldPhysicalClaimKey(policy.Chain(),claim.range))) return false;
-    if (!VerifyAssignedGoldClaim(claim,plan,budget)) return false;
+    if (!VerifyAssignedGoldClaim(claim,plan,leases,budget)) return false;
     const ReportScope scope{ToHash(policy.Chain()),ToHash(claim.request)};
     return VerifyReportCommitment(claim.proof,scope,report_batch_root,parent.GetBlockHash(),claim.owner,budget);
 }

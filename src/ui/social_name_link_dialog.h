@@ -1,6 +1,7 @@
 #pragma once
 #include "social/social_link_flow.h"
 #include "social/social_link_packet_store.h"
+#include "ui/public_profile_store.h"
 #include <QDialog>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -19,13 +20,14 @@ class SocialNameLinkDialog final:public QDialog {
  social::NameLinkFlow flow_;social::NameLinkPacketStore store_;
  QLabel *summary_,*state_;QLineEdit* native_;QPlainTextEdit* packet_;
  QCheckBox* consent_;QComboBox *withdrawalSigner_,*action_;QPushButton *prepare_,*nativeSign_,*socialSign_,*submit_,*retry_,*save_,*load_;
- QByteArray saved_;QString event_,storageError_;bool rendering_{};
- QPushButton *quick_{},*advancedToggle_{};QList<QWidget*> advanced_;bool advancedShown_{},automatic_{},automaticQueued_{};QString automaticPacket_;social::NameLinkIntent automaticIntent_;
+ QByteArray saved_;QJsonObject savedOpening_;QString event_,storageError_,profileName_;
+ bool rendering_{},recoveryBlocked_{};
+ QPushButton *quick_{},*profile_{},*advancedToggle_{};QList<QWidget*> advanced_;bool advancedShown_{},automatic_{},automaticQueued_{};QString automaticPacket_;social::NameLinkIntent automaticIntent_;
  void queueAutomatic(){
   if(!automatic_||automaticQueued_)return;automaticQueued_=true;
   QTimer::singleShot(0,this,[this]{automaticQueued_=false;if(!automatic_||!isVisible())return;
    const auto& i=flow_.intent();const auto& p=flow_.prepared();
-   if(i.session!=automaticIntent_.session||i.socialScript!=automaticIntent_.socialScript||i.nativeScript!=automaticIntent_.nativeScript||i.action!=automaticIntent_.action||i.previousHead!=automaticIntent_.previousHead||p.packet.id!=automaticPacket_){automatic_=false;return;}
+   if(i!=automaticIntent_||!i.nameOpening.isEmpty()||p.packet.id!=automaticPacket_){automatic_=false;return;}
    switch(flow_.phase()){
     case social::NameLinkPhase::NeedsNativeConsent:flow_.sign(social::NameLinkSide::Native,true);break;
     case social::NameLinkPhase::ReadyForSocialConsent:flow_.sign(i.action=="withdraw"?social::NameLinkSide::Transition:social::NameLinkSide::Social,true);break;
@@ -35,7 +37,15 @@ class SocialNameLinkDialog final:public QDialog {
    }
   });
  }
- void persist(){const auto source=flow_.packet();if(source.isEmpty()||source==saved_)return;storageError_=store_.save(source);if(storageError_.isEmpty())saved_=source;}
+ bool persist(){
+  const auto source=flow_.packet();const auto& opening=flow_.intent().nameOpening;
+  if(recoveryBlocked_||source.isEmpty())return false;
+  if(source==saved_&&opening==savedOpening_)return true;
+  storageError_=store_.save(source,opening);
+  if(!storageError_.isEmpty())return false;
+  saved_=source;savedOpening_=opening;return true;
+ }
+ bool consentReady(){return consent_->isChecked()&&(flow_.intent().nameOpening.isEmpty()||persist());}
  void render(){
   rendering_=true;const auto& p=flow_.prepared();const auto phase=flow_.phase();const bool busy=phase==social::NameLinkPhase::Preparing||phase==social::NameLinkPhase::Signing||phase==social::NameLinkPhase::Submitting;
   action_->setEnabled(!busy);action_->setCurrentIndex(flow_.intent().action=="withdraw"?1:0);
@@ -43,7 +53,13 @@ class SocialNameLinkDialog final:public QDialog {
   const auto s=flow_.intent().socialScript,k=flow_.intent().nativeScript;
   withdrawalSigner_->setVisible(advancedShown_&&flow_.intent().action=="withdraw");withdrawalSigner_->setEnabled(!busy&&!flow_.packet().isEmpty()&&phase!=social::NameLinkPhase::Pending&&phase!=social::NameLinkPhase::Included);
   withdrawalSigner_->setCurrentIndex(p.packet.certificate.value("authorizer_script").toString()==k?1:0);
-  summary_->setText(p.displayName.isEmpty()?QString("Checking your public mining name…"):QString("Use %1 for your chat messages and member profile.").arg(p.displayName));
+  const bool named=!flow_.intent().nameOpening.isEmpty();
+  summary_->setText(flow_.intent().action=="withdraw"?QString("Withdraw the current public name."):
+      p.displayName.isEmpty()?QString("Checking your public mining name…"):QString("Use %1 in Chat and on the leaderboard.").arg(p.displayName));
+  consent_->setText(named&&!p.displayName.isEmpty()?tr("I consent to publish %1 for these signing keys.").arg(p.displayName):
+      tr("I consent to the exact public keys and display association shown above."));
+  const bool unsignedPacket=!p.nativeVerified&&!p.socialVerified&&!p.transitionVerified;
+  profile_->setEnabled(!busy&&!recoveryBlocked_&&unsignedPacket&&!named&&flow_.intent().action=="bind"&&phase!=social::NameLinkPhase::Pending);
   summary_->setToolTip("Social S: "+s+"\nNative K: "+k+"\nOperator O: "+p.packet.operatorId+"\nNative anchor: "+p.anchor);
   QString status;
   switch(phase){
@@ -61,15 +77,15 @@ class SocialNameLinkDialog final:public QDialog {
    case social::NameLinkPhase::Uncertain:status="Outcome uncertain: "+flow_.reason()+" Keep the public packet and check again.";break;
   }
   if(!storageError_.isEmpty())status+="\n"+storageError_;state_->setText(status);
-  packet_->setPlainText(QString::fromUtf8(flow_.packet()));native_->setEnabled(!busy&&phase!=social::NameLinkPhase::Pending&&phase!=social::NameLinkPhase::Included);
+  packet_->setPlainText(QString::fromUtf8(social::exportNameConsent(flow_.packet(),flow_.intent().nameOpening)));native_->setEnabled(!busy&&phase!=social::NameLinkPhase::Pending&&phase!=social::NameLinkPhase::Included);
   prepare_->setEnabled(!busy&&flow_.packet().isEmpty()&&phase!=social::NameLinkPhase::Pending&&phase!=social::NameLinkPhase::Included);load_->setEnabled(!busy);save_->setEnabled(!flow_.packet().isEmpty());
-  const bool agreed=consent_->isChecked();consent_->setEnabled(!busy&&!p.packet.source.isEmpty()&&phase!=social::NameLinkPhase::Included&&phase!=social::NameLinkPhase::Pending);
+  const bool agreed=consent_->isChecked()&&(!named||(!recoveryBlocked_&&storageError_.isEmpty()));consent_->setEnabled(!busy&&!p.packet.source.isEmpty()&&phase!=social::NameLinkPhase::Included&&phase!=social::NameLinkPhase::Pending);
   nativeSign_->setEnabled(agreed&&!busy&&flow_.intent().action=="bind"&&phase==social::NameLinkPhase::NeedsNativeConsent);
   socialSign_->setText(flow_.intent().action=="withdraw"?"Sign withdrawal":"Sign Social consent");
   socialSign_->setEnabled(agreed&&!busy&&phase==social::NameLinkPhase::ReadyForSocialConsent&&(flow_.intent().action=="withdraw"||flow_.intent().session.subject==s));
   submit_->setEnabled(agreed&&!busy&&phase==social::NameLinkPhase::NativeConsentReady);
   retry_->setEnabled(!busy&&!flow_.packet().isEmpty()&&phase!=social::NameLinkPhase::Included);
-  if(quick_){const bool ready=!p.displayName.isEmpty()&&(phase==social::NameLinkPhase::NeedsNativeConsent||phase==social::NameLinkPhase::ReadyForSocialConsent||phase==social::NameLinkPhase::NativeConsentReady);quick_->setEnabled(ready&&!automatic_&&!busy);quick_->setText(phase==social::NameLinkPhase::VerifiedLocal||phase==social::NameLinkPhase::Included?QString("Name active"):p.displayName.isEmpty()?QString("Use my mining name"):QString("Use %1 in Chat").arg(p.displayName));}
+  if(quick_){const bool ready=!p.displayName.isEmpty()&&(phase==social::NameLinkPhase::NeedsNativeConsent||phase==social::NameLinkPhase::ReadyForSocialConsent||phase==social::NameLinkPhase::NativeConsentReady);quick_->setEnabled(ready&&!automatic_&&!busy&&!named);quick_->setText(phase==social::NameLinkPhase::VerifiedLocal||phase==social::NameLinkPhase::Included?QString("Name active"):p.displayName.isEmpty()?QString("Use my mining name"):QString("Use %1 in Chat").arg(p.displayName));}
   rendering_=false;queueAutomatic();
  }
 public:
@@ -91,31 +107,67 @@ public:
   auto* packetLabel=new QLabel("Public consent packet · transferable between the two key-owning devices");packetLabel->setWordWrap(true);packetLabel->setTextFormat(Qt::PlainText);box->addWidget(packetLabel);
   packet_=new QPlainTextEdit;packet_->setReadOnly(true);packet_->setObjectName("pgn-social-link-public-packet");packet_->setMaximumHeight(72);packet_->setAccessibleName("Canonical public consent packet");box->addWidget(packet_);
   auto* actions=new QHBoxLayout;load_=new QPushButton("Import packet…");load_->setObjectName("pgn-social-link-import");save_=new QPushButton("Export packet…");save_->setObjectName("pgn-social-link-export");retry_=new QPushButton("Recheck name");retry_->setObjectName("pgn-social-link-check");auto* close=new QPushButton("Close");close->setObjectName("pgn-social-link-close");actions->addWidget(load_);actions->addWidget(save_);actions->addWidget(retry_);actions->addStretch();actions->addWidget(close);box->addLayout(actions);
-  connect(action_,&QComboBox::activated,this,[this,currentHead=intent.previousHead](int choice){if(rendering_)return;auto next=flow_.intent();next.action=choice?"withdraw":"bind";next.previousHead=currentHead;consent_->setChecked(false);flow_.setIntent(next);});
+  connect(action_,&QComboBox::activated,this,[this,currentHead=intent.previousHead](int choice){if(rendering_)return;auto next=flow_.intent();next.action=choice?"withdraw":"bind";next.previousHead=currentHead;next.nameOpening={};consent_->setChecked(false);flow_.setIntent(next);});
   quick_=new QPushButton("Use my mining name");quick_->setObjectName("pgn-social-link-quick");quick_->setProperty("primary",true);box->insertWidget(2,quick_);
+  QSettings profileSettings;
+  const auto configured=profileSettings.value("public/profileName").toString();
+  const auto validated=canonicalPublicName(configured);
+  if(validated&&(!configured.isEmpty()&&(profileSettings.value("public/profileChosen").toBool()||*validated!="PGN")))
+   profileName_=*validated;
+  profile_=new QPushButton(tr("Publish %1…").arg(profileName_));
+  profile_->setObjectName("pgn-social-link-publish-profile");
+  profile_->setVisible(!profileName_.isEmpty());box->insertWidget(3,profile_);
   advancedToggle_=new QPushButton("Advanced details");advancedToggle_->setObjectName("pgn-social-link-advanced");advancedToggle_->setCheckable(true);box->addWidget(advancedToggle_,0,Qt::AlignLeft);
   advanced_={action_,keyLabel,native_,prepare_,consent_,withdrawalSigner_,nativeSign_,socialSign_,submit_,packetLabel,packet_,load_,save_};for(auto* widget:advanced_)widget->hide();
   connect(advancedToggle_,&QPushButton::toggled,this,[this](bool checked){advancedShown_=checked;for(auto* widget:advanced_)widget->setVisible(checked);render();adjustSize();});
-  connect(quick_,&QPushButton::clicked,this,[this]{const auto& p=flow_.prepared();if(p.displayName.isEmpty()||p.packet.id.isEmpty())return;automaticIntent_=flow_.intent();automaticPacket_=p.packet.id;automatic_=true;consent_->setChecked(true);render();});
+  connect(quick_,&QPushButton::clicked,this,[this]{const auto& p=flow_.prepared();if(p.displayName.isEmpty()||p.packet.id.isEmpty()||!flow_.intent().nameOpening.isEmpty())return;automaticIntent_=flow_.intent();automaticPacket_=p.packet.id;automatic_=true;consent_->setChecked(true);render();});
+  connect(profile_,&QPushButton::clicked,this,[this]{
+   if(profileName_.isEmpty()||recoveryBlocked_)return;
+   automatic_=false;consent_->setChecked(false);
+   auto selected=flow_.intent();
+   selected.nameOpening=social::newNameOpening(profileName_);
+   flow_.setIntent(std::move(selected));advancedToggle_->setChecked(true);
+   if(QRegularExpression("^0014[0-9a-f]{40}$").match(flow_.intent().nativeScript).hasMatch())flow_.prepare();
+  });
   connect(this,&QDialog::finished,this,[this]{automatic_=false;});
   flow_.changed=[this]{persist();render();};flow_.setIntent(intent);
   // Read-only preparation does not authorize a signature or publication.
-  QTimer::singleShot(0,this,[this]{if(isVisible()&&!flow_.intent().nativeScript.isEmpty()&&flow_.packet().isEmpty())flow_.prepare();});
+  QTimer::singleShot(0,this,[this]{if(isVisible()&&!recoveryBlocked_&&saved_.isEmpty()&&
+   !flow_.intent().nativeScript.isEmpty()&&flow_.phase()==social::NameLinkPhase::Idle)flow_.prepare();});
   connect(native_,&QLineEdit::textEdited,this,[this](QString key){if(rendering_)return;auto intent=flow_.intent();intent.nativeScript=key;flow_.setIntent(intent);});
   connect(prepare_,&QPushButton::clicked,this,[this]{flow_.prepare();});connect(consent_,&QCheckBox::toggled,this,[this]{if(!rendering_)render();});
   connect(withdrawalSigner_,&QComboBox::activated,this,[this](int choice){consent_->setChecked(false);flow_.chooseWithdrawalSigner(choice?flow_.intent().nativeScript:flow_.intent().socialScript);});
-  connect(nativeSign_,&QPushButton::clicked,this,[this]{flow_.sign(social::NameLinkSide::Native,consent_->isChecked());});
-  connect(socialSign_,&QPushButton::clicked,this,[this]{flow_.sign(flow_.intent().action=="withdraw"?social::NameLinkSide::Transition:social::NameLinkSide::Social,consent_->isChecked());});
-  connect(submit_,&QPushButton::clicked,this,[this]{flow_.submit(consent_->isChecked());});connect(retry_,&QPushButton::clicked,this,[this]{flow_.refresh();});connect(close,&QPushButton::clicked,this,&QDialog::close);
-  connect(load_,&QPushButton::clicked,this,[this]{const auto path=QFileDialog::getOpenFileName(this,"Import public consent packet",{},"Public consent (*.json);;All files (*)");if(path.isEmpty())return;QFile file(path);if(!file.open(QIODevice::ReadOnly)||file.size()>24576){state_->setText("Public packet is unreadable or exceeds 24 KiB. Existing packet preserved.");return;}importPublicPacket(file.readAll());});
-  connect(save_,&QPushButton::clicked,this,[this]{const auto path=QFileDialog::getSaveFileName(this,"Export public consent packet","social-consent.json","Public consent (*.json)");if(path.isEmpty())return;QSaveFile file(path);file.setDirectWriteFallback(false);const auto source=flow_.packet();if(!file.open(QIODevice::WriteOnly)||file.write(source)!=source.size()||!file.commit())state_->setText("Atomic public-packet export did not commit. Existing file is preserved.");});
+  connect(nativeSign_,&QPushButton::clicked,this,[this]{if(consentReady())flow_.sign(social::NameLinkSide::Native,true);});
+  connect(socialSign_,&QPushButton::clicked,this,[this]{if(consentReady())flow_.sign(flow_.intent().action=="withdraw"?social::NameLinkSide::Transition:social::NameLinkSide::Social,true);});
+  connect(submit_,&QPushButton::clicked,this,[this]{if(consentReady())flow_.submit(true);});connect(retry_,&QPushButton::clicked,this,[this]{flow_.refresh();});connect(close,&QPushButton::clicked,this,&QDialog::close);
+  connect(load_,&QPushButton::clicked,this,[this]{const auto path=QFileDialog::getOpenFileName(this,"Import public consent packet",{},"Public consent (*.json);;All files (*)");if(path.isEmpty())return;QFile file(path);if(!file.open(QIODevice::ReadOnly)||file.size()>32768){state_->setText("Public packet is unreadable or exceeds 32 KiB. Existing packet preserved.");return;}importPublicPacket(file.readAll());});
+  connect(save_,&QPushButton::clicked,this,[this]{const auto path=QFileDialog::getSaveFileName(this,"Export public consent packet","social-consent.json","Public consent (*.json)");if(path.isEmpty())return;QSaveFile file(path);file.setDirectWriteFallback(false);const auto source=social::exportNameConsent(flow_.packet(),flow_.intent().nameOpening);if(!file.open(QIODevice::WriteOnly)||file.write(source)!=source.size()||!file.commit())state_->setText("Atomic public-packet export did not commit. Existing file is preserved.");});
   auto* timer=new QTimer(this);timer->setInterval(2000);connect(timer,&QTimer::timeout,this,[this]{if(isVisible()&&flow_.phase()==social::NameLinkPhase::Pending)flow_.refresh();});timer->start();
  }
  social::NameLinkFlow& flow(){return flow_;}
  void importPublicPacket(const QByteArray& source){
-  social::NameLinkPacket packet;const auto invalid=social::decodeNameLinkPacket(source,flow_.intent().session.genesis,packet);if(!invalid.isEmpty()){state_->setText(invalid);return;}
-  auto intent=flow_.intent();intent.socialScript=packet.socialScript;intent.nativeScript=packet.nativeScript;intent.action=packet.action;intent.previousHead=packet.previous;native_->setText(intent.nativeScript);flow_.setIntent(intent);flow_.importPacket(source);
+  social::NameLinkPacket packet;QJsonObject opening;
+  const auto invalid=social::decodeNameConsentExport(source,flow_.intent().session.genesis,packet,opening);
+  if(!invalid.isEmpty()){state_->setText(invalid);return;}
+  auto intent=flow_.intent();intent.socialScript=packet.socialScript;intent.nativeScript=packet.nativeScript;
+  intent.action=packet.action;intent.previousHead=packet.previous;intent.nameOpening=std::move(opening);
+  automatic_=false;consent_->setChecked(false);native_->setText(intent.nativeScript);
+  flow_.setIntent(intent);if(!intent.nameOpening.isEmpty())advancedToggle_->setChecked(true);
+  flow_.importPacket(packet.source);
  }
- void restorePublicPacket(){QByteArray packet;const auto error=store_.load(packet);if(!error.isEmpty())state_->setText(error);else if(!packet.isEmpty()){social::NameLinkPacket p;const auto invalid=social::decodeNameLinkPacket(packet,flow_.intent().session.genesis,p);if(!invalid.isEmpty())state_->setText(invalid);else if(p.id==flow_.intent().previousHead)state_->setText("The saved consent is already the current association. Choose an action to prepare another transition; no signature was requested.");else if(p.previous!=flow_.intent().previousHead)state_->setText("An earlier public packet is preserved. Its head differs from the current Native association; it is not applied automatically.");else importPublicPacket(packet);}}
+ void restorePublicPacket(){
+  QByteArray packet;QJsonObject opening;const auto error=store_.load(packet,&opening);
+  if(!error.isEmpty()){recoveryBlocked_=true;storageError_=error;render();return;}
+  if(packet.isEmpty())return;
+  social::NameLinkPacket p;
+  const auto invalid=social::decodeNameLinkPacket(packet,flow_.intent().session.genesis,p);
+  if(!invalid.isEmpty()){recoveryBlocked_=true;storageError_=invalid;render();return;}
+  saved_=packet;savedOpening_=opening;
+  if(p.id==flow_.intent().previousHead){
+   state_->setText("The saved consent is already current. You can publish a new name or withdraw the association.");
+  }else if(p.previous!=flow_.intent().previousHead){
+   recoveryBlocked_=true;storageError_="The saved consent is for an earlier association. The public packet is preserved.";render();
+  }else importPublicPacket(social::exportNameConsent(packet,opening));
+ }
 };
 }

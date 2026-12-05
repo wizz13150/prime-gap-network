@@ -14,7 +14,9 @@ RPCMethod pgnpreviewticketlane()
         {"expected_head",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Require an exact ready chain tip"},
         {"genesis_audit_quotes",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Two signed audit nonces for an initial lane report"},
         {"accepted_gold_report",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Resolve work for a report in this accepted Gold block"},
-        {"assigned_ticket",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"An issuer's signed assignment to the wallet"}},
+        {"assigned_ticket",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"An issuer's signed assignment to the wallet"},
+        {"lease_ordinal",RPCArg::Type::NUM,RPCArg::Optional::OMITTED,"Unsigned quote for an active epoch issuer"},
+        {"branch_availability",RPCArg::Type::BOOL,RPCArg::Optional::OMITTED,"Opt in to exact-head V4 branch availability for an unsigned quote"}},
         RPCResult{RPCResult::Type::OBJ,"","Verified range",{
             {RPCResult::Type::STR_HEX,"genesis","Native genesis"},
             {RPCResult::Type::STR_HEX,"verified_head",true,"Exact ready tip used in this operation"},
@@ -25,6 +27,10 @@ RPCMethod pgnpreviewticketlane()
             {RPCResult::Type::STR_HEX,"ticket_id","Derived ticket identity"},
             {RPCResult::Type::STR_HEX,"ticket","Wire identity for the computed report"},
             {RPCResult::Type::STR,"range","Range number"},
+            {RPCResult::Type::BOOL,"branch_availability",true,"Exact-head V4 branch availability was requested and verified"},
+            {RPCResult::Type::STR_HEX,"late_qualified_block",true,"Canonical certification after the Work epoch checkpoint on this head"},
+            {RPCResult::Type::STR_HEX,"published_gold_block",true,"Canonical Gold publication for this range on the exact quoted head"},
+            {RPCResult::Type::NUM,"qualified_ordinal",true,"Unsigned V4 quote for a range already qualified at the epoch checkpoint"},
             {RPCResult::Type::STR,"start","Inclusive range start"},
             {RPCResult::Type::STR,"end","Exclusive range end"},
             {RPCResult::Type::STR,"target_numerator",true,"Exact native target numerator"},
@@ -55,6 +61,11 @@ RPCMethod pgnpreviewticketlane()
                 !request.params[7].isNull() || !request.params[8].isNull()))
                 throw JSONRPCError(RPC_INVALID_PARAMETER,"Gold uses embedded audit proofs only");
             const bool require_head=!request.params[10].isNull();
+            const bool branch_availability=!request.params[15].isNull() && request.params[15].get_bool();
+            if (branch_availability && (!NativeArchiveFreeGold(chain) || !require_head || request.params[14].isNull() ||
+                !request.params[4].isNull() || !request.params[5].isNull() || !request.params[11].isNull() ||
+                !request.params[12].isNull() || !request.params[13].isNull()))
+                throw JSONRPCError(RPC_INVALID_PARAMETER,"Branch availability requires an exact-head unsigned Work epoch quote");
             const auto text=request.params[0].get_str();
             const auto hash=uint256::FromHex(text);
             if(!hash||hash->GetHex()!=text)
@@ -109,14 +120,6 @@ RPCMethod pgnpreviewticketlane()
                     throw JSONRPCError(RPC_VERIFY_ERROR,"Gold block has no authenticated reports");
                 assignment_parent=report_block->pprev;
             }
-            if (NativeArchiveFreeGold(chain)) {
-                const auto current=compact_gold_audit::GoldPlanHeightAt(view,tip,*assignment_parent,chain);
-                const auto* prior=current?compact_gold_audit::PreviousGoldPlanParent(*assignment_parent,*current):nullptr;
-                if (current!=std::optional{anchor->nHeight} && (!prior ||
-                    compact_gold_audit::GoldPlanHeightAt(view,tip,*prior,chain)!=std::optional{anchor->nHeight}))
-                    throw JSONRPCError(RPC_VERIFY_ERROR,report_block?"Ticket plan was not active at the report parent":
-                        "Ticket plan is no longer active at this tip");
-            }
             const auto wire=request.params[1].get_str();
             const auto& coinbase=genesis_plan?*genesis.vtx.front():*block->Coinbase();
             const auto tag=genesis_plan?GENESIS_TICKET_LANE_PLAN_TAG:TICKET_LANE_PLAN_TAG;
@@ -158,7 +161,7 @@ RPCMethod pgnpreviewticketlane()
             if (!request.params[13].isNull()) {
                 const auto encoded = request.params[13].get_str();
                 if (!UsesGoldTestnet(chain) || encoded.empty() || !IsHex(encoded) ||
-                    encoded.size() > 2 * (64 + budget.signature.script_bytes + budget.signature.signature_bytes))
+                    encoded.size() > 2 * (compact_gold_audit::GoldClaimLeaseOverhead + budget.signature.script_bytes + budget.signature.signature_bytes))
                     throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected a bounded native ticket assignment");
                 const auto bytes = ParseHex(encoded);
                 if (HexStr(bytes) != encoded) throw JSONRPCError(RPC_INVALID_PARAMETER,"Noncanonical ticket assignment");
@@ -170,11 +173,80 @@ RPCMethod pgnpreviewticketlane()
                     throw JSONRPCError(RPC_INVALID_PARAMETER,"Invalid ticket assignment");
                 }
             }
-            const auto range=lanes->Range(lease ? lease->issuer : actor,round);
-            if(!range)throw JSONRPCError(RPC_INVALID_PARAMETER,"Actor or round is absent from the anchored plan");
-            if (lease && !VerifyGoldTicketAssignment(chain,*hash,range_end,lanes->Actors(),
-                {lanes->RequestIdentity(*range),*range,lease->deadline,actor,lease->issuer,lease->generation},
-                lease->signature,budget.signature)) throw JSONRPCError(RPC_VERIFY_ERROR,"Ticket assignment signature rejected");
+            const bool scoped_assignment = lease && lease->epoch;
+            const bool epoch_quote = !request.params[14].isNull();
+            if (NativeArchiveFreeGold(chain) && !scoped_assignment && !epoch_quote) {
+                const auto current=compact_gold_audit::GoldPlanHeightAt(view,tip,*assignment_parent,chain);
+                const auto* prior=current?compact_gold_audit::PreviousGoldPlanParent(*assignment_parent,*current):nullptr;
+                if (current!=std::optional{anchor->nHeight} && (!prior ||
+                    compact_gold_audit::GoldPlanHeightAt(view,tip,*prior,chain)!=std::optional{anchor->nHeight}))
+                    throw JSONRPCError(RPC_VERIFY_ERROR,report_block?"Ticket plan was not active at the report parent":
+                        "Ticket plan is no longer active at this tip");
+            }
+            const auto leases = scoped_assignment
+                ? compact_gold_audit::ReadGoldLeasePolicyByIdentityAt(view,tip,*assignment_parent,lease->epoch->identity,
+                    history.archive,*policy.policy,budget.schedule.archive,budget.signature)
+                : compact_gold_audit::ReadGoldLeasePolicyAt(view,tip,*assignment_parent,history.archive,
+                    *policy.policy,budget.schedule.archive,budget.signature);
+            if (!leases.available) throw JSONRPCError(RPC_VERIFY_ERROR,"Gold lease history is unavailable");
+            const auto* epoch_policy = leases.Policy();
+            if (epoch_policy && epoch_policy->epoch.anchor != *hash) epoch_policy = nullptr;
+            if (epoch_policy && !epoch_policy->Authorizes(lanes->Actors()))
+                throw JSONRPCError(RPC_VERIFY_ERROR, "Legacy Gold handover authority is invalid");
+            std::optional<uint64_t> range;
+            std::optional<uint64_t> qualified_ordinal;
+            std::optional<uint256> late_qualified_block;
+            if (scoped_assignment) {
+                if (!epoch_policy || lease->epoch->identity != epoch_policy->epoch.identity ||
+                    lease->epoch->ordinal / epoch_policy->epoch.lanes != round || epoch_quote)
+                    throw JSONRPCError(RPC_VERIFY_ERROR,"Ticket assignment epoch rejected");
+                const auto verified = compact_gold_audit::VerifyGoldEpochLease(epoch_policy->epoch, *lanes,
+                    lease->epoch->ordinal, actor, *lease, range_end, budget.signature);
+                if (!verified) throw JSONRPCError(RPC_VERIFY_ERROR,"Ticket assignment signature rejected");
+                range = verified->range;
+            } else if (epoch_quote) {
+                const auto ordinal = request.params[14].getInt<uint64_t>();
+                if (report_block || lease || !epoch_policy || epoch_policy->epoch.anchor != *hash ||
+                    !epoch_policy->epoch.Owns(actor, ordinal) || ordinal / epoch_policy->epoch.lanes != round)
+                    throw JSONRPCError(RPC_VERIFY_ERROR,"Ticket quote is outside the active issuer epoch");
+                if (branch_availability && !epoch_policy->epoch.end_range_68)
+                    throw JSONRPCError(RPC_INVALID_PARAMETER,"Branch availability requires a bounded V4 Work epoch");
+                range = compact_gold_audit::GoldEpochRange(epoch_policy->epoch, *lanes, ordinal, actor);
+                if (range && epoch_policy->epoch.end_range_68) {
+                    if (!require_head)
+                        throw JSONRPCError(RPC_INVALID_PARAMETER,"V4 Work quotes require the exact ready head");
+                    const auto qualified=view.GetPgnFact(compact_gold_audit::EarlyGoldAuditRangeKey(chain,*range));
+                    if (qualified) {
+                        const auto exact=view.GetPgnFact(compact_gold_audit::EarlyGoldAuditRequestKey(chain,lanes->RequestIdentity(*range)));
+                        if (!exact || exact->work!=qualified->work || exact->block!=qualified->block)
+                            throw JSONRPCError(RPC_VERIFY_ERROR,"Certified ticket range differs from the exact Work request");
+                        const auto* checkpoint=manager.m_blockman.LookupBlockIndex(epoch_policy->epoch.checkpoint);
+                        if (!checkpoint || tip.GetAncestor(checkpoint->nHeight)!=checkpoint)
+                            throw JSONRPCError(RPC_VERIFY_ERROR,"Work epoch checkpoint is unavailable");
+                        const auto* certification=manager.m_blockman.LookupBlockIndex(qualified->block);
+                        // This qualification remains on every branch retaining the active epoch.
+                        if (certification && checkpoint->GetAncestor(certification->nHeight)==certification)
+                            qualified_ordinal=ordinal;
+                        else if (branch_availability && certification && tip.GetAncestor(certification->nHeight)==certification)
+                            late_qualified_block=qualified->block;
+                        else
+                            throw JSONRPCError(RPC_VERIFY_ERROR,"Ticket range qualified after the Work epoch checkpoint");
+                    }
+                }
+            } else {
+                range = lanes->Range(lease ? lease->issuer : actor,round);
+                if (!range) throw JSONRPCError(RPC_INVALID_PARAMETER,"Actor or round is absent from the anchored plan");
+                if (lease) {
+                    const auto request_id = lanes->RequestIdentity(*range);
+                    if ((epoch_policy && !epoch_policy->AllowsLegacyLease(
+                            request_id, *lease, lanes->LaneIndex(lease->issuer))) ||
+                        !VerifyGoldTicketAssignment(chain,*hash,range_end,lanes->Actors(),
+                            {request_id,*range,lease->deadline,actor,lease->issuer,lease->generation},
+                            lease->signature,budget.signature))
+                        throw JSONRPCError(RPC_VERIFY_ERROR,"Ticket assignment signature rejected");
+                }
+            }
+            if (!range) throw JSONRPCError(RPC_VERIFY_ERROR,"The epoch ticket range is unavailable");
             const Integer start=definition.origin+Integer{*range}*definition.width;
             Integer end=start+definition.width;
             if(definition.limit&&end>*definition.limit)end=*definition.limit;
@@ -191,6 +263,20 @@ RPCMethod pgnpreviewticketlane()
             result.pushKV("ticket_id",ticket.GetHex());
             result.pushKV("ticket",HexStr(std::span{ticket.begin(),ticket.size()}));
             result.pushKV("range",std::to_string(*range));
+            if (require_head && NativeArchiveFreeGold(chain) && !report_block && !lease &&
+                request.params[4].isNull() && request.params[5].isNull() &&
+                request.params[8].isNull() && request.params[11].isNull()) {
+                const auto claim=view.GetPgnFact(compact_gold_audit::GoldPhysicalClaimKey(chain,*range));
+                if (claim) {
+                    const auto* published=manager.m_blockman.LookupBlockIndex(claim->block);
+                    if (!published || tip.GetAncestor(published->nHeight)!=published)
+                        throw JSONRPCError(RPC_VERIFY_ERROR,"Published Gold range is unavailable on the exact Work branch");
+                    result.pushKV("published_gold_block",claim->block.GetHex());
+                }
+            }
+            if (qualified_ordinal) result.pushKV("qualified_ordinal",*qualified_ordinal);
+            if (branch_availability) result.pushKV("branch_availability",true);
+            if (late_qualified_block) result.pushKV("late_qualified_block",late_qualified_block->GetHex());
             result.pushKV("start",start.convert_to<std::string>());
             result.pushKV("end",end.convert_to<std::string>());
             const auto publish_partitions=[&](const auto& groups){

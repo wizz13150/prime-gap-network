@@ -13,7 +13,7 @@ class SocialDisplaySession final:public QObject {
  social::PublicDisplayRpc rpc_;social::Identity identity_;QString recovery_;
  QPointer<SocialView> view_;social::NativeDisplayResolver resolver_;
  social::CurrentDisplayConsent consent_,automaticConsent_;social::AutomaticPublicName automaticName_;QPointer<SocialNameLinkDialog> dialog_;
- QTimer refresh_{this};quint64 openGeneration_{};bool opening_{};QString pendingKey_;
+ QTimer refresh_{this};quint64 openGeneration_{};bool opening_{};QString pendingKey_,miningAddress_;
  void finishOpen(){opening_=false;pendingKey_.clear();if(view_)view_->unsetCursor();}
  void requestOpen(QString key,quint64 generation,int remaining){
   if(!view_||!view_->isVisible()){finishOpen();return;}
@@ -41,18 +41,26 @@ class SocialDisplaySession final:public QObject {
     if(!weak->view_->isVisible()){weak->finishOpen();return;}
     weak->finishOpen();
     if(!error.isEmpty()||current.toString()!=anchor){QMessageBox::information(weak->view_,"Public name association","The Native snapshot changed. Please retry this action; no name was published.");return;}
-    if(weak->dialog_)delete weak->dialog_;
     const auto native=key.isEmpty()?row["operator_script"].toString():key;
-    weak->dialog_=new SocialNameLinkDialog(weak->consent_.services(),{weak->identity_,weak->identity_.subject,native,"bind",previous},weak->recovery_,weak->view_);
-    weak->dialog_->restorePublicPacket();weak->dialog_->show();weak->dialog_->raise();
+    const auto show=[weak,generation,previous](const QString& script){
+     if(!weak||generation!=weak->openGeneration_||!weak->view_||!weak->view_->isVisible())return;
+     if(weak->dialog_)delete weak->dialog_;
+     weak->dialog_=new SocialNameLinkDialog(weak->consent_.services(),{weak->identity_,weak->identity_.subject,script,"bind",previous},weak->recovery_,weak->view_);
+     weak->dialog_->restorePublicPacket();weak->dialog_->show();weak->dialog_->raise();
+    };
+    if(!native.isEmpty()||weak->miningAddress_.isEmpty()){show(native);return;}
+    weak->rpc_("validateaddress",{weak->miningAddress_},[show](QJsonValue value,QString error){
+     const auto address=value.toObject();const auto script=address["scriptPubKey"].toString();
+     show(error.isEmpty()&&address["isvalid"]==true&&QRegularExpression("^0014[0-9a-f]{40}$").match(script).hasMatch()?script:QString{});
+    });
    });
   });
  }
 public:
  SocialDisplaySession(social::PublicDisplayRpc rpc,social::NameLinkWalletSigner signer,social::Identity identity,QString recovery,SocialView* view,QObject* parent):
  QObject(parent),rpc_(std::move(rpc)),identity_(std::move(identity)),recovery_(std::move(recovery)),view_(view),resolver_(rpc_,identity_,this),consent_(rpc_,signer,identity_,this),automaticConsent_(rpc_,std::move(signer),identity_,this),automaticName_(rpc_,automaticConsent_.services(),identity_,recovery_+".automatic",this){
-  consent_.changed=[this]{if(view_)view_->refresh();};
-  automaticConsent_.changed=[this]{if(view_)view_->refresh();};
+  consent_.changed=[this]{if(view_)view_->refreshPublicNames();};
+  automaticConsent_.changed=[this]{if(view_)view_->refreshPublicNames();};
   automaticName_.changed=[this](QString state,QString error){if(view_){view_->setProperty("pgn_social_name_state",state);view_->setProperty("pgn_social_name_error",error);}};
   // Display-link events have their own stream, not the Chat history cursor.
   // Refresh the visible Chat only; this reads local Core, never whole history.
@@ -60,7 +68,11 @@ public:
  }
  ~SocialDisplaySession()override{finishOpen();if(dialog_)delete dialog_;}
  void decorate(social::Snapshot snapshot,social::Services::Reply done){resolver_.decorate(std::move(snapshot),std::move(done));}
- void ensureMiningName(const QString& address){automaticName_.ensure(address);}
+ void readOperatorNames(social::LeaderboardPeriod period,QStringList operators,social::LeaderboardNamesReply done,
+                        std::function<QString()> readCurrentTip={}){
+  resolver_.readOperatorNames(std::move(period),std::move(operators),std::move(done),std::move(readCurrentTip));
+ }
+ void ensureMiningName(const QString& address){miningAddress_=address;automaticName_.ensure(address);}
  void open(QString key={}){
   if(!view_||!view_->isVisible()||(opening_&&pendingKey_==key))return;
   opening_=true;pendingKey_=key;view_->setCursor(Qt::BusyCursor);

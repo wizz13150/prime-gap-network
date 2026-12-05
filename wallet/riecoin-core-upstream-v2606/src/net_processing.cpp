@@ -249,6 +249,7 @@ struct Peer {
 
     // Assigned once after VERACK, read on message thread; closed after last PeerRef.
     std::shared_ptr<pgn::social::Link> m_social_link;
+    bool m_work_hello_sent GUARDED_BY(NetEventsInterface::g_msgproc_mutex){false};
     ~Peer() { pgn::social::Close(m_social_link); }
 
     // Native scientific headers acquire work only after full body validation.
@@ -559,6 +560,19 @@ public:
     std::vector<PrivateBroadcast::TxBroadcastInfo> GetPrivateBroadcastInfo() const override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     std::vector<CTransactionRef> AbortPrivateBroadcast(const uint256& id) override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     void SendPings() override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
+    std::vector<NodeId> GetPgnWorkPeers() const override { return m_pgn_work.Peers(); }
+    bool SendPgnWork(NodeId peer, const pgn::work::RequestId& id, bool reply, std::string payload) override
+    {
+        if (!m_pgn_work.Send(peer, id, reply, std::move(payload))) return false;
+        m_connman.WakeMessageHandler();
+        return true;
+    }
+    std::optional<pgn::work::Message> PollPgnWork(bool reply, std::chrono::milliseconds wait,
+        const std::optional<pgn::work::ExchangeId>& filter) override
+    {
+        if (!m_opts.pgn_work_p2p) return std::nullopt;
+        return m_pgn_work.Poll(reply, wait, filter);
+    }
     void InitiateTxBroadcastToAll(const Txid& txid, const Wtxid& wtxid) override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     void InitiateTxBroadcastPrivate(const CTransactionRef& tx) override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     void SetBestBlock(int height, std::chrono::seconds time) override
@@ -699,6 +713,13 @@ private:
 
     /** Send a message to a peer */
     void PushMessage(CNode& node, CSerializedNetMsg&& msg) const { m_connman.PushMessage(&node, std::move(msg)); }
+    void PushPgnWork(CNode& node, pgn::work::Wire bytes) const
+    {
+        CSerializedNetMsg msg;
+        msg.m_type = NetMsgType::PGNWORK;
+        msg.data = std::move(bytes);
+        PushMessage(node, std::move(msg));
+    }
     template <typename... Args>
     void MakeAndPushMessage(CNode& node, std::string msg_type, Args&&... args) const
     {
@@ -769,6 +790,7 @@ private:
     TimeOffsets m_outbound_time_offsets{m_warnings};
 
     const Options m_opts;
+    pgn::work::Transport m_pgn_work;
 
     bool RejectIncomingTxs(const CNode& peer) const;
 
@@ -1639,6 +1661,7 @@ void PeerManagerImpl::ReattemptPrivateBroadcast(CScheduler& scheduler)
 void PeerManagerImpl::FinalizeNode(const CNode& node)
 {
     NodeId nodeid = node.GetId();
+    m_pgn_work.Forget(nodeid);
     {
     LOCK(cs_main);
     {
@@ -3733,6 +3756,21 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
 
         pfrom.fSuccessfullyConnected = true;
         peer.m_social_link = pgn::social::Open(pfrom.GetId());
+        if (m_opts.pgn_work_p2p && !pfrom.fDisconnect &&
+            (pfrom.IsInboundConn() || pfrom.IsFullOutboundConn() || pfrom.IsManualConn())) {
+            peer.m_work_hello_sent = true;
+            PushPgnWork(pfrom, {pgn::work::VERSION, pgn::work::HELLO});
+        }
+        return;
+    }
+
+    if (msg_type == NetMsgType::PGNWORK) {
+        if (pfrom.fSuccessfullyConnected && !pfrom.fDisconnect && peer.m_work_hello_sent) {
+            const std::span<const unsigned char> frame{UCharCast(vRecv.data()), vRecv.size()};
+            if (m_pgn_work.Receive(pfrom.GetId(), frame) && frame[1] == pgn::work::HELLO) {
+                PushPgnWork(pfrom, {pgn::work::VERSION, pgn::work::ACK});
+            }
+        }
         return;
     }
 
@@ -6127,6 +6165,9 @@ bool PeerManagerImpl::SendMessages(CNode& node)
         pgn::social::Tick(peer.m_social_link);
         if (auto payload = pgn::social::Drain(peer.m_social_link))
             MakeAndPushMessage(node, NetMsgType::PGNSOCIAL, *payload);
+    }
+    if (peer.m_work_hello_sent && !node.fPauseSend && !node.fDisconnect) {
+        if (auto bytes = m_pgn_work.Drain(node.GetId())) PushPgnWork(node, std::move(*bytes));
     }
     return true;
 }

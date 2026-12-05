@@ -70,6 +70,7 @@ public:
 
     qint64 height() const { return m_height; }
     bool ready() const { return m_issue.isEmpty() && m_ready; }
+    QString verifiedTip() const { return ready() ? m_tip : QString{}; }
     QString issue() const { return m_issue; }
     void observeNativeHead(qint64 height, const QString& hash)
     {

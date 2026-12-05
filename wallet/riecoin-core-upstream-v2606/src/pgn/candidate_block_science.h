@@ -4,16 +4,27 @@
 #include <pgn/gold_rosette_fact.h>
 class CBlock;
 namespace pgn::core {
+class NativeGoldRosetteWork;
 inline constexpr std::string_view BlockScienceEnvelopeTag{"PGNPROOF-UNAPPROVED-1"};
 // Untrusted sender bytes, not a ticket, signature, mathematics or block seal.
 struct CandidateBlockScienceProof {
     uint256 request;Digest report_root;Bytes signature;EncodedCommittedGapEvidence evidence;
+    std::optional<GoldCandidateMembership> gold_membership{};
+};
+struct NativeGoldFollowupActivation {
+    uint256 chain;
+    int32_t first_height;
 };
 struct NativeBlockScienceBudget {
     RangePolicyReadBudget policy;RangeScheduleBudget schedule;ScriptWorkBudget signature;
     uint32_t maximum_coinbase_outputs;uint64_t maximum_script_bytes,maximum_payload_bytes;
+    std::optional<NativeGoldFollowupActivation> gold_followups{};
 };
 std::optional<CScript> BuildCandidateBlockScienceEnvelope(const CandidateBlockScienceProof&,const NativeBlockScienceBudget&);
+bool NativeGoldFollowupsActive(const uint256&,const CBlockIndex&,const NativeBlockScienceBudget&);
+std::optional<NativeCandidateReservation> ReadAuditedGoldFollowup(const CCoinsView&,const CBlockIndex&,
+    const NativeRequestHistoryArchive&,const ChainRangePolicy&,const NativeBlockScienceBudget&,
+    const NativeAuditLedger&,const uint256& request,const Digest& report_root);
 // Recognition ONLY (including nonminimal pushes), never proof acceptance.
 // An enrolled connection must not silently discard a known proof domain when
 // its caller omitted the opaque whole-body verification seal.
@@ -24,19 +35,26 @@ struct NativeBlockScienceCheck;
 class VerifiedNativeBlockScience {
     uint256 m_block,m_parent,m_source;size_t m_transactions;
     std::optional<int32_t> m_next_ticket_plan;
+    std::optional<int32_t> m_gold_lease_carrier_height;
+    std::optional<uint256> m_gold_lease_identity;
+    bool m_gold_lease_handover;
     std::vector<VerifiedGoldRosetteClaim> m_rosette_claims;
     std::vector<GoldRosetteClaim> m_rosette_payout;
     std::optional<std::pair<Integer,Integer>> m_verified_gap;
     ChainRangePolicy m_ranges;ChainSciencePolicy m_policy;VerifiedNativeProfiledScience m_science;
     VerifiedNativeBlockScience(uint256 block,uint256 parent,uint256 source,size_t transactions,ChainRangePolicy ranges,
         ChainSciencePolicy policy,VerifiedNativeProfiledScience science,std::optional<int32_t> next_ticket_plan,
+        bool gold_lease_handover,std::optional<int32_t> gold_lease_carrier_height,
+        std::optional<uint256> gold_lease_identity,
         std::vector<VerifiedGoldRosetteClaim> rosette_claims, std::vector<GoldRosetteClaim> rosette_payout,
         std::optional<std::pair<Integer,Integer>> verified_gap)
         :m_block(block),m_parent(parent),m_source(source),m_transactions(transactions),
-         m_next_ticket_plan(next_ticket_plan),m_rosette_claims(std::move(rosette_claims)),
+         m_next_ticket_plan(next_ticket_plan),m_gold_lease_carrier_height(gold_lease_carrier_height),
+         m_gold_lease_identity(gold_lease_identity),m_gold_lease_handover(gold_lease_handover),
+         m_rosette_claims(std::move(rosette_claims)),
          m_rosette_payout(std::move(rosette_payout)),m_verified_gap(std::move(verified_gap)),m_ranges(ranges),m_policy(policy),m_science(science){}
     friend NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView&,const CBlockIndex&,
-        const NativeRequestHistoryArchive&,const CBlock&,const NativeBlockScienceBudget&);
+        const NativeRequestHistoryArchive&,const CBlock&,const NativeBlockScienceBudget&, NativeGoldRosetteWork*);
     friend FactHistoryStep PrepareNativeBlockScienceForward(const CCoinsView&,const CBlockIndex&,
         const CBlockIndex&,const VerifiedNativeBlockScience&);
     friend TicketSeedCheck DeriveScientificTicketSeed(const CCoinsView&,const CBlockIndex&,
@@ -75,6 +93,8 @@ struct NativeBlockScienceCheck {
 // explicit; do not put this candidate in a production per-block hot path.
 NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView&,const CBlockIndex&,
     const NativeRequestHistoryArchive&,const CBlock&,const NativeBlockScienceBudget&);
+NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView&,const CBlockIndex&,
+    const NativeRequestHistoryArchive&,const CBlock&,const NativeBlockScienceBudget&, NativeGoldRosetteWork*);
 // Read-only cold reconstruction. No previous in-memory science seal or wallet
 // key is accepted as input. Source must be on the ACTUAL current native branch,
 // with its exact retained forward and still-published global claim. Recheck

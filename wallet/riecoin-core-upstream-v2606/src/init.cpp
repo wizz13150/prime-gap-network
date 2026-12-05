@@ -61,6 +61,8 @@
 #include <node/caches.h>
 #include <node/chainstate.h>
 #include <pgn/chainstate_recovery_journal.h>
+#include <pgn/native_gold_rosette_work_owner.h>
+#include <pgn/native_report_audit.h>
 #include <node/chainstatemanager_args.h>
 #include <node/context.h>
 #include <node/interface_ui.h>
@@ -492,6 +494,7 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
 
     init::AddLoggingArgs(argsman);
     argsman.AddArg("-pgnsocial", "Enable off-chain Social relay over existing PGN peers; -pgnsocial=0 opts out (default:1)", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    argsman.AddArg("-pgnworkp2p", "Opt in to the private Work transport over existing PGN peers (default:0)", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
 
     const auto defaultBaseParams = CreateBaseChainParams(ChainType::MAIN);
     const auto testnetBaseParams = CreateBaseChainParams(ChainType::TESTNET);
@@ -1358,7 +1361,15 @@ static ChainstateLoadResult InitAndLoadChainstate(
     // The coinsdb is opened at a later point on LoadChainstate.
     Assert(!node.chainman); // Was reset above
     try {
-        node.chainman = std::make_unique<ChainstateManager>(*Assert(node.shutdown_signal), chainman_opts, blockman_opts);
+        if (chainman_opts.pgn_candidate_science_budget &&
+            pgn::core::NativeArchiveFreeGold(chainparams.GetConsensus().hashGenesisBlock)) {
+            AssertLockNotHeld(::cs_main);
+            chainman_opts.pgn_candidate_science_budget =
+                pgn::core::AttachNativeGoldRosetteWork(*chainman_opts.pgn_candidate_science_budget);
+        }
+        auto manager = std::make_unique<ChainstateManager>(*Assert(node.shutdown_signal), chainman_opts, blockman_opts);
+        pgn::core::BindNativeGoldRosetteWork(chainman_opts.pgn_candidate_science_budget,*manager);
+        node.chainman = std::move(manager);
     } catch (const dbwrapper_error& e) {
         LogError("%s", e.what());
         const auto status = e.IsCorruption() ? ChainstateLoadStatus::CORRUPT_BLOCK_INDEX : ChainstateLoadStatus::FAILURE;

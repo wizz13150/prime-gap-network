@@ -243,13 +243,26 @@ private:
     }
 
 public:
-    std::optional<uint64_t> Range(const CScript& actor, uint32_t round) const
+    std::optional<size_t> LaneIndex(const CScript& actor) const
     {
         const auto lane = std::lower_bound(m_plan.actors.begin(), m_plan.actors.end(), actor);
         if (lane == m_plan.actors.end() || *lane != actor) return {};
-        const auto actor_index = uint64_t(lane - m_plan.actors.begin());
+        return static_cast<size_t>(lane - m_plan.actors.begin());
+    }
+
+    std::optional<uint64_t> Range(const CScript& actor, uint32_t round) const
+    {
+        const auto lane = LaneIndex(actor);
+        return lane ? RangeForLane(*lane, round) : std::nullopt;
+    }
+
+    // The logical lane defines the numeric range. Its authorization is a
+    // separate operation whose result must be checked before using the lane.
+    std::optional<uint64_t> RangeForLane(size_t lane, uint32_t round) const
+    {
+        if (lane >= m_plan.actors.size()) return {};
         if (round < m_plan.rounds) {
-            const auto ordinal=uint64_t(round)*m_plan.actors.size()+actor_index;
+            const auto ordinal=uint64_t(round)*m_plan.actors.size()+lane;
             if (!pgn::core::UsesGoldTestnet(m_chain)) return m_plan.first_range+ordinal;
             constexpr auto window=pgn::core::GoldTestnetWindow;
             const uint64_t start=ordinal/window*window;
@@ -280,13 +293,15 @@ public:
             return previous.order[ordinal-start];
         }
         if (const auto reserve = Reserve(m_chain, m_domain_end))
-            return reserve->Range(m_anchor_height, m_plan.rounds, round, m_plan.actors.size(), actor_index);
+            return reserve->Range(m_anchor_height, m_plan.rounds, round, m_plan.actors.size(), lane);
         return {};
     }
 
     const uint256& Chain() const { return m_chain; }
     const uint256& Anchor() const { return m_anchor; }
     int32_t AnchorHeight() const { return m_anchor_height; }
+    uint64_t FirstOrdinaryRange() const { return m_plan.first_range; }
+    uint32_t OrdinaryRounds() const { return m_plan.rounds; }
     const std::vector<CScript>& Actors() const { return m_plan.actors; }
 
     bool CanStartSuccessor(const TicketLanePlan& next, int32_t carrier_height, uint64_t range_end) const

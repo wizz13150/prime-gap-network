@@ -20,6 +20,30 @@ bool validPolicy(const CommittedGapPolicy &policy) {
          admitted(policy.target_denominator, limits.max_input_bits);
 }
 } // namespace
+CommittedGapCheck verifyCertifiedGapAtTarget(const CertifiedGap &gap,
+                                             const CommittedGapPolicy &policy) {
+  if (!validPolicy(policy))
+    return {CommittedGapVerdict::InvalidPolicy, 0};
+  if (!admitted(gap.lower, policy.arithmetic.max_input_bits) ||
+      !admitted(gap.gap, policy.arithmetic.max_input_bits))
+    return {CommittedGapVerdict::BudgetExceeded, 0};
+  const auto scientific = verifyCertifiedGap(gap, policy.scientific);
+  if (scientific.verdict == CertifiedGapVerdict::BudgetExceeded)
+    return {CommittedGapVerdict::BudgetExceeded, 0};
+  if (scientific.verdict != CertifiedGapVerdict::VerifiedConsecutiveGap)
+    return {CommittedGapVerdict::InvalidGapEvidence,
+            scientific.interior_positions_examined};
+  const auto merit = compareMerit(
+      gap.lower, gap.gap, policy.target_numerator,
+      policy.target_denominator, policy.accuracy, policy.arithmetic);
+  const auto verdict = merit == MeritDecision::Meets
+                           ? CommittedGapVerdict::VerifiedEvidenceAtTarget
+                       : merit == MeritDecision::Below
+                           ? CommittedGapVerdict::BelowTarget
+                           : CommittedGapVerdict::IndeterminateMerit;
+  return {verdict, scientific.interior_positions_examined};
+}
+
 CommittedGapCheck verifyCommittedGap(const RangeContract &range,
                                      const Digest &expected_report_root,
                                      const CommittedGapEvidence &evidence,
@@ -35,25 +59,7 @@ CommittedGapCheck verifyCommittedGap(const RangeContract &range,
   if (record.lower != evidence.scientific.lower ||
       record.gap != evidence.scientific.gap)
     return {CommittedGapVerdict::InvalidGapEvidence, 0};
-  if (!admitted(record.lower, policy.arithmetic.max_input_bits) ||
-      !admitted(record.gap, policy.arithmetic.max_input_bits))
-    return {CommittedGapVerdict::BudgetExceeded, 0};
-  const auto scientific =
-      verifyCertifiedGap(evidence.scientific, policy.scientific);
-  if (scientific.verdict == CertifiedGapVerdict::BudgetExceeded)
-    return {CommittedGapVerdict::BudgetExceeded, 0};
-  if (scientific.verdict != CertifiedGapVerdict::VerifiedConsecutiveGap)
-    return {CommittedGapVerdict::InvalidGapEvidence,
-            scientific.interior_positions_examined};
-  const auto merit = compareMerit(
-      record.lower, record.gap, policy.target_numerator,
-      policy.target_denominator, policy.accuracy, policy.arithmetic);
-  const auto verdict = merit == MeritDecision::Meets
-                           ? CommittedGapVerdict::VerifiedEvidenceAtTarget
-                       : merit == MeritDecision::Below
-                           ? CommittedGapVerdict::BelowTarget
-                           : CommittedGapVerdict::IndeterminateMerit;
-  return {verdict, scientific.interior_positions_examined};
+  return verifyCertifiedGapAtTarget(evidence.scientific, policy);
 }
 CommittedGapCheck verifyEncodedCommittedGap(
     const RangeContract &range, const Digest &expected_report_root,

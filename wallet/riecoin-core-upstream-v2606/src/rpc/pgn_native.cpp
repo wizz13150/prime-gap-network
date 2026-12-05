@@ -8,7 +8,11 @@
 #include <pgn/native_compact_gold_claim.h>
 #include <pgn/native_gold_rosette_claims.h>
 #include <pgn/native_compact_gold_kzg_carrier_preview.h>
+#include <pgn/native_gold_lease_authorities.h>
+#include <pgn/native_gold_common_window.h>
+#include <pgn/native_gold_lease_epoch.h>
 #include <pgn/native_compact_gold_early_projection.h>
+#include <pgn/native_compact_gold_early_scope.h>
 #define PGN_PREVIEW_PLANNED_SETTLEMENT 1
 // Copyright (c) 2026 The PGN developers. MIT.
 // Native current-state work interface. No search, wallet keys or caller seals.
@@ -200,7 +204,7 @@ RPCMethod getpgnstate(){
     result.pushKV("merit_retarget_minimum_q16",uint64_t(retarget->higher_floor_q16&&tip.GetMedianTimePast()>=retarget->higher_floor_activation_mtp?std::max(retarget->retained_floor_q16,retarget->higher_floor_q16):retarget->retained_floor_q16));
   }
   result.pushKV("range_origin",range.policy->Definition().origin.convert_to<std::string>());result.pushKV("ticket_width",range.policy->Definition().width.convert_to<std::string>());result.pushKV("range_limit",range.policy->Definition().limit.value_or(range.policy->Definition().origin+range.policy->Definition().width*range.policy->Definition().slots).convert_to<std::string>());result.pushKV("selection_window",range.policy->Definition().selection_window);
-  if(UsesGoldTestnet(manager.GetConsensus().hashGenesisBlock))
+  if(budget.schedule.scan.request.allow_time_leases)
     result.pushKV("ticket_lease_seconds",NativeTimedTicketLeaseSeconds);
    result.pushKV("active_lease_count",uint64_t(total_active));result.pushKV("lease_offset",offset);int64_t index=0,taken=0;UniValue leases{UniValue::VARR};for(const auto& lease:leases_to_show){if(selected&&lease.owner.Id()!=*selected)continue;if(index++<offset)continue;if(taken++>=limit)break;
    UniValue item{UniValue::VOBJ};item.pushKV("request",lease.owner.Id().GetHex());item.pushKV("start",lease.assignment.start.convert_to<std::string>());
@@ -393,6 +397,18 @@ compact_gold_audit::Hash ReadNativeGoldBatchRoot(const UniValue& value)
     return root;
 }
 
+Integer ReadGoldCandidateInteger(const UniValue& value)
+{
+    const auto decimal=value.get_str();
+    if(decimal.empty()||decimal.size()>78||(decimal.front()=='0'&&decimal.size()>1)||
+       !std::ranges::all_of(decimal,[](char digit){return digit>='0'&&digit<='9';}))
+        throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected a canonical Gold candidate integer");
+    const Integer result{decimal};
+    if(result>=(Integer{1}<<256))
+        throw JSONRPCError(RPC_INVALID_PARAMETER,"Gold candidate integer exceeds 256 bits");
+    return result;
+}
+
 #include <pgn/native_compact_gold_rpc.inc>
 #include <pgn/native_gold_rosette_rpc.inc>
 #include <pgn/native_compact_gold_early_preview.inc>
@@ -403,7 +419,10 @@ RPCMethod getpgnscientificwork(){
   {"report_root",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"32 raw commitment bytes, canonical lowercase hex; zero may be used to inspect the contract"},
   {"audit_commitment",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Private retained planned audit commitment bound to the current parent"},
   {"gold_claim",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Signed compact winning report claim"},
-  {"gold_batch",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Commitment containing the winning report"}},
+  {"gold_batch",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Commitment containing the winning report"},
+  {"gold_candidate",RPCArg::Type::OBJ,RPCArg::Optional::OMITTED,"Exact individual Gold within the owned report",{
+   {"lower_prime",RPCArg::Type::STR,RPCArg::Optional::NO,"Canonical lower endpoint"},
+   {"gap",RPCArg::Type::STR,RPCArg::Optional::NO,"Canonical gap width"}}}},
  RPCResult{RPCResult::Type::OBJ,"","Actual parent-bound scientific work",{
   {RPCResult::Type::STR,"schema","Schema"},{RPCResult::Type::STR_HEX,"genesis","Native chain"},{RPCResult::Type::STR_HEX,"parent","Current parent"},
   {RPCResult::Type::NUM,"height","Candidate height"},{RPCResult::Type::STR_HEX,"request_id","Confirmed request"},{RPCResult::Type::STR_HEX,"ticket","Raw ticket bytes"},
@@ -411,6 +430,10 @@ RPCMethod getpgnscientificwork(){
   {RPCResult::Type::STR_HEX,"report_root","Raw report root"},{RPCResult::Type::STR_HEX,"work_id","Context identity"},{RPCResult::Type::STR,"challenge","BIP322 message to sign"},
   {RPCResult::Type::STR_HEX,"miner_script","Actual authenticated signing script"},{RPCResult::Type::STR_HEX,"reward_script","Actual authenticated payout script"},
   {RPCResult::Type::STR,"target_numerator","Exact merit numerator"},{RPCResult::Type::STR,"target_denominator","Exact merit denominator"},
+  {RPCResult::Type::OBJ,"gold_candidate",true,"Exact individual Gold included in the signing challenge",{
+   {RPCResult::Type::STR,"lower_prime","Canonical lower endpoint"},{RPCResult::Type::STR,"gap","Canonical gap width"}}},
+  {RPCResult::Type::STR_HEX,"claimed_gold_block",true,"Block that already claimed this gap at the accepted parent"},
+  {RPCResult::Type::NUM,"header_time",true,"Exact candidate timestamp used for the merit quote"},
   {RPCResult::Type::STR_HEX,"science_policy_script","Canonical complete current science policy for exact builder decoding"},
   {RPCResult::Type::OBJ,"native_audit_service",/*optional=*/true,"Confirmed request's native service accounting; no new audit assignment",{
    {RPCResult::Type::STR,"schema","Receipt schema"},{RPCResult::Type::BOOL,"enforced","Whether this confirmed request was subject to the native service gate"},
@@ -435,6 +458,10 @@ RPCMethod getpgnscientificwork(){
   const auto allocation=DeriveNativeCandidateReservation(active.CoinsTip(),tip,*range.policy,history.archive,budget.schedule,*id);
   auto reservation=allocation.reservation;
   const bool planned=!reservation;
+  const auto& candidate=request.params[5];
+  if(!candidate.isNull()&&(!NativeGoldFollowupsActive(range.policy->Chain(),tip,budget)||!planned||
+                          !request.params[2].isNull()||!candidate.isObject()||candidate.size()!=2))
+   throw JSONRPCError(RPC_INVALID_PARAMETER,"Individual Gold is unavailable for this reservation");
   if (const auto script=ReadNativeGoldScript(request.params[3],budget.maximum_script_bytes)) {
    if (!NativeArchiveFreeGold(range.policy->Chain()) || !planned || !request.params[2].isNull())
     throw JSONRPCError(RPC_INVALID_PARAMETER,"Compact claim unavailable for this reservation");
@@ -450,6 +477,9 @@ RPCMethod getpgnscientificwork(){
        budget.signature,*claim,batch).reservation;
   } else if (!request.params[4].isNull()) {
    throw JSONRPCError(RPC_INVALID_PARAMETER,"A Gold batch requires a signed claim");
+  } else if(!candidate.isNull()){
+   const auto ledger=ReadNativeAuditLedger(active.CoinsTip(),tip,history.archive,budget.policy,budget.schedule,budget.signature);
+   if(ledger)reservation=ReadAuditedGoldFollowup(active.CoinsTip(),tip,history.archive,*range.policy,budget,*ledger,*id,root);
   } else if(planned){
    auto ledger=ReadNativeAuditLedger(active.CoinsTip(),tip,history.archive,budget.policy,budget.schedule,budget.signature);
    if(ledger&&!request.params[2].isNull()){
@@ -478,7 +508,9 @@ RPCMethod getpgnscientificwork(){
   }
   if(!reservation)throw JSONRPCError(RPC_VERIFY_ERROR,"Request is not eligible at current parent");
   const auto context=NativeProfiledWorkContext(active.CoinsTip(),tip,*range.policy,*science.policy,*reservation,root);
-  if(!context)throw JSONRPCError(RPC_MISC_ERROR,"Native science context held");const auto work=ScientificWorkIdentity(*context);
+  if(!context)throw JSONRPCError(RPC_MISC_ERROR,"Native science context held");
+  const auto work=candidate.isNull()?ScientificWorkIdentity(*context):AuditedGoldWorkIdentity(*context,
+      ReadGoldCandidateInteger(candidate["lower_prime"]),ReadGoldCandidateInteger(candidate["gap"]));
   const auto challenge=work?ScriptWorkChallenge({context->chain,*work,tip.GetBlockHash()},reservation->MinerScript(),budget.signature):std::nullopt;
   const auto policy=BuildCandidateSciencePolicyEnvelope(science.policy->Definition(),budget.policy);
   if(!work||!challenge||!policy)throw JSONRPCError(RPC_MISC_ERROR,"Native scientific challenge unavailable");
@@ -489,6 +521,13 @@ RPCMethod getpgnscientificwork(){
   out.pushKV("segments",uint64_t(context->range.segments));out.pushKV("report_root",HexStr(root));out.pushKV("work_id",work->GetHex());out.pushKV("challenge",*challenge);
   out.pushKV("miner_script",HexStr(reservation->MinerScript()));out.pushKV("reward_script",HexStr(reservation->RewardScript()));out.pushKV("target_numerator",context->policy.target_numerator.convert_to<std::string>());
   out.pushKV("target_denominator",context->policy.target_denominator.convert_to<std::string>());out.pushKV("science_policy_script",HexStr(*policy));out.pushKV("accepted",false);
+  if(!candidate.isNull()){
+   out.pushKV("gold_candidate",candidate);
+   const auto fact=ScientificGapFactKey(ReadGoldCandidateInteger(candidate["lower_prime"]),
+      ReadGoldCandidateInteger(candidate["gap"]),context->policy.encoding);
+   if(const auto existing=active.CoinsTip().GetPgnFact(fact))
+    out.pushKV("claimed_gold_block",existing->block.GetHex());
+  }
   if(planned)return out;
   const auto& owner=allocation.reservation->Lease().owner.Request();
   const auto confirmed=LookupConfirmedRequest(active.CoinsTip(),tip,*history.registry,*id);
@@ -537,7 +576,9 @@ RPCMethod getpgnscientifictemplate(){
     {"payments",RPCArg::Type::ARR,RPCArg::Optional::NO,"Exact authorized payment outputs",{
       {"payment",RPCArg::Type::OBJ,RPCArg::Optional::OMITTED,"One audit output",{
         {"amount_atomic",RPCArg::Type::STR,RPCArg::Optional::NO,"Positive amount in atomic units"},
-        {"script",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"Spendable native recipient script"}}}}}}}},
+      {"script",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"Spendable native recipient script"}}}}}}},
+  {"header_time",RPCArg::Type::NUM,RPCArg::Optional::OMITTED,"Exact header time from getpgnscientificwork"},
+  {"lease_handover",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Branch-authorized Gold lease handover output script (PGN/GOLD/LEASE-EPOCH/3, PGN/GOLD/LEASE-EPOCH/4, lease_handover_multi_proof, Gold lease successor)"}},
  RPCResult{RPCResult::Type::OBJ,"","Verified candidate only",{
   {RPCResult::Type::STR,"schema","Schema"},{RPCResult::Type::STR_HEX,"parent","Current parent"},{RPCResult::Type::NUM,"height","Candidate height"},
   {RPCResult::Type::STR_HEX,"hash","Candidate hash"},{RPCResult::Type::STR_HEX,"block","Whole native block"},{RPCResult::Type::STR,"winner_atomic","Exact native payout including configured fee share"},
@@ -580,7 +621,8 @@ RPCMethod getpgnscientifictemplate(){
       throw JSONRPCError(RPC_INVALID_PARAMETER,"Rosettes are unavailable on this network");
     cb.vout.emplace_back(0,*rosettes);
     const auto decoded=ReadGoldRosetteOutputs(CTransaction{cb},{budget.maximum_payload_bytes,
-        budget.maximum_coinbase_outputs,budget.maximum_payload_bytes,budget.maximum_payload_bytes});
+        budget.maximum_coinbase_outputs,budget.maximum_payload_bytes,budget.maximum_payload_bytes,
+        NativeGoldFollowupsActive(manager.GetConsensus().hashGenesisBlock,tip,budget)});
     if (!decoded || decoded->empty()) throw JSONRPCError(RPC_INVALID_PARAMETER,"Invalid Gold rosette claims");
   }
   if (!request.params[4].isNull() || !request.params[5].isNull() || !request.params[6].isNull()) {
@@ -625,6 +667,16 @@ RPCMethod getpgnscientifictemplate(){
     if (!anchor || *anchor!=tip.nHeight+1)
       throw JSONRPCError(RPC_VERIFY_ERROR,"Successor ticket plan does not have valid branch-scoped approvals");
   }
+  if (const auto handover=ReadNativeGoldScript(request.params[13],budget.maximum_script_bytes)) {
+    if (!UsesGoldTestnet(manager.GetConsensus().hashGenesisBlock) ||
+        !request.params[7].isNull() || !request.params[8].isNull())
+      throw JSONRPCError(RPC_INVALID_PARAMETER,"Gold lease handover requires the active ticket plan");
+    cb.vout.emplace_back(0,*handover);
+    const CTransaction candidate{cb};
+    if (!compact_gold_audit::HasGoldLeaseHandover(candidate) &&
+        !compact_gold_audit::HasGoldLeaseSuccessor(candidate))
+      throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected a Gold lease handover or successor output");
+  }
   std::optional<CertifiedAuditPayout> certified;
   if (!request.params[11].isNull()) {
     if (!NativeArchiveFreeGold(manager.GetConsensus().hashGenesisBlock) || request.params[4].isNull() ||
@@ -641,8 +693,16 @@ RPCMethod getpgnscientifictemplate(){
     cb.vout.emplace_back(1,CScript{} << OP_TRUE);
     cb.vout.insert(cb.vout.end(),certified->payments.begin(),certified->payments.end());
   }
-  CBlock block;block.nVersion=4;block.hashPrevBlock=tip.GetBlockHash();block.nTime=std::max<int64_t>(GetTime(),tip.GetMedianTimePast()+1);block.nBits=*target;block.nNonce=0;
-  block.vtx={MakeTransactionRef(cb)};block.hashMerkleRoot=BlockMerkleRoot(block);
+  CBlock block;block.nVersion=4;block.hashPrevBlock=tip.GetBlockHash();
+  block.nTime=std::max<int64_t>(GetTime(),tip.GetMedianTimePast()+1);
+  block.nBits=*target;block.nNonce=0;
+  CMutableTransaction science_coinbase{cb};
+  std::optional<uint256> early_reserved;
+  if (!early.empty()) {
+    early_reserved=compact_gold_audit::GoldAuditWitnessReservation(early);
+    science_coinbase.vin.front().scriptWitness.stack={Bytes{early_reserved->begin(),early_reserved->end()},early};
+  }
+  block.vtx={MakeTransactionRef(std::move(science_coinbase))};block.hashMerkleRoot=BlockMerkleRoot(block);
   if(GetBlockWeight(block)>MAX_BLOCK_WEIGHT)throw JSONRPCError(RPC_INVALID_PARAMETER,"Proof exceeds block weight");
   const auto checked=VerifyNativeCandidateBlockScience(active.CoinsTip(),tip,history.archive,block,budget);
   if(!checked.candidate)throw JSONRPCError(RPC_VERIFY_ERROR,"Scientific proof rejected at current parent");
@@ -683,14 +743,13 @@ RPCMethod getpgnscientifictemplate(){
   // The seed already has a Core commitment, satisfying this helper's
   // precondition. Rebuild witness/Merkle commitments after body/payout changes.
   node::RegenerateCommitments(block,manager);
-  if (!early.empty()) {
+  if (early_reserved) {
     const int index=GetWitnessCommitmentIndex(block);
     if(index<0)throw JSONRPCError(RPC_VERIFY_ERROR,"Gold coinbase has no Core witness commitment");
-    const auto reserved=compact_gold_audit::GoldAuditWitnessReservation(early);
     const auto witness_root=BlockWitnessMerkleRoot(block);
-    const auto digest=(HashWriter{}<<witness_root<<reserved).GetHash();
+    const auto digest=(HashWriter{}<<witness_root<<*early_reserved).GetHash();
     CMutableTransaction tagged{*block.vtx.front()};
-    tagged.vin.front().scriptWitness.stack={Bytes{reserved.begin(),reserved.end()},std::move(early)};
+    tagged.vin.front().scriptWitness.stack={Bytes{early_reserved->begin(),early_reserved->end()},std::move(early)};
     auto& output=tagged.vout[index].scriptPubKey;
     std::copy(digest.begin(),digest.end(),output.begin()+6);
     block.vtx.front()=MakeTransactionRef(std::move(tagged));
@@ -1025,6 +1084,98 @@ RPCMethod getpgngoldauditseed()
   result.pushKV("material",fact->work.GetHex());
   return result;
  }};
+}
+
+RPCMethod getpgnleaseauthorities()
+{
+    return RPCMethod{
+        "getpgnleaseauthorities", "Read candidate Work signing scripts from independently audited native reports.",
+        {{"head_hash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Exact accepted chain tip"}},
+        RPCResult{RPCResult::Type::OBJ, "", "Authority candidates at this head", {
+            {RPCResult::Type::STR_HEX, "genesis", "Native chain"},
+            {RPCResult::Type::STR_HEX, "head_hash", "Accepted tip"},
+            {RPCResult::Type::ARR, "issuers", "Canonical signing scripts", {
+                {RPCResult::Type::STR_HEX, "script", "Accepted independent audit signing script"}}}}},
+        RPCExamples{""}, [](const RPCMethod&, const JSONRPCRequest& request) -> UniValue {
+            auto& manager = EnsureAnyChainman(request.context);
+            LOCK(cs_main);
+            RequireNative(manager);
+            const auto& chain = manager.GetConsensus().hashGenesisBlock;
+            const auto& tip = Tip(manager);
+            if (!NativeArchiveFreeGold(chain)) throw JSONRPCError(RPC_MISC_ERROR, "Gold lease authority is unavailable");
+            if (request.params[0].get_str() != tip.GetBlockHash().GetHex())
+                throw JSONRPCError(RPC_VERIFY_ERROR, "The accepted tip changed");
+            const auto history=ReadOwnHistory(manager);
+            const auto& budget=*manager.m_options.pgn_candidate_science_budget;
+            const auto roster=ReadGoldLeaseAuthorities(manager.ActiveChainstate().CoinsTip(),tip,history.archive,
+                budget.policy,budget.schedule,budget.signature);
+            if (!roster) throw JSONRPCError(RPC_MISC_ERROR, "Authenticated audit history held");
+            UniValue result{UniValue::VOBJ};
+            UniValue issuers{UniValue::VARR};
+            for (const auto& script : *roster) issuers.push_back(HexStr(script));
+            result.pushKV("genesis", chain.GetHex());
+            result.pushKV("head_hash", tip.GetBlockHash().GetHex());
+            result.pushKV("issuers", std::move(issuers));
+            return result;
+        }
+    };
+}
+
+RPCMethod pgnverifyepochlease()
+{
+    return RPCMethod{
+        "pgnverifyepochlease", "Check a lease proof against a supplied candidate epoch without activating that epoch.", {
+            {"epoch", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Proposed epoch descriptor"},
+            {"ordinal", RPCArg::Type::NUM, RPCArg::Optional::NO, "Exact logical ordinal"},
+            {"owner", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Owner script"},
+            {"lease", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Epoch-scoped native lease proof"}},
+        RPCResult{RPCResult::Type::OBJ, "", "Proof verification", {
+            {RPCResult::Type::STR_HEX, "epoch", "Exact descriptor identity"},
+            {RPCResult::Type::STR_HEX, "request_id", "Existing native request identity"},
+            {RPCResult::Type::STR, "range", "Existing numeric range"}}},
+        RPCExamples{""}, [](const RPCMethod&, const JSONRPCRequest& request) -> UniValue {
+            using namespace compact_gold_audit;
+            auto& manager = EnsureAnyChainman(request.context);
+            LOCK(cs_main);
+            RequireNative(manager);
+            const auto& chain = manager.GetConsensus().hashGenesisBlock;
+            const auto& tip = Tip(manager);
+            if (!NativeArchiveFreeGold(chain)) throw JSONRPCError(RPC_MISC_ERROR, "Gold lease epoch is unavailable");
+            const auto& budget = *manager.m_options.pgn_candidate_science_budget;
+            const auto descriptor = ReadNativeGoldScript(request.params[0], MAX_BLOCK_WEIGHT / WITNESS_SCALE_FACTOR);
+            const auto owner = ReadNativeGoldScript(request.params[2], budget.signature.script_bytes);
+            const auto wire = ReadNativeGoldScript(request.params[3], GoldClaimLeaseOverhead + budget.signature.script_bytes + budget.signature.signature_bytes);
+            if (!descriptor || !owner || !wire) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid epoch lease encoding");
+            const auto epoch = ReadGoldLeaseEpoch(*descriptor, descriptor->size(), budget.signature);
+            if (!epoch || epoch->chain != chain || epoch->checkpoint != tip.GetBlockHash())
+                throw JSONRPCError(RPC_VERIFY_ERROR, "The proposed epoch is outside the accepted head");
+            GoldClaimLease lease;
+            try {
+                DataStream stream{std::as_bytes(std::span{*wire})};
+                lease = ReadGoldClaimLease(stream, budget.signature);
+                if (!stream.empty()) throw JSONRPCError(RPC_INVALID_PARAMETER, "Trailing lease data");
+            } catch (const std::ios_base::failure&) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid lease proof");
+            }
+            const auto& view = manager.ActiveChainstate().CoinsTip();
+            const auto history = ReadOwnHistory(manager);
+            const auto policy = ReadChainRangePolicy(view, tip, history.archive, budget.schedule.archive, budget.policy);
+            if (!policy.policy || policy.policy->Definition().slots > std::numeric_limits<uint64_t>::max())
+                throw JSONRPCError(RPC_MISC_ERROR, "Native range policy is unavailable");
+            GoldPlanCache plans;
+            const auto* plan = ReadGoldPlanAt(view, tip, tip, history.archive, budget.schedule.archive, *policy.policy,
+                                              budget.signature, plans);
+            const auto ordinal = request.params[1].getInt<uint64_t>();
+            const auto assignment = plan ? VerifyGoldEpochLease(*epoch, *plan, ordinal, *owner, lease,
+                policy.policy->Definition().slots.convert_to<uint64_t>(), budget.signature) : std::nullopt;
+            if (!assignment) throw JSONRPCError(RPC_VERIFY_ERROR, "The native epoch lease proof was rejected");
+            UniValue result{UniValue::VOBJ};
+            result.pushKV("epoch", epoch->identity.GetHex());
+            result.pushKV("request_id", assignment->request.GetHex());
+            result.pushKV("range", std::to_string(assignment->range));
+            return result;
+        }
+    };
 }
 
 RPCMethod getpgnauditstate(){
@@ -1406,6 +1557,10 @@ RPCMethod getpgnnetworkmetrics(){
 std::shared_ptr<const pgn::core::NativeLeaderboardSnapshot>
 pgn::core::ReadNativeSocialIdentitySnapshot(ChainstateManager& manager){return ReadLeaderboardSnapshot(manager,std::nullopt);}
 void RegisterPgnNativeRPCCommands(CRPCTable& table){
+ static const CRPCCommand lease_authorities{"hidden", &getpgnleaseauthorities};
+ static const CRPCCommand verify_epoch_lease{"hidden", &pgnverifyepochlease};
+ table.appendCommand(lease_authorities.name, &lease_authorities);
+ table.appendCommand(verify_epoch_lease.name, &verify_epoch_lease);
  static const CRPCCommand commands[]{{"hidden",&pgnpreviewauditcandidate},{"hidden",&pgnpreviewticketlane},{"mining",&getpgnstate},{"mining",&getpgncoverage},{"mining",&getpgnticketrequest},{"mining",&getpgnbootstraptemplate},{"mining",&getpgnscientificwork},{"mining",&getpgnscientifictemplate},{"mining",&getpgnreportcommit},{"mining",&getpgnreports},{"mining",&getpgnauditevent},{"mining",&getpgngoldticketplan},{"mining",&getpgngoldauditseed},{"mining",&getpgngoldreportanchor},{"mining",&pgnpreviewearlyaudit},{"mining",&pgnpreviewgoldauditstatement},{"mining",&getpgncompactreceipts},{"mining",&getpgnrosetteclaims},{"mining",&getpgnauditstate},{"mining",&getpgnauditactivity},{"mining",&getpgnparticipants},{"mining",&getpgnleaderboard},{"mining",&getpgnworkdutystatus},{"mining",&getpgnnetworkmetrics},{"mining",&getpgnworkview},{"mining",&getpgnticketatlas}};
  for(const auto& command:commands)table.appendCommand(command.name,&command);
 }

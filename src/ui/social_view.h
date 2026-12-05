@@ -1,11 +1,13 @@
 #pragma once
 #include "social/social_data.h"
 #include "social/social_drafts.h"
+#include "social/social_leaderboard_names.h"
 #include <QWidget>
 #include <QTimer>
 #include <QMap>
 #include <QPointer>
 #include <array>
+#include <functional>
 class QLabel;class QLineEdit;class QPlainTextEdit;class QPushButton;class QTabWidget;
 class QListWidget;class QTextBrowser;class QTableWidget;class QComboBox;class QStackedWidget;
 class QDialog;
@@ -17,6 +19,9 @@ public:
     ~SocialView()override;
     void setIdentity(social::Identity identity);
     void setLeaderboardCacheScope(QString directory, QString genesis);
+    void setLeaderboardNameReader(social::LeaderboardNameReader reader);
+    void setLeaderboardTipReader(std::function<QString()> reader);
+    void refreshPublicNames();
     void refresh();void selectSection(social::Section section);bool saveDrafts();
     void refreshExpiredLeaderboardWindow(qint64 nowMs=QDateTime::currentMSecsSinceEpoch());
 private:
@@ -47,6 +52,11 @@ private:
     std::array<quint64,5> leaderboardRequestGeneration_{};
     QVector<social::Window> leaderboardWindows_;
     QTimer leaderboardWarmTimer_;
+    QTimer leaderboardNamesTimer_;
+    social::LeaderboardNameReader leaderboardNameReader_;
+    std::function<QString()> leaderboardTipReader_;
+    quint64 leaderboardNameGeneration_{};
+    bool leaderboardNamesInFlight_{};
     quint64 leaderboardIdentityGeneration_{};
     QString leaderboardCacheDirectory_, leaderboardCacheGenesis_;
     bool leaderboardWarmInFlight_{};
@@ -70,6 +80,7 @@ private:
     bool restoreLeaderboard();
     void fetchLeaderboard(const social::ReadRequest& request,social::Services::Reply reply,bool retryExpired=true);
     void warmLeaderboard();
+    void refreshLeaderboardNames();
     void read(int index,bool more=false);void present(int index,const social::Snapshot& snapshot,bool append);
     void updateAccess();void updateStatus();void pageState(int index,QString state,QString message,QString detail={});
     bool eventFilter(QObject* object,QEvent* event)override;

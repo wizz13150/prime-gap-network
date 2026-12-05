@@ -48,9 +48,13 @@ inline void save(const QString& directory, const QString& genesis, const Snapsho
     QJsonArray rows, available;
     for (const auto window : view.leaderboardWindows) available.append(leaderboardPeriodName(window));
     for (const auto& miner : view.miners) {
-        QJsonObject row{{"id", miner.id}, {"name", miner.name}, {"largest_gap_reason", miner.largestGapReason}};
+        QJsonObject row{{"id", miner.id}, {"name", publicIdentityDisplayName(miner.id)}, {"largest_gap_reason", miner.largestGapReason}};
         for (const auto& [key, member] : counters)
             if ((miner.*member).value) row.insert(key, *(miner.*member).value);
+        if (miner.largestGapMerit) {
+            row.insert("merit_hundredths",QString::number(miner.largestGapMerit->hundredths));
+            row.insert("merit_above_40",miner.largestGapMerit->above40);
+        }
         QJsonArray rosettes;
         for (std::size_t i = 0; i < miner.rosettes.size(); ++i) {
             const auto& count = miner.rosettes[i].value;
@@ -117,14 +121,17 @@ inline std::optional<Snapshot> load(const QString& directory, const QString& gen
         const auto row = item.toObject();
         Miner miner;
         miner.id = row.value("id").toString();
-        miner.name = row.value("name").toString();
-        if (!publicLabel(miner.name) || !QRegularExpression("^[0-9a-f]{64}$").match(miner.id).hasMatch()) return {};
+        if (!QRegularExpression("^[0-9a-f]{64}$").match(miner.id).hasMatch()) return {};
+        miner.name = publicIdentityDisplayName(miner.id);
         miner.largestGapReason = row.value("largest_gap_reason").toString().left(256);
         for (const auto& [key, member] : counters) {
             const auto value = row.value(key);
             if (value.isString()) miner.*member = {value.toString(), provenance};
             else if (row.contains(key)) return {};
         }
+        if(miner.largestRecordedGap.value)
+            miner.largestGapMerit=decodeRecordedGapMerit(row.value("merit_hundredths"),row.value("merit_above_40"),
+                                                       *miner.largestRecordedGap.value);
         const auto rosettes = row.value("rosettes").toArray();
         if (rosettes.size() != qsizetype(miner.rosettes.size())) return {};
         for (std::size_t i = 0; i < miner.rosettes.size(); ++i) {

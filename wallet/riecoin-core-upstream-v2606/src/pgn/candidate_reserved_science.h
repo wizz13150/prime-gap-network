@@ -14,7 +14,7 @@ class VerifiedNativeReservedScience {
         :m_reservation(std::move(reservation)),m_science(std::move(science)){}
     friend ReservedScienceCheck VerifyNativeReservedScience(const CCoinsView&,const CBlockIndex&,const ChainRangePolicy&,
         const NativeCandidateReservation&,const ScientificFactContext&,std::span<const unsigned char>,
-        const EncodedCommittedGapEvidence&,ScriptWorkBudget);
+        const EncodedCommittedGapEvidence&,ScriptWorkBudget,const GoldCandidateMembership*);
 public:
     // Copy-only seal: a moved-from object must not retain a verified label
     // while its owner script has been emptied by an implicit member move.
@@ -37,7 +37,7 @@ struct ReservedScienceCheck {
 // No complete-range coverage, audit assurance, reward or block-weight claim.
 ReservedScienceCheck VerifyNativeReservedScience(const CCoinsView&,const CBlockIndex&,const ChainRangePolicy&,
     const NativeCandidateReservation&,const ScientificFactContext&,std::span<const unsigned char> signature,
-    const EncodedCommittedGapEvidence&,ScriptWorkBudget);
+    const EncodedCommittedGapEvidence&,ScriptWorkBudget,const GoldCandidateMembership* membership=nullptr);
 // Read-only metadata preparation ONLY. Native block/transaction validation
 // must succeed before a caller may stage this in its private coins child.
 // Exact current reservation + script proof + GLOBAL fact identity, no funded
@@ -53,7 +53,7 @@ class VerifiedNativeProfiledScience {
         :m_policy(policy),m_science(std::move(science)){}
     friend ProfiledScienceCheck VerifyNativeProfiledScience(const CCoinsView&,const CBlockIndex&,
         const ChainRangePolicy&,const ChainSciencePolicy&,const NativeCandidateReservation&,const Digest&,
-        std::span<const unsigned char>,const EncodedCommittedGapEvidence&,ScriptWorkBudget);
+        std::span<const unsigned char>,const EncodedCommittedGapEvidence&,ScriptWorkBudget,const GoldCandidateMembership*);
 public:
     VerifiedNativeProfiledScience(const VerifiedNativeProfiledScience&)=default;
     VerifiedNativeProfiledScience& operator=(const VerifiedNativeProfiledScience&)=default;
@@ -72,7 +72,8 @@ std::optional<ScientificFactContext> NativeProfiledWorkContext(const CCoinsView&
 // NOT human approval, retarget, block admission or production security.
 ProfiledScienceCheck VerifyNativeProfiledScience(const CCoinsView&,const CBlockIndex&,
     const ChainRangePolicy&,const ChainSciencePolicy&,const NativeCandidateReservation&,const Digest&,
-    std::span<const unsigned char>,const EncodedCommittedGapEvidence&,ScriptWorkBudget);
+    std::span<const unsigned char>,const EncodedCommittedGapEvidence&,ScriptWorkBudget,
+    const GoldCandidateMembership* membership=nullptr);
 FactHistoryStep PrepareNativeProfiledScienceForward(const CCoinsView&,const CBlockIndex& parent,const CBlockIndex& proposed,
     const ChainRangePolicy&,const ChainSciencePolicy&,std::span<const VerifiedNativeProfiledScience>);
 }

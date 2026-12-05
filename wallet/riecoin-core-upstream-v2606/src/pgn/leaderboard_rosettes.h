@@ -15,11 +15,36 @@ namespace pgn::core {
 struct LeaderboardRosetteTotals {
     std::array<uint64_t,5> counts{}; // Q independently of exclusive G/S/B/R.
     uint64_t largest_gap{};
+    uint64_t largest_gap_merit_hundredths{};
     std::array<bool,5> complete{true,true,true,true,true};
     bool largest_gap_complete{true};
+    bool largest_gap_merit_above_40{};
+
+    void ObserveLargestGap(const Integer& lower_prime,uint64_t gap){
+        // The first largest record in canonical order also supplies its merit.
+        if(gap<=largest_gap)return;
+        largest_gap=gap;
+        largest_gap_merit_hundredths=0;
+        largest_gap_merit_above_40=false;
+        const auto bounds=naturalLogBounds(lower_prime,{192,128},{1024,256,256});
+        const Integer scaled_gap=Integer{gap}<<bounds.fractional_bits;
+        const auto rounded=[&](const Integer& log)->Integer{return (scaled_gap*200+log)/(log*2);};
+        const auto lower=rounded(bounds.upper),upper=rounded(bounds.lower);
+        const bool above=scaled_gap>40*bounds.upper;
+        if(lower!=upper||(!above&&scaled_gap>40*bounds.lower))return;
+        largest_gap_merit_hundredths=lower.convert_to<uint64_t>();
+        largest_gap_merit_above_40=above;
+    }
+
     UniValue LargestGapJson()const{
         UniValue out{UniValue::VOBJ};out.pushKV("complete",largest_gap_complete);
-        if(largest_gap_complete&&largest_gap)out.pushKV("gap",std::to_string(largest_gap));
+        if(largest_gap_complete&&largest_gap){
+            out.pushKV("gap",std::to_string(largest_gap));
+            if(largest_gap_merit_hundredths){
+                out.pushKV("merit_hundredths",std::to_string(largest_gap_merit_hundredths));
+                out.pushKV("merit_above_40",largest_gap_merit_above_40);
+            }
+        }
         else out.pushKV("reason",largest_gap_complete?"No disclosed gap in this UTC interval":"Qualified disclosure unavailable or malformed");
         return out;
     }
@@ -34,7 +59,7 @@ struct LeaderboardRosetteTotals {
         return out;
     }
 };
-static_assert(sizeof(LeaderboardRosetteTotals)<=56,"Keep persistent per-miner medal summaries compact");
+static_assert(sizeof(LeaderboardRosetteTotals)<=64,"Keep persistent per-miner medal summaries compact");
 struct LeaderboardRosettes:LeaderboardRosetteTotals {
     std::set<std::pair<Integer,Integer>> seen;
     void Add(size_t index){
@@ -78,7 +103,7 @@ struct LeaderboardRosettes:LeaderboardRosetteTotals {
                !local.emplace(*lower,Integer{gap}).second){unavailable();return;}
         }
         std::erase_if(local,[&](const auto& key){return !seen.insert(key).second;});
-        if(largest_in_window)for(const auto& key:local)largest_gap=std::max(largest_gap,key.second.template convert_to<uint64_t>());
+        if(largest_in_window)for(const auto& [lower,gap]:local)ObserveLargestGap(lower,gap.convert_to<uint64_t>());
         if(!in_window||local.empty())return;
         // ln is monotone. These two directed endpoints decide every ordinary
         // record in a narrow scientific range; only an interval-straddling

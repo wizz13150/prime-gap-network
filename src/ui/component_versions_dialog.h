@@ -21,6 +21,7 @@ ComponentVersionsContext refreshComponentVersionsContext(ComponentVersionsContex
 QByteArray componentProfileIdentity(const ComponentVersionsContext&);
 enum class ComponentInventory { Files, Manifest };
 QJsonObject inspectLocalComponentVersions(const ComponentVersionsContext&,ComponentInventory mode=ComponentInventory::Files);
+QJsonObject inspectInstalledPackageComponentVersions(const ComponentVersionsContext&,ComponentInventory mode=ComponentInventory::Files);
 class ComponentVersionsDialog final:public QDialog {
 public:
  explicit ComponentVersionsDialog(ComponentVersionsContext,QWidget* parent=nullptr);
@@ -42,19 +43,20 @@ private:
  friend struct ComponentVersionsDialogTest;
  void setStatus(const QString&);
  void updateStatusExtent();
+ void fitContentHeight();
  void followDetachedInstall(pgn::update::DetachedComponentInstall,bool recovering);
  void updateRows();void prepareSelected();void installPrepared();void setBusy(bool);void updateRecovery();
  QStringList selected()const;QJsonObject request(const QString&,const QStringList&)const;bool ensureService();
  ComponentVersionsContext context_;QLabel* localSummary_{};QLabel* status_{};QScrollArea* statusViewport_{};QTableWidget* components_{};
  QProgressBar* progress_{};
- QPushButton *refresh_{},*selectAll_{},*prepare_{},*install_{},*cancel_{},*recover_{};
+ QPushButton *refresh_{},*selectAll_{},*prepare_{},*install_{},*cancel_{};
  QPointer<QFutureWatcher<QJsonObject>> localWatcher_;
  pgn::update::ComponentUpdateService* service_{};pgn::update::ComponentUpdateDeployment deployment_;
  QJsonObject localSnapshot_,published_,preparedRequest_;QTimer* resultPoll_{};
  QByteArray inventoryProfileIdentity_,preparedProfileIdentity_;
  pgn::update::DetachedComponentInstall detachedInstall_;
  QElapsedTimer installerExitObserved_;
- bool localBusy_{},busy_{},closing_{},installStarted_{},publishedFresh_{};
+ bool localBusy_{},busy_{},closing_{},installStarted_{},publishedFresh_{},recoveryNeeded_{};
  QPointer<QFutureWatcher<QJsonObject>> preparationInventory_;
  void startPreparation(const QStringList& selected);
  void invalidatePreparedUpdate();

@@ -97,9 +97,14 @@ CandidateReservationCheck DeriveNativeCompactGoldReservation(const CCoinsView& v
     if (!NativeArchiveFreeGold(policy.Chain()) || !ChainRangePolicyOnBranch(view,parent,policy))
         return {CandidateReservationVerdict::InvalidParent,{},{}};
     GoldPlanCache plans;
-    const auto* plan=ReadGoldPlanForRequest(view,parent,parent,history,archive,policy,signatures,
-        claim.range,claim.request,plans);
-    if (!plan || !VerifyGoldClaim(claim,view,parent,*plan,policy,batch,signatures))
+    const auto reference = claim.lease ? claim.lease->epoch : std::nullopt;
+    const auto leases = reference
+        ? ReadGoldLeasePolicyByIdentityAt(view, parent, parent, reference->identity, history, policy, archive, signatures)
+        : ReadGoldLeasePolicyAt(view, parent, parent, history, policy, archive, signatures);
+    const auto* plan = reference
+        ? ReadGoldLeaseCarrierPlan(view, parent, parent, leases, history, policy, archive, signatures, plans)
+        : ReadGoldPlanForRequest(view,parent,parent,history,archive,policy,signatures,claim.range,claim.request,plans);
+    if (!plan || !leases.available || !VerifyGoldClaim(claim,view,parent,*plan,policy,batch,leases.Policy(),signatures))
         return {CandidateReservationVerdict::NotReserved,{},{}};
     const auto& pool=policy.Definition();
     const Integer start=pool.origin+pool.width*claim.range;
@@ -112,6 +117,50 @@ CandidateReservationCheck DeriveNativeCompactGoldReservation(const CCoinsView& v
             plan->AnchorHeight(),parent.nHeight,plan->Anchor(),parent.GetBlockHash(),
             NativeCandidateReservation::CompactGoldSource::StagedClaim}};
     return {CandidateReservationVerdict::BoundToNativeHistory,std::move(reservation),{}};
+}
+
+CandidateReservationCheck DeriveNativeAuditedGoldFollowupReservation(const CCoinsView& view,const CBlockIndex& parent,
+    const ChainRangePolicy& policy,const NativeRequestHistoryArchive& history,RequestHistoryArchiveBudget archive,
+    ScriptWorkBudget signatures,const NativeAuditLedger& ledger,const uint256& request,const Digest& root)
+{
+    AssertLockHeld(cs_main);
+    using namespace compact_gold_audit;
+    if (!NativeArchiveFreeGold(policy.Chain()) || !ChainRangePolicyOnBranch(view,parent,policy) ||
+        ledger.audit_chain!=policy.Chain()) return {CandidateReservationVerdict::InvalidParent,{},{}};
+
+    const auto found=ledger.find(request);
+    if (found==ledger.end()) return {CandidateReservationVerdict::NotReserved,{},{}};
+    const auto& row=found->second;
+    const auto& report=row.report;
+    const auto range=GoldPhysicalRange(policy.Definition(),row.range.start);
+    if (!range || !row.compact_gold_proof || !NativeAuditReportQualified(ledger,row) ||
+        row.details_root!=std::optional{root} || report.commitment.request!=request ||
+        ToHash(report.commitment.ticket)!=row.range.ticket_id) return {CandidateReservationVerdict::NotReserved,{},{}};
+
+    const auto physical=view.GetPgnFact(GoldPhysicalClaimKey(policy.Chain(),*range));
+    const auto* source=history.BlockSource();
+    if (!physical || !source) return {CandidateReservationVerdict::HistoryHeld,{},{}};
+    const auto* opening=source->m_blockman.LookupBlockIndex(physical->block);
+    const auto* challenge=source->m_blockman.LookupBlockIndex(report.commitment.parent);
+    const auto* carrier=parent.GetAncestor(report.height);
+    if (!opening || !challenge || !carrier || parent.GetAncestor(opening->nHeight)!=opening ||
+        parent.GetAncestor(challenge->nHeight)!=challenge ||
+        carrier->GetBlockHash()!=report.block) return {CandidateReservationVerdict::InvalidParent,{},{}};
+
+    const auto record=history.Load(view,parent,opening->nHeight,archive);
+    if (!record.block || !record.block->Coinbase()) return {CandidateReservationVerdict::HistoryHeld,{},{}};
+    const auto claim=ReadGoldClaim(*record.block->Coinbase(),{archive.coinbase_bytes,1,signatures});
+    if (!claim || claim->request!=request || claim->range!=*range || claim->owner!=row.owner ||
+        claim->proof.scientific_root!=root) return {CandidateReservationVerdict::NotReserved,{},{}};
+    const auto identity=ReportIdentity({ToHash(policy.Chain()),ToHash(request)},claim->proof.count_root,root);
+    if (uint256{identity}!=report.commitment.root) return {CandidateReservationVerdict::NotReserved,{},{}};
+
+    NativeCandidateReservation result{parent.GetBlockHash(),policy.Id(),report.commitment.ticket,
+        NativeCandidateReservation::PlannedRange{row.range,row.owner,challenge->nHeight,report.height,
+            challenge->GetBlockHash(),report.block,NativeCandidateReservation::CompactGoldSource::AuditedFollowup,*physical}};
+    if (!NativeCandidateReservationAtParent(view,parent,policy,result))
+        return {CandidateReservationVerdict::InvalidParent,{},{}};
+    return {CandidateReservationVerdict::BoundToNativeHistory,std::move(result),{}};
 }
 
 bool NativeCandidateReservationAtParent(const CCoinsView& view,const CBlockIndex& parent,const ChainRangePolicy& policy,
@@ -127,7 +176,9 @@ bool NativeCandidateReservationAtParent(const CCoinsView& view,const CBlockIndex
                 anchor->GetBlockHash()!=planned->plan_anchor) return false;
             if (planned->compact_gold==NativeCandidateReservation::CompactGoldSource::StagedClaim)
                 return planned->report_height==parent.nHeight && planned->report_anchor==parent.GetBlockHash();
-            if (planned->plan_height>=planned->report_height || planned->report_height>=parent.nHeight) return false;
+            const auto latest_report=planned->compact_gold==NativeCandidateReservation::CompactGoldSource::AuditedFollowup
+                ?parent.nHeight:parent.nHeight-1;
+            if (planned->plan_height>=planned->report_height || planned->report_height>latest_report) return false;
             const auto* report=parent.GetAncestor(planned->report_height);
             return report && report->phashBlock && report->IsValid(BLOCK_VALID_SCRIPTS) &&
                 report->GetBlockHash()==planned->report_anchor;
