@@ -25,4 +25,15 @@ inline bool savePublicProfileDraft(QSettings& settings, const QString& draft) {
     settings.sync();
     return settings.status() == QSettings::NoError && settings.value("public/profileName").toString() == *name && settings.value("public/profileDraft").toString() == draft;
 }
+inline QString confirmedSocialProfileName(const QSettings& settings) {
+    const auto name=canonicalPublicName(settings.value("public/socialProfileName").toString());
+    return name && *name!=QStringLiteral("PGN") ? *name : QString{};
+}
+inline bool confirmSavedSocialProfile(QSettings& settings,const QString& draft) {
+    const auto name=canonicalPublicName(draft);
+    if(!name||settings.status()!=QSettings::NoError||settings.value("public/profileName").toString()!=*name)return false;
+    settings.setValue("public/socialProfileName",*name);
+    settings.sync();
+    return settings.status()==QSettings::NoError;
+}
 }

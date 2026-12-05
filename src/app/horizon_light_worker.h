@@ -123,7 +123,7 @@ public:
         return launch();
     }
 
-    void requestStop()
+    void requestStop(bool closingView = false)
     {
         if (m_recovery) m_recovery->close();
         if (m_reconnecting) {
@@ -136,7 +136,9 @@ public:
         m_toggle->setEnabled(false);
         m_summary->setText(QStringLiteral("Finishing the current Light Miner step"));
         if (onStopping) onStopping();
-        m_process.write("stop\n");
+        const bool detach = closingView &&
+                            QFileInfo(m_process.program()).fileName() == QStringLiteral("pgn-paired-transport.exe");
+        m_process.write(detach ? "detach\n" : "stop\n");
     }
 
     std::function<void()> onFinished;

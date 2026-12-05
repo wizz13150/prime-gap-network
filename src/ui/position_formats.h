@@ -21,7 +21,7 @@ inline const QStringList& binaryPowers(){static const QStringList values=[](){QS
 struct PositionFormats {QString exact,human,decimal,binary;QString inlineText()const{return human+" · "+decimal+" · "+binary;}QString stackedText()const{return human+"\n"+decimal+"\n"+binary;}QString tooltip()const{return exact+" positions\n"+decimal+"\n"+binary;}};
 inline PositionFormats positionFormats(QString exact){
     PositionFormats out;out.exact=exact;out.human=out.decimal=out.binary="—";
-    if(exact.isEmpty()||exact.size()>40||!QRegularExpression("^[0-9]+$").match(exact).hasMatch())return out;
+    if(exact.isEmpty()||exact.size()>40||!QRegularExpression(QStringLiteral(R"(\A[0-9]+\z)")).match(exact).hasMatch())return out;
     using namespace position_detail;exact=normalized(exact);out.exact=exact;
     if(exact=="0"){out.human="0";out.decimal="0e0";out.binary="0";return out;}
     out.human=exact;for(const auto& unit:{std::pair{18,"E"},std::pair{15,"P"},std::pair{12,"T"},std::pair{9,"G"},std::pair{6,"M"},std::pair{3,"K"}})if(exact.size()>unit.first){

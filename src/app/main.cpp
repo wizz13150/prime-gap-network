@@ -2115,7 +2115,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    };
    new pgn::ui::MiningWorkerCloseGuard(&window,[lightWorker,closing]{
     if(!lightWorker->running()){lightWorker->requestStop();return true;}
-    *closing=true;lightWorker->requestStop();return false;
+    *closing=true;lightWorker->requestStop(true);return false;
    });
   }else{
    testnetSummary->setText("The Light Miner worker is missing from this Horizon installation.");

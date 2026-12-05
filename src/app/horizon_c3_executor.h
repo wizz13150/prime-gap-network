@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDir>
+#include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -128,7 +129,24 @@ inline std::optional<HorizonC3Executor> horizonC3Executor(const QString& lightSt
     const auto raw = file.read(4097);
     if (raw.size() > 4096) return {};
     const auto value = QJsonDocument::fromJson(raw).object();
+#ifdef Q_OS_WIN
+    auto ssh = qEnvironmentVariable("PGN_HORIZON_C3_TRANSPORT");
+    if (ssh.isEmpty()) {
+        ssh = QStandardPaths::findExecutable("ssh");
+    } else {
+        const QFileInfo program(ssh);
+        QFile binary(program.absoluteFilePath());
+        const auto expected = qEnvironmentVariable("PGN_HORIZON_C3_TRANSPORT_SHA256").toLatin1();
+        if (!program.isAbsolute() || !program.isFile() || !program.isExecutable() ||
+            program.isSymLink() || program.size() <= 0 || program.size() > 64*1024*1024 ||
+            !binary.open(QIODevice::ReadOnly) ||
+            QCryptographicHash::hash(binary.readAll(), QCryptographicHash::Sha256).toHex() != expected)
+            return {};
+        ssh = program.absoluteFilePath();
+    }
+#else
     const auto ssh = QStandardPaths::findExecutable("ssh");
+#endif
     const auto destination = value.value("destination").toString();
     const auto computer = value.value("computer").toString();
     const auto hostKeyAlias = value.value("host_key_alias").toString();

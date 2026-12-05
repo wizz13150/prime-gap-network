@@ -216,7 +216,7 @@ private:
                !(QString("Ticket ")+ticketNumber).contains(query,Qt::CaseInsensitive)&&
                !lease.value("start").toString().contains(query)&&!lease.value("end").toString().contains(query)&&
                !lease.value("miner_script").toString().contains(query,Qt::CaseInsensitive))continue;
-            const int row=renderedRows++;if(row>=table_->rowCount())table_->insertRow(row);const auto label=lease.value("ticket_number").toString();const auto positions=positionFormats(pgn::booking::subtractUnsigned(lease.value("end").toString(),lease.value("start").toString()));
+            const int row=renderedRows++;if(row>=table_->rowCount())table_->insertRow(row);const auto label=lease.value("ticket_number").toString();
             const auto reportedTime=lease.value("reported_time").toInteger();
             const auto rowTime=submitted?reportedTime:lease.value("issued_time").toInteger();
             const auto issued=rowTime>0?computeLeaseIssuedText(QJsonObject{{"issued_time",rowTime}}):QStringLiteral("—");
@@ -326,15 +326,30 @@ private:
                     const int total=std::max(1,int(guard->snapshot_.value("active_lease_count").toInteger()));
                     guard->seekTicketPage(id,generation,item,0,(total-1)/100);
                 }
-            }if(same){guard->presentStatus(QString("Evidence verified at ledger record %1 · %2").arg(value.value("height").toInteger()).arg(value.value("bestblockhash").toString().left(12)));return;}const int scroll=guard->details_->verticalScrollBar()->value();guard->details_->setUpdatesEnabled(false);guard->details_->clear();guard->setProperty("pgn_ticket_detail_rebuilds",guard->property("pgn_ticket_detail_rebuilds").toInt()+1);guard->details_->setProperty("pgn_evidence_id",id);const auto lease=value.value("leases").toArray().first().toObject();
+            }if(same){guard->presentStatus(QString("Evidence verified at ledger record %1 · %2").arg(value.value("height").toInteger()).arg(value.value("bestblockhash").toString().left(12)));return;}const int scroll=guard->details_->verticalScrollBar()->value();guard->details_->setUpdatesEnabled(false);guard->details_->clear();guard->setProperty("pgn_ticket_detail_rebuilds",guard->property("pgn_ticket_detail_rebuilds").toInt()+1);guard->details_->setProperty("pgn_evidence_id",id);const auto leases=value.value("leases").toArray();const auto lease=leases.isEmpty()?QJsonObject{}:leases.first().toObject();
             const auto field=[guard](const QString& name,const QString& text){return new QTreeWidgetItem(guard->details_,QStringList{name,text});};
-            const auto coordinates=positionRangeFormats(lease.value("start").toString(),lease.value("end").toString());
-            field("Ticket",lease.value("ticket_number").toString());field("Ticket request",id);field("Owned interval","["+lease.value("start").toString()+", "+lease.value("end").toString()+")");field("Positions",positionFormats(pgn::booking::subtractUnsigned(lease.value("end").toString(),lease.value("start").toString())).inlineText());field("Start · scientific / binary",coordinates.start.decimal+" · "+coordinates.start.binary);field("End · scientific / binary",coordinates.end.decimal+" · "+coordinates.end.binary);field(lease.contains("issued_time")?"Issued (local)":"Issued at ledger record",computeLeaseIssuedText(lease));
-            field(computeLeaseDeadlineHeading(lease),computeLeaseDeadlineText(lease));
-            if(const auto deadline=lease.value("audit_deadline_time").toInteger();deadline>0)
-                field("Active audit expires (local)",QDateTime::fromSecsSinceEpoch(deadline,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm"));
-            if(lease.contains("report_root"))field("Audit request retention","Pending until processed · no expiry of the submitted report");if(const auto name=publicReportName(value))field("Public discoverer name",*name);field("Owner signing script",lease.value("miner_script").toString());field("Reward signing script",lease.value("reward_script").toString());
-            if(reports.isEmpty())field("Report","Not submitted");
+            const auto first=lease.value("start").toString(),last=lease.value("end").toString();
+                const auto coordinates=positionRangeFormats(first,last);
+                field("Ticket request",id);
+                if(lease.isEmpty())field("Lease","Ticket no longer leased");
+                else {
+                    field("Ticket",lease.value("ticket_number").toString());
+                    if(coordinates.valid){
+                        field("Owned interval","["+first+", "+last+")");
+                        field("Positions",positionFormats(pgn::booking::subtractUnsigned(coordinates.end.exact,coordinates.start.exact)).inlineText());
+                        field("Start · scientific / binary",coordinates.start.decimal+" · "+coordinates.start.binary);
+                        field("End · scientific / binary",coordinates.end.decimal+" · "+coordinates.end.binary);
+                    }else field("Owned interval","Unavailable");
+                    field(lease.contains("issued_time")?"Issued (local)":"Issued at ledger record",computeLeaseIssuedText(lease));
+                    field(computeLeaseDeadlineHeading(lease),computeLeaseDeadlineText(lease));
+                    if(const auto deadline=lease.value("audit_deadline_time").toInteger();deadline>0)
+                        field("Active audit expires (local)",QDateTime::fromSecsSinceEpoch(deadline,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm"));
+                    if(lease.contains("report_root"))field("Audit request retention","Pending until processed · no expiry of the submitted report");
+                    field("Owner signing script",lease.value("miner_script").toString());
+                    field("Reward signing script",lease.value("reward_script").toString());
+                }
+                if(const auto name=publicReportName(value))field("Public discoverer name",*name);
+                if(reports.isEmpty())field("Report","Not submitted");
             else {
                 const auto report=reports.first().toObject();
                 field("Immutable report root",report.value("report_root").toString());
@@ -358,7 +373,12 @@ private:
         const auto cached=detailCache_.value(id);if(!cached.isEmpty()){consume(cached,{});if(cached.value("bestblockhash")==snapshot_.value("bestblockhash"))return;presentStatus("Showing verified evidence · checking for updates…");}
         detailReader_(id,[guard,id,generation,consume](QJsonObject value,QString error){
             if(!guard||!guard->currentSelection(id,generation))return;
-            if(error.isEmpty())guard->remember(id,value);
+            if(error.isEmpty()){
+                    const auto leases=value.value("leases").toArray();
+                    if(leases.size()==1&&leases.first().toObject().value("request").toString()==id)
+                        guard->remember(id,value);
+                    else guard->detailCache_.remove(id);
+                }
             consume(value,error);
         });
     }
