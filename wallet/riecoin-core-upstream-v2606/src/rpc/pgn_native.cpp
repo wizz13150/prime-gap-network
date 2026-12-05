@@ -7,6 +7,8 @@
 #include <pgn/native_planned_audit_witness.h>
 #include <pgn/native_compact_gold_claim.h>
 #include <pgn/native_gold_rosette_claims.h>
+#include <pgn/native_audit_settlement.h>
+#include <pgn/gold_testnet_scope.h>
 #include <pgn/native_compact_gold_kzg_carrier_preview.h>
 #include <pgn/native_gold_lease_authorities.h>
 #include <pgn/native_gold_common_window.h>
@@ -1514,6 +1516,88 @@ RPCMethod getpgnticketatlas(){
 }
 #include "native_detached_audit_preview.inc"
 #include "native_ticket_lane_preview.inc"
+RPCMethod getpgnauditpaymentstate()
+{
+    return RPCMethod{"getpgnauditpaymentstate",
+        "Read a bounded batch of verified credits and the certified payment cursor at the active Gold parent.", {
+        {"head_hash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Exact active Gold parent"},
+        {"offset", RPCArg::Type::NUM, RPCArg::Default{0}, "Starting verified credit"},
+        {"limit", RPCArg::Type::NUM, RPCArg::Default{100}, "Maximum credits, up to 1000"}},
+        RPCResult{RPCResult::Type::OBJ_DYN, "", "Native audit payment snapshot", {
+            {RPCResult::Type::ELISION, "", "Branch, verified payout window, cursor and credits"}}}, RPCExamples{""},
+        [](const RPCMethod&, const JSONRPCRequest& request) -> UniValue {
+            auto& manager = EnsureAnyChainman(request.context);
+            LOCK(cs_main);
+            RequireNative(manager);
+            const auto& tip = Tip(manager);
+            const auto head = tip.GetBlockHash().GetHex();
+            const auto genesis = manager.GetConsensus().hashGenesisBlock;
+            if (request.params[0].get_str() != head)
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Audit payment parent is no longer active");
+            const auto offset = request.params[1].isNull() ? 0 : request.params[1].getInt<int64_t>();
+            const auto limit = request.params[2].isNull() ? 100 : request.params[2].getInt<int64_t>();
+            if (offset < 0 || limit < 1 || limit > 1000)
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected bounded verified audit credits");
+
+            const auto& budget = *manager.m_options.pgn_candidate_science_budget;
+            auto& coins = manager.ActiveChainstate().CoinsTip();
+            const auto history = ReadOwnHistory(manager);
+            const auto policy = ReadChainMonetaryPolicy(coins, tip, history.archive, budget.schedule.archive, budget.policy);
+            const auto money = coins.GetPgnIssuanceState();
+            if (!policy.policy || !policy.policy->Epochs() || !policy.policy->Audits() ||
+                !money || !money->epochs || !money->pools || !money->audit_settlement ||
+                !money->audit_settlement->grouped || !UsesGoldTestnet(genesis))
+                throw JSONRPCError(RPC_MISC_ERROR, "Certified audit payment state unavailable");
+            const auto& definition = *policy.policy->Epochs();
+            if (!definition.audit_period || money->epochs->last_gold_height != tip.nHeight)
+                throw JSONRPCError(RPC_MISC_ERROR, "No active Gold parent for certified audit payments");
+            const auto& state = *money->audit_settlement;
+            const auto& cursor = state.active;
+            const uint64_t cutoff = cursor ? cursor->golds
+                : money->epochs->golds / definition.audit_period * definition.audit_period;
+            const int32_t through = cursor ? cursor->height : tip.nHeight;
+            const auto reserved = QuoteCumulativeAuditAccrual(definition, cutoff);
+            if (!reserved)
+                throw JSONRPCError(RPC_MISC_ERROR, "Certified audit accrual unavailable");
+            const CAmount pot = cursor ? cursor->pot : std::max<CAmount>(0, *reserved - state.total_paid);
+            if ((!cursor && pot > money->pools->audit) ||
+                (cursor && (!tip.GetAncestor(through) || tip.GetAncestor(through)->GetBlockHash() != cursor->cutoff)))
+                throw JSONRPCError(RPC_MISC_ERROR, "Certified audit cursor is inconsistent with this branch");
+            UniValue out{UniValue::VOBJ};
+            out.pushKV("schema", "PGN_NATIVE_AUDIT_PAYMENT_STATE_V1");
+            out.pushKV("genesis", genesis.GetHex());
+            out.pushKV("parent", head);
+            out.pushKV("height", tip.nHeight);
+            out.pushKV("completed_height", state.completed_height);
+            out.pushKV("cutoff_golds", cutoff);
+            out.pushKV("cutoff_height", through);
+            out.pushKV("page_outputs", uint64_t(policy.policy->Audits()->page_outputs));
+            out.pushKV("pot_atomic", std::to_string(pot));
+            out.pushKV("next_output", cursor ? cursor->next : uint64_t{0});
+            out.pushKV("active_root", cursor ? cursor->root.GetHex() : std::string{});
+
+            UniValue credits{UniValue::VARR};
+            int64_t total = 0;
+            if (pot > 0) {
+                const auto ledger = ReadRpcAuditLedger(manager, history, tip);
+                if (!ledger)
+                    throw JSONRPCError(RPC_MISC_ERROR, "Authenticated audit history unavailable");
+                VisitAuditSettlementTasks(*ledger, state.completed_height, through,
+                    [&](const uint256& request_id, const uint256&, uint8_t slot, const NativeAuditJob& job) {
+                        if (total++ < offset || credits.size() >= size_t(limit)) return;
+                        UniValue entry{UniValue::VARR};
+                        entry.push_back(request_id.GetHex());
+                        entry.push_back(uint64_t(slot));
+                        entry.push_back(HexStr(job.actor));
+                        credits.push_back(std::move(entry));
+                    });
+            }
+            out.pushKV("total_credits", total);
+            out.pushKV("credits", std::move(credits));
+            return out;
+        }};
+}
+
 RPCMethod getpgnnetworkmetrics(){
  return RPCMethod{"getpgnnetworkmetrics","Read bounded chain-derived merit, reported search throughput and durable audit queue statistics. Reported throughput is not proof of audited work or online hardware.",{
   {"maximum_points",RPCArg::Type::NUM,RPCArg::Default{96},"Sample budget, 2 through 256"},
@@ -1561,6 +1645,6 @@ void RegisterPgnNativeRPCCommands(CRPCTable& table){
  static const CRPCCommand verify_epoch_lease{"hidden", &pgnverifyepochlease};
  table.appendCommand(lease_authorities.name, &lease_authorities);
  table.appendCommand(verify_epoch_lease.name, &verify_epoch_lease);
- static const CRPCCommand commands[]{{"hidden",&pgnpreviewauditcandidate},{"hidden",&pgnpreviewticketlane},{"mining",&getpgnstate},{"mining",&getpgncoverage},{"mining",&getpgnticketrequest},{"mining",&getpgnbootstraptemplate},{"mining",&getpgnscientificwork},{"mining",&getpgnscientifictemplate},{"mining",&getpgnreportcommit},{"mining",&getpgnreports},{"mining",&getpgnauditevent},{"mining",&getpgngoldticketplan},{"mining",&getpgngoldauditseed},{"mining",&getpgngoldreportanchor},{"mining",&pgnpreviewearlyaudit},{"mining",&pgnpreviewgoldauditstatement},{"mining",&getpgncompactreceipts},{"mining",&getpgnrosetteclaims},{"mining",&getpgnauditstate},{"mining",&getpgnauditactivity},{"mining",&getpgnparticipants},{"mining",&getpgnleaderboard},{"mining",&getpgnworkdutystatus},{"mining",&getpgnnetworkmetrics},{"mining",&getpgnworkview},{"mining",&getpgnticketatlas}};
+ static const CRPCCommand commands[]{{"hidden",&pgnpreviewauditcandidate},{"hidden",&pgnpreviewticketlane},{"mining",&getpgnstate},{"mining",&getpgncoverage},{"mining",&getpgnticketrequest},{"mining",&getpgnbootstraptemplate},{"mining",&getpgnscientificwork},{"mining",&getpgnscientifictemplate},{"mining",&getpgnreportcommit},{"mining",&getpgnreports},{"mining",&getpgnauditevent},{"mining",&getpgngoldticketplan},{"mining",&getpgngoldauditseed},{"mining",&getpgngoldreportanchor},{"mining",&pgnpreviewearlyaudit},{"mining",&pgnpreviewgoldauditstatement},{"mining",&getpgncompactreceipts},{"mining",&getpgnrosetteclaims},{"mining",&getpgnauditstate},{"mining",&getpgnauditpaymentstate},{"mining",&getpgnauditactivity},{"mining",&getpgnparticipants},{"mining",&getpgnleaderboard},{"mining",&getpgnworkdutystatus},{"mining",&getpgnnetworkmetrics},{"mining",&getpgnworkview},{"mining",&getpgnticketatlas}};
  for(const auto& command:commands)table.appendCommand(command.name,&command);
 }
