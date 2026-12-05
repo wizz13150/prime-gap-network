@@ -18,7 +18,8 @@ def claim_wire_key(entry):
     record = prefix if width == 1 else int.from_bytes(entry[37:36 + width], "little")
     if compact(record) != entry[36:36 + width]:
         raise ValueError("Noncanonical rosette claim record")
-    return entry[:32], int.from_bytes(entry[32:36], "little"), record
+    segment = int.from_bytes(entry[32:36], "little") & 0x7fff_ffff
+    return entry[:32], segment, record
 
 
 class CompactGoldRosettes:
@@ -76,7 +77,8 @@ class CompactGoldRosettes:
                                    ON CONFLICT(genesis,gap) DO UPDATE SET entry=excluded.entry""", (genesis, gap, wire))
         except sqlite3.Error as error:
             raise CoreObservationError("Gold rosette claim queue is unavailable") from error
-        return {"schema": "PGN_LIGHT_ROSETTE_CLAIMS_V1", **head, "verified": len(rows)}
+        return {"schema": "PGN_LIGHT_ROSETTE_CLAIMS_V1", **head, "verified": len(rows),
+                "combined_rosettes_retained": True}
 
     def for_block(self, head, max_bytes):
         if max_bytes <= 0:

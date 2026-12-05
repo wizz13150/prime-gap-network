@@ -2,6 +2,8 @@
 
 from contextlib import closing
 from hashlib import sha256
+import logging
+from pathlib import Path
 import json
 import sqlite3
 import struct
@@ -290,6 +292,37 @@ class PlannedGoldSettlement:
         return {"schema": "PGN_LIGHT_GOLD_WORK_V1", **head, "commitment": root, "work": work,
                 "settlement_count": 0}
 
+    def _gold_template(self, parent, parameters):
+        """Attach only the locally approved payment for this exact Gold parent."""
+        gateway = self.gateway
+        payment_file = Path(self.database).with_name("certified-audit-payment.json")
+        try:
+            with payment_file.open("rb") as stream:
+                raw = stream.read(1024 * 1024 + 1)
+            if len(raw) > 1024 * 1024:
+                raise ValueError("Audit payment exceeds the local input limit")
+            record = json.loads(raw)
+            if type(record) is not dict or set(record) != {"genesis", "parent", "payout"}:
+                raise ValueError("Invalid local audit payment envelope")
+            if record["genesis"] == gateway.genesis and record["parent"] == parent:
+                payout = record["payout"]
+                if type(payout) is not dict or set(payout) != {"authorization", "payments"}:
+                    raise ValueError("Invalid native audit payment")
+                # Core checks the native payment commitment, quorum, reserve and cursor.
+                with_payout = list(parameters)
+                with_payout.extend([None] * (12 - len(with_payout)))
+                with_payout[11] = payout
+                try:
+                    return gateway._call("getpgnscientifictemplate", with_payout)
+                except CoreObservationError:
+                    gateway._ready_head(parent, "Gold publication")
+                    logging.warning("Core could not include the local audit payment at %s", parent)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, RecursionError):
+            logging.warning("Could not read the local audit payment at %s", parent)
+        return gateway._call("getpgnscientifictemplate", parameters)
+
     def submit(self, payload):
         names = {"head_hash", "request_id", "commitment", "proof"}
         compact = type(payload) is dict and "claim" in payload
@@ -373,7 +406,8 @@ class PlannedGoldSettlement:
                     parameters = [proof, root, None, json.loads(stored[4])["commitment"]]
                 else:
                     parameters = [proof, root]
-                template = g._call("getpgnscientifictemplate", parameters)
+                template = (self._gold_template(parent, parameters) if compact else
+                            g._call("getpgnscientifictemplate", parameters))
                 _wire(type(template) is dict and template.get("work_verified") is True
                       and template.get("accepted") is False and template.get("parent") == parent
                       and template.get("height") == head["head_height"] + 1 and _hash(template.get("hash"))

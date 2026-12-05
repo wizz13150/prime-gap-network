@@ -194,6 +194,8 @@ class CompactAuditHandoff:
             numerator, denominator = int(body["target_numerator"]), int(body["target_denominator"])
             work = dict(ticket=state["ticket"], start=str(start), length=str(end-start))
             claims = []
+            opened_roots = ((state["rosette_root"], state["gold_membership_root"])
+                            if state.get("gold_membership_root") is not None else None)
             for gap in computed["best"]:
                 lower = gap["lower_prime"]
                 prime, length = int(lower), int(gap["gap"])
@@ -201,7 +203,7 @@ class CompactAuditHandoff:
                 gold = minimum_gap_ratio(prime,numerator,denominator)
                 if minimum <= length < gold:
                     evidence = build(self.rosette_builder, work, computed,lower)
-                    claims.append(rosette_claim(report, evidence))
+                    claims.append(rosette_claim(report, dict(evidence, rosette_opened_roots=opened_roots)))
             script = rosette_batch(claims) if claims else ""
             atomic_bytes(prepared, script.encode("ascii"))
         with prepared.open("rb") as stream:

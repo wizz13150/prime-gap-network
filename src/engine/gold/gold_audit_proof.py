@@ -406,8 +406,19 @@ def receipt_batch_bytes(count, body_bytes):
 
 def rosette_claim(report, evidence):
     """Encode an exact gap certificate anchored to the report's scientific root."""
+    opened_roots = evidence.get("rosette_opened_roots")
+    expected = report.scientific_root
+    roots = b""
+    if opened_roots is not None:
+        from horizon_gold_candidates import combined_scientific_root
+
+        legacy, membership = opened_roots
+        if combined_scientific_root(legacy, membership) != expected:
+            raise ValueError("Scientific roots differ from the signed report")
+        roots = canonical_hex(legacy, 32) + canonical_hex(membership, 32)
+        expected = legacy
     if (evidence.get("verified") is not True or evidence.get("network_accepted") is not False
-            or evidence.get("details_root") != report.scientific_root):
+            or evidence.get("details_root") != expected):
         raise ValueError("Rosette evidence differs from its signed report")
     request = _id(report.request)
     segment = _uint(evidence["segment_index"], 32)
@@ -417,8 +428,9 @@ def rosette_claim(report, evidence):
     scientific = canonical_hex(evidence["scientific_bytes"])
     if segment >= PARTITION_COUNT or len(siblings) > 32 or not segment_bytes or not scientific:
         raise ValueError("Invalid rosette proof shape")
-    raw = (request + struct.pack("<I", segment) + compact(record) +
-           compact(len(siblings)) + b"".join(siblings) + _field(segment_bytes) + _field(scientific))
+    encoded_segment = segment | (1 << 31) if roots else segment
+    raw = (request + struct.pack("<I", encoded_segment) + compact(record) +
+           compact(len(siblings)) + b"".join(siblings) + _field(segment_bytes) + _field(scientific) + roots)
     return (request, segment, record), raw
 
 
@@ -427,7 +439,9 @@ def rosette_batch(claims):
     entries = sorted(claims, key=lambda item: item[0])
     if not entries or len({key for key, _ in entries}) != len(entries):
         raise ValueError("Expected distinct rosette claims")
-    payload = (b"PGN/GOLD-ROSETTE-CLAIMS/1\0" + compact(len(entries)) +
+    combined = any(entry[35] & 0x80 for _, entry in entries)
+    domain = b"PGN/GOLD-ROSETTE-CLAIMS/2\0" if combined else b"PGN/GOLD-ROSETTE-CLAIMS/1\0"
+    payload = (domain + compact(len(entries)) +
                b"".join(entry for _, entry in entries))
     if len(payload) > MAX_GOLD_SCRIPT_BYTES:
         raise ValueError("Rosette claims exceed the native proof limit")

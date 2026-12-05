@@ -540,11 +540,18 @@ class LightWorkClient:
         _id(head_hash)
         if type(script) is not str or not 0 < len(script) <= 2 * MAX_GOLD_SCRIPT_BYTES:
             raise ValueError("Expected a bounded Gold rosette claim")
+        from gold_audit_proof import ROSETTE_TAG
+        from gold_publication import pushed_payload
+
+        body = pushed_payload(canonical_hex(script), ROSETTE_TAG)
+        combined = body.startswith(b"PGN/GOLD-ROSETTE-CLAIMS/2\0")
         result = self._exchange("POST", "/v1/rosette-claims", "PGN_LIGHT_ROSETTE_CLAIMS_V1",
                                 dict(head_hash=head_hash, claims=script))
         if (not result["ready"] or result["head_hash"] != head_hash
                 or type(result.get("verified")) is not int or result["verified"] <= 0):
             raise WorkConnectionError("Gold rosette acknowledgement differs from the claim tip")
+        if combined and result.get("combined_rosettes_retained") is not True:
+            raise WorkServiceUnavailable("This Work relay cannot safely retain combined rosette proofs")
         return result["verified"]
 
     def planned_gold_inclusion(self, head_hash, report):

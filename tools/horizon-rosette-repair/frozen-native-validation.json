@@ -1,0 +1,10 @@
+{
+  "head": "c03b2c58f38582ef7ccdd51c7347a741e37f2a62f97fc84c2551214eecb8aa97",
+  "report_samples": 3,
+  "new_format_proofs": 25,
+  "legacy_and_combined_mixed": true,
+  "tampered_opening_rejected": true,
+  "old_relay_ack_keeps_combined_proof": true,
+  "old_relay_legacy_eligible": true,
+  "new_relay_ack_removes_combined_proof": true
+}
