@@ -117,6 +117,7 @@ def ticket_frame(folder, sequence=1, ticket_number=None):
             frame["source_age_ns"] = str(lag) if lag is not None else None
             frame["source_stale"] = lag is None or lag > 5_000_000_000
             frame["compute_time_ns"] = live.get("compute_time_ns")
+            frame["ticket_search_elapsed_ns"] = live.get("ticket_search_elapsed_ns")
             instance = chunk.get("instance") or {}
             frame["compute_epoch"] = str(live.get("native_pid", instance.get("pid", ""))) + ":" + str(instance.get("birth", ""))
             # Paused/computed states remain durable presentations, with no rates.

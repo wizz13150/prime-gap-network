@@ -611,10 +611,37 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
  const QString status=attention?miningAttentionStatus(frame_.value("message").toString()):
       phase=="Synchronizing"?chainSyncCaption:
       !auditCompletion.isEmpty()?auditCompletion:displayPhase+(fraction?QString(" · ≈ %1%").arg(100* *fraction,0,'f',2):QString{});
- const QString positions=frame_.contains("positions_total")?(audit?QString("Complete audit · "):QString{})+positionFormats(frame_.value("positions_total").toString()).inlineText()+" positions":QString{};
+ QString positions;
+ if(frame_.contains("positions_total")){
+  const auto total=frame_.value("positions_total").toString();
+  positions=audit?QString("Complete audit · ")+positionFormats(total).inlineText()
+                 :compactPositionFormats(total).inlineText();
+  positions+=" positions";
+ }
  QString remaining;
  if(eta&&std::isfinite(*eta)&&*eta<365.*86400){const auto value=qint64(std::ceil(*eta));remaining=QString("ETA ≈ %1:%2:%3").arg(value/3600,2,10,QChar('0')).arg(value/60%60,2,10,QChar('0')).arg(value%60,2,10,QChar('0'));}
- if(cycle.known&&!cycle.preparing&&(active||phase=="Auditing")){const auto format=[](std::optional<double> seconds){if(!seconds||!std::isfinite(*seconds)||*seconds>=365.*86400)return QString("—");const auto n=qint64(std::ceil(*seconds));return QString("≈ %1:%2:%3").arg(n/3600,2,10,QChar('0')).arg(n/60%60,2,10,QChar('0')).arg(n%60,2,10,QChar('0'));};remaining="Cycle ETA "+format(cycle.cycleEta)+" · "+(audit?QString("audit "):QString("search "))+format(cycle.taskEta);}
+ const auto clockText=[](qint64 seconds){
+  return QString("%1:%2:%3").arg(seconds/3600,2,10,QChar('0'))
+      .arg(seconds/60%60,2,10,QChar('0')).arg(seconds%60,2,10,QChar('0'));
+ };
+ if(cycle.known&&!cycle.preparing&&(active||phase=="Auditing")){
+  const auto estimate=[&clockText](std::optional<double> seconds){
+   if(!seconds||!std::isfinite(*seconds)||*seconds<0||*seconds>=365.*86400)return QString("—");
+   return QString("≈ ")+clockText(qint64(std::ceil(*seconds)));
+  };
+  remaining="Cycle ETA "+estimate(cycle.cycleEta);
+  if(audit)remaining+=" · audit "+estimate(cycle.taskEta);
+ }
+ if(active&&!audit&&!cycle.preparing){
+  const auto sample=frame_.value("ticket_search_elapsed_ns").toString();
+  bool measured=false;
+  const auto elapsedNs=sample.toLongLong(&measured);
+  const bool fresh=!frame_.value("source_stale").toBool()&&!frame_.value("sample_stale").toBool();
+  const bool hasElapsed=fresh&&measured&&elapsedNs>0&&elapsedNs<365LL*86400*1000000000
+      &&QString::number(elapsedNs)==sample;
+  if(!remaining.isEmpty())remaining+=" · ";
+  remaining+="Elapsed "+(hasElapsed?clockText(elapsedNs/1000000000):QString("—"));
+ }
  if(attention)remaining.clear();
  // One measured row keeps the tables close to the live track. Reserve the
  // changing state/ETA first, then elide metadata instead of resizing fonts.

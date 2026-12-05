@@ -1872,7 +1872,7 @@ int main(int argc,char** argv) {
                                      );
    const auto scanInProgress=std::make_shared<bool>(false);
    auto* hardwareTimer=new QTimer(lightWorker);
-   hardwareTimer->setInterval(paired?15000:5000);
+   hardwareTimer->setInterval(5000);
    const auto readHardware=[localHost,usesPairedGpu=paired.has_value(),scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,miningStartupNotice,pendingUpdateResume,requestLightMining,resumeWindow]{
     if(*scanInProgress)return;
     const auto paired=usesPairedGpu?pgn::app::horizonC3Executor(state,installedGenesis):std::nullopt;

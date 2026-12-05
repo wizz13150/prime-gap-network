@@ -3,13 +3,19 @@
 from contextlib import contextmanager
 from contextlib import closing
 from hashlib import sha256
+from json import dumps, loads
 from math import isfinite, log
+from os import fstat
+from pathlib import Path
 from secrets import token_hex
 import sqlite3
+from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISREG
+from tempfile import NamedTemporaryFile
 from threading import Event, Thread
 from time import monotonic_ns, time_ns
 
 from horizon_audit_progress import retained_scope
+from pgn_paths import state_path
 from report_commitment import decimal, hash_text
 
 
@@ -18,6 +24,49 @@ def _display_ticket_number(range_index):
     if not isinstance(range_index, str) or not range_index.isascii() or not range_index.isdecimal():
         return ""
     return str(decimal(range_index) + 1)
+
+
+_AUDIT_RAIL_LIMIT = 4096
+
+
+def _private_rail_file(info):
+    return (S_ISREG(info.st_mode) and info.st_nlink == 1
+            and not getattr(info, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _read_audit_rails(path):
+    leaf = path.lstat()
+    if not _private_rail_file(leaf):
+        return {}
+    with path.open("rb") as stream:
+        opened = fstat(stream.fileno())
+        if not _private_rail_file(opened) or (opened.st_dev, opened.st_ino) != (leaf.st_dev, leaf.st_ino):
+            return {}
+        raw = stream.read(_AUDIT_RAIL_LIMIT + 1)
+    if len(raw) > _AUDIT_RAIL_LIMIT:
+        return {}
+    packet = loads(raw)
+    return packet if isinstance(packet, dict) else {}
+
+
+def _write_audit_rails(path, packet):
+    try:
+        if not _private_rail_file(path.lstat()):
+            return
+    except FileNotFoundError:
+        pass
+    raw = dumps(packet, separators=(",", ":")).encode("ascii")
+    if len(raw) > _AUDIT_RAIL_LIMIT:
+        return
+    # Resolve the profile directory, never the existing cache leaf.
+    with NamedTemporaryFile(dir=path.parent, prefix=".audit-rails-", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(raw)
+            stream.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 class OwnedTicketProgress:
@@ -34,6 +83,76 @@ class OwnedTicketProgress:
         self.cycle_id = token_hex(32)
         self.audit_steps = []
         self.retained_service = None
+        self.pending_preparation = None
+
+    @staticmethod
+    def completed_audit_step(step):
+        if not isinstance(step, dict) or step.get("state") != "computed":
+            return None
+        ref = step.get("audit_ref")
+        if not isinstance(ref, dict):
+            return None
+        slot, attempt = ref.get("slot"), ref.get("attempt")
+        if type(slot) is not int or not 0 <= slot < 2 or type(attempt) is not int or attempt < 0:
+            return None
+        positions = decimal(step.get("positions"))
+        if not positions:
+            return None
+        return {"state": "computed", "positions": str(positions), "audit_ref": {
+            "request": hash_text(ref.get("request")), "slot": slot, "attempt": attempt,
+            "audit_id": hash_text(ref.get("audit_id")),
+        }}
+
+    def retain_audit_rails(self, work, frame):
+        # This file only restores the presentation of a previously started search.
+        # Audit assignment, calculation, submission and acceptance do not read it.
+        try:
+            genesis = hash_text(work.get("genesis"))
+        except (TypeError, ValueError):
+            return
+        scope = {"genesis": genesis, **{
+            key: frame[key] for key in ("ticket_id", "request_id", "start", "end")
+        }}
+        try:
+            path = state_path(self.state) / "completed-audit-rails.json"
+        except (OSError, ValueError):
+            return
+        saved = None
+        try:
+            packet = _read_audit_rails(path)
+            steps = packet.get("audits")
+            if (packet.get("schema") == "PGN_COMPLETED_AUDIT_RAILS_V1" and packet.get("scope") == scope
+                    and isinstance(steps, list) and 1 <= len(steps) <= 3):
+                verified = [self.completed_audit_step(step) for step in steps]
+                cycle_id = hash_text(packet.get("cycle_id"))
+                if all(verified) and len({step["audit_ref"]["audit_id"] for step in verified}) == len(verified):
+                    saved = packet
+                    self.cycle_id = cycle_id
+                    seen = {step["audit_ref"]["audit_id"] for step in verified}
+                    self.audit_steps = (verified + [step for step in self.audit_steps
+                                                    if step["audit_ref"]["audit_id"] not in seen])[:3]
+        except (OSError, ValueError, TypeError, RecursionError):
+            pass
+        completed = [value for step in self.audit_steps if (value := self.completed_audit_step(step)) is not None]
+        if not completed:
+            return
+        packet = {"schema": "PGN_COMPLETED_AUDIT_RAILS_V1", "scope": scope,
+                  "cycle_id": self.cycle_id, "audits": completed}
+        if packet == saved:
+            return
+        try:
+            _write_audit_rails(path, packet)
+        except (OSError, TypeError, ValueError):
+            # A missing or unwritable display cache must never stop mining.
+            pass
+
+    @contextmanager
+    def prepare_before_search_finishes(self, prepare, check):
+        self.pending_preparation = prepare, check
+        try:
+            yield
+        finally:
+            self.pending_preparation = None
 
     def audit_service(self, *, active=-1, number="", width=""):
         regular = []
@@ -70,6 +189,9 @@ class OwnedTicketProgress:
         if isinstance(numerator, str) and numerator.isdigit() and isinstance(denominator, str) and denominator.isdigit():
             if int(denominator) > 0:
                 frame["target_merit"] = int(numerator) / int(denominator)
+        publication = work.get("publication_quote")
+        if publication is not None:
+            frame["publication_quote"] = publication
         if phase == "computing" or frame != self.frame:
             self.computed_seconds = None
             self.completed_time_ns = None
@@ -79,6 +201,7 @@ class OwnedTicketProgress:
             self.rows = {}
         self.frame = frame
         if phase == "computing":
+            self.retain_audit_rails(work, frame)
             # A verified assignment alone is not evidence that CUDA is running.
             # The first accepted owned SEARCHING sample opens the live frame.
             self.emit("Light Miner preparing the ticket")
@@ -97,6 +220,12 @@ class OwnedTicketProgress:
             timing = {} if self.computed_seconds is None else {"gpu_seconds": self.computed_seconds}
             if self.completed_time_ns is not None:
                 timing["completed_compute_time_ns"] = self.completed_time_ns
+            if phase == "computed" and work.get("report_replayed") is True:
+                # The retained report needs its own telemetry for publication.
+                # New audits belong to the next actual search.
+                self.emit(message, phase=phase, positions=str(width), report_root=hash_text(root),
+                          report_replayed=True, **timing, **self.measurements, **frame)
+                return
             if phase == "computed" or self.retained_service is None:
                 self.retained_service = self.audit_service(number=frame.get("ticket_number", ""), width=str(width))
             self.emit(message, phase=phase, positions=str(width), report_root=hash_text(root),
@@ -115,7 +244,7 @@ class OwnedTicketProgress:
 
     def native_measurements(self, folder, packet):
         measured = {}
-        for key in ("tests", "compute_time_ns"):
+        for key in ("tests", "compute_time_ns", "ticket_search_elapsed_ns"):
             value = packet.get(key)
             if isinstance(value, str) and value.isdigit():
                 measured[key] = value
@@ -345,10 +474,13 @@ class OwnedTicketProgress:
         width = decimal(self.frame["positions_total"])
         epoch = monotonic_ns()
         stop = Event()
+        prepare, check = self.pending_preparation or (None, None)
 
         def poll():
+            nonlocal prepare, check
             last_sample, last_positions = epoch, 0
-            while not stop.wait(0.25):
+            sample_interval = 0.25
+            while not stop.wait(sample_interval):
                 row = self.sample(folder, native, epoch)
                 if row is None:
                     continue
@@ -364,6 +496,22 @@ class OwnedTicketProgress:
                     continue
                 last_positions, last_sample = done, stamp
                 self.measurements = self.native_measurements(folder, packet)
+                rate = self.measurements.get("eta_rate") or self.measurements.get("average_rate")
+                remaining = (width - done) / rate if rate else float("inf")
+                if prepare is not None and remaining <= 12:
+                    # Authorize the next ticket and its audits while CUDA is
+                    # still searching, with room for an Internet round trip.
+                    prepare()
+                    prepare = None
+                if check is not None:
+                    if remaining <= 0.8:
+                        check()
+                        check = None
+                        sample_interval = 0.25
+                    elif remaining <= 2:
+                        sample_interval = 0.05
+                    else:
+                        sample_interval = 0.25
                 self.emit("Light Miner calculating the ticket", phase="computing", positions=str(done),
                           sample_unix_ms=wall_ms, audit_service=self.audit_service(
                               number=self.frame.get("ticket_number", ""), width=str(width)),

@@ -96,7 +96,9 @@ public:
         }
         frame_.insert("phase", phase);
         frame_.remove("sample_stale");
-        for (const auto* key : {"ticket_number", "tests", "compute_time_ns"})
+        // A missing stopwatch sample must never reuse the previous presentation value.
+        frame_.remove("ticket_search_elapsed_ns");
+        for (const auto* key : {"ticket_number", "tests", "compute_time_ns", "ticket_search_elapsed_ns"})
             if (data.value(key).isString() && data.value(key).toString().size() <= 32)
                 frame_.insert(key, data.value(key));
         for (const auto* key : {"speed_rate", "average_rate", "compute_tests_rate", "target_merit"}) {

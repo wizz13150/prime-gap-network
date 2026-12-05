@@ -404,7 +404,9 @@ class EngineService:
             if upper - lower >= min(local["count_gap"], local["detail_gap"]):
                 store.record_gap(lower, upper, "exact_CPU_boundary")
 
-    def publish(self, store, phase, **extra):
+    def publish(self, store, phase, *, search_seconds=None, **extra):
+        if search_seconds is None:
+            search_seconds = store.meta.get("active_seconds", 0)
         rates = self.rates.view()
         if phase not in ("SEARCHING", "COMPUTED", "PAUSED"):
             rates = {key: None for key in rates}
@@ -412,6 +414,7 @@ class EngineService:
                    "ticket_id": store.meta["configuration"]["ticket_id"],
                    "positions": str(store.meta["positions"]), "tests": str(store.meta["tests"]),
                    "sample_monotonic_ns": str(time.monotonic_ns()), "compute_time_ns": str(int(self.rates.elapsed * 1e9)),
+                   "ticket_search_elapsed_ns": str(round(search_seconds * 1e9)),
                    "statistics": statistics_state(store.gaps.projection.value)}
         if phase == "COMPUTED":
             from horizon_status_stream import completed_search_timing
@@ -579,7 +582,8 @@ class EngineService:
                                        minimum_positions=native_positions, minimum_tests=native_tests)
                 self.rate_identity = rate_identity
                 job.resume()
-                self.publish(store, "STARTING" if job.first else "SEARCHING", native_pid=job.pid)
+                self.publish(store, "STARTING" if job.first else "SEARCHING",
+                             native_pid=job.pid, search_seconds=active)
                 events = PublicationQueue(maxsize=64)
                 reader_stop = threading.Event()
 
@@ -632,7 +636,8 @@ class EngineService:
                             native_positions, native_tests = map(int, match.groups())
                             store.accepted_progress(identity["base_positions"] + native_positions,
                                                     identity["base_tests"] + native_tests)
-                            self.publish(store, "SEARCHING", native_pid=job.pid)
+                            self.publish(store, "SEARCHING", native_pid=job.pid,
+                                         search_seconds=active + clock.elapsed())
                 finally:
                     reader_stop.set()
                     if job.stream_finished.is_set() or job.poll() is not None:

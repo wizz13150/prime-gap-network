@@ -7,7 +7,8 @@
 
 namespace pgn::ui {
 inline constexpr qint64 BusyHistoryWindowMs = 120000;
-inline constexpr qint64 BusyHistoryMaximumGapMs = 15000;
+// A 15 s driver poll allows for scheduling jitter. A missed poll still breaks the line.
+inline constexpr qint64 BusyHistoryMaximumGapMs = 18000;
 struct BusyHistoryPoint { QPointF position; bool connect = false; };
 
 // Observation time owns horizontal distance. Missing/stale/out-of-order samples
