@@ -473,7 +473,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   config=root+"/evidence/native-transport-recovered-20261012.json";
  QMainWindow window;window.setProperty("pgn_startup_profile_state",startup.profileState);window.setProperty("pgn_startup_testnet",testnetMode);window.setProperty("pgn_startup_developer_legacy",startup.developerLegacy);window.setProperty("pgn_startup_root",root);window.setWindowTitle(testnetMode?"PGN Horizon · TESTNET":"PGN Horizon · Prime Gap Network");window.setWindowIcon(QIcon(":/frontier/app-icon.png"));
  window.setProperty("pgn_startup_role",pgn::app::horizonRoleLabel(startupRole.role));
- if(goldOnlyTestnet)window.setWindowTitle(QStringLiteral("PGN Horizon · GOLD TESTNET"));
+ if(goldOnlyTestnet){
+  const auto installedPackage=pgn::ui::inspectInstalledPackageComponentVersions(
+      pgn::ui::walletComponentVersionsContext(root,pgn::wallet::coreRuntimeDirectory(root,testnetMode),testnetMode),
+      pgn::ui::ComponentInventory::Manifest);
+  const auto releaseVersion=installedPackage.value("release_version").toString();
+  const auto title=QStringLiteral("PGN Horizon · GOLD TESTNET");
+  window.setWindowTitle(releaseVersion.isEmpty()?title:title+QStringLiteral(" · %1").arg(releaseVersion));
+ }
  closeOwned=[&window,&app]{if(window.close())QTimer::singleShot(0,&app,&QCoreApplication::quit);};
  scopeWindow=&window;
  window.setProperty("pgn_update_application_root",pgn::app::cleanApplicationRoot(root));
