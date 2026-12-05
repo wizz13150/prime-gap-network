@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <QDateTime>
+#include <QJsonValue>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
@@ -113,7 +114,21 @@ inline bool publicLabel(const QString& value){
     for(const auto c:value)if(c.isNull()||c.category()==QChar::Other_Control||c.category()==QChar::Other_Format||c.category()==QChar::Separator_Line||c.category()==QChar::Separator_Paragraph)return false;
     return true;
 }
-struct Miner { QString id, name; Counter acceptedGold, validatedAudits; Activity lastActivity;QString socialMemberId;Counter ticketsReported,ticketsValidated,validatedSearchPositions,lastActivityHeight;std::optional<PublicIdentity> publicIdentity;std::array<Counter,5> rosettes;std::array<QString,5> rosetteReasons;Counter largestRecordedGap;QString largestGapReason; };
+struct RecordedGapMerit { quint64 hundredths; bool above40; };
+inline bool validRecordedGapMerit(const RecordedGapMerit& merit,const QString& gap){
+    bool ok=false;
+    const auto size=gap.toULongLong(&ok);
+    return ok&&size>0&&size<=4294967296ULL&&merit.hundredths>0&&merit.hundredths<=size*100&&
+        (merit.hundredths==4000||merit.above40==(merit.hundredths>4000));
+}
+inline std::optional<RecordedGapMerit> decodeRecordedGapMerit(const QJsonValue& value,const QJsonValue& above40,const QString& gap){
+    static const QRegularExpression decimal("\\A[1-9][0-9]{0,11}\\z");
+    const auto text=value.toString();
+    if(!value.isString()||!decimal.match(text).hasMatch()||!above40.isBool())return {};
+    const RecordedGapMerit result{text.toULongLong(),above40.toBool()};
+    return validRecordedGapMerit(result,gap)?std::optional{result}:std::nullopt;
+}
+struct Miner { QString id, name; Counter acceptedGold, validatedAudits; Activity lastActivity;QString socialMemberId;Counter ticketsReported,ticketsValidated,validatedSearchPositions,lastActivityHeight;std::optional<PublicIdentity> publicIdentity;std::array<Counter,5> rosettes;std::array<QString,5> rosetteReasons;Counter largestRecordedGap;QString largestGapReason;std::optional<RecordedGapMerit> largestGapMerit; };
 struct ReadRequest { Section section; Identity identity; Window window{Window::AllTime}; QString cursor; int limit{100};QString channel; };
 struct SendAvailability {bool allowed{};QString reason;};
 struct ConnectionSummary {QString networkLabel;int connectedPeers{};};
@@ -223,6 +238,8 @@ inline QString validate(const Snapshot& v,const ReadRequest& r,QDateTime now=QDa
             if(m.largestGapReason.size()>256)return "Recorded-gap explanation exceeds display limits.";
             if(m.largestRecordedGap.value){bool ok=false;const auto gap=m.largestRecordedGap.value->toULongLong(&ok);
                 if(!v.largestGapSupported||!ok||!gap||gap>4294967296ULL||gap%2)return "Invalid exact recorded-gap length or unsupported scope.";}
+            if(m.largestGapMerit&&(!m.largestRecordedGap.value||!validRecordedGapMerit(*m.largestGapMerit,*m.largestRecordedGap.value)))
+                return "Invalid merit for the recorded gap.";
             if(m.lastActivity.value&&(!m.lastActivity.value->isValid()||*m.lastActivity.value>now.addSecs(60)
                 ||!validProvenance(m.lastActivity.provenance,r.identity,now)))
                 return "Miner last activity lacks valid same-genesis provenance.";

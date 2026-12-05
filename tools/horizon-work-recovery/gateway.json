@@ -1,0 +1,12 @@
+{
+  "schema": "PGN_HORIZON_LIGHT_GATEWAY_V1",
+  "genesis": "7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b",
+  "origin": "https://wizz.tail6acec6.ts.net:8443",
+  "pin": "b55e1da502cf83bb3b183b09b9ecba633564e75e576690e5ce2d695ede39ca61",
+  "fallbacks": [
+    {
+      "origin": "https://alex.tail6acec6.ts.net:8443",
+      "pin": "dee987d783c6fd7c78fe07257924534510ad9c6a804e337abaaf465274e9bc38"
+    }
+  ]
+}

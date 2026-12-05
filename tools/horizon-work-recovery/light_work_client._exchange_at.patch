@@ -1,0 +1,19 @@
+--- accepted/light_work_client._exchange_at
++++ candidate/light_work_client._exchange_at
+@@ -32,6 +32,16 @@
+                             "schema": "PGN_LIGHT_ERROR_V1", "error": "round_already_audited"}):
+                     raise WorkRoundAlreadyAudited("The report for this issued Gold round has already been audited")
+                 raise WorkHeadChanged("The requested Gold head changed")
++            if reply.status == 410 and route == "/v1/planned-work" and payload and "ticket_authorization" in payload:
++                fields = _planned_work_error_fields(reply) or {}
++                scope = {field: payload.get(field) for field in ("head_hash", "work_epoch", "actor_script", "round")}
++                issuer = fields.get("issuer")
++                if isinstance(issuer, str) and fields == {"schema": "PGN_LIGHT_ERROR_V1", "error": "work_route_retired",
++                                                          "issuer": issuer, **scope}:
++                    result = WorkServiceUnavailable("The issuer retired an unissued Work route")
++                    result.retired_work_route = dict(scope, issuer=issuer)
++                    raise result
++                raise WorkServiceUnavailable("The Work service returned an unverified retirement response")
+             if reply.status in (429, 502, 503, 504):
+                 raise _RetryableWorkResponse(f"Work service returned HTTP {reply.status}", http_status=reply.status)
+             if reply.status == 400 and route == "/v1/planned-work":

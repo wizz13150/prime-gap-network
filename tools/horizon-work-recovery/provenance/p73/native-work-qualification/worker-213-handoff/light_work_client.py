@@ -1,0 +1,1524 @@
+"""Private Horizon v1 work transport for observations and unsigned proposals."""
+
+from hashlib import sha256
+from hmac import compare_digest
+from http.client import HTTPSConnection, IncompleteRead
+import json
+import os
+import re
+import ssl
+import struct
+from threading import Lock
+from urllib.parse import urlsplit
+
+from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET
+from gold_audit_proof import MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES
+from lease_epoch import epoch_lease_reference
+from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, pushed_payload, validate_gold_candidate,
+                              validate_gold_publication_quote)
+from horizon_gold_proof import canonical_hex
+from pgn_session import atomic_bytes
+from ticket_intent import (_id, _script, _tagged_hash, audit_challenge, early_ticket_challenge,
+                           genesis_audit_seed, planned_report_intent,
+                           validate_report_challenge, validate_ticket_challenge)
+from ticket_window_route import issuer_for_request
+
+
+SHA256_HEX = re.compile(r"[0-9a-f]{64}\Z")
+WORK_REQUEST_ROUNDS_PER_TICKET = 128
+ROUTED_WORK_ROUND_START = 1 << 31
+AUDIT_SCRIPT = re.compile(r"(?:[0-9a-f]{2}){1,520}")
+DECIMAL = re.compile(r"0|[1-9][0-9]{0,159}")
+MAX_BODY = 512 * 1024
+
+
+def _planned_work_error_fields(reply):
+    length = reply.length
+    content_type = (reply.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json" or length is None or not 1 <= length <= 512:
+        return None
+    try:
+        body = reply.read(length)
+        if len(body) != length:
+            return None
+        fields = json.loads(body, object_pairs_hook=tuple)
+    except (OSError, IncompleteRead, ValueError):
+        return None
+    if not isinstance(fields, tuple):
+        return None
+    details = dict(fields)
+    if len(details) != len(fields):
+        return None
+    return details
+
+
+def _planned_work_bad_request_code(reply):
+    details = _planned_work_error_fields(reply)
+    if details is None:
+        return None
+    if details == {"error": "invalid_public_work_request"}:
+        return "invalid_public_work_request"
+    code = details.get("error")
+    if set(details) == {"schema", "error"} and details["schema"] == "PGN_LIGHT_ERROR_V1" and code in (
+        "invalid_http_request", "invalid_loopback_request", "unsupported_transfer_encoding", "unexpected_body",
+        "invalid_content_length", "incomplete_body", "invalid_json", "invalid_scope",
+    ):
+        return code
+    return None
+
+
+class WorkConnectionError(RuntimeError):
+    observation = None
+
+    def at(self, endpoint, route, http_status):
+        if endpoint is not None:
+            host, port, _ = endpoint
+            self.observation = {"host": host, "port": port, "route": route, "http_status": http_status}
+        return self
+
+
+class WorkConfirmedReportMismatch(WorkConnectionError):
+    """The relay returned a confirmation that failed the local report checks."""
+
+
+class WorkAuditPoolUnavailable(WorkConnectionError):
+    pass
+
+
+class WorkServiceUnavailable(WorkConnectionError):
+    def __init__(self, message, *, http_status=None):
+        super().__init__(message)
+        self.http_status = http_status
+
+
+class _RetryableWorkResponse(WorkServiceUnavailable):
+    """The relay answered but may need a fresh chain observation."""
+
+
+class WorkHeadChanged(WorkServiceUnavailable):
+    pass
+
+
+class WorkPlanChanged(WorkServiceUnavailable):
+    pass
+
+
+class WorkPlanInactive(WorkConnectionError):
+    pass
+
+
+class WorkNotAssigned(WorkConnectionError):
+    pass
+
+
+class WorkRoundAlreadyAudited(WorkConnectionError):
+    """The issuer found the authenticated round's report audited at the requested head."""
+
+
+class WorkReceiptRejected(WorkConnectionError):
+    pass
+
+
+def audit_batch_anchor(job, auditor):
+    if "batch_anchor" not in job:
+        if job.get("owner") == auditor:
+            raise WorkConnectionError("The report owner cannot audit its own report without an anchored batch")
+        return None
+    anchor = job["batch_anchor"]
+    if (not isinstance(anchor, str) or not SHA256_HEX.fullmatch(anchor) or anchor == "0" * 64
+            or job.get("owner") != auditor or job.get("nonce") is not None or job.get("quotes") is not None):
+        raise WorkConnectionError("Invalid batch-backed self-audit assignment")
+    return anchor
+
+
+def _audit_scope(actor, request_id, slot, attempt, head_hash):
+    if (not isinstance(actor, str) or re.fullmatch(r"[A-Za-z0-9]{1,128}", actor) is None
+            or any(not isinstance(x, str) or SHA256_HEX.fullmatch(x) is None or x == "0" * 64
+                   for x in (request_id, head_hash))
+            or type(slot) is not int or slot not in (0, 1)
+            or type(attempt) is not int or not 0 <= attempt < 1 << 32):
+        raise ValueError("Expected the local audit identity and exact current head")
+    return {"actor": actor, "request_id": request_id, "slot": slot, "attempt": attempt, "head_hash": head_hash}
+
+
+def _der_element(data, offset, limit):
+    if offset + 2 > limit:
+        raise WorkConnectionError("Truncated peer certificate")
+    kind, length = data[offset:offset + 2]
+    content = offset + 2
+    if length & 128:
+        count = length & 127
+        if not 1 <= count <= 4 or content + count > limit:
+            raise WorkConnectionError("Invalid peer certificate length")
+        length = int.from_bytes(data[content:content + count], "big")
+        content += count
+    if content + length > limit:
+        raise WorkConnectionError("Truncated peer certificate field")
+    return kind, content, content + length
+
+
+def certificate_key_pin(certificate):
+    """Hash the SPKI bytes in a certificate already checked by TLS."""
+    kind, certificate_start, certificate_end = _der_element(certificate, 0, len(certificate))
+    body_kind, field, body_end = _der_element(certificate, certificate_start, certificate_end)
+    if kind != 0x30 or body_kind != 0x30 or certificate_end != len(certificate):
+        raise WorkConnectionError("Invalid peer certificate")
+    if certificate[field:field + 1] == b"\xa0":
+        _, _, field = _der_element(certificate, field, body_end)
+    for tag in (0x02, 0x30, 0x30, 0x30, 0x30):
+        observed, _, field = _der_element(certificate, field, body_end)
+        if observed != tag:
+            raise WorkConnectionError("Invalid peer certificate fields")
+    kind, _, key_end = _der_element(certificate, field, body_end)
+    if kind != 0x30:
+        raise WorkConnectionError("Missing peer public key")
+    return sha256(certificate[field:key_end]).hexdigest()
+
+
+class LightWorkClient:
+    @staticmethod
+    def configured_fallbacks(profile=()):
+        configured = json.loads(os.environ.get("PGN_HORIZON_LIGHT_FALLBACKS", "[]"))
+        if type(configured) is not list or not isinstance(profile, (tuple, list)):
+            raise ValueError("Invalid pinned gateway fallback profile")
+        entries = [*configured, *profile]
+        if len(entries) > 3 or any(
+            type(item) is not dict or set(item) != {"origin", "pin"}
+            or any(type(item[key]) is not str for key in ("origin", "pin"))
+            for item in entries
+        ):
+            raise ValueError("Invalid pinned gateway fallback profile")
+        return [(item["origin"], item["pin"]) for item in entries]
+
+    @staticmethod
+    def _endpoint(origin, pin):
+        endpoint = urlsplit(origin)
+        if (endpoint.scheme != "https" or not endpoint.hostname or endpoint.username is not None
+                or endpoint.password is not None or endpoint.path not in ("", "/")
+                or endpoint.query or endpoint.fragment):
+            raise ValueError("Expected an HTTPS work-service origin")
+        if not SHA256_HEX.fullmatch(pin):
+            raise ValueError("Expected a canonical TLS public-key SHA-256 pin")
+        return endpoint.hostname, endpoint.port or 443, pin
+
+    @classmethod
+    def verified_peer_endpoint(cls, packet, certificate, genesis, head, anchor, actors, verify):
+        from gold_work_identity import verified_identity
+
+        try:
+            endpoint = verified_identity(packet.get("work_identity"), genesis, head, anchor,
+                                         actors, certificate_key_pin(certificate), verify)
+            if endpoint is not None:
+                cls._endpoint(*endpoint)
+            return endpoint
+        except (TypeError, ValueError, WorkConnectionError):
+            return None
+
+    def __init__(self, origin, genesis, public_key_pin, *, timeout=5, fallbacks=(), owned_work=False,
+                 ca_file=None, verified_bootstrap=None, observe_work_retry=None):
+        if not SHA256_HEX.fullmatch(genesis):
+            raise ValueError("Expected a canonical genesis")
+        primary = self._endpoint(origin, public_key_pin)
+        if owned_work and primary[0] != "127.0.0.1":
+            raise ValueError("An owned Work bootstrap must stay on local Core")
+        self._owned_work = primary if owned_work else None
+        self._peer_tls = {}
+        self._verified_bootstrap = ()
+        if verified_bootstrap is not None:
+            required = {"origin", "pin", "ca", "fallbacks"}
+            if not owned_work or type(verified_bootstrap) is not dict or set(verified_bootstrap) != required:
+                raise ValueError("Invalid signed Work bootstrap")
+            primary_boot = self._endpoint(verified_bootstrap["origin"], verified_bootstrap["pin"])
+            alternatives = (self._endpoint(*item) for item in self.configured_fallbacks(verified_bootstrap["fallbacks"]))
+            self._verified_bootstrap = tuple(item for item in dict.fromkeys((primary_boot, *alternatives)) if item != primary)
+            trust = ssl.create_default_context(cafile=verified_bootstrap["ca"] or None)
+            self._peer_tls.update(dict.fromkeys(self._verified_bootstrap, trust))
+        self._gateways = tuple(dict.fromkeys([primary, *(self._endpoint(*endpoint) for endpoint in fallbacks)]))
+        self._preferred = primary
+        self._pending_audit_gateway = None
+        self.host, self.port, _ = primary
+        self.genesis, self.public_key_pin = genesis, public_key_pin
+        self.timeout = timeout
+        self._observe_work_retry = observe_work_retry
+        self._tls_context = ssl.create_default_context(cafile=ca_file) if ca_file else None
+        self._tls_lock = Lock()
+        self._work_route_lock = Lock()
+        self._audit_worker_leases = {}
+        self._local_audit_progress = {}
+        self._gold_followup_heads = {}
+
+    @property
+    def preferred_gateway(self):
+        return self._preferred
+
+    @property
+    def gold_followup_head(self):
+        return self._gold_followup_heads.get(self._preferred)
+
+    def _gold_followup_gateway(self, head_hash):
+        gateway = self._preferred
+        if self._gold_followup_heads.get(gateway) != head_hash:
+            raise WorkServiceUnavailable("The selected gateway has not verified Gold follow-ups at this head")
+        return gateway
+
+    def _exchange(self, method, route, schema, payload=None):
+        response, _ = self._exchange_with_gateway(method, route, schema, payload)
+        return response
+
+    def _exchange_with_gateway(self, method, route, schema, payload=None):
+        active = self._gateways
+        preferred = self._preferred
+        if preferred not in active:
+            preferred = active[0]
+        held = None
+        refresh_gateway = None
+        for endpoint in (preferred, *(gateway for gateway in active if gateway != preferred)):
+            try:
+                response = self._exchange_at(endpoint, method, route, schema, payload)
+            except WorkServiceUnavailable as error:
+                last_error = error
+                if isinstance(error, (_RetryableWorkResponse, WorkHeadChanged)):
+                    refresh_gateway = endpoint
+            else:
+                if route == "/v1/status" and not response["ready"]:
+                    held = response if held is None else held
+                    continue
+                self._preferred = endpoint
+                return response, endpoint
+        if held is not None:
+            return held, None
+        if refresh_gateway is not None and self._preferred == preferred:
+            self._preferred = refresh_gateway
+        raise last_error
+
+    def _exchange_at(self, endpoint, method, route, schema, payload):
+        body = None if payload is None else json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        headers = {"Accept": "application/json"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        host, port, pin = endpoint
+        with self._tls_lock:
+            if self._tls_context is None:
+                self._tls_context = ssl.create_default_context()
+            context = self._peer_tls.get(endpoint, self._tls_context)
+        connection = HTTPSConnection(host, port, timeout=self.timeout, context=context)
+        http_status = None
+
+        def annotate(error):
+            error.at(endpoint, route, http_status)
+            if (self._observe_work_retry is not None and route in ("/v1/planned-work", "/v1/owned-work-reserve")
+                    and http_status != 409 and isinstance(error, (WorkNotAssigned, WorkServiceUnavailable))):
+                self._observe_work_retry(error)
+            return error
+
+        try:
+            connection.connect()
+            certificate = connection.sock.getpeercert(binary_form=True)
+            if not certificate or not compare_digest(certificate_key_pin(certificate), pin):
+                raise WorkServiceUnavailable("Work-service public-key pin differs")
+            connection.request(method, route, body=body, headers=headers)
+            with connection.getresponse() as reply:
+                http_status = reply.status
+                if reply.status == 409:
+                    if (route == "/v1/planned-work" and payload and "ticket_authorization" in payload
+                            and _planned_work_error_fields(reply) == {
+                                "schema": "PGN_LIGHT_ERROR_V1", "error": "round_already_audited"}):
+                        raise WorkRoundAlreadyAudited("The report for this issued Gold round has already been audited")
+                    raise WorkHeadChanged("The requested Gold head changed")
+                if reply.status in (429, 502, 503, 504):
+                    raise _RetryableWorkResponse(f"Work service returned HTTP {reply.status}", http_status=reply.status)
+                if reply.status == 400 and route == "/v1/planned-work":
+                    code = _planned_work_bad_request_code(reply)
+                    message = "Work service returned HTTP 400"
+                    if code is not None:
+                        message += f" ({code})"
+                    raise WorkConnectionError(message)
+                scope_denied = reply.status == 403 and route in (
+                    "/v1/planned-work", "/v1/planned-report", "/v1/owned-work-reserve")
+                receipt_rejected = reply.status == 400 and route == "/v1/compact-receipts-stage"
+                if reply.status == 400 and ((route == "/v1/compact-audit-take" and "limit" in (payload or {})
+                                              and "worker" not in payload) or
+                        (route == "/v1/compact-audit-offer" and (payload or {}).get("job",{}).get("open") is True)):
+                    raise WorkAuditPoolUnavailable("Gateway declined the signed compact audit pool request")
+                if reply.status != 200 and not (scope_denied or receipt_rejected):
+                    raise WorkConnectionError(f"Work service returned HTTP {reply.status}")
+                if (reply.getheader("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+                    raise WorkConnectionError("Unexpected work-service response type")
+                response_limit = MAX_BODY
+                if route == "/v1/compact-receipts-collect":
+                    response_limit += 2 * payload["max_bytes"]
+                if route == "/v1/compact-audit-take" and type((payload or {}).get("limit")) is int:
+                    response_limit *= min(AUDIT_SLOTS_PER_TICKET,max(1,payload["limit"]))
+                length = reply.length
+                if length is not None and length > response_limit:
+                    raise WorkConnectionError("Work-service response exceeded its limit")
+                data = reply.read(response_limit + 1)
+                if length is not None and len(data) < length:
+                    raise WorkServiceUnavailable("Work-service connection ended during the response")
+                if len(data) > response_limit:
+                    raise WorkConnectionError("Work-service response exceeded its limit")
+                response = json.loads(data)
+                if receipt_rejected:
+                    if response == {"schema": "PGN_LIGHT_ERROR_V1", "error": "invalid_scope"}:
+                        raise WorkReceiptRejected("The gateway declined the compact receipt at this head")
+                    raise WorkConnectionError("Work service returned HTTP 400")
+                if scope_denied:
+                    if response == {"schema": "PGN_LIGHT_ERROR_V1", "error": "actor_or_round_not_assigned"}:
+                        raise WorkNotAssigned("The Gold plan has no assignment for this wallet and round")
+                    if response == {"schema": "PGN_LIGHT_ERROR_V1", "error": "ticket_plan_inactive"}:
+                        raise WorkPlanInactive("The ticket plan is unavailable at the requested head")
+                    raise WorkConnectionError("Work service returned HTTP 403")
+        except (OSError, IncompleteRead) as error:
+            raise annotate(WorkServiceUnavailable("Work-service connection failed")) from error
+        except ValueError as error:
+            raise annotate(WorkConnectionError("Malformed work-service response")) from error
+        except WorkConnectionError as error:
+            annotate(error)
+            raise
+        finally:
+            connection.close()
+        if (not isinstance(response, dict) or response.get("schema") != schema
+                or response.get("genesis") != self.genesis
+                or not SHA256_HEX.fullmatch(str(response.get("head_hash", "")))
+                or type(response.get("head_height")) is not int or response["head_height"] < 0
+                or type(response.get("ready")) is not bool):
+            raise annotate(WorkConnectionError("Unexpected work-service observation"))
+        return response
+
+    def _owned_work_status(self, *, prefer_native_work=True):
+        owned = self._owned_work
+        try:
+            status = self._exchange_at(owned, "GET", "/v1/status", "PGN_LIGHT_STATUS_V1", None)
+        except WorkConnectionError:
+            recovered = self._bootstrap_status()
+            if recovered is None:
+                self._gateways = (owned,)
+                raise
+            return recovered
+        if not status["ready"]:
+            return self._bootstrap_status() or self._hold_owned_work(status)
+        local_issuer = status.get("work_issuer_ready") is True
+        if local_issuer and prefer_native_work and status.get("native_owned_work") is True:
+            self._preferred = owned
+            self._gateways = tuple(dict.fromkeys((owned, *self._gateways)))
+            return status, owned
+        if local_issuer and "work_epoch" not in status:
+            self._preferred = owned
+            self._gateways = (owned,)
+            return status, owned
+        try:
+            directory = self._exchange_at(owned, "GET", "/v1/work-peers", "PGN_GOLD_WORK_PEERS_V1", None)
+        except WorkConnectionError:
+            recovered = self._bootstrap_status()
+            if recovered is None:
+                self._gateways = (owned,)
+                raise
+            return recovered
+        if directory["head_hash"] != status["head_hash"]:
+            self._gateways = (owned,)
+            raise WorkHeadChanged("The native Work peer directory changed head")
+        discovered = []
+        peers = directory.get("peers")
+        for item in peers[:3] if type(peers) is list else ():
+            if type(item) is not dict or set(item) != {"origin", "pin", "certificate"}:
+                continue
+            try:
+                endpoint = self._endpoint(item["origin"], item["pin"])
+                if endpoint == owned or type(item["certificate"]) is not str or len(item["certificate"]) > 8192:
+                    continue
+                if certificate_key_pin(ssl.PEM_cert_to_DER_cert(item["certificate"])) != endpoint[2]:
+                    continue
+                with self._tls_lock:
+                    if endpoint not in self._peer_tls:
+                        if len(self._peer_tls) >= 16:
+                            continue
+                        self._peer_tls[endpoint] = ssl.create_default_context(cadata=item["certificate"])
+                discovered.append(endpoint)
+            except (TypeError, ValueError, OSError, WorkConnectionError):
+                continue
+        for peer in sorted(dict.fromkeys(discovered), key=lambda candidate: candidate != self._preferred):
+            try:
+                remote = self._exchange_at(peer, "GET", "/v1/status", "PGN_LIGHT_STATUS_V1", None)
+            except WorkConnectionError:
+                continue
+            if remote["ready"] and remote["head_hash"] == status["head_hash"] and remote.get("work_issuer_ready") is True:
+                self._preferred = peer
+                self._gateways = tuple(dict.fromkeys([*discovered, *([owned] if local_issuer else [])]))
+                return remote, peer
+        if local_issuer:
+            self._gateways = (owned,)
+            self._preferred = owned
+            return status, owned
+        held = {key: status[key] for key in ("schema", "genesis", "head_hash", "head_height")} | {"ready":False}
+        return self._bootstrap_status() or self._hold_owned_work(held)
+
+    def _hold_owned_work(self, status):
+        self._preferred = self._owned_work
+        self._gateways = (self._owned_work,)
+        return status, None
+
+    def _bootstrap_status(self):
+        for endpoint in self._verified_bootstrap:
+            try:
+                status = self._exchange_at(endpoint, "GET", "/v1/status", "PGN_LIGHT_STATUS_V1", None)
+            except WorkConnectionError:
+                continue
+            if status["ready"] and status.get("work_issuer_ready", True) is True:
+                self._preferred = endpoint
+                self._gateways = self._verified_bootstrap
+                return status, endpoint
+        return None
+
+    def status(self, *, gateway=None, prefer_native_work=True):
+        gateway = gateway or getattr(self, "_pending_audit_gateway", None)
+        if gateway is None and self._owned_work is not None:
+            status, gateway = self._owned_work_status(prefer_native_work=prefer_native_work)
+        elif gateway is None:
+            status, gateway = self._exchange_with_gateway("GET", "/v1/status", "PGN_LIGHT_STATUS_V1")
+        else:
+            self._require_gateway(gateway)
+            status = self._exchange_at(gateway, "GET", "/v1/status", "PGN_LIGHT_STATUS_V1", None)
+        if gateway != self._owned_work and "native_owned_work" in status:
+            status = dict(status)
+            del status["native_owned_work"]
+        if "ticket_plan_rounds" in status:
+            rounds = status["ticket_plan_rounds"]
+            if "ticket_plan" not in status or type(rounds) is not int or not 0 < rounds < 2**32:
+                raise WorkConnectionError("Unexpected Gold ticket plan round limit")
+        if "ticket_work_rounds" in status:
+            limit = status["ticket_work_rounds"]
+            rounds = status.get("ticket_plan_rounds")
+            if rounds is None or type(limit) is not int or not rounds <= limit < 2**32:
+                raise WorkConnectionError("Unexpected Gold ticket reserve limit")
+        if "ticket_plan" in status:
+            plan = status["ticket_plan"]
+            if (status.get("archive_free_gold") is not True or not status["ready"] or type(plan) is not dict
+                    or type(plan.get("anchor")) is not str or not SHA256_HEX.fullmatch(plan["anchor"])
+                    or plan["anchor"] == "0" * 64 or type(plan.get("anchor_height")) is not int
+                    or not 0 <= plan["anchor_height"] <= status["head_height"]
+                    or (plan["anchor_height"] == 0) != (plan["anchor"] == self.genesis)):
+                raise WorkConnectionError("Unexpected active Gold ticket plan")
+        if "gold_followups" in status and (
+            type(status["gold_followups"]) is not bool or "ticket_plan" not in status
+        ):
+            raise WorkConnectionError("Unexpected audited Gold follow-up capability")
+        if "work_epoch" in status:
+            epoch = status["work_epoch"]
+            if (not status["ready"] or type(epoch) is not dict or set(epoch) != {"identity", "width", "issuers"}
+                    or not isinstance(epoch["identity"], str) or not SHA256_HEX.fullmatch(epoch["identity"])
+                    or type(epoch["width"]) is not int or not 1 <= epoch["width"] < 2**32
+                    or type(epoch["issuers"]) is not list or not epoch["issuers"]
+                    or any(not isinstance(issuer, str) or not AUDIT_SCRIPT.fullmatch(issuer) for issuer in epoch["issuers"])
+                    or epoch["issuers"] != sorted(set(epoch["issuers"]))
+                    or (status.get("work_issuer_ready") is True and status.get("work_issuer") not in epoch["issuers"])):
+                raise WorkConnectionError("Unexpected authenticated Work epoch")
+        if gateway is not None:
+            self._audit_worker_leases[gateway] = status.get("compact_audit_worker_leases") is True
+            self._local_audit_progress[gateway] = status.get("compact_local_audit_progress") is True
+            self._gold_followup_heads[gateway] = status["head_hash"] if status.get("gold_followups") is True else None
+        return status
+
+    def confirm_work_head(self, head):
+        """Recheck an already validated work plan without rebuilding the status view."""
+        _id(head)
+        endpoint = self.preferred_gateway
+        try:
+            status = self._exchange_at(endpoint, "POST", "/v1/work-view", "PGN_LIGHT_WORK_VIEW_V1",
+                                       {"kind": "head", "head_hash": head})
+        except WorkConnectionError:
+            return False
+        return status["ready"] and status["head_hash"] == head and status.get("kind") == "head"
+
+    def planned_audit_ticket(self, auditor, head_hash, after=None, *, pending_only=False, batch_recheck=False):
+        _script(auditor)
+        _id(head_hash)
+        if after is not None and (type(after) is not int or not 0 <= after < 2**64):
+            raise ValueError("Expected an exact Gold range cursor")
+        if type(batch_recheck) is not bool:
+            raise ValueError("Expected a boolean batch recheck capability")
+        payload = dict(auditor=auditor, head_hash=head_hash, after=after, pending_only=pending_only)
+        if batch_recheck:
+            payload["batch_recheck"] = True
+        receipt = self._exchange("POST", "/v1/planned-audit-ticket", "PGN_LIGHT_PLANNED_AUDIT_TICKET_V1", payload)
+        if not receipt["ready"] or receipt["head_hash"] != head_hash:
+            raise WorkServiceUnavailable("The Gold audit queue moved")
+        job = receipt["work"]
+        if job is None:
+            return None
+        if (type(job) is not dict or any(not isinstance(job.get(key), str) or not SHA256_HEX.fullmatch(job[key])
+                         for key in ("request_id", "ticket_id", "report_root"))
+                or type(job.get("slot")) is not int or job["slot"] not in (0, 1)
+                or type(job.get("round")) is not int or not 0 <= job["round"] < 2**32
+                or not isinstance(job.get("report_signature"), str)
+                or not isinstance(job.get("range"), str) or not DECIMAL.fullmatch(job["range"])
+                or not (after if after is not None else -1) < int(job["range"]) < 2**64
+                or (job.get("nonce") is not None and (not isinstance(job["nonce"], str)
+                    or not SHA256_HEX.fullmatch(job["nonce"])))):
+            raise WorkConnectionError("Invalid Genesis audit assignment")
+        _script(job["owner"])
+        if audit_batch_anchor(job, auditor) is not None and not batch_recheck:
+            raise WorkConnectionError("The batch recheck capability was not requested")
+        request = _tagged_hash("PGN/TICKET-LANE-REQUEST/1",
+                               _id(self.genesis) * 2 + struct.pack("<Q", int(job["range"])))
+        if job["request_id"] != request or job["ticket_id"] != _tagged_hash("PGN/TICKET-LANE-TICKET/1", _id(request)):
+            raise WorkConnectionError("Audit assignment differs from its derived range")
+        if job.get("quotes") is not None:
+            genesis_audit_seed(self.genesis, request, job["report_root"], job["quotes"])
+            if job.get("nonce") is None:
+                raise WorkConnectionError("Audit assignment is missing its local slot")
+        return job
+
+    def submit_planned_audit_nonce(self, head_hash, request_id, slot, nonce, signature):
+        for value in (head_hash, request_id, nonce):
+            _id(value)
+        if type(slot) is not int or slot not in (0, 1) or type(signature) is not str:
+            raise ValueError("Expected a signed Genesis audit nonce")
+        fields = dict(request_id=request_id, slot=slot, nonce=nonce)
+        result = self._exchange("POST", "/v1/planned-audit-nonce", "PGN_LIGHT_PLANNED_AUDIT_NONCE_V1",
+                                dict(head_hash=head_hash, signature=signature, **fields))
+        if (not result["ready"] or result["head_hash"] != head_hash
+                or any(result.get(field) != value for field, value in fields.items())):
+            raise WorkConnectionError("Gateway did not acknowledge the exact audit nonce")
+        return result
+
+    def planned_audit_state(self, head_hash, request_id):
+        _id(head_hash)
+        _id(request_id)
+        result = self._exchange("POST", "/v1/planned-audit-state", "PGN_LIGHT_PLANNED_AUDIT_STATE_V1",
+                                dict(head_hash=head_hash, request_id=request_id))
+        audit = result.get("audit")
+        states = ([], [0], [1], [0, 1])
+        if (not result["ready"] or result["head_hash"] != head_hash or result.get("request_id") != request_id
+                or type(audit) is not dict or audit.get("committed") not in states
+                or audit.get("revealed") not in states or type(audit.get("released")) is not bool
+                or (audit["committed"] == [0, 1]) != isinstance(audit.get("release_id"), str)
+                or isinstance(audit.get("release_id"), str) and not SHA256_HEX.fullmatch(audit["release_id"])
+                or audit["released"] and audit["committed"] != [0, 1]
+                or audit["revealed"] and not audit["released"]):
+            raise WorkConnectionError("Invalid Gold audit dialogue state")
+        if "batch_anchor" in audit:
+            try:
+                _id(audit["batch_anchor"])
+            except ValueError as error:
+                raise WorkConnectionError("Invalid Gold audit batch anchor") from error
+        return audit
+
+    def planned_owner_opening(self, owner, head_hash):
+        _script(owner)
+        _id(head_hash)
+        result = self._exchange("POST", "/v1/planned-owner-opening", "PGN_LIGHT_PLANNED_OWNER_OPENING_V1",
+                                dict(head_hash=head_hash, owner=owner))
+        if not result["ready"] or result["head_hash"] != head_hash:
+            raise WorkServiceUnavailable("The Gold report opening queue moved")
+        work = result.get("work")
+        fields = {"request_id", "ticket", "report_root"}
+        if work is not None and (type(work) is not dict or not fields <= work.keys() <= fields | {"round"}
+                or any(not isinstance(work[key], str) or not SHA256_HEX.fullmatch(work[key]) for key in fields)
+                or ("round" in work and (type(work["round"]) is not int or not 0 <= work["round"] < 2**32))):
+            raise WorkConnectionError("Invalid Gold report opening assignment")
+        return work
+
+    def planned_owner_gold(self, owner, head_hash, after, queue):
+        _script(owner)
+        _id(head_hash)
+        if type(after) is not int or not 0 <= after < 2**63:
+            raise ValueError("Expected an exact Gold publication cursor")
+        if queue is not None:
+            _id(queue)
+        result = self._exchange("POST", "/v1/planned-owner-gold", "PGN_LIGHT_PLANNED_OWNER_GOLD_V1",
+                                dict(head_hash=head_hash, owner=owner, after=after, queue=queue))
+        if not result["ready"] or result["head_hash"] != head_hash:
+            raise WorkServiceUnavailable("The Gold publication queue moved")
+        reported_queue = result.get("queue")
+        if not isinstance(reported_queue, str) or not SHA256_HEX.fullmatch(reported_queue):
+            raise WorkConnectionError("Invalid Gold publication queue identity")
+        work = result.get("work")
+        fields = {"request_id", "ticket", "report_root"}
+        if (work is not None and (type(work) is not dict or work.keys() != fields | {"cursor"}
+                or any(not isinstance(work[key], str) or not SHA256_HEX.fullmatch(work[key]) for key in fields)
+                or type(work["cursor"]) is not int
+                or not (after if queue == reported_queue else 0) < work["cursor"] < 2**63)):
+            raise WorkConnectionError("Invalid Gold publication assignment")
+        return reported_queue, work
+
+    def planned_gold_work(self, head_hash, request_id, *, claim=None, scientific_root=None, commitment=None,
+                          gold_candidate=None, report=None):
+        _id(head_hash)
+        _id(request_id)
+        payload = dict(head_hash=head_hash, request_id=request_id)
+        if gold_candidate is not None:
+            validate_gold_candidate(gold_candidate)
+            _id(scientific_root)
+            if claim is None and commitment != scientific_root:
+                raise ValueError("A follow-up Gold must reuse its audited report commitment")
+            payload.update(gold_candidate=gold_candidate, scientific_root=scientific_root, commitment=commitment)
+        if claim is not None:
+            _id(scientific_root)
+            _id(commitment)
+            if type(claim) is not str or not 0 < len(claim) <= MAX_GOLD_CLAIM_HEX:
+                raise ValueError("Expected a bounded compact Gold claim")
+            payload.update(claim=claim, scientific_root=scientific_root, commitment=commitment)
+        elif gold_candidate is None and (scientific_root is not None or commitment is not None):
+            raise ValueError("Compact Gold work requires a signed report claim")
+        gateway = self._assigned_work_gateway(head_hash, report) if report is not None else None
+        if gateway is None and gold_candidate is not None:
+            gateway = self._gold_followup_gateway(head_hash)
+        params = ("POST", "/v1/planned-gold-work", "PGN_LIGHT_GOLD_WORK_V1", payload)
+        result = self._exchange(*params) if gateway is None else self._exchange_at(gateway, *params)
+        work = result.get("work")
+        settlements = result.get("settlement_count")
+        compact = claim is not None or gold_candidate is not None
+        if (not result["ready"] or result["head_hash"] != head_hash or type(work) is not dict
+                or work.get("genesis") != self.genesis or work.get("parent") != head_hash
+                or work.get("request_id") != request_id or work.get("height") != result["head_height"] + 1
+                or work.get("accepted") is not False or not isinstance(result.get("commitment"), str)
+                or not SHA256_HEX.fullmatch(result["commitment"])
+                or type(settlements) is not int
+                or work.get("gold_candidate") != gold_candidate
+                or ("claimed_gold_block" in work and (gold_candidate is None
+                    or not isinstance(work["claimed_gold_block"], str)
+                    or not SHA256_HEX.fullmatch(work["claimed_gold_block"])))
+                or (not compact and not 1 <= settlements <= 32)
+                or (compact and (settlements != 0 or result["commitment"] != commitment
+                                  or work.get("report_root") != scientific_root))):
+            raise WorkConnectionError("Invalid planned Gold work response")
+        if gateway is not None:
+            return dict(result, publication_gateway=gateway)
+        return result
+
+    def stage_compact_report(self, anchor, head_hash, report, signature, *, early_ack=None):
+        _id(anchor)
+        _id(head_hash)
+        if report.chain != self.genesis:
+            raise ValueError("Compact report belongs to another network")
+        payload = dict(anchor=anchor, head_hash=head_hash, actor_script=report.owner, round=report.round_index,
+                       count_root=report.count_root, scientific_root=report.scientific_root, signature=signature)
+        if report.assigned_ticket is not None:
+            payload["assigned_ticket"] = report.assigned_ticket
+        if early_ack is not None:
+            payload["early_ack"] = early_ack
+        gateway = self._assigned_work_gateway(head_hash, report)
+        params = ("POST", "/v1/planned-report", "PGN_LIGHT_PLANNED_WORK_V1", payload)
+        result = self._exchange(*params) if gateway is None else self._exchange_at(gateway, *params)
+        assignment = result.get("work")
+        if (not result["ready"] or result["head_hash"] != head_hash or result.get("report_staged") is not True
+                or type(assignment) is not dict or assignment.get("anchor") != anchor
+                or assignment.get("request_id") != report.request or assignment.get("range") != str(report.range_number)
+                or result.get("count_root") != report.count_root or result.get("scientific_root") != report.scientific_root):
+            raise WorkConnectionError("Compact report confirmation differs from the signed commitment")
+        if early_ack is not None:
+            opening = result.get("early_audit")
+            if (type(opening) is not dict or opening.keys() != {"anchor", "challenger", "nonce", "report"}
+                    or opening["report"] != report.identity[::-1].hex()
+                    or any(type(opening[key]) is not str or not SHA256_HEX.fullmatch(opening[key])
+                           for key in ("anchor", "nonce"))):
+                raise WorkConnectionError("The early audit opening differs from the committed report")
+            try:
+                _script(opening["challenger"])
+            except (TypeError, ValueError) as error:
+                raise WorkConnectionError("The early audit challenger is invalid") from error
+        return result
+
+    def stage_early_audit(self, head_hash, report, acknowledgement, opening, answers, *, include_gateway=False):
+        _id(head_hash)
+        if report.chain != self.genesis or len(opening) != 161:
+            raise ValueError("Expected a compact early Gold audit on this network")
+        proof = dict(request_id=report.request, report_id=report.identity[::-1].hex(),
+                     claim=report.claim(acknowledgement), opening=opening.hex(), answers=answers)
+        args = ("POST", "/v1/compact-receipts-stage", "PGN_LIGHT_COMPACT_RECEIPTS_V1",
+                {"head_hash": head_hash, "early_audit": proof})
+        gateway = self._assigned_work_gateway(head_hash, report)
+        if gateway is not None:
+            result = self._exchange_at(gateway, *args)
+        else:
+            result, gateway = self._exchange_with_gateway(*args) if include_gateway else (self._exchange(*args), None)
+        if not result["ready"] or result["head_hash"] != head_hash or result.get("staged") != [report.request]:
+            raise WorkConnectionError("Early audit receipt has a different report or verified head")
+        return (result, gateway) if include_gateway else result
+
+    def planned_gold_batch(self, head_hash, report):
+        _id(head_hash)
+        if report.chain != self.genesis:
+            raise ValueError("Compact Gold report belongs to a different chain")
+        gateway = self._assigned_work_gateway(head_hash, report)
+        params = ("POST", "/v1/planned-gold-batch", "PGN_LIGHT_COMPACT_BATCH_V1",
+                  dict(head_hash=head_hash, request_id=report.request))
+        result = self._exchange(*params) if gateway is None else self._exchange_at(gateway, *params)
+        if not result["ready"] or result["head_hash"] != head_hash or result.get("request_id") != report.request:
+            raise WorkConnectionError("Gold report batch moved during publication")
+        self._verify_compact_report_path(report,result)
+        return result
+
+    def _require_gateway(self, gateway):
+        if self._owned_work is not None and gateway == self._owned_work:
+            return
+        if gateway not in self._gateways and gateway not in self._peer_tls:
+            raise WorkConnectionError("The issuing audit gateway is not configured")
+
+    def exchange_compact_audit(self, head_hash, action, payload, *, gateway=None, include_gateway=False):
+        _id(head_hash)
+        if action not in ("offer","take","reply"):
+            raise ValueError("Unknown compact audit operation")
+        route = f"/v1/compact-audit-{action}"
+        body = dict(payload, head_hash=head_hash)
+        if gateway is not None:
+            if action != "reply" or "local" in payload:
+                raise ValueError("An issuing gateway is required only for a remote reply")
+            self._require_gateway(gateway)
+            endpoint = gateway
+            result = self._exchange_at(endpoint, "POST", route, "PGN_LIGHT_COMPACT_AUDIT_V1", body)
+        elif action == "reply" and "local" in payload:
+            endpoint = self._preferred
+            if self._local_audit_progress.get(endpoint) is not True:
+                return None
+            result = self._exchange_at(endpoint, "POST", route, "PGN_LIGHT_COMPACT_AUDIT_V1", body)
+        elif action == "take" and "worker" in payload:
+            endpoint = getattr(self, "_pending_audit_gateway", None) or self._preferred
+            if self._audit_worker_leases.get(endpoint) is not True:
+                raise WorkAuditPoolUnavailable("Gateway does not advertise worker-scoped compact audit assignments")
+            # An allocation is a mutation. Do not send the same attempt to a
+            # second relay with an independently maintained lease database,
+            # even after returning to the ticket retry and refreshing status.
+            self._pending_audit_gateway = endpoint
+            result = self._exchange_at(endpoint, "POST", route, "PGN_LIGHT_COMPACT_AUDIT_V1", body)
+            if (not result["ready"] or result["head_hash"] != head_hash
+                    or result.get("worker") != payload["worker"]):
+                raise WorkConnectionError("Compact audit reply differs from the reserved worker and head")
+        else:
+            result, endpoint = self._exchange_with_gateway("POST", route, "PGN_LIGHT_COMPACT_AUDIT_V1", body)
+        if not result["ready"] or result["head_hash"] != head_hash:
+            raise WorkConnectionError("Compact audit reply differs from its requested head")
+        return (result, endpoint) if include_gateway else result
+
+    def confirm_compact_audit_take(self):
+        if self._pending_audit_gateway is not None:
+            self._preferred = self._pending_audit_gateway
+            self._pending_audit_gateway = None
+
+    def mirror_early_audit(self, scope, nonce, pledge=None, *, report=None, owner_signature=None, attestation=None,
+                           ticket=None):
+        payload = dict(chain=scope.chain, anchor=scope.head, request=scope.request,
+                       owner=scope.owner, challenger=scope.challenger, nonce=nonce)
+        if report is None:
+            payload.update(pledge=pledge)
+            if ticket is not None:
+                payload["ticket"] = ticket
+        else:
+            payload.update(report=report, owner_signature=owner_signature, attestation=attestation)
+        reply = self._exchange("POST", "/v1/early-audit-replica", "PGN_EARLY_AUDIT_REPLICA_V1", payload)
+        if reply.get("request_id") != scope.request or reply.get("retained") is not True:
+            raise WorkConnectionError("Replica acknowledgement differs from the active audit")
+
+    def mirror_early_receipt(self, head_hash, proof):
+        reply = self._exchange("POST", "/v1/early-audit-replica", "PGN_EARLY_AUDIT_REPLICA_V1",
+                               {"head_hash": head_hash, "early_audit": proof})
+        if (reply.get("request_id") != proof["request_id"] or reply.get("retained") is not True
+                or reply["head_hash"] != head_hash or not reply["ready"]):
+            raise WorkConnectionError("Replica acknowledgement differs from the verified receipt")
+
+    def stage_compact_receipts(self, head_hash, receipt, *, include_gateway=False):
+        _id(head_hash)
+        result, gateway = self._exchange_with_gateway("POST","/v1/compact-receipts-stage","PGN_LIGHT_COMPACT_RECEIPTS_V1",
+                                                      dict(head_hash=head_hash,receipt=receipt))
+        staged = result.get("staged")
+        if (not result["ready"] or result["head_hash"] != head_hash or type(staged) is not list
+                or not staged or any(type(req) is not str or not SHA256_HEX.fullmatch(req) for req in staged)):
+            raise WorkConnectionError("Compact receipt staging differs from its Gold head")
+        return (staged, gateway) if include_gateway else staged
+
+    def gold_plan_for_approval(self, head_hash):
+        _id(head_hash)
+        result = self._exchange("POST", "/v1/gold-plan-approval-scope", "PGN_LIGHT_GOLD_PLAN_SCOPE_V1",
+                                {"head_hash": head_hash})
+        if (not result["ready"] or result["head_hash"] != head_hash
+                or type(result.get("anchor")) is not str or not SHA256_HEX.fullmatch(result["anchor"])
+                or type(result.get("anchor_height")) is not int
+                or not 0 <= result["anchor_height"] <= result["head_height"]
+                or type(result.get("plan")) is not str):
+            raise WorkConnectionError("Gold plan scope differs from its requested head")
+        return result
+
+    def stage_gold_plan_approval(self, head_hash, actor, signature, *, next_plan=None):
+        _id(head_hash)
+        _script(actor)
+        payload = dict(head_hash=head_hash, actor_script=actor, signature=signature)
+        if next_plan is not None:
+            payload["next_plan"] = next_plan.encode().hex()
+        accepted = 0
+        for endpoint in self._gateways:
+            try:
+                reply = self._exchange_at(endpoint, "POST", "/v1/gold-plan-approval",
+                                          "PGN_LIGHT_GOLD_PLAN_APPROVAL_V1", payload)
+            except WorkConnectionError:
+                continue
+            if reply["ready"] and reply["head_hash"] == head_hash and reply.get("accepted") is True:
+                accepted += 1
+        return accepted
+
+    def collect_compact_receipts(self, head_hash, winner, max_bytes, *, include_gateway=False):
+        _id(head_hash)
+        _id(winner)
+        if type(max_bytes) is not int or not 0 < max_bytes <= MAX_GOLD_SCRIPT_BYTES:
+            raise ValueError("Expected a native Gold receipt byte budget")
+        args = ("POST", "/v1/compact-receipts-collect", "PGN_LIGHT_COMPACT_RECEIPTS_V1",
+                dict(head_hash=head_hash,winner=winner,max_bytes=max_bytes))
+        result, gateway = self._exchange_with_gateway(*args) if include_gateway else (self._exchange(*args), None)
+        receipt = result.get("receipt")
+        if (not result["ready"] or result["head_hash"] != head_hash
+                or (receipt is not None and (type(receipt) is not str or not 0 < len(receipt) <= 2*max_bytes))):
+            raise WorkConnectionError("Shared compact receipt response differs from its Gold head or budget")
+        return (receipt, gateway) if include_gateway else receipt
+
+    def stage_rosette_claims(self, head_hash, script):
+        _id(head_hash)
+        if type(script) is not str or not 0 < len(script) <= 2 * MAX_GOLD_SCRIPT_BYTES:
+            raise ValueError("Expected a bounded Gold rosette claim")
+        result = self._exchange("POST", "/v1/rosette-claims", "PGN_LIGHT_ROSETTE_CLAIMS_V1",
+                                dict(head_hash=head_hash, claims=script))
+        if (not result["ready"] or result["head_hash"] != head_hash
+                or type(result.get("verified")) is not int or result["verified"] <= 0):
+            raise WorkConnectionError("Gold rosette acknowledgement differs from the claim tip")
+        return result["verified"]
+
+    def planned_gold_inclusion(self, head_hash, report):
+        return self.observe_compact_report(head_hash, report).get("inclusion")
+
+    def settled_compact_report(self, head_hash, request, owner):
+        _id(head_hash)
+        _id(request)
+        _script(owner)
+        result = self._exchange("POST", "/v1/planned-gold-inclusion", "PGN_LIGHT_COMPACT_INCLUSION_V1",
+                                dict(head_hash=head_hash, request_id=request))
+        if not result["ready"] or result["head_hash"] != head_hash or result.get("request_id") != request:
+            raise WorkConnectionError("Gold settlement is outside the requested head")
+        confirmed = result.get("confirmed_report")
+        if confirmed is not None:
+            if type(confirmed) is not dict:
+                raise WorkConfirmedReportMismatch("Invalid confirmed Gold report")
+            self._verify_confirmed_report(confirmed, result["head_height"], owner,
+                                          early_anchor=confirmed.get("challenge_anchor"))
+        return confirmed
+
+    def observe_compact_report(self, head_hash, report, *, retained=None, early_anchor=None,
+                               include_gateway=False):
+        _id(head_hash)
+        if report.chain != self.genesis:
+            raise ValueError("Compact Gold report belongs to a different chain")
+        payload = dict(head_hash=head_hash,request_id=report.request)
+        if retained is not None:
+            try:
+                self._verify_compact_report_path(report,retained)
+                _id(retained["block"])
+                if type(retained["height"]) is not int or not 0 < retained["height"] < 1<<31:
+                    raise ValueError("Invalid Gold report carrier height")
+                claim = report.claim(retained["signature"],retained["position"],retained["path"])
+                if len(claim)>MAX_GOLD_CLAIM_HEX:
+                    raise ValueError("Retained Gold report claim exceeds its publication budget")
+            except (KeyError,TypeError,ValueError) as error:
+                raise WorkConnectionError("Invalid retained Gold report claim") from error
+            payload["retained"] = dict(block=retained["block"],height=retained["height"],claim=claim)
+        args = ("POST", "/v1/planned-gold-inclusion", "PGN_LIGHT_COMPACT_INCLUSION_V1", payload)
+        result, gateway = self._exchange_with_gateway(*args) if include_gateway else (self._exchange(*args), None)
+        if not result["ready"] or result["head_hash"] != head_hash or result.get("request_id") != report.request:
+            raise WorkConnectionError("Gold report inclusion is outside the requested head")
+        if any(key in result and type(result[key]) is not bool for key in ("staged_here","audit_anchor_recovery")):
+            raise WorkConnectionError("Invalid Gold report gateway observation")
+        early_receipt = result.get("early_receipt")
+        if early_receipt is not None and (type(early_receipt) is not dict
+                or early_receipt.keys() != {"anchor", "report"}
+                or any(type(value) is not str or not SHA256_HEX.fullmatch(value) for value in early_receipt.values())):
+            raise WorkConnectionError("Invalid stored early audit receipt observation")
+        inclusion = result.get("inclusion")
+        confirmed = result.get("confirmed_report")
+        if confirmed is not None:
+            self._verify_confirmed_report(confirmed, result["head_height"], report.owner,
+                                          report_root=report.identity[::-1].hex(),
+                                          details_root=report.scientific_root, early_anchor=early_anchor)
+        if inclusion is None:
+            return (result, gateway) if include_gateway else result
+        if (type(inclusion) is not dict or inclusion.get("count_root") != report.count_root
+                or inclusion.get("scientific_root") != report.scientific_root or inclusion.get("owner") != report.owner
+                or inclusion.get("range") != str(report.range_number) or inclusion.get("round") != report.round_index
+                or type(inclusion.get("height")) is not int or not 0 < inclusion["height"] <= result["head_height"]
+                or type(inclusion.get("signature")) is not str):
+            raise WorkConnectionError("Gold report inclusion differs from the signed report")
+        try:
+            for label in ("anchor","parent","block"):
+                _id(inclusion[label])
+            if "seed" in inclusion:
+                seed=inclusion["seed"]
+                if set(seed) != {"block","material"} or result["head_height"] <= inclusion["height"]:
+                    raise ValueError("Unexpected shape of confirmed Gold audit seed")
+                _id(seed["block"])
+                _id(seed["material"])
+            if "settlement" in inclusion:
+                settlement = inclusion["settlement"]
+                if (set(settlement) != {"block", "height"} or type(settlement["height"]) is not int
+                        or not inclusion["height"] + 2 <= settlement["height"] <= result["head_height"]):
+                    raise ValueError("Invalid confirmed Gold audit settlement")
+                _id(settlement["block"])
+        except (KeyError,TypeError,ValueError):
+            raise WorkConnectionError("Invalid Gold report inclusion anchors") from None
+        self._verify_compact_report_path(report,inclusion)
+        return (result, gateway) if include_gateway else result
+
+    @staticmethod
+    def _verify_confirmed_report(confirmed, head_height, owner, *,
+                                 report_root=None, details_root=None, early_anchor=None):
+        try:
+            if (confirmed["miner_script"] != owner
+                    or report_root is not None and confirmed["report_root"] != report_root
+                    or details_root is not None and confirmed["details_root"] != details_root
+                    or type(confirmed["commitment_height"]) is not int
+                    or type(confirmed["height"]) is not int
+                    or not 0 < confirmed["commitment_height"] <= confirmed["height"] <= head_height):
+                raise ValueError("Different confirmed Gold report")
+            _id(confirmed["report_root"])
+            _id(confirmed["details_root"])
+            _id(confirmed["block"])
+            _id(confirmed["commitment_block"])
+            if early_anchor is not None:
+                _id(early_anchor)
+                if (confirmed.get("challenge_anchor") != early_anchor
+                        or confirmed["block"] != confirmed["commitment_block"]
+                        or confirmed["height"] != confirmed["commitment_height"]):
+                    raise ValueError("Different early challenge or Gold carrier")
+            elif confirmed["commitment_height"] > confirmed["height"] - 2:
+                raise ValueError("Different confirmed Gold report chronology")
+        except (KeyError,TypeError,ValueError):
+            raise WorkConfirmedReportMismatch("Confirmed Gold report does not match the signed commitment") from None
+
+    @staticmethod
+    def _verify_compact_report_path(report, result):
+        try:
+            path = result["path"]
+            if type(path) is not list or report.batch_root(result["position"],path) != result["commitment"]:
+                raise ValueError("Unknown compact report root")
+        except (KeyError,TypeError,ValueError):
+            raise WorkConnectionError("Gold report path does not match the committed batch") from None
+
+    def submit_planned_gold(self, head_hash, request_id, commitment, proof, height, *, claim=None,
+                            audit_receipts=None, header_time=None, legacy_followup=False, gateway=None):
+        for identity in (head_hash, request_id, commitment):
+            _id(identity)
+        if type(proof) is not str or not 0 < len(proof) <= MAX_PROOF_HEX:
+            raise ValueError("Expected a bounded signed Gold proof")
+        payload = dict(head_hash=head_hash, request_id=request_id, commitment=commitment, proof=proof)
+        if claim is not None:
+            if type(claim) is not str or not 0 < len(claim) <= MAX_GOLD_CLAIM_HEX:
+                raise ValueError("Expected a bounded compact Gold claim")
+            if audit_receipts is not None and (type(audit_receipts) is not str
+                                               or not 0 < len(audit_receipts) <= 2 * MAX_GOLD_SCRIPT_BYTES):
+                raise ValueError("Expected bounded compact Gold audit receipts")
+            payload.update(claim=claim, audit_receipts=audit_receipts)
+        elif audit_receipts is not None:
+            raise ValueError("Embedded audit receipts require a compact Gold claim")
+        followup = False
+        if legacy_followup or (claim is None and (header_time is not None or gateway is not None)):
+            kind = SCIENCE_BLOCK if legacy_followup else AUDITED_GOLD_BLOCK
+            scope = kind + _id(request_id) + canonical_hex(commitment, 32)
+            followup = claim is None and pushed_payload(canonical_hex(proof), b"PGNPROOF-UNAPPROVED-1").startswith(scope)
+        if legacy_followup:
+            if not followup:
+                raise ValueError("Legacy Gold proof differs from its audited commitment")
+            payload["legacy_followup"] = True
+        if header_time is not None:
+            if (claim is None and not followup) or type(header_time) is not int or not 0 < header_time < 1 << 63:
+                raise ValueError("Expected the candidate time of a compact Gold claim")
+            payload["header_time"] = header_time
+        if gateway is not None:
+            if claim is None and not followup:
+                raise ValueError("Pinned Gold retry differs from its audited commitment")
+            self._require_gateway(gateway)
+            # The relay can already have committed this signed submission.
+            # A later local head must not prevent retrieving that exact receipt.
+            result = self._exchange_at(gateway, "POST", "/v1/planned-gold-submit", "PGN_LIGHT_GOLD_SUBMIT_V1", payload)
+        else:
+            result = self._exchange("POST", "/v1/planned-gold-submit", "PGN_LIGHT_GOLD_SUBMIT_V1", payload)
+        if (result.get("accepted") is not True or result.get("parent") != head_hash
+                or result.get("request_id") != request_id or result.get("height") != height
+                or result["head_height"] < height or not isinstance(result.get("block"), str)
+                or not SHA256_HEX.fullmatch(result["block"])):
+            raise WorkConnectionError("Gold admission receipt differs from the signed request")
+        return result
+
+    def submit_planned_audit_message(self, head_hash, request_id, phase, slot, message, *, batch_anchor=None):
+        _id(head_hash)
+        _id(request_id)
+        if phase not in ("commit", "release", "reveal") or type(slot) is not int or slot not in (0, 1):
+            raise ValueError("Expected a known Gold audit phase")
+        identity = dict(request_id=request_id, phase=phase, slot=slot)
+        if batch_anchor is not None:
+            _id(batch_anchor)
+            identity["batch_anchor"] = batch_anchor
+        result = self._exchange("POST", "/v1/planned-audit-message", "PGN_LIGHT_PLANNED_AUDIT_MESSAGE_V1",
+                                dict(head_hash=head_hash, message=message, **identity))
+        if (not result["ready"] or result["head_hash"] != head_hash
+                or any(result.get(field) != value for field, value in identity.items())):
+            raise WorkConnectionError("Gold audit dialogue acknowledgement differs")
+
+    def _work_issuers_at(self, head_hash, epoch_id):
+        for endpoint in sorted(self._gateways, key=lambda item: item != self._preferred):
+            try:
+                status = self.status(gateway=endpoint)
+            except WorkConnectionError:
+                continue
+            if (status["ready"] and status["head_hash"] == head_hash
+                    and status.get("work_epoch", {}).get("identity") == epoch_id
+                    and status.get("work_issuer_ready") is True):
+                yield status.get("work_issuer"), endpoint
+
+    def _work_issuer_gateway(self, head_hash, epoch_id, issuer):
+        for reachable, endpoint in self._work_issuers_at(head_hash, epoch_id):
+            if reachable == issuer:
+                return endpoint
+        raise WorkServiceUnavailable("The selected Work issuer is unavailable at the current chain tip")
+
+    def _route_work_request(self, root, head_hash, epoch, actor, logical_round, *, reissuing):
+        epoch_id = epoch["identity"]
+        _id(epoch_id)
+        _script(actor)
+        if type(logical_round) is not int or logical_round < 0:
+            raise ValueError("Invalid local Work ticket number")
+        first = ROUTED_WORK_ROUND_START + logical_round * WORK_REQUEST_ROUNDS_PER_TICKET
+        end = first + WORK_REQUEST_ROUNDS_PER_TICKET
+        if end > 1 << 32:
+            raise ValueError("The local Work ticket number exceeds the routed request range")
+        route = root / epoch_id / f"{logical_round}.json"
+        scope = dict(genesis=self.genesis, epoch=epoch_id, owner=actor, logical_round=logical_round)
+
+        def designated(number):
+            return issuer_for_request(epoch, self.genesis, epoch_id, actor, number, exclude=actor)
+
+        with self._work_route_lock:
+            if route.is_file():
+                with route.open("rb") as source:
+                    saved = json.loads(source.read(4097))
+                number = saved.get("wire_round")
+                if (type(number) is not int or not first <= number < end
+                        or saved != {**scope, "wire_round": number, "issuer": designated(number)}):
+                    raise ValueError("The saved Work route differs from its signed request scope")
+                issuer = saved["issuer"]
+                return number, issuer, self._work_issuer_gateway(head_hash, epoch_id, issuer)
+            if reissuing:
+                issuer = designated(logical_round)
+                return logical_round, issuer, self._work_issuer_gateway(head_hash, epoch_id, issuer)
+
+            reachable = {}
+            preferred = designated(first)
+            for issuer, endpoint in self._work_issuers_at(head_hash, epoch_id):
+                reachable.setdefault(issuer, endpoint)
+                if issuer == preferred:
+                    break
+            if reachable:
+                for number in range(first, end):
+                    issuer = designated(number)
+                    if issuer in reachable:
+                        route.parent.mkdir(parents=True, exist_ok=True)
+                        assigned = {**scope, "wire_round": number, "issuer": issuer}
+                        atomic_bytes(route, json.dumps(assigned, separators=(",", ":")).encode("ascii") + b"\n")
+                        return number, issuer, reachable[issuer]
+        raise WorkServiceUnavailable("No independent Work issuer could be reached for a new ticket")
+
+    def _assigned_work_gateway(self, head_hash, report):
+        reference = epoch_lease_reference(report.assigned_ticket)
+        if reference is None:
+            return None
+        issuer, epoch = reference
+        if self._owned_work is not None and issuer == report.owner:
+            return self._owned_work
+        return self._work_issuer_gateway(head_hash, epoch, issuer)
+
+    def observe_planned_work(self, anchor, actor_script, round_index, *, include_head=False,
+                             require_active_gold_plan=False, ticket_signer=None, route_root=None,
+                             routed_epoch_scope=None, initial_status=None, **options):
+        historical = self._owned_work is not None and "previous_audit_lease" in options
+
+        def read(head=None):
+            if historical:
+                head = self.status(prefer_native_work=False)
+            elif head is None:
+                head = self.status()
+            if not head["ready"]:
+                raise WorkServiceUnavailable("The pinned gateways are synchronizing")
+            if require_active_gold_plan:
+                plan = head.get("ticket_plan")
+                if plan is None:
+                    raise WorkServiceUnavailable("The active Gold ticket plan is unavailable")
+                if plan["anchor"] != anchor:
+                    raise WorkPlanChanged("The active Gold ticket plan changed")
+            authorization = {}
+            gateway = None
+            wire_round = round_index
+            if ticket_signer is not None and head.get("early_gold_audits") is True:
+                epoch = head.get("work_epoch")
+                if epoch is None:
+                    challenge = early_ticket_challenge(self.genesis, anchor, round_index, head["head_hash"], actor_script)
+                else:
+                    identity = epoch["identity"]
+                    if (not historical and self._owned_work is not None and head.get("native_owned_work") is True
+                            and head.get("work_issuer_ready") is True and head.get("work_issuer") == actor_script):
+                        issuer, gateway = actor_script, self._owned_work
+                        authorization["owned_reservation"] = True
+                    else:
+                        # The accepted epoch must reserve the high request rounds
+                        # from its first lease. An old cursor can have live low rounds.
+                        scope = self.genesis, anchor, identity
+                        journal = (route_root / identity / f"{round_index}.json") if route_root is not None else None
+                        if journal is None or (scope != routed_epoch_scope and not journal.is_file()):
+                            issuer = issuer_for_request(epoch, self.genesis, identity, actor_script, round_index,
+                                                        exclude=actor_script)
+                            gateway = self._work_issuer_gateway(head["head_hash"], identity, issuer)
+                        else:
+                            wire_round, issuer, gateway = self._route_work_request(
+                                route_root, head["head_hash"], epoch, actor_script, round_index,
+                                reissuing="previous_audit_lease" in options)
+                    authorization["work_epoch"] = identity
+                    challenge = early_ticket_challenge(
+                        self.genesis, identity, wire_round, head["head_hash"], actor_script, issuer)
+                authorization["ticket_authorization"] = ticket_signer(challenge)
+            quote = self.planned_work(anchor, actor_script, wire_round, head["head_hash"],
+                                      gateway=gateway, **authorization, **options)
+            return (head["head_hash"], quote) if include_head else quote
+
+        try:
+            return read(initial_status)
+        except WorkPlanChanged:
+            raise
+        except WorkServiceUnavailable:
+            return read()
+
+    def planned_work(self, anchor, actor_script, round_index, head_hash, *, report_root=None, signature=None,
+                     stage_report=False, batch_anchor=None, engine_contract=False, genesis_audit_quotes=None,
+                     ticket_authorization=None, assigned_ticket=None, work_epoch=None, gateway=None,
+                     previous_audit_lease=None, owned_reservation=False):
+        payload = {"anchor": anchor, "actor_script": actor_script, "round": round_index, "head_hash": head_hash}
+        scope = _id(self.genesis) + _id(anchor)
+        _script(actor_script)
+        if (not isinstance(head_hash, str) or not SHA256_HEX.fullmatch(head_hash)
+                or type(round_index) is not int or not 0 <= round_index < 2**32):
+            raise ValueError("Expected an exact head and round")
+        commitment = None
+        if report_root is not None:
+            commitment = _id(report_root)
+            payload["report_root"] = report_root
+        if signature is not None:
+            if report_root is None:
+                raise ValueError("Expected the report commitment before signing")
+            payload["signature"] = signature
+        if stage_report and signature is None:
+            raise ValueError("Only a locally signed report can be staged")
+        if genesis_audit_quotes is not None:
+            if anchor != self.genesis or signature is None or stage_report or batch_anchor is not None:
+                raise ValueError("Initial audit quotes require a signed genesis-lane report")
+            payload["genesis_audit_quotes"] = genesis_audit_quotes
+        if engine_contract:
+            if commitment is not None and genesis_audit_quotes is None:
+                raise ValueError("An engine contract requires a ticket or audit lookup")
+            payload["engine_contract"] = True
+        if ticket_authorization is not None:
+            if not engine_contract or stage_report or batch_anchor is not None or commitment is not None:
+                raise ValueError("Ticket authorization requires a new engine assignment")
+            payload["ticket_authorization"] = ticket_authorization
+        if previous_audit_lease is not None:
+            _id(previous_audit_lease)
+            if ticket_authorization is None:
+                raise ValueError("Lease recovery requires a signed engine assignment")
+            payload["previous_audit_lease"] = previous_audit_lease
+        if work_epoch is not None:
+            _id(work_epoch)
+            payload["work_epoch"] = work_epoch
+        if assigned_ticket is not None:
+            if type(assigned_ticket) is not str or not 0 < len(assigned_ticket) <= MAX_GOLD_CLAIM_HEX:
+                raise ValueError("Expected a bounded signed ticket assignment")
+            canonical_hex(assigned_ticket)
+            payload["assigned_ticket"] = assigned_ticket
+        if batch_anchor is not None:
+            _id(batch_anchor)
+            if commitment is not None:
+                raise ValueError("Audit layout and report signing are distinct requests")
+            payload["batch_anchor"] = batch_anchor
+        route = "/v1/planned-report" if stage_report else "/v1/planned-work"
+        if owned_reservation:
+            if (self._owned_work is None or gateway != self._owned_work or work_epoch is None
+                    or ticket_authorization is None or assigned_ticket is not None or previous_audit_lease is not None):
+                raise ValueError("An owned Work reservation requires a new signed ticket on local Core")
+            route = "/v1/owned-work-reserve"
+        exchange = ("POST", route, "PGN_LIGHT_PLANNED_WORK_V1", payload)
+        if gateway is not None:
+            self._require_gateway(gateway)
+            response = self._exchange_at(gateway, *exchange)
+        else:
+            response, gateway = self._exchange_with_gateway(*exchange)
+
+        def invalid_quote(message):
+            return WorkConnectionError(message).at(gateway, route, 200)
+
+        quote = response.get("work")
+        if (not response["ready"] or response["head_hash"] != head_hash or type(quote) is not dict
+                or quote.get("genesis") != self.genesis or quote.get("anchor") != anchor
+                or (stage_report and response.get("report_staged") is not True)
+                or any(not isinstance(quote.get(key), str) or not DECIMAL.fullmatch(quote[key])
+                       for key in ("range", "start", "end"))
+                or not 0 <= int(quote["range"]) < 2**64 or int(quote["start"]) >= int(quote["end"])):
+            raise invalid_quote("Unexpected Gold plan observation")
+        range_bytes = struct.pack("<Q", int(quote["range"]))
+        request = _tagged_hash("PGN/TICKET-LANE-REQUEST/1", scope + range_bytes)
+        ticket = _tagged_hash("PGN/TICKET-LANE-TICKET/1", _id(request))
+        if quote.get("request_id") != request or quote.get("ticket_id") != ticket or quote.get("ticket") != _id(ticket).hex():
+            raise invalid_quote("Gold plan returned different work identities")
+        if engine_contract and any(not isinstance(quote.get(key), str) or not DECIMAL.fullmatch(quote[key])
+                                   or int(quote[key]) < 1 for key in ("target_numerator", "target_denominator")):
+            raise invalid_quote("Gold plan returned an invalid native target")
+        if owned_reservation:
+            try:
+                reference = epoch_lease_reference(quote.get("assigned_ticket"))
+            except (TypeError, ValueError) as error:
+                raise invalid_quote("Local Core returned a malformed owned Work lease") from error
+            if reference != (actor_script, work_epoch):
+                raise invalid_quote("Local Core returned a different owned Work lease")
+            if "early_audit" in quote:
+                pledge = quote["early_audit"]
+                challenger = pledge.get("challenger") if type(pledge) is dict else None
+                if (not isinstance(challenger, str) or not AUDIT_SCRIPT.fullmatch(challenger)
+                        or challenger == actor_script):
+                    raise invalid_quote("The owned Work audit requires an independent challenger")
+        if "publication_quote" in quote:
+            if not engine_contract or commitment is not None or batch_anchor is not None or stage_report:
+                raise invalid_quote("Gold publication quote did not accompany new engine work")
+            try:
+                validate_gold_publication_quote(quote["publication_quote"])
+            except ValueError as error:
+                raise invalid_quote("Malformed native Gold publication quote") from error
+        if commitment is not None:
+            intent = planned_report_intent(self.genesis, anchor, int(quote["range"]), report_root, actor_script)
+            if quote.get("report_id") != intent.report_id:
+                raise invalid_quote("Gold plan returned a different report identity")
+            if (quote.get("challenge") != intent.challenge or
+                    (signature is not None and quote.get("signature_verified") is not True)):
+                raise invalid_quote("Gold plan returned a different signed report challenge")
+        if batch_anchor is not None:
+            self._check_planned_audit_layout(quote)
+        if genesis_audit_quotes is not None:
+            expected = genesis_audit_seed(self.genesis, request, report_root, genesis_audit_quotes)
+            if quote.get("audit_seed") != expected:
+                raise invalid_quote("Gateway returned a different initial audit seed")
+            self._check_planned_audit_layout(quote, report_root)
+            quote = dict(quote, committed_report_root=report_root)
+        return quote
+
+    @staticmethod
+    def _check_planned_audit_layout(quote, signed_report_root=None):
+        from report_commitment import audit_partitions
+
+        root, seed, slots = (quote.get(key) for key in ("committed_report_root", "audit_seed", "audit_slots"))
+        if signed_report_root is None:
+            if (quote.get("batch_anchor_verified") is not True or not isinstance(root, str)
+                    or not SHA256_HEX.fullmatch(root)):
+                raise WorkConnectionError("The planned report has no authenticated batch")
+            if seed is None and slots is None:
+                return
+        else:
+            root = signed_report_root
+        if not isinstance(seed, str) or not SHA256_HEX.fullmatch(seed) or type(slots) is not list or len(slots) != 2:
+            raise WorkConnectionError("Invalid planned audit seed")
+        start, count = int(quote["start"]), int(quote["end"]) - int(quote["start"])
+        for slot, indices in zip(slots, audit_partitions(root, seed)):
+            expected = [{"index": part, "start": str(start + count * part // 100),
+                         "end": str(start + count * (part + 1) // 100)} for part in indices]
+            if slot != expected:
+                raise WorkConnectionError("Core returned different planned audit ranges")
+
+    def reconcile(self, actor, request_ids, head_hash):
+        if not SHA256_HEX.fullmatch(head_hash):
+            raise ValueError("Expected the exact head from status")
+        if not isinstance(actor, str) or not actor.isascii() or not 1 <= len(actor) <= 128:
+            raise ValueError("Expected the local mining address")
+        if (not isinstance(request_ids, list) or len(request_ids) > 8
+                or any(not isinstance(item, str) or not SHA256_HEX.fullmatch(item) for item in request_ids)
+                or len(set(request_ids)) != len(request_ids)):
+            raise ValueError("Expected at most eight distinct request IDs")
+        response = self._exchange("POST", "/v1/reconcile", "PGN_LIGHT_RECONCILE_V1",
+                                  {"actor": actor, "request_ids": request_ids, "head_hash": head_hash})
+        if response["head_hash"] != head_hash or not response["ready"]:
+            raise WorkConnectionError("Work service moved before reconciliation")
+        items = response.get("items")
+        if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+            raise WorkConnectionError("Invalid work-service reconciliation")
+        if [item.get("request_id") for item in items] != request_ids:
+            raise WorkConnectionError("Work service returned a different request list")
+        return response
+
+    def prepare_ticket(self, *, actor, reward, head_hash, head_height, miner_script, reward_script, timed_lease):
+        if not SHA256_HEX.fullmatch(head_hash):
+            raise ValueError("Expected the exact head from status")
+        for address in (actor, reward):
+            if not isinstance(address, str) or not address.isascii() or not 1 <= len(address) <= 128:
+                raise ValueError("Expected local mining and payout addresses")
+        response = self._exchange("POST", "/v1/prepare", "PGN_LIGHT_PREPARE_V1",
+                                  {"kind": "ticket", "actor": actor, "reward": reward, "head_hash": head_hash})
+        if (response.get("kind") != "ticket" or response["head_hash"] != head_hash
+                or response["head_height"] != head_height or not response["ready"]):
+            raise WorkConnectionError("Work service moved before ticket preparation")
+        return validate_ticket_challenge(response.get("proposal"), genesis=self.genesis,
+                                         anchor=head_hash, anchor_height=head_height, miner_script=miner_script,
+                                         reward_script=reward_script, timed_lease=timed_lease)
+
+    def submit_ticket(self, *, actor, reward, head_hash, head_height, intent, signature):
+        payload = dict(actor=actor, reward=reward, head_hash=head_hash,
+                       request_id=intent.request_id, signature=signature)
+        reply = self._exchange("POST", "/v1/submit-ticket", "PGN_LIGHT_TICKET_INCLUSION_V1", payload)
+        if (not reply["ready"] or reply.get("request_id") != intent.request_id or reply.get("anchor") != head_hash
+                or type(reply.get("inclusion_height")) is not int or reply["inclusion_height"] != head_height + 1
+                or reply["head_height"] < reply["inclusion_height"]
+                or not isinstance(reply.get("block"), str) or not SHA256_HEX.fullmatch(reply["block"])
+                or reply["block"] == "0" * 64):
+            raise WorkConnectionError("Work service returned a different ticket receipt")
+        return reply
+
+    def ticket_work(self, *, actor, actor_script, request_id, head_hash):
+        if (not isinstance(actor, str) or re.fullmatch(r"[A-Za-z0-9]{1,128}", actor) is None
+                or not isinstance(actor_script, str) or AUDIT_SCRIPT.fullmatch(actor_script) is None
+                or any(not isinstance(value, str) or SHA256_HEX.fullmatch(value) is None or value == "0" * 64
+                       for value in (request_id, head_hash))):
+            raise ValueError("Expected the local ticket identity and current head")
+        response = self._exchange("POST", "/v1/ticket-work", "PGN_LIGHT_TICKET_WORK_V1",
+                                  dict(actor=actor, request_id=request_id, head_hash=head_hash))
+        work = response.get("assignment")
+        if (response["head_hash"] != head_hash or not response["ready"] or type(work) is not dict
+                or work.get("state") != "assigned" or work.get("request_id") != request_id
+                or work.get("actor") != actor_script
+                or any(not isinstance(work.get(key), str) or SHA256_HEX.fullmatch(work[key]) is None
+                       or work[key] == "0" * 64 for key in ("ticket", "work_id"))
+                or any(not isinstance(work.get(key), str) or DECIMAL.fullmatch(work[key]) is None
+                       for key in ("start", "end", "target_numerator", "target_denominator"))
+                or int(work["start"]) >= int(work["end"])
+                or int(work["target_numerator"]) <= 0 or int(work["target_denominator"]) <= 0):
+            raise WorkConnectionError("Work service returned a different assigned ticket")
+        return work
+
+    def prepare_report(self, *, head_hash, request_id, ticket, report_root, miner_script):
+        if not all(isinstance(value, str) and SHA256_HEX.fullmatch(value) and value != "0" * 64
+                   for value in (head_hash, request_id, ticket, report_root)):
+            raise ValueError("Expected the exact local ticket, report commitment and chain head")
+        response = self._exchange("POST", "/v1/prepare", "PGN_LIGHT_PREPARE_V1",
+                                  {"kind": "report_commit", "head_hash": head_hash,
+                                   "request_id": request_id, "report_root": report_root})
+        if response.get("kind") != "report_commit" or response["head_hash"] != head_hash or not response["ready"]:
+            raise WorkConnectionError("Work service moved before report preparation")
+        return validate_report_challenge(response.get("proposal"), genesis=self.genesis, parent=head_hash,
+                                         request_id=request_id, ticket=ticket, report_root=report_root,
+                                         miner_script=miner_script)
+
+    def submit_report(self, *, head_hash, request_id, report_root, intent, signature):
+        payload = dict(head_hash=head_hash, request_id=request_id, report_root=report_root,
+                       report_id=intent.report_id, signature=signature)
+        inclusion = self._exchange("POST", "/v1/submit-report", "PGN_LIGHT_REPORT_INCLUSION_V1", payload)
+        if (not inclusion["ready"]
+                or any(inclusion.get(key) != payload[key] for key in ("request_id", "report_root", "report_id"))
+                or not isinstance(block := inclusion.get("block"), str)
+                or not SHA256_HEX.fullmatch(block) or block == "0" * 64):
+            raise WorkConnectionError("Work service returned a different or incomplete report receipt")
+        return inclusion
+
+    def audit_work(self, *, actor, actor_script, request_id, slot, attempt, head_hash):
+        scope = _audit_scope(actor, request_id, slot, attempt, head_hash)
+        if not isinstance(actor_script, str) or AUDIT_SCRIPT.fullmatch(actor_script) is None:
+            raise ValueError("Expected the local audit actor's script")
+        response = self._exchange("POST", "/v1/audit-work", "PGN_LIGHT_AUDIT_WORK_V1", scope)
+        work = response.get("assignment")
+        if response["head_hash"] != head_hash or not response["ready"] or type(work) is not dict:
+            raise WorkConnectionError("Anchor changed or audit assignment is unavailable")
+        if (work.get("actor") != actor_script or work.get("request_id") != request_id
+                or type(work.get("slot")) is not int or work["slot"] != slot
+                or type(work.get("attempt")) is not int or work["attempt"] != attempt
+                or any(not isinstance(work.get(key), str) or SHA256_HEX.fullmatch(work[key]) is None
+                       or work[key] == "0" * 64 for key in ("ticket", "report_root"))):
+            raise WorkConnectionError("Work service returned a different audit identity")
+        for key in ("target_numerator", "target_denominator"):
+            value = work.get(key)
+            if not isinstance(value, str) or DECIMAL.fullmatch(value) is None or value == "0":
+                raise WorkConnectionError("Invalid scientific target")
+        parts = work.get("ranges")
+        if type(parts) is not list or len(parts) != 5:
+            raise WorkConnectionError("Expected five audit partitions")
+        indices = set()
+        for part in parts:
+            if (type(part) is not dict or part.keys() != {"index", "start", "end"}
+                    or type(part["index"]) is not int or not 0 <= part["index"] < 100
+                    or part["index"] in indices
+                    or any(not isinstance(part[key], str) or DECIMAL.fullmatch(part[key]) is None
+                           for key in ("start", "end"))
+                    or int(part["start"]) >= int(part["end"])):
+                raise WorkConnectionError("Invalid audit partition")
+            indices.add(part["index"])
+        return work
+
+    def prepare_audit_commit(self, *, actor, actor_script, request_id, slot, attempt, head_hash, commitment):
+        scope = _audit_scope(actor, request_id, slot, attempt, head_hash)
+        if (not isinstance(actor_script, str) or AUDIT_SCRIPT.fullmatch(actor_script) is None
+                or not isinstance(commitment, str) or SHA256_HEX.fullmatch(commitment) is None
+                or commitment == "0" * 64):
+            raise ValueError("Expected the local audit script and computed commitment")
+        response = self._exchange("POST", "/v1/prepare", "PGN_LIGHT_PREPARE_V1",
+                                  dict(scope, kind="audit_commit", commitment=commitment))
+        proposal = response.get("proposal")
+        if (response.get("kind") != "audit_commit" or response["head_hash"] != head_hash
+                or not response["ready"] or type(proposal) is not dict
+                or proposal.get("accepted") is not False or proposal.get("available") is not True
+                or proposal.get("genesis") != self.genesis or proposal.get("parent") != head_hash
+                or proposal.get("actor") != actor_script or proposal.get("request_id") != request_id
+                or type(proposal.get("slot")) is not int or proposal["slot"] != slot
+                or type(proposal.get("attempt")) is not int or proposal["attempt"] != attempt
+                or "envelope" in proposal):
+            raise WorkConnectionError("Work service returned a different audit commitment proposal")
+        challenge = proposal.get("challenge")
+        if not isinstance(challenge, str) or not 0 < len(challenge) <= 4096 or not challenge.isascii():
+            raise WorkConnectionError("Invalid unsigned audit challenge")
+        # The native signer independently reconstructs the challenge from local work.
+        return challenge
+
+    def submit_audit_commit(self, *, actor, request_id, slot, attempt, head_hash, commitment, signature):
+        scope = _audit_scope(actor, request_id, slot, attempt, head_hash)
+        if (not isinstance(commitment, str) or SHA256_HEX.fullmatch(commitment) is None
+                or commitment == "0" * 64 or not isinstance(signature, str) or not 0 < len(signature) <= 2048):
+            raise ValueError("Expected the computed audit commitment and local signature")
+        receipt = self._exchange("POST", "/v1/submit-audit-commit", "PGN_LIGHT_AUDIT_COMMIT_STAGED_V1",
+                                 dict(scope, commitment=commitment, signature=signature))
+        if (not receipt["ready"] or receipt["head_hash"] != head_hash or receipt.get("request_id") != request_id
+                or type(receipt.get("slot")) is not int or receipt["slot"] != slot
+                or type(receipt.get("attempt")) is not int or receipt["attempt"] != attempt
+                or receipt.get("commitment") != commitment):
+            raise WorkConnectionError("Work service staged a different audit commitment")
+        return receipt
+
+    def sign_opening(self, *, actor, actor_script, request_id, slot, attempt, head_hash,
+                     action, report_root, commitment, body, sign):
+        """Sign a retained answer. Save the returned payload before staging it."""
+        scope = _audit_scope(actor, request_id, slot, attempt, head_hash)
+        if (type(body) is not bytes or not 0 < len(body) <= 65536
+                or sha256(body).hexdigest() != commitment
+                or (action == "reveal_report" and commitment != report_root)
+                or action not in ("reveal", "reveal_report")):
+            raise ValueError("Opening differs from the retained commitment")
+        payload = dict(scope, action=action, body=body.hex())
+        wanted = audit_challenge(genesis=self.genesis, parent=head_hash, request_id=request_id,
+                                 report_root=report_root, actor_script=actor_script,
+                                 action=action, slot=slot, attempt=attempt, body_hex=payload["body"])
+        expected = dict(head_hash=head_hash, request_id=request_id, actor=actor_script,
+                        action=action, slot=slot, attempt=attempt, ready=True)
+        proposed = self._exchange("POST", "/v1/prepare-opening", "PGN_LIGHT_OPENING_PREPARE_V1", payload)
+        if proposed.get("challenge") != wanted or any(type(proposed.get(key)) is not type(value)
+                or proposed[key] != value for key, value in expected.items()):
+            raise WorkConnectionError("Opening proposal differs from the retained local answer")
+        return dict(payload, signature=sign(wanted))
+
+    def stage_opening(self, payload, *, actor_script):
+        """Stage or retry already signed bytes under their exact original head."""
+        expected = {key: payload[key] for key in ("head_hash", "request_id", "action", "slot", "attempt")}
+        expected.update(actor=actor_script, ready=True)
+        receipt = self._exchange("POST", "/v1/submit-opening", "PGN_LIGHT_OPENING_STAGED_V1", payload)
+        if any(type(receipt.get(key)) is not type(value) or receipt[key] != value
+               for key, value in expected.items()):
+            raise WorkConnectionError("Work service staged a different opening")
+        return receipt

@@ -1,0 +1,27 @@
+--- accepted/epoch_issuance._reserve
++++ candidate/epoch_issuance._reserve
+@@ -7,6 +7,11 @@
+             guard()
+         if active is not None:
+             active.require_head()
++        db.execute("""CREATE TABLE IF NOT EXISTS work_retired_client_rounds (
++            epoch TEXT NOT NULL, owner TEXT NOT NULL, client_round INTEGER NOT NULL,
++            PRIMARY KEY (epoch, owner, client_round))""")
++        if db.execute("SELECT 1 FROM work_retired_client_rounds WHERE (epoch,owner,client_round)=(?,?,?)", key).fetchone():
++            raise _NoEpochRanges("work_route_retired")
+         previous = db.execute("""SELECT t.ordinal, t.proof, EXISTS (SELECT 1 FROM work_epoch_verified_ranges v
+                                  WHERE v.epoch=t.epoch AND v.ordinal=t.ordinal) FROM work_epoch_leases t
+                                  WHERE (t.epoch, t.owner, t.client_round) = (?, ?, ?)""", key).fetchone()
+@@ -89,6 +94,12 @@
+                     else:
+                         eligible = [candidate for candidate in window if candidate not in head_blocked]
+                         if not eligible:
++                            from os import environ
++                            if (previous is None and owner != self.issuer
++                                    and self.issuer == environ.get("PGN_WORK_DRAINED_ISSUER")
++                                    and active.scope.head == environ.get("PGN_WORK_DRAINED_HEAD")):
++                                db.execute("INSERT INTO work_retired_client_rounds VALUES (?,?,?)", key)
++                                raise _NoEpochRanges("work_route_retired")
+                             raise _NoEpochRanges("No issuer-owned range is available in the active Work window")
+                         ordinal = eligible[randbelow(len(eligible))]
+                 except (_NoEpochRanges, _PublishedEpochRange):

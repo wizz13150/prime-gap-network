@@ -1,0 +1,17 @@
+--- accepted/open_ticket_assignments.accept_epoch
++++ candidate/open_ticket_assignments.accept_epoch
+@@ -22,6 +22,14 @@
+         return store.issue_native(gateway._call, head["head_hash"], owner, client_round, authorization,
+                                   deadline, signer.sign, reuse_at=now, **scope)
+     except ValueError as error:
++        from epoch_issuance import _NoEpochRanges
++        if isinstance(error, _NoEpochRanges):
++            if error.args == ("work_route_retired",):
++                outcome = CoreObservationError("work_route_retired")
++                outcome.retired_work_route = dict(head_hash=head["head_hash"], work_epoch=epoch.identity,
++                                                  actor_script=owner, round=client_round, issuer=signer.script)
++                raise outcome from error
++            raise CoreObservationError("issuer_work_window_unavailable") from error
+         raise InvalidScope("The ticket does not belong to this issuer or Work epoch") from error
+     except sqlite3.Error as error:
+         raise CoreObservationError("Work epoch ticket assignments are unavailable") from error

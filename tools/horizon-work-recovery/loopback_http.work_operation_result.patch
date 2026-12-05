@@ -1,0 +1,14 @@
+--- accepted/loopback_http.work_operation_result
++++ candidate/loopback_http.work_operation_result
+@@ -11,6 +11,9 @@
+         status, error = HTTPStatus.FORBIDDEN, "actor_or_round_not_assigned"
+     except TicketPlanInactive:
+         status, error = HTTPStatus.FORBIDDEN, "ticket_plan_inactive"
+-    except CoreObservationError:
+-        status, error = HTTPStatus.SERVICE_UNAVAILABLE, "core_observation_unavailable"
++    except CoreObservationError as rejected:
++        if rejected.args == ("work_route_retired",):
++            return HTTPStatus.GONE, {"schema": "PGN_LIGHT_ERROR_V1", "error": "work_route_retired", **rejected.retired_work_route}
++        else:
++            status, error = HTTPStatus.SERVICE_UNAVAILABLE, "core_observation_unavailable"
+     return status, {"schema": "PGN_LIGHT_ERROR_V1", "error": error}

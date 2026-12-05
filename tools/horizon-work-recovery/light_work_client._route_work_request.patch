@@ -1,0 +1,31 @@
+--- accepted/light_work_client._route_work_request
++++ candidate/light_work_client._route_work_request
+@@ -28,16 +28,23 @@
+             issuer = designated(logical_round)
+             return logical_round, issuer, self._work_issuer_gateway(head_hash, epoch_id, issuer, observed)
+ 
++        retired = {}
++        for archive in route.parent.glob(f"{logical_round}.*.*.retired"):
++            parts = archive.name.split(".")
++            if len(parts) != 4 or not parts[1].isascii() or not parts[1].isdigit():
++                continue
++            number = int(parts[1])
++            if first <= number < end:
++                retired[number] = parts[2]
++        excluded = {designated(number) for number, tip in retired.items() if tip == head_hash}
+         reachable = {}
+-        preferred = designated(first)
+         for issuer, endpoint in self._work_issuers_at(head_hash, epoch_id, observed):
+-            reachable.setdefault(issuer, endpoint)
+-            if issuer == preferred:
+-                break
++            if issuer not in excluded:
++                reachable.setdefault(issuer, endpoint)
+         if reachable:
+             for number in range(first, end):
+                 issuer = designated(number)
+-                if issuer in reachable:
++                if issuer in reachable and number not in retired:
+                     route.parent.mkdir(parents=True, exist_ok=True)
+                     assigned = {**scope, "wire_round": number, "issuer": issuer}
+                     atomic_bytes(route, json.dumps(assigned, separators=(",", ":")).encode("ascii") + b"\n")

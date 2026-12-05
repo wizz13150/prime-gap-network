@@ -779,9 +779,9 @@ void SocialView::renderMiners(){
     p.ranking->horizontalHeader()->setSortIndicator(sortColumn_,sortDescending_?Qt::DescendingOrder:Qt::AscendingOrder);
     p.ranking->setRowCount(values.size());
     for(int row=0;row<values.size();++row){const auto& m=values[row];
-        for(int metric=0;metric<7;++metric){const int col=metric==6?11:metric;const auto raw=col?counter(m,col).value.value_or(QString::fromUtf8("—")):m.name;auto* item=new QTableWidgetItem(col?social::leaderboardNumber(raw):raw);if(!col){item->setData(Qt::UserRole,m.id);item->setData(AuthorIdRole,m.socialMemberId);}if(col)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setData(LeaderboardOwnRole,!m.socialMemberId.isEmpty()&&m.socialMemberId==identity_.subject);item->setData(LeaderboardRankRole,row+1);
-            QString info;if(!col)info="Miner identity: "+m.id+"\nGenesis: "+(p.leaderboardSaved?leaderboardCacheGenesis_:identity_.genesis);
-            else{const auto& source=counter(m,col).provenance;
+        for(int metric=0;metric<7;++metric){const int col=metric==6?11:metric;const auto raw=col?counter(m,col).value.value_or(QString::fromUtf8("—")):m.name;auto* item=new QTableWidgetItem(col?social::leaderboardNumber(raw):raw);if(!col){item->setData(Qt::UserRole,m.id);item->setData(AuthorIdRole,m.socialMemberId);}if(col)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setData(LeaderboardOwnRole,!m.socialMemberId.isEmpty()&&m.socialMemberId==identity_.subject);
+            item->setData(LeaderboardRankRole,row+1);
+            QString info;if(col){const auto& source=counter(m,col).provenance;
                 const bool present=bool(counter(m,col).value);
                 info=present?"Exact value: "+raw+"\n"+source.source+"\nObserved: "+stamp(source.observedUtc)+"\nGenesis: "+source.genesis:col==11?"Unavailable: "+m.largestGapReason:"Unavailable: no authenticated value supplied. No zero inferred.";}
             if(col==11&&m.largestGapMerit){
@@ -792,22 +792,24 @@ void SocialView::renderMiners(){
                 item->setData(LeaderboardMeritAbove40Role,m.largestGapMerit->above40);
                 info.prepend("Merit: "+label+"\n");
             }
-            QStringList profileLines;
-            if(col==0&&m.publicIdentity){
-                const auto& publicIdentity=*m.publicIdentity;
-                profileLines.append(QString("Signing aliases: %1%2").arg(publicIdentity.signingScripts.size())
-                                    .arg(publicIdentity.aliasesComplete?QString{}:QString("+")));
-            }
-            if(col==1&&m.validatedSearchPositions.value)profileLines={"Exact validated positions",raw};
-            if(!profileLines.isEmpty()){
+            if(col==0){
+                const auto aliases=m.publicIdentity
+                    ?QString("Signing aliases: %1%2").arg(m.publicIdentity->signingScripts.size())
+                         .arg(m.publicIdentity->aliasesComplete?QString{}:QString("+"))
+                    :QString{};
+                const auto activity=m.lastActivityHeight.value?QString("Block %1").arg(*m.lastActivityHeight.value):QString("Unavailable");
+                const auto snapshot=p.leaderboardPeriod?QString("Snapshot block %1").arg(p.leaderboardPeriod->height):QString{};
+                const QStringList profileLines{"Public profile",m.name,aliases,"Last validated activity",activity,snapshot,
+                    "Validated search",m.validatedSearchPositions.value.value_or(QString("Unavailable")),"Exact positions",
+                    "Miner identity: "+m.id,"Genesis: "+(p.leaderboardSaved?leaderboardCacheGenesis_:identity_.genesis)};
                 item->setData(LeaderboardProfileRole,profileLines);
-                info+="\n"+profileLines.join('\n');
+                info=profileLines.join('\n');
             }
-            item->setToolTip(safeTip(info));item->setData(Qt::AccessibleDescriptionRole,info);p.ranking->setItem(row,col,item);}
+            item->setData(Qt::AccessibleDescriptionRole,info);p.ranking->setItem(row,col,item);}
         for(int col=6;col<11;++col){const auto& counted=m.rosettes[col-6];const auto raw=counted.value.value_or(QString::fromUtf8("—"));auto* item=new QTableWidgetItem(raw);item->setTextAlignment(Qt::AlignCenter);item->setData(LeaderboardOwnRole,!m.socialMemberId.isEmpty()&&m.socialMemberId==identity_.subject);
           const QString scope="Recorded discoveries from validated reports; not coin payments. Unique disclosed gaps per operator; only disclosed records (V1 best list limited to100/report). Q is independent of G/S/B/R.";
           const QString info=counted.value?("Exact recorded count: "+raw+"\n"+scope+"\n"+counted.provenance.source+"\nGenesis: "+counted.provenance.genesis):("Unavailable: "+m.rosetteReasons[col-6]+"\n"+scope);
-          item->setToolTip(safeTip(info));item->setData(Qt::AccessibleDescriptionRole,info);p.ranking->setItem(row,col,item);}}
+          item->setData(Qt::AccessibleDescriptionRole,info);p.ranking->setItem(row,col,item);}}
     filter(3);static_cast<LeaderboardTable*>(p.ranking)->refreshExpandedProfile();
 }
 void SocialView::formatChat(QString tag){auto* editor=static_cast<SocialComposeEdit*>(pages_[0].draft);if(editor->isEnabled())editor->toggle(tag);}

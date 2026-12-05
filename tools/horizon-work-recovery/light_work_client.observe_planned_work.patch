@@ -1,0 +1,49 @@
+--- accepted/light_work_client.observe_planned_work
++++ candidate/light_work_client.observe_planned_work
+@@ -3,7 +3,7 @@
+                          routed_epoch_scope=None, initial_status=None, **options):
+     historical = self._owned_work is not None and "previous_audit_lease" in options
+ 
+-    def read(head=None):
++    def read(head=None, retired_issuer=None):
+         observed = None
+         if historical or head is None:
+             observed = self._status_observation(prefer_native_work=not historical)
+@@ -16,6 +16,8 @@
+                 raise WorkServiceUnavailable("The active Gold ticket plan is unavailable")
+             if plan["anchor"] != anchor:
+                 raise WorkPlanChanged("The active Gold ticket plan changed")
++        journal = None
++        issuer = None
+         authorization = {}
+         gateway = None
+         wire_round = round_index
+@@ -48,8 +50,26 @@
+                 challenge = early_ticket_challenge(
+                     self.genesis, identity, wire_round, head["head_hash"], actor_script, issuer)
+             authorization["ticket_authorization"] = ticket_signer(challenge)
+-        quote = self.planned_work(anchor, actor_script, wire_round, head["head_hash"],
+-                                  gateway=gateway, **authorization, **options)
++        try:
++            quote = self.planned_work(anchor, actor_script, wire_round, head["head_hash"],
++                                      gateway=gateway, **authorization, **options)
++        except WorkConnectionError as rejection:
++            scope = getattr(rejection, "retired_work_route", None)
++            if (journal is None or issuer is None or "previous_audit_lease" in options
++                    or scope != dict(head_hash=head["head_hash"], work_epoch=identity,
++                                     actor_script=actor_script, round=wire_round, issuer=issuer)
++                    or authorization.get("owned_reservation") or "assigned_ticket" in options):
++                raise
++            with self._work_route_lock:
++                with journal.open("rb") as source:
++                    saved = json.loads(source.read(4097))
++                if saved != dict(genesis=self.genesis, epoch=identity, owner=actor_script,
++                                 logical_round=round_index, wire_round=wire_round, issuer=issuer):
++                    raise ValueError("The Work route changed during issuer recovery") from rejection
++                journal.replace(journal.with_name(f"{round_index}.{wire_round}.{head['head_hash']}.retired"))
++            if retired_issuer is not None:
++                raise
++            return read(head, retired_issuer=issuer)
+         return (head["head_hash"], quote) if include_head else quote
+ 
+     try:
