@@ -2,6 +2,9 @@
 #include "ui/component_versions_dialog.h"
 #include "wallet/installed_core_binding.h"
 #include "update/component_catalog.h"
+#ifdef Q_OS_WIN
+#include <algorithm>
+#endif
 #include <QSignalBlocker>
 #include <QDateTime>
 #include <QCryptographicHash>
@@ -90,7 +93,24 @@ static QJsonObject inspectResolvedLocalComponentVersions(const ComponentVersions
  QJsonArray rows;
  for(const auto& id:ids){QJsonObject observed{{"id",id},{"state","unidentified"},{"version",QJsonValue{}},{"reason",reason}};const auto root=context.codeRoots.value(id);if(!root.isEmpty()&&declarations.contains(id)){
    const auto declaration=declarations.value(id).toObject();
+#ifdef Q_OS_WIN
+   if(mode==ComponentInventory::Files){
+    const QDir package(QFileInfo(context.manifestPath).absolutePath());
+    const QMap<QString,QString> prefixes{{"core","Core"},{"gpu","EngineRuntime"},{"cpu","EngineRuntime/cpu"}};
+    const auto prefix=prefixes.value(id);
+    auto inventoryRoot=root;
+    if(!prefix.isEmpty()&&root==codeDirectory(package.filePath(prefix))){
+     const auto paths=declaration.value("files").toArray();
+     const auto packageRelative=std::all_of(paths.begin(),paths.end(),[&prefix](const QJsonValue& item){
+      return item.toObject().value("path").toString().startsWith(prefix+'/');
+     });
+     if(packageRelative)inventoryRoot=package.absolutePath();
+    }
+    observed=pgn::update::inspectComponent(inventoryRoot,declaration,context.primaryPrograms.value(id));
+   }
+#else
    if(mode==ComponentInventory::Files)observed=pgn::update::inspectComponent(root,declaration,context.primaryPrograms.value(id));
+#endif
    else {
     const auto program=QFileInfo(context.primaryPrograms.value(id));
     const auto version=declaration.value("version").toString();
