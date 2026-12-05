@@ -29,7 +29,7 @@ Select either image to view it at full resolution. These captures show Horizon d
 
 ## Gold testnet beta
 
-[Beta release](https://github.com/wizz13150/prime-gap-network/releases/tag/horizon-gold-testnet-components) · [Tester guide](docs/TESTING.md)
+[Beta release](https://github.com/wizz13150/prime-gap-network/releases/tag/horizon-gold-testnet-42cb3b161536136a-components) · [Tester guide](docs/TESTING.md)
 
 The release page lists the current Windows x64 and Ubuntu 24.04 x64 packages and their SHA-256 checksums.
 

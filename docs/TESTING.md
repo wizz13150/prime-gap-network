@@ -1,6 +1,6 @@
 # Horizon Gold testnet tester guide
 
-Download the complete Gold testnet build for your operating system from [Horizon releases](https://github.com/wizz13150/prime-gap-network/releases/tag/horizon-gold-testnet-components), then extract the complete folder.
+Download the complete Gold testnet build for your operating system from [Horizon releases](https://github.com/wizz13150/prime-gap-network/releases/tag/horizon-gold-testnet-42cb3b161536136a-components), then extract the complete folder.
 
 - On Windows, launch `PGN-Horizon/PGN-Horizon.exe`.
 - On Ubuntu, run `./launch-horizon.sh` from the extracted `PGN-Horizon` folder. To compile from source, follow [BUILDING.md](BUILDING.md).
