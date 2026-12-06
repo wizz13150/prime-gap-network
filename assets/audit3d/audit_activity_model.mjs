@@ -42,6 +42,25 @@ export function liveAuditMarkers(atlas, activity) {
  return markers;
 }
 
+// Merge presentation leases into the matching native ticket, once per request.
+// The overlay may move a nonterminal marker between pending and checking;
+// it cannot replace a native verdict or promote that marker to passed.
+export function auditRailMarkers(atlas, activity) {
+ const markers = new Map((atlas?.details ?? []).map(row => [row.request, row]));
+ if (!matchesAtlasActivityAnchor(atlas, activity)) return [...markers.values()];
+ for (const live of liveAuditMarkers({...atlas, details:[]}, activity)) {
+  const native = markers.get(live.request);
+  if (!native) { markers.set(live.request, live); continue; }
+  if (native.start !== live.start || native.end !== live.end) continue;
+  if ((native.stage === 'pending_audits' || native.stage === 'audits_assigned') &&
+      (live.stage === 'pending_audits' || live.stage === 'audits_assigned'))
+   markers.set(live.request, {...native, stage:live.stage});
+ }
+ for (const marker of verifiedLandingMarkers(atlas, activity))
+  if (!markers.has(marker.request)) markers.set(marker.request, marker);
+ return [...markers.values()];
+}
+
 export function verifiedLandingMarkers(atlas,activity){
  if(atlas?.details_truncated!==true||activity?.schema!=='PGN_AUDIT_ACTIVITY_V1'
     ||!matchesAtlasActivityAnchor(atlas,activity))return [];

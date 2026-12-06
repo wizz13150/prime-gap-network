@@ -1,4 +1,4 @@
-import {liveAuditMarkers,matchesAtlasActivityAnchor,verifiedLandingMarkers} from './audit_activity_model.mjs';
+import {auditRailMarkers,matchesAtlasActivityAnchor} from './audit_activity_model.mjs';
 // The verified native Atlas owns ranges, zoom and selection. This renderer
 // shares its coordinate space with the articulated scene; no mock table/data.
 const rail=document.querySelector('#atlas-rail'),actor=document.querySelector('#actor'),NS='http://www.w3.org/2000/svg';
@@ -6,8 +6,8 @@ const states=['assigned','pending_audits','audits_assigned','audits_passed','aud
 const colors=['#70badb','#e6bd64','#ba9aee','#63dfb3','#f37b7e'];
 const titles=['Assigned','Awaiting audits','Audits assigned','Audits passed','Failed'];
 let atlas=null,jobs=[],previewGeneration=0;
-let verifiedActivity=null,supplemental=[];
-let movingLayer=null,renderedViewport=null,pressed=null,panFrame=0,panSequence=0,pendingMoves=[];
+let verifiedActivity=null,markers=[];
+let movingLayer=null,axisLayer=null,renderedViewport=null,pressed=null,panFrame=0,panSequence=0,pendingMoves=[];
 const send=value=>window.chrome?.webview?.postMessage(JSON.stringify({event:'atlas',...value}));
 const U=1n<<40n;
 function bit(n){if(n<=0n)return 0n;let k=BigInt(n.toString(2).length-1),base=1n<<k;return k*U+(n-base)*U/base}
@@ -49,10 +49,12 @@ function reprojectPan(){
  const base=renderedViewport,view=visualViewport(),width=rail.clientWidth;
  if(base.bitScale!==view.bitScale){redraw(view);return}
  const shift=unit(base.start,view)*width,scale=unit(base.end,view)-unit(base.start,view);
- // Preserve the verified SVG. A single horizontal transform follows the
- // pointer each frame while Core prepares the new range after release.
+ // Preserve the verified SVG. A single horizontal transform moves the marks with the
+ // pointer each frame while Core prepares the new range after release. Graduations
+ // keep their place on screen and only their values follow the range.
  if(shift||scale!==1)movingLayer.setAttribute('transform','translate('+shift+' 0) scale('+scale+' 1)');
  else movingLayer.removeAttribute('transform');
+ drawAxis(view,width);
 }
 function schedulePan(){
  if(panFrame)return;
@@ -61,7 +63,7 @@ function schedulePan(){
  });
 }
 function lanes(){return states.filter(s=>atlas.totals[s]?.tickets>0||
- supplemental.some(row=>row.stage===s)||s==='audits_assigned'||s==='audits_passed')}
+ markers.some(row=>row.stage===s)||s==='audits_assigned'||s==='audits_passed')}
 function y(state){const list=lanes();return 4+(Math.max(0,list.indexOf(state))+.5)*27/list.length}
 function make(name,attrs,parent){const n=document.createElementNS(NS,name);for(const[k,v]of Object.entries(attrs))n.setAttribute(k,String(v));parent?.append(n);return n}
 function label(n){const s=n.toString();return '≈ '+s[0]+'.'+s.slice(1,5)+' × 10^'+(s.length-1).toString()}
@@ -71,62 +73,85 @@ function ticketLabel(n){
  return '#'+((n-BigInt(origin))/BigInt(width)+1n).toString();
 }
 function redraw(view=atlas&&visualViewport()){
- rail.replaceChildren();movingLayer=null;if(!atlas||!atlas.start||!atlas.end||!rail.clientWidth)return;renderedViewport=view;
- supplemental=[...liveAuditMarkers(atlas,verifiedActivity),...verifiedLandingMarkers(atlas,verifiedActivity)];
+ rail.replaceChildren();movingLayer=axisLayer=null;if(!atlas||!atlas.start||!atlas.end||!rail.clientWidth)return;renderedViewport=view;
+ markers=auditRailMarkers(atlas,verifiedActivity);
  const width=rail.clientWidth,svg=make('svg',{width:'100%',height:'100%',viewBox:`0 0 ${width} 58`},rail);
  for(const state of lanes())make('path',{d:`M0 ${y(state)}H${width}`,stroke:'#23424a','stroke-width':1},svg);
- movingLayer=make('g',{},svg);
- // Bins describe coverage, not unique ticket identities. Their state color
- // stays opaque across the whole rail; the detailed-page cutoff must never
- // look like a disappearance or loss of validation. Bin clicks inspect their exact ticket candidates; only the wheel changes zoom.
- if(atlas.details_truncated)for(let i=0;i<atlas.bins.length;i++){
-  const bin=atlas.bins[i],x=unit((BigInt(bin.start)+BigInt(bin.end))/2n,view)*width;
-  for(let s=0;s<states.length;s++)if(BigInt(bin.stages?.[states[s]]?.positions??0)>0n){
-   const node=make('circle',{cx:x,cy:y(states[s]),r:2.5,fill:colors[s],'data-bin':i,'data-stage':states[s]},movingLayer);node.style.cursor='pointer';
-  }
+ axisLayer=make('g',{},svg);movingLayer=make('g',{},svg);
+ // Core details at most 100 tickets. Beyond that the whole rail shows bins, so one
+ // picture never mixes two kinds of marks. Bins describe coverage, not unique ticket
+ // identities. Bin clicks inspect their exact ticket candidates; only the wheel changes zoom.
+ const binned=atlas.details_truncated&&atlas.bins?.length>0,marks=new Map();
+ const middle=({start,end})=>(BigInt(start)+BigInt(end))/2n,place=n=>unit(n,view)*width;
+ const mark=(x,stage,data)=>{
+  const key=stage+x.toFixed(2);
+  if(!marks.has(key))marks.set(key,{x,stage,data:{...data,'data-stage':stage}});
+ };
+ if(binned)atlas.bins.forEach((bin,i)=>{
+  for(const state of states)if(BigInt(bin.stages?.[state]?.positions??0)>0n)mark(place(middle(bin)),state,{'data-bin':i});
+ });
+ const identity=item=>({'data-request':item.request,'data-ticket-number':ticketLabel(BigInt(item.start)).slice(1)});
+ // Bins already hold every detailed ticket; only the live overlay is added to them.
+ const detailed=new Set(binned?atlas.details:[]);
+ for(const item of markers){
+  if(detailed.has(item))continue;
+  const n=middle(item),bin=binned&&atlas.bins.find(bin=>BigInt(bin.start)<=n&&n<BigInt(bin.end));
+  mark(place(bin?middle(bin):n),item.stage,identity(item));
  }
- for(const item of [...(atlas.details??[]),...supplemental]){const x=unit((BigInt(item.start)+BigInt(item.end))/2n,view)*width;if(x<0||x>width)continue;
-  const s=states.indexOf(item.stage),selected=item.request===atlas.selected;
-  const node=make('circle',{cx:x,cy:y(item.stage),r:selected?4.1:3.2,fill:colors[s]??colors[0],stroke:selected?'#f4fff9':'none','stroke-width':1.4,'data-request':item.request,'data-stage':item.stage,'data-ticket-number':ticketLabel(BigInt(item.start)).slice(1)},movingLayer);
+ // One size for every mark, small enough that two neighbours never merge.
+ let gap=Infinity;
+ for(const state of states){
+  const line=[...marks.values()].filter(({x,stage})=>stage===state&&x>=0&&x<=width).map(({x})=>x).sort((p,q)=>p-q);
+  for(let i=1;i<line.length;i++)gap=Math.min(gap,line[i]-line[i-1]);
+ }
+ const radius=clamp(gap*.42,1,3.2);
+ const draw=(x,stage,data,attributes)=>{
+  const node=make('circle',{cx:x,cy:y(stage),r:radius,fill:colors[states.indexOf(stage)]??colors[0],...attributes,...data},movingLayer);
   node.style.cursor='pointer';
- }
+ };
+ for(const {x,stage,data} of marks.values())draw(x,stage,data,{});
+ const selected=markers.find(item=>item.request===atlas.selected);
+ if(selected)draw(place(middle(selected)),selected.stage,{...identity(selected),'data-stage':selected.stage},{r:4.1,stroke:'#f4fff9','stroke-width':1.4});
+ reprojectPan();
+ rail.dataset.detailCount=String(atlas.details?.length??0);rail.dataset.totalVisible=String(atlas.visible_assignments??0);
+}
+function drawAxis(view,width){
+ axisLayer.replaceChildren();
  const {start:a,end:b,bitScale}=view;
  const firstTicket=ticketLabel(a),lastTicket=ticketLabel(b-1n);
  if(bitScale){const lo=a.toString(2).length-1,hi=(b-1n).toString(2).length-1;
   const spacing=Math.max(1,Math.ceil((hi-lo+1)*32/width));
   let nextLabelX=0;
   for(let k=lo;k<=hi;k++){const n=(1n<<BigInt(k))<a?a:1n<<BigInt(k),x=unit(n,view)*width;
-   make('path',{d:`M${x} 0V31`,stroke:'#27505a','stroke-width':.6},movingLayer);
+   make('path',{d:`M${x} 0V31`,stroke:'#27505a','stroke-width':.6},axisLayer);
    if((k-lo)%spacing)continue;
    const caption=(k+1)+'b',minSpacing=caption.length*7+3;
    const labelX=Math.max(0,Math.min(x,width-minSpacing));
    if(labelX<nextLabelX)continue;
    nextLabelX=labelX+minSpacing;
-   const text=make('text',{x:labelX,y:42,'text-anchor':'start',class:'atlas-axis'},movingLayer);
+   const text=make('text',{x:labelX,y:42,'text-anchor':'start',class:'atlas-axis'},axisLayer);
    text.textContent=caption;
    make('title',{},text).textContent=label(n)+' '+ticketLabel(n);
   }
-  if(firstTicket)make('text',{x:0,y:55,class:'atlas-axis','data-ticket-tick':firstTicket},movingLayer).textContent=firstTicket;
-  if(lastTicket&&lastTicket!==firstTicket)make('text',{x:width,y:55,'text-anchor':'end',class:'atlas-axis','data-ticket-tick':lastTicket},movingLayer).textContent=lastTicket;
+  if(firstTicket)make('text',{x:0,y:55,class:'atlas-axis','data-ticket-tick':firstTicket},axisLayer).textContent=firstTicket;
+  if(lastTicket&&lastTicket!==firstTicket)make('text',{x:width,y:55,'text-anchor':'end',class:'atlas-axis','data-ticket-tick':lastTicket},axisLayer).textContent=lastTicket;
  }else{
   const divisions=width>=480?4:width>=240?2:1;
   const oneTicket=firstTicket&&firstTicket===lastTicket;
-  if(oneTicket)make('text',{x:width/2,y:37,'text-anchor':'middle',class:'atlas-axis','data-ticket-tick':firstTicket},movingLayer).textContent=firstTicket;
+  if(oneTicket)make('text',{x:width/2,y:37,'text-anchor':'middle',class:'atlas-axis','data-ticket-tick':firstTicket},axisLayer).textContent=firstTicket;
   let previousTicket='';
   for(let i=0;i<=divisions;i++){
    const x=width*i/divisions,n=a+(b-a)*BigInt(i)/BigInt(divisions),s=n.toString();
    const anchor=i===0?'start':i===divisions?'end':'middle';
    const ticket=i===divisions?lastTicket:ticketLabel(n);
-   make('path',{d:`M${x} 0V32`,stroke:'#27505a','stroke-width':.6},movingLayer);
+   make('path',{d:`M${x} 0V32`,stroke:'#27505a','stroke-width':.6},axisLayer);
    if(!oneTicket&&ticket&&ticket!==previousTicket&&(i===divisions||ticket!==lastTicket))
-    make('text',{x,y:37,'text-anchor':anchor,class:'atlas-axis','data-ticket-tick':ticket},movingLayer).textContent=ticket;
+    make('text',{x,y:37,'text-anchor':anchor,class:'atlas-axis','data-ticket-tick':ticket},axisLayer).textContent=ticket;
    previousTicket=ticket;
-   const text=make('text',{x,y:firstTicket?55:45,'text-anchor':anchor,class:'atlas-axis'},movingLayer);
+   const text=make('text',{x,y:firstTicket?55:45,'text-anchor':anchor,class:'atlas-axis'},axisLayer);
    text.textContent='≈ '+s[0]+'.'+s.slice(1,5)+' × 10';make('tspan',{'baseline-shift':'super','font-size':8},text).textContent=String(s.length-1);
   }
  }
- reprojectPan();
- rail.dataset.detailCount=String(atlas.details?.length??0);rail.dataset.totalVisible=String(atlas.visible_assignments??0);
 }
 function endpoints(value){
  if(value?.__atlas){
@@ -150,8 +175,7 @@ function endpoints(value){
 const apply=window.pgnAuditApply,project=window.pgnAuditProject,oldPreview=window.pgnAuditPreview;
 window.pgnAuditLandingMarker=job=>{
  if(!matchesAtlasActivityAnchor(atlas,verifiedActivity))return undefined;
- return atlas.details?.find(row=>row.request===job?.request)
-  ??supplemental.find(row=>row.request===job?.request);
+ return markers.find(row=>row.request===job?.request);
 };
 window.pgnAuditApply=value=>{
  jobs=[...(value.view?.audits??[]),...(value.view?.live_audits?.rows??[])];
@@ -179,6 +203,8 @@ const suspend=window.pgnAuditSuspend;window.pgnAuditSuspend=()=>{previewGenerati
 new ResizeObserver(()=>{redraw();if(atlas)project(endpoints({}))}).observe(rail);
 rail.style.cursor='grab';
 rail.style.touchAction='none';
+rail.style.userSelect='none';
+rail.onselectstart=event=>event.preventDefault();
 rail.oncontextmenu=event=>event.preventDefault();
 rail.onpointerdown=event=>{
  if(pressed||!atlas||(event.button!==0&&event.button!==2)||!rail.clientWidth)return;
