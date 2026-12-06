@@ -107,8 +107,9 @@ private:
         const Int a=std::max(bounds->first,origin),b=std::min(bounds->second,limit);
         if(b<=a)return;
         if(!recenter&&!first_.isEmpty()&&a>=first()&&b<=last())return;
-        const Int margin=std::max(Int(1),Int((b-a)/20));
-        viewport(a-margin,b+margin);
+        // Clip here: viewport() keeps the width, so a margin past the first ticket would end up on the right.
+        const Int margin=std::max(Int(1),Int((b-a)/100));
+        viewport(std::max(origin,Int(a-margin)),std::min(limit,Int(b+margin)));
         requestSoon();
     }
     struct Scope{QString start,end;int bins;};
