@@ -104,6 +104,7 @@ public:
   tabs_->addTab(sendPage,"Send");
   auto* receivePage=new QWidget;auto* receiveBox=new QVBoxLayout(receivePage);auto* receiveRow=new QHBoxLayout;label_=new QLineEdit;label_->setPlaceholderText("Optional address label");auto* generate=new QPushButton("Create receiving address");receiveRow->addWidget(label_,1);receiveRow->addWidget(generate);receiveBox->addLayout(receiveRow);auto* addressRow=new QHBoxLayout;address_=new QLineEdit;address_->setReadOnly(true);address_->setPlaceholderText("Select an address below, or create one");auto* copy=new QPushButton("Copy address");addressRow->addWidget(address_,1);addressRow->addWidget(copy);receiveBox->addLayout(addressRow);
   generate_=generate;
+  receivePage_=receivePage;
   addresses_=table({"Label","Receiving address","Received · "+unit_});receiveBox->addWidget(addresses_,1);tabs_->addTab(receivePage,"Receive");
   auto* historyPage=new QWidget;auto* historyBox=new QVBoxLayout(historyPage);historyBox->setContentsMargins(0,0,0,0);historyStatus_=new QLabel("Latest wallet entries · newest first · dates in local time");historyStatus_->setObjectName("pgn-wallet-history-status");historyBox->addWidget(historyStatus_);transactions_=table({"Date · local","Type","Address","Amount · "+unit_,"Confirmations"});transactions_->setObjectName("pgn-wallet-transactions");historyBox->addWidget(transactions_,1);tabs_->addTab(historyPage,"History");box->addWidget(tabs_,1);
   connect(tabs_,&QTabWidget::currentChanged,this,[this](int){refreshWallet();});
@@ -128,6 +129,10 @@ public:
   connect(send_,&QPushButton::clicked,this,[this]{reviewPayment();});clock_.setInterval(5000);connect(&clock_,&QTimer::timeout,this,[this]{if(isVisible())refreshWallet();});clock_.start();
  }
  int pageCount()const{return tabs_->count();}
+ void showReceivingSetup(){
+  tabs_->setCurrentWidget(receivePage_);
+  generate_->setFocus(Qt::OtherFocusReason);
+ }
  void selectProvider(WalletAccountRequest request,std::function<bool()> ready,bool light){
   request_=std::move(request);
   ready_=std::move(ready);
@@ -217,7 +222,7 @@ private:
    weak->send_->setEnabled(false);weak->request_("sendtoaddress",{recipient,amount},[weak,provider](QJsonValue result,QString failure){if(!weak||weak->providerGeneration_!=provider)return;weak->send_->setEnabled(weak->available_>0);if(!failure.isEmpty())return weak->showError(failure);QMessageBox::information(weak,"Payment submitted","Transaction: "+result.toString());weak->refreshWallet();});
   });
  }
- WalletAccountRequest request_;std::function<bool()> ready_;const QString unit_;bool light_{};QLabel *account_{},*historyStatus_{};QLabel* balances_[3]{};QTabWidget* tabs_{};QLineEdit *recipient_{},*amount_{},*label_{},*address_{};QPushButton *send_{},*retry_{},*unlock_{},*lock_{},*generate_{};QTableWidget *addresses_{},*transactions_{};QTimer clock_;int pending_{};quint64 refreshGeneration_{},providerGeneration_{};qint64 available_{};
+ WalletAccountRequest request_;std::function<bool()> ready_;const QString unit_;bool light_{};QLabel *account_{},*historyStatus_{};QLabel* balances_[3]{};QTabWidget* tabs_{};QWidget* receivePage_{};QLineEdit *recipient_{},*amount_{},*label_{},*address_{};QPushButton *send_{},*retry_{},*unlock_{},*lock_{},*generate_{};QTableWidget *addresses_{},*transactions_{};QTimer clock_;int pending_{};quint64 refreshGeneration_{},providerGeneration_{};qint64 available_{};
 };
 class WalletCoreView final : public QWidget {
 public:
@@ -282,7 +287,7 @@ public:
      const auto error=!selection.error.isEmpty()?selection.error:base.isEmpty()?pgn::wallet::publishWalletSetup(runtime_->runtimeDirectory(),selection):pgn::wallet::stageWalletSetupChange(runtime_->runtimeDirectory(),selection,base);
      setupOpen_=false;management_->finishSetup(error);if(!error.isEmpty()){status_->setText(error);return;}presentSetup();
      setProperty("pgn_wallet_setup_required",false);
-     if(base.isEmpty())runtime_->launch();
+     if(base.isEmpty())launchCore();
      else status_->setText("Folder change saved. Pause mining and audits, then shut down PGN Core normally. The selection applies only after the owned Core has stopped and Horizon starts again.");
     });
     verification->setFuture(QtConcurrent::run([root,testnet]{return pgn::wallet::readCoreBundle(root,testnet?QString("test"):QString("main"));}));
@@ -363,6 +368,7 @@ public:
        (state==pgn::wallet::CoreLinkState::Ready&&runtime_->displayWalletReady()&&!runtime_->walletManager()->busy()));
   };
   runtime_->onObservation=[this,observe=std::move(observe)](const auto& anchor){
+   setProperty("pgn_chain_size_bytes",anchor?runtime_->property("pgn_chain_size_bytes"):QVariant{});
    if(anchor&&goldStatus_.observe(*anchor))networkDone_.clear();
    if(observe)observe(anchor);
    refreshBlockStorage(anchor);
@@ -384,21 +390,24 @@ public:
     auto* discovery=new QFutureWatcher<pgn::wallet::ExistingWalletDiscovery>(this);
     connect(discovery,&QFutureWatcher<pgn::wallet::ExistingWalletDiscovery>::finished,this,[this,discovery,presentSetup,walletPages]{
      const auto result=discovery->result();discovery->deleteLater();setupOpen_=false;management_->setEnabled(true);
-     if(QFileInfo::exists(runtime_->runtimeDirectory()+"/wallet-core.json")){presentSetup();runtime_->launch();return;}
+     if(QFileInfo::exists(runtime_->runtimeDirectory()+"/wallet-core.json")){presentSetup();launchCore();return;}
      if(!result.found){management_->finishSetup(result.notice);status_->setText(result.notice.isEmpty()?QString("No existing wallet found. Create a wallet below, or open an existing Core folder."):result.notice);return;}
      const auto error=pgn::wallet::publishWalletSetup(runtime_->runtimeDirectory(),result.setup);
      management_->finishSetup(error);if(!error.isEmpty()){status_->setText(error);return;}
-     presentSetup();setProperty("pgn_wallet_setup_required",false);walletPages->setCurrentIndex(0);status_->setText(result.notice);runtime_->launch();
+     presentSetup();setProperty("pgn_wallet_setup_required",false);walletPages->setCurrentIndex(0);status_->setText(result.notice);launchCore();
     });
     const auto bundleRoot=pgn::wallet::managedCoreBundleRoot(root,QCoreApplication::applicationDirPath());
     discovery->setFuture(QtConcurrent::run([bundleRoot,testnet]{return pgn::wallet::prepareDefaultExistingWallet(bundleRoot,testnet?QString("test"):QString("main"));}));
    });
   }
-  else QTimer::singleShot(0,runtime_,[this]{runtime_->launch();});
+  else QTimer::singleShot(0,runtime_,[this]{launchCore();});
  }
  ~WalletCoreView() override = default;
  void setOpenUpdates(std::function<void()> open){openUpdates_=std::move(open);}
+ void setCoreClosing(bool closing){coreClosing_=closing;}
 private:
+ void launchCore(){if(!coreClosing_)runtime_->launch();}
+ bool coreClosing_{};
  void updateAccountAvailability(){
   accountPanel_->setEnabled(protectedAccountSelected_||
       (runtime_->displayWalletReady()&&!runtime_->walletManager()->busy()));
@@ -477,6 +486,23 @@ QWidget* createLightWalletAccountView(WalletAccountRequest request,NetworkMetric
  QTimer::singleShot(0,panel,[panel]{panel->refreshWallet();});
  return panel;
 }
+bool showProtectedWalletReceive(QWidget* widget){
+ if(!widget)return false;
+ if(auto* panel=dynamic_cast<WalletAccountPanel*>(widget)){
+  panel->showReceivingSetup();
+  return true;
+ }
+ auto* picker=widget->findChild<QComboBox*>("pgn-wallet-account-picker");
+ auto* panel=dynamic_cast<WalletAccountPanel*>(widget->findChild<QWidget*>("pgn-wallet-account"));
+ if(!picker||!panel)return false;
+ const auto protectedIndex=picker->findText("Protected wallet");
+ if(protectedIndex<0)return false;
+ if(auto* tabs=widget->findChild<QTabWidget*>("pgn-wallet-subtabs"))tabs->setCurrentIndex(0);
+ if(auto* pages=widget->findChild<QStackedWidget*>("pgn-wallet-pages"))pages->setCurrentIndex(0);
+ picker->setCurrentIndex(protectedIndex);
+ panel->showReceivingSetup();
+ return true;
+}
 void bindWalletUpdates(QWidget* widget,std::function<void()> open){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->setOpenUpdates(std::move(open));}
 void readWalletTicketPage(QWidget* widget,int offset,std::function<void(QJsonObject,QString)> consume){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->networkRuntime()->readTicketPage(offset,std::move(consume));else consume({},"Wallet network view unavailable");}
 void readWalletTicketDetails(QWidget* widget,const QString& id,std::function<void(QJsonObject,QString)> consume){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->networkRuntime()->readTicketDetails(id,std::move(consume));else consume({},"Wallet network view unavailable");}
@@ -544,8 +570,7 @@ QJsonArray walletCoreRpcDiagnosticHistory(QWidget* widget){
  if(auto* view=dynamic_cast<WalletCoreView*>(widget))return view->networkRuntime()->diagnosticRpcHistory();
  return {};
 }
-void stopWalletCoreForUpdate(QWidget* widget,std::function<void(QString)> done){
- auto* view=dynamic_cast<WalletCoreView*>(widget);if(!view){done("Wallet runtime is unavailable");return;}
+static void stopVerifiedWalletCore(WalletCoreView* view,std::function<void(QString)> done,const QString& timeoutMessage){
  const QPointer<pgn::wallet::CoreRuntime> core(view->networkRuntime());
  core->suspendRecoveryForMaintenance();
  if(core->startPending()){done("Core startup or ownership recovery is still in progress");return;}
@@ -557,10 +582,43 @@ void stopWalletCoreForUpdate(QWidget* widget,std::function<void(QString)> done){
   // Restore after this std::function returns, so its captures stay alive.
   QTimer::singleShot(0,core.data(),[core,previous,done]{if(core)core->onStopped=previous;if(previous)previous();done({});});
  };
- QObject::connect(timer,&QTimer::timeout,core.data(),[core,timer,settled,previous,done]{
-  if(*settled)return;*settled=true;timer->deleteLater();if(core)core->onStopped=previous;done("Core did not confirm a graceful shutdown; update was held");
+ QObject::connect(timer,&QTimer::timeout,core.data(),[core,timer,settled,previous,done,timeoutMessage]{
+  if(*settled)return;*settled=true;timer->deleteLater();if(core)core->onStopped=previous;done(timeoutMessage);
  });
  timer->start(30000);core->stop();
+}
+void stopWalletCoreForUpdate(QWidget* widget,std::function<void(QString)> done){
+ auto* view=dynamic_cast<WalletCoreView*>(widget);if(!view){done("Wallet runtime is unavailable");return;}
+ stopVerifiedWalletCore(view,std::move(done),QStringLiteral("Core did not confirm a graceful shutdown; update was held"));
+}
+void stopWalletCoreForClose(QWidget* widget,std::function<void(QString)> done){
+ auto* view=dynamic_cast<WalletCoreView*>(widget);if(!view){done("Wallet runtime is unavailable");return;}
+ view->setCoreClosing(true);
+ auto* core=view->networkRuntime();
+ auto* timer=new QTimer(view);
+ timer->setInterval(100);
+ QElapsedTimer wait;
+ wait.start();
+ const auto finish=[view,done=std::move(done)](QString error){
+  if(!error.isEmpty())view->setCoreClosing(false);
+  done(error);
+ };
+ // Let an existing launch finish ownership verification. Cancelling it here
+ // could discard the only route to a detached Core before it is identified.
+ const auto check=[view,core,timer,wait,finish]{
+  if(!timer->isActive())return;
+  if(core->startPending()||(core->processId()&&!core->connected())){
+   if(wait.elapsed()<30000)return;
+   timer->stop();timer->deleteLater();
+   finish(QStringLiteral("Core startup or ownership verification has not finished. Horizon is still open. Retry closing once Core is ready."));
+   return;
+  }
+  timer->stop();timer->deleteLater();
+  stopVerifiedWalletCore(view,finish,QStringLiteral("Core did not confirm a graceful shutdown. Horizon is still open. Retry closing once Core is ready."));
+ };
+ QObject::connect(timer,&QTimer::timeout,view,check);
+ timer->start();
+ QTimer::singleShot(0,timer,check);
 }
 void readWalletSigningIdentity(QWidget* widget,const QString& address,std::function<void(QJsonValue,QString)> consume){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->networkRuntime()->serviceWalletRequest("getaddressinfo",{address},std::move(consume));else consume({},"Wallet signing identity unavailable");}
 void requestWalletAudit(QWidget* widget,const QString& method,const QJsonArray& params,std::function<void(QJsonValue,QString)> consume){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->networkRuntime()->auditRequest(method,params,std::move(consume));else consume({},"Wallet audit view unavailable");}

@@ -719,7 +719,7 @@ target_link_libraries(pgn-canvas-smoke PRIVATE pgn-mining-ui)
 add_test(NAME canvas-smoke COMMAND pgn-canvas-smoke)
 set_tests_properties(canvas-smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_executable(PGN-Horizon WIN32 src/app/main.cpp src/mining/native_bridge.cpp src/mining/cpu_controller_client.cpp assets/pgn.qrc)
-set(PGN_GOLD_TESTNET_GENESIS "2a3185e952adac47d6b3859f89ebf5972bfa12ff62a5944f1d61659e2ae1d62b"
+set(PGN_GOLD_TESTNET_GENESIS "7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b"
     CACHE STRING "Gold-only testnet genesis supported by this Horizon build")
 string(LENGTH "${PGN_GOLD_TESTNET_GENESIS}" gold_testnet_genesis_length)
 if(NOT gold_testnet_genesis_length EQUAL 64 OR NOT PGN_GOLD_TESTNET_GENESIS MATCHES "^[0-9a-f]+$"
