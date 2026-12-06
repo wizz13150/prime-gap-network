@@ -114,11 +114,15 @@ public:
         QJsonObject payload;
         QString operation;
         if (method == "getnewaddress") operation = "create";
-        else if (method == "miningIdentity" && args.isEmpty() && !m_paired) operation = "identity";
+        else if (method == "miningIdentity" && args.isEmpty()) operation = "identity";
         else if (method == "socialIdentity" && args.isEmpty()) operation = "social_identity";
         else if (method == "signSocial" && args.size() == 2) {
             operation = "sign_social";
             payload = {{"script", args.at(0)}, {"message_hex", args.at(1)}};
+        }
+        else if ((method == "signPublicName" || method == "signProfileBinding") && args.size() == 3) {
+            operation = method == "signProfileBinding" ? "sign_profile_binding" : "sign_public_name";
+            payload = {{"script", args.at(0)}, {"side", args.at(1)}, {"certificate", args.at(2)}};
         }
         else if (method == "quotePayment" && args.size() == 2) {
             operation = "quote";
@@ -198,7 +202,8 @@ private:
                 reply(error.isEmpty() ? accountResult(method, result) : QJsonValue{}, error);
         } else if (m_action) {
             auto reply = std::exchange(m_action, {});
-            if (operation == "social_identity" || operation == "sign_social") {
+            if (operation == "social_identity" || operation == "sign_social" || operation == "sign_public_name" ||
+                operation == "sign_profile_binding") {
                 reply(error.isEmpty() ? QJsonValue(result) : QJsonValue{}, error);
             } else {
                 const auto key = (operation == "create" || operation == "identity") ? "address"

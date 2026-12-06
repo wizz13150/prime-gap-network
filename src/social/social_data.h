@@ -128,7 +128,7 @@ inline std::optional<RecordedGapMerit> decodeRecordedGapMerit(const QJsonValue& 
     const RecordedGapMerit result{text.toULongLong(),above40.toBool()};
     return validRecordedGapMerit(result,gap)?std::optional{result}:std::nullopt;
 }
-struct Miner { QString id, name; Counter acceptedGold, validatedAudits; Activity lastActivity;QString socialMemberId;Counter ticketsReported,ticketsValidated,validatedSearchPositions,lastActivityHeight;std::optional<PublicIdentity> publicIdentity;std::array<Counter,5> rosettes;std::array<QString,5> rosetteReasons;Counter largestRecordedGap;QString largestGapReason;std::optional<RecordedGapMerit> largestGapMerit; };
+struct Miner { QString id, name; Counter acceptedGold, validatedAudits; Activity lastActivity;QString socialMemberId;Counter ticketsReported,ticketsValidated,validatedSearchPositions,lastActivityHeight;std::optional<PublicIdentity> publicIdentity;std::array<Counter,5> rosettes;std::array<QString,5> rosetteReasons;Counter largestRecordedGap;QString largestGapReason;std::optional<RecordedGapMerit> largestGapMerit;QString profileScript; };
 struct ReadRequest { Section section; Identity identity; Window window{Window::AllTime}; QString cursor; int limit{100};QString channel; };
 struct SendAvailability {bool allowed{};QString reason;};
 struct ConnectionSummary {QString networkLabel;int connectedPeers{};};
@@ -136,7 +136,7 @@ struct SendRequest {Identity identity;QString channel,requestId,bbcode;};
 enum class SendOutcome {Accepted,Posted,Rejected,Uncertain};
 struct SendResult {Identity identity;QString channel,requestId;SendOutcome outcome{SendOutcome::Uncertain};QString messageId,reason;};
 struct LeaderboardPeriod {
-    QString anchor;qint64 height{-1};std::optional<qint64> utcStart;qint64 total{-1};
+    QString anchor;qint64 height{-1};std::optional<qint64> utcStart;qint64 total{-1};QString profileRevision;
     bool operator==(const LeaderboardPeriod&)const=default;
 };
 inline bool validLeaderboardPeriod(const LeaderboardPeriod& p,Window window){

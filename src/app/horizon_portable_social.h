@@ -40,7 +40,36 @@ public:
     void prepareExisting()
     {
         if (configured() || changing_) return;
-        createOrImport({},[](QByteArray,QString){},false);
+        const QFileInfo directory(storage_.absolutePath());
+        if (directory.isSymLink() || (directory.exists() &&
+                (!directory.isDir() || !directory.isReadable()))) return;
+        const auto suffix = QFileInfo(vault(QString(32,'0'))).suffix();
+        const auto candidates = storage_.entryInfoList({QStringLiteral("*.") + suffix},
+                                                        QDir::Files | QDir::Hidden | QDir::System);
+        if (candidates.isEmpty()) {
+            createOrImport({},[](QByteArray,QString){},false);
+            return;
+        }
+        // An older installation can retain the vault while losing its selector.
+        // Recover only an unambiguous vault and verify it through the signer.
+        if (candidates.size()!=1 || !candidates.first().isFile() || candidates.first().isSymLink()) return;
+        const auto slot = candidates.first().completeBaseName();
+        if (!validSlot(slot)) return;
+        changing_ = true;
+        run("--profile-script",slot,{},[this,slot](QByteArray script,QString error) {
+            changing_ = false;
+            if (!error.isEmpty() || !script.startsWith("0014") ||
+                !social::hexField(QString::fromLatin1(script),44)) return;
+            QSettings settings(selectionFile(),QSettings::IniFormat);
+            const auto prior = settings.value("selected").toString();
+            settings.setValue("selected",slot);
+            if (prior!=slot) settings.setValue("active",false);
+            settings.sync();
+            if (settings.status()!=QSettings::NoError) return;
+            selected_ = slot;
+            active_ = settings.value("active",false).toBool();
+            if (changed) changed();
+        });
     }
 
     void readIdentity(IdentityReply done)
@@ -95,10 +124,25 @@ public:
             });
     }
 
-    void copyCode(Reply done)
+    void copyCode(Reply done, bool share=false)
     {
         if (!configured()) { done({},QStringLiteral("Create or import a portable profile first.")); return; }
-        run("--profile-export",selected_,genesis_.toLatin1()+'\n',std::move(done));
+        const auto slot = selected_;
+        run("--profile-export",slot,genesis_.toLatin1()+'\n',[this,slot,share,done](QByteArray code,QString error) {
+            if (slot!=selected_) { done({},QStringLiteral("The portable profile changed.")); return; }
+            if (share && !active_ && error.isEmpty() && code.startsWith("PGN-PROFILE-1-")) {
+                QSettings settings(selectionFile(),QSettings::IniFormat);
+                settings.setValue("active",true);
+                settings.sync();
+                if (settings.status()!=QSettings::NoError) {
+                    done({},QStringLiteral("Could not activate this portable profile."));
+                    return;
+                }
+                active_=true;
+                if(changed)changed();
+            }
+            done(std::move(code),std::move(error));
+        });
     }
 
     void sign(const social::Identity& identity, const QString& address, QByteArray message, Reply done)
@@ -118,6 +162,16 @@ public:
             done({},QStringLiteral("The name consent does not match the selected profile.")); return;
         }
         run("--profile-sign-name",selected_,genesis_.toLatin1()+"\nsocial\n"+certificate+'\n',std::move(done));
+    }
+
+    void signBinding(const social::Identity& identity, const QByteArray& certificate, Reply done)
+    {
+        if (binding().isEmpty() || identity.genesis!=genesis_ || certificate.isEmpty() || certificate.size()>24576 ||
+            certificate.contains('\n') || certificate.contains('\r')) {
+            done({},QStringLiteral("The activity consent does not match the selected profile."));
+            return;
+        }
+        run("--profile-sign-binding",selected_,genesis_.toLatin1()+"\nsocial\n"+certificate+'\n',std::move(done));
     }
 
 private:

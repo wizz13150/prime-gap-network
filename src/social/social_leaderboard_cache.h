@@ -1,4 +1,5 @@
 #pragma once
+#include "social/social_leaderboard.h"
 #include "social/social_data.h"
 #include <QDir>
 #include <QFile>
@@ -13,7 +14,8 @@
 namespace pgn::social {
 namespace leaderboard_cache {
 inline constexpr qint64 maxBytes = 512 * 1024;
-inline constexpr auto schema = "PGN_PUBLIC_LEADERBOARD_CACHE_V1";
+inline constexpr auto legacySchema = "PGN_PUBLIC_LEADERBOARD_CACHE_V1";
+inline constexpr auto schema = "PGN_PUBLIC_LEADERBOARD_CACHE_V2";
 inline constexpr std::array<std::pair<const char*, Counter Miner::*>,6> counters{{
     {"audits", &Miner::validatedAudits}, {"reported", &Miner::ticketsReported},
     {"validated", &Miner::ticketsValidated}, {"positions", &Miner::validatedSearchPositions},
@@ -37,9 +39,17 @@ inline QJsonObject read(const QString& filename)
     return QJsonDocument::fromJson(bytes).object();
 }
 
-// Store only the first page of the already validated public table. Wallet
-// identity, aliases, roles, pagination and signing metadata are excluded.
-inline void save(const QString& directory, const QString& genesis, const Snapshot& view)
+// The display label is public. This cache carries no account permissions.
+inline QString rowName(const QString& id, const QString& name)
+{
+    const auto suffix = publicIdentityDisplayName(id, " ").sliced(1);
+    if (name.size() <= 80 && name.endsWith(suffix) &&
+        publicLabel(name.first(name.size() - suffix.size()))) return name;
+    return publicIdentityDisplayName(id);
+}
+
+inline void save(const QString& directory, const QString& genesis, const Snapshot& view,
+                 qint64 revision = QDateTime::currentMSecsSinceEpoch())
 {
     const auto filename = path(directory, genesis, view.window);
     if (filename.isEmpty() || view.identity.genesis != genesis || !view.authenticated ||
@@ -48,7 +58,8 @@ inline void save(const QString& directory, const QString& genesis, const Snapsho
     QJsonArray rows, available;
     for (const auto window : view.leaderboardWindows) available.append(leaderboardPeriodName(window));
     for (const auto& miner : view.miners) {
-        QJsonObject row{{"id", miner.id}, {"name", publicIdentityDisplayName(miner.id)}, {"largest_gap_reason", miner.largestGapReason}};
+        QJsonObject row{{"id", miner.id}, {"name", rowName(miner.id, miner.name)}, {"largest_gap_reason", miner.largestGapReason}};
+        if(!miner.profileScript.isEmpty())row.insert("profile_script",miner.profileScript);
         for (const auto& [key, member] : counters)
             if ((miner.*member).value) row.insert(key, *(miner.*member).value);
         if (miner.largestGapMerit) {
@@ -66,17 +77,18 @@ inline void save(const QString& directory, const QString& genesis, const Snapsho
     const auto observed = view.observedUtc.toMSecsSinceEpoch();
     QJsonObject data{{"schema", schema}, {"genesis", genesis}, {"period", leaderboardPeriodName(view.window)},
                      {"anchor", period.anchor}, {"height", period.height}, {"total", period.total},
-                     {"observed_ms", observed}, {"rows", rows}, {"windows", available},
+                     {"observed_ms", observed}, {"revision", revision}, {"rows", rows}, {"windows", available},
                      {"largest_gap", view.largestGapSupported}};
     if (period.utcStart) data.insert("utc_start", *period.utcStart);
+    if (!period.profileRevision.isEmpty()) data.insert("profile_revision",period.profileRevision);
     const auto bytes = QJsonDocument(data).toJson(QJsonDocument::Compact);
     if (bytes.size() > maxBytes || !QDir().mkpath(QFileInfo(filename).absolutePath())) return;
     QLockFile lock(filename + ".lock");
     if (!lock.tryLock(250)) return;
     const auto prior = read(filename);
     const auto priorObserved = prior.value("observed_ms").toInteger();
-    if (prior.value("schema") == schema && priorObserved > observed &&
-        priorObserved <= QDateTime::currentMSecsSinceEpoch()) return;
+    if (prior.value("schema") == schema && priorObserved <= QDateTime::currentMSecsSinceEpoch() &&
+        (priorObserved > observed || (priorObserved == observed && prior.value("revision").toInteger() > revision))) return;
     QSaveFile file(filename);
     if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size()) file.commit();
 }
@@ -89,12 +101,15 @@ inline std::optional<Snapshot> load(const QString& directory, const QString& gen
     const auto data = read(filename);
     const auto observed = data.value("observed_ms").toInteger(-1);
     const auto rows = data.value("rows");
-    if (data.value("schema") != schema || data.value("genesis") != genesis ||
+    const bool named = data.value("schema") == schema;
+    if ((!named && data.value("schema") != legacySchema) || data.value("genesis") != genesis ||
         data.value("period") != leaderboardPeriodName(window) || observed <= 0 ||
         observed > now.toMSecsSinceEpoch() || !rows.isArray() || rows.toArray().size() > 100) return {};
     LeaderboardPeriod period{data.value("anchor").toString(), data.value("height").toInteger(-1), {},
                              data.value("total").toInteger(-1)};
     if (data.contains("utc_start")) period.utcStart = data.value("utc_start").toInteger(-1);
+    period.profileRevision = data.value("profile_revision").toString();
+    if(!period.profileRevision.isEmpty()&&!QRegularExpression("^[0-9a-f]{64}$").match(period.profileRevision).hasMatch())return {};
     if (!validLeaderboardPeriod(period, window) || period.total < rows.toArray().size()) return {};
     if (period.utcStart) {
         const auto wall = now.toSecsSinceEpoch();
@@ -122,7 +137,10 @@ inline std::optional<Snapshot> load(const QString& directory, const QString& gen
         Miner miner;
         miner.id = row.value("id").toString();
         if (!QRegularExpression("^[0-9a-f]{64}$").match(miner.id).hasMatch()) return {};
-        miner.name = publicIdentityDisplayName(miner.id);
+        miner.name = named ? rowName(miner.id, row.value("name").toString()) : publicIdentityDisplayName(miner.id);
+        miner.profileScript = row.value("profile_script").toString();
+        if(!miner.profileScript.isEmpty()&&(!QRegularExpression("^0014[0-9a-f]{40}$").match(miner.profileScript).hasMatch()||
+           period.profileRevision.isEmpty()||activityProfileId(miner.profileScript)!=miner.id))return {};
         miner.largestGapReason = row.value("largest_gap_reason").toString().left(256);
         for (const auto& [key, member] : counters) {
             const auto value = row.value(key);

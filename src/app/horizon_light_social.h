@@ -1,6 +1,8 @@
 #pragma once
 
 #include "app/horizon_light_status.h"
+#include "app/horizon_portable_social.h"
+#include "app/horizon_profile_activity.h"
 #include "social/social_core_service.h"
 #include "social/social_display_resolver.h"
 #include "social/social_leaderboard.h"
@@ -51,7 +53,8 @@ inline void bindLightSocial(ui::SocialView* view, HorizonLightStatus* gateway,
                             ui::WalletAccountRequest wallet,
                             const QString& programRoot, const QString& state, const QString& storage,
                             const QString& genesis, const std::shared_ptr<QPointer<social::CoreSocialService>>& connection,
-                            const std::shared_ptr<QPointer<social::NativeDisplayResolver>>& display) {
+                            const std::shared_ptr<QPointer<social::NativeDisplayResolver>>& display,
+                            PortableSocialProfile* portable) {
     if (!gateway || !wallet) return;
     const auto signer = QDir(programRoot).filePath(QStringLiteral("EngineRuntime/light/pgn-light-key-provider"
 #ifdef Q_OS_WIN
@@ -67,19 +70,32 @@ inline void bindLightSocial(ui::SocialView* view, HorizonLightStatus* gateway,
     ));
     const QPointer<ui::SocialView> owned(view);
     const QPointer<HorizonLightStatus> endpoint(gateway);
+    auto activeSlot=std::make_shared<QString>();
+    auto loading=std::make_shared<bool>(false);
     auto* timer = new QTimer(view);
     timer->setInterval(3000);
-    QObject::connect(timer, &QTimer::timeout, timer, [owned, endpoint, connection, display, wallet, storage, genesis, signer, vault, timer] {
-        if (!owned || !endpoint || *connection || !QFileInfo(vault).isFile()) return;
-        wallet("socialIdentity", {}, [owned, endpoint, connection, display, wallet, storage, genesis, signer, timer](QJsonValue response, QString error) {
-            if (!owned || !endpoint || *connection || !error.isEmpty()) return;
+    QObject::connect(timer, &QTimer::timeout, timer, [owned,endpoint,connection,display,wallet,storage,genesis,signer,vault,activeSlot,loading,portable] {
+        const auto slot=portable?portable->binding():QString{};
+        if (!owned || !endpoint || *loading || (*connection&&*activeSlot==slot) ||
+            (slot.isEmpty()&&!QFileInfo(vault).isFile())) return;
+        *loading=true;
+        const auto attach=[owned,endpoint,connection,display,wallet,storage,genesis,signer,activeSlot,loading,portable,slot](QJsonValue response,QString error) {
+            *loading=false;
+            if (!owned || !endpoint || (portable&&portable->binding()!=slot) || !error.isEmpty()) return;
             const auto identity = response.toObject();
             const auto address = identity.value("address").toString(), script = identity.value("script").toString();
             if (!address.startsWith("tpgn") || !script.startsWith("0014") || !social::hexField(script, 44)) return;
             social::CoreSocialContext context{{genesis, script}, address,
                 QString::fromLatin1(QUuid::createUuid().toRfc4122().toHex()), "global", "PGN Testnet"};
             social::CoreSocialCrypto crypto;
-            crypto.sign = [wallet, genesis, script, address](QByteArray message, auto done) {
+            crypto.sign = [wallet,genesis,script,address,portable,slot](QByteArray message, auto done) {
+                if (!slot.isEmpty()) {
+                    if (portable->binding()!=slot) { done({},"The portable profile changed."); return; }
+                    portable->sign({genesis,script},address,std::move(message),[done](QByteArray proof,QString error) {
+                        done(QString::fromLatin1(proof),std::move(error));
+                    });
+                    return;
+                }
                 const auto invalid = social::signingRequestError({genesis, script, address}, message);
                 if (!invalid.isEmpty()) { done({}, invalid); return; }
                 wallet("signSocial", {script, QString::fromLatin1(message.toHex())}, [done](QJsonValue value, QString error) {
@@ -96,23 +112,72 @@ inline void bindLightSocial(ui::SocialView* view, HorizonLightStatus* gateway,
                     call == social::CoreSocialCall::ReadEvents ? "getsocialevents" : "getsocialpeers";
                 endpoint->readSocial(method, args, std::move(done));
             };
+            if (*connection) {
+                (*connection)->stop();
+                (*connection)->deleteLater();
+            }
             auto* service = new social::CoreSocialService(std::move(context), std::move(crypto), std::move(rpc),
                 QDir(storage).filePath("social/" + genesis + '/' + script + "/outbox.json"), owned);
             *connection = service;
+            *activeSlot=slot;
             social::PublicDisplayRpc names = [endpoint](QString method, QJsonArray args, auto done) {
                 if (!endpoint) { done({}, QStringLiteral("Verified Social names are unavailable")); return; }
                 endpoint->readSocial(method, args, std::move(done));
             };
-            *display = new social::NativeDisplayResolver(std::move(names), service->identity(), service);
+            *display = new social::NativeDisplayResolver(names, service->identity(), service);
+            if (!slot.isEmpty()) {
+                auto* binding = new ProfileActivityBinding(portable,service->identity(),std::move(names),
+                    [wallet](QString actor,QByteArray consent,auto done) {
+                        wallet("signProfileBinding",{actor,"operator",QString::fromUtf8(consent)},
+                               [done](QJsonValue value,QString error) {
+                            done(value.toObject()["signature"].toString(),std::move(error));
+                        });
+                    },service);
+                const QPointer<ProfileActivityBinding> weak(binding);
+                auto* refresh = new QTimer(binding);
+                refresh->setInterval(5000);
+                QObject::connect(refresh,&QTimer::timeout,binding,[weak,wallet] {
+                    if(!weak)return;
+                    const auto address=weak->property("pgn_activity_address").toString();
+                    if(!address.isEmpty()){weak->ensure(address,weak->property("pgn_activity_script").toString());return;}
+                    wallet("socialIdentity",{},[weak](QJsonValue value,QString error) {
+                        if(!weak||!error.isEmpty())return;
+                        const auto native=value.toObject();
+                        const auto address=native["address"].toString(), actor=native["script"].toString();
+                        if(!social::displayAddress(QJsonValue(address))||!social::displayScript(actor))return;
+                        weak->setProperty("pgn_activity_address",address);
+                        weak->setProperty("pgn_activity_script",actor);
+                        weak->ensure(address,actor);
+                    });
+                });
+                refresh->start();
+            }
+            (*display)->restoreChatNames();
             service->leaderboard = [endpoint](social::ReadRequest request, social::Services::Reply done) {
-                QJsonArray args;
-                if (!endpoint || !social::leaderboardArguments(request, args)) {
+                QJsonArray profileArgs, legacyArgs;
+                const bool validProfile = social::leaderboardArguments(request, profileArgs, true);
+                const bool validLegacy = social::leaderboardArguments(request, legacyArgs);
+                if (!endpoint || (!validProfile && !validLegacy)) {
                     done({}, QStringLiteral("Choose a valid leaderboard page"));
                     return;
                 }
-                endpoint->readSocial("getpgnleaderboard", args, [request, done](QJsonValue value, QString error) {
+                const auto readLegacy = [endpoint, request, legacyArgs, done] {
+                    if (!endpoint) { done({}, QStringLiteral("Verified Gold Social connection is unavailable")); return; }
+                    endpoint->readSocial("getpgnleaderboard", legacyArgs, [request, done](QJsonValue value, QString error) {
+                        social::Snapshot view;
+                        if (error.isEmpty()) error = social::decodeLeaderboard(request, value.toObject(), view);
+                        done(std::move(view), error);
+                    });
+                };
+                if (!validProfile) { readLegacy(); return; }
+                endpoint->readSocial("getpgnprofileleaderboard", profileArgs,
+                        [request, done, readLegacy, validLegacy](QJsonValue value, QString error) {
+                    if (validLegacy && error == HorizonLightStatus::profileLeaderboardUnavailable) {
+                        readLegacy();
+                        return;
+                    }
                     social::Snapshot view;
-                    if (error.isEmpty()) error = social::decodeLeaderboard(request, value.toObject(), view);
+                    if (error.isEmpty()) error = social::decodeLeaderboard(request, value.toObject(), view, true);
                     done(std::move(view), error);
                 });
             };
@@ -120,9 +185,12 @@ inline void bindLightSocial(ui::SocialView* view, HorizonLightStatus* gateway,
             service->diagnostic = [owned](QString error) { if (owned) owned->setProperty("pgn_social_service_error", error); };
             owned->setProperty("pgn_social_identity", QJsonObject{{"genesis", genesis}, {"script", script}});
             owned->setIdentity(service->identity());
-            timer->stop();
             service->start();
+        };
+        if (!slot.isEmpty())portable->readIdentity([attach](QJsonObject identity,QString error) {
+            attach(std::move(identity),std::move(error));
         });
+        else wallet("socialIdentity",{},attach);
     });
     timer->start();
 }

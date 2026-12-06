@@ -47,6 +47,29 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
                                len(set(args[0])) == len(args[0]))
         elif method == "getblockhash":
             allowed = len(args) == 1 and _uint(args[0], 1 << 31)
+        elif method == "getpgnparticipants":
+            allowed = (len(args) == 3 and _uint(args[0], 1) and _uint(args[1], 2) and
+                       args[0:2] == [0, 1] and type(args[2]) is str and
+                       re.fullmatch(r"[A-Za-z0-9]{8,90}", args[2]) is not None)
+        elif method == "getpgnprofilebinding":
+            allowed = len(args) == 1 and _hash(args[0])
+        elif method == "submitsocialdisplaylink":
+            allowed = (1 <= len(args) <= 2 and type(args[0]) is str and
+                       64 <= len(args[0].encode("utf-8", "surrogatepass")) <= 24576)
+            if allowed and len(args) == 2:
+                opening = args[1]
+                allowed = (type(opening) is dict and set(opening) == {"name_b64", "salt"} and
+                           type(opening["name_b64"]) is str and
+                           re.fullmatch(r"[A-Za-z0-9+/]{1,384}={0,2}", opening["name_b64"]) is not None and
+                           _hash(opening["salt"]))
+        elif method == "getpgnprofileleaderboard":
+            allowed = (2 <= len(args) <= 6 and _uint(args[0], 1 << 53) and
+                       _uint(args[1], 101) and args[1] > 0 and
+                       (len(args) < 3 or args[2] is None or _hash(args[2])) and
+                       (len(args) < 4 or type(args[3]) is str and len(args[3]) <= 16) and
+                       (len(args) < 5 or args[4] is None or _uint(args[4], 1 << 53)) and
+                       (len(args) < 6 or _hash(args[5])) and
+                       (args[0] == 0 or len(args) == 6 and _hash(args[2])))
         elif method == "getpgnleaderboard":
             allowed = (2 <= len(args) <= 5 and _uint(args[0], 1 << 53) and
                        _uint(args[1], 101) and args[1] > 0 and
@@ -59,6 +82,15 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
         result = self._call(method, args)
         matching = (_hash(result) if method == "getblockhash" else
                     type(result) is dict and result.get("genesis") == self.genesis)
+        if matching and method == "getpgnparticipants":
+            matching = result.get("bestblockhash") == head["head_hash"]
+        if matching and method == "getpgnprofilebinding":
+            matching = (result.get("operator_id") == args[0] and
+                        result.get("bestblockhash") == head["head_hash"])
+        if matching and method == "getpgnprofileleaderboard":
+            anchor = args[2] if len(args) >= 3 and args[2] else head["head_hash"]
+            matching = (result.get("bestblockhash") == anchor and
+                        _hash(result.get("profile_revision")))
         _wire(matching, "native Gold Social response")
         self._ready_head(head["head_hash"], "Gold Social")
         return {"schema": "PGN_LIGHT_SOCIAL_V1", **head, "result": result}

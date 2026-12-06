@@ -13,13 +13,15 @@ struct NameLinkPacket {
 };
 inline QString linkHash(const QByteArray& value){return QString::fromLatin1(QCryptographicHash::hash(value,QCryptographicHash::Sha256).toHex());}
 inline bool linkObjectKeys(const QJsonObject& object,const QStringList& expected){auto actual=object.keys(),sorted=expected;std::sort(actual.begin(),actual.end());std::sort(sorted.begin(),sorted.end());return actual==sorted;}
-inline QString decodeNameLinkPacket(const QByteArray& source,const QString& genesis,NameLinkPacket& out){
+inline const QString activityProfileScope = QStringLiteral("credit_verified_activity_to_profile");
+inline QString decodeNameLinkPacket(const QByteArray& source,const QString& genesis,NameLinkPacket& out,
+                                   const QString& scope=QStringLiteral("display_link_for_script_history")){
  if(!QRegularExpression("^[0-9a-f]{64}$").match(genesis).hasMatch())return "A verified network context is required.";
  if(source.size()>24576||source.isEmpty())return "The consent packet exceeds the existing Social envelope limit.";
  QJsonParseError error;const auto document=QJsonDocument::fromJson(source,&error);if(error.error!=QJsonParseError::NoError||!document.isObject())return "A canonical public consent packet is required.";
  const auto certificate=document.object();if(canonical(certificate)!=source||!linkObjectKeys(certificate,{"statement","social_proof","operator_proof","authorizer_script","authorization_proof"})||!certificate.value("statement").isObject())return "The consent packet has unexpected fields or encoding.";
  const auto statement=certificate.value("statement").toObject();
- if(!linkObjectKeys(statement,{"v","genesis","origin","scope","action","social_script","operator_script","operator_id","anchor_hash","anchor_height","previous_link","nonce"})||statement.value("v").toInt()!=2||statement.value("genesis").toString()!=genesis||statement.value("origin").toString()!="pgn-social://"+genesis||statement.value("scope").toString()!="display_link_for_script_history")return "The consent belongs to another version, network or purpose.";
+ if(!linkObjectKeys(statement,{"v","genesis","origin","scope","action","social_script","operator_script","operator_id","anchor_hash","anchor_height","previous_link","nonce"})||statement.value("v").toInt()!=2||statement.value("genesis").toString()!=genesis||statement.value("origin").toString()!="pgn-social://"+genesis||statement.value("scope").toString()!=scope)return "The consent belongs to another version, network or purpose.";
  const auto hex=[](const QString& value,int length){return value.size()==length&&QRegularExpression("^[0-9a-f]+$").match(value).hasMatch();};
  const auto script=[&](const QString& value){return hex(value,44)&&value.startsWith("0014");};
  const auto s=statement.value("social_script").toString(),k=statement.value("operator_script").toString();const auto action=statement.value("action").toString();

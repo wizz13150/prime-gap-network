@@ -8,7 +8,7 @@ namespace pgn::social {
 // The label grants no role, and neither another link nor a withdrawal is replaced.
 class AutomaticPublicName final:public QObject {
  PublicDisplayRpc rpc_;Identity identity_;NameLinkFlow flow_;NameLinkPacketStore store_;
- QElapsedTimer clock_;QString address_,native_,settled_;QByteArray saved_;
+ QElapsedTimer clock_;QString address_,native_,settled_,publicProfileName_;QByteArray saved_;
  bool busy_{},queued_{};qint64 nextAttempt_{};quint64 attempt_{};
  void finish(QString state,QString detail={}){
   busy_=false;nextAttempt_=clock_.elapsed()+60000;
@@ -38,7 +38,7 @@ class AutomaticPublicName final:public QObject {
  void flowChanged(){
   if(!busy_)return;
   const auto packet=flow_.packet();
-  if(!packet.isEmpty()&&packet!=saved_){const auto error=store_.save(packet);if(!error.isEmpty()){finish("unavailable",error);return;}saved_=packet;}
+  if(!packet.isEmpty()&&packet!=saved_){const auto error=store_.save(packet,flow_.intent().nameOpening);if(!error.isEmpty()){finish("unavailable",error);return;}saved_=packet;}
   if(queued_)return;queued_=true;
   QTimer::singleShot(0,this,[this]{queued_=false;drive();});
  }
@@ -57,14 +57,21 @@ class AutomaticPublicName final:public QObject {
     weak->settled_=weak->address_;weak->finish(row["state"]=="linked"?QString("existing"):QString("withdrawn"));return;
    }
    if(row["state"]!="unlinked"){weak->finish("unavailable","The existing association is preserved.");return;}
-   QByteArray saved;const auto invalid=weak->store_.load(saved);
+   QByteArray saved;QJsonObject opening;
+   const auto invalid=weak->store_.load(saved,&opening);
    if(!invalid.isEmpty()){weak->finish("unavailable",invalid);return;}
    if(!saved.isEmpty()){
     NameLinkPacket packet;const auto error=decodeNameLinkPacket(saved,weak->identity_.genesis,packet);
     if(!error.isEmpty()||packet.action!="bind"||packet.socialScript!=weak->identity_.subject||packet.nativeScript!=weak->native_||packet.previous!=QString(64,'0')){weak->finish("unavailable","A different saved name association is preserved.");return;}
+    if((!weak->publicProfileName_.isEmpty()&&opening.isEmpty())||
+       (!opening.isEmpty()&&nameOpeningLabel(packet.statement,opening)!=weak->publicProfileName_)){
+     weak->finish("unavailable","The saved association belongs to another public profile.");return;
+    }
+   }else if(!weak->publicProfileName_.isEmpty()){
+    opening=newNameOpening(weak->publicProfileName_);
    }
    weak->saved_=saved;
-   weak->flow_.setIntent({weak->identity_,weak->identity_.subject,weak->native_,"bind",QString(64,'0')});
+   weak->flow_.setIntent({weak->identity_,weak->identity_.subject,weak->native_,"bind",QString(64,'0'),std::move(opening)});
    if(saved.isEmpty())weak->flow_.prepare();else weak->flow_.importPacket(saved);
   });
  }
@@ -73,6 +80,12 @@ public:
  AutomaticPublicName(PublicDisplayRpc rpc,NameLinkServices services,Identity identity,QString recovery,QObject* parent=nullptr):
   QObject(parent),rpc_(std::move(rpc)),identity_(std::move(identity)),flow_(std::move(services)),store_(std::move(recovery),identity_){
   clock_.start();flow_.changed=[this]{flowChanged();};
+ }
+ void setPublicProfileName(QString name){
+  if(publicProfileName_==name)return;
+  publicProfileName_=std::move(name);
+  ++attempt_;busy_=false;nextAttempt_=0;
+  flow_.setIntent({});
  }
  void ensure(const QString& configuredAddress){
   if(configuredAddress.isEmpty()||configuredAddress.size()>160||!identity_.valid()||busy_||settled_==configuredAddress||clock_.elapsed()<nextAttempt_)return;

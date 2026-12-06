@@ -1,6 +1,7 @@
 #include "ui/social_view.h"
 #include "social/social_numbers.h"
 #include "social/social_leaderboard_cache.h"
+#include <utility>
 #include <QThreadPool>
 #include "ui/render/horizon_coin_navigation.h"
 #include "ui/render/horizon_workspace_style.h"
@@ -122,6 +123,11 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             auto* title=text("Leaderboard");title->setObjectName("pgn-social-ranking-title");auto* titleRow=new QHBoxLayout;titleRow->setSpacing(12);titleRow->addWidget(title);titleRow->addStretch();titleRow->addWidget(p.windowInfo);cap->addLayout(titleRow);
             p.search->setPlaceholderText("Search loaded miners");p.search->setMaximumWidth(330);p.search->setMinimumWidth(230);tools->setStretchFactor(p.search,0);tools->insertStretch(1,1);p.refresh->setMinimumHeight(32);
             p.search->addAction(SocialIcon(SocialGlyph::Search,QColor("#536f72")),QLineEdit::LeadingPosition);p.refresh->setIcon(SocialIcon(SocialGlyph::Refresh,QColor("#f1fbf7")));p.refresh->setIconSize({17,17});
+            p.refresh->setText({});p.refresh->setToolTip("Refresh leaderboard");p.refresh->setAccessibleName("Refresh leaderboard");
+            p.refresh->setFixedSize(36,36);p.refresh->setStyleSheet("QPushButton{padding:0;}QPushButton:focus{padding:0;}");
+            auto* me=new QPushButton("Me");me->setObjectName("pgn-social-me");me->setAccessibleName("Go to my miner");
+            me->setToolTip("Go to my miner");me->setFixedSize(36,36);me->setStyleSheet(p.refresh->styleSheet());tools->addWidget(me);
+            connect(me,&QPushButton::clicked,this,&SocialView::jumpToOwnLeaderboardRow);
             cap->addLayout(tools);browseBox->addWidget(toolbar);
         }else browseBox->addLayout(tools);
         p.dataSlot=i==3?new LeaderboardStack:new QStackedWidget;p.dataSlot->setObjectName(QString("pgn-social-data-slot-%1").arg(i));
@@ -231,7 +237,6 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
     connect(tabs_,&QTabWidget::currentChanged,this,[this](int i){
         updateStatus();
         if(!pages_[i].loaded || (i==3 && pages_[i].leaderboardSaved))read(i);
-        else if(i==3)refreshLeaderboardNames();
     });
     for(int i=0;i<2;++i){const int page=i==0?0:3;auto* shortcut=new QShortcut(QKeySequence(QString("Ctrl+%1").arg(i+1)),this);shortcut->setContext(Qt::WidgetWithChildrenShortcut);connect(shortcut,&QShortcut::activated,this,[this,page]{selectSection(static_cast<social::Section>(page));});}
     auto* save=new QShortcut(QKeySequence::Save,this);save->setContext(Qt::WidgetWithChildrenShortcut);connect(save,&QShortcut::activated,this,[this]{saveDrafts();});
@@ -354,7 +359,9 @@ void SocialView::setIdentity(social::Identity identity){
     leaderboardWindows_.clear();
     leaderboardWarmTimer_.stop();
     ++leaderboardIdentityGeneration_;
+    ++leaderboardJumpGeneration_;
     ++leaderboardNameGeneration_;
+    ++leaderboardNameEpoch_;
     leaderboardNamesInFlight_=false;
     leaderboardWarmInFlight_=false;
     leaderboardStartupRetries_=0;
@@ -393,7 +400,7 @@ void SocialView::updateAccess(){
     const bool connected=identity_.valid()&&bool(services_.read);
     account_->setText(identity_.valid()?SocialDisplayName(identity_.subject):"Identity not selected");account_->setToolTip(safeTip(identity_.subject));
     network_->setText(identity_.valid()?"Selected PGN network":"Network not selected");network_->setToolTip(safeTip(identity_.genesis));
-    for(int i=0;i<4;++i){auto& p=pages_[i];p.refresh->setEnabled(connected&&!p.busy);
+    for(int i=0;i<4;++i){auto& p=pages_[i];p.refresh->setEnabled(connected&&(i==3||!p.busy));
         const int count=i==3?p.miners.size():p.entries.size();p.more->setEnabled(connected&&!p.busy&&!p.nextCursor.isEmpty()&&count<LoadedLimit);
         if(i==3 && p.leaderboardSaved)continue;
         p.count->setText(p.loaded?QString("%1 %2 loaded").arg(count).arg(nouns[i]):QString{});
@@ -475,7 +482,8 @@ void SocialView::filter(int i){
     if(i==3){for(int row=0;row<p.ranking->rowCount();++row){bool match=false;for(int col=0;col<4;++col)match|=p.ranking->item(row,col)->text().contains(query,Qt::CaseInsensitive);p.ranking->setRowHidden(row,!match);if(match)++visible;}p.ranking->updateGeometry();p.dataSlot->updateGeometry();}
     else for(int row=0;row<p.entries.size();++row){const auto& e=p.entries[row];const bool match=(i!=2||e.category==forumCategories_->currentItem()->text())&&(e.title+" "+e.author+" "+e.body+" "+e.reference).contains(query,Qt::CaseInsensitive);p.list->item(row)->setHidden(!match);if(match)++visible;}
     const int total=i==3?p.miners.size():p.entries.size();
-    p.dataSlot->setCurrentIndex(visible?0:1);
+    const bool emptyRanking=i==3&&p.loaded&&!total;
+    p.dataSlot->setCurrentIndex(visible||emptyRanking?0:1);
     if(!visible&&total)p.empty->setText(i==2?"No topics match this category or filter.":"No matches in loaded "+QString(nouns[i])+". Change the filter.");
     else if(!visible&&p.loaded)p.empty->setText("No "+QString(nouns[i])+" in this snapshot.");
     p.count->setText(p.loaded?QString("%1 of %2 %3 loaded").arg(visible).arg(total).arg(nouns[i]):QString{});
@@ -500,6 +508,7 @@ bool leaderboardFresh(const social::Snapshot& snapshot,qint64 now){
 
 void SocialView::selectLeaderboardWindow(int index,bool restoreSaved){
     if(index<0||static_cast<size_t>(index)>=leaderboardCache_.size())return;
+    ++leaderboardJumpGeneration_;
     auto& page=pages_[3];
     leaderboardStartupRetries_=0;
     ++page.generation;
@@ -513,8 +522,9 @@ void SocialView::selectLeaderboardWindow(int index,bool restoreSaved){
     const auto& cached=leaderboardCache_.at(index);
     const auto now=QDateTime::currentSecsSinceEpoch();
     if(cached&&leaderboardPeriodCurrent(*cached,now)){
+        page.leaderboardSaved=!cached->authenticated;
         present(3,*cached,false);
-        if(leaderboardFresh(*cached,now)){
+        if(cached->authenticated&&leaderboardFresh(*cached,now)){
             updateAccess();
             if(!leaderboardWarmTimer_.isActive())leaderboardWarmTimer_.start(150);
             return;
@@ -537,13 +547,13 @@ void SocialView::fetchLeaderboard(const social::ReadRequest& request,social::Ser
     const auto identityGeneration=leaderboardIdentityGeneration_;
     const auto requestGeneration=++leaderboardRequestGeneration_.at(index);
     const QPointer<SocialView> weak(this);
-    services_.read(request,[weak,request,index,identityGeneration,requestGeneration,retryExpired](social::Snapshot snapshot,QString error){
+    const auto complete=[weak,request,index,identityGeneration,requestGeneration,retryExpired]
+        (social::Snapshot snapshot,QString error,bool namesVerified){
         if(!weak||weak->leaderboardIdentityGeneration_!=identityGeneration||weak->identity_!=request.identity||
            weak->leaderboardRequestGeneration_.at(index)!=requestGeneration)return;
         auto replies=std::move(weak->leaderboardWaiters_.at(index));
         weak->leaderboardWaiters_.at(index).clear();
         if(replies.isEmpty())return;
-        if(error.isEmpty())error=social::validate(snapshot,request);
         if(error.isEmpty()&&!leaderboardPeriodCurrent(snapshot,QDateTime::currentSecsSinceEpoch())){
             if(retryExpired){
                 // Every caller waiting for this first page must receive the same replacement.
@@ -559,15 +569,11 @@ void SocialView::fetchLeaderboard(const social::ReadRequest& request,social::Ser
             error="The leaderboard period changed while loading. Refresh to try again.";
         }
         if(error.isEmpty()){
+            if(namesVerified)weak->updateCachedLeaderboardNames(snapshot.miners,request.window);
             auto& cache=weak->leaderboardCache_.at(index);
             cache=snapshot;
             cache->access.reset();
-            if(!weak->leaderboardCacheDirectory_.isEmpty() && request.identity.genesis==weak->leaderboardCacheGenesis_){
-                QThreadPool::globalInstance()->start([directory=weak->leaderboardCacheDirectory_,
-                    genesis=weak->leaderboardCacheGenesis_,saved=*cache]{
-                    social::leaderboard_cache::save(directory,genesis,saved);
-                });
-            }
+            weak->saveLeaderboard(*cache);
             if(weak->pages_[3].filter->currentIndex()==index){
                 if(!snapshot.leaderboardWindows.isEmpty())weak->leaderboardWindows_=snapshot.leaderboardWindows;
                 else if(weak->leaderboardWindows_.isEmpty())
@@ -580,7 +586,112 @@ void SocialView::fetchLeaderboard(const social::ReadRequest& request,social::Ser
         }
         if(weak&&weak->leaderboardIdentityGeneration_==identityGeneration&&
            !weak->leaderboardWarmTimer_.isActive())weak->leaderboardWarmTimer_.start(150);
+    };
+    services_.read(request,[weak,request,identityGeneration,complete](social::Snapshot snapshot,QString error){
+        if(!weak||weak->leaderboardIdentityGeneration_!=identityGeneration)return;
+        if(error.isEmpty())error=social::validate(snapshot,request);
+        if(!error.isEmpty()){complete({},std::move(error),false);return;}
+        weak->resolveLeaderboardNames(std::move(snapshot),[weak,complete](social::Snapshot named,QString nameError){
+            if(!weak)return;
+            if(nameError==social::leaderboardNameAnchorChanged){complete({},std::move(nameError),false);return;}
+            if(!nameError.isEmpty())weak->reuseLeaderboardNames(named);
+            complete(std::move(named),{},nameError.isEmpty());
+        });
     });
+}
+
+void SocialView::saveLeaderboard(const social::Snapshot& snapshot){
+    if(leaderboardCacheDirectory_.isEmpty()||snapshot.identity.genesis!=leaderboardCacheGenesis_)return;
+    leaderboardCacheRevision_=qMax(leaderboardCacheRevision_+1,QDateTime::currentMSecsSinceEpoch());
+    QThreadPool::globalInstance()->start([directory=leaderboardCacheDirectory_,genesis=leaderboardCacheGenesis_,
+        saved=snapshot,revision=leaderboardCacheRevision_]{
+        social::leaderboard_cache::save(directory,genesis,saved,revision);
+    });
+}
+
+void SocialView::reuseLeaderboardNames(social::Snapshot& snapshot) const{
+    const auto index=static_cast<int>(snapshot.window);
+    const auto& cached=leaderboardCache_.at(index);
+    const auto& current=pages_[3];
+    const auto* rows=cached ? &cached->miners :
+        current.filter->currentIndex()==index ? &current.miners : nullptr;
+    QHash<QString,QString> names;
+    if(rows)for(const auto& row:*rows)names.insert(row.id,row.name);
+    for(auto& row:snapshot.miners){
+        row.name=names.value(row.id,social::publicIdentityDisplayName(row.id));
+        if(row.publicIdentity)row.publicIdentity->displayName.clear();
+    }
+}
+
+void SocialView::updateCachedLeaderboardNames(const QVector<social::Miner>& rows,social::Window window){
+    if(!leaderboardNameReader_||rows.isEmpty())return;
+    QHash<QString,QString> names;
+    for(const auto& row:rows)names.insert(row.id,row.name);
+    for(size_t i=0;i<leaderboardCache_.size();++i){
+        if(i==static_cast<size_t>(window))continue;
+        auto& current=leaderboardCache_.at(i);
+        auto saved=current ? current : social::leaderboard_cache::load(
+            leaderboardCacheDirectory_,leaderboardCacheGenesis_,static_cast<social::Window>(i));
+        if(!saved)continue;
+        bool changed=false;
+        for(auto& row:saved->miners){
+            const auto name=names.constFind(row.id);
+            if(name==names.cend()||row.name==*name)continue;
+            row.name=*name;
+            if(row.publicIdentity)row.publicIdentity->displayName.clear();
+            changed=true;
+        }
+        if(!changed)continue;
+        // A restored page can be amended as public data without granting a live session.
+        current=saved;
+        saved->authenticated=true;
+        saveLeaderboard(*saved);
+    }
+}
+
+void SocialView::resolveLeaderboardNames(social::Snapshot snapshot,social::Services::Reply reply){
+    if(!leaderboardNameReader_||!snapshot.leaderboardPeriod||snapshot.miners.isEmpty()){
+        reply(std::move(snapshot),{});
+        return;
+    }
+    struct Lookup{
+        social::Snapshot snapshot;
+        social::Services::Reply reply;
+        qsizetype remaining;
+        QHash<QString,QString> names;
+    };
+    QStringList ids;
+    for(const auto& row:snapshot.miners)ids.append(row.id);
+    constexpr qsizetype batch=100;
+    const auto period=*snapshot.leaderboardPeriod;
+    const auto job=std::make_shared<Lookup>(Lookup{std::move(snapshot),std::move(reply),(ids.size()+batch-1)/batch,{}});
+    const auto reader=leaderboardNameReader_;
+    const auto nameTip=leaderboardTipReader_?leaderboardTipReader_():QString{};
+    const auto epoch=leaderboardNameEpoch_;
+    const QPointer<SocialView> weak(this);
+    for(qsizetype offset=0;offset<ids.size()&&weak&&job->reply;offset+=batch){
+        const auto group=ids.mid(offset,batch);
+        reader(period,group,[weak,job,group,nameTip,epoch](QHash<QString,QString> names,QString error){
+            if(!weak||!job->reply)return;
+            if(!error.isEmpty()||weak->leaderboardNameEpoch_!=epoch||
+               (weak->leaderboardTipReader_&&weak->leaderboardTipReader_()!=nameTip)){
+                auto complete=std::exchange(job->reply,{});
+                complete(std::move(job->snapshot),error==social::leaderboardNameAnchorChanged
+                    ? error : QString("Verified miner names unavailable."));
+                return;
+            }
+            for(const auto& id:group)
+                if(social::publicLabel(names.value(id)))job->names.insert(id,names.value(id));
+            if(--job->remaining)return;
+            for(auto& row:job->snapshot.miners){
+                const auto label=job->names.value(row.id);
+                row.name=social::publicIdentityDisplayName(row.id,label);
+                if(row.publicIdentity)row.publicIdentity->displayName=label;
+            }
+            auto complete=std::exchange(job->reply,{});
+            complete(std::move(job->snapshot),{});
+        });
+    }
 }
 
 void SocialView::warmLeaderboard(){
@@ -612,6 +723,7 @@ void SocialView::warmLeaderboard(){
 void SocialView::refresh(){read(tabs_->currentIndex());}
 void SocialView::setLeaderboardNameReader(social::LeaderboardNameReader reader){
     ++leaderboardNameGeneration_;
+    ++leaderboardNameEpoch_;
     leaderboardNamesInFlight_=false;
     leaderboardNameReader_=std::move(reader);
     if(leaderboardNameReader_){
@@ -622,7 +734,88 @@ void SocialView::setLeaderboardNameReader(social::LeaderboardNameReader reader){
 void SocialView::setLeaderboardTipReader(std::function<QString()> reader){
     leaderboardTipReader_=std::move(reader);
 }
+void SocialView::setLeaderboardOwnerReader(std::function<void(std::function<void(QString,QString)>)> reader){
+    leaderboardOwnerReader_=std::move(reader);
+}
+
+static bool matchesLeaderboardOwner(const social::Miner& miner,const QString& operatorOrScript){
+    if(operatorOrScript.size()!=44)return miner.id==operatorOrScript;
+    if(miner.profileScript==operatorOrScript)return true;
+    if(miner.publicIdentity&&miner.publicIdentity->signingScripts.contains(operatorOrScript))return true;
+    const auto script=QByteArray::fromHex(operatorOrScript.toLatin1());
+    return miner.id==QString::fromLatin1(QCryptographicHash::hash(script,QCryptographicHash::Sha256).toHex());
+}
+
+bool SocialView::revealLeaderboardOperator(const QString& id){
+    auto& page=pages_[3];
+    const auto owner=std::find_if(page.miners.cbegin(),page.miners.cend(),
+                                  [&](const auto& miner){return matchesLeaderboardOwner(miner,id);});
+    if(owner==page.miners.cend())return false;
+    for(int row=0;row<page.ranking->rowCount();++row){
+        auto* item=page.ranking->item(row,0);
+        if(!item||item->data(Qt::UserRole).toString()!=owner->id)continue;
+        if(!page.search->text().isEmpty())page.search->clear();
+        page.ranking->setCurrentItem(item);
+        page.ranking->scrollToItem(item,QAbstractItemView::PositionAtTop);
+        auto* scroll=page.ranking->verticalScrollBar();
+        const auto top=scroll->value()+page.ranking->rowViewportPosition(row);
+        if(top>scroll->maximum())scroll->setMaximum(top);
+        scroll->setValue(top);
+        return true;
+    }
+    return false;
+}
+
+void SocialView::jumpToOwnLeaderboardRow(){
+    if(!identity_.valid()||!leaderboardOwnerReader_){
+        pageState(3,"ready","Connect your mining profile to find your row.");
+        return;
+    }
+    const auto generation=++leaderboardJumpGeneration_;
+    const QPointer<SocialView> weak(this);
+    leaderboardOwnerReader_([weak,generation](QString id,QString error){
+        if(!weak||weak->leaderboardJumpGeneration_!=generation)return;
+        if(!error.isEmpty()||!QRegularExpression("^([0-9a-f]{64}|0014[0-9a-f]{40})$").match(id).hasMatch()){
+            weak->pageState(3,"ready",error.isEmpty()?QString("Your mining profile has no verified operator."):error);
+            return;
+        }
+        if(weak->revealLeaderboardOperator(id))return;
+        auto& page=weak->pages_[3];
+        page.filter->setCurrentIndex(static_cast<int>(social::Window::AllTime));
+        if(weak->revealLeaderboardOperator(id))return;
+        weak->scanLeaderboardForOwner(id,{social::Section::Miners,weak->identity_,social::Window::AllTime},
+                                     weak->leaderboardJumpGeneration_);
+    });
+}
+
+void SocialView::scanLeaderboardForOwner(const QString& id,social::ReadRequest request,quint64 generation){
+    if(leaderboardJumpGeneration_!=generation||!services_.read)return;
+    const QPointer<SocialView> weak(this);
+    services_.read(request,[weak,id,request,generation](social::Snapshot snapshot,QString error){
+        if(!weak||weak->leaderboardJumpGeneration_!=generation||weak->identity_!=request.identity)return;
+        if(error.isEmpty())error=social::validate(snapshot,request);
+        if(!error.isEmpty()){weak->pageState(3,"error",error);return;}
+        const bool found=std::any_of(snapshot.miners.cbegin(),snapshot.miners.cend(),
+                                     [&](const auto& miner){return matchesLeaderboardOwner(miner,id);});
+        if(found){
+            const auto offset=request.cursor.isEmpty()?0:request.cursor.section(':',1,1).toLongLong();
+            weak->resolveLeaderboardNames(std::move(snapshot),[weak,id,generation,offset](social::Snapshot named,QString nameError){
+                if(!weak||weak->leaderboardJumpGeneration_!=generation)return;
+                if(nameError==social::leaderboardNameAnchorChanged){weak->pageState(3,"error",nameError);return;}
+                if(!nameError.isEmpty())weak->reuseLeaderboardNames(named);
+                auto& page=weak->pages_[3];
+                ++page.generation;page.busy=false;page.leaderboardSaved=false;
+                weak->present(3,named,false,offset);
+                weak->revealLeaderboardOperator(id);
+            });
+        }else if(!snapshot.nextCursor.isEmpty()){
+            auto next=request;next.cursor=snapshot.nextCursor;
+            QTimer::singleShot(0,weak,[weak,id,next,generation]{if(weak)weak->scanLeaderboardForOwner(id,next,generation);});
+        }else weak->pageState(3,"ready","Your miner has no verified activity in the total ranking.");
+    });
+}
 void SocialView::refreshPublicNames(){
+    ++leaderboardNameEpoch_;
     if(tabs_->currentIndex()==3){
         // A confirmed local publish/withdraw can supersede an earlier lookup.
         ++leaderboardNameGeneration_;
@@ -634,38 +827,38 @@ void SocialView::refreshLeaderboardNames(){
     const auto& page=pages_[3];
     if(!leaderboardNameReader_||leaderboardNamesInFlight_||!isVisible()||tabs_->currentIndex()!=3||
        !identity_.valid()||page.busy||!page.leaderboardPeriod||page.miners.isEmpty())return;
-    QStringList ids;
-    for(const auto& miner:page.miners)ids.append(miner.id);
-    constexpr qsizetype batch=100;
-    const auto pending=std::make_shared<qsizetype>((ids.size()+batch-1)/batch);
-    const auto names=std::make_shared<QHash<QString,QString>>();
-    const auto period=*page.leaderboardPeriod;
+    social::Snapshot snapshot;
+    snapshot.leaderboardPeriod=page.leaderboardPeriod;
+    snapshot.miners=page.miners;
     const auto generation=page.generation;
     const auto request=++leaderboardNameGeneration_;
-    const auto nameTip=leaderboardTipReader_?leaderboardTipReader_():QString{};
+    const auto index=page.filter->currentIndex();
     leaderboardNamesInFlight_=true;
     const QPointer<SocialView> weak(this);
-    for(qsizetype offset=0;offset<ids.size();offset+=batch){
-        const auto group=ids.mid(offset,batch);
-        leaderboardNameReader_(period,group,[weak,request,generation,period,pending,names,group,nameTip](QHash<QString,QString> values,QString error){
-            if(!weak||weak->leaderboardNameGeneration_!=request)return;
-            if(error.isEmpty())for(const auto& id:group)if(values.contains(id))names->insert(id,values.value(id));
-            if(--*pending!=0)return;
-            weak->leaderboardNamesInFlight_=false;
-            auto& current=weak->pages_[3];
-            if(current.generation!=generation||current.leaderboardPeriod!=period)return;
-            const bool currentTip=!weak->leaderboardTipReader_||weak->leaderboardTipReader_()==nameTip;
-            bool changed=false;
-            for(auto& row:current.miners){
-                const auto label=currentTip?names->value(row.id):QString{};
-                const auto visible=social::publicIdentityDisplayName(row.id,label);
-                changed|=visible!=row.name;
-                row.name=visible;
-                if(row.publicIdentity)row.publicIdentity->displayName=label;
+    resolveLeaderboardNames(std::move(snapshot),[weak,request,generation,index](social::Snapshot named,QString error){
+        if(!weak||weak->leaderboardNameGeneration_!=request)return;
+        weak->leaderboardNamesInFlight_=false;
+        auto& current=weak->pages_[3];
+        if(error==social::leaderboardNameAnchorChanged&&current.generation==generation){
+            current.leaderboardSaved=true;
+            weak->read(3);
+            return;
+        }
+        if(!error.isEmpty()||current.generation!=generation||current.leaderboardPeriod!=named.leaderboardPeriod)return;
+        const auto changed=std::mismatch(current.miners.cbegin(),current.miners.cend(),named.miners.cbegin(),named.miners.cend(),
+            [](const auto& a,const auto& b){return a.id==b.id&&a.name==b.name;});
+        if(changed.first==current.miners.cend()&&changed.second==named.miners.cend())return;
+        current.miners=std::move(named.miners);
+        weak->updateCachedLeaderboardNames(current.miners,static_cast<social::Window>(index));
+        if(auto& cache=weak->leaderboardCache_.at(index);cache&&cache->leaderboardPeriod==current.leaderboardPeriod){
+            // Me can show a continuation page without the cached first page.
+            if(current.leaderboardRankOffset==0&&cache->miners.size()<=current.miners.size()){
+                cache->miners=current.miners.first(cache->miners.size());
+                weak->saveLeaderboard(*cache);
             }
-            if(changed)weak->renderMiners();
-        });
-    }
+        }
+        weak->renderMiners();
+    });
 }
 void SocialView::refreshExpiredLeaderboardWindow(qint64 now){
     auto& p=pages_[3];if(!isVisible()||tabs_->currentIndex()!=3||!p.loaded||!p.leaderboardPeriod||!p.leaderboardPeriod->utcStart)return;
@@ -679,12 +872,16 @@ void SocialView::refreshExpiredLeaderboardWindow(qint64 now){
 void SocialView::read(int i,bool more){
     auto& p=pages_[i];const int total=i==3?p.miners.size():p.entries.size();
     if(!identity_.valid()||!services_.read||p.busy||(more&&(p.nextCursor.isEmpty()||total>=LoadedLimit)))return;
-    p.busy=true;const auto generation=++p.generation;p.refresh->setEnabled(false);p.more->setEnabled(false);
+    p.busy=true;const auto generation=++p.generation;
+    // Disabling the ranking refresh button moves its focus to the next tab stop, the header.
+    // The busy guard already prevents a second request.
+    if(i!=3)p.refresh->setEnabled(false);
+    p.more->setEnabled(false);
     if(i==3 && p.leaderboardSaved)pageState(i,"saved","Saved ranking · updating…", "Last verified "+stamp(p.observedUtc));
     else pageState(i,"loading",more?"Loading more "+QString(nouns[i])+"…":i==3&&p.loaded?"Updating ranking…":"Loading "+QString(nouns[i])+"…");
     const social::ReadRequest request{static_cast<social::Section>(i),identity_,i==3?static_cast<social::Window>(p.filter->currentIndex()):social::Window::AllTime,more?p.nextCursor:QString{},more?qMin(100,LoadedLimit-total):100,i==0?channel_:QString{}};
     const QPointer<SocialView> weak(this);
-    const auto receive=[weak,i,generation,request,more](social::Snapshot data,QString error){
+    const auto receive=[weak,i,generation,request,more](social::Snapshot data,QString error,bool namesVerified=false){
         if(!weak)return;auto& p=weak->pages_[i];if(p.generation!=generation||!p.busy||weak->identity_!=request.identity)return;
         p.busy=false;p.refresh->setEnabled(true);if(error.isEmpty()&&(i!=3||more))error=social::validate(data,request);
         if(error.isEmpty()&&i==0&&!data.chatHistoryGeneration.isEmpty()){
@@ -705,7 +902,7 @@ void SocialView::read(int i,bool more){
                (error.startsWith("Core RPC read failed (1):")||error.startsWith("Core RPC read failed (2):")||
                 error.startsWith("Core RPC read failed (4):")||error.startsWith("Core RPC read failed (7):"))){
                 const auto delay=weak->leaderboardStartupRetries_++?8000:2500;
-                if(!p.loaded)p.empty->setText("Waiting for Core. The ranking will retry automatically.");
+                if(!p.loaded)p.empty->setText("Waiting for verified ranking. Retrying automatically.");
                 QTimer::singleShot(delay,weak,[weak,generation]{
                     if(weak&&weak->isVisible()&&weak->tabs_->currentIndex()==3&&
                        weak->pages_[3].generation==generation)weak->read(3);
@@ -713,13 +910,25 @@ void SocialView::read(int i,bool more){
             }
             weak->filter(i);return;}
         if(i==3&&!more)weak->leaderboardStartupRetries_=0;
+        if(i==3&&more&&namesVerified)weak->updateCachedLeaderboardNames(data.miners,request.window);
         p.leaderboardSaved=false;
         weak->present(i,data,more);
     };
     if(i==3&&!more)fetchLeaderboard(request,receive);
+    else if(i==3)services_.read(request,[weak,request,receive,generation](social::Snapshot snapshot,QString error){
+        if(!weak||weak->identity_!=request.identity)return;
+        if(error.isEmpty())error=social::validate(snapshot,request);
+        if(!error.isEmpty()){receive({},std::move(error));return;}
+        weak->resolveLeaderboardNames(std::move(snapshot),[weak,receive,request,generation](social::Snapshot named,QString error){
+            if(!weak||weak->identity_!=request.identity||weak->pages_[3].generation!=generation)return;
+            if(error==social::leaderboardNameAnchorChanged){receive({},std::move(error));return;}
+            if(!error.isEmpty())weak->reuseLeaderboardNames(named);
+            receive(std::move(named),{},error.isEmpty());
+        });
+    });
     else services_.read(request,receive);
 }
-void SocialView::present(int i,const social::Snapshot& data,bool append){
+void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 rankOffset){
     if(data.access){const auto error=social::validateAccess(*data.access,identity_);
         if(accessDialog_)if(auto* dialog=dynamic_cast<SocialAccessDialog*>(accessDialog_.data()))dialog->observeAccess(*data.access);
         if(error.isEmpty())access_=data.access;else access_.reset();}
@@ -735,13 +944,8 @@ void SocialView::present(int i,const social::Snapshot& data,bool append){
          static_cast<LeaderboardTable*>(p.ranking)->showLargestGap(data.largestGapSupported);
          if(data.leaderboardPeriod&&data.leaderboardPeriod->utcStart){const auto start=QDateTime::fromSecsSinceEpoch(*data.leaderboardPeriod->utcStart,Qt::UTC);const auto end=QDateTime::fromSecsSinceEpoch(social::leaderboardWindowEnd(window,*data.leaderboardPeriod->utcStart).value(),Qt::UTC);const auto format=window==social::Window::Hour?QString("yyyy-MM-dd HH:mm"):QString("yyyy-MM-dd");p.windowInfo->setText(start.toString(format)+" → "+end.toString(format)+" · UTC");p.windowInfo->setToolTip("Fixed interval ["+stamp(start)+", "+stamp(end)+"). Canonical block-header time, not physical execution time. Reports and largest gap: disclosure; audits: first PASSED; validated volume: current qualification episode. Anchor: "+data.leaderboardPeriod->anchor);}
          else{p.windowInfo->clear();p.windowInfo->setToolTip({});}
-         auto rows=data.miners;
-         if(leaderboardNameReader_)for(auto& row:rows){
-             row.name=social::publicIdentityDisplayName(row.id);
-             if(row.publicIdentity)row.publicIdentity->displayName.clear();
-         }
-         if(append)p.miners+=rows;else p.miners=std::move(rows);
-         renderMiners();refreshLeaderboardNames();}
+         if(append)p.miners+=data.miners;else{p.miners=data.miners;p.leaderboardRankOffset=rankOffset;}
+         renderMiners();}
     else{if(i==0&&p.loaded&&!append&&!p.entries.isEmpty()){
             QSet<QString> old;for(const auto& entry:p.entries)old.insert(entry.id);const auto& tail=p.entries.last();bool fresh=false,own=false;
             for(const auto& entry:data.entries)if(!old.contains(entry.id)){fresh=true;own|=entry.authorId==identity_.subject&&(entry.createdUtc>tail.createdUtc||(entry.createdUtc==tail.createdUtc&&entry.id>tail.id));}
@@ -767,7 +971,7 @@ void SocialView::present(int i,const social::Snapshot& data,bool append){
     const int total=i==3?p.miners.size():p.entries.size();p.more->setEnabled(!p.nextCursor.isEmpty()&&total<LoadedLimit);
     if(i==0&&data.connection){const auto& state=*data.connection;network_->setText(state.networkLabel);network_->setToolTip(safeTip(identity_.genesis));pageState(i,state.connectedPeers?"loaded":"ready",state.connectedPeers?QString("Connected · %1 peer%2").arg(state.connectedPeers).arg(state.connectedPeers==1?"":"s"):"Waiting for a peer connection");}
     else if(i==3 && p.leaderboardSaved)pageState(i,"saved","Saved ranking · "+stamp(data.observedUtc));
-    else pageState(i,total?"loaded":"empty",total?"Updated "+data.observedUtc.toUTC().toString("HH:mm")+" UTC":"Empty snapshot · "+data.observedUtc.toUTC().toString("HH:mm")+" UTC");
+    else pageState(i,total?"loaded":"empty",total||i==3?"Updated "+data.observedUtc.toUTC().toString("HH:mm")+" UTC":"Empty snapshot · "+data.observedUtc.toUTC().toString("HH:mm")+" UTC");
 }
 void SocialView::renderMiners(){
     auto& p=pages_[3];auto values=p.miners;const auto decimal=[](const QString& a,const QString& b){return a.size()!=b.size()?(a.size()<b.size()?-1:1):QString::compare(a,b);};
@@ -780,8 +984,9 @@ void SocialView::renderMiners(){
     p.ranking->setRowCount(values.size());
     for(int row=0;row<values.size();++row){const auto& m=values[row];
         for(int metric=0;metric<7;++metric){const int col=metric==6?11:metric;const auto raw=col?counter(m,col).value.value_or(QString::fromUtf8("—")):m.name;auto* item=new QTableWidgetItem(col?social::leaderboardNumber(raw):raw);if(!col){item->setData(Qt::UserRole,m.id);item->setData(AuthorIdRole,m.socialMemberId);}if(col)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setData(LeaderboardOwnRole,!m.socialMemberId.isEmpty()&&m.socialMemberId==identity_.subject);
-            item->setData(LeaderboardRankRole,row+1);
-            QString info;if(col){const auto& source=counter(m,col).provenance;
+            item->setData(LeaderboardRankRole,row+1+(sortColumn_==1&&sortDescending_?p.leaderboardRankOffset:0));
+            QString info;if(!col)info="Miner identity: "+m.id+"\nGenesis: "+(p.leaderboardSaved?leaderboardCacheGenesis_:identity_.genesis);
+            else{const auto& source=counter(m,col).provenance;
                 const bool present=bool(counter(m,col).value);
                 info=present?"Exact value: "+raw+"\n"+source.source+"\nObserved: "+stamp(source.observedUtc)+"\nGenesis: "+source.genesis:col==11?"Unavailable: "+m.largestGapReason:"Unavailable: no authenticated value supplied. No zero inferred.";}
             if(col==11&&m.largestGapMerit){
@@ -800,16 +1005,15 @@ void SocialView::renderMiners(){
                 const auto activity=m.lastActivityHeight.value?QString("Block %1").arg(*m.lastActivityHeight.value):QString("Unavailable");
                 const auto snapshot=p.leaderboardPeriod?QString("Snapshot block %1").arg(p.leaderboardPeriod->height):QString{};
                 const QStringList profileLines{"Public profile",m.name,aliases,"Last validated activity",activity,snapshot,
-                    "Validated search",m.validatedSearchPositions.value.value_or(QString("Unavailable")),"Exact positions",
-                    "Miner identity: "+m.id,"Genesis: "+(p.leaderboardSaved?leaderboardCacheGenesis_:identity_.genesis)};
+                    "Validated search",m.validatedSearchPositions.value.value_or(QString("Unavailable")),"Exact positions"};
                 item->setData(LeaderboardProfileRole,profileLines);
-                info=profileLines.join('\n');
+                info+="\n"+profileLines.join('\n');
             }
-            item->setData(Qt::AccessibleDescriptionRole,info);p.ranking->setItem(row,col,item);}
+            item->setToolTip(safeTip(info));item->setData(Qt::AccessibleDescriptionRole,info);p.ranking->setItem(row,col,item);}
         for(int col=6;col<11;++col){const auto& counted=m.rosettes[col-6];const auto raw=counted.value.value_or(QString::fromUtf8("—"));auto* item=new QTableWidgetItem(raw);item->setTextAlignment(Qt::AlignCenter);item->setData(LeaderboardOwnRole,!m.socialMemberId.isEmpty()&&m.socialMemberId==identity_.subject);
           const QString scope="Recorded discoveries from validated reports; not coin payments. Unique disclosed gaps per operator; only disclosed records (V1 best list limited to100/report). Q is independent of G/S/B/R.";
           const QString info=counted.value?("Exact recorded count: "+raw+"\n"+scope+"\n"+counted.provenance.source+"\nGenesis: "+counted.provenance.genesis):("Unavailable: "+m.rosetteReasons[col-6]+"\n"+scope);
-          item->setData(Qt::AccessibleDescriptionRole,info);p.ranking->setItem(row,col,item);}}
+          item->setToolTip(safeTip(info));item->setData(Qt::AccessibleDescriptionRole,info);p.ranking->setItem(row,col,item);}}
     filter(3);static_cast<LeaderboardTable*>(p.ranking)->refreshExpandedProfile();
 }
 void SocialView::formatChat(QString tag){auto* editor=static_cast<SocialComposeEdit*>(pages_[0].draft);if(editor->isEnabled())editor->toggle(tag);}

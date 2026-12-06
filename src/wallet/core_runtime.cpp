@@ -997,6 +997,7 @@ void CoreRuntime::socialRequest(const QString& method,const QJsonArray& params,s
  else if(method=="getsocialevents"&&params.size()==3){const auto generation=params[0].toString();const auto cursor=params[1].toInteger(-1),limit=params[2].toInteger(-1);valid=params[0].isString()&&(generation.isEmpty()||social::hexField(generation,64))&&params[1].isDouble()&&cursor>=0&&params[1].toDouble()==double(cursor)&&params[2].isDouble()&&limit>=1&&limit<=50&&params[2].toDouble()==double(limit);}
  else if(method=="getsocialpeers")valid=params.isEmpty();
  else if(method=="getpgnleaderboard")valid=social::validLeaderboardRpcArguments(params);
+ else if(method=="getpgnprofileleaderboard")valid=social::validProfileLeaderboardRpcArguments(params);
  if(!valid||!connected_||stopping_||managedUpgradePending_||recovery_.state()==CoreRecoveryPolicy::State::Suppressed||!processAlive()){consume({},"Verified Social connection and bounded request required");return;}
  const auto owner=epoch();const auto lifecycle=recovery_.generation();const auto binding=walletBinding();const auto genesis=profile_.genesisHash;
  const auto current=[this,owner,lifecycle,binding,genesis]{return owner.matches(epoch())&&lifecycle==recovery_.generation()&&binding==walletBinding()&&genesis==profile_.genesisHash&&connected_&&!stopping_&&!managedUpgradePending_&&recovery_.state()!=CoreRecoveryPolicy::State::Suppressed&&processAlive();};

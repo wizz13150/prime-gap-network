@@ -293,6 +293,8 @@ public:
         }, QJsonDocument(payload).toJson(QJsonDocument::Compact));
     }
 
+    static constexpr auto profileLeaderboardUnavailable = "Gold profile leaderboard unavailable on this peer";
+
     void readSocial(const QString& method, const QJsonArray& args,
                     std::function<void(QJsonValue, QString)> consume)
     {
@@ -309,9 +311,16 @@ public:
         const auto tip = m_tip;
         const QJsonObject payload{{"head_hash", tip}, {"method", method}, {"args", args}};
         const bool blockHash = method == "getblockhash";
-        read(request, MaxAtlasBytes, [this, tip, unavailable, blockHash, consume = std::move(consume)](QNetworkReply& reply, bool pinned) {
+        const bool profileLeaderboard = method == "getpgnprofileleaderboard";
+        read(request, MaxAtlasBytes, [this, tip, unavailable, blockHash, profileLeaderboard, consume = std::move(consume)](QNetworkReply& reply, bool pinned) {
             const auto bytes = reply.readAll();
             const auto packet = QJsonDocument::fromJson(bytes).object();
+            if (profileLeaderboard && pinned && m_tip == tip && bytes.size() <= MaxAtlasBytes &&
+                reply.attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 400 &&
+                packet.value("schema") == "PGN_LIGHT_ERROR_V1" && packet.value("error") == "invalid_scope") {
+                consume({}, QString::fromLatin1(profileLeaderboardUnavailable));
+                return;
+            }
             const auto result = packet.value("result");
             static const QRegularExpression hash(QStringLiteral("\\A[0-9a-f]{64}\\z"));
             const bool scopedResult = blockHash ? hash.match(result.toString()).hasMatch() :

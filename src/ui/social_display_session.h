@@ -59,6 +59,7 @@ class SocialDisplaySession final:public QObject {
 public:
  SocialDisplaySession(social::PublicDisplayRpc rpc,social::NameLinkWalletSigner signer,social::Identity identity,QString recovery,SocialView* view,QObject* parent):
  QObject(parent),rpc_(std::move(rpc)),identity_(std::move(identity)),recovery_(std::move(recovery)),view_(view),resolver_(rpc_,identity_,this),consent_(rpc_,signer,identity_,this),automaticConsent_(rpc_,std::move(signer),identity_,this),automaticName_(rpc_,automaticConsent_.services(),identity_,recovery_+".automatic",this){
+  resolver_.restoreChatNames();
   consent_.changed=[this]{if(view_)view_->refreshPublicNames();};
   automaticConsent_.changed=[this]{if(view_)view_->refreshPublicNames();};
   automaticName_.changed=[this](QString state,QString error){if(view_){view_->setProperty("pgn_social_name_state",state);view_->setProperty("pgn_social_name_error",error);}};
@@ -68,11 +69,20 @@ public:
  }
  ~SocialDisplaySession()override{finishOpen();if(dialog_)delete dialog_;}
  void decorate(social::Snapshot snapshot,social::Services::Reply done){resolver_.decorate(std::move(snapshot),std::move(done));}
+ void readOwnOperator(QString address,std::function<void(QString,QString)> done){resolver_.readOwnOperator(std::move(address),std::move(done));}
+ void readActivityOwner(QString actor,std::function<void(QString,QString)> done){resolver_.readActivityOwner(std::move(actor),std::move(done));}
  void readOperatorNames(social::LeaderboardPeriod period,QStringList operators,social::LeaderboardNamesReply done,
                         std::function<QString()> readCurrentTip={}){
   resolver_.readOperatorNames(std::move(period),std::move(operators),std::move(done),std::move(readCurrentTip));
  }
- void ensureMiningName(const QString& address){miningAddress_=address;automaticName_.ensure(address);}
+ std::function<void(QString)> linkActivity;
+ void ensureMiningName(const QString& address){
+  miningAddress_=address;
+  if(linkActivity)linkActivity(address);
+  const QSettings profile;
+  automaticName_.setPublicProfileName(confirmedSocialProfileName(profile));
+  automaticName_.ensure(address);
+ }
  void open(QString key={}){
   if(!view_||!view_->isVisible()||(opening_&&pendingKey_==key))return;
   opening_=true;pendingKey_=key;view_->setCursor(Qt::BusyCursor);

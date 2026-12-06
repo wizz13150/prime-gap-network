@@ -12,14 +12,19 @@ void CoreRuntime::socialDisplayRequest(const QString& method,const QJsonArray& a
   rpc(method,args,[current,genesis,method,consume,done](QJsonValue value,QString error){
    if(!current())consume({},"Display connection changed; response discarded");
    else if(!error.isEmpty())consume({},error);
-   else if((method=="getsocialdisplaylinks"||method=="submitsocialdisplaylink"||method=="getpgnparticipants"||method=="getpgnleaderboard")&&(!value.isObject()||value.toObject()["genesis"]!=genesis))consume({},"Display response belongs to another network");
+   else if((method=="getsocialdisplaylinks"||method=="submitsocialdisplaylink"||method=="getpgnparticipants"||method=="getpgnleaderboard"||method=="getpgnprofileleaderboard"||method=="getpgnprofilebinding")&&(!value.isObject()||value.toObject()["genesis"]!=genesis))consume({},"Display response belongs to another network");
    else consume(value,{});done();
   });
  });
  if(!queued)consume({},"Display verification is busy; Chat and mining remain available");
 }
 void CoreRuntime::signSocialDisplayConsent(const QString& sessionScript,const QString& genesis,social::NameLinkSide side,const QString& script,const QByteArray& certificate,std::function<void(QString,QString)> consume){
- social::NameLinkPacket packet;const auto invalid=social::decodeNameLinkPacket(certificate,genesis,packet);
+ social::NameLinkPacket packet;auto invalid=social::decodeNameLinkPacket(certificate,genesis,packet);
+ if(!invalid.isEmpty()&&side==social::NameLinkSide::Native){
+  invalid=social::decodeNameLinkPacket(certificate,genesis,packet,social::activityProfileScope);
+  if(invalid.isEmpty()&&(packet.action!="bind"||!packet.certificate["operator_proof"].toString().isEmpty()))
+   invalid="A new native activity consent is required";
+ }
  const auto wanted=side==social::NameLinkSide::Native?packet.nativeScript:side==social::NameLinkSide::Social?packet.socialScript:packet.certificate["authorizer_script"].toString();
  const auto challenge=side==social::NameLinkSide::Native?packet.nativeChallenge:side==social::NameLinkSide::Social?packet.socialChallenge:packet.transitionChallenge;
  const bool purpose=(packet.action=="bind"&&(side==social::NameLinkSide::Social||side==social::NameLinkSide::Native))||(packet.action=="withdraw"&&side==social::NameLinkSide::Transition);

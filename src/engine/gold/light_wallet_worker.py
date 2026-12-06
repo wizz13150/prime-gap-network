@@ -28,7 +28,7 @@ def read_request(stream):
     if not raw.endswith(b"\n") or len(raw) > 53248:
         raise WalletError("Invalid wallet request.")
     value = json.loads(raw)
-    if type(value) is not dict or len(raw) > 4096 and value.get("operation") != "sign_social":
+    if type(value) is not dict or len(raw) > 4096 and value.get("operation") not in ("sign_social", "sign_public_name", "sign_profile_binding"):
         raise WalletError("Invalid wallet request.")
     return value
 
@@ -146,7 +146,8 @@ class Wallet:
 
     def perform(self, request):
         operation = request.get("operation")
-        if operation not in ("identity", "create", "summary", "quote", "coin", "pay", "retry", "social_identity", "sign_social"):
+        if operation not in ("identity", "create", "summary", "quote", "coin", "pay", "retry",
+                             "social_identity", "sign_social", "sign_public_name", "sign_profile_binding"):
             raise WalletError("Unknown wallet operation.")
         identity = self.identity(create=operation == "create")
         saved = self.pending()
@@ -165,6 +166,17 @@ class Wallet:
                 raise WalletError("Invalid protected Social signing request.")
             wire = "\n".join((identity["script"], self.genesis, message, "")).encode("ascii")
             return {"signature": self.local("--sign-social", self.vault, wire)}
+        if operation in ("sign_public_name", "sign_profile_binding"):
+            certificate = request.get("certificate")
+            side = request.get("side")
+            if (not isinstance(certificate, str) or not 1 <= len(certificate) <= 24576
+                    or not certificate.isascii() or not certificate.isprintable()
+                    or side not in (("operator",) if operation == "sign_profile_binding" else ("operator", "social"))
+                    or request.get("script") != identity["script"]):
+                raise WalletError("Invalid public name consent request.")
+            wire = "\n".join((self.genesis, side, certificate, "")).encode("ascii")
+            mode = "--sign-profile-binding" if operation == "sign_profile_binding" else "--sign-public-name"
+            return {"signature": self.local(mode, self.vault, wire)}
         client = self.client()
         if operation == "summary":
             return {**identity, "summary": confirmed_wallet_summary(self.history, client, identity["script"]),

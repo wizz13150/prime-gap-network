@@ -12,6 +12,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QTextBlock>
 #include <QInputDialog>
 #include <QMessageBox>
@@ -190,7 +191,7 @@ inline void addPortableProfileControls(QMenu* menu,QWidget* panel,QVBoxLayout* l
                 status->setText("Copied. Paste the code into your other Horizon client.");
                 code.fill('\0');
             }else status->setText(error.isEmpty()?QString("Could not read the private profile code."):error);
-        });
+        },true);
     });
     copy->setEnabled(false);
 }

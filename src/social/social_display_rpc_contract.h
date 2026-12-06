@@ -34,12 +34,17 @@ inline bool validDisplayRpcArguments(const QString& method,const QJsonArray& arg
  }
  if(method=="submitsocialdisplaylink"){
   if((args.size()!=1&&args.size()!=2)||!args[0].isString())return false;NameLinkPacket p;
-  if(!decodeNameLinkPacket(args[0].toString().toUtf8(),genesis,p).isEmpty())return false;
+  const auto source=args[0].toString().toUtf8();
+  if(!decodeNameLinkPacket(source,genesis,p).isEmpty()){
+   if(args.size()!=1||!decodeNameLinkPacket(source,genesis,p,activityProfileScope).isEmpty()||p.action!="bind")return false;
+  }
   if(args.size()==2&&(!args[1].isObject()||nameOpeningLabel(p.statement,args[1].toObject()).isEmpty()))return false;
   return p.action=="bind"?(!p.certificate["social_proof"].toString().isEmpty()&&!p.certificate["operator_proof"].toString().isEmpty()):!p.certificate["authorization_proof"].toString().isEmpty();
  }
  if(method=="getblockhash")return args.size()==1&&args[0].isDouble()&&args[0].toInteger(-1)>=0&&args[0].toInteger()<=2147483647&&args[0].toDouble()==double(args[0].toInteger());
  if(method=="getpgnleaderboard")return validLeaderboardRpcArguments(args);
+ if(method=="getpgnprofileleaderboard")return validProfileLeaderboardRpcArguments(args);
+ if(method=="getpgnprofilebinding")return args.size()==1&&hexField(args[0].toString(),64);
  if(method=="getpgnparticipants")return args.size()==3&&args[0]==0&&args[1]==1&&displayAddress(args[2]);
  if(method=="getdescriptorinfo")return args.size()==1&&args[0].isString()&&QRegularExpression("^raw\\(0014[0-9a-f]{40}\\)$").match(args[0].toString()).hasMatch();
  if(method=="deriveaddresses")return args.size()==1&&args[0].isString()&&QRegularExpression("^raw\\(0014[0-9a-f]{40}\\)#[a-z0-9]{8}$").match(args[0].toString()).hasMatch();
