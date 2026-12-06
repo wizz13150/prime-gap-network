@@ -140,9 +140,9 @@ int main(int argc,char** argv){
  pgn::ui::presentMiningStartup(&canvas,&startup,"prepare_failed","Missing module: C:/Users/example/private-folder/worker.exe");
  canvas.setProperty("pgn_local_gpu_profiles",0);canvas.setProperty("pgn_worker_stream_error","password=INERT-SENSITIVE");canvas.setProperty("private_key","INERT-NOT-EXPORTED");
  const auto control=pgn::ui::diagnosticMiningStartup(&canvas);const auto controlBytes=QJsonDocument(control).toJson();
- if(startup.isHidden()||control.value("stage")!="prepare_failed"||control.value("gpu_profiles").toInt()!=0||controlBytes.contains("private-folder")||controlBytes.contains("INERT-"))return 13;
+ if(control.value("stage")!="prepare_failed"||control.value("gpu_profiles").toInt()!=0||controlBytes.contains("private-folder")||controlBytes.contains("INERT-"))return 13;
  pgn::ui::presentMiningStartup(&canvas,&startup,"ready","Prepared; computation waits for user ON");
- if(!startup.isHidden()||canvas.property("pgn_local_runtime_stage").toString()!="ready")return 14;
+ if(canvas.property("pgn_local_runtime_stage").toString()!="ready")return 14;
  canvas.setProperty("pgn_network_desired_on",true);
  canvas.setProperty("pgn_worker_process_state",QJsonObject{{"role","network"},{"running",true},{"phase","Searching"},{"notice",""}});
  if(pgn::ui::diagnosticMiningStartup(&canvas)["detail"]!="Searching"||pgn::ui::diagnosticMiningStartup(&canvas)["stage"]!="network")return 24;
@@ -150,7 +150,7 @@ int main(int argc,char** argv){
  if(pgn::ui::diagnosticMiningStartup(&canvas)["detail"].toString().contains("OFF"))return 25;
  canvas.setProperty("pgn_worker_process_state",QJsonObject{});canvas.setProperty("pgn_network_desired_on",false);
  pgn::ui::presentMiningStartup(&canvas,&startup,"gpu_unavailable","NVIDIA hardware query failed");
- if(startup.isHidden()||!startup.text().contains("NVIDIA hardware query failed"))return 15;
+ if(!startup.text().isEmpty()||canvas.property("pgn_local_runtime_status").toString()!="NVIDIA hardware query failed")return 15;
   {
    QProcess process;pgn::ui::MiningProcessDiagnostics diagnostic(&canvas,&process,"GPU-FIXTURE");
    QObject::connect(&process,&QProcess::readyReadStandardError,&process,[&]{diagnostic.standardError(process.readAllStandardError());});

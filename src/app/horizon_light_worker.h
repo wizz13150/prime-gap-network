@@ -3,8 +3,10 @@
 #include "app/horizon_c3_executor.h"
 #include "mining/network_controller_recovery.h"
 #include "mining/worker_control_arguments.h"
+#include "ui/mining_attention_status.h"
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -15,6 +17,8 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSignalBlocker>
+#include <QTimer>
+#include <algorithm>
 #include <functional>
 #include <memory>
 
@@ -37,6 +41,9 @@ inline QJsonObject readLightWorkerFailure(const QString& state)
         const auto value = source.value(field);
         if (value.isDouble()) failure.insert(field, value.toInt());
     }
+    if (source.value("retrying").toBool()) failure.insert("retrying", true);
+    const auto http = source.value("work_observation").toObject().value("http_status");
+    if (http.isDouble()) failure.insert("http_status", http.toInt());
     QJsonArray frames;
     for (const auto& entry : source.value("frames").toArray()) {
         if (frames.size() == 8) break;
@@ -57,7 +64,7 @@ public:
     HorizonLightWorker(QObject* parent, const QString& root, const QString& state, const QString& genesis,
                        QPushButton* toggle, QLabel* summary, const QProcessEnvironment& environment,
                        const std::optional<HorizonC3Command>& remote)
-        : QObject(parent), m_state(state), m_toggle(toggle), m_summary(summary), m_nextEnvironment(environment)
+        : QObject(parent), m_state(state), m_remote(remote.has_value()), m_toggle(toggle), m_summary(summary), m_nextEnvironment(environment)
     {
         const auto program = QDir(root).filePath(QStringLiteral("EngineRuntime/light/pgn-light-worker"
 #ifdef Q_OS_WIN
@@ -99,6 +106,7 @@ public:
                 if (onDiagnostic) onDiagnostic(QStringLiteral("packet"), packet);
                 const auto message = packet.value(QStringLiteral("message")).toString();
                 if (!message.isEmpty() && message.size() <= 256 && !m_stopping) m_summary->setText(message);
+                if (packet.contains(QStringLiteral("phase"))) m_progressUtc = QDateTime::currentDateTimeUtc();
                 if (onObservation) onObservation(packet);
             }
             if (m_process.bytesAvailable() > packetLimit) {
@@ -114,7 +122,9 @@ public:
         });
         connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
             if (onDiagnostic) onDiagnostic(QStringLiteral("process_error"), {{"error", int(error)}, {"text", m_process.errorString()}});
-            if (error == QProcess::FailedToStart) finish(QStringLiteral("Light Miner could not start"));
+            if (error != QProcess::FailedToStart) return;
+            if (m_requested && !m_stopping) restartLater(startProblem());
+            else finish(QStringLiteral("Light Miner could not start"));
         });
         connect(&m_process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
                 [this](int code, QProcess::ExitStatus status) {
@@ -125,10 +135,27 @@ public:
                 status == QProcess::NormalExit && code == 255 && interruptedSsh(m_stderr)) return;
             const bool clean = status == QProcess::NormalExit && code == 0;
             const auto detail = m_summary->text();
-            const bool reportedFailure = detail.startsWith(QStringLiteral("Light Miner needs attention · "));
-            finish(!clean && !reportedFailure ? QStringLiteral("Light Miner needs attention")
-                          : clean && m_stopping ? QStringLiteral("Light Miner stopped") : detail);
+            if (clean) {
+                finish(m_stopping ? QStringLiteral("Light Miner stopped") : detail);
+                return;
+            }
+            const auto problem = exitProblem(detail, code, status);
+            if (m_requested && !m_stopping && !(code == 255 && refusedSsh(m_stderr))) restartLater(problem);
+            else finish(failurePrefix() + problem);
         });
+        m_restart.setSingleShot(true);
+        connect(&m_restart, &QTimer::timeout, this, [this] {
+            // A temporary guard (closing, update, GPU lent) delays the restart; it never cancels it.
+            if (canReconnect && !canReconnect()) m_restart.start(firstRestartMs);
+            else restartNow();
+        });
+        m_countdown.setInterval(1000);
+        connect(&m_countdown, &QTimer::timeout, this, [this] {
+            if (!restarting()) m_countdown.stop();
+            else showCountdown();
+        });
+        m_watch.setInterval(3000);
+        connect(&m_watch, &QTimer::timeout, this, [this] { showWait(); });
         if (remote && m_process.arguments() != remote->arguments) {
             // The worker's process-exit handler classifies the exit before the
             // shared recovery controller decides whether to reopen transport.
@@ -136,7 +163,8 @@ public:
             m_recovery->onWaiting = [this](int delay) {
                 m_reconnecting = true;
                 if (onDiagnostic) onDiagnostic(QStringLiteral("reconnecting"), {{"delay_ms", delay}});
-                m_summary->setText(QStringLiteral("Reconnecting to the paired GPU"));
+                m_problem = pgn::ui::miningLinkProblem(linkName, QString::fromUtf8(m_stderr));
+                m_summary->setText(QStringLiteral("%1 · retrying in %2 s").arg(m_problem).arg((delay + 999) / 1000));
                 if (onReconnecting) onReconnecting(delay);
             };
             m_recovery->reconnect = [this](bool wanted) {
@@ -151,6 +179,7 @@ public:
     bool stopping() const { return m_stopping; }
     bool requested() const { return m_requested; }
     bool reconnecting() const { return m_reconnecting; }
+    bool restarting() const { return m_restart.isActive(); }
 
     void setNextEnvironment(const QProcessEnvironment& environment)
     {
@@ -160,7 +189,9 @@ public:
     bool start()
     {
         if (running()) return !m_stopping;
+        if (restarting()) return restartNow();
         if (m_reconnecting) return true;
+        m_failures = 0;
         if (m_recovery) m_recovery->intent(true);
         return launch();
     }
@@ -184,28 +215,144 @@ public:
         m_process.write(detach ? "detach\n" : "stop\n");
     }
 
+    // While the user keeps mining ON, an unexpected end only pauses it. The delay
+    // doubles up to a minute and starts over after a run that lasted.
+    int firstRestartMs{2000};
+    int longestRestartMs{60000};
+    int lastingRunMs{120000};
+
+    // The name of the other computer when the miner runs there.
+    QString linkName;
+
     std::function<void()> onFinished;
     std::function<void(QProcessEnvironment&)> beforeLaunch;
     std::function<void()> onStarted;
     std::function<void()> onStopping;
     std::function<void(int)> onReconnecting;
+    std::function<void()> onMessage; // The summary changed without a packet.
     std::function<bool()> canReconnect;
     std::function<void(const QJsonObject&)> onObservation;
     // Process events and packets for the history of the Diagnostics page.
     std::function<void(const QString&, const QJsonObject&)> onDiagnostic;
 
 private:
+    static QString failurePrefix() { return QStringLiteral("Light Miner needs attention · "); }
+
+    static bool refusedSsh(const QByteArray& stderrTail)
+    {
+        const auto message = stderrTail.toLower();
+        return message.contains("permission denied") || message.contains("host key verification failed") ||
+               message.contains("remote host identification has changed");
+    }
+
     static bool interruptedSsh(const QByteArray& stderrTail)
     {
         const auto message = stderrTail.toLower();
-        if (message.contains("permission denied") || message.contains("host key verification failed") ||
-            message.contains("remote host identification has changed")) return false;
+        if (refusedSsh(message)) return false;
         for (const auto* reason : {"connection timed out", "connection refused", "connection reset",
                                    "connection closed", "broken pipe", "no route to host",
                                    "network is unreachable", "not responding"}) {
             if (message.contains(reason)) return true;
         }
         return false;
+    }
+
+    QString startProblem() const
+    {
+        if (m_remote) return pgn::ui::miningLinkProblem(linkName, QStringLiteral("could not start"));
+        return QFileInfo(m_process.program()).isFile() ? QStringLiteral("Miner could not start") : QStringLiteral("Miner file missing");
+    }
+
+    // The GPU engine writes why it stopped in its own log.
+    QString engineProblem() const
+    {
+        QFile log(QDir(m_state).filePath(QStringLiteral("native-worker.log")));
+        if (QFileInfo(log).lastModified().toUTC() < m_launchUtc || !log.open(QIODevice::ReadOnly)) return {};
+        log.seek(std::max<qint64>(0, log.size() - 16384));
+        QString reason;
+        for (const auto& line : log.readAll().split('\n')) {
+            const auto event = QJsonDocument::fromJson(line).object();
+            if (event.value(QStringLiteral("type")) == QStringLiteral("error")) reason = event.value(QStringLiteral("message")).toString();
+            else if (line.contains("MemoryError") || line.toLower().contains("out of memory")) reason = QString::fromUtf8(line);
+        }
+        if (reason.isEmpty()) return {};
+        const auto name = pgn::ui::miningProblem(reason);
+        return reason.simplified().startsWith(name.left(40)) ? QStringLiteral("GPU engine: ") + name.left(56) : name;
+    }
+
+    QString exitProblem(const QString& message, int code, QProcess::ExitStatus status) const
+    {
+        using pgn::ui::miningProblem;
+        if (message.startsWith(failurePrefix())) {
+            const auto detail = message.mid(failurePrefix().size());
+            if (detail == QStringLiteral("CalledProcessError")) {
+                const auto reason = m_remote ? QString{} : engineProblem();
+                return reason.isEmpty() ? QStringLiteral("GPU engine crashed") : reason;
+            }
+            const auto failure = m_remote ? QJsonObject{} : readLightWorkerFailure(m_state);
+            if (failure.value("type") == detail && failure.contains("errno")) {
+                const auto precise = miningProblem(QStringLiteral("errno %1").arg(failure.value("errno").toInt()));
+                if (!precise.startsWith(QStringLiteral("errno"))) return precise;
+            }
+            return miningProblem(detail);
+        }
+        const auto errors = QString::fromUtf8(m_stderr);
+        if (errors.contains(QStringLiteral("MemoryError"))) return QStringLiteral("Out of memory");
+        if (m_remote) return pgn::ui::miningLinkProblem(linkName, errors);
+        if (status == QProcess::CrashExit) {
+            const auto number = QStringLiteral("0x%1").arg(quint32(code), 8, 16, QLatin1Char('0')).toUpper().replace('X', 'x');
+            const auto precise = miningProblem(number);
+            return precise == number ? QStringLiteral("Miner crashed (%1)").arg(number) : precise;
+        }
+        static const QRegularExpression raised("^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception))\\b", QRegularExpression::MultilineOption);
+        const auto match = raised.match(errors);
+        return match.hasMatch() ? miningProblem(match.captured(1).section('.', -1)) : QStringLiteral("Miner stopped (code %1)").arg(code);
+    }
+
+    void showCountdown()
+    {
+        const int seconds = std::max(1, (m_restart.remainingTime() + 500) / 1000);
+        m_summary->setText(QStringLiteral("%1 · retrying in %2 s").arg(m_problem).arg(seconds) +
+                           (m_failures > 1 ? QStringLiteral(" (%1)").arg(m_failures) : QString{}));
+        if (onMessage) onMessage();
+    }
+
+    // The worker retries a gateway without a word; it only leaves a note on the disk.
+    void showWait()
+    {
+        if (m_remote || !running() || m_stopping) return;
+        const auto failure = readLightWorkerFailure(m_state);
+        if (!failure.value("retrying").toBool()) return;
+        const auto recorded = QDateTime::fromString(failure.value("recorded_utc").toString(), Qt::ISODateWithMs);
+        if (!recorded.isValid() || recorded <= m_progressUtc) return;
+        const auto text = QStringLiteral("Waiting for a Gold ticket · ") + (failure.contains("http_status") ?
+            QStringLiteral("HTTP %1").arg(failure.value("http_status").toInt()) : failure.value("type").toString());
+        if (m_summary->text() == text) return;
+        m_summary->setText(text);
+        if (onMessage) onMessage();
+    }
+
+    void restartLater(const QString& problem)
+    {
+        if (m_recovery) m_recovery->close();
+        if (m_run.isValid() && m_run.elapsed() >= lastingRunMs) m_failures = 0;
+        m_run.invalidate();
+        const int delay = int(std::min<qint64>(longestRestartMs, qint64(firstRestartMs) << std::min(m_failures++, 16)));
+        m_reconnecting = true;
+        m_problem = problem;
+        m_restart.start(delay);
+        m_countdown.start();
+        showCountdown();
+        if (onDiagnostic) onDiagnostic(QStringLiteral("reconnecting"), {{"delay_ms", delay}});
+        if (onReconnecting) onReconnecting(delay);
+    }
+
+    bool restartNow()
+    {
+        m_restart.stop();
+        if (m_recovery) m_recovery->intent(true);
+        if (!launch()) restartLater(startProblem());
+        return true;
     }
 
     bool launch()
@@ -225,6 +372,9 @@ private:
         if (onStarted) onStarted();
         if (m_recovery) m_recovery->launching();
         if (onDiagnostic) onDiagnostic(QStringLiteral("launched"), {{"program", QFileInfo(m_process.program()).fileName()}});
+        m_run.start();
+        m_launchUtc = m_progressUtc = QDateTime::currentDateTimeUtc();
+        m_watch.start();
         m_process.start();
         return true;
     }
@@ -232,6 +382,7 @@ private:
     void finish(const QString& message)
     {
         if (m_recovery) m_recovery->close();
+        m_restart.stop();
         m_requested = false;
         m_reconnecting = false;
         const QSignalBlocker blocked(m_toggle);
@@ -244,11 +395,17 @@ private:
     }
 
     QString m_state;
+    bool m_remote;
     QPushButton* m_toggle;
     QLabel* m_summary;
     QProcessEnvironment m_nextEnvironment;
     QProcess m_process;
     QByteArray m_stderr;
+    QTimer m_restart, m_countdown, m_watch;
+    QElapsedTimer m_run;
+    QDateTime m_launchUtc, m_progressUtc;
+    QString m_problem;
+    int m_failures{0};
     bool discardLine_{false};
     bool m_stopping{false};
     bool m_requested{false};
