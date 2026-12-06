@@ -238,10 +238,10 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   searchable.resize(1280,800);searchable.show();app.processEvents();
   auto* field=searchable.findChild<QLineEdit*>("pgn-work-ticket-search");
   auto* result=searchable.findChild<QTableWidget*>("pgn-network-ticket-table");
-  QPushButton *reload=nullptr,*next=nullptr,*copy=nullptr;
+  QPushButton *reload=nullptr,*copy=nullptr;
+  auto* next=searchable.findChild<QToolButton*>("pgn-work-page-next");
   for(auto* button:searchable.findChildren<QPushButton*>()){
    if(button->text()=="Refresh work")reload=button;
-   if(button->text()=="Next page")next=button;
    if(button->text()=="Copy evidence")copy=button;
   }
   auto* progress=searchable.findChild<QWidget*>("pgn-work-search-progress");
