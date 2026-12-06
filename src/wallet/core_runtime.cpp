@@ -394,7 +394,7 @@ CoreRuntime::~CoreRuntime(){
  recovery_.suppress();recoveryClock_.stop();
  verifier_.waitForFinished();
  clock_.stop();
- connected_=false;peerBootstrap_.reset();
+ connected_=false;peerBootstraps_.clear();
  // Detached Core owns its lifetime/data. Closing the GUI does not kill it.
 #ifdef Q_OS_WIN
  if(processHandle_)CloseHandle(static_cast<HANDLE>(processHandle_));
@@ -404,7 +404,7 @@ void CoreRuntime::failStart(const QString& error){
  recovery_.attention();recoveryClock_.stop();
  setLinkState(CoreLinkState::Rejected,error);
  connected_=false;
-  peerBootstrap_.reset();
+  peerBootstraps_.clear();
  ++identityGeneration_;
  launching_=false;walletChecking_=walletReady_=false;
  // If detachment succeeded but binding failed, never retry another launch in
@@ -498,7 +498,7 @@ bool CoreRuntime::processAlive(){
   const bool same=recoveryBindingValid_&&recoveryBindingMatches(readRecoveryStorage(profile_,runtimeDirectory_));
   const auto databaseFailure=confirmedExit&&exitKindAllowed&&same?faultEvidence_.databaseFailure():CoreDatabaseFailure::None;
   ++identityGeneration_;pid_=0;processBirth_.clear();clock_.stop();connected_=false;checking_=false;stopping_=false;walletChecking_=walletReady_=false;
-  peerBootstrap_.reset();walletManager_->invalidate();
+  peerBootstraps_.clear();walletManager_->invalidate();
   const auto startupError=confirmedExit&&exitKindAllowed?readCapturedLog(startupErrorLog_,4096):std::nullopt;
   const bool dataDirectoryRefused=startupError&&coreRefusedDataDirectory(
       std::string_view(startupError->constData(),std::size_t(startupError->size())));
@@ -1576,18 +1576,30 @@ void CoreRuntime::inspect(){
        report(QStringLiteral("PGN CORE")+
         (value.peers&&*value.peers==0?" · NO PEERS":!value.synchronizing?" · SYNC STATUS UNAVAILABLE":*value.synchronizing?" · SYNCHRONIZING":value.oldTipAt(QDateTime::currentDateTimeUtc())?" · CONNECTED · CHAIN IDLE":" · CONNECTED"));
       };
-      if(!peerBootstrap_){publish(observation);return;}
-      const auto endpoint=peerBootstrap_->localEndpoint();
-      inspectRpc("getpeerinfo",{},[this,ownerEpoch,observation,endpoint,publish](CoreRpcResult reply)mutable{
+      if(peerBootstraps_.empty()){publish(observation);return;}
+      QStringList endpoints;
+      for(const auto& entry:peerBootstraps_)endpoints.append(entry->localEndpoint());
+      inspectRpc("getpeerinfo",{},[this,ownerEpoch,observation,endpoints,publish](CoreRpcResult reply)mutable{
        if(!ownerEpoch.matches(epoch())||!processAlive())return;
        const auto value=reply.value;
-       if(!reply.error.isEmpty()||!value.isArray()||value.toArray().size()>512||!peerBootstrap_||peerBootstrap_->localEndpoint()!=endpoint){
+       if(!reply.error.isEmpty()||!value.isArray()||value.toArray().size()>512||peerBootstraps_.size()!=std::size_t(endpoints.size())){
         observation.synchronizing.reset();publish(observation);return;
        }
        const auto peers=value.toArray();
-       const auto projected=projectNativeSynchronization(observation,peers,endpoint);
-       if(projected.synchronizing.has_value())peerBootstrap_->reconcileAttachment(peers);
-       publish(projected);
+       // One entry point that is up to date is enough: the others may be offline.
+       auto best=observation;best.synchronizing.reset();
+       entryPointCaughtUp_=false;
+       for(std::size_t i=0;i<peerBootstraps_.size();++i){
+        if(peerBootstraps_[i]->localEndpoint()!=endpoints[int(i)])continue;
+        const auto projected=projectNativeSynchronization(observation,peers,endpoints[int(i)]);
+        if(projected.synchronizing.has_value())peerBootstraps_[i]->reconcileAttachment(peers);
+        const bool better=projected.nativePeerCaughtUp?!entryPointCaughtUp_:
+            !entryPointCaughtUp_&&projected.synchronizing.has_value()&&
+            (!best.synchronizing.has_value()||(best.nativePeerDiagnostic.isEmpty()&&!projected.nativePeerDiagnostic.isEmpty()));
+        if(better)best=projected;
+        entryPointCaughtUp_=entryPointCaughtUp_||projected.nativePeerCaughtUp;
+       }
+       publish(best);
       },3000);
     },3000);
   });
@@ -1631,7 +1643,7 @@ void CoreRuntime::stopOwned(){
  },false,replacing?30000:3000,{},replacing?CoreRpcChannel::Inspection:CoreRpcChannel::General);
 }
 void CoreRuntime::ensurePeerBootstrap(){
- if(peerBootstrap_||profile_.chain!="test"||!profile_.peers.isEmpty()||!connected_||!processAlive())return;
+ if(!peerBootstraps_.empty()||profile_.chain!="test"||!profile_.peers.isEmpty()||!connected_||!processAlive())return;
  const auto folder=QCoreApplication::applicationDirPath()+"/EngineRuntime/network/";
  QFile descriptor(folder+"bootstrap.json");if(!descriptor.exists())return;
  if(!descriptor.open(QIODevice::ReadOnly)||descriptor.size()>8192){report("Integrated bootstrap descriptor cannot be read safely");return;}
@@ -1643,19 +1655,25 @@ void CoreRuntime::ensurePeerBootstrap(){
 #endif
   ;
  if(!QFileInfo::exists(program)){report("Integrated network component is unavailable");return;}
- peerBootstrap_=std::make_unique<PeerBootstrap>(program,value,this);
- peerBootstrap_->onAttach=[this](const QString& peer){
-  if(!connected_||!processAlive()||stopping_)return false;
-  const auto owner=epoch();rpc("addnode",{peer,"add"},[this,owner,peer](QJsonValue,QString){
-   if(!owner.matches(epoch())||!connected_||!processAlive()||stopping_||
-      !peerBootstrap_||peerBootstrap_->localEndpoint()!=peer)return;
-   // Registration may already exist. Try the current relay immediately,
-   // even while Core's persistent addnode scheduler is backing off.
-   rpc("addnode",{peer,"onetry"},[](QJsonValue,QString){});
-  });
-  return true;
- };
- peerBootstrap_->onRemoved=[this](const QString& peer){if(connected_&&processAlive())rpc("addnode",{peer,"remove"},[](QJsonValue,QString){});};
- peerBootstrap_->onStatus=[this](const QString& text){report(text);};peerBootstrap_->launch();
+ entryPointCaughtUp_=false;
+ for(const auto& endpoint:bootstrapEndpoints(value)){
+  auto& entry=peerBootstraps_.emplace_back(std::make_unique<PeerBootstrap>(program,QJsonObject{{"tls",endpoint}},this));
+  entry->onAttach=[this](const QString& peer){
+   if(!connected_||!processAlive()||stopping_)return false;
+   const auto owner=epoch();rpc("addnode",{peer,"add"},[this,owner,peer](QJsonValue,QString){
+    if(!owner.matches(epoch())||!connected_||!processAlive()||stopping_||
+       std::none_of(peerBootstraps_.cbegin(),peerBootstraps_.cend(),[&peer](const auto& relay){return relay->localEndpoint()==peer;}))return;
+    // Registration may already exist. Try the current relay immediately,
+    // even while Core's persistent addnode scheduler is backing off.
+    rpc("addnode",{peer,"onetry"},[](QJsonValue,QString){});
+   });
+   return true;
+  };
+  entry->onRemoved=[this](const QString& peer){if(connected_&&processAlive())rpc("addnode",{peer,"remove"},[](QJsonValue,QString){});};
+  // An entry point that is offline is not news while another one works.
+  entry->onStatus=[this](const QString& text){if(!entryPointCaughtUp_)report(text);};
+ }
+ // Launch once the list is complete: a relay that fails to start reports at once.
+ for(const auto& entry:peerBootstraps_)entry->launch();
 }
 }

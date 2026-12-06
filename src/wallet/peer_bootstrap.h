@@ -12,13 +12,24 @@
 #include <algorithm>
 
 namespace pgn::wallet {
+inline bool bootstrapEndpointValid(const QJsonObject& endpoint){
+ const auto port=endpoint.value("port");
+ return QRegularExpression("^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$").match(endpoint.value("host").toString()).hasMatch()&&port.isDouble()&&port.toDouble()==port.toInt()&&port.toInt()>=1&&port.toInt()<=65535;
+}
+// The main entry point, then optional fallbacks that earlier releases ignore.
+inline QJsonArray bootstrapEndpoints(const QJsonObject& descriptor){
+ constexpr int maximum=4;
+ QJsonArray endpoints{descriptor.value("tls")};
+ for(const auto& entry:descriptor.value("fallbacks").toArray())
+  if(endpoints.size()<maximum&&bootstrapEndpointValid(entry.toObject())&&!endpoints.contains(entry))endpoints.append(entry);
+ return endpoints;
+}
 inline QString bootstrapDescriptorError(const QJsonObject& descriptor,const QString& genesis){
  if(descriptor.value("schema")!="PGN_TESTNET_BOOTSTRAP_V1"||descriptor.value("genesis").toString()!=genesis)return "Bootstrap belongs to another network";
  const auto checkpoint=descriptor.value("checkpoint").toObject();
  const auto height=checkpoint.value("height");
  if(!height.isDouble()||height.toInt()<1||height.toDouble()!=height.toInt()||!QRegularExpression("^[0-9a-f]{64}$").match(checkpoint.value("hash").toString()).hasMatch())return "Testnet checkpoint is invalid";
- const auto endpoint=descriptor.value("tls").toObject();const auto port=endpoint.value("port");
- if(!QRegularExpression("^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$").match(endpoint.value("host").toString()).hasMatch()||!port.isDouble()||port.toDouble()!=port.toInt()||port.toInt()<1||port.toInt()>65535)return "TLS bootstrap endpoint is invalid";
+ if(!bootstrapEndpointValid(descriptor.value("tls").toObject()))return "TLS bootstrap endpoint is invalid";
  return {};
 }
 

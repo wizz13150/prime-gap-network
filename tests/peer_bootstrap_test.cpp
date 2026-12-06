@@ -73,6 +73,17 @@ int main(int argc,char** argv){
  for(const auto& port:QJsonArray{0,-1,65536,443.5,"8443",QJsonValue{}}){auto value=valid;auto tls=value["tls"].toObject();tls["port"]=port;value["tls"]=tls;assert(!pgn::wallet::bootstrapDescriptorError(value,genesis).isEmpty());}
  for(const auto& host:QStringList{"","https://example.org","127.0.0.1:443","host\nheader","../bootstrap"}){auto value=valid;auto tls=value["tls"].toObject();tls["host"]=host;value["tls"]=tls;assert(!pgn::wallet::bootstrapDescriptorError(value,genesis).isEmpty());}
  for(const auto& height:QJsonArray{0,-1,1.5,"1242",QJsonValue{}}){auto value=valid;auto checkpoint=value["checkpoint"].toObject();checkpoint["height"]=height;value["checkpoint"]=checkpoint;assert(!pgn::wallet::bootstrapDescriptorError(value,genesis).isEmpty());}
+ {
+  // The main entry point stays first; invalid, repeated or excess fallbacks are left out.
+  using pgn::wallet::bootstrapEndpoints;
+  assert(bootstrapEndpoints(valid)==QJsonArray{valid["tls"]});
+  const QJsonObject second{{"host","second.example.org"},{"port",443}};
+  auto value=valid;value["fallbacks"]=QJsonArray{second,second,valid["tls"],"text",QJsonObject{{"host","../x"},{"port",443}},QJsonObject{{"host","third.example.org"},{"port",0}}};
+  assert(pgn::wallet::bootstrapDescriptorError(value,genesis).isEmpty());
+  assert((bootstrapEndpoints(value)==QJsonArray{valid["tls"],second}));
+  QJsonArray many;for(int i=0;i<9;++i)many.append(QJsonObject{{"host","node.example.org"},{"port",1000+i}});
+  value["fallbacks"]=many;assert(bootstrapEndpoints(value).size()==4);
+ }
  const QJsonObject device{{"id","GPU-11111111-2222-3333-4444-555555555555"},{"name","GPU"},{"utilization_percent",40},{"power_watts",80},{"memory_used_bytes","1048576"},{"memory_total_bytes","8388608"}};
  QJsonObject hardware{{"schema","PGN_LOCAL_HARDWARE_V1"},{"available",true},{"devices",QJsonArray{device}}};
  const auto sample=pgn::engine::localHardwareSnapshot(hardware);assert(sample&&sample->devices.size()==1&&sample->devices[0].utilizationPercent==40&&!sample->devices[0].throttleTelemetryAuthoritative);

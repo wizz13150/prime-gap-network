@@ -158,7 +158,8 @@ private:
  qint64 pid_{};void* processHandle_{};
  std::unique_ptr<QLockFile> ownershipLock_;
  QString processBirth_;
-  std::unique_ptr<PeerBootstrap> peerBootstrap_;
+  std::vector<std::unique_ptr<PeerBootstrap>> peerBootstraps_;
+  bool entryPointCaughtUp_{};
  quint64 identityGeneration_{};
  CoreEpoch epoch() const{return {pid_,processBirth_,identityGeneration_};}
  QTimer clock_;QFutureWatcher<CoreProfilePreparation> verifier_;
