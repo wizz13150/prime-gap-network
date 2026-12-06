@@ -25,14 +25,16 @@ inline bool savePublicProfileDraft(QSettings& settings, const QString& draft) {
     settings.sync();
     return settings.status() == QSettings::NoError && settings.value("public/profileName").toString() == *name && settings.value("public/profileDraft").toString() == draft;
 }
+// The network keeps an accepted name for good. Earlier versions stored "public/socialProfileName"
+// as soon as the field lost focus, so that value is no consent and is not read any more.
 inline QString confirmedSocialProfileName(const QSettings& settings) {
-    const auto name=canonicalPublicName(settings.value("public/socialProfileName").toString());
+    const auto name=canonicalPublicName(settings.value("public/confirmedProfileName").toString());
     return name && *name!=QStringLiteral("PGN") ? *name : QString{};
 }
 inline bool confirmSavedSocialProfile(QSettings& settings,const QString& draft) {
     const auto name=canonicalPublicName(draft);
     if(!name||settings.status()!=QSettings::NoError||settings.value("public/profileName").toString()!=*name)return false;
-    settings.setValue("public/socialProfileName",*name);
+    settings.setValue("public/confirmedProfileName",*name);
     settings.sync();
     return settings.status()==QSettings::NoError;
 }

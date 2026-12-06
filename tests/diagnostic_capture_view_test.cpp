@@ -87,6 +87,36 @@ int main(int argc,char** argv){
   delete view;
   return 0;
  }
+ if(argc==2&&QString::fromLocal8Bit(argv[1])=="--report-only"){
+  // The complete report needs neither a recording nor a working exporter.
+  QTemporaryDir files;if(!files.isValid())return 60;
+  int reads=0;auto* view=pgn::ui::createDiagnosticCaptureView(files.filePath("absent-exporter"),[&]{++reads;return QJsonObject{{"phase","Searching"}};});
+  auto* save=view->findChild<QPushButton*>("pgn-diagnostics-save");
+  if(!save||save->isEnabled())return 61;
+  QJsonObject received;QString reason;pgn::ui::DiagnosticReportDone pending;
+  pgn::ui::setDiagnosticReport(view,[&](const QJsonObject& capture,const QByteArray& archive,const QString& error,pgn::ui::DiagnosticReportDone done){
+   if(archive.isEmpty())received=capture;
+   reason=error;pending=std::move(done);});
+  if(!save->isEnabled()||reads)return 62;
+  const auto target=files.filePath("report.zip");
+  pgn::ui::saveDiagnosticCapture(view,target);
+  QElapsedTimer wait;wait.start();while(!pending&&wait.elapsed()<25000){app.processEvents();QThread::msleep(3);}
+  if(!pending||reads!=1||received.value("samples").toArray().size()!=1||!reason.contains("could not start")||save->isEnabled()||QFile::exists(target))return 63;
+  pending("PK-complete-report");pending("PK-second-answer");
+  QFile saved(target);
+  if(!view->property("pgn_capture_saved").toBool()||!saved.open(QIODevice::ReadOnly)||saved.readAll()!="PK-complete-report"||!save->isEnabled())return 64;
+  // A failed report leaves no file, and the page may close before the answer.
+  pending={};pgn::ui::saveDiagnosticCapture(view,files.filePath("failed.zip"));
+  wait.restart();while(!pending&&wait.elapsed()<25000){app.processEvents();QThread::msleep(3);}
+  if(!pending)return 65;
+  pending({});
+  if(view->property("pgn_capture_saved").toBool()||QFile::exists(files.filePath("failed.zip"))||!save->isEnabled())return 66;
+  pending={};pgn::ui::saveDiagnosticCapture(view,files.filePath("late.zip"));
+  wait.restart();while(!pending&&wait.elapsed()<25000){app.processEvents();QThread::msleep(3);}
+  if(!pending)return 67;
+  delete view;pending("PK-late");
+  return QFile::exists(files.filePath("late.zip"))?68:0;
+ }
  if(argc==5&&QString::fromLocal8Bit(argv[1])=="--packaged-startup-probe"){
   const QString host=QString::fromLocal8Bit(argv[2]),bundle=QString::fromLocal8Bit(argv[3]),output=QString::fromLocal8Bit(argv[4]);
   QTemporaryDir state;if(!state.isValid())return 20;QWidget canvas;QProcess process;

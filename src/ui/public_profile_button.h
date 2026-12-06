@@ -20,6 +20,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QJsonObject>
+#include <functional>
 namespace pgn::ui {
 class HorizonProfileButton final : public QPushButton {
 public:
@@ -196,6 +197,28 @@ inline void addPortableProfileControls(QMenu* menu,QWidget* panel,QVBoxLayout* l
     copy->setEnabled(false);
 }
 
+// Publishing cannot be undone, so it needs an answer to this question.
+inline void askToPublishName(QWidget* button,const QString& name,std::function<void(bool)> answered) {
+    if(auto* open=button->findChild<QMessageBox*>("pgn-public-profile-confirm")){
+        open->disconnect(button);
+        open->setObjectName({});
+        open->close();
+    }
+    auto* question=new QMessageBox(QMessageBox::Question,"Publish your public name",
+        QString("Publish the name \"%1\"?").arg(name),QMessageBox::Cancel,button);
+    question->setObjectName("pgn-public-profile-confirm");
+    question->setAttribute(Qt::WA_DeleteOnClose);
+    question->setTextFormat(Qt::PlainText);
+    question->setInformativeText("This is permanent. Once the network has accepted a name for your profile, everyone can see it "
+                                 "and it can be neither changed nor removed.");
+    auto* publish=question->addButton("Publish",QMessageBox::AcceptRole);
+    question->setDefaultButton(QMessageBox::Cancel);
+    QObject::connect(question,&QMessageBox::finished,button,[question,publish,answered=std::move(answered)](int){
+        answered(question->clickedButton()==publish);
+    });
+    question->open();
+}
+
 inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocialProfile* profile=nullptr) {
     auto* button = new HorizonProfileButton(parent);
     button->setObjectName("pgn-public-profile");
@@ -244,22 +267,36 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
         button->setProperty("pgn_public_profile_saved",saved);
         button->setProperty("pgn_public_name_controller_ready",false);
         registration->setText("Waiting for the mining controller.");
-        state->setText(saved ? (field->text().trimmed().isEmpty()?QString("Saved · PGN is used while the field is empty"):QString("Saved on this device")) : QString("Not saved · check the name or press Save to retry"));
+        const auto name = canonicalPublicName(field->text());
+        const bool unpublished = name && *name!=QStringLiteral("PGN") && confirmedSocialProfileName(stored)!=*name;
+        state->setText(!saved ? QString("Not saved · check the name or press Save to retry")
+            : field->text().trimmed().isEmpty() ? QString("Saved · PGN is used while the field is empty")
+            : unpublished ? QString("Saved on this device · press Save to publish it") : QString("Saved on this device"));
         state->setStyleSheet(saved ? "color:#69efc5" : "color:#ffbd69");
         refreshHeader();
     };
     QObject::connect(field,&QLineEdit::textChanged,panel,[persist](const QString&){persist();});
-    const auto confirmPublicName = [field,persist] {
+    // Leaving the field only keeps the draft on this device.
+    QObject::connect(save,&QPushButton::clicked,panel,[button,menu,field,state,persist] {
         persist();
         QSettings stored;
-        confirmSavedSocialProfile(stored,field->text());
-    };
-    QObject::connect(save,&QPushButton::clicked,panel,confirmPublicName);
-    QObject::connect(field,&QLineEdit::editingFinished,panel,confirmPublicName);
+        const auto name = canonicalPublicName(field->text());
+        if (!name || !button->property("pgn_public_profile_saved").toBool() || confirmedSocialProfileName(stored)==*name) return;
+        if (*name==QStringLiteral("PGN")) { confirmSavedSocialProfile(stored,*name); return; }
+        menu->hide();
+        askToPublishName(button,*name,[name=*name,state](bool publish) {
+            QSettings settings;
+            state->setText(publish && confirmSavedSocialProfile(settings,name) ? "Saved · Horizon is publishing this name"
+                                                                               : "Saved on this device · not published");
+        });
+    });
     if (!settings.contains("public/profileName")) {
         settings.setValue("public/profileName","PGN"); settings.setValue("public/profileDraft","PGN"); settings.setValue("public/profileChosen",false); settings.sync();
     }
-    state->setText("Saved on this device"); refreshHeader();
+    const auto loaded = canonicalPublicName(initial);
+    state->setText(loaded && *loaded!=QStringLiteral("PGN") && confirmedSocialProfileName(settings)!=*loaded
+        ? "Saved on this device · press Save to publish it" : "Saved on this device");
+    refreshHeader();
     button->setProperty("pgn_public_profile_saved",settings.status()==QSettings::NoError);
     button->setToolTip("Choose the public name credited with your discoveries. A pseudonym is welcome.");
     return button;

@@ -1,5 +1,6 @@
 #pragma once
 #include "social/social_name_opening.h"
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
@@ -21,6 +22,8 @@ public:
   QSaveFile file(path_);file.setDirectWriteFallback(false);if(!file.open(QIODevice::WriteOnly))return "The existing public consent packet is preserved.";
   file.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner);if(file.write(source)!=source.size()||!file.commit())return "Atomic consent-packet save did not commit. Keep the exported packet.";return {};
  }
+ // Positive once a packet exists, whatever the computer clock did meanwhile.
+ qint64 savedMsAgo()const{return qAbs(QFileInfo(path_).lastModified().msecsTo(QDateTime::currentDateTime()));}
  QString load(QByteArray& packet,QJsonObject* opening=nullptr){
   QFile file(path_);if(!file.exists())return {};if(!file.open(QIODevice::ReadOnly)||file.size()>32768)return "Existing consent-packet file is unreadable and preserved.";
   const auto source=file.readAll();QJsonParseError error;const auto root=QJsonDocument::fromJson(source,&error).object();

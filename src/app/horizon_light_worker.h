@@ -96,6 +96,7 @@ public:
                 if (packet.value(QStringLiteral("schema")) != QStringLiteral("PGN_LIGHT_WORKER_V1")) continue;
                 if (m_recovery && packet.value(QStringLiteral("phase")) == QStringLiteral("computing"))
                     m_recovery->phase(QStringLiteral("Searching"), true);
+                if (onDiagnostic) onDiagnostic(QStringLiteral("packet"), packet);
                 const auto message = packet.value(QStringLiteral("message")).toString();
                 if (!message.isEmpty() && message.size() <= 256 && !m_stopping) m_summary->setText(message);
                 if (onObservation) onObservation(packet);
@@ -108,12 +109,18 @@ public:
         connect(&m_process, &QProcess::readyReadStandardError, this, [this] {
             m_stderr = (m_stderr + m_process.readAllStandardError()).right(4096);
         });
+        connect(&m_process, &QProcess::started, this, [this] {
+            if (onDiagnostic) onDiagnostic(QStringLiteral("started"), {{"pid", m_process.processId()}});
+        });
         connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+            if (onDiagnostic) onDiagnostic(QStringLiteral("process_error"), {{"error", int(error)}, {"text", m_process.errorString()}});
             if (error == QProcess::FailedToStart) finish(QStringLiteral("Light Miner could not start"));
         });
         connect(&m_process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
                 [this](int code, QProcess::ExitStatus status) {
             m_stderr = (m_stderr + m_process.readAllStandardError()).right(4096);
+            if (onDiagnostic) onDiagnostic(QStringLiteral("exited"), {{"code", code}, {"crashed", status == QProcess::CrashExit},
+                {"asked_to_stop", m_stopping}, {"stderr", QString::fromUtf8(m_stderr.right(1500))}});
             if (m_recovery && m_requested && !m_stopping &&
                 status == QProcess::NormalExit && code == 255 && interruptedSsh(m_stderr)) return;
             const bool clean = status == QProcess::NormalExit && code == 0;
@@ -128,6 +135,7 @@ public:
             m_recovery = std::make_unique<pgn::mining::NetworkControllerRecovery>(&m_process);
             m_recovery->onWaiting = [this](int delay) {
                 m_reconnecting = true;
+                if (onDiagnostic) onDiagnostic(QStringLiteral("reconnecting"), {{"delay_ms", delay}});
                 m_summary->setText(QStringLiteral("Reconnecting to the paired GPU"));
                 if (onReconnecting) onReconnecting(delay);
             };
@@ -167,6 +175,7 @@ public:
         if (!running() || m_stopping) return;
         m_requested = false;
         m_stopping = true;
+        if (onDiagnostic) onDiagnostic(QStringLiteral("stop_requested"), {});
         m_toggle->setEnabled(false);
         m_summary->setText(QStringLiteral("Finishing the current Light Miner step"));
         if (onStopping) onStopping();
@@ -182,6 +191,8 @@ public:
     std::function<void(int)> onReconnecting;
     std::function<bool()> canReconnect;
     std::function<void(const QJsonObject&)> onObservation;
+    // Process events and packets for the history of the Diagnostics page.
+    std::function<void(const QString&, const QJsonObject&)> onDiagnostic;
 
 private:
     static bool interruptedSsh(const QByteArray& stderrTail)
@@ -213,6 +224,7 @@ private:
         m_summary->setText(QStringLiteral("Starting Light Miner"));
         if (onStarted) onStarted();
         if (m_recovery) m_recovery->launching();
+        if (onDiagnostic) onDiagnostic(QStringLiteral("launched"), {{"program", QFileInfo(m_process.program()).fileName()}});
         m_process.start();
         return true;
     }

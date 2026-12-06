@@ -11,6 +11,7 @@
 #include "app/horizon_portable_social.h"
 #include "app/horizon_profile_activity.h"
 #include "app/horizon_light_worker.h"
+#include "app/horizon_diagnostics.h"
 #include "ui/horizon_role_selector.h"
 #include "ui/horizon_light_mining_view.h"
 #include "ui/number_lens_view.h"
@@ -462,6 +463,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    QObject::connect(socket,&QLocalSocket::readyRead,&app,activate);QObject::connect(socket,&QLocalSocket::disconnected,socket,&QObject::deleteLater);if(socket->canReadLine())QTimer::singleShot(0,socket,activate);
   }
  });
+ // Testers' flight recorder. It must outlive the window it observes.
+ pgn::app::HorizonDiagnostics flightRecorder(pgn::app::mutableDataRoot(root),testnetMode);
  const auto rolePath=pgn::app::horizonRoleFile(pgn::app::mutableDataRoot(root));
  const auto startupRole=pgn::app::readHorizonRole(goldOnlyTestnet,rolePath,
      goldOnlyTestnet?pgn::app::HorizonRole::LightMiner:pgn::app::HorizonRole::FullNode);
@@ -1240,7 +1243,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    ".exe"
 #endif
    ;
-  auto* diagnostics=pgn::ui::createDiagnosticCaptureView(exporter,[canvas,inspectWallet,networkSummary,networkObservation,&window]{
+  const auto diagnosticSample=[canvas,inspectWallet,networkSummary,networkObservation,&window]{
    const auto select=[](const QJsonObject& source,std::initializer_list<const char*> keys){QJsonObject value;for(const auto* key:keys)if(source.contains(key))value.insert(key,source.value(key));return value;};
    QJsonObject network{{"status",networkSummary->text()},{"core_state",inspectWallet->property("pgn_core_link_state").toString()}};
    if(*networkObservation){
@@ -1263,7 +1266,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto software=pgn::ui::diagnosticComponentSnapshot(components?components->property("pgn_component_local_snapshot").toJsonObject():QJsonObject{});
    return QJsonObject{{"network",network},{"software",software},{"hardware",canvas->property("pgn_diagnostic_hardware").toJsonObject()},{"cpu",cpus},{"mining_control",pgn::ui::diagnosticMiningStartup(canvas)},
     {"ticket",select(canvas->property("pgn_network_ticket_frame").toJsonObject(),{"ticket_number","ticket_id","work_role","phase","bits","start","end","positions","positions_total","current","minimum_gap","speed_rate","average_rate","compute_tests_rate","source_age_ns","network_notice"})}};
-  });
+  };
+  auto* diagnostics=pgn::ui::createDiagnosticCaptureView(exporter,diagnosticSample);
+  flightRecorder.attach({&window,canvas,inspectWallet,diagnostics,diagnosticSample,root,lightState,installedGenesis,useLocalCore,lightEnvironment});
   pgn::ui::setDiagnosticContextProvider(diagnostics,[&startupHistory,&window,inspectWallet,updateState,updateSelection,lightState,goldOnlyTestnet,root]{
    const auto linkHistory=[inspectWallet](const char* property){
     static const QRegularExpression networkError(R"(Core RPC read failed \(([0-9]{1,3})\))");
@@ -1871,6 +1876,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   const auto& paired=pairedExecutor;
   const auto remoteMining=paired?paired->mining(installedGenesis):std::nullopt;
   auto* lightWorker=new pgn::app::HorizonLightWorker(&window,root,state,installedGenesis,miningToggle,testnetSummary,lightEnvironment,remoteMining);
+  lightWorker->onDiagnostic=flightRecorder.minerHook(canvas);
   if(useLocalCore&&!paired){
    const auto directory=QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/gold-gateway");
    lightWorker->beforeLaunch=[&window,installedGenesis,directory](QProcessEnvironment& environment){
@@ -2044,10 +2050,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      status->setText(message);window.setProperty("pgn_update_resume_error",message);
     }
    });
-   const auto requestLightMining=[canvas,lightWorker,device,pendingUpdateResume,&window](bool on){
+   const auto requestLightMining=[canvas,lightWorker,device,pendingUpdateResume,&window](bool on,const char* by){
+    pgn::diagnostics::recordEvent("mining_request",{{"on",on},{"by",by}});
     const auto id=device->deviceId;
     if(on&&(id.isEmpty()||window.property("pgn_closing").toBool()||window.property("pgn_update_shutdown").toBool()||
-            !canvas->property("pgn_vanity_gpu_lease").toString().isEmpty()||!lightWorker->start()))return false;
+            !canvas->property("pgn_vanity_gpu_lease").toString().isEmpty()||!lightWorker->start())){
+     pgn::diagnostics::recordEvent("mining_request_refused",{{"by",by}});
+     return false;
+    }
     if(!id.isEmpty()){
      auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();
      intents.insert(id,QJsonObject{{"wanted",on}});
@@ -2140,7 +2150,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
         const auto choice=value.toObject();
         return choice.value("kind")=="gpu"&&choice.value("device").toString().compare(device->deviceId,Qt::CaseInsensitive)==0;
        });
-       if(saved&&resumeWindow->elapsed()<=120000)requestLightMining(true);
+       if(saved&&resumeWindow->elapsed()<=120000)requestLightMining(true,"resume after update");
       }else{
        if(!lightWorker->running()){
         canvas->setProperty("pgn_controlled_source_devices",QStringList{});
@@ -2166,6 +2176,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        localWorkKey,needsLocalWallet=!pairedWallet,major,walletButton,toolsButton,inspectWallet]
        (const QString& deviceId,const QString& id,bool on,int){
     if(on&&deviceId==device->deviceId&&needsLocalWallet&&!QFileInfo(localWorkKey).isFile()){
+     pgn::diagnostics::recordEvent("mining_request_refused",{{"by","device card"},{"reason","no receiving address"}});
      pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,"Set up a receiving address to start mining");
      if(pgn::ui::showProtectedWalletReceive(inspectWallet)){
       major->setCurrentWidget(inspectWallet);
@@ -2174,7 +2185,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      }
      return;
     }
-    if(deviceId!=device->deviceId||!requestLightMining(on)){
+    if(deviceId!=device->deviceId||!requestLightMining(on,"device card")){
      pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,"No active Light Miner worker for this device");return;
     }
     if(!on&&!lightWorker->running()){
@@ -2183,10 +2194,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     *pendingControl=id;
    });
    startOwned=[requestLightMining](const QString& id){
-    return QJsonObject{{"request_id",id},{"request_delivered",requestLightMining(true)}};
+    return QJsonObject{{"request_id",id},{"request_delivered",requestLightMining(true,"local command")}};
    };
    stopOwned=[requestLightMining](const QString& id){
-    return QJsonObject{{"request_id",id},{"request_delivered",requestLightMining(false)}};
+    return QJsonObject{{"request_id",id},{"request_delivered",requestLightMining(false,"local command")}};
    };
    auto closing=std::make_shared<bool>(false);
    lightWorker->canReconnect=[canvas,&window]{
@@ -2206,6 +2217,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    };
    new pgn::ui::MiningWorkerCloseGuard(&window,[lightWorker,closing]{
     if(!lightWorker->running()){lightWorker->requestStop();return true;}
+    pgn::diagnostics::recordEvent("mining_request",{{"on",false},{"by","closing Horizon"}});
     *closing=true;lightWorker->requestStop(true);return false;
    });
   }else{

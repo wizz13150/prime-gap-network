@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/horizon_light_public_name.h"
 #include "app/horizon_light_status.h"
 #include "app/horizon_portable_social.h"
 #include "app/horizon_profile_activity.h"
@@ -7,6 +8,7 @@
 #include "social/social_display_resolver.h"
 #include "social/social_leaderboard.h"
 #include "social/social_signing_contract.h"
+#include "ui/public_profile_store.h"
 #include "ui/social_view.h"
 #include "ui/wallet_core_view.h"
 #include <QDir>
@@ -126,7 +128,7 @@ inline void bindLightSocial(ui::SocialView* view, HorizonLightStatus* gateway,
             };
             *display = new social::NativeDisplayResolver(names, service->identity(), service);
             if (!slot.isEmpty()) {
-                auto* binding = new ProfileActivityBinding(portable,service->identity(),std::move(names),
+                auto* binding = new ProfileActivityBinding(portable,service->identity(),names,
                     [wallet](QString actor,QByteArray consent,auto done) {
                         wallet("signProfileBinding",{actor,"operator",QString::fromUtf8(consent)},
                                [done](QJsonValue value,QString error) {
@@ -153,6 +155,27 @@ inline void bindLightSocial(ui::SocialView* view, HorizonLightStatus* gateway,
                 refresh->start();
             }
             (*display)->restoreChatNames();
+            LightPublicName::SignProfile signProfile;
+            if (!slot.isEmpty()) signProfile = [portable,slot,identity=service->identity()](QByteArray consent, auto done) {
+                if (portable->binding()!=slot) { done({},"The portable profile changed."); return; }
+                portable->signName(identity,consent,[done](QByteArray proof,QString error) {
+                    done(QString::fromLatin1(proof),std::move(error));
+                });
+            };
+            auto* publicName = new LightPublicName(names,wallet,std::move(signProfile),service->identity(),
+                QDir(storage).filePath("social/" + genesis + '/' + script + "/public-consent.json.automatic"),service);
+            publicName->changed = [owned](QString state,QString error) {
+                if (!owned) return;
+                owned->setProperty("pgn_social_name_state",state);
+                owned->setProperty("pgn_social_name_error",error);
+                if (state=="active") owned->refreshPublicNames();
+            };
+            auto* publicNameTimer = new QTimer(publicName);
+            publicNameTimer->setInterval(5000);
+            QObject::connect(publicNameTimer,&QTimer::timeout,publicName,[publicName] {
+                publicName->ensure(ui::confirmedSocialProfileName(QSettings()));
+            });
+            publicNameTimer->start();
             service->leaderboard = [endpoint](social::ReadRequest request, social::Services::Reply done) {
                 QJsonArray profileArgs, legacyArgs;
                 const bool validProfile = social::leaderboardArguments(request, profileArgs, true);
