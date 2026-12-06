@@ -6,6 +6,7 @@
 #include "ui/compute_lease_presentation.h"
 #include "ui/public_report_name.h"
 #include "ui/scientific_coverage_presentation.h"
+#include "ui/table_pager.h"
 #include "ui/ticket_atlas_view.h"
 #include <QWidget>
 #include <QTableWidget>
@@ -14,6 +15,7 @@
 #include <QComboBox>
 #include <QHeaderView>
 #include <QVBoxLayout>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
@@ -51,7 +53,7 @@ public:
     void setRefreshInterval(int interval){ordinaryRefreshMilliseconds_=interval;}
     std::function<void()> onAtlasProjectionChanged;
 private:
-    PageReader pageReader_;DetailReader detailReader_;QTableWidget* table_;QTreeWidget* details_;QLabel *status_,*summary_;QStackedWidget* statusSlot_{};QLineEdit* search_;QComboBox* filter_;QPushButton *previous_,*next_,*openBlock_,*copy_;QTimer timer_;QJsonObject snapshot_,selected_;QString selectedId_,block_;int offset_{},renderedOffset_{-1};bool busy_{};QHash<QString,QJsonObject> detailCache_;
+    PageReader pageReader_;DetailReader detailReader_;QTableWidget* table_;QTreeWidget* details_;QLabel *status_,*summary_;QStackedWidget* statusSlot_{};QLineEdit* search_;QComboBox* filter_;QPushButton *openBlock_,*copy_;QTimer timer_;QJsonObject snapshot_,selected_;QString selectedId_,block_;int offset_{},renderedOffset_{-1};bool busy_{};QHash<QString,QJsonObject> detailCache_;
     QElapsedTimer lastPageRequest_;
     QJsonArray observedAuditRows_;
     int ordinaryRefreshMilliseconds_{5000};
@@ -59,6 +61,9 @@ private:
     QStringList prefetch_;bool prefetchBusy_{};quint64 prefetchGeneration_{},selectionGeneration_{};QString seekRequest_;bool revealRequested_{};
     TicketAtlasView* atlas_{};QLabel* coverage_{};
     QSplitter *content_{},*workspace_{};
+    static constexpr int PageRows=100;
+    TablePager* pager_{};QLabel* pageTotal_{};
+    int returnOffset_{-1};QString returnId_; // Page shown before a point of the map led to another one.
     bool rowLayoutPending_{};
     void compactRows(){
         rowLayoutPending_=false;if(!table_||!table_->rowCount())return;
@@ -165,6 +170,31 @@ private:
         clearInspection();
         table_->clearSelection();
         if(atlas_)atlas_->setSelected({});
+        if(returnOffset_>=0)showPage(std::exchange(returnOffset_,-1));
+    }
+    void showPage(int offset){
+        if(offset==offset_)return;
+        offset_=offset;
+        presentPages();
+        refresh();
+    }
+    // A page chosen by the user replaces any pending move to a selected ticket.
+    void openPage(int page){
+        returnOffset_=-1;revealRequested_=false;seekRequest_.clear();
+        showPage(page*PageRows);
+    }
+    void followTicket(int offset){
+        if(offset!=offset_&&returnOffset_<0){returnOffset_=offset_;returnId_=selectedId_;}
+        offset_=offset;search_->clear();filter_->setCurrentIndex(0);presentPages();refresh();
+    }
+    qint64 totalTickets()const{
+        return snapshot_.value("active_lease_count").toInteger(offset_+snapshot_.value("leases").toArray().size());
+    }
+    void presentPages(){
+        const bool exactLookup=numberReader_&&!exactWorkTicketNumber(search_->text().trimmed()).isEmpty();
+        const int pages=int(std::clamp<qint64>((totalTickets()+PageRows-1)/PageRows,1,10000000));
+        pager_->setPages(offset_/PageRows,pages,!exactLookup&&!snapshot_.isEmpty());
+        pageTotal_->setText(snapshot_.isEmpty()?QString{}:pages==1?QStringLiteral("1 page"):QString("%L1 pages").arg(pages));
     }
     void searchChanged(bool bypassExactCache=false){
         if(!bypassExactCache)selectionDismissed_=false;
@@ -243,28 +273,25 @@ private:
         table_->verticalScrollBar()->setValue(scroll);
         table_->setUpdatesEnabled(true);
         searchProgress_->setActive(exactLookup&&!exactReady&&renderedRows==0);
-        previous_->setEnabled(!exactLookup&&offset_>0);
-        const auto pageSize=snapshot_.value("leases").toArray().size();
-        const auto total=snapshot_.value("active_lease_count").toInteger(offset_+pageSize);
-        next_->setEnabled(!exactLookup&&pageSize>0&&offset_+pageSize<total);
+        presentPages();
         if(exactSummary)summary_->setText(QString("Loading details for Ticket %1…").arg(number));
         else if(exactLookup&&!exactReady)summary_->setText(QString("Looking up Ticket %1…").arg(number));
         else if(exactReady&&!exactError_.isEmpty())summary_->setText(exactError_);
         else if(exactReady&&leases.isEmpty())summary_->setText(QString("Ticket %1 has no assignment on this branch").arg(number));
-        else summary_->setText(QString("%1 shown · %2 network tickets").arg(table_->rowCount()).arg(total));
+        else summary_->setText(QString("%1 shown · %2 network tickets").arg(table_->rowCount()).arg(totalTickets()));
     }
     bool currentSelection(const QString& id,quint64 generation)const{
         return selectedId_==id&&selectionGeneration_==generation;
     }
     void seekTicketPage(const QString& id,quint64 generation,const QJsonObject& lease,int low,int high,int depth=0){
-        if(!currentSelection(id,generation))return;
+        if(!currentSelection(id,generation)||seekRequest_!=id)return;
         if(low>high||depth>20){seekRequest_.clear();presentStatus("Selected ticket details are available; its table page changed");return;}
         const int page=low+(high-low)/2;const QPointer<NetworkWorkView> guard(this);
-        pageReader_(page*100,[guard,id,generation,lease,low,high,page,depth](QJsonObject state,QString error){
-            if(!guard||!guard->currentSelection(id,generation))return;
+        pageReader_(page*PageRows,[guard,id,generation,lease,low,high,page,depth](QJsonObject state,QString error){
+            if(!guard||!guard->currentSelection(id,generation)||guard->seekRequest_!=id)return;
             if(!error.isEmpty()){guard->seekRequest_.clear();guard->presentStatus(error,true);return;}
             const auto rows=state.value("leases").toArray();
-            for(const auto& item:rows)if(item.toObject().value("request").toString()==id){guard->offset_=page*100;guard->search_->clear();guard->filter_->setCurrentIndex(0);guard->refresh();return;}
+            for(const auto& item:rows)if(item.toObject().value("request").toString()==id){guard->followTicket(page*PageRows);return;}
             if(rows.isEmpty()){guard->seekTicketPage(id,generation,lease,low,page-1,depth+1);return;}
             const bool liveFirst=state.value("work_order")=="live_then_confirmed";
             const auto before=[liveFirst](const QJsonObject& a,const QJsonObject& b){
@@ -302,6 +329,8 @@ private:
         const bool changed=selectedId_!=id;
         const auto generation=++selectionGeneration_;
         seekRequest_.clear();
+        // A row chosen in the table means the user stays on the page a point led to.
+        if(returnOffset_>=0&&id!=returnId_){if(revealRequested_)returnId_=id;else returnOffset_=-1;}
         selectedId_=id;
         selectionDismissed_=false;
         if(atlas_){
@@ -324,11 +353,11 @@ private:
             const auto old=guard->selected_;const bool same=guard->details_->property("pgn_evidence_id").toString()==id&&old.value("leases")==value.value("leases")&&old.value("reports")==value.value("reports")&&old.value("audits")==value.value("audits");guard->selected_=value;guard->setProperty("pgn_selected_ticket_evidence",value);if(!guard->revealSelectedRow()&&guard->seekRequest_!=id&&!value.value("leases").toArray().isEmpty()){guard->seekRequest_=id;
                 const auto item=value.value("leases").toArray().first().toObject();
                 const auto knownOffset=item.value("work_page_offset").toInt(-1);
-                if(knownOffset>=0&&knownOffset!=guard->offset_){
-                    guard->offset_=knownOffset;guard->search_->clear();guard->filter_->setCurrentIndex(0);guard->refresh();
+                if(knownOffset>=0&&knownOffset/PageRows*PageRows!=guard->offset_){
+                    guard->followTicket(knownOffset/PageRows*PageRows);
                 }else{
                     const int total=std::max(1,int(guard->snapshot_.value("active_lease_count").toInteger()));
-                    guard->seekTicketPage(id,generation,item,0,(total-1)/100);
+                    guard->seekTicketPage(id,generation,item,0,(total-1)/PageRows);
                 }
             }if(same){guard->presentStatus(QString("Evidence verified at ledger record %1 · %2").arg(value.value("height").toInteger()).arg(value.value("bestblockhash").toString().left(12)));return;}const int scroll=guard->details_->verticalScrollBar()->value();guard->details_->setUpdatesEnabled(false);guard->details_->clear();guard->setProperty("pgn_ticket_detail_rebuilds",guard->property("pgn_ticket_detail_rebuilds").toInt()+1);guard->details_->setProperty("pgn_evidence_id",id);const auto leases=value.value("leases").toArray();const auto lease=leases.isEmpty()?QJsonObject{}:leases.first().toObject();
             const auto field=[guard](const QString& name,const QString& text){return new QTreeWidgetItem(guard->details_,QStringList{name,text});};
@@ -389,8 +418,14 @@ private:
     }
     void refresh(bool retryExact=false){if(busy_)return;busy_=true;auditRefreshPending_=false;lastPageRequest_.start();const int page=offset_;const QPointer<NetworkWorkView> guard(this);pageReader_(page,[guard,page,retryExact](QJsonObject state,QString error){
         if(!guard)return;guard->busy_=false;if(page!=guard->offset_){guard->refresh();return;}if(!error.isEmpty()){guard->exactTicketCache_.clear();guard->presentStatus(error,true);return;}
+        const auto total=state.value("active_lease_count").toInteger(-1);
+        if(page>0&&total>=0&&page>=total){
+            // Work expired while this page was open: the last remaining page replaces it.
+            guard->offset_=total>0?int((total-1)/PageRows)*PageRows:0;guard->refresh();return;
+        }
         const auto& previous=guard->snapshot_;
-        const bool changed=guard->renderedOffset_!=page||previous.value("bestblockhash")!=state.value("bestblockhash")||
+        const bool turned=guard->renderedOffset_!=page;
+        const bool changed=turned||previous.value("bestblockhash")!=state.value("bestblockhash")||
             previous.value("active_lease_count")!=state.value("active_lease_count")||previous.value("leases")!=state.value("leases")||
             previous.value("reports")!=state.value("reports")||previous.value("audits")!=state.value("audits");
         // Gateway work can arrive, finish or expire while the Gold tip stays fixed.
@@ -403,6 +438,7 @@ private:
         const bool exact=guard->numberReader_&&!exactWorkTicketNumber(guard->search_->text()).isEmpty();
         if(exact&&(changed||retryExact))guard->searchChanged(true);
         else if(changed)guard->render();
+        if(turned&&!exact)guard->table_->verticalScrollBar()->setValue(0);
         if(guard->selectedId_.isEmpty()&&!guard->selectionDismissed_&&guard->table_->rowCount()){guard->table_->selectRow(0);}
         else if(!exact&&changed&&!guard->selectedId_.isEmpty())guard->inspect(guard->selectedId_);
         if(!exact&&guard->isVisible())guard->prefetchVisible();
@@ -461,7 +497,18 @@ public:
         content_=new QSplitter(Qt::Horizontal);content_->setObjectName("pgn-network-evidence-split");content_->setChildrenCollapsible(false);content_->setHandleWidth(6);workspace_->addWidget(content_);box->addWidget(workspace_,1);
         table_=new QTableWidget(0,7);table_->setObjectName("pgn-network-ticket-table");searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->setObjectName("pgn-work-search-progress");table_->setHorizontalHeaderLabels({"Ticket","Owned interval","Audit 1","Audit 2","Stage","Issued","Expires"});table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);table_->verticalHeader()->setMinimumSectionSize(22);table_->verticalHeader()->hide();table_->setWordWrap(false);table_->setItemDelegateForColumn(2,new AuditSlotDelegate(table_));table_->setItemDelegateForColumn(3,new AuditSlotDelegate(table_));table_->installEventFilter(this);table_->viewport()->installEventFilter(this);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);table_->setStyleSheet("QTableWidget#pgn-network-ticket-table{font:12px 'Segoe UI';selection-background-color:#245f68;selection-color:#ffffff;} QTableWidget#pgn-network-ticket-table::item{padding:0px 3px;} QTableWidget#pgn-network-ticket-table::item:selected,QTableWidget#pgn-network-ticket-table::item:selected:!active{background-color:#245f68;color:#ffffff;border-top:1px solid #5be3cc;border-bottom:1px solid #5be3cc;}");table_->setEditTriggers(QAbstractItemView::NoEditTriggers);table_->setMinimumSize(300,216);auto* tablePanel=new QWidget;tablePanel->setObjectName("pgn-network-table-panel");auto* tableBox=new QVBoxLayout(tablePanel);tableBox->setContentsMargins(0,0,0,0);tableBox->setSpacing(4);statusSlot_=new QStackedWidget;statusSlot_->setObjectName("pgn-network-status-slot");statusSlot_->setFixedSize(190,30);status_->setObjectName("pgn-network-work-status");status_->setWordWrap(false);statusSlot_->addWidget(summary_);statusSlot_->addWidget(status_);top->addWidget(statusSlot_);tableBox->addLayout(top);auto* legend=new QLabel(ticketStageLegendText());legend->setObjectName("pgn-network-state-legend");legend->setTextFormat(Qt::RichText);legend->setWordWrap(false);legend->setStyleSheet("font:11px 'Segoe UI';color:#a9c6ca;");legend->setMaximumHeight(17);tableBox->addWidget(legend);tableBox->addWidget(table_,1);content_->addWidget(tablePanel);
         details_=new QTreeWidget;details_->setObjectName("pgn-network-ticket-evidence");details_->setHeaderLabels({"Evidence","Value"});details_->setColumnWidth(0,175);details_->setWordWrap(true);details_->setMinimumSize(280,140);details_->setStyleSheet("QTreeWidget{font:12px 'Segoe UI';} QTreeWidget::item{padding:3px 1px;}");content_->addWidget(details_);content_->setStretchFactor(0,2);content_->setStretchFactor(1,1);content_->setSizes({850,420});if(atlas_){workspace_->setStretchFactor(0,0);workspace_->setStretchFactor(1,1);workspace_->setSizes({200,650});}
-        auto* actions=new QHBoxLayout;previous_=new QPushButton("Previous page");next_=new QPushButton("Next page");openBlock_=new QPushButton("Open block");openBlock_->setToolTip("Open the selected report's confirming block");copy_=new QPushButton("Copy evidence");auto* audits=new QPushButton("Audit explorer");for(auto* b:{previous_,next_,openBlock_,copy_,audits})actions->addWidget(b);box->addLayout(actions);previous_->setEnabled(false);next_->setEnabled(false);openBlock_->setEnabled(false);copy_->setEnabled(false);
+        auto* footer=new QGridLayout;footer->setContentsMargins(0,0,0,0);footer->setHorizontalSpacing(10);footer->setColumnStretch(0,1);footer->setColumnStretch(2,1);
+        pageTotal_=new QLabel;pageTotal_->setObjectName("pgn-work-page-total");pageTotal_->setStyleSheet("color:#7fa9ad;font:12px 'Segoe UI';");footer->addWidget(pageTotal_,0,0);
+        pager_=new TablePager;pager_->setObjectName("pgn-work-pager");pager_->onPage=[this](int page){openPage(page);};footer->addWidget(pager_,0,1);
+        openBlock_=new QPushButton("Open block");openBlock_->setToolTip("Open the selected report's confirming block");copy_=new QPushButton("Copy evidence");auto* audits=new QPushButton("Audit explorer");
+        auto* actions=new QHBoxLayout;actions->setSpacing(6);actions->addStretch(1);
+        for(auto* b:{openBlock_,copy_,audits}){
+            b->setStyleSheet("QPushButton{min-height:0;min-width:0;background:transparent;color:#a9d8d2;border:1px solid #23525a;border-radius:5px;padding:3px 10px;font:12px 'Segoe UI';}"
+                             "QPushButton:hover{background:#0d3a40;color:#ffffff;border-color:#4bc9b0;} QPushButton:pressed{background:#082d31;}"
+                             "QPushButton:disabled{color:#3c5d64;border-color:#163239;background:transparent;}");
+            b->setFixedHeight(pager_->sizeHint().height());actions->addWidget(b);
+        }
+        footer->addLayout(actions,0,2);box->addLayout(footer);openBlock_->setEnabled(false);copy_->setEnabled(false);
         connect(table_->verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{prefetchVisible();});
         auto* header=table_->horizontalHeader();
         header->setSectionsClickable(true);
@@ -480,7 +527,7 @@ public:
             else if(selectedId_.isEmpty())table_->selectRow(0);
         });connect(refreshButton,&QPushButton::clicked,this,[this]{refresh(true);});connect(table_,&QTableWidget::itemSelectionChanged,this,[this]{
             if(numberReader_&&!activeExactNumber_.isEmpty()&&exactSnapshotNumber_!=activeExactNumber_)return;
-            const auto rows=table_->selectionModel()->selectedRows();if(!rows.isEmpty())if(auto* item=table_->item(rows.first().row(),0))inspect(item->data(Qt::UserRole).toString());});connect(previous_,&QPushButton::clicked,this,[this]{offset_=std::max(0,offset_-100);refresh();});connect(next_,&QPushButton::clicked,this,[this]{offset_+=100;refresh();});connect(openBlock_,&QPushButton::clicked,this,[this]{if(onOpenBlock)onOpenBlock(block_);});connect(audits,&QPushButton::clicked,this,[this]{if(onOpenAudits)onOpenAudits();});connect(copy_,&QPushButton::clicked,this,[this]{QApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(selected_).toJson(QJsonDocument::Indented)));});timer_.setInterval(1000);connect(&timer_,&QTimer::timeout,this,[this]{
+            const auto rows=table_->selectionModel()->selectedRows();if(!rows.isEmpty())if(auto* item=table_->item(rows.first().row(),0))inspect(item->data(Qt::UserRole).toString());});connect(openBlock_,&QPushButton::clicked,this,[this]{if(onOpenBlock)onOpenBlock(block_);});connect(audits,&QPushButton::clicked,this,[this]{if(onOpenAudits)onOpenAudits();});connect(copy_,&QPushButton::clicked,this,[this]{QApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(selected_).toJson(QJsonDocument::Indented)));});timer_.setInterval(1000);connect(&timer_,&QTimer::timeout,this,[this]{
                 const bool visible=isVisible();
                 if(snapshot_.isEmpty()||(visible&&auditRefreshPending_&&lastPageRequest_.hasExpired(1000))||
                    (visible&&lastPageRequest_.hasExpired(ordinaryRefreshMilliseconds_))||
