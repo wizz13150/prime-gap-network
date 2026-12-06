@@ -1,10 +1,12 @@
 // Offline signing bridge. The parent supplies a local key and a verified PGN challenge on stdin.
 #include <addresstype.h>
+#include <base58.h>
 #include <common/signmessage.h>
 #include <consensus/amount.h>
 #include <core_io.h>
 #include <key.h>
 #include <key_io.h>
+#include <pgn/social_identity_certificate.h>
 #include <script/sign.h>
 #include <script/signingprovider.h>
 #include <streams.h>
@@ -13,6 +15,7 @@
 #include <util/strencodings.h>
 #include <util/translation.h>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <iostream>
@@ -218,6 +221,29 @@ int SignSocial(const CKey& key)
     return ReadSocialEnvelope(script, message) ? SignBoundMessage(key, script, message) : 2;
 }
 
+int SignPublicName(const CKey& key, bool allow_operator = true, bool allow_social = true,
+                   const std::string& scope = pgn::social::identity::Scope)
+{
+    namespace consent = pgn::social::identity::committed;
+    std::array<char, 66> genesis{};
+    std::array<char, 10> side{};
+    std::array<char, pgn::social::identity::MaxFrame + 2> source{};
+    if (!ReadLine(genesis) || !ReadLine(side) || !ReadLine(source) ||
+        !pgn::social::identity::Hex(genesis.data(), 64)) return 2;
+    try {
+        const auto packet = consent::DecodeConsentCertificate(source.data(), genesis.data(), scope);
+        if (packet.action != "bind") return 2;
+        const std::string_view role{side.data()};
+        if (allow_operator && role == "operator" && packet.operator_proof.empty())
+            return SignBoundMessage(key, packet.operator_script, consent::Message(packet.statement, "OPERATOR-CONSENT"));
+        if (allow_social && role == "social" && packet.social_proof.empty() && consent::CheckConsentProofs(packet, false).operator_key)
+            return SignBoundMessage(key, packet.social_script, consent::Message(packet.statement, "SOCIAL-CONSENT"));
+        return 2;
+    } catch (const consent::InvalidAssociation&) {
+        return 2;
+    }
+}
+
 #if defined(_WIN32) || defined(PGN_LINUX_WORK_VAULT)
 int PrintRecipientScript(const std::string& address, const pgn::core::NativeAddressPolicy& witness_policy)
 {
@@ -227,6 +253,76 @@ int PrintRecipientScript(const std::string& address, const pgn::core::NativeAddr
     if (!IsValidDestination(target) ||
         (EncodeDestination(target, canonical) != address && EncodeDestination(target, witness_policy) != address)) return 2;
     std::cout << HexStr(GetScriptForDestination(target)) << '\n';
+    return 0;
+}
+#endif
+
+#if defined(_WIN32) || defined(PGN_LINUX_WORK_VAULT)
+// The portable profile authenticates Social activity and name consent.
+// Mining and payment keys stay in the wallet's separate storage domain.
+int PortableProfile(std::string_view command, const std::filesystem::path& path)
+{
+    using namespace pgn::light;
+    constexpr auto purpose = KeyPurpose::PortableProfile;
+    constexpr std::string_view prefix = "PGN-PROFILE-1-";
+    if (command == "--profile-create") {
+        CKey key;
+        key.MakeNewKey(true);
+        if (!CreateWorkVault(path, key, purpose)) return 2;
+        std::cout << HexStr(GetScriptForDestination(WitnessV0KeyHash(key.GetPubKey()))) << '\n';
+        return 0;
+    }
+    if (command == "--profile-import" || command == "--profile-export") {
+        std::array<char, 66> genesis{};
+        if (!ReadLine(genesis)) return 2;
+        const std::string_view chain{genesis.data()};
+        if (chain.size() != 64 || !LowerHex(chain)) return 2;
+        const auto network = ParseHex(chain);
+        if (command == "--profile-import") {
+            std::array<char, 128> code{};
+            const bool read = ReadLine(code);
+            const std::string_view text{code.data()};
+            std::vector<unsigned char> decoded;
+            CKey key;
+            if (read && text.starts_with(prefix)) {
+                std::string encoded{text.substr(prefix.size())};
+                if (DecodeBase58Check(encoded, decoded, 64) && decoded.size() == 64 &&
+                    std::equal(network.begin(), network.end(), decoded.begin())) {
+                    key.Set(decoded.data() + network.size(), decoded.data() + decoded.size(), true);
+                }
+                memory_cleanse(encoded.data(), encoded.size());
+            }
+            if (!decoded.empty()) memory_cleanse(decoded.data(), decoded.size());
+            memory_cleanse(code.data(), code.size());
+            if (!key.IsValid() || !CreateWorkVault(path, key, purpose)) return 2;
+            std::cout << HexStr(GetScriptForDestination(WitnessV0KeyHash(key.GetPubKey()))) << '\n';
+            return 0;
+        }
+        const auto key = OpenWorkVault(path, purpose);
+        if (!key) return 2;
+        std::array<unsigned char, 64> payload{};
+        std::copy(network.begin(), network.end(), payload.begin());
+        std::transform(key->begin(), key->end(), payload.begin() + network.size(),
+                       [](std::byte value) { return std::to_integer<unsigned char>(value); });
+        auto code = EncodeBase58Check(payload);
+        memory_cleanse(payload.data(), payload.size());
+        std::cout << prefix << code << '\n';
+        memory_cleanse(code.data(), code.size());
+        return 0;
+    }
+    if (command != "--profile-script" && command != "--profile-address" &&
+        command != "--profile-sign-social" &&
+        command != "--profile-sign-name" && command != "--profile-sign-binding") return 2;
+    const auto key = OpenWorkVault(path, purpose);
+    if (!key) return 2;
+    if (command == "--profile-sign-social") return SignSocial(*key);
+    if (command == "--profile-sign-name") return SignPublicName(*key, false);
+    if (command == "--profile-sign-binding")
+        return SignPublicName(*key, false, true, pgn::social::identity::committed::ProfileActivityScope);
+    const auto destination = WitnessV0KeyHash(key->GetPubKey());
+    if (command == "--profile-address")
+        std::cout << EncodeDestination(destination, pgn::core::PgnTestnetAddressPolicy()) << '\n';
+    else std::cout << HexStr(GetScriptForDestination(destination)) << '\n';
     return 0;
 }
 #endif
@@ -253,6 +349,10 @@ int wmain(int argc, wchar_t** argv)
         return PrintRecipientScript(address, testnet);
     }
     const std::filesystem::path path{argv[2]};
+    if (command.starts_with(L"--profile-")) {
+        if (command.find_first_not_of(L"-abcdefghijklmnopqrstuvwxyz") != std::wstring_view::npos) return 2;
+        return PortableProfile(std::string(command.begin(), command.end()), path);
+    }
     if (command == L"--create-key") {
         CKey key;
         key.MakeNewKey(true);
@@ -261,13 +361,16 @@ int wmain(int argc, wchar_t** argv)
         return 0;
     }
     if (command != L"--public-script" && command != L"--public-address" && command != L"--social-address" &&
-        command != L"--sign" && command != L"--sign-social"
-        && command != L"--sign-payment" && command != L"--sign-wallet-payment"
+        command != L"--sign" && command != L"--sign-social" && command != L"--sign-public-name"
+        && command != L"--sign-profile-binding" && command != L"--sign-payment" && command != L"--sign-wallet-payment"
         && command != L"--sign-wallet-payment-batch") return 2;
     const auto key = pgn::light::OpenWorkVault(path);
     if (!key) return 2;
     if (command == L"--sign") return SignWork(*key);
     if (command == L"--sign-social") return SignSocial(*key);
+    if (command == L"--sign-public-name") return SignPublicName(*key);
+    if (command == L"--sign-profile-binding")
+        return SignPublicName(*key, true, false, pgn::social::identity::committed::ProfileActivityScope);
     if (command == L"--sign-payment" || command == L"--sign-wallet-payment" ||
         command == L"--sign-wallet-payment-batch")
         return SignPayment(*key, command != L"--sign-payment", command == L"--sign-wallet-payment-batch");
@@ -295,6 +398,7 @@ int main(int argc, char** argv)
         return PrintRecipientScript(std::string(address), testnet);
     }
     const std::filesystem::path path{argv[2]};
+    if (command.starts_with("--profile-")) return PortableProfile(command, path);
     if (command == "--create-key") {
         CKey key;
         key.MakeNewKey(true);
@@ -303,13 +407,16 @@ int main(int argc, char** argv)
         return 0;
     }
     if (command != "--public-script" && command != "--public-address" && command != "--social-address" &&
-        command != "--sign" && command != "--sign-social"
-        && command != "--sign-payment" && command != "--sign-wallet-payment"
+        command != "--sign" && command != "--sign-social" && command != "--sign-public-name"
+        && command != "--sign-profile-binding" && command != "--sign-payment" && command != "--sign-wallet-payment"
         && command != "--sign-wallet-payment-batch") return 2;
     const auto key = pgn::light::OpenWorkVault(path);
     if (!key) return 2;
     if (command == "--sign") return SignWork(*key);
     if (command == "--sign-social") return SignSocial(*key);
+    if (command == "--sign-public-name") return SignPublicName(*key);
+    if (command == "--sign-profile-binding")
+        return SignPublicName(*key, true, false, pgn::social::identity::committed::ProfileActivityScope);
     if (command == "--sign-payment" || command == "--sign-wallet-payment" ||
         command == "--sign-wallet-payment-batch")
         return SignPayment(*key, command != "--sign-payment", command == "--sign-wallet-payment-batch");

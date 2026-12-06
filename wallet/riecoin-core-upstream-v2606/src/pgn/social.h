@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -42,7 +43,11 @@ UniValue Submit(const std::string &canonical_message,
                 const std::string &signature);
 UniValue Events(const std::string &generation, uint64_t cursor, unsigned limit);
 UniValue Peers();
-UniValue SubmitDisplayLink(const std::string& certificate);
+UniValue SubmitDisplayLink(const std::string& certificate,const UniValue& name_opening={});
 UniValue DisplayLinks(const std::vector<std::string>& scripts);
+UniValue DisplayOperatorNames(const std::vector<std::string>& operators,const std::string& tip);
+UniValue ActivityProfileHead(const std::string& native_operator);
+std::map<std::string,std::string> ActivityProfiles(const std::vector<std::string>& native_operators);
+std::map<std::string,std::string> NativeDisplayNames(const std::vector<std::string>& operators,const std::string& tip);
 } // namespace pgn::social
 #endif

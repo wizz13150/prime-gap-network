@@ -29,6 +29,8 @@
 #include <pgn/rpc_public_attribution.h>
 #include <pgn/native_network_metrics.h>
 #include <pgn/native_leaderboard.h>
+#include <pgn/native_leaderboard_profiles.h>
+#include <pgn/social.h>
 #include <pgn/validated_range_coverage.h>
 #include <pgn/leaderboard_snapshot_cache.h>
 #include <pgn/audit_activity_selection.h>
@@ -1641,6 +1643,8 @@ RPCMethod getpgnnetworkmetrics(){
 std::shared_ptr<const pgn::core::NativeLeaderboardSnapshot>
 pgn::core::ReadNativeSocialIdentitySnapshot(ChainstateManager& manager){return ReadLeaderboardSnapshot(manager,std::nullopt);}
 void RegisterPgnNativeRPCCommands(CRPCTable& table){
+ static const CRPCCommand profile_leaderboard{"social",&getpgnprofileleaderboard};
+ table.appendCommand(profile_leaderboard.name,&profile_leaderboard);
  static const CRPCCommand lease_authorities{"hidden", &getpgnleaseauthorities};
  static const CRPCCommand verify_epoch_lease{"hidden", &pgnverifyepochlease};
  table.appendCommand(lease_authorities.name, &lease_authorities);

@@ -17,8 +17,17 @@
 namespace pgn::light {
 inline const SecretSchema WorkKeySchema{"org.pgn.horizon.WorkKey.v1", SECRET_SCHEMA_NONE,
     {{"reference", SECRET_SCHEMA_ATTRIBUTE_STRING}}};
+inline const SecretSchema PortableProfileSchema{"org.pgn.horizon.PortableProfile.v1", SECRET_SCHEMA_NONE,
+    {{"reference", SECRET_SCHEMA_ATTRIBUTE_STRING}}};
 
-inline std::optional<CKey> OpenWorkVault(const std::filesystem::path& path)
+enum class KeyPurpose { Work, PortableProfile };
+
+inline const SecretSchema& KeySchema(KeyPurpose purpose)
+{
+    return purpose == KeyPurpose::PortableProfile ? PortableProfileSchema : WorkKeySchema;
+}
+
+inline std::optional<CKey> OpenWorkVault(const std::filesystem::path& path, KeyPurpose purpose = KeyPurpose::Work)
 {
     const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) return {};
@@ -31,7 +40,7 @@ inline std::optional<CKey> OpenWorkVault(const std::filesystem::path& path)
     if (size != 64 || std::string_view(reference.data(), 64).find_first_not_of("0123456789abcdef") !=
         std::string_view::npos) return {};
 
-    auto* value = secret_password_lookup_binary_sync(&WorkKeySchema, nullptr, nullptr,
+    auto* value = secret_password_lookup_binary_sync(&KeySchema(purpose), nullptr, nullptr,
         "reference", reference.data(), nullptr);
     if (!value) return {};
     gsize length{};
@@ -42,7 +51,8 @@ inline std::optional<CKey> OpenWorkVault(const std::filesystem::path& path)
     return key.IsValid() ? std::optional<CKey>{key} : std::nullopt;
 }
 
-inline bool CreateWorkVault(const std::filesystem::path& path, const CKey& key)
+inline bool CreateWorkVault(const std::filesystem::path& path, const CKey& key,
+                     KeyPurpose purpose = KeyPurpose::Work)
 {
     if (!key.IsValid() || key.size() != 32) return false;
     std::array<unsigned char, 32> nonce{};
@@ -58,12 +68,13 @@ inline bool CreateWorkVault(const std::filesystem::path& path, const CKey& key)
     if (written) {
         auto* value = secret_value_new(reinterpret_cast<const char*>(key.begin()), key.size(),
             "application/octet-stream");
-        const bool stored = secret_password_store_binary_sync(&WorkKeySchema, SECRET_COLLECTION_DEFAULT,
-            "PGN Horizon testnet wallet", value, nullptr, nullptr, "reference", reference.c_str(), nullptr);
+        const bool stored = secret_password_store_binary_sync(&KeySchema(purpose), SECRET_COLLECTION_DEFAULT,
+            purpose == KeyPurpose::PortableProfile ? "PGN Horizon portable profile"
+                                                  : "PGN Horizon testnet wallet", value, nullptr, nullptr, "reference", reference.c_str(), nullptr);
         secret_value_unref(value);
         if (stored) {
             created = link(staged.c_str(), path.c_str()) == 0;
-            if (!created) secret_password_clear_sync(&WorkKeySchema, nullptr, nullptr,
+            if (!created) secret_password_clear_sync(&KeySchema(purpose), nullptr, nullptr,
                 "reference", reference.c_str(), nullptr);
         }
     }

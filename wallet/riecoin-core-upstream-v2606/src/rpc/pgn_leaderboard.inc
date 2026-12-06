@@ -233,13 +233,42 @@ std::shared_ptr<const NativeLeaderboardSnapshot> ReadLeaderboardSnapshot(Chainst
  }
  return snapshot;
 }
-RPCMethod getpgnleaderboard(){
- return RPCMethod{"getpgnleaderboard","Read exact productive-operator statistics from authenticated native history at one tip. No worker/uptime/presence inference.",{
+UniValue ActivityProfileLeaderboardPage(const NativeLeaderboardSnapshot& native,uint64_t offset,unsigned limit,
+                                        const UniValue& expected_revision){
+ if(!native.gold_public_records)throw JSONRPCError(RPC_INVALID_PARAMETER,"Gold activity history required");
+ std::vector<std::string> operators;
+ operators.reserve(native.rows.size());
+ for(const auto& row:native.rows)operators.push_back(row.operator_id.GetHex());
+ const auto profiles=pgn::social::ActivityProfiles(operators);
+ std::string source="PGN/SOCIAL/ACTIVITY-PROJECTION/1\n";
+ std::map<std::string,std::string> scripts;
+ for(const auto& [id,script]:profiles){source+=id+script;scripts.emplace(ActivityProfileId(script).GetHex(),script);}
+ const auto revision=pgn::social::identity::Hash(source);
+ if((offset&&!expected_revision.isStr())||(!expected_revision.isNull()&&expected_revision.get_str()!=revision))
+  throw JSONRPCError(RPC_INVALID_PARAMETER,"Activity profile attribution changed; refresh the leaderboard");
+ auto page=profiles.empty()?NativeLeaderboardPage(native,offset,limit):
+  NativeLeaderboardPage(ProjectGoldActivityProfiles(native,profiles,{}),offset,limit);
+ page.pushKV("profile_revision",revision);
+ page.pushKV("identity_attribution","opt_in_profiles_of_authenticated_native_operators");
+ if(profiles.empty())return page;
+ UniValue rows{UniValue::VARR};
+ for(auto row:page["rows"].getValues()){
+  const auto it=scripts.find(row["operator_id"].get_str());
+  if(it!=scripts.end())row.pushKV("profile_script",it->second);
+  rows.push_back(std::move(row));
+ }
+ page.pushKV("rows",std::move(rows));
+ return page;
+}
+RPCMethod LeaderboardMethod(bool profiles){
+ return RPCMethod{profiles?"getpgnprofileleaderboard":"getpgnleaderboard",
+ "Read exact productive-operator statistics from authenticated native history at one tip. The profile view groups activity only after signed consent.",{
   {"offset",RPCArg::Type::NUM,RPCArg::Default{0},"First ranked operator"},
   {"limit",RPCArg::Type::NUM,RPCArg::Default{100},"Page size 1 through 100"},
   {"bestblockhash",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Retained canonical snapshot anchor for coherent continuation; reorganization or eviction requires restart"},
   {"period",RPCArg::Type::STR,RPCArg::Default{"total"},"total, today_utc, hour_utc, week_utc or month_utc; calendar windows use canonical block-header timestamps and Monday weeks"},
-  {"utc_start",RPCArg::Type::NUM,RPCArg::Optional::OMITTED,"Returned calendar start required with fixed-anchor continuation; interval [utc_start,utc_end)"}},
+  {"utc_start",RPCArg::Type::NUM,RPCArg::Optional::OMITTED,"Returned calendar start required with fixed-anchor continuation; interval [utc_start,utc_end)"},
+  {"profile_revision",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Returned attribution revision required for profile page continuations"}},
  RPCResult{RPCResult::Type::OBJ,"","Native leaderboard snapshot",{
   {RPCResult::Type::STR,"schema","PGN_LEADERBOARD_V1"},
   {RPCResult::Type::STR_HEX,"genesis","Native genesis"},{RPCResult::Type::STR_HEX,"bestblockhash","Exact snapshot tip"},
@@ -252,7 +281,7 @@ RPCMethod getpgnleaderboard(){
    {RPCResult::Type::STR,"validated_search_positions","Exact sum of qualified report range lengths"},
    {RPCResult::Type::OBJ_DYN,"rosettes","Unique disclosed discoveries from qualified reports, not coin payments",{
     {RPCResult::Type::ELISION,"","Q/G/S/B/R counters are exact decimal strings only when complete; missing data never becomes zero"}}}}}}}}},RPCExamples{""},
- [](const RPCMethod&,const JSONRPCRequest& request)->UniValue{
+ [profiles](const RPCMethod&,const JSONRPCRequest& request)->UniValue{
   const auto offset=request.params[0].isNull()?0:request.params[0].getInt<int64_t>();
   const auto limit=request.params[1].isNull()?100:request.params[1].getInt<int64_t>();
   if(offset<0||limit<1||limit>100)throw JSONRPCError(RPC_INVALID_PARAMETER,"Leaderboard offset>=0 and limit 1 through 100 required");
@@ -276,6 +305,11 @@ RPCMethod getpgnleaderboard(){
    if(!expected&&window!=current)throw JSONRPCError(RPC_INVALID_PARAMETER,"A new request must use the current UTC calendar interval");
    allow_build=window==current; // Historical continuation only if already retained.
   }else if(!request.params[4].isNull())throw JSONRPCError(RPC_INVALID_PARAMETER,"Total has no UTC interval");
-  return NativeLeaderboardPage(*ReadLeaderboardSnapshot(EnsureAnyChainman(request.context),expected,window,allow_build),uint64_t(offset),unsigned(limit));
+  const auto snapshot=ReadLeaderboardSnapshot(EnsureAnyChainman(request.context),expected,window,allow_build);
+  if(profiles)return ActivityProfileLeaderboardPage(*snapshot,uint64_t(offset),unsigned(limit),request.params[5]);
+  if(!request.params[5].isNull())throw JSONRPCError(RPC_INVALID_PARAMETER,"Profile revision requires the profile view");
+  return NativeLeaderboardPage(*snapshot,uint64_t(offset),unsigned(limit));
  }};
 }
+RPCMethod getpgnleaderboard(){return LeaderboardMethod(false);}
+RPCMethod getpgnprofileleaderboard(){return LeaderboardMethod(true);}

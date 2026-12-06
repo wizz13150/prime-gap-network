@@ -809,6 +809,7 @@ class Service {
         auto reply=Frame(page.exists("certificate")?"display_event":"display_end");
         for(const char* key:{"generation","next_cursor","more"})reply.pushKV(key,page[key]);
         if(page.exists("certificate"))reply.pushKV("certificate",page["certificate"]);
+        if(page.exists("name_opening"))reply.pushKV("name_opening",page["name_opening"]);
         Output(link,std::move(reply));
       }catch(const UniValue&){}catch(const std::exception&){}
       return;
@@ -816,7 +817,9 @@ class Service {
     if(op=="display_event"&&link->display_capable){
       try{
         const auto raw=String(frame,"certificate");
-        const auto result=DisplayStore().Admit(raw);
+        auto& store=DisplayStore();
+        auto result=store.Admit(raw,frame["name_opening"]);
+        if(result.invalid_opening)result=store.Admit(raw);
         if(DisplayAdmissionInvalidates(result.appended,result.state))++display_revision;
         // Context/I/O/missing-parent uncertainty MUST NOT acknowledge this cursor.
         if(result.state=="accepted_local"||result.state=="pending_context"||result.state=="rejected"||result.state=="retention_reset"){
@@ -916,9 +919,11 @@ public:
         }))
       link->tick_pending = false;
   }
-  UniValue SubmitDisplay(const std::string& raw){
+  UniValue SubmitDisplay(const std::string& raw,const UniValue& opening){
     if(raw.empty()||raw.size()>MAX_FRAME)return Status("rejected",{},"Bounded display certificate required");
-    const auto key=Hash(raw+":"+display::NativeTip());
+    if(!opening.isNull()&&(!opening.isObject()||opening.write().size()>display::MAX_NAME_OPENING_BYTES))
+      return Status("rejected",{},"Bounded display name proof required");
+    const auto key=Hash(raw+":"+opening.write()+":"+display::NativeTip());
     {
       std::lock_guard guard(display_mutex);
       const auto found=display_statuses.find(key);
@@ -927,9 +932,9 @@ public:
       if(display_submitting.size()>=8)return Status("uncertain",key,"Display queue busy; keep exact certificate");
       display_submitting.insert(key);
     }
-    if(!Enqueue({},[this,raw,key]{
+    if(!Enqueue({},[this,raw,opening,key]{
       display::Result result;
-      try{result=DisplayStore().Admit(raw);}
+      try{result=DisplayStore().Admit(raw,opening);}
       catch(const UniValue&){result={"uncertain","Native display context unavailable"};}
       catch(const std::exception& e){result={"uncertain",e.what()};}
       if(DisplayAdmissionInvalidates(result.appended,result.state))++display_revision;
@@ -937,6 +942,19 @@ public:
       std::lock_guard guard(display_mutex);display_submitting.erase(key);if(display_statuses.size()>=128)display_statuses.erase(display_statuses.begin());display_statuses[key]=value;
     })){std::lock_guard guard(display_mutex);display_submitting.erase(key);return Status("uncertain",key,"Display queue busy; keep exact certificate");}
     return Status("queued",key);
+  }
+  std::map<std::string,std::string> ReadNativeDisplayNames(const std::vector<std::string>& operators,const std::string& tip){
+    return DisplayStore().LookupNativeNames(operators,tip);
+  }
+  UniValue ReadNativeDisplayProjection(const std::vector<std::string>& operators,const std::string& tip){
+    return DisplayStore().LookupNativeNameProjection(operators,tip,display::NativeTip);
+  }
+  UniValue ReadActivityProfileHead(const std::string& native_operator) {
+    return DisplayStore().ProfileHead(native_operator);
+  }
+  std::map<std::string,std::string> ReadActivityProfiles(const std::vector<std::string>& native_operators) {
+    const auto context=display::NativeContext();
+    return DisplayStore().CurrentProfiles(native_operators,context);
   }
   UniValue ReadDisplay(const std::vector<std::string>& scripts){
     if(scripts.empty()||scripts.size()>100)throw std::runtime_error("One through100 display targets required");
@@ -1143,8 +1161,27 @@ UniValue Events(const std::string &generation, uint64_t cursor,
     throw std::runtime_error("Core Social relay is disabled");
   return Get().Read(generation, cursor, limit);
 }
-UniValue SubmitDisplayLink(const std::string& raw){if(!Enabled())return Status("rejected",{},"Social disabled");return Get().SubmitDisplay(raw);}
+UniValue SubmitDisplayLink(const std::string& raw,const UniValue& opening){
+  if(!Enabled())return Status("rejected",{},"Social disabled");
+  return Get().SubmitDisplay(raw,opening);
+}
 UniValue DisplayLinks(const std::vector<std::string>& scripts){if(!Enabled())throw std::runtime_error("Social disabled");return Get().ReadDisplay(scripts);}
+UniValue DisplayOperatorNames(const std::vector<std::string>& operators,const std::string& tip){
+  if(!Enabled())throw std::runtime_error("Social disabled");
+  return Get().ReadNativeDisplayProjection(operators,tip);
+}
+std::map<std::string,std::string> NativeDisplayNames(const std::vector<std::string>& operators,const std::string& tip){
+  if(!Enabled())return {};
+  return Get().ReadNativeDisplayNames(operators,tip);
+}
+UniValue ActivityProfileHead(const std::string& native_operator) {
+  if(!Enabled())throw std::runtime_error("Social disabled");
+  return Get().ReadActivityProfileHead(native_operator);
+}
+std::map<std::string,std::string> ActivityProfiles(const std::vector<std::string>& operators) {
+  if(!Enabled())return {};
+  return Get().ReadActivityProfiles(operators);
+}
 UniValue Peers() {
   if (!Enabled()) {
     auto out = Obj();

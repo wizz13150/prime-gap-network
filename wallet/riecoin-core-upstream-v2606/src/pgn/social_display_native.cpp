@@ -23,6 +23,10 @@ Context NativeContext(){
  out.canonical=[manager](int32_t height,const std::string& hash){
   LOCK(cs_main);const auto* block=manager->ActiveChain()[height];return block&&block->GetBlockHash().GetHex()==hash;
  };
+ out.operator_id=[snapshot](const std::string& raw){
+  const auto data=ParseHex(raw);const CScript script{data.begin(),data.end()};
+  return pgn::core::LeaderboardOperatorAt(snapshot->bindings,script,snapshot->height).GetHex();
+ };
  // Immutable same-anchor source; no username matching or per-message scan.
  out.native=[snapshot](const std::string& raw){
   const auto data=ParseHex(raw);const CScript script{data.begin(),data.end()};

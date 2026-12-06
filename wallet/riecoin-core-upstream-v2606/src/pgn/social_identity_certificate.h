@@ -6,6 +6,10 @@
 namespace pgn::social::identity::committed {
 inline const std::string Tag="PGN-SOCIAL-LINK-2";
 inline const std::string Prefix="PGN/SOCIAL/IDENTITY-LINK";
+inline const std::string ProfileActivityScope="credit_verified_activity_to_profile";
+inline std::string ActivityProfileId(const std::string& script){
+    return Hash("PGN/SOCIAL/ACTIVITY-PROFILE/1\n"+script);
+}
 inline std::string EventId(const UniValue& statement){return Hash(Prefix+"-ID/2\n"+Canonical(statement));}
 inline std::string Message(const UniValue& statement,const std::string& side){auto v=Obj();v.pushKV("event_id",EventId(statement));v.pushKV("statement",statement);return Prefix+"/"+side+"/2\n"+Canonical(v);}
 inline CScript Envelope(const std::string& source){return CScript{}<<OP_RETURN<<std::vector<unsigned char>(Tag.begin(),Tag.end())<<std::vector<unsigned char>(source.begin(),source.end());}
@@ -18,13 +22,16 @@ struct ConsentCertificate {
     int32_t anchor_height{};
     std::string social_proof,operator_proof,authorization_proof;
 };
-inline ConsentCertificate DecodeConsentCertificate(const std::string& source,const std::string& genesis){try{
+inline ConsentCertificate DecodeConsentCertificate(const std::string& source,const std::string& genesis,
+                                                   const std::string& expected_scope=Scope){try{
     Require(source.size()<=MaxFrame,"Bounded V2 consent certificate required");
     const UniValue value=Parse(source); // Bound nesting before the JSON parser.
     Fields(value,{"statement","social_proof","operator_proof","authorizer_script","authorization_proof"});const auto& statement=value["statement"];
     Fields(statement,{"v","genesis","origin","scope","action","social_script","operator_script","operator_id","anchor_hash","anchor_height","previous_link","nonce"});
     ConsentCertificate out;out.source=source;out.statement=statement;out.id=EventId(statement);out.action=statement["action"].get_str();out.social_script=statement["social_script"].get_str();out.operator_script=statement["operator_script"].get_str();out.operator_id=statement["operator_id"].get_str();out.previous=statement["previous_link"].get_str();out.anchor=statement["anchor_hash"].get_str();out.anchor_height=statement["anchor_height"].getInt<int32_t>();out.authorizer=value["authorizer_script"].get_str();out.social_proof=value["social_proof"].get_str();out.operator_proof=value["operator_proof"].get_str();out.authorization_proof=value["authorization_proof"].get_str();
-    Require(statement["v"].getInt<int>()==2&&statement["genesis"].get_str()==genesis&&statement["origin"].get_str()=="pgn-social://"+genesis&&statement["scope"].get_str()==Scope,"Persistent association version/network/scope mismatch");
+    const auto scope=statement["scope"].get_str();
+    const bool scope_matches=expected_scope.empty()?(scope==Scope||scope==ProfileActivityScope):scope==expected_scope;
+    Require(statement["v"].getInt<int>()==2&&statement["genesis"].get_str()==genesis&&statement["origin"].get_str()=="pgn-social://"+genesis&&scope_matches,"Persistent association version/network/scope mismatch");
     const auto script=[](const std::string& s){return Hex(s,44)&&s.starts_with("0014");};
     Require(script(out.social_script)&&script(out.operator_script)&&Hex(out.operator_id,64)&&Hex(out.previous,64)&&Hex(statement["nonce"].get_str(),64),"Persistent association identity bound");
     const auto anchor=uint256::FromHex(out.anchor);Require(anchor&&anchor->GetHex()==out.anchor&&out.anchor_height>=0,"Association Native source anchor required");

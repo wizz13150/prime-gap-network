@@ -1,11 +1,12 @@
 // Copyright (c) 2026 The PGN developers. MIT; see COPYING.
 #pragma once
-#include <pgn/social_identity_certificate.h>
+#include <pgn/social_display_name.h>
 #include <pgn/social_storage.h>
 #include <dbwrapper.h>
 #include <memory>
 #include <mutex>
 #include <list>
+#include <set>
 #include <functional>
 #include <limits>
 #include <random.h>
@@ -23,9 +24,10 @@ struct Context {
  std::string genesis,tip;int32_t height{-1};
  std::function<bool(int32_t,const std::string&)> canonical;
  std::function<std::pair<std::string,std::string>(const std::string&)> native;
+ std::function<std::string(const std::string&)> operator_id;
 };
 using Source=std::function<Context()>;
-struct Result {std::string state,reason,id;bool appended{};};
+struct Result {std::string state,reason,id;bool appended{},invalid_opening{};};
 struct Head {std::string state{"unlinked"},label,id,native,op;};
 // Public proofs remain in the existing append-only e/sequence journal. These
 // constant-size indexes replace the per-S vector; no lifetime update quota.
@@ -43,6 +45,12 @@ class Store {
  uint64_t sequence_{},pending_namespaces_{},replica_sequence_{},work_head_{},work_tail_{};std::atomic<uint64_t> logical_bytes_{},proof_reads_{};std::string generation_,replica_generation_;
  std::map<std::string,std::string> crypto_;std::list<std::string> crypto_order_;
  static std::string Number(uint64_t n){auto s=std::to_string(n);return std::string(20-s.size(),'0')+s;}
+ static bool ProfileActivity(const Certificate& proof) {
+  return proof.statement["scope"].get_str()==identity::committed::ProfileActivityScope;
+ }
+ static std::string Namespace(const Certificate& proof) {
+  return ProfileActivity(proof)?"profile/"+proof.operator_id:proof.social_script;
+ }
  void Proof(const Certificate& p){
   const auto digest=identity::Hash(p.source);const auto found=crypto_.find(p.id);
   if(found!=crypto_.end()&&found->second==digest)return;
@@ -55,7 +63,7 @@ class Store {
   DisplayNode node;std::string raw;
   if(!db_->Read(Key{'n',id},node)||!node.sequence||!db_->Read(Key{'e',Number(node.sequence)},raw))
    throw ContextUnavailable("Display proof index incomplete; no reset inferred");
-  auto p=DecodeConsentCertificate(raw,genesis_);if(p.id!=id)throw ContextUnavailable("Display proof index identity mismatch");Proof(p);
+  auto p=DecodeConsentCertificate(raw,genesis_,{});if(p.id!=id)throw ContextUnavailable("Display proof index identity mismatch");Proof(p);
   if(output)*output=node;return p;
  }
  static bool Related(const Certificate& child,const Certificate& parent){
@@ -65,12 +73,14 @@ class Store {
   auto it=std::unique_ptr<CDBIterator>(db_->NewIterator());it->Seek(Key{'w',parent+std::string(64,'0')});Key key;
   return it->Valid()&&it->GetKey(key)&&key.first=='w'&&key.second.starts_with(parent);
  }
- void Current(const Certificate& p,const Context& c){
+ std::string Current(const Certificate& p,const Context& c,const std::string& signed_name={}){
   if(c.genesis!=genesis_||c.height<0||!c.canonical||!c.native||!c.canonical(c.height,c.tip)||!c.canonical(p.anchor_height,p.anchor))
    throw ContextUnavailable("Current display Native context unavailable or reorganized");
   const auto [op,name]=c.native(p.operator_script);
   if(op!=p.operator_id)throw std::runtime_error("Native K does not map to signed O in current snapshot");
-  if(p.action=="bind"&&name.empty())throw ContextUnavailable("Native public name is not yet authenticated; keep the signed packet");
+  if(p.action=="bind"&&!ProfileActivity(p)&&name.empty()&&signed_name.empty())
+   throw ContextUnavailable("Native public name is not yet authenticated; keep the signed packet");
+  return signed_name.empty()?name:signed_name;
  }
  // All newly admitted descendants require their parent. The wire and signed
  // bytes are unchanged. Missing parent is transient, does not mutate a name,
@@ -79,12 +89,12 @@ class Store {
   if(p.previous==std::string(64,'0'))return true;
   if(!db_->Read(Key{'n',p.previous},node)||!node.attached)return false;
   parent=Read(p.previous);
-  if(parent.social_script!=p.social_script)throw std::runtime_error("Display parent belongs to another Social identity");
+  if(Namespace(parent)!=Namespace(p))throw std::runtime_error("Consent parent belongs to another identity");
   if(p.action=="withdraw"&&!Related(p,parent))throw std::runtime_error("Withdrawal cannot borrow another Native binding");
   return true;
  }
- void Index(const Certificate& p,uint64_t seq,bool pending,bool migration){
-  DisplayState state;db_->Read(Key{'m',p.social_script},state);
+ void Index(const Certificate& p,uint64_t seq,bool pending,bool migration,const std::string& opening={}){
+  DisplayState state;db_->Read(Key{'m',Namespace(p)},state);
   DisplayNode parent,node;const bool indexed=db_->Read(Key{'n',p.id},node);if(indexed&&node.attached)return;
   Certificate parent_proof;const bool attached=Parent(p,parent,parent_proof);
   if(!attached&&!migration)throw ContextUnavailable("Binding parent required before display admission");
@@ -117,8 +127,20 @@ class Store {
   }
   const bool new_pending=pending&&!state.pending;if(new_pending)state.pending=true;
   if(new_pending)b.Write(std::string("indexed_pending_namespaces"),pending_namespaces_+1);
-  b.Write(Key{'n',p.id},node);b.Write(Key{'m',p.social_script},state);
+  b.Write(Key{'n',p.id},node);b.Write(Key{'m',Namespace(p)},state);
   if(!migration){b.Write(Key{'e',Number(seq)},p.source);b.Write(std::string("sequence"),seq);}
+  if(!opening.empty())b.Write(Key{'l',p.id},opening);
+  if(attached&&ProfileActivity(p))
+   b.Write(Key{'u',identity::committed::ActivityProfileId(p.social_script)},p.social_script);
+  if(attached&&!ProfileActivity(p)){
+   if(p.previous!=std::string(64,'0')){
+    const Key prior{'o',parent_proof.operator_id+p.social_script};
+    std::string indexed;
+    if(db_->Read(prior,indexed)&&indexed==p.previous)b.Erase(prior);
+   }
+   if(!opening.empty()&&state.head==p.id&&state.conflict_a.empty()&&!state.detached)
+    b.Write(Key{'o',p.operator_id+p.social_script},p.id);
+  }
   CommitSocialBatch(*db_,b);
 #ifdef PGN_SOCIAL_DISPLAY_INDEX_TESTING
   if(DisplayIndexCommittedTestHook)DisplayIndexCommittedTestHook();
@@ -126,6 +148,7 @@ class Store {
   if(attached)++replica_sequence_;if(queue)++work_tail_;
   if(new_pending)++pending_namespaces_;
   if(!migration){sequence_=seq;logical_bytes_+=p.source.size()+p.id.size()+p.previous.size()+p.social_script.size()+192;}
+  if(!opening.empty())logical_bytes_+=opening.size()+p.id.size();
  }
  void Drain(){
   // Disk work queue: descendants are attached parent-first without recursion,
@@ -150,7 +173,7 @@ class Store {
   for(;it->Valid();it->Next()){
    Key key;std::string raw;if(!it->GetKey(key)||key.first!='e')break;
    if(!it->GetValue(raw))throw ContextUnavailable("Private display migration source unreadable");
-   auto p=DecodeConsentCertificate(raw,genesis_);Proof(p);DisplayNode existing;
+   auto p=DecodeConsentCertificate(raw,genesis_,{});Proof(p);DisplayNode existing;
    if(db_->Read(Key{'n',p.id},existing))continue;
    Index(p,std::stoull(key.second),false,true);
   }
@@ -179,45 +202,128 @@ class Store {
   }
   catch(...){db_.reset();throw;}
  }
+ std::optional<UniValue> ReadOpening(const std::string& id){
+  std::string stored;
+  if(!db_->Read(Key{'l',id},stored))return {};
+  if(stored.size()>MAX_NAME_OPENING_BYTES)throw ContextUnavailable("Stored display name proof exceeds its limit");
+  return identity::Parse(stored);
+ }
+ bool AttachOpening(const Certificate& p,const DisplayNode& known,const std::string& opening){
+  if(opening.empty())return false;
+  if(const auto stored=ReadOpening(p.id)){
+   if(identity::Canonical(*stored)!=opening)throw ContextUnavailable("Stored display name proof differs");
+   return false;
+  }
+  if(!known.attached)throw ContextUnavailable("Name proof awaits its display parent");
+  if(sequence_==std::numeric_limits<uint64_t>::max()||replica_sequence_==std::numeric_limits<uint64_t>::max())
+   throw ContextUnavailable("Display journal sequence unavailable");
+  CDBBatch b(*db_);
+  b.Write(Key{'l',p.id},opening);
+  // One new durable journal entry for the disclosure, with the original certificate bytes.
+  b.Write(Key{'e',Number(sequence_+1)},p.source);
+  b.Write(std::string("sequence"),sequence_+1);
+  b.Write(Key{'r',Number(replica_sequence_+1)},p.id);
+  b.Write(std::string("replica_sequence"),replica_sequence_+1);
+  DisplayState state;
+  if(db_->Read(Key{'m',p.social_script},state)&&state.head==p.id&&state.conflict_a.empty()&&!state.detached)
+   b.Write(Key{'o',p.operator_id+p.social_script},p.id);
+  CommitSocialBatch(*db_,b);
+  ++sequence_;
+  ++replica_sequence_;
+  logical_bytes_+=p.source.size()+opening.size()+2*p.id.size()+40;
+  return true;
+ }
  Head Resolve(const std::string& s,DisplayState& state){
   if(state.root.empty())return {state.detached?"pending_parent":"unlinked"};
-  const auto root=Read(state.root);if(root.social_script!=s||root.previous!=std::string(64,'0')||root.action!="bind")throw ContextUnavailable("Display root proof mismatch");
+  const auto root=Read(state.root);if(Namespace(root)!=s||root.previous!=std::string(64,'0')||root.action!="bind")throw ContextUnavailable("Display root proof mismatch");
   if(!state.conflict_a.empty()){
    const auto a=Read(state.conflict_a),b=Read(state.conflict_b);
-   if(a.social_script!=s||b.social_script!=s||a.id==b.id||a.previous!=b.previous)throw ContextUnavailable("Display conflict evidence mismatch");
+   if(Namespace(a)!=s||Namespace(b)!=s||a.id==b.id||a.previous!=b.previous)throw ContextUnavailable("Display conflict evidence mismatch");
    return {"conflict"};
   }
   if(state.detached)return {"pending_parent"};
   DisplayNode node;const auto at=Read(state.head,&node);
-  if(at.social_script!=s||!node.attached||!node.first_child.empty())throw ContextUnavailable("Display head index is stale or inconsistent");
+  if(Namespace(at)!=s||!node.attached||!node.first_child.empty())throw ContextUnavailable("Display head index is stale or inconsistent");
   if(at.previous!=std::string(64,'0')){
    DisplayNode parent;const auto proof=Read(at.previous,&parent);
-   if(proof.social_script!=s||parent.first_child!=at.id||!parent.second_child.empty()||(at.action=="withdraw"&&!Related(at,proof)))throw ContextUnavailable("Display head lineage mismatch");
+   if(Namespace(proof)!=s||parent.first_child!=at.id||!parent.second_child.empty()||(at.action=="withdraw"&&!Related(at,proof)))throw ContextUnavailable("Display head lineage mismatch");
   }
   if(at.action=="withdraw")return {"withdrawn",{},at.id,at.operator_script,at.operator_id};
   return {"linked",{},at.id,at.operator_script,at.operator_id};
  }
 public:
  Store(fs::path path,std::string genesis,Source source):path_(std::move(path)),genesis_(std::move(genesis)),source_(std::move(source)){}
- Result Admit(const std::string& raw){
-  Certificate p;try{p=DecodeConsentCertificate(raw,genesis_);}catch(const std::exception& e){return {"rejected",e.what()};}
+ Result Admit(const std::string& raw,const UniValue& opening={}){
+  Certificate p;try{p=DecodeConsentCertificate(raw,genesis_,{});}catch(const std::exception& e){return {"rejected",e.what()};}
   std::lock_guard guard(mutex_);
   try{
    Open();DisplayNode known;
-   if(db_->Read(Key{'n',p.id},known)){const auto existing=Read(p.id);if(existing.source!=raw)Proof(p);Drain();return {"accepted_local",{},p.id,false};}
+   Proof(p);
+   std::string canonical_opening,signed_name;
+   if(!opening.isNull()){
+    if(ProfileActivity(p))return {"rejected","Profile activity proof carries no name opening",p.id,false,true};
+    const auto name=VerifiedDisplayName(p,opening);
+    if(!name)return {"rejected","Display name does not open the signed consent",p.id,false,true};
+    canonical_opening=identity::Canonical(opening);
+    if(canonical_opening.size()>MAX_NAME_OPENING_BYTES)return {"rejected","Display name proof exceeds its limit",p.id,false,true};
+    signed_name=*name;
+   }
+   if(db_->Read(Key{'n',p.id},known)){
+    const auto existing=Read(p.id);
+    const bool attached=AttachOpening(existing,known,canonical_opening);
+    Drain();
+    return {"accepted_local",{},p.id,attached};
+   }
    DisplayNode parent;Certificate parent_proof;
    if(!Parent(p,parent,parent_proof))return {"pending_parent","Binding proof required before applying this transition",p.id};
-   Proof(p);DisplayState state;db_->Read(Key{'m',p.social_script},state);bool pending=false;
-   try{Current(p,source_());}catch(const ContextUnavailable&){pending=true;}catch(const UniValue&){pending=true;}
+   DisplayState state;db_->Read(Key{'m',Namespace(p)},state);bool pending=false;
+   try{Current(p,source_(),signed_name);}catch(const ContextUnavailable&){pending=true;}catch(const UniValue&){pending=true;}
    if(pending&&!state.pending&&state.root.empty()&&pending_namespaces_>=128)return {"uncertain","Pending context inbox busy; current names unchanged",p.id};
    if(sequence_==std::numeric_limits<uint64_t>::max())return {"uncertain","Display journal sequence unavailable; existing state preserved",p.id};
-   Index(p,sequence_+1,pending,false);Drain();
+   Index(p,sequence_+1,pending,false,canonical_opening);Drain();
    return {pending?"pending_context":"accepted_local",pending?"Public proof retained; current Native context unavailable":std::string{},p.id,true};
   }catch(const StorageCommitUncertain& e){db_.reset();return {"uncertain",e.what(),p.id};}
    catch(const dbwrapper_error&){db_.reset();return {"uncertain","Display-only storage unavailable; preserve exact certificate",p.id};}
    catch(const ContextUnavailable& e){return {"uncertain",e.what(),p.id};}
    catch(const UniValue&){return {"uncertain","Current Native display context not ready",p.id};}
    catch(const std::exception& e){return {"rejected",e.what(),p.id};}
+ }
+ std::map<std::string,std::string> CurrentProfiles(const std::vector<std::string>& operators,const Context& context){
+  if(context.genesis!=genesis_||!context.canonical||!context.operator_id||
+     !context.canonical(context.height,context.tip))throw ContextUnavailable("Profile attribution snapshot unavailable");
+  std::lock_guard guard(mutex_);Open();
+  std::map<std::string,std::string> bindings;
+  for(const auto& id:operators){
+   if(!identity::Hex(id,64))throw std::invalid_argument("Invalid native operator");
+   const auto key="profile/"+id;
+   DisplayState state;
+   if(!db_->Read(Key{'m',key},state))continue;
+   const auto head=Resolve(key,state);
+   if(head.state!="linked")continue;
+   const auto proof=Read(head.id);
+   if(context.canonical(proof.anchor_height,proof.anchor)&&context.operator_id(proof.operator_script)==id)
+    bindings.emplace(id,proof.social_script);
+  }
+  if(!context.canonical(context.height,context.tip))throw ContextUnavailable("Profile attribution snapshot reorganized");
+  return bindings;
+ }
+ UniValue ProfileHead(const std::string& id){
+  if(!identity::Hex(id,64))throw std::invalid_argument("Invalid native operator");
+  std::lock_guard guard(mutex_);Open();
+  const auto context=source_();
+  const auto key="profile/"+id;
+  DisplayState state;db_->Read(Key{'m',key},state);
+  const auto head=Resolve(key,state);
+  UniValue out{UniValue::VOBJ};out.pushKV("schema","PGN_SOCIAL_PROFILE_BINDING_1");
+  out.pushKV("genesis",genesis_);out.pushKV("bestblockhash",context.tip);out.pushKV("height",context.height);
+  out.pushKV("operator_id",id);out.pushKV("state",head.state);out.pushKV("permissions_granted",false);
+  if(!head.id.empty()){
+   const auto proof=Read(head.id);
+   Current(proof,context);
+   out.pushKV("certificate_id",proof.id);
+   out.pushKV("profile_script",proof.social_script);
+  }
+  return out;
  }
  UniValue Lookup(const std::vector<std::string>& scripts){
   if(scripts.size()>100)throw std::runtime_error("At most100 display targets");
@@ -229,8 +335,14 @@ public:
     if(!identity::Hex(scripts[i],44)||!scripts[i].starts_with("0014"))throw std::runtime_error("Invalid Social script");
     DisplayState state;db_->Read(Key{'m',scripts[i]},state);auto h=Resolve(scripts[i],state);
     if(h.state=="linked"){
-     const auto proof=Read(h.id);Current(proof,context);h.label=context.native(proof.operator_script).second;
-     if(h.label.empty())throw ContextUnavailable("Native public name unavailable");
+     const auto proof=Read(h.id);
+     std::string signed_name;
+     if(const auto stored=ReadOpening(h.id)){
+      const auto name=VerifiedDisplayName(proof,*stored);
+      if(!name)throw ContextUnavailable("Stored display name proof does not match the consent");
+      signed_name=*name;
+     }
+     h.label=Current(proof,context,signed_name);
     }
     row.pushKV("state",h.state);row.pushKV("complete",true);
     if(!h.id.empty()){row.pushKV("certificate_id",h.id);row.pushKV("operator_id",h.op);row.pushKV("operator_script",h.native);}
@@ -244,6 +356,78 @@ public:
    rows.push_back(row);
   }out.pushKV("results",rows);return out;
  }
+ std::map<std::string,std::string> LookupNativeNames(const std::vector<std::string>& operators,const std::string& tip){
+  if(operators.size()>100)throw std::runtime_error("At most100 Native display names");
+  std::lock_guard guard(mutex_);Open();
+  std::optional<Context> context;
+  std::map<std::string,std::string> names;
+  for(const auto& op:operators){
+   if(!identity::Hex(op,64))throw std::runtime_error("Exact Native operator required");
+   std::string profile_script;
+   if(db_->Read(Key{'u',op},profile_script)&&identity::committed::ActivityProfileId(profile_script)==op) {
+    if(!context){
+     context=source_();
+     if(context->tip!=tip||context->genesis!=genesis_)return {};
+    }
+    DisplayState state;
+    if(db_->Read(Key{'m',profile_script},state)){
+     const auto head=Resolve(profile_script,state);
+     if(head.state=="linked"){
+      const auto proof=Read(head.id);
+      if(const auto opening=ReadOpening(head.id);opening)
+       if(const auto name=VerifiedDisplayName(proof,*opening);name)
+        try{names.emplace(op,Current(proof,*context,*name));}catch(const std::runtime_error&){}
+     }
+    }
+    continue;
+   }
+   auto it=std::unique_ptr<CDBIterator>(db_->NewIterator());
+   it->Seek(Key{'o',op+std::string(44,'0')});
+   Key key;
+   std::string chosen;
+   bool ambiguous=false;
+   for(size_t count=0;it->Valid()&&it->GetKey(key)&&key.first=='o'&&key.second.starts_with(op);it->Next()){
+    if(++count>100){ambiguous=true;break;}
+    if(!context){
+     context=source_();
+     if(context->tip!=tip||context->genesis!=genesis_)return {};
+    }
+    const auto social=key.second.substr(op.size());
+    std::string id;
+    DisplayState state;
+    if(!identity::Hex(social,44)||!it->GetValue(id)||!db_->Read(Key{'m',social},state))continue;
+    const auto head=Resolve(social,state);
+    if(head.state!="linked"||head.id!=id||head.op!=op)continue;
+    const auto proof=Read(id);
+    const auto opening=ReadOpening(id);
+    if(!opening)continue;
+    const auto name=VerifiedDisplayName(proof,*opening);
+    if(!name)continue;
+    try{Current(proof,*context,*name);}catch(const std::runtime_error&){continue;}
+    if(!chosen.empty()&&chosen!=*name){ambiguous=true;break;}
+    chosen=*name;
+   }
+   if(!ambiguous&&!chosen.empty())names.emplace(op,std::move(chosen));
+  }
+  return names;
+ }
+ UniValue LookupNativeNameProjection(const std::vector<std::string>& operators,const std::string& tip,
+                                      const std::function<std::string()>& current_tip){
+  if(operators.empty()||operators.size()>100||std::set<std::string>(operators.begin(),operators.end()).size()!=operators.size()||
+     !identity::Hex(tip,64)||current_tip()!=tip)
+   throw std::runtime_error("A current exact Native tip is required for public names");
+  const auto names=LookupNativeNames(operators,tip);
+  if(current_tip()!=tip)throw std::runtime_error("Native tip changed during public name lookup");
+  UniValue out{UniValue::VOBJ},rows{UniValue::VARR};
+  out.pushKV("schema","PGN_SOCIAL_CURRENT_OPERATOR_NAMES_1");
+  out.pushKV("genesis",genesis_);out.pushKV("bestblockhash",tip);
+  out.pushKV("current_display_only",true);out.pushKV("permissions_granted",false);
+  for(const auto& [op,name]:names){
+   UniValue row{UniValue::VOBJ};row.pushKV("operator_id",op);row.pushKV("display_name",name);
+   rows.push_back(std::move(row));
+  }
+  out.pushKV("results",std::move(rows));return out;
+ }
  UniValue Page(uint64_t cursor,const std::string& generation){
   std::lock_guard guard(mutex_);Open();if(cursor>replica_sequence_||(!generation.empty()&&generation!=replica_generation_))cursor=0;
   UniValue out{UniValue::VOBJ};out.pushKV("generation",replica_generation_);out.pushKV("next_cursor",cursor);out.pushKV("more",false);
@@ -252,6 +436,7 @@ public:
   if(it->Valid()&&it->GetKey(key)&&key.first=='r'&&it->GetValue(id)){
    if(!db_->Read(Key{'n',id},node)||!node.attached||!db_->Read(Key{'e',Number(node.sequence)},raw))throw ContextUnavailable("Display replica source missing");
    const auto seq=std::stoull(key.second);out.pushKV("certificate",raw);out.pushKV("next_cursor",seq);out.pushKV("more",seq<replica_sequence_);
+   if(const auto opening=ReadOpening(id))out.pushKV("name_opening",*opening);
   }return out;
  }
  uint64_t LogicalBytesSinceStart()const{return logical_bytes_.load();}
