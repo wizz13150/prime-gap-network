@@ -45,8 +45,10 @@ public:
         connect(&process_, &QProcess::started, this, [this] {
             window_->setProperty("pgn_gold_gateway_state", "running");
         });
-        connect(&process_, &QProcess::finished, this, [this] {
+        connect(&process_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus exit) {
             binding_ = {};
+            window_->setProperty("pgn_gold_gateway_exit", QJsonObject{{"code", code}, {"crashed", exit == QProcess::CrashExit},
+                {"utc", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}});
             window_->setProperty("pgn_gold_gateway_state", "waiting_for_core");
         });
         process_.setStandardOutputFile(QProcess::nullDevice());

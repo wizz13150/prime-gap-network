@@ -1,0 +1,884 @@
+#include "diagnostics/clock_watch.h"
+#include "diagnostics/flight_observer.h"
+#include "diagnostics/flight_recorder.h"
+#include "diagnostics/miner_inventory.h"
+#include "diagnostics/node_probe.h"
+#include "diagnostics/redaction.h"
+#include "diagnostics/report.h"
+#include "diagnostics/summary.h"
+#include "diagnostics/system_inventory.h"
+#include "diagnostics/zip_archive.h"
+
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QJsonDocument>
+#include <QProcess>
+#include <QSslKey>
+#include <QSslServer>
+#include <QSslSocket>
+#include <QTemporaryDir>
+
+#include <atomic>
+#include <iostream>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
+
+using namespace pgn::diagnostics;
+
+namespace {
+
+int failures = 0;
+
+void check(bool condition, const char* what, int line)
+{
+    if (condition) return;
+    ++failures;
+    std::cerr << "FAILED line " << line << ": " << what << '\n';
+}
+#define CHECK(...) check(bool(__VA_ARGS__), #__VA_ARGS__, __LINE__)
+
+QString json(const QJsonValue& value)
+{
+    const auto document = value.isArray() ? QJsonDocument(value.toArray()) : QJsonDocument(value.toObject());
+    return QString::fromUtf8(document.toJson(QJsonDocument::Compact));
+}
+
+bool save(const QString& path, const QByteArray& data)
+{
+    QDir().mkpath(QFileInfo(path).path());
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+}
+
+QByteArray load(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+}
+
+int countKind(const QJsonArray& events, const QString& kind)
+{
+    int count = 0;
+    for (const auto& event : events) count += event.toObject().value("kind") == kind;
+    return count;
+}
+
+QJsonObject lastOf(const QJsonArray& events, const QString& kind)
+{
+    for (qsizetype index = events.size(); index-- > 0;)
+        if (events[index].toObject().value("kind") == kind) return events[index].toObject().value("d").toObject();
+    return {};
+}
+
+// Everything in these tests is inert: no value below ever protected anything.
+const QString hexKey = QString("1f").repeated(32);
+const QString wifKey = "L1aW4aubDFB7yfras2S1mN3bqg9nwySY8nkoLmJebSLD5BWv3ENZ";
+const QString blob = QString("AQAAANCMnd8BFdERjHoAwE/Cl+sBAAAA7xK3vQ9b").repeated(3);
+
+void redaction()
+{
+    const Redactor redactor({"Sam Example", "TESTER-PC", "user", "atlas"});
+    const auto hides = [&](const QString& text, const QString& secret) {
+        const auto result = redactor.text(text);
+        if (!result.contains(secret)) return true;
+        std::cerr << "  still visible: " << result.toStdString() << '\n';
+        return false;
+    };
+    const auto keeps = [&](const QString& text) {
+        const auto result = redactor.text(text);
+        if (result == text) return true;
+        std::cerr << "  damaged: " << result.toStdString() << '\n';
+        return false;
+    };
+    // Secrets.
+    CHECK(hides("imported " + wifKey, wifKey));
+    CHECK(hides("key " + hexKey + " loaded", hexKey));
+    CHECK(hides("-----BEGIN PRIVATE " "KEY-----\nTESTKEYBODY\n-----END PRIVATE " "KEY-----\nafter", "TESTKEYBODY"));
+    CHECK(redactor.text("-----BEGIN X-----\nBODY\n-----END X-----\nafter").contains("after"));
+    CHECK(hides("-----BEGIN PRIVATE " "KEY-----\nCUT OFF", "CUT OFF"));
+    CHECK(hides("__cookie__:7d8f1a2b3c", "7d8f1a2b3c"));
+    CHECK(hides("Cookie: session=abc123; other=def456", "def456"));
+    CHECK(hides("Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"));
+    CHECK(hides("rpcpassword=hunter2 next", "hunter2"));
+    CHECK(hides("core.exe -rpcpassword hunter2", "hunter2"));
+    CHECK(hides("the passphrase is correct horse battery", "battery"));
+    CHECK(hides(R"({"token":"abcDEF123","x":1})", "abcDEF123"));
+    CHECK(hides("https://bob:hunter2@example.org/path", "hunter2"));
+    CHECK(hides("https://example.org/path?key=K9", "K9"));
+    CHECK(hides("blob " + blob, blob.left(40)));
+    CHECK(hides("abandon ability able about above absent absorb abstract absurd abuse access accident", "ability"));
+    // Ordinary text stays readable.
+    CHECK(keeps(QString::fromUtf8("Waiting for Gold Work · relay returned HTTP 503 · retrying automatically")));
+    CHECK(keeps("Gold audit answer retained. Waiting to retry delivery."));
+    CHECK(keeps("light_work_client.py:46 _exchange_at at 15:12:56"));
+    CHECK(keeps("https://wizz.example-net.ts.net:8443/v1/status"));
+    CHECK(keeps("127.0.0.1:30330 listening on ::1"));
+    CHECK(keeps("/opt/pgn/engine/runtime/native/Worker2/current/version/binary/file"));
+    CHECK(keeps("a user of atlas.tail0.ts.net"));
+    // People.
+    CHECK(redactor.text(R"(C:\Users\Sam Example\AppData\x.log)") == R"(C:\Users\<user>\AppData\x.log)");
+    CHECK(redactor.text("C:/Users/rob/x") == "C:/Users/<user>/x");
+    CHECK(redactor.text("/home/rob/x") == "/home/<user>/x");
+    CHECK(redactor.text("CPU/TESTER-PC/0") == "CPU/<name>/0");
+    CHECK(redactor.text("mail rob@example.org now") == "mail <mail> now");
+    // Addresses: stable numbers, loopback kept, versions left alone.
+    CHECK(redactor.text("peer 203.0.113.7:38333 and 203.0.113.8") == "peer <ip-1>:38333 and <ip-2>");
+    CHECK(redactor.text("again 203.0.113.7") == "again <ip-1>");
+    CHECK(hides("[2001:db8::17]:38333", "db8"));
+    CHECK(hides("mac 00-1A-2B-3C-4D-5E", "1A-2B"));
+    CHECK(json(redactor.object({{"driver_version", "1.0.0.13"}})).contains("1.0.0.13"));
+    // Public identifiers are shortened, not lost.
+    CHECK(redactor.text(hexKey) == hexKey.left(10) + QChar(0x2026));
+    const auto address = redactor.text("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
+    CHECK(address.startsWith("bc1qw508") && address.endsWith("f3t4") && address.size() < 16);
+    // Fields.
+    const QJsonObject source{{"private_key", "S1"}, {"nonce", "S2"}, {"early_answers", QJsonArray{"S3"}}, {"cookie_file", "S4"},
+                             {"salts", "S5"}, {"message", "fine"}, {"inner", QJsonObject{{"seed", "S6"}, {"ok", true}}}};
+    const auto cleaned = json(redactor.object(source));
+    for (const auto* secret : {"S1", "S2", "S3", "S4", "S5", "S6"}) CHECK(!cleaned.contains(secret));
+    CHECK(cleaned.contains("fine") && cleaned.contains("ok"));
+    const auto kept = redactor.identities(QJsonObject{{"tip_hash", hexKey}, {"host", "TESTER-PC"}}).toObject();
+    CHECK(kept.value("tip_hash") == hexKey && kept.value("host") == "<name>");
+}
+
+FlightOptions options(const QString& directory)
+{
+    FlightOptions result;
+    result.directory = directory;
+    result.writeDelayMs = 1;
+    result.retryMs = 20;
+    result.reserveBytes = 0;
+    result.eventsPerMinute = 100000;
+    return result;
+}
+
+void transitions()
+{
+    QTemporaryDir folder;
+    FlightRecorder recorder(options(folder.path()));
+    const QJsonObject searching{{"phase", "Searching"}, {"ticket", "288"}}, ready{{"phase", "Report ready"}, {"ticket", "288"}};
+    CHECK(recorder.transition("work", searching));
+    for (int repeat = 0; repeat < 100; ++repeat) CHECK(!recorder.transition("work", searching));
+    CHECK(recorder.transition("work", ready));
+    CHECK(recorder.transition("other", ready));
+    CHECK(recorder.transition("gpu:1", {{"state", "idle"}}, "gpu"));
+    CHECK(!recorder.transition("gpu:1", {{"state", "idle"}}, "gpu"));
+    const auto history = recorder.history();
+    CHECK(countKind(history.events, "work") == 2 && countKind(history.events, "other") == 1 && countKind(history.events, "gpu") == 1);
+    CHECK(lastOf(history.events, "work").contains("previous_lasted_s"));
+    CHECK(history.unreadableLines == 0);
+    // The recorder cleans what it stores.
+    recorder.record("secret", {{"password", "hunter2"}, {"text", "rpcpassword=hunter2"}});
+    recorder.flush();
+    QByteArray all;
+    for (const auto& file : QDir(folder.path()).entryInfoList(QDir::Files)) all += load(file.filePath());
+    CHECK(all.contains("\"secret\"") && !all.contains("hunter2"));
+}
+
+void rateLimit()
+{
+    QTemporaryDir folder;
+    auto setup = options(folder.path());
+    qint64 now = 60000000;
+    setup.eventsPerMinute = 10;
+    setup.now = [&now] { return now; };
+    FlightRecorder recorder(setup);
+    for (int index = 0; index < 500; ++index) recorder.record("noise", {{"index", index}});
+    recorder.record("important");
+    recorder.flush();
+    now += 60000;
+    recorder.record("noise", {{"index", 500}});
+    const auto history = recorder.history();
+    CHECK(countKind(history.events, "noise") == 11 && countKind(history.events, "important") == 1);
+    CHECK(lastOf(history.events, "noise").value("suppressed").toInt() == 490);
+}
+
+void rotation()
+{
+    QTemporaryDir folder;
+    const auto keep = folder.filePath("flight-notes.jsonl");
+    CHECK(save(keep, "not ours\n"));
+    auto setup = options(folder.path());
+    setup.segmentBytes = 8 * 1024;
+    setup.totalBytes = 40 * 1024;
+    {
+        FlightRecorder recorder(setup);
+        for (int index = 0; index < 3000; ++index) {
+            recorder.record("event", {{"index", index}, {"text", "some detail to fill the file"}});
+            if (index % 20 == 19) recorder.flush();
+        }
+        const auto history = recorder.history();
+        CHECK(!history.events.isEmpty() && history.unreadableLines == 0);
+        CHECK(history.bytesOnDisk <= setup.totalBytes);
+        // The newest are kept, in order.
+        CHECK(lastOf(history.events, "event").value("index").toInt() == 2999);
+        CHECK(history.events.first().toObject().value("n").toInteger() > 1);
+    }
+    qint64 total = 0;
+    int segments = 0;
+    for (const auto& file : QDir(folder.path()).entryInfoList({"flight-0*.jsonl"}, QDir::Files)) {
+        total += file.size();
+        ++segments;
+        CHECK(file.size() <= setup.segmentBytes);
+    }
+    CHECK(segments > 1 && total <= setup.totalBytes);
+    CHECK(load(keep) == "not ours\n");
+    // A burst is bounded too.
+    QTemporaryDir burst;
+    auto bursting = options(burst.path());
+    bursting.segmentBytes = 16 * 1024;
+    bursting.totalBytes = 64 * 1024;
+    bursting.writeDelayMs = 200;
+    {
+        FlightRecorder recorder(bursting);
+        for (int index = 0; index < 20000; ++index) recorder.record("burst", {{"index", index}});
+    }
+    total = 0;
+    for (const auto& file : QDir(burst.path()).entryInfoList(QDir::Files)) total += file.size();
+    CHECK(total > 0 && total <= bursting.totalBytes + 65 * 1024);
+    // Old segments leave by age as well.
+    QTemporaryDir aged;
+    auto later = options(aged.path());
+    CHECK(save(aged.filePath("flight-000001.jsonl"), "{\"t\":\"2026-01-01T00:00:00.000Z\",\"kind\":\"old\"}\n"));
+    later.segmentBytes = 10;
+    later.keepMs = 1000;
+    later.now = [] { return QDateTime::currentMSecsSinceEpoch() + 3600000; };
+    FlightRecorder recorder(later);
+    recorder.record("new");
+    recorder.flush();
+    CHECK(!QFile::exists(aged.filePath("flight-000001.jsonl")));
+}
+
+void damagedFiles()
+{
+    QTemporaryDir folder;
+    // A good line, binary rubbish, a wrong document, then a line cut by a power loss.
+    CHECK(save(folder.filePath("flight-000001.jsonl"),
+               QByteArray("{\"t\":\"2026-12-06T10:00:00.000Z\",\"n\":1,\"kind\":\"good\"}\n") + QByteArray(300, '\0') +
+                   "\n{\"kind\":5}\n{\"t\":\"2026-12-06T10:00:01.000Z\",\"n\":2,\"kind\":\"cut"));
+    {
+        FlightRecorder recorder(options(folder.path()));
+        recorder.record("after");
+        const auto history = recorder.history();
+        CHECK(countKind(history.events, "good") == 1 && countKind(history.events, "after") == 1);
+        CHECK(history.unreadableLines == 3);
+        CHECK(lastOf(history.events, "previous_session_not_closed").value("last_kind") == "good");
+    }
+    {
+        // Closed normally this time.
+        FlightRecorder recorder(options(folder.path()));
+        recorder.record("third");
+        const auto history = recorder.history();
+        CHECK(countKind(history.events, "previous_session_not_closed") == 1 && countKind(history.events, "session_end") == 1);
+    }
+    CHECK(save(folder.filePath("crash.txt"), "exception code 0xc0000005 in x.dll at +0x10"));
+    FlightRecorder recorder(options(folder.path()));
+    recorder.record("fourth");
+    CHECK(lastOf(recorder.history().events, "previous_session_crashed").value("detail").toString().contains("c0000005"));
+    CHECK(!QFile::exists(folder.filePath("crash.txt")));
+}
+
+void crashMarker()
+{
+#ifdef Q_OS_WIN
+    QTemporaryDir folder;
+    const auto marker = folder.filePath("crash.txt");
+    QProcess child;
+    child.start(QCoreApplication::applicationFilePath(), {"--crash", marker});
+    CHECK(child.waitForFinished(20000));
+    CHECK(load(marker).startsWith("exception code 0xc0000005 in "));
+#endif
+}
+
+void fullDisk()
+{
+    QTemporaryDir folder;
+    auto setup = options(folder.path());
+    std::atomic<qint64> available{10};
+    setup.reserveBytes = 1000;
+    setup.freeBytes = [&available](const QString&) { return available.load(); };
+    FlightRecorder recorder(setup);
+    for (int index = 0; index < 50; ++index) recorder.record("kept", {{"index", index}});
+    recorder.flush();
+    CHECK(recorder.status().value("write_failures").toInteger() > 0);
+    CHECK(QDir(folder.path()).entryList({"flight-*"}, QDir::Files).isEmpty());
+    available = 1000000;
+    CHECK(countKind(recorder.history().events, "kept") == 50);
+    // A folder that cannot exist must not block or crash anything.
+    CHECK(save(folder.filePath("blocker"), "x"));
+    QElapsedTimer elapsed;
+    elapsed.start();
+    {
+        FlightRecorder impossible(options(folder.filePath("blocker/inside")));
+        impossible.record("lost");
+        impossible.flush();
+    }
+    CHECK(elapsed.elapsed() < 2000);
+}
+
+void clocks()
+{
+    ClockWatch watch(5000);
+    CHECK(watch.observe({1000000, 50000, 50000}).isEmpty());
+    CHECK(watch.observe({1005000, 55000, 55000}).isEmpty());
+    const auto slept = watch.observe({1605000, 655000, 60000});
+    CHECK(slept.size() == 1 && slept[0].first == "resumed_from_sleep" && slept[0].second.value("slept_s").toInt() == 595);
+    const auto jumped = watch.observe({1000000, 660000, 65000});
+    CHECK(jumped.size() == 1 && jumped[0].first == "clock_changed" && jumped[0].second.value("by_s").toInt() == -610);
+    const auto frozen = watch.observe({1030000, 690000, 95000});
+    CHECK(frozen.size() == 1 && frozen[0].first == "interface_frozen");
+}
+
+// The last sample of a real tester report (RTX 5070 Ti, Light Miner), with its
+// computer and device names replaced.
+const char* const testerCapture = R"json({
+ "sample": {
+  "cpu": [
+   {
+    "active_workers": 0,
+    "buffered_closed_pieces": 0,
+    "completed_positions": "0",
+    "controller_connected": true,
+    "device_id": "CPU/TESTER-PC/0",
+    "enabled": false,
+    "error": null,
+    "host": "TESTER-PC",
+    "inflight_pieces": 0,
+    "machine_load_percent": 3.645833333333337,
+    "positions_per_second": 0,
+    "rate_positions_per_second": 0,
+    "requested_threads": 1,
+    "resident_workers": 0,
+    "state": "IDLE",
+    "threads_active": 0,
+    "total_positions": "0",
+    "wall_active_seconds": 0
+   }
+  ],
+  "hardware": {
+   "devices": [
+    {
+     "core_clock_mhz": 195,
+     "id": "GPU-00000000-0000-0000-0000-000000000001",
+     "kind": "GPU",
+     "memory_clock_mhz": 405,
+     "memory_total_bytes": "17094934528",
+     "memory_used_bytes": "11070865408",
+     "name": "NVIDIA GeForce RTX 5070 Ti",
+     "power_limit_watts": 300,
+     "power_watts": 25.59,
+     "temperature_c": 38,
+     "throttle_authoritative": false,
+     "throttle_class": "UNKNOWN",
+     "utilization_percent": 0
+    }
+   ],
+   "observed_utc": "2026-12-06T15:19:35.005Z",
+   "stale": false
+  },
+  "mining_control": {
+   "desired_on": true,
+   "detail": "ON requested; waiting for network controller",
+   "events": [],
+   "gpu_live_data_notices": [],
+   "gpu_profiles": 0,
+   "process": {},
+   "reconnect_attempts": 0,
+   "reconnect_delay_ms": 0,
+   "schema": "PGN_MINING_STARTUP_STATUS_V1",
+   "stage": "ready",
+   "stream_error": "",
+   "stream_notice": "",
+   "stream_packets": 0,
+   "stream_phase": "Report ready",
+   "stream_state": 0,
+   "unsupported_devices": []
+  },
+  "network": {
+   "core_state": "",
+   "status": "GOLD TESTNET · CHAIN HEIGHT 78 · UP TO DATE"
+  },
+  "observed_utc": "2026-12-06T15:19:35.074Z",
+  "software": {
+   "available": true,
+   "components": [
+    {
+     "id": "ui",
+     "primary_bound": true,
+     "state": "matched_local_manifest",
+     "version": "1.0.40"
+    },
+    {
+     "id": "core",
+     "primary_bound": true,
+     "state": "matched_local_manifest",
+     "version": "1.0.13"
+    },
+    {
+     "id": "gpu",
+     "primary_bound": true,
+     "state": "matched_local_manifest",
+     "version": "1.0.30"
+    },
+    {
+     "id": "cpu",
+     "primary_bound": true,
+     "state": "matched_local_manifest",
+     "version": "1.0.0"
+    }
+   ],
+   "schema": "PGN_DIAGNOSTIC_COMPONENTS_V1"
+  },
+  "ticket": {
+   "bits": 68,
+   "end": "150071967500000000000",
+   "minimum_gap": 976,
+   "phase": "Report ready",
+   "positions": "10000000000000",
+   "positions_total": "10000000000000",
+   "start": "150071750000000000000",
+   "ticket_id": "9083857dd6e1e8256246d03db0279631c0a723283859d0e3125b5a09965b42c1",
+   "ticket_number": "288",
+   "work_role": "audit"
+  }
+ },
+ "context": {
+  "startup": [
+   {
+    "elapsed_ms": 0,
+    "message": "Reading configuration",
+    "observed_utc": "2026-12-06T15:12:56.913Z",
+    "stage": 1
+   }
+  ],
+  "last_light_worker_failure": {
+   "frames": [
+    {
+     "file": "light_work_client.py",
+     "function": "_exchange_at",
+     "line": 46
+    }
+   ],
+   "recorded_utc": "2026-12-06T11:51:14.923Z",
+   "type": "_RetryableWorkResponse"
+  },
+  "selector_outcome": "portable_preferred"
+ }
+})json";
+
+QJsonObject testerReport()
+{
+    const auto capture = QJsonDocument::fromJson(testerCapture).object();
+    // Exactly what the old tool gave: one state, no history and no node test.
+    return {{"generated", capture.value("sample").toObject().value("observed_utc")}, {"sample", capture.value("sample")},
+            {"context", capture.value("context")}, {"role", "Light Miner"}};
+}
+
+QJsonObject node(const QString& host, const QJsonObject& extra = {})
+{
+    QJsonObject result{{"node", "main"}, {"host", host}, {"ok", true}, {"http_status", 200}, {"ready", true}, {"height", 78},
+                       {"work_issuer_ready", true}, {"identity_matches", true}, {"same_network", true}, {"latency_ms", 90}};
+    for (auto item = extra.begin(); item != extra.end(); ++item) result.insert(item.key(), item.value());
+    return result;
+}
+
+void setGpuLoad(QJsonObject& sample, double percent)
+{
+    auto hardware = sample.value("hardware").toObject();
+    auto gpu = hardware.value("devices").toArray()[0].toObject();
+    gpu["utilization_percent"] = percent;
+    hardware["devices"] = QJsonArray{gpu};
+    sample["hardware"] = hardware;
+}
+
+void setTicket(QJsonObject& sample, const QString& phase, const QString& role, const QString& number)
+{
+    auto ticket = sample.value("ticket").toObject();
+    ticket["phase"] = phase;
+    ticket["work_role"] = role;
+    ticket["ticket_number"] = number;
+    sample["ticket"] = ticket;
+}
+
+void observing()
+{
+    QTemporaryDir folder;
+    FlightRecorder recorder(options(folder.path()));
+    FlightObserver observer(recorder);
+    auto sample = testerReport().value("sample").toObject();
+    qint64 now = 1796569000000;
+    // A finished audit, mining requested, GPU at 0 %: an hour of it is a few events.
+    for (int index = 0; index < 720; ++index) observer.observe(sample, now += 5000);
+    auto history = recorder.history().events;
+    CHECK(countKind(history, "mining") == 1 && countKind(history, "work") == 1 && countKind(history, "gpu") == 1);
+    CHECK(lastOf(history, "gpu").value("state") == "idle" && lastOf(history, "work").value("ticket_number") == "288");
+    CHECK(countKind(history, "chain_height") == 1 && countKind(history, "chain_not_moving") == 1);
+    CHECK(lastOf(history, "network").value("state") == QString::fromUtf8("GOLD TESTNET · UP TO DATE"));
+    CHECK(history.size() < 30 && observer.idleWhileRequested());
+    CHECK(observer.snapshot(now).value("gpu_idle_s").toInteger() > 3000);
+    // Work again: every change is seen once.
+    setTicket(sample, "Searching", "search", "301");
+    setGpuLoad(sample, 99);
+    auto network = sample.value("network").toObject();
+    network["status"] = QString::fromUtf8("GOLD TESTNET · CHAIN HEIGHT 79 · UP TO DATE");
+    sample["network"] = network;
+    for (int index = 0; index < 60; ++index) observer.observe(sample, now += 5000);
+    history = recorder.history().events;
+    CHECK(countKind(history, "gpu") == 2 && lastOf(history, "gpu").value("state") == "busy");
+    CHECK(lastOf(history, "work").value("role") == "search" && lastOf(history, "chain_height").value("height").toInt() == 79);
+    // Its positions never moved meanwhile.
+    CHECK(countKind(history, "progress_stalled") == 1 && !observer.idleWhileRequested());
+    // A short dip between two pieces of work is not an event.
+    setGpuLoad(sample, 0);
+    observer.observe(sample, now += 5000);
+    setGpuLoad(sample, 99);
+    observer.observe(sample, now += 5000);
+    CHECK(countKind(recorder.history().events, "gpu") == 2);
+    // The miner's own packets and process, then the nodes.
+    const QJsonObject packet{{"phase", "computing"}, {"message", "Computing"}, {"result_scope", QJsonObject{{"best", "GAPS"}}}};
+    for (int index = 0; index < 10; ++index) observer.miner("packet", packet, now);
+    observer.miner("exited", {{"code", 3}, {"stderr", "password: hunter2\nImportError"}}, now);
+    const auto broken = node("b.example", {{"ok", false}, {"http_status", 503}, {"height", 70}});
+    observer.nodes({node("a.example", {{"latency_ms", 80}}), broken});
+    observer.nodes({node("a.example", {{"latency_ms", 120}}), broken});
+    history = recorder.history().events;
+    CHECK(countKind(history, "miner_report") == 1 && countKind(history, "miner_process") == 1 && countKind(history, "node") == 2);
+    CHECK(lastOf(history, "nodes_agree").value("same_height") == QJsonValue(false));
+    CHECK(!json(history).contains("hunter2") && !json(history).contains("GAPS"));
+    // Its folder: each new failure and each step of a report.
+    QJsonObject failed{{"type", "_RetryableWorkResponse"}, {"recorded", "2026-12-06T11:51:14Z"}, {"age_min", 1}};
+    QJsonObject row{{"ticket", "271"}, {"stage", "waiting for audits"}, {"missing", "2 of 2 audits"}, {"age_min", 1}};
+    for (int age = 0; age < 5; ++age) {
+        failed["age_min"] = age;
+        row["age_min"] = age;
+        observer.minerFolder({{"last_failure", failed}, {"pending_reports", QJsonArray{row}}});
+    }
+    row["missing"] = "1 of 2 audits";
+    observer.minerFolder({{"last_failure", failed}, {"pending_reports", QJsonArray{row}}});
+    history = recorder.history().events;
+    CHECK(countKind(history, "miner_failure") == 1 && countKind(history, "miner_pending") == 2);
+    CHECK(summaryText(testerReport(), history).contains("reports=ticket 271: waiting for audits, missing 1 of 2 audits"));
+}
+
+void summaries()
+{
+    // A tester's exact case, as the old tool recorded it.
+    auto found = findings(testerReport(), {});
+    CHECK(found.problems.size() == 1 && found.notes.size() == 1);
+    const auto first = found.problems.value(0);
+    CHECK(first.contains("Mining is ON but the GPU is idle (0 %)"));
+    CHECK(first.contains("finished audit of ticket 288; no new ticket or audit has started since"));
+    CHECK(first.contains("nodes were not tested"));
+    CHECK(found.notes.value(0).contains("_RetryableWorkResponse"));
+    CHECK(found.notes.value(0).contains("3 h 28 min earlier, before Horizon was started"));
+
+    // The same case with what the new tool collects.
+    const QJsonArray history{QJsonObject{{"t", "2026-12-06T15:07:35.000Z"}, {"kind", "gpu"}, {"d", QJsonObject{{"state", "idle"}}}}};
+    auto report = testerReport();
+    report["nodes"] = QJsonArray{node("a.example", {{"ok", false}, {"http_status", 503}, {"node_error", "work_unavailable"}})};
+    found = findings(report, history);
+    CHECK(found.problems.value(0).contains("idle (0 %) for 12 min"));
+    CHECK(found.problems.value(0).contains("a.example (main) answers HTTP 503 (work_unavailable)"));
+    const auto text = summaryText(report, history);
+    CHECK(text.startsWith("PGN HORIZON DIAGNOSTIC - 2026-12-06 15:19 UTC\r\nLight Miner | ui 1.0.40"));
+    CHECK(text.indexOf("LIKELY PROBLEM") > 0 && text.indexOf("LIKELY PROBLEM") < text.indexOf("Mining is ON but"));
+    CHECK(text.contains("Mining is ON, Report ready, audit of ticket 288"));
+
+    const QJsonObject justIdle{{"t", "2026-12-06T15:19:10.000Z"}, {"kind", "gpu"}, {"d", QJsonObject{{"state", "idle"}}}};
+    CHECK(findings(report, {justIdle}).problems.isEmpty());
+
+    report["nodes"] = QJsonArray{node("a.example", {{"work_issuer_ready", false}}), node("b.example")};
+    CHECK(findings(report, history).problems.value(0).contains("a.example (main) cannot issue tickets at the moment; b.example"));
+    report["nodes"] = QJsonArray{node("a.example"), node("b.example")};
+    CHECK(findings(report, history).problems.value(0).contains("the miner itself seems stuck"));
+    report["nodes"] = QJsonArray{QJsonObject{{"host", "a.example"}, {"node", "main"}, {"ok", false}, {"error", "timed out"}}};
+    CHECK(findings(report, history).problems.value(0).contains("check the Internet connection"));
+
+    // Mining is ON but no ticket is received.
+    report = testerReport();
+    auto sample = report.value("sample").toObject();
+    setTicket(sample, "Waiting for a ticket", "search", "");
+    sample["live"] = QJsonObject{{"miner_message", "relay returned HTTP 503"}};
+    report["sample"] = sample;
+    const QJsonObject request{{"node", "a.example"}, {"http_status", 503}, {"request", "/v1/planned-work"}};
+    const QJsonObject failure{{"type", "_RetryableWorkResponse"}, {"recorded", "2026-12-06T15:18:00Z"}, {"node_request", request}};
+    const QJsonObject pending{{"ticket", "271"}, {"age_min", 95}, {"stage", "waiting for audits"}, {"missing", "1 of 2 audits"}};
+    report["miner"] = QJsonObject{{"last_failure", failure}, {"pending_reports", QJsonArray{pending}}};
+    found = findings(report, {});
+    CHECK(found.problems.value(0).contains("waiting for a ticket") && found.problems.value(0).contains("HTTP 503"));
+    CHECK(found.problems.value(1).contains("a.example answered HTTP 503 to /v1/planned-work"));
+    CHECK(found.notes.value(0).contains("ticket 271 is 1 h 35 min old") && found.notes.value(0).contains("1 of 2 audits"));
+
+    // Working normally.
+    setTicket(sample, "Searching", "search", "301");
+    setGpuLoad(sample, 99);
+    QJsonObject healthy{{"generated", "2026-12-06T15:19:35Z"}, {"sample", sample}, {"nodes", QJsonArray{node("a.example")}}};
+    found = findings(healthy, {});
+    CHECK(found.problems.isEmpty() && found.notes.isEmpty());
+    CHECK(summaryText(healthy, {}).contains("No known problem was recognised."));
+    // The computer itself.
+    healthy["nodes"] = QJsonArray{node("a.example", {{"node_clock_ahead_s", 400}})};
+    healthy["disks"] = QJsonArray{QJsonObject{{"free_gb", 0.4}}};
+    found = findings(healthy, {});
+    CHECK(found.problems.size() == 2 && found.problems.value(0).contains("6 min late") && found.problems.value(1).contains("0.4 GB"));
+
+    healthy.remove("nodes");
+    healthy.remove("disks");
+    healthy["incidents"] = QJsonArray{QJsonObject{{"utc", "2026-12-06T03:28:52Z"}, {"source", "Application Error"}, {"id", 1000},
+                                                  {"detail", "pgn-light-worker.exe | ntdll.dll | c0000006"}}};
+    found = findings(healthy, {});
+    CHECK(found.notes.value(0).contains("1 crash(es) of PGN programs") && found.notes.value(0).contains("pgn-light-worker.exe at 2026-12-06T03:28:52Z"));
+    CHECK(found.notes.value(0).contains("the disk holding the program stopped answering"));
+
+    // Turned off by the user, or stopped by itself.
+    auto control = sample.value("mining_control").toObject();
+    control["desired_on"] = false;
+    sample["mining_control"] = control;
+    const QJsonObject off{{"generated", "2026-12-06T15:19:35Z"}, {"sample", sample}};
+    const QJsonObject pressed{{"t", "2026-12-06T15:00:00.000Z"}, {"kind", "mining_request"},
+                              {"d", QJsonObject{{"on", false}, {"by", "device card"}}}};
+    found = findings(off, {pressed});
+    CHECK(found.problems.isEmpty());
+    CHECK(found.notes.value(0).contains("Mining is OFF since 2026-12-06 15:00 UTC (requested by: device card)"));
+    const QJsonObject exited{{"t", "2026-12-06T15:10:00.000Z"}, {"kind", "miner_process"},
+        {"d", QJsonObject{{"event", "exited"}, {"code", 3}, {"crashed", false}, {"stderr", "Traceback\nImportError: x"}}}};
+    found = findings(off, {pressed, exited});
+    CHECK(found.problems.value(0).contains("stopped by itself at 2026-12-06 15:10 UTC (exit code 3). Its last line: ImportError: x."));
+    // An empty report must not invent anything.
+    CHECK(findings({}, {}).problems.isEmpty());
+}
+
+void archives()
+{
+    QByteArray large;
+    for (int index = 0; index < 20000; ++index) large += "line " + QByteArray::number(index) + '\n';
+    const auto archive = zipArchive({{"SUMMARY.txt", "hello"}, {"logs/a.txt", large}, {"empty.txt", {}}});
+    CHECK(archive.startsWith("PK") && archive.size() < large.size());
+    const auto entries = readZipArchive(archive);
+    CHECK(entries.size() == 3);
+    CHECK(entries.value(0).name == "SUMMARY.txt" && entries.value(0).data == "hello" && entries.value(1).data == large);
+    CHECK(readZipArchive(archive.left(archive.size() / 2)).isEmpty() && readZipArchive("PK").isEmpty() && readZipArchive({}).isEmpty());
+    auto damaged = archive;
+    damaged[archive.size() / 2] = char(damaged[archive.size() / 2] ^ 0x55);
+    CHECK(readZipArchive(damaged).isEmpty());
+}
+
+void minerFolder()
+{
+    QTemporaryDir folder;
+    const auto request = QString("ab").repeated(32);
+    const QJsonObject report{{"range", 270}, {"round", 5}, {"owner", "0014" + QString("cd").repeated(20)}, {"staged_parent", hexKey},
+        {"early_pledge", QJsonObject{{"anchor", hexKey}, {"seal", "SECRETSEAL"}}}, {"early_opening", QJsonObject{{"x", "SECRETOPENING"}}},
+        {"early_proof", "SECRETPROOF"}, {"salts", QJsonArray{"SECRETSALT"}}, {"early_answers", QJsonArray{"SECRETANSWER", QJsonValue{}}}};
+    const QJsonObject delivery{{"gateway", "https://a.example:8443"}, {"payload", "SECRETPAYLOAD"}};
+    const QJsonObject seen{{"host", "a.example"}, {"port", 8443}, {"route", "/v1/planned-work"}, {"http_status", 503}};
+    const QJsonObject frame{{"file", "light_work_client.py"}, {"function", "_exchange_at"}, {"line", 46}};
+    const QJsonObject failed{{"type", "_RetryableWorkResponse"}, {"retrying", true}, {"arguments", "SECRETARGUMENT"},
+                             {"work_observation", seen}, {"frames", QJsonArray{frame}}};
+    const QDir state(folder.path());
+    CHECK(save(state.filePath("compact-audits/" + request + ".json"), QJsonDocument(report).toJson()));
+    CHECK(save(state.filePath("compact-audits/" + QString("ef").repeated(32) + ".json"), "{broken"));
+    CHECK(save(state.filePath("compact-audit-answers/x.json"), QJsonDocument(delivery).toJson()));
+    CHECK(save(state.filePath("work-key.dpapi"), "SECRETKEY"));
+    CHECK(save(state.filePath("supervisor/last-worker-failure.json"), QJsonDocument(failed).toJson()));
+    const auto result = minerInventory(folder.path(), QDateTime::currentMSecsSinceEpoch());
+    CHECK(!json(result.description).contains("SECRET"));
+    const auto rows = result.description.value("pending_reports").toArray();
+    QJsonObject row;
+    for (const auto& value : rows)
+        if (value.toObject().contains("ticket")) row = value.toObject();
+    CHECK(rows.size() == 2);
+    CHECK(row.value("ticket") == "271" && row.value("stage") == "waiting for audits" && row.value("missing") == "1 of 2 audits");
+    CHECK(result.description.value("audits_waiting_for_delivery").toArray().at(0).toObject().value("node") == "a.example");
+    const auto failure = result.description.value("last_failure").toObject();
+    CHECK(failure.value("node_request").toObject().value("http_status").toInt() == 503 && failure.value("retrying").toBool());
+    CHECK(failure.value("where").toArray().at(0) == "light_work_client.py:46 _exchange_at");
+    CHECK(result.identity.requests == QStringList{request} && result.identity.script.startsWith("0014"));
+    CHECK(!minerInventory(folder.filePath("absent"), 0).description.value("available").toBool());
+
+    // The network's own view of these reports.
+    const QJsonObject mine{{"request", request}, {"ticket_number", "271"}, {"state", "submitted_pending_audits"}, {"miner_script", "x"}};
+    const QJsonObject other{{"request", hexKey}, {"ticket_number", "9"}, {"state", "open"}, {"miner_script", "someone else"}};
+    const QJsonObject job{{"state", "assigned"}, {"actor", "someone"}, {"deadline_time", 7200}};
+    const QJsonObject audits{{"request_id", request}, {"jobs", QJsonArray{job}}};
+    const QJsonObject view{{"state", QJsonObject{{"leases", QJsonArray{mine, other}}}}, {"audits", QJsonArray{audits}}};
+    const auto own = ownReports({{"schema", "PGN_LIGHT_WORK_VIEW_V1"}, {"view", view}}, result.identity, 0);
+    CHECK(own.size() == 1 && own.at(0).toObject().value("ticket") == "271" && !json(own).contains("someone"));
+    CHECK(own.at(0).toObject().value("audits").toArray().at(0).toObject().value("deadline_in_min").toInt() == 120);
+    CHECK(witnessScript("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4") == "0014751e76e8199196d454941c45d1b3a323f1433bd6");
+    CHECK(witnessScript("not an address").isEmpty());
+}
+
+const QByteArray testCertificate = "-----BEGIN CERTIFICATE-----\n"
+    "MIIBhjCCASugAwIBAgIUCbrfjJjV/a+njh2ilUqKq8f2hBowCgYIKoZIzj0EAwIw\n"
+    "HzEdMBsGA1UEAwwUUEdOIGRpYWdub3N0aWNzIHRlc3QwIBcNMjYxMjA2MjE1NzA0\n"
+    "WhgPMjEyNjExMTIyMTU3MDRaMB8xHTAbBgNVBAMMFFBHTiBkaWFnbm9zdGljcyB0\n"
+    "ZXN0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE4+CjDX/D/j8RJoZAaN26gSdo\n"
+    "G9pWgxP4ZbQ4s51pPKi9QBACPl2luNnNH0KJhzkfUz2EMY8njcu5LQOAiS81k6ND\n"
+    "MEEwDwYDVR0RBAgwBocEfwAAATAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQWBBSm\n"
+    "C5tJWIM5AjpjUuvYW5K5KiVcmDAKBggqhkjOPQQDAgNJADBGAiEA+rQFandzRQ/I\n"
+    "oHEGC9kjLIR2AscLoIZlqMxrAwY0xiwCIQC1pNPZnsRWeImFe3sT3g8Xx+Kkfcmj\n"
+    "hOyYnRfjjbzAQg==\n"
+    "-----END CERTIFICATE-----\n";
+// Generated for this test and used nowhere else.
+const QByteArray testKey = "-----BEGIN PRIVATE " "KEY-----\n"
+    "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgfSyhtVnBQTaIjq30\n"
+    "FKpkvLNGt7A0uwF4rbYXjGOQIZGhRANCAATj4KMNf8P+PxEmhkBo3bqBJ2gb2laD\n"
+    "E/hltDiznWk8qL1AEAI+XaW42c0fQomHOR9TPYQxjyeNy7ktA4CJLzWT\n"
+    "-----END PRIVATE " "KEY-----\n";
+
+void nodeTests()
+{
+    const QSslCertificate certificate(testCertificate);
+    const QSslKey key(testKey, QSsl::Ec);
+    CHECK(!certificate.isNull() && !key.isNull());
+    QSslServer server;
+    auto tls = QSslConfiguration::defaultConfiguration();
+    tls.setLocalCertificate(certificate);
+    tls.setPrivateKey(key);
+    tls.setPeerVerifyMode(QSslSocket::VerifyNone);
+    server.setSslConfiguration(tls);
+    QByteArray statusLine = "200 OK", body;
+    QStringList asked;
+    QObject::connect(&server, &QTcpServer::pendingConnectionAvailable, &server, [&] {
+        while (auto* socket = server.nextPendingConnection()) {
+            QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            const auto serve = [&, socket] {
+                if (!socket->peek(65536).contains("\r\n\r\n")) return;
+                asked.append(QString::fromLatin1(socket->readAll().split('\r').first()));
+                socket->write("HTTP/1.1 " + statusLine + "\r\nContent-Type: application/json\r\n"
+                              "Date: Sun, 06 Dec 2026 15:19:35 GMT\r\nConnection: close\r\nContent-Length: " +
+                              QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            };
+            QObject::connect(socket, &QTcpSocket::readyRead, socket, serve);
+            serve();
+        }
+    });
+    CHECK(server.listen(QHostAddress::LocalHost));
+    const auto pin = QCryptographicHash::hash(certificate.publicKey().toDer(), QCryptographicHash::Sha256).toHex();
+    const auto ask = [&](const QList<Node>& nodes) {
+        NodeProbe probe;
+        QJsonArray result;
+        bool done = false;
+        probe.probe(nodes, "genesis", {}, [&](const QJsonArray& value) {
+            result = value;
+            done = true;
+        }, 4000);
+        QElapsedTimer wait;
+        wait.start();
+        while (!done && wait.elapsed() < 10000) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        CHECK(done);
+        return result;
+    };
+    const Node good{"main", QUrl(QStringLiteral("https://127.0.0.1:%1").arg(server.serverPort())), pin, {certificate}};
+    const QJsonObject status{{"schema", "PGN_LIGHT_STATUS_V1"}, {"genesis", "genesis"}, {"head_height", 86}, {"head_hash", hexKey},
+                             {"ready", true}, {"work_issuer_ready", false}};
+    body = QJsonDocument(status).toJson();
+    auto result = ask({good}).at(0).toObject();
+    CHECK(result.value("ok").toBool() && result.value("height").toInt() == 86 && result.value("http_status").toInt() == 200);
+    CHECK(result.value("identity_matches").toBool() && result.value("same_network").toBool());
+    CHECK(result.value("work_issuer_ready") == QJsonValue(false) && result.contains("node_clock_ahead_s"));
+    CHECK(result.value("certificate").toObject().value("days_left").toInteger() > 1000);
+    CHECK(asked == QStringList{"GET /v1/status HTTP/1.1"});
+
+    statusLine = "503 Service Unavailable";
+    body = R"({"schema":"PGN_LIGHT_ERROR_V1","error":"core_unavailable"})";
+    result = ask({good}).at(0).toObject();
+    CHECK(!result.value("ok").toBool() && result.value("http_status").toInt() == 503 && result.value("node_error") == "core_unavailable");
+    CHECK(result.value("error") == "HTTP 503");
+
+    // Another key, an unknown certificate, a closed port: told apart, and nothing is sent to a stranger.
+    asked.clear();
+    auto stranger = good, unknown = good, closed = good;
+    stranger.pin = QByteArray(64, 'a');
+    unknown.authorities.clear();
+    QTcpServer unused;
+    CHECK(unused.listen(QHostAddress::LocalHost));
+    closed.origin.setPort(unused.serverPort());
+    unused.close();
+    CHECK(ask({stranger}).at(0).toObject().value("error").toString().contains("not the configured node"));
+    CHECK(!ask({unknown}).at(0).toObject().value("certificate_errors").toArray().isEmpty());
+    const auto both = ask({closed, stranger});
+    CHECK(both.size() == 2 && !both.at(0).toObject().value("ok").toBool() && both.at(0).toObject().contains("error"));
+    CHECK(asked.isEmpty());
+    CHECK(ask({}).isEmpty());
+}
+
+void completeReport()
+{
+    QTemporaryDir folder;
+    FlightRecorder recorder(options(folder.filePath("flight")));
+    recorder.record("gpu", {{"state", "idle"}});
+    CHECK(save(folder.filePath("debug.log"),
+               "2026-12-06 peer 203.0.113.99 connected\n[my wallet] keypool added\n__cookie__:SECRETCOOKIE\n"));
+    CHECK(save(folder.filePath("native-worker.log"), QByteArray("noise line\n").repeated(40000) +
+               "{\"gpu_seconds\":19,\"counts\":[1,2],\"best\":\"SECRETGAP\"}\n{\"nonce\":\"SECRETNONCE\nfound gap 1030 at 150071750000000000001\n"
+               "12 34 56 78 90 11 22 33 44 55\nTraceback: last line\n"));
+    ReportInput input;
+    input.capture = {{"samples", QJsonArray{testerReport().value("sample")}}, {"context", testerReport().value("context")}};
+    input.engineError = "Diagnostic export was refused";
+    input.role = "Light Miner";
+    input.logs = {{"core-debug.txt", folder.filePath("debug.log")}, {"miner-engine.txt", folder.filePath("native-worker.log")},
+                  {"absent.txt", folder.filePath("absent")}};
+    input.disks = {{"data", folder.filePath("not/yet/there")}};
+    input.programs = {{"this test", QCoreApplication::applicationFilePath()}, {"absent", folder.filePath("absent.exe")}};
+    const auto entries = readZipArchive(buildReport(input, recorder));
+    QHash<QString, QByteArray> files;
+    for (const auto& entry : entries) files.insert(entry.name, entry.data);
+    CHECK(entries.value(0).name == "SUMMARY.txt" && files.value("SUMMARY.txt").contains("Mining is ON but the GPU is idle"));
+    CHECK(files.contains("README.txt") && files.contains("samples.json") && files.value("history.jsonl").contains("\"idle\""));
+    const auto status = QJsonDocument::fromJson(files.value("status.json")).object();
+    CHECK(status.value("samples_error") == "Diagnostic export was refused");
+    CHECK(status.value("programs").toArray().size() == 2 && !status.value("system").toObject().value("system").toString().isEmpty());
+    CHECK(!status.value("disks").toArray().isEmpty());
+    const auto core = files.value("logs/core-debug.txt"), miner = files.value("logs/miner-engine.txt");
+    CHECK(core.contains("connected") && !core.contains("203.0.113.99") && !core.contains("SECRETCOOKIE") && !core.contains("keypool"));
+    CHECK(miner.startsWith("noise line\n") && miner.endsWith("Traceback: last line\n") && miner.size() <= 192 * 1024);
+    CHECK(miner.contains("gpu_seconds") && !miner.contains("SECRET") && !miner.contains("15007175") && !miner.contains("56 78"));
+    CHECK(!files.contains("logs/absent.txt"));
+    // With the bundled exporter's own archive.
+    const QJsonObject exported{{"tip_hash", hexKey}, {"path", "C:/Users/rob/x"}};
+    input.engineArchive = zipArchive({{"diagnostics.json", QJsonDocument(exported).toJson()}, {"README.txt", "x"}});
+    files.clear();
+    for (const auto& entry : readZipArchive(buildReport(input, recorder))) files.insert(entry.name, entry.data);
+    CHECK(files.contains("samples-README.txt") && !files.contains("samples.json"));
+    CHECK(files.value("diagnostics.json").contains(hexKey.toUtf8()) && !files.value("diagnostics.json").contains("rob"));
+    CHECK(files.value("README.txt").contains("WHAT IS NEVER INSIDE"));
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+    if (argc == 3 && QByteArray(argv[1]) == "--crash") {
+        // A deliberate crash of this test program, to check the marker it leaves.
+#ifdef Q_OS_WIN
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+#endif
+        installCrashMarker(QString::fromLocal8Bit(argv[2]));
+        *reinterpret_cast<volatile int*>(quintptr(16)) = 1;
+    }
+    redaction();
+    transitions();
+    rateLimit();
+    rotation();
+    damagedFiles();
+    crashMarker();
+    fullDisk();
+    clocks();
+    observing();
+    summaries();
+    archives();
+    minerFolder();
+    nodeTests();
+    completeReport();
+    if (!failures) std::cout << "diagnostics: all checks passed\n";
+    return failures ? 1 : 0;
+}

@@ -16,6 +16,11 @@ void resolveDiagnosticCoreStorage(DiagnosticStorageRoots&,QStringList&);
 void setDiagnosticStorageRoots(QWidget*,std::function<DiagnosticStorageRoots()>,
     std::function<void(DiagnosticStorageRoots&,QStringList&)> resolve={});
 void setDiagnosticContextProvider(QWidget*,std::function<QJsonObject()>);
+// The complete report: receives the capture, the archive of the bundled
+// exporter (empty when it failed, with the reason) and answers with the ZIP.
+using DiagnosticReportDone=std::function<void(const QByteArray&)>;
+using DiagnosticReportBuilder=std::function<void(const QJsonObject&,const QByteArray&,const QString&,DiagnosticReportDone)>;
+void setDiagnosticReport(QWidget*,DiagnosticReportBuilder);
 void saveDiagnosticCapture(QWidget*,const QString& filename);
 // Reuse the verified component inventory. Never copy file paths, arbitrary
 // reasons or credentials into a tester capture, and never invent a version.

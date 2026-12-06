@@ -22,6 +22,7 @@
 #include <QLocale>
 #include <cmath>
 #include <memory>
+#include <utility>
 
 namespace pgn::ui {
 namespace {
@@ -31,7 +32,8 @@ constexpr qsizetype ContextBudget=48*1024;
 constexpr qsizetype ContextReserve=96*1024;
 class DiagnosticCaptureView final:public QWidget {
  QString exporter_;std::function<QJsonObject()> sample_;QTimer timer_;QJsonArray samples_;qsizetype bytes_{};bool exporting_{};
- QLabel* status_{};QPushButton *start_{},*stop_{},*save_{};
+ QLabel *status_{},*description_{};QPushButton *start_{},*stop_{},*save_{};
+ DiagnosticReportBuilder report_;
  QLabel* storageStatus_{};QPushButton *inspectStorage_{},*cleanStorage_{};DiagnosticStorageRequest storageRequest_;bool storageBusy_{};quint64 storageGeneration_{};
  std::function<QJsonObject()> context_;
  std::function<DiagnosticStorageRoots()> storageRoots_;
@@ -105,12 +107,12 @@ class DiagnosticCaptureView final:public QWidget {
   if(encoded.size()>65536||samples_.size()>=SampleLimit||bytes_+encoded.size()+ContextReserve+1024>CaptureBudget){stop();state("Capture capacity reached · save the retained recording");return;}
   samples_.append(value);bytes_+=encoded.size()+1;state(QString("Recording · %1 samples · %2 KiB / 2048 KiB").arg(samples_.size()).arg((bytes_+1023)/1024));
  }
- void stop(){timer_.stop();start_->setEnabled(!exporting_);stop_->setEnabled(false);save_->setEnabled(!exporting_&&!samples_.isEmpty());state(QString("Stopped · %1 samples retained in memory").arg(samples_.size()));}
+ void stop(){timer_.stop();start_->setEnabled(!exporting_);stop_->setEnabled(false);save_->setEnabled(!exporting_&&(report_||!samples_.isEmpty()));state(QString("Stopped · %1 samples retained in memory").arg(samples_.size()));}
 public:
  DiagnosticCaptureView(QString exporter,std::function<QJsonObject()> sample,QWidget* parent):QWidget(parent),exporter_(std::move(exporter)),sample_(std::move(sample)),timer_(this){
   setObjectName("pgn-test-diagnostics");auto* box=new QVBoxLayout(this);box->setContentsMargins(24,20,24,20);box->setSpacing(16);
   auto* title=new QLabel("Testnet diagnostics",this);title->setStyleSheet("font-size:22px;font-weight:600;color:#e7f9f1;");box->addWidget(title);
-  auto* description=new QLabel("Record application, network and device status, then save a ZIP. It includes startup events for this session and checks of the known installations.\nWallet files, keys, credentials, audit answers and gap tables are excluded.",this);description->setWordWrap(true);description->setStyleSheet("font-size:13px;color:#a8c7cc;");box->addWidget(description);
+  auto* description=description_=new QLabel("Record application, network and device status, then save a ZIP. It includes startup events for this session and checks of the known installations.\nWallet files, keys, credentials, audit answers and gap tables are excluded.",this);description->setWordWrap(true);description->setStyleSheet("font-size:13px;color:#a8c7cc;");box->addWidget(description);
   auto* actions=new QHBoxLayout;start_=new QPushButton("Start recording",this);stop_=new QPushButton("Stop",this);save_=new QPushButton("Save ZIP",this);
   start_->setObjectName("pgn-diagnostics-start");stop_->setObjectName("pgn-diagnostics-stop");save_->setObjectName("pgn-diagnostics-save");
   for(auto* button:{start_,stop_,save_}){button->setMinimumHeight(36);button->setStyleSheet("font-size:12px;padding:6px 16px;");}
@@ -151,7 +153,7 @@ public:
   });
   connect(inspectStorage_,&QPushButton::clicked,this,[this]{analyzeFolders();storage("inspect_storage");});connect(cleanStorage_,&QPushButton::clicked,this,[this]{storage("clean_storage");});
   timer_.setInterval(1000);connect(&timer_,&QTimer::timeout,this,[this]{capture();});
-  connect(start_,&QPushButton::clicked,this,[this]{if(exporting_)return;samples_={};bytes_=0;setProperty("pgn_capture_saved",QVariant{});start_->setEnabled(false);stop_->setEnabled(true);save_->setEnabled(false);timer_.start();capture();});
+  connect(start_,&QPushButton::clicked,this,[this]{if(exporting_)return;samples_={};bytes_=0;setProperty("pgn_capture_saved",QVariant{});start_->setEnabled(false);stop_->setEnabled(true);save_->setEnabled(bool(report_));timer_.start();capture();});
   connect(stop_,&QPushButton::clicked,this,[this]{stop();});
   connect(save_,&QPushButton::clicked,this,[this]{
    stop();const auto file=QFileDialog::getSaveFileName(this,"Save diagnostic capture",QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)+"/PGN-Horizon-diagnostics-"+QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss")+".zip","ZIP archive (*.zip)");
@@ -164,8 +166,26 @@ public:
   resolveStorageRoots_=std::move(resolve);
  }
  void setContextProvider(std::function<QJsonObject()> provider){context_=std::move(provider);}
+ void setReport(DiagnosticReportBuilder builder){
+  report_=std::move(builder);
+  if(!report_)return;
+  save_->setEnabled(!exporting_);
+  description_->setText("If something goes wrong, press Save ZIP and send the file. Horizon already keeps a short history of mining, the nodes and the network (two days, 5 MB at most), so you do not need to record first. Start recording only if asked: it adds one sample per second.\n"
+    "The ZIP begins with a summary. Wallet files, keys, credentials, audit answers, gap tables and chat messages are excluded; names of people and IP addresses are hidden.");
+  state("Ready · press Save ZIP at any time");
+ }
+ void finishExport(const QString& file,const QByteArray& archive,const QString& error){
+  bool saved=false;
+  if(archive.startsWith("PK")){QSaveFile target(file);saved=target.open(QIODevice::WriteOnly)&&target.write(archive)==archive.size()&&target.commit();}
+  exporting_=false;start_->setEnabled(true);save_->setEnabled(report_||!samples_.isEmpty());setProperty("pgn_capture_saved",saved);
+  state(saved?"Saved · "+file:error.isEmpty()?QString("ZIP could not be saved; recording retained"):error+" · recording retained");
+ }
  void exportTo(const QString& file){
-  if(exporting_||samples_.isEmpty()||file.isEmpty())return;stop();
+  if(exporting_||file.isEmpty())return;
+  // Without a recording, the report holds one sample of this very moment.
+  if(report_&&samples_.size()<2){samples_={};bytes_=0;capture();}
+  if(samples_.isEmpty()&&!report_)return;
+  stop();
   QJsonObject capture{{"schema","PGN_DIAGNOSTIC_CAPTURE_V1"},{"samples",samples_}};
   QJsonObject localPaths;
   if(context_){
@@ -186,12 +206,19 @@ public:
       QString::fromUtf8(QJsonDocument(localPaths).toJson(QJsonDocument::Compact)));
   process->setProcessEnvironment(environment);
   auto output=std::make_shared<QByteArray>(),errors=std::make_shared<QByteArray>();auto done=std::make_shared<bool>(false);
-  const auto finish=[this,process,deadline,output,done,file](bool success,const QString& error){
+  const auto finish=[this,process,deadline,output,done,file,capture](bool success,const QString& error){
    if(*done)return;*done=true;deadline->stop();if(process->state()!=QProcess::NotRunning)process->kill();
-   bool saved=false;
-   if(success&&output->startsWith("PK")&&output->size()<=CaptureBudget){QSaveFile target(file);saved=target.open(QIODevice::WriteOnly)&&target.write(*output)==output->size()&&target.commit();}
-   exporting_=false;start_->setEnabled(true);save_->setEnabled(!samples_.isEmpty());setProperty("pgn_capture_saved",saved);
-   state(saved?"Saved · "+file:error.isEmpty()?QString("ZIP could not be saved; recording retained"):error+" · recording retained");process->deleteLater();
+   process->deleteLater();
+   const auto archive=success&&output->startsWith("PK")&&output->size()<=CaptureBudget?*output:QByteArray{};
+   if(!report_){finishExport(file,archive,error);return;}
+   // The report never depends on the exporter: it is saved without its samples.
+   state("Testing the nodes and collecting the history…");
+   const QPointer<DiagnosticCaptureView> guard(this);const auto concluded=std::make_shared<bool>(false);
+   const auto conclude=[guard,concluded,file](const QByteArray& complete){
+    if(guard&&!std::exchange(*concluded,true))guard->finishExport(file,complete,{});
+   };
+   QTimer::singleShot(60000,this,[conclude,archive]{conclude(archive);});
+   report_(capture,archive,archive.isEmpty()&&error.isEmpty()?QString("The exporter returned no archive"):error,conclude);
   };
   connect(process,&QProcess::readyReadStandardOutput,this,[process,output,finish]{output->append(process->readAllStandardOutput());if(output->size()>CaptureBudget)finish(false,"Diagnostic ZIP exceeds its budget");});
   connect(process,&QProcess::readyReadStandardError,this,[process,errors]{errors->append(process->readAllStandardError());if(errors->size()>2048)errors->remove(0,errors->size()-2048);});
@@ -252,5 +279,6 @@ void setDiagnosticStorageRoots(QWidget* view,std::function<DiagnosticStorageRoot
  if(auto* capture=dynamic_cast<DiagnosticCaptureView*>(view))capture->setRoots(std::move(provider),std::move(resolve));
 }
 void setDiagnosticContextProvider(QWidget* view,std::function<QJsonObject()> provider){if(auto* capture=dynamic_cast<DiagnosticCaptureView*>(view))capture->setContextProvider(std::move(provider));}
+void setDiagnosticReport(QWidget* view,DiagnosticReportBuilder builder){if(auto* capture=dynamic_cast<DiagnosticCaptureView*>(view))capture->setReport(std::move(builder));}
 void saveDiagnosticCapture(QWidget* view,const QString& filename){if(auto* capture=dynamic_cast<DiagnosticCaptureView*>(view))capture->exportTo(filename);}
 }

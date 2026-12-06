@@ -1,0 +1,347 @@
+#pragma once
+
+#include "app/horizon_light_configuration.h"
+#include "diagnostics/clock_watch.h"
+#include "diagnostics/flight_observer.h"
+#include "diagnostics/flight_recorder.h"
+#include "diagnostics/miner_inventory.h"
+#include "diagnostics/node_probe.h"
+#include "diagnostics/redaction.h"
+#include "diagnostics/report.h"
+#include "ui/diagnostic_capture_view.h"
+#include "ui/wallet_core_view.h"
+#include "update/component_update_service.h"
+
+#include <QCoreApplication>
+#include <QFutureWatcher>
+#include <QLabel>
+#include <QMutex>
+#include <QPointer>
+#include <QSet>
+#include <QStorageInfo>
+#include <QTimer>
+#include <QtConcurrent/QtConcurrentRun>
+
+#include <cstdio>
+#include <memory>
+
+namespace pgn::app {
+
+struct HorizonDiagnosticsSources {
+    QWidget* window = nullptr;
+    QWidget* canvas = nullptr;
+    QWidget* wallet = nullptr;
+    QWidget* view = nullptr;
+    std::function<QJsonObject()> sample;
+    QString root;
+    QString minerState;
+    QString genesis;
+    bool fullNode = false;
+    QProcessEnvironment lightEnvironment;
+};
+
+// Connects the running application to the diagnostics library. Construct it
+// before the main window so that it outlives everything it observes.
+class HorizonDiagnostics final : public QObject {
+public:
+    HorizonDiagnostics(const QString& dataRoot, bool enabled) : dataRoot_(dataRoot)
+    {
+        if (!enabled) return;
+        diagnostics::FlightOptions options;
+        options.directory = QDir(dataRoot).filePath("diagnostics/flight");
+        recorder_ = std::make_shared<diagnostics::FlightRecorder>(options);
+        observer_ = std::make_unique<diagnostics::FlightObserver>(*recorder_);
+        diagnostics::installRecorder(recorder_.get());
+        diagnostics::installCrashMarker(QDir(options.directory).filePath("crash.txt"));
+        previousHandler_ = qInstallMessageHandler(onQtMessage);
+        recorder_->record("session_start", {{"pid", QCoreApplication::applicationPid()},
+            {"minimized", QCoreApplication::arguments().contains("--start-minimized")},
+            {"utc_offset_min", QDateTime::currentDateTime().offsetFromUtc() / 60},
+            {"computer_started_min_ago", diagnostics::readClocks().elapsedMs / 60000}});
+    }
+
+    ~HorizonDiagnostics() override
+    {
+        if (!recorder_) return;
+        qInstallMessageHandler(previousHandler_);
+        diagnostics::installRecorder(nullptr);
+    }
+
+    // The mining program's launches, exits and messages.
+    std::function<void(const QString&, const QJsonObject&)> minerHook(QWidget* canvas)
+    {
+        if (!recorder_) return {};
+        return [this, canvas](const QString& event, const QJsonObject& detail) {
+            observer_->miner(event, detail, QDateTime::currentMSecsSinceEpoch());
+            presentMiner(canvas, event, detail);
+        };
+    }
+
+    void attach(HorizonDiagnosticsSources sources)
+    {
+        if (!recorder_ || !sources.window || !sources.view) return;
+        sources_ = std::move(sources);
+        probe_ = new diagnostics::NodeProbe(sources_.window);
+        auto* timer = new QTimer(sources_.window);
+        timer->setTimerType(Qt::CoarseTimer);
+        timer->setInterval(int(intervalMs));
+        connect(timer, &QTimer::timeout, timer, [this] { tick(); });
+        timer->start();
+        ui::setDiagnosticReport(sources_.view, [this](const QJsonObject& capture, const QByteArray& archive, const QString& error,
+                                                     ui::DiagnosticReportDone done) { report(capture, archive, error, std::move(done)); });
+    }
+
+private:
+    static constexpr qint64 intervalMs = 5000;
+
+    static void onQtMessage(QtMsgType type, const QMessageLogContext& context, const QString& text)
+    {
+        if (type == QtWarningMsg || type == QtCriticalMsg || type == QtFatalMsg) {
+            // Each different message once: some repeat at every repaint.
+            static QMutex mutex;
+            static QSet<QString> seen;
+            const auto shown = text.left(300);
+            bool first = false;
+            {
+                const QMutexLocker lock(&mutex);
+                first = seen.size() < 64 && !seen.contains(shown);
+                if (first) seen.insert(shown);
+            }
+            if (first) diagnostics::recordEvent("application_message", {{"level", int(type)}, {"text", shown}});
+        }
+        if (previousHandler_) previousHandler_(type, context, text);
+        else fprintf(stderr, "%s\n", qPrintable(qFormatLogMessage(type, context, text)));
+    }
+
+    QList<diagnostics::Node> nodes() const
+    {
+        QList<diagnostics::Node> result;
+        const auto add = [&result](const QString& name, const QString& origin, const QString& pin, const QString& ca) {
+            const QUrl url(origin, QUrl::StrictMode);
+            if (!validLightGateway(url, pin)) return;
+            for (const auto& known : result)
+                if (known.origin == url) return;
+            result.append({name, url, pin.toLatin1(), ca.isEmpty() ? QList<QSslCertificate>{} : QSslCertificate::fromPath(ca)});
+        };
+        const auto& configured = sources_.lightEnvironment;
+        const auto ca = configured.value("PGN_HORIZON_LIGHT_CA");
+        if (sources_.fullNode) {
+            auto own = configured;
+            preferOwnedGoldWork(own, QDir(dataRoot_).filePath("runtime/gold-gateway"), sources_.genesis);
+            if (own.contains("PGN_HORIZON_OWNED_WORK_DISCOVERY"))
+                add("this computer", own.value("PGN_HORIZON_LIGHT_ORIGIN"), own.value("PGN_HORIZON_LIGHT_PIN"),
+                    own.value("PGN_HORIZON_LIGHT_CA"));
+        }
+        add("main", configured.value("PGN_HORIZON_LIGHT_ORIGIN"), configured.value("PGN_HORIZON_LIGHT_PIN"), ca);
+        int backup = 0;
+        for (const auto& value : QJsonDocument::fromJson(configured.value("PGN_HORIZON_LIGHT_FALLBACKS").toUtf8()).array()) {
+            const auto node = value.toObject();
+            add(QStringLiteral("backup %1").arg(++backup), node.value("origin").toString(), node.value("pin").toString(), ca);
+        }
+        return result;
+    }
+
+    QJsonObject live() const
+    {
+        QJsonObject result;
+        if (const auto* message = sources_.window->findChild<QLabel*>("pgn-testnet-mining-summary"))
+            result.insert("miner_message", message->text().left(256));
+        const auto* network = sources_.window->findChild<QLabel*>("pgn-global-network-status");
+        if (network && !sources_.fullNode && !network->toolTip().isEmpty())
+            result.insert("network_issue", network->toolTip().left(256));
+        const auto gateway = sources_.window->property("pgn_gold_gateway_state").toString();
+        if (!gateway.isEmpty()) result.insert("own_gateway", gateway);
+        const auto exit = sources_.window->property("pgn_gold_gateway_exit").toJsonObject();
+        if (!exit.isEmpty()) result.insert("own_gateway_exit", exit);
+        return result;
+    }
+
+    QString minerAddress() const
+    {
+        for (const auto* child : sources_.window->findChildren<QWidget*>()) {
+            const auto address = child->property("pgn_public_audit_address").toString();
+            if (!address.isEmpty()) return address;
+        }
+        return {};
+    }
+
+    void tick()
+    {
+        for (const auto& event : clocks_.observe(diagnostics::readClocks())) recorder_->record(event.first, event.second);
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        auto sample = sources_.sample();
+        sample.insert("live", live());
+        observer_->observe(sample, now);
+        recorder_->transition("application", {{"closing", sources_.window->property("pgn_closing").toBool()},
+            {"closing_for_update", sources_.window->property("pgn_update_shutdown").toBool()},
+            {"minimized", sources_.window->isMinimized()}});
+        const auto elapsed = diagnostics::readClocks().awakeMs;
+        if (elapsed >= nextProbe_ && !probing_) {
+            // Often enough to see an outage, rarely enough to be no load.
+            nextProbe_ = elapsed + (observer_->idleWhileRequested() ? 30000 : 120000);
+            probing_ = true;
+            probe_->probe(nodes(), sources_.genesis, {}, [this](const QJsonArray& results) {
+                probing_ = false;
+                observer_->nodes(results);
+            });
+        }
+        if (elapsed >= nextLook_ && !looking_) {
+            nextLook_ = elapsed + 60000;
+            lookAtDisk();
+        }
+    }
+
+    struct DiskView {
+        qint64 freeBytes = -1;
+        QJsonObject miner, update;
+    };
+
+    // Free space, the miner's own folder and the last update; off the interface thread.
+    void lookAtDisk()
+    {
+        looking_ = true;
+        auto* watcher = new QFutureWatcher<DiskView>(sources_.window);
+        connect(watcher, &QFutureWatcher<DiskView>::finished, watcher, [this, watcher] {
+            watcher->deleteLater();
+            looking_ = false;
+            const auto view = watcher->result();
+            if (view.miner.value("available").toBool()) observer_->minerFolder(view.miner);
+            if (!view.update.isEmpty()) recorder_->transition("update", view.update);
+            int level = 0;
+            for (const qint64 limit : {20, 10, 5, 2, 1})
+                if (view.freeBytes < limit * 1000000000) ++level;
+            if (view.freeBytes < 0 || level == diskLevel_) return;
+            diskLevel_ = level;
+            recorder_->record("disk_space", {{"free_gb", double(view.freeBytes / 10000000) / 100}});
+        });
+        watcher->setFuture(QtConcurrent::run([path = dataRoot_, miner = sources_.minerState, genesis = sources_.genesis] {
+            DiskView view{QStorageInfo(path).bytesAvailable(),
+                          diagnostics::minerInventory(miner, QDateTime::currentMSecsSinceEpoch()).description, {}};
+            // Routine checks every few minutes are not news; everything else is.
+            for (const auto& value : update::componentUpdateDiagnosticHistory(genesis)) {
+                const auto event = value.toObject();
+                if (event.value("action") != "check" || event.value("event") == "failed")
+                    for (const auto* key : {"action", "event", "reason", "observed_utc"}) view.update.insert(key, event.value(key));
+            }
+            return view;
+        }));
+    }
+
+    // The manual samples show the mining program too.
+    void presentMiner(QWidget* canvas, const QString& event, const QJsonObject& detail)
+    {
+        auto state = canvas->property("pgn_worker_process_state").toJsonObject();
+        if (event == "packet") {
+            for (const auto& [from, to] : {std::pair{"phase", "phase"}, std::pair{"message", "notice"}})
+                if (detail.value(from).isString())
+                    state.insert(to, diagnostics::sharedRedactor().text(detail.value(from).toString().left(256)));
+        } else {
+            state.insert("role", "light");
+            if (event == "launched") state = {{"role", "light"}, {"attempt", state.value("attempt").toInt() + 1}, {"running", false}};
+            if (event == "started") {
+                state.insert("running", true);
+                state.insert("pid", detail.value("pid"));
+            }
+            if (event == "exited") {
+                state.insert("running", false);
+                state.insert("exit_code", detail.value("code"));
+                state.insert("exit_kind", detail.value("crashed").toBool() ? "crash" : detail.value("code").toInt() ? "error" : "normal");
+                state.insert("stderr_tail", diagnostics::sharedRedactor().text(detail.value("stderr").toString()).right(1800));
+            }
+            auto events = canvas->property("pgn_worker_process_events").toJsonArray();
+            events.append(QJsonObject{{"at_utc", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
+                                      {"role", "light"}, {"kind", event}});
+            while (events.size() > 24) events.removeFirst();
+            canvas->setProperty("pgn_worker_process_events", events);
+        }
+        canvas->setProperty("pgn_worker_process_state", state);
+    }
+
+    QMap<QString, QString> programs() const
+    {
+        QMap<QString, QString> files{{"PGN Horizon", QCoreApplication::applicationFilePath()}};
+        const QDir engine(QDir(sources_.root).filePath("EngineRuntime"));
+        for (const auto* folder : {"light", "network"})
+            for (const auto& file : QDir(engine.filePath(folder)).entryInfoList({"*.exe", "pgn-*", "horizon-*"}, QDir::Files).mid(0, 6))
+                if (file.isExecutable()) files.insert(QString(folder) + '/' + file.fileName(), file.filePath());
+        const QDir core(sources_.window->property("pgn_update_core_runtime_directory").toString());
+        if (!core.path().isEmpty() && core.path() != ".")
+            for (const auto& file : core.entryInfoList({"*.exe"}, QDir::Files).mid(0, 4))
+                files.insert("core/" + file.fileName(), file.filePath());
+        return files;
+    }
+
+    QMap<QString, QString> logs() const
+    {
+        QMap<QString, QString> files;
+        const QDir miner(sources_.minerState);
+        files.insert("miner-engine.txt", miner.filePath("native-worker.log"));
+        const auto tickets = QDir(miner.filePath("tickets")).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
+        for (const auto& ticket : tickets.mid(0, 3)) {
+            const QFileInfo log(QDir(ticket.filePath()).filePath("worker.log"));
+            if (log.isFile()) files.insert("miner-ticket-" + ticket.fileName().left(10) + ".txt", log.filePath());
+        }
+        for (const auto& log : QDir(miner.filePath("supervisor")).entryInfoList({"*.log"}, QDir::Files, QDir::Time).mid(0, 3))
+            files.insert("miner-" + log.completeBaseName() + ".txt", log.filePath());
+        if (sources_.wallet) {
+            const auto chain = ui::walletStorageDirectories(sources_.wallet).value("Chain state");
+            if (!chain.isEmpty()) files.insert("core-debug.txt", QFileInfo(chain).dir().filePath("debug.log"));
+        }
+        return files;
+    }
+
+    void report(const QJsonObject& capture, const QByteArray& archive, const QString& error, ui::DiagnosticReportDone done)
+    {
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        auto input = std::make_shared<diagnostics::ReportInput>();
+        input->capture = capture;
+        input->engineArchive = archive;
+        input->engineError = error;
+        // The last sample of a recording may be old: the report shows this moment.
+        auto sample = sources_.sample();
+        sample.insert("live", live());
+        sample.insert("observed_utc", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+        input->parts.insert("sample", sample);
+        input->observer = observer_->snapshot(now);
+        input->role = sources_.fullNode ? "Full Node" : "Light Miner";
+        input->minerAddress = minerAddress();
+        input->disks = {{"Horizon data", dataRoot_}, {"Horizon programs", QCoreApplication::applicationDirPath()}};
+        input->programs = programs();
+        input->logs = logs();
+
+        auto* miner = new QFutureWatcher<diagnostics::MinerInventory>(sources_.window);
+        connect(miner, &QFutureWatcher<diagnostics::MinerInventory>::finished, miner, [this, miner, input, done] {
+            miner->deleteLater();
+            auto inventory = miner->result();
+            input->miner = inventory.description;
+            if (inventory.identity.script.isEmpty()) inventory.identity.script = diagnostics::witnessScript(input->minerAddress);
+            probe_->probe(nodes(), sources_.genesis, inventory.identity, [this, input, done](const QJsonArray& results) {
+                observer_->nodes(results);
+                input->nodes = results;
+                auto* build = new QFutureWatcher<QByteArray>(sources_.window);
+                connect(build, &QFutureWatcher<QByteArray>::finished, build, [build, done] {
+                    build->deleteLater();
+                    done(build->result());
+                });
+                build->setFuture(QtConcurrent::run([input, recorder = recorder_] {
+                    return diagnostics::buildReport(*input, *recorder);
+                }));
+            });
+        });
+        miner->setFuture(QtConcurrent::run([state = sources_.minerState, now] { return diagnostics::minerInventory(state, now); }));
+    }
+
+    inline static QtMessageHandler previousHandler_ = nullptr;
+    QString dataRoot_;
+    // Shared with a report that may still be compressing at exit.
+    std::shared_ptr<diagnostics::FlightRecorder> recorder_;
+    std::unique_ptr<diagnostics::FlightObserver> observer_;
+    HorizonDiagnosticsSources sources_;
+    diagnostics::NodeProbe* probe_ = nullptr;
+    diagnostics::ClockWatch clocks_{intervalMs};
+    qint64 nextProbe_ = 0, nextLook_ = 0;
+    bool probing_ = false, looking_ = false;
+    int diskLevel_ = 0;
+};
+
+} // namespace pgn::app

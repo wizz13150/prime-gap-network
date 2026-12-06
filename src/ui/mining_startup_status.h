@@ -45,7 +45,7 @@ inline QJsonObject diagnosticMiningStartup(QWidget* canvas){
  // Use observed controller facts, never infer GPU activity from an ON request.
  if(stage=="ready"){
   const auto phase=process.value("phase").toString();
-  if(process.value("role")=="network"&&process.value("running").toBool()&&!phase.isEmpty()){
+  if((process.value("role")=="network"||process.value("role")=="light")&&process.value("running").toBool()&&!phase.isEmpty()){
    stage="network";detail=phase;const auto notice=process.value("notice").toString();if(!notice.isEmpty())detail+=" · "+notice;
   }else detail=canvas->property("pgn_network_desired_on").toBool()?"ON requested; waiting for network controller":"Prepared; computation is OFF";
  }

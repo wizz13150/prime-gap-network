@@ -477,9 +477,33 @@ add_executable(pgn-wallet-bootstrap-lifecycle-test tests/wallet_bootstrap_lifecy
 target_include_directories(pgn-wallet-bootstrap-lifecycle-test PRIVATE src)
 target_link_libraries(pgn-wallet-bootstrap-lifecycle-test PRIVATE pgn-wallet-runtime Qt6::Core Qt6::Network Qt6::Widgets)
 add_executable(pgn-peer-bootstrap-test tests/peer_bootstrap_test.cpp)
+add_library(pgn-diagnostics STATIC
+    src/diagnostics/redaction.cpp
+    src/diagnostics/flight_recorder.cpp
+    src/diagnostics/flight_observer.cpp
+    src/diagnostics/node_probe.cpp
+    src/diagnostics/miner_inventory.cpp
+    src/diagnostics/system_inventory.cpp
+    src/diagnostics/summary.cpp
+    src/diagnostics/zip_archive.cpp
+    src/diagnostics/report.cpp)
+target_include_directories(pgn-diagnostics PUBLIC src)
+target_compile_features(pgn-diagnostics PUBLIC cxx_std_20)
+target_link_libraries(pgn-diagnostics PUBLIC Qt6::Core Qt6::Network PRIVATE ZLIB::ZLIB)
+if(WIN32)
+    # The Windows event log and process memory are read through Vista-level interfaces.
+    target_compile_definitions(pgn-diagnostics PRIVATE _WIN32_WINNT=0x0A00)
+    target_link_libraries(pgn-diagnostics PRIVATE wevtapi psapi)
+endif()
+add_executable(pgn-diagnostics-test tests/diagnostics_test.cpp)
+target_link_libraries(pgn-diagnostics-test PRIVATE pgn-diagnostics)
+add_test(NAME diagnostics COMMAND pgn-diagnostics-test)
+set_tests_properties(diagnostics PROPERTIES TIMEOUT 60 LABELS "diagnostics;no-gpu" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_executable(pgn-diagnostic-capture-test tests/diagnostic_capture_view_test.cpp src/ui/diagnostic_capture_view.cpp)
 target_include_directories(pgn-diagnostic-capture-test PRIVATE src)
 target_link_libraries(pgn-diagnostic-capture-test PRIVATE Qt6::Core Qt6::Widgets Qt6::Concurrent)
+add_test(NAME diagnostic-report COMMAND pgn-diagnostic-capture-test --report-only)
+set_tests_properties(diagnostic-report PROPERTIES TIMEOUT 60 LABELS "diagnostics;no-gpu" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 target_include_directories(pgn-peer-bootstrap-test PRIVATE src)
 target_link_libraries(pgn-peer-bootstrap-test PRIVATE Qt6::Core Qt6::Network Qt6::Widgets)
 add_test(NAME peer-bootstrap COMMAND pgn-peer-bootstrap-test)
@@ -784,7 +808,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
  endif()
 endif()
 target_include_directories(PGN-Horizon PRIVATE "${PGN_RENDER_SOURCE}")
-target_link_libraries(PGN-Horizon PRIVATE pgn-mining-ui pgn-wallet-view pgn-application-mining-close pgn-application-mining-start)
+target_link_libraries(PGN-Horizon PRIVATE pgn-diagnostics pgn-mining-ui pgn-wallet-view pgn-application-mining-close pgn-application-mining-start)
 target_link_libraries(PGN-Horizon PRIVATE pgn-social-view)
 target_link_libraries(PGN-Horizon PRIVATE pgn-source-proof-runtime)
 add_library(pgn-record-submissions src/science/record_submissions.cpp src/science/record_reference_refresh.cpp src/ui/record_submission_view.cpp)
