@@ -5,8 +5,10 @@
 #include <QJsonObject>
 #include <QList>
 #include <QSet>
+#include <QRegularExpression>
 #include <QString>
 #include <algorithm>
+#include <boost/multiprecision/cpp_int.hpp>
 
 namespace pgn::wallet {
 
@@ -163,5 +165,38 @@ private:
     PublicWorkSource m_base;
     QList<PublicWorkSource::Row> m_pending;
 };
+
+// Each node counts only the reports it received. The network total adds them up.
+inline QJsonObject sumAuditBacklogs(const QList<QJsonObject>& nodes)
+{
+    const auto count = [](const QJsonObject& node, const char* name) { return node.value(QLatin1String(name)).toInteger(-1); };
+    static const QRegularExpression decimal(QStringLiteral("^(0|[1-9][0-9]{0,36})$"));
+    QJsonObject total, search;
+    boost::multiprecision::cpp_int positions = 0;
+    for (const auto& node : nodes) {
+        const auto checked = count(node, "checked"), unsettled = count(node, "unsettled"), pending = count(node, "pending_audits");
+        if (node.value("scope") != "gateway_signed_reports" || node.value("complete") != true ||
+                unsettled < 0 || checked < unsettled || pending != 2 * unsettled)
+            continue;
+        if (total.isEmpty()) total = {{"scope", "gateway_signed_reports"}, {"complete", true}};
+        for (const char* name : {"checked", "unsettled", "pending_audits", "available_audits", "occupied_audits"})
+            if (const auto value = count(node, name); value >= 0)
+                total.insert(QLatin1String(name), total.value(QLatin1String(name)).toInteger() + value);
+        const auto recent = node.value("gateway_recent_search").toObject();
+        const auto found = recent.value("reported_positions").toString();
+        if (recent.value("scope") != "gateway_signed_search_reports" || !decimal.match(found).hasMatch()) continue;
+        positions += boost::multiprecision::cpp_int(found.toStdString());
+        if (search.isEmpty()) { search = recent; continue; }
+        search.insert("reports", count(search, "reports") + count(recent, "reports"));
+        // A miner may report to several nodes, so the same one is never counted twice.
+        search.insert("reporting_miners", std::max(count(search, "reporting_miners"), count(recent, "reporting_miners")));
+        search.insert("coverage_seconds", std::max(count(search, "coverage_seconds"), count(recent, "coverage_seconds")));
+    }
+    if (!search.isEmpty()) {
+        search.insert("reported_positions", QString::fromStdString(positions.str()));
+        total.insert("gateway_recent_search", search);
+    }
+    return total;
+}
 
 } // namespace pgn::wallet

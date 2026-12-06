@@ -1,6 +1,7 @@
 // Every reachable node must contribute its unsettled reports to the Work table.
 // Usage: work_view_all_nodes_test <certificate.pem> <key.pem> [captured.json]
 #include "app/horizon_light_status.h"
+#include "ui/audit_activity_presentation.h"
 
 #include <QCoreApplication>
 #include <QEventLoop>
@@ -68,7 +69,8 @@ struct Node
                         .match(QString::fromLatin1(buffer->left(split)));
                     if (buffer->size() - split - 4 < match.captured(1).toInt()) return;
                     const bool isStatus = buffer->startsWith("GET /v1/status");
-                    const auto body = QJsonDocument(isStatus ? head("PGN_LIGHT_STATUS_V1") : view(
+                    const bool isBacklog = buffer->startsWith("GET /v1/audit-backlog");
+                    const auto body = QJsonDocument(isBacklog ? waiting() : isStatus ? head("PGN_LIGHT_STATUS_V1") : view(
                         QJsonDocument::fromJson(buffer->mid(split + 4)).object())).toJson(QJsonDocument::Compact);
                     buffer->clear();
                     const int code = isStatus ? 200 : status;
@@ -84,6 +86,21 @@ struct Node
     }
 
     QUrl origin() const { return QUrl("https://localhost:" + QString::number(server.serverPort())); }
+
+    qint64 unsettled = 0, occupied = 0;
+    QString positions = "0";
+
+    QJsonObject waiting()
+    {
+        ++pages;
+        auto answer = head("PGN_LIGHT_AUDIT_BACKLOG_V1");
+        answer.insert("backlog", QJsonObject{{"scope", "gateway_signed_reports"}, {"complete", true}, {"checked", unsettled + 5},
+            {"unsettled", unsettled}, {"pending_audits", 2 * unsettled}, {"available_audits", 2 * unsettled - occupied},
+            {"occupied_audits", occupied}, {"gateway_recent_search", QJsonObject{{"scope", "gateway_signed_search_reports"},
+                {"window_seconds", 600}, {"coverage_seconds", 600}, {"reported_positions", positions},
+                {"reports", positions == "0" ? 0 : 3}, {"reporting_miners", positions == "0" ? 0 : 1}}}});
+        return answer;
+    }
 
     QJsonObject head(const char* schema) const
     {
@@ -139,6 +156,17 @@ public:
         QTimer::singleShot(15000, &loop, &QEventLoop::quit);
         if (!done) loop.exec();
         if (!done) error = "timeout";
+        return result;
+    }
+
+    QJsonObject backlog()
+    {
+        QEventLoop loop;
+        QJsonObject result;
+        bool done = false;
+        status->readAuditBacklog(85, Tip, [&](QJsonObject value) { result = value; done = true; loop.quit(); });
+        QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+        if (!done) loop.exec();
         return result;
     }
 
@@ -285,6 +313,35 @@ int main(int argc, char** argv)
         for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) { all.append(it->get()); origins.append((*it)->origin()); }
         Horizon h(origins, certificate);
         complete("captured network", h, all);
+    }
+    {
+        // The counters must cover the same nodes as the table: 10 reports on one node and 1 on the other make 11.
+        Node alex(tls), wizz(tls);
+        alex.unsettled = 10; alex.occupied = 7; alex.positions = "750000000000000";
+        wizz.unsettled = 1; wizz.occupied = 2; wizz.positions = "250000000000000";
+        Horizon both({wizz.origin(), alex.origin()}, certificate);
+        const auto total = both.backlog();
+        const auto counts = pgn::ui::auditBacklogCounts(total);
+        check(counts && counts->reports == 11 && counts->pendingSlots == 22, "counters add both nodes");
+        check(pgn::ui::auditActivityHeadline({{"gateway_audit_backlog", total}}) ==
+              "Audit slots pending · 22 · 11 reports awaiting audits · 9 assigned or committed", "headline covers both nodes");
+        const auto search = total.value("gateway_recent_search").toObject();
+        check(search.value("reported_positions") == "1000000000000000" && search.value("reports").toInteger() == 6 &&
+              search.value("reporting_miners").toInteger() == 1, "reported search adds both nodes, one miner counted once");
+        const int asked = alex.pages + wizz.pages;
+        both.backlog();
+        check(alex.pages + wizz.pages == asked, "a second reading within ten seconds asks nothing more");
+        alex.status = 503;
+        Horizon one({wizz.origin(), alex.origin()}, certificate);
+        const auto reachable = pgn::ui::auditBacklogCounts(one.backlog());
+        check(reachable && reachable->reports == 1, "an unreachable node leaves the other one's count");
+        alex.status = 200; alex.tip = QString(64, '9');
+        Horizon forked({wizz.origin(), alex.origin()}, certificate);
+        const auto same = pgn::ui::auditBacklogCounts(forked.backlog());
+        check(same && same->reports == 1, "a node on another block is not counted");
+        wizz.status = 503;
+        Horizon none({wizz.origin(), alex.origin()}, certificate);
+        check(none.backlog().isEmpty(), "no usable node gives no count instead of zero");
     }
     std::printf("%d failure(s)\n", failures);
     return failures ? 1 : 0;

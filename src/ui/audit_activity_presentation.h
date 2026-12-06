@@ -37,10 +37,13 @@ inline qint64 auditAnimationLiveJobs(const QJsonObject& view){
 inline QString auditActivityHeadline(const QJsonObject& view){
     if(view.contains("live_audits")||view.contains("gateway_audit_backlog")){
         const auto counts=auditBacklogCounts(view.value("gateway_audit_backlog").toObject());
+        // The backlog covers every reachable node; the live rows are the sample of one node.
+        const auto occupied=view.value("gateway_audit_backlog").toObject().value("occupied_audits").toInteger(-1);
+        const auto assigned=counts&&occupied>=0?occupied:view.contains("live_audits")?auditAnimationLiveJobs(view):-1;
         return QString("Audit slots pending · %1 · %2 reports awaiting audits%3%4")
             .arg(counts?QString::number(counts->pendingSlots):QString("—"),
                  counts?QString::number(counts->reports):QString("—"))
-            .arg(view.contains("live_audits")?QString(" · %1 assigned or committed").arg(auditAnimationLiveJobs(view)):QString{})
+            .arg(assigned>=0?QString(" · %1 assigned or committed").arg(assigned):QString{})
             .arg(view.value("live_audits").toObject().value("truncated").toBool()?" · bounded visual sample":"");
     }
     const auto totals=view.value("totals").toObject();

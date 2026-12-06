@@ -21,6 +21,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <utility>
 
 namespace pgn::app {
 
@@ -90,26 +91,37 @@ public:
             consume({});
             return;
         }
-        if (m_readingAuditBacklog) return;
-        m_readingAuditBacklog = true;
+        if (m_backlogHead == head && m_backlogAge.isValid() && m_backlogAge.elapsed() < 10000) {
+            consume(m_backlogTotal);
+            return;
+        }
+        m_backlogConsumers.append({head, std::move(consume)});
+        if (m_backlogConsumers.size() > 1) return; // Answered by the read in progress.
         auto request = m_request;
         auto url = request.url();
         url.setPath(QStringLiteral("/v1/audit-backlog"));
         request.setUrl(url);
-        read(request, MaxStatusBytes, [this, height, head, consume = std::move(consume)](QNetworkReply& reply, bool pinned) {
-            m_readingAuditBacklog = false;
-            if (pinned && validResponse(reply, MaxStatusBytes)) {
-                const auto result = QJsonDocument::fromJson(reply.readAll()).object();
-                if (result.value("schema") == "PGN_LIGHT_AUDIT_BACKLOG_V1" &&
-                    result.value("genesis") == m_genesis && result.value("ready") == true &&
-                    result.value("head_height").toInteger(-1) == height &&
-                    result.value("head_hash") == head && result.value("backlog").isObject()) {
-                    consume(result.value("backlog").toObject());
-                    return;
+        struct Answers { QList<QJsonObject> nodes; qsizetype waiting; };
+        auto answers = std::make_shared<Answers>(Answers{{}, m_endpoints.size()});
+        for (qsizetype index = 0; index < m_endpoints.size(); ++index) {
+            readAt(request, MaxStatusBytes, [this, height, head, answers](QNetworkReply& reply, bool pinned) {
+                if (pinned && validResponse(reply, MaxStatusBytes)) {
+                    const auto result = QJsonDocument::fromJson(reply.readAll()).object();
+                    if (result.value("schema") == "PGN_LIGHT_AUDIT_BACKLOG_V1" &&
+                        result.value("genesis") == m_genesis && result.value("ready") == true &&
+                        result.value("head_height").toInteger(-1) == height &&
+                        result.value("head_hash") == head && result.value("backlog").isObject())
+                        answers->nodes.append(result.value("backlog").toObject());
                 }
-            }
-            consume({});
-        });
+                if (--answers->waiting > 0) return;
+                m_backlogHead = head;
+                m_backlogTotal = wallet::sumAuditBacklogs(answers->nodes);
+                if (m_backlogTotal.isEmpty()) m_backlogAge.invalidate();
+                else m_backlogAge.start();
+                const auto consumers = std::exchange(m_backlogConsumers, {});
+                for (const auto& [asked, answer] : consumers) answer(asked == head ? m_backlogTotal : QJsonObject{});
+            }, {}, {index}, 0);
+        }
     }
 
     void readTicketAtlas(std::function<void(QJsonObject, QString)> consume)
@@ -233,8 +245,25 @@ public:
                 return;
             }
             const auto error = wallet::validateAuditActivity(view, m_genesis, after, 64, watched);
-            if (error.isEmpty()) { m_activityRequest = payload; m_activityView = view; m_activityAge.start(); }
-            consume(error.isEmpty() ? view : QJsonObject{}, error);
+            if (!error.isEmpty()) {
+                consume({}, error);
+                return;
+            }
+            const auto present = [this, payload, consume](const QJsonObject& complete) {
+                m_activityRequest = payload;
+                m_activityView = complete;
+                m_activityAge.start();
+                consume(complete, {});
+            };
+            if (!view.contains("gateway_audit_backlog")) {
+                present(view);
+                return;
+            }
+            readAuditBacklog(height, tip, [view, present](QJsonObject backlog) {
+                auto complete = view;
+                if (!backlog.isEmpty()) complete.insert("gateway_audit_backlog", backlog);
+                present(complete);
+            });
         }, QJsonDocument(payload).toJson(QJsonDocument::Compact));
     }
 
@@ -663,10 +692,13 @@ private:
     QString m_tip;
     QJsonObject m_metrics;
     QJsonValue m_auditBacklog{QJsonValue::Null};
+    QString m_backlogHead;
+    QJsonObject m_backlogTotal;
+    QElapsedTimer m_backlogAge;
+    QList<std::pair<QString, std::function<void(QJsonObject)>>> m_backlogConsumers;
     bool m_gatewayAuditBacklog{false};
     bool m_ready{false};
     bool m_reading{false};
-    bool m_readingAuditBacklog{false};
     QString m_issue{QStringLiteral("The C3 gateway is not configured.")};
 };
 
