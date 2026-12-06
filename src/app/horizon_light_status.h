@@ -528,7 +528,11 @@ private:
             const bool temporarilyUnavailable = !pinned || status == 409 || status == 503 ||
                 (status == 0 && reply->error() != QNetworkReply::NoError) ||
                 (observesHead && !verifiedHead) || (!requestId.isEmpty() && !healthy);
-            if ((temporarilyUnavailable || missingExactWork) && attempt + 1 < order.size()) {
+            // An older peer rejects the name operations that another pinned peer supports.
+            static const QStringList nameOperations{"getpgnparticipants", "getpgnprofilebinding", "submitsocialdisplaylink"};
+            const bool unsupportedName = pinned && status == 400 && reply->url().path() == "/v1/social" &&
+                nameOperations.contains(QJsonDocument::fromJson(body).object().value("method").toString());
+            if ((temporarilyUnavailable || missingExactWork || unsupportedName) && attempt + 1 < order.size()) {
                 const bool incomplete = exactWorkPeerUnavailable || (!requestId.isEmpty() && temporarilyUnavailable);
                 readAt(request, limit, std::move(consume), std::move(body), std::move(order), attempt + 1, incomplete);
             } else {
