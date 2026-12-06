@@ -1,4 +1,5 @@
 #include "ui/wallet_management_panel.h"
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
 #include <QFileDialog>
@@ -11,6 +12,7 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QSpinBox>
 #include <QToolButton>
 #include <QVBoxLayout>
 namespace pgn::ui {
@@ -33,7 +35,43 @@ WalletManagementPanel::WalletManagementPanel(pgn::wallet::WalletManager* manager
  setupFields_=new QWidget;setupFields_->setObjectName("pgn-wallet-location-fields");auto* setupBox=new QVBoxLayout(setupFields_);setupBox->setContentsMargins(0,0,0,0);auto* setupForm=new QFormLayout;
  directory_=new QLineEdit(pgn::wallet::defaultCoreDataDirectory(genesis));directory_->setObjectName("pgn-wallet-data-directory");auto* pathRow=new QHBoxLayout;pathRow->addWidget(directory_,1);auto* browse=new QPushButton("Browse…");pathRow->addWidget(browse);setupForm->addRow("Core data folder",pathRow);
  setupWallet_=new QLineEdit("PGN");setupWallet_->setObjectName("pgn-wallet-name");setupWallet_->setMaxLength(64);setupForm->addRow("Wallet name",setupWallet_);setupBox->addLayout(setupForm);
- auto* setupActions=new QHBoxLayout;applySetup_=new QPushButton("Create node and wallet");applySetup_->setObjectName("pgn-wallet-create-initial");existingSetup_=new QPushButton("Open existing Core folder…");existingSetup_->setObjectName("pgn-wallet-open-core");setupActions->addWidget(applySetup_);setupActions->addWidget(existingSetup_);setupActions->addStretch();setupBox->addLayout(setupActions);box->addWidget(setupFields_);
+ disableWallet_=new QCheckBox("Run an existing Core without a wallet");
+ disableWallet_->setObjectName("pgn-wallet-disabled");
+ setupBox->addWidget(disableWallet_);
+ preserveNetwork_=new QCheckBox("Keep existing Core network settings");
+ preserveNetwork_->setObjectName("pgn-wallet-use-existing-network");
+ setupBox->addWidget(preserveNetwork_);
+ auto* networkFields=new QWidget;
+ auto* networkForm=new QFormLayout(networkFields);
+ networkForm->setContentsMargins(0,0,0,0);
+ existingRpcPort_=new QSpinBox;
+ existingRpcPort_->setObjectName("pgn-wallet-existing-rpc-port");
+ existingPeerPort_=new QSpinBox;
+ existingPeerPort_->setObjectName("pgn-wallet-existing-peer-port");
+ for(auto* port:{existingRpcPort_,existingPeerPort_}) {
+  port->setRange(0,65535);
+  port->setSpecialValueText("Choose a port");
+ }
+ existingPeers_=new QLineEdit;
+ existingPeers_->setObjectName("pgn-wallet-existing-peers");
+ existingPeers_->setPlaceholderText("host:port [IPv6]:port");
+ existingPeers_->setMaxLength(16704);
+ networkForm->addRow("Local RPC port",existingRpcPort_);
+ networkForm->addRow("P2P port",existingPeerPort_);
+ networkForm->addRow("Peer endpoints",existingPeers_);
+ localPeerListener_=new QCheckBox("Listen for peers on this machine only");
+ localPeerListener_->setObjectName("pgn-wallet-local-peer-listener");
+ networkForm->addRow(localPeerListener_);
+ auto* networkNote=new QLabel("Enter the existing settings. Close the previous Core before opening its folder.");
+ networkNote->setWordWrap(true);
+ networkForm->addRow(networkNote);
+ setupBox->addWidget(networkFields);
+ networkFields->hide();
+ connect(preserveNetwork_,&QCheckBox::toggled,networkFields,&QWidget::setVisible);
+ auto* setupActions=new QHBoxLayout;applySetup_=new QPushButton("Create node and wallet");applySetup_->setObjectName("pgn-wallet-create-initial");
+ connect(preserveNetwork_,&QCheckBox::toggled,this,&WalletManagementPanel::updateSetupActions);
+ connect(disableWallet_,&QCheckBox::toggled,this,&WalletManagementPanel::updateSetupActions);
+ existingSetup_=new QPushButton("Open existing Core folder…");existingSetup_->setObjectName("pgn-wallet-open-core");setupActions->addWidget(applySetup_);setupActions->addWidget(existingSetup_);setupActions->addStretch();setupBox->addLayout(setupActions);box->addWidget(setupFields_);
  walletControls_=new QWidget;auto* walletBox=new QVBoxLayout(walletControls_);walletBox->setContentsMargins(0,0,0,0);walletGroupBox->addWidget(walletControls_);
  auto* choice=new QHBoxLayout;auto* label=new QLabel("Displayed wallet");wallets_=new QComboBox;wallets_->setObjectName("pgn-wallet-selector");wallets_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);wallets_->setMinimumContentsLength(14);wallets_->setMinimumWidth(80);label->setBuddy(wallets_);choice->addWidget(label);choice->addWidget(wallets_,1);select_=new QPushButton("Show in Wallet");select_->setObjectName("pgn-wallet-select");choice->addWidget(select_);choice->addWidget(reload_);walletBox->addLayout(choice);
  auto* actions=new QHBoxLayout;create_=new QPushButton("Create wallet…");create_->setObjectName("pgn-wallet-create");open_=new QToolButton;open_->setText("Open wallet…");open_->setObjectName("pgn-wallet-open");open_->setPopupMode(QToolButton::InstantPopup);auto* menu=new QMenu(open_);auto* folder=menu->addAction("Open wallet folder…");auto* file=menu->addAction("Open wallet .dat file…");open_->setMenu(menu);load_=new QPushButton("Load into Core");load_->setObjectName("pgn-wallet-load");close_=new QPushButton("Close wallet");close_->setObjectName("pgn-wallet-close");for(auto* button:{create_,load_,close_})actions->addWidget(button);actions->insertWidget(1,open_);actions->addStretch();walletBox->addLayout(actions);
@@ -51,7 +89,16 @@ WalletManagementPanel::WalletManagementPanel(pgn::wallet::WalletManager* manager
  message_=new QLabel;message_->setObjectName("pgn-wallet-management-status");message_->setTextFormat(Qt::PlainText);message_->setWordWrap(true);message_->setAccessibleName("Wallet management status");outer->addWidget(message_);outer->addStretch();
  connect(configure_,&QPushButton::clicked,this,[this]{setupFields_->setVisible(setupFields_->isHidden());});connect(reload_,&QPushButton::clicked,this,[this]{manager_->refresh();});
  connect(browse,&QPushButton::clicked,this,[this]{const auto path=QFileDialog::getExistingDirectory(this,"Choose PGN Core data folder",directory_->text());if(!path.isEmpty())directory_->setText(path);});
- const auto apply=[this](bool existing){if(setupBusy_||pending_||!onApplySetup)return;setupBusy_=true;setupError_.clear();setupFields_->setEnabled(false);message_->setText("Checking PGN Core files…");onApplySetup({QDir::cleanPath(directory_->text().trimmed()),setupWallet_->text().trimmed(),existing});};
+ const auto apply=[this](bool existing){
+  if(setupBusy_||pending_||!onApplySetup)return;
+  setupBusy_=true;
+  setupError_.clear();
+  setupFields_->setEnabled(false);
+  message_->setText("Checking PGN Core files…");
+  const bool walletDisabled=disableWallet_->isChecked();
+  onApplySetup({QDir::cleanPath(directory_->text().trimmed()),
+                walletDisabled?QString{}:setupWallet_->text().trimmed(),existing,walletDisabled});
+ };
  connect(applySetup_,&QPushButton::clicked,this,[this,apply]{apply(configured_);});
  connect(existingSetup_,&QPushButton::clicked,this,[this,apply]{const auto path=QFileDialog::getExistingDirectory(this,"Open existing PGN Core data folder",directory_->text());if(path.isEmpty())return;directory_->setText(path);apply(true);});
  connect(cancelChange_,&QPushButton::clicked,this,[this]{if(onCancelChange)onCancelChange();});
@@ -60,15 +107,41 @@ WalletManagementPanel::WalletManagementPanel(pgn::wallet::WalletManager* manager
  connect(file,&QAction::triggered,this,[this]{const auto path=QFileDialog::getOpenFileName(this,"Open existing PGN wallet file",manager_->walletDirectory(),"Core wallet (*.dat)");if(!path.isEmpty())manager_->open(path);});
  connect(load_,&QPushButton::clicked,this,[this]{manager_->load(wallets_->currentData().toString());});connect(select_,&QPushButton::clicked,this,[this]{manager_->select(wallets_->currentData().toString());});connect(close_,&QPushButton::clicked,this,[this]{manager_->unload(wallets_->currentData().toString());});connect(wallets_,&QComboBox::currentIndexChanged,this,[this]{refresh();});refresh();
 }
-void WalletManagementPanel::present(const QString& network,const QString& directory,bool configured,bool pending,const QString& pendingDirectory,const QString& savedWallet){
+void WalletManagementPanel::updateSetupActions(){
+ const bool walletDisabled=disableWallet_->isChecked();
+ setupWallet_->setEnabled(!walletDisabled);
+ applySetup_->setEnabled(!preserveNetwork_->isChecked()&&(configured_||!walletDisabled));
+ applySetup_->setText(configured_?(walletDisabled!=walletDisabled_?"Save Core settings":"Save Core folder"):"Create node and wallet");
+}
+void WalletManagementPanel::present(const QString& network,const QString& directory,bool configured,bool pending,const QString& pendingDirectory,const QString& savedWallet,bool walletDisabled){
  bootstrapGroup_->setVisible(configured&&bool(onChainBootstrap));
- const bool changed=configured_!=configured;configured_=configured;pending_=pending;
+ const bool changed=configured_!=configured||walletDisabled_!=walletDisabled;
+ configured_=configured;
+ pending_=pending;
+ walletDisabled_=walletDisabled;
+ if(changed)disableWallet_->setChecked(walletDisabled);
  location_->setText(configured?QString("Network: %1\nCurrent Core data folder: %2\nDefault wallet folder: %3").arg(network,directory,QDir(directory).filePath(network=="test"?"testnet/wallets":"wallets")):"To get started, click Create node and wallet. You can use the suggested folder as it is. To reuse an existing node, choose Open existing Core folder. Existing wallet files are preserved.");
- configure_->setText("Change Core folder…");configure_->setVisible(configured);configure_->setToolTip("Choose a Core data folder. Existing files are never moved or deleted.");walletGroup_->setVisible(configured);
- if(!configured||changed)setupFields_->setVisible(!configured);setupFields_->setEnabled(!pending&&!setupBusy_);applySetup_->setText(configured?"Save Core folder":"Create node and wallet");existingSetup_->setVisible(!configured);
+ if(configured&&walletDisabled)
+  location_->setText(QString("Network: %1\nCurrent Core data folder: %2\nWallet disabled").arg(network,directory));
+ configure_->setText(walletDisabled?"Change Core settings…":"Change Core folder…");
+ configure_->setVisible(configured);
+ configure_->setToolTip("Choose the Core data folder and wallet mode. Existing files are preserved.");
+ walletGroup_->setVisible(configured&&!walletDisabled);
+ if(!configured||changed)setupFields_->setVisible(!configured);
+ setupFields_->setEnabled(!pending&&!setupBusy_);
+ existingSetup_->setVisible(!configured);
+ if(configured)preserveNetwork_->setChecked(false);
+ preserveNetwork_->setVisible(!configured);
+ updateSetupActions();
  if(configured&&!directory.isEmpty()){directory_->setText(directory);if(!savedWallet.isEmpty())setupWallet_->setText(savedWallet);else if(!manager_->serviceWallet().isEmpty())setupWallet_->setText(manager_->serviceWallet());}
  configure_->setEnabled(!pending);cancelChange_->setVisible(pending);
  if(pending)location_->setText(location_->text()+"\nScheduled Core data folder: "+pendingDirectory+"\nWaiting for the current Core to stop cleanly. Reopening Horizon while Core is still running keeps the current folder.");
+}
+std::optional<pgn::wallet::ExistingCoreNetworkSelection> WalletManagementPanel::existingNetworkSettings() const
+{
+ if(configured_||!preserveNetwork_->isChecked())return std::nullopt;
+ return pgn::wallet::ExistingCoreNetworkSelection{existingRpcPort_->value(),existingPeerPort_->value(),
+  existingPeers_->text().split(QRegularExpression("\\s+"),Qt::SkipEmptyParts),localPeerListener_->isChecked()};
 }
 void WalletManagementPanel::resizeEvent(QResizeEvent* event){
  const auto direction=event->size().width()>=880?QBoxLayout::LeftToRight:QBoxLayout::TopToBottom;

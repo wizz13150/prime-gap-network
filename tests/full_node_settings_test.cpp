@@ -1,0 +1,121 @@
+// Settings that Beta 61 to 63 no longer applied: Full Node peering, an existing
+// Core without a wallet, the startup mode switch and expired audit assignments.
+#include "app/horizon_gold_host_config.h"
+#include "ui/audit_slot_presentation.h"
+#include "ui/horizon_role_selector.h"
+#include "wallet/core_profile.h"
+#include <QApplication>
+#include <QTemporaryDir>
+#include <iostream>
+
+static int failures = 0;
+static void check(bool okay, const char* label) {
+    if (okay) return;
+    ++failures;
+    std::cerr << "FAIL " << label << '\n';
+}
+
+static void peers() {
+    using pgn::app::fullNodePeerArguments;
+    const QStringList peer{"peer.example:30102"};
+    check(fullNodePeerArguments(true, 0, 30101, peer, false) ==
+              QStringList{"-listen=1", "-discover=1", "-addnode=peer.example:30102"},
+          "a Gold Full Node accepts and discovers peers");
+    const QStringList relay{"-listen=1", "-discover=0", "-bind=127.0.0.1:55542", "-connect=peer.example:30102"};
+    check(fullNodePeerArguments(true, 55542, 55541, peer, true) == relay, "a local relay keeps its listener and peers");
+    check(fullNodePeerArguments(true, 55542, 55541, peer, false) == relay, "a configured host relay behaves the same");
+    check(fullNodePeerArguments(true, 55542, 55541, {}, true).contains("-connect=0"),
+          "a local relay without peers does not use its address book");
+    check(!fullNodePeerArguments(true, 55541, 55541, peer, true).contains("-bind=127.0.0.1:55541"),
+          "the RPC port is never used for peers");
+    check(fullNodePeerArguments(false, 0, 30101, peer, false) ==
+              QStringList{"-listen=0", "-discover=0", "-connect=peer.example:30102"},
+          "other networks keep their policy");
+}
+
+static void profile(const QDir& folder) {
+    using namespace pgn::wallet;
+    QFile program(folder.filePath("pgn-core.exe"));
+    check(program.open(QIODevice::WriteOnly) && program.write("never executed") > 0, "fixture");
+    program.close();
+    const auto data = folder.filePath("chain");
+    QDir().mkpath(data);
+    QJsonObject json{{"schema", "pgn-core-deployment-3"}, {"product", "PGN Core"}, {"chain", "test"},
+        {"frontend", "daemon"}, {"executable", program.fileName()}, {"executable_sha256", QString(64, 'a')},
+        {"genesis_hash", QString(64, 'b')}, {"rpc_port", 55541}, {"peer_port", 55542},
+        {"peers", QJsonArray{"peer.example:443"}}, {"data_directory", data}, {"approved_data_directory", data},
+        {"data_directory_origin", "user_setup"}, {"create_wallet", false}, {"wallet", "PGN"},
+        {"wallet_disabled", false}, {"p2p_loopback_only", true}, {"pgn_work_transport", "pgnwork-v1"}};
+    const auto current = CoreProfile::fromJson(json);
+    check(current.p2pLoopbackOnly && current.explicitWalletMode && !current.walletDisabled, "saved settings are read");
+    auto bare = json;
+    bare.remove("wallet_disabled");
+    bare.remove("p2p_loopback_only");
+    const auto previous = CoreProfile::fromJson(bare);
+    check(!previous.p2pLoopbackOnly && !previous.explicitWalletMode, "an ordinary profile is unchanged");
+
+    // A Core started by Beta 61 to 63 has a receipt without these settings.
+    const auto older = coreOwnershipBinding(previous, 4242, "77");
+    check(verifyCoreOwnership(current, older, 4242, "77", program.fileName()).isEmpty(),
+          "a Core started by an earlier release is recognized");
+    check(!verifyCoreOwnership(current, older, 4243, "77", program.fileName()).isEmpty(), "another process is refused");
+    check(!verifyCoreOwnership(current, older, 4242, "78", program.fileName()).isEmpty(), "another start is refused");
+    auto otherPort = older;
+    otherPort.insert("peer_port", 1);
+    check(!verifyCoreOwnership(current, otherPort, 4242, "77", program.fileName()).isEmpty(), "another port is refused");
+    auto otherMode = coreOwnershipBinding(current, 4242, "77");
+    check(verifyCoreOwnership(current, otherMode, 4242, "77", program.fileName()).isEmpty(), "a current receipt is recognized");
+    otherMode.insert("wallet_disabled", true);
+    check(!verifyCoreOwnership(current, otherMode, 4242, "77", program.fileName()).isEmpty(), "another wallet mode is refused");
+    check(!verifyCoreOwnership(previous, coreOwnershipBinding(current, 4242, "77"), 4242, "77", program.fileName()).isEmpty(),
+          "a receipt with other settings is refused");
+
+    json.insert("wallet", "");
+    json.insert("wallet_disabled", true);
+    const auto walletless = CoreProfile::fromJson(json);
+    check(walletless.walletDisabled && walletless.walletName.isEmpty(), "an existing Core can run without a wallet");
+    json.insert("wallet", "PGN");
+    check(!CoreProfile::fromJson(json).walletDisabled, "a wallet name contradicts a disabled wallet");
+}
+
+static void auditSlot() {
+    const QJsonObject report{{"jobs", QJsonArray{QJsonObject{{"slot", 0}, {"state", "assigned"}, {"expired", true}}}}};
+    const auto slot = pgn::ui::auditSlotIndicator(report, 0, true);
+    check(slot.state == "expired" && slot.label == "Assignment expired", "an expired audit assignment has a name");
+}
+
+static void roleSwitch() {
+    int requests = 0;
+    QWidget window;
+    QLabel notice;
+    pgn::ui::HorizonRoleSelector selector({pgn::app::HorizonRole::LightMiner, {}},
+        [&](pgn::app::HorizonRole role) {
+            requests += role == pgn::app::HorizonRole::FullNode;
+            return true;
+        }, &notice, &window);
+    auto* mode = selector.findChild<QAbstractButton*>("pgn-startup-role-switch");
+    check(mode, "the startup mode is a switch");
+    if (!mode) return;
+    const auto answer = [&](const char* button) {
+        mode->click();
+        auto* dialog = window.findChild<QMessageBox*>("pgn-startup-role-confirmation");
+        check(dialog, "a restart asks for confirmation");
+        if (dialog) dialog->findChild<QAbstractButton*>(button)->click();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    };
+    answer("pgn-startup-role-cancel");
+    check(requests == 0, "cancelling keeps the current mode");
+    answer("pgn-startup-role-restart");
+    check(requests == 1, "confirming restarts in the other mode");
+}
+
+int main(int argc, char** argv) {
+    QApplication application(argc, argv);
+    QTemporaryDir folder;
+    peers();
+    profile(QDir(folder.path()));
+    auditSlot();
+    roleSwitch();
+    std::cout << (failures ? "FAILED " : "PASS ") << failures << '\n';
+    return failures != 0;
+}

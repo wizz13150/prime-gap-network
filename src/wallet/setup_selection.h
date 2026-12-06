@@ -4,10 +4,17 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QStringList>
+#include <optional>
 namespace pgn::wallet {
 struct WalletSetupSelection {
     QString dataDirectory,walletName{"PGN"};
-    bool existing{};
+    bool existing{}, walletDisabled{};
+};
+struct ExistingCoreNetworkSelection {
+    int rpcPort{}, peerPort{};
+    QStringList peers;
+    bool p2pLoopbackOnly{};
 };
 inline QString defaultCoreDataDirectory(const QString& genesis={}){
     QString base;
@@ -43,7 +50,10 @@ inline QString validateWalletLocation(const QString& dataDirectory,const QString
 }
 inline QString validateWalletSetup(const WalletSetupSelection& choice,const QString& applicationDirectory){
     static const QRegularExpression name("^[A-Za-z0-9_-]{1,64}$");
-    if(!name.match(choice.walletName).hasMatch())return "Use 1–64 letters, digits, underscores or hyphens for the wallet name.";
+    if(choice.walletDisabled&&(!choice.existing||!choice.walletName.isEmpty()))
+        return "Choose an existing Core folder to run without a wallet.";
+    if(!choice.walletDisabled&&!name.match(choice.walletName).hasMatch())
+        return "Use 1–64 letters, digits, underscores or hyphens for the wallet name.";
     const auto invalid=validateWalletLocation(choice.dataDirectory,applicationDirectory);if(!invalid.isEmpty())return invalid;
     const auto target=QDir::cleanPath(QFileInfo(choice.dataDirectory).absoluteFilePath());
     if(choice.existing){

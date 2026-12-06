@@ -18,6 +18,7 @@ inline AuditStatusPresentation auditStatusPresentation(const QString& state){
     if(state=="committed")return {"Answer committed","The auditor committed its answer; reveal and comparison are still required.",QColor("#ba9aee")};
     if(state=="passed")return {"Counts match","The revealed sampling counts match. Exact gap proof and monetary acceptance remain separate checks.",QColor("#63dfb3")};
     if(state=="failed")return {"Mismatch","The revealed sampling counts disagree. This report must not be presented as validated.",QColor("#f37b7e")};
+    if(state=="expired")return {"Assignment expired","The reservation expired; no successful audit is inferred.",auditStatusPresentation("awaiting").color};
     return {"Unknown state","Unrecognized audit state: "+state,QColor("#99aeb8")};
 }
 
