@@ -1552,6 +1552,8 @@ void CoreRuntime::inspect(){
    const auto projected=projectChainObservation(ownerEpoch,profile_,chain.toObject(),genesis.value.toString(),observedUtc);
     if(!projected.observation){checking_=false;connected_=false;clock_.stop();recovery_.attention();recoveryClock_.stop();setLinkState(CoreLinkState::Rejected,projected.error);if(onObservation)onObservation(std::nullopt);
     report(projected.error+" · refusing wallet integration/RPC mutations; client left intact");return;}
+   const auto chainBytes=chain.toObject().value("size_on_disk").toInteger(-1);
+   setProperty("pgn_chain_size_bytes",chainBytes>=0?QVariant(chainBytes):QVariant{});
    if(!connected_){connected_=true;if(!recoveryBindingValid_&&!automaticRun_)captureRecoveryBinding();}
    if(managedUpgradePending_){
     // Adopt a manually rebuilt portable Core through the same verified RPC

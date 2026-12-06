@@ -1,2 +1,5 @@
 // Native Explorer/taskbar icon; separate from the Qt window-icon resource.
 1 ICON "@PGN_WINDOWS_ICON_FILE@"
+// Qt gives its windows the icon with this name. Without it, the taskbar shows
+// the generic Windows icon whenever the window is slow to answer.
+IDI_ICON1 ICON "@PGN_WINDOWS_ICON_FILE@"

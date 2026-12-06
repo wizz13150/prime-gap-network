@@ -19,6 +19,16 @@ inline QString computeLeaseDeadlineText(const QJsonObject& lease,const QTimeZone
     }
     return "Unavailable";
 }
+// A submitted report has one hour to be fully processed, then its ticket returns
+// to the pool. The 24-hour compute lease only matters before submission.
+inline QString ticketExpiryText(const QJsonObject& lease,const QTimeZone& zone=QTimeZone::systemTimeZone()){
+    if(!lease.contains("report_root"))return computeLeaseDeadlineText(lease,zone);
+    if(lease.contains("settlement_height"))return "Settled";
+    auto seconds=lease.value("audit_deadline_time").toInteger();
+    if(seconds<=0)seconds=lease.value("report_deadline_time").toInteger();
+    if(seconds<=0)return "Unavailable";
+    return QDateTime::fromSecsSinceEpoch(seconds,zone).toString("yyyy-MM-dd HH:mm");
+}
 inline QString computeLeaseIssuedText(const QJsonObject& lease,const QTimeZone& zone=QTimeZone::systemTimeZone()){
     const auto timestamp=lease.value("issued_time").toInteger();
     if(timestamp>0)return QDateTime::fromSecsSinceEpoch(timestamp,zone).toString("yyyy-MM-dd HH:mm");

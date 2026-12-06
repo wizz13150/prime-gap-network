@@ -199,7 +199,7 @@ protected:
                 const double x1=pixel(std::max(a,begin)),x2=pixel(std::min(b,finish));
                 if(lane[s]<0)continue;
                 if(x2-x1<14||row<26){
-                    const QPointF center((x1+x2)/2,area.top()+(lane[s]+.5)*row);p.setPen(QPen(item.value("request")==selected_?QColor("#ffffff"):color(s),item.value("request")==selected_?2:1));p.setBrush(color(s));p.drawRoundedRect(QRectF(center.x()-4,center.y()-4,8,8),2,2);
+                    const QPointF center((x1+x2)/2,area.top()+(lane[s]+.5)*row);p.setPen(QPen(item.value("request")==selected_?QColor("#ffffff"):color(s),item.value("request")==selected_?2:1));p.setBrush(color(s));const qreal side=std::clamp(x2-x1-1,2.,8.);p.drawRoundedRect(QRectF(center.x()-side/2,center.y()-4,side,8),std::min(2.,side/2),2);
                     hits_.append({QRectF(center.x()-6,area.top()+lane[s]*row,12,row-2),item});continue;
                 }
                 const qreal h=std::min(qreal(28),row-8);const QRectF box(x1,area.top()+(lane[s]+.5)*row-h/2,x2-x1,h);

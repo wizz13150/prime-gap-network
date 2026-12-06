@@ -21,7 +21,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  timed.insert("deadline_clock","issuer_time");
  leases[0]=timed;page.insert("leases",leases);refresh->click();app.processEvents();
  need(table->item(0,5)->text()==pgn::ui::computeLeaseIssuedText(timed),"submitted row shows original issue time");
- need(table->item(0,6)->text()==pgn::ui::computeLeaseDeadlineText(timed),"submitted row shows original lease expiry");
+ need(table->item(0,6)->text()==QDateTime::fromSecsSinceEpoch(reportedAt+3600).toString("yyyy-MM-dd HH:mm"),"submitted row shows its one-hour report expiry");
  need(table->item(1,5)->text()=="Ledger record 2","historical issue height is labelled");
  need(table->item(1,6)->text()=="Unavailable","absent expiry is explicit");
  auto* header=table->horizontalHeader();
