@@ -24,6 +24,7 @@
 
 #include <atomic>
 #include <iostream>
+#include <thread>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -142,6 +143,42 @@ void redaction()
     const auto cleaned = json(redactor.object(source));
     for (const auto* secret : {"S1", "S2", "S3", "S4", "S5", "S6"}) CHECK(!cleaned.contains(secret));
     CHECK(cleaned.contains("fine") && cleaned.contains("ok"));
+    // Shorter secrets, and the other ways of writing the same ones.
+    const auto shortKey = QString("9c").repeated(16);
+    CHECK(redactor.text("0x" + hexKey + " x") == "0x" + hexKey.left(10) + QChar(0x2026) + " x");
+    CHECK(redactor.text("key=0X" + hexKey.toUpper()) == "key=0X" + hexKey.toUpper().left(10) + QChar(0x2026));
+    CHECK(hides("auth " + shortKey + " sent", shortKey));
+    CHECK(hides("raw " + hexKey + hexKey, hexKey.left(10)));
+    CHECK(keeps("commit 1f979b2 and code 0xc0000005 at 0x00007ff6d1a2b3c4"));
+    const QString base64 = "q7Zf3mKx9+Lr2VtPa8/WcY1uNd5HsGbEoJ4iTzQA";
+    const QString base64url = "q7Zf-mKx9_Lr2V-Pa8_WcY1-Nd5H_GbEo-4iTz_A";
+    CHECK(base64.size() == 40 && base64url.size() == 40);
+    CHECK(hides("body " + base64 + " end", base64.left(20)) && hides("body " + base64 + "== end", base64.left(20)));
+    CHECK(hides("body " + base64url + " end", base64url.left(20)));
+    CHECK(keeps("GPU-5f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f is busy"));
+    CHECK(keeps("horizon_light_gold_session_public_profile_view.cpp"));
+    CHECK(keeps("PGN-Horizon-1.0.40-Windows-x64-Gold-Testnet-Portable-Setup.zip"));
+    CHECK(redactor.text("pay BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4 now") ==
+          QString("pay BC1QW508%1F3T4 now").arg(QChar(0x2026)));
+    for (const auto& code : {QString("PGN-PROFILE-1-"), QString("pgn-profile-1-")}) {
+        CHECK(hides("pasted " + code + "abcdefgh now", "abcdefgh"));
+        CHECK(hides("pasted " + code + base64url + "==", base64url.right(6)));
+        // Also where identities are otherwise kept whole.
+        CHECK(!json(redactor.identities(QJsonObject{{"text", code + "abcdefgh"}})).contains("abcdefgh"));
+    }
+    // An account name with a space, wherever the path ends; the second one is not known.
+    for (const auto* name : {"Sam Example", "Jean Dupont"}) {
+        const auto last = QString(name).section(' ', -1);
+        for (const auto* pattern : {R"(C:\Users\%1)", R"(C:/Users/%1)", R"(opening C:\Users\%1)", R"("C:\Users\%1")",
+                                    R"(C:\Users\%1\AppData\x.log)", R"(c:\\Users\\%1\\AppData)",
+                                    R"(C:\Documents and Settings\%1)"}) {
+            const auto path = QString(pattern).arg(name);
+            CHECK(hides(path, last) && hides(path + "\nnext line", last));
+        }
+    }
+    CHECK(redactor.text("C:\\Users\\Jean Dupont\nnext line") == "C:\\Users\\<user>\nnext line");
+    CHECK(redactor.text("Sam Example started it") == "<name> started it");
+    CHECK(Redactor({"Jean", "Jean Dupont"}).text("by Jean Dupont") == "by <name>");
     const auto kept = redactor.identities(QJsonObject{{"tip_hash", hexKey}, {"host", "TESTER-PC"}}).toObject();
     CHECK(kept.value("tip_hash") == hexKey && kept.value("host") == "<name>");
 }
@@ -550,19 +587,26 @@ void observing()
     CHECK(countKind(history, "miner_report") == 1 && countKind(history, "miner_process") == 1 && countKind(history, "node") == 2);
     CHECK(lastOf(history, "nodes_agree").value("same_height") == QJsonValue(false));
     CHECK(!json(history).contains("hunter2") && !json(history).contains("GAPS"));
-    // Its folder: each new failure and each step of a report.
+    // The same height with another block is another chain.
+    observer.nodes({node("a.example", {{"head", "1111111111"}}), node("b.example", {{"head", "1111111111"}})});
+    CHECK(lastOf(recorder.history().events, "nodes_agree").value("same_chain") == QJsonValue(true));
+    observer.nodes({node("a.example", {{"head", "1111111111"}}), node("b.example", {{"head", "2222222222"}})});
+    const auto agreement = lastOf(recorder.history().events, "nodes_agree");
+    CHECK(agreement.value("same_height") == QJsonValue(true) && agreement.value("same_chain") == QJsonValue(false));
+    observer.nodes({node("a.example", {{"head", "1111111111"}}), node("b.example", {{"head", "2222222222"}, {"height", 77}})});
+    CHECK(lastOf(recorder.history().events, "nodes_agree").value("same_chain") == QJsonValue(true));
+    // Its folder: each new failure and each change of a report file.
     QJsonObject failed{{"type", "_RetryableWorkResponse"}, {"recorded", "2026-12-06T11:51:14Z"}, {"age_min", 1}};
-    QJsonObject row{{"ticket", "271"}, {"stage", "waiting for audits"}, {"missing", "2 of 2 audits"}, {"age_min", 1}};
+    QJsonObject row{{"file", "abababab.json"}, {"changed", "2026-12-06T11:40:00Z"}};
     for (int age = 0; age < 5; ++age) {
         failed["age_min"] = age;
-        row["age_min"] = age;
-        observer.minerFolder({{"last_failure", failed}, {"pending_reports", QJsonArray{row}}});
+        observer.minerFolder({{"last_failure", failed}, {"report_files", QJsonArray{row}}, {"audits_to_deliver", 0}});
     }
-    row["missing"] = "1 of 2 audits";
-    observer.minerFolder({{"last_failure", failed}, {"pending_reports", QJsonArray{row}}});
+    row["changed"] = "2026-12-06T11:50:00Z";
+    observer.minerFolder({{"last_failure", failed}, {"report_files", QJsonArray{row}}, {"audits_to_deliver", 0}});
     history = recorder.history().events;
     CHECK(countKind(history, "miner_failure") == 1 && countKind(history, "miner_pending") == 2);
-    CHECK(summaryText(testerReport(), history).contains("reports=ticket 271: waiting for audits, missing 1 of 2 audits"));
+    CHECK(summaryText(testerReport(), history).contains("reports=abababab.json of 2026-12-06T11:50:00Z"));
 }
 
 void summaries()
@@ -592,12 +636,125 @@ void summaries()
     const QJsonObject justIdle{{"t", "2026-12-06T15:19:10.000Z"}, {"kind", "gpu"}, {"d", QJsonObject{{"state", "idle"}}}};
     CHECK(findings(report, {justIdle}).problems.isEmpty());
 
-    report["nodes"] = QJsonArray{node("a.example", {{"work_issuer_ready", false}}), node("b.example")};
-    CHECK(findings(report, history).problems.value(0).contains("a.example (main) cannot issue tickets at the moment; b.example"));
-    report["nodes"] = QJsonArray{node("a.example"), node("b.example")};
-    CHECK(findings(report, history).problems.value(0).contains("the miner itself seems stuck"));
-    report["nodes"] = QJsonArray{QJsonObject{{"host", "a.example"}, {"node", "main"}, {"ok", false}, {"error", "timed out"}}};
-    CHECK(findings(report, history).problems.value(0).contains("check the Internet connection"));
+    // What is blamed, and what the reader is told to do.
+    const auto verdict = [&](const QJsonArray& nodes) {
+        report["nodes"] = nodes;
+        return findings(report, history).problems.join('\n');
+    };
+    const auto silent = [](const QString& host, const QString& error) {
+        return QJsonObject{{"host", host}, {"node", "main"}, {"ok", false}, {"error", error}};
+    };
+    const auto refusing = [](const QString& host, int http) {
+        return node(host, {{"ok", false}, {"http_status", http}, {"error", QStringLiteral("HTTP %1").arg(http)}});
+    };
+    const QString notHere = "nothing to change on this computer", online = "check the Internet connection", update = "Horizon is up to date";
+    CHECK(text.contains(notHere) && !text.contains(online, Qt::CaseInsensitive));
+    auto said = verdict({node("a.example", {{"work_issuer_ready", false}}), node("b.example")});
+    CHECK(said.contains("a.example (main) cannot issue tickets at the moment; node b.example (main) answers its status"));
+    // A status that answers proves nothing about the tickets.
+    said = verdict({node("a.example")});
+    CHECK(said.contains("Node a.example (main) answers its status, but the issuing of tickets was not tested: the cause is not known."));
+    CHECK(!said.contains("stuck") && !said.contains(notHere));
+    said = verdict({node("a.example"), node("b.example")});
+    CHECK(said.contains("Nodes a.example (main), b.example (main) answer their status, but the issuing of tickets was not tested"));
+    CHECK(summaryText(report, history).contains("says it can issue tickets (not tested)"));
+    // No answer: a stopped node and a computer that is offline look the same.
+    said = verdict({silent("a.example", "timed out")});
+    CHECK(said.contains("No node answers.") && said.contains("Either the node is stopped, or this computer is offline"));
+    CHECK(!said.contains(online) && !said.contains(notHere));
+    said = verdict({silent("a.example", "name not found")});
+    CHECK(said.contains(online) && !said.contains(notHere));
+    said = verdict({silent("a.example", "name not found"), silent("b.example", "refused")});
+    CHECK(said.contains("No node answers.") && !said.contains(online));
+    {
+        const auto before = report;
+        auto connected = report.value("sample").toObject();
+        auto network = connected.value("network").toObject();
+        network["peers"] = 3;
+        connected["network"] = network;
+        report["sample"] = connected;
+        said = verdict({silent("a.example", "timed out")});
+        CHECK(said.contains("the Internet connection works: the node itself seems stopped") && !said.contains(online));
+        report = before;
+    }
+    // A version that the network refuses is for this computer to change.
+    said = verdict({refusing("a.example", 403)});
+    CHECK(said.contains("answers HTTP 403") && said.contains(update) && !said.contains(notHere) && !said.contains(online));
+    said = verdict({node("a.example", {{"same_network", false}})});
+    CHECK(said.contains("belongs to another network") && said.contains(update) && !said.contains(notHere));
+    said = verdict({refusing("a.example", 403), refusing("b.example", 503)});
+    CHECK(said.contains(update) && !said.contains(notHere));
+    said = verdict({node("a.example", {{"ready", false}})});
+    CHECK(said.contains("is still synchronising") && said.contains(notHere));
+    // A wrong date here makes every certificate look wrong.
+    auto expired = silent("a.example", "SSL handshake failed");
+    expired["certificate_errors"] = QJsonArray{"The certificate has expired"};
+    said = verdict({expired});
+    CHECK(said.contains("(The certificate has expired)") && said.contains("Check the date and time of this computer"));
+    CHECK(!said.contains(online) && !said.contains(notHere));
+    // Another key is neither the connection nor the version.
+    said = verdict({node("a.example", {{"ok", false}, {"identity_matches", false}})});
+    CHECK(said.contains("different key") && !said.contains(online) && !said.contains(notHere));
+    // Two chains, also while everything computes.
+    const QJsonArray split{node("a.example", {{"head", "1111111111"}}), node("b.example", {{"head", "2222222222"}})};
+    const QString fork = "The nodes are on different chains (fork): at height 78, node a.example (main) has block 1111111111 "
+                         "and node b.example (main) has block 2222222222.";
+    said = verdict(split);
+    CHECK(said.count("different chains") == 1 && said.contains(fork) && !said.contains(notHere));
+    said = verdict({node("a.example", {{"head", "1111111111"}}), node("b.example", {{"head", "2222222222"}, {"height", 79}})});
+    CHECK(!said.contains("fork"));
+    said = verdict({node("a.example", {{"head", "1111111111"}}), node("b.example", {{"head", "1111111111"}})});
+    CHECK(!said.contains("fork"));
+    said = verdict({node("a.example", {{"head", "1111111111"}}), node("b.example", {{"head", "2222222222"}, {"same_network", false}})});
+    CHECK(!said.contains("fork"));
+
+    // The node answers its status and refuses every ticket: what the miner saw decides.
+    const auto refused = [&](const QJsonObject& seen, const QString& type = "_RetryableWorkResponse",
+                             const QString& at = "2026-12-06T15:18:00Z") {
+        report["miner"] = QJsonObject{{"last_failure", QJsonObject{{"type", type}, {"recorded", at}, {"node_request", seen}}}};
+    };
+    const QJsonObject planned{{"node", "a.example"}, {"http_status", 503}, {"request", "/v1/planned-work"}};
+    refused(planned);
+    report["nodes"] = QJsonArray{node("a.example")};
+    said = findings(report, history).problems.value(0);
+    CHECK(said.contains("Node a.example (main) answers its status, but node a.example refuses the miner's requests for work (HTTP 503, /v1/planned-work)."));
+    CHECK(said.contains("The problem is the issuing of tickets by the node") && said.contains(notHere) && !said.contains("stuck"));
+    said = verdict(split);
+    CHECK(said.contains(fork) && said.contains("The miner also says that node a.example refuses"));
+    report.remove("nodes");
+    CHECK(findings(report, history).problems.value(0).contains("The miner says that node a.example refuses the miner's requests"));
+    auto forbidden = planned;
+    forbidden["http_status"] = 403;
+    refused(forbidden);
+    said = verdict({node("a.example")});
+    CHECK(said.contains("(HTTP 403, /v1/planned-work)") && said.contains(update) && !said.contains(notHere));
+    refused({}, "WorkNotAssigned");
+    CHECK(verdict({node("a.example")}).contains("but a node refuses the miner's requests for work. The problem is the issuing"));
+    // An error that is no refusal, an old one, or one from before this start accuses nobody.
+    refused({}, "FileNotFoundError");
+    CHECK(verdict({node("a.example")}).contains("the cause is not known"));
+    refused(planned, "_RetryableWorkResponse", "2026-12-06T14:00:00Z");
+    CHECK(verdict({node("a.example")}).contains("the cause is not known"));
+    refused(planned, "_RetryableWorkResponse", "2026-12-06T15:10:00Z");
+    CHECK(verdict({node("a.example")}).contains("the cause is not known"));
+    report.remove("miner");
+
+    // The GPU works while the display says otherwise: never "no work".
+    auto working = report.value("sample").toObject();
+    setGpuLoad(working, 97);
+    report["sample"] = working;
+    report["nodes"] = QJsonArray{node("a.example")};
+    found = findings(report, {});
+    CHECK(found.problems.isEmpty() && found.notes.value(0).contains("The GPU is busy (97 %) while Horizon shows: Report ready."));
+    CHECK(!summaryText(report, {}).contains("no work is being computed"));
+    // Unless the miner says that it gets none.
+    refused(planned);
+    said = findings(report, {}).problems.value(0);
+    CHECK(said.contains("the miner receives no work (the GPU is busy at 97 %, maybe with another program)") && said.contains("HTTP 503"));
+    report.remove("miner");
+    setGpuLoad(working, 9);
+    report["sample"] = working;
+    CHECK(findings(report, {}).problems.value(0).contains("the GPU is almost idle (9 %)"));
 
     // Mining is ON but no ticket is received.
     report = testerReport();
@@ -634,6 +791,14 @@ void summaries()
     found = findings(healthy, {});
     CHECK(found.notes.value(0).contains("1 crash(es) of PGN programs") && found.notes.value(0).contains("pgn-light-worker.exe at 2026-12-06T03:28:52Z"));
     CHECK(found.notes.value(0).contains("the disk holding the program stopped answering"));
+    // A game is not a PGN program.
+    healthy["incidents"] = QJsonArray{QJsonObject{{"utc", "2026-12-06T03:28:52Z"}, {"source", "Application Error"}, {"id", 1000},
+                                                  {"detail", "ForzaHorizon5.exe | ntdll.dll | c0000005 | C:\\PGN-Horizon.exe"}}};
+    CHECK(findings(healthy, {}).notes.isEmpty());
+    for (const auto* name : {"PGN-Horizon.exe", "pgn-horizon", "pgn-light-worker.exe", "PGN-Core.exe", "pgn-continuous-gpu.exe",
+                             "horizon-updater.exe", "prime-gap-worker-sm120-k12.exe"}) CHECK(pgnProgram(name));
+    for (const auto* name : {"ForzaHorizon5.exe", "HorizonZeroDawn.exe", "horizon.exe", "pgn-horizon.exe.bak", "xpgn-horizon.exe",
+                             "pgnviewer.exe", "core.exe", ""}) CHECK(!pgnProgram(name));
 
     // Turned off by the user, or stopped by itself.
     auto control = sample.value("mining_control").toObject();
@@ -649,6 +814,13 @@ void summaries()
         {"d", QJsonObject{{"event", "exited"}, {"code", 3}, {"crashed", false}, {"stderr", "Traceback\nImportError: x"}}}};
     found = findings(off, {pressed, exited});
     CHECK(found.problems.value(0).contains("stopped by itself at 2026-12-06 15:10 UTC (exit code 3). Its last line: ImportError: x."));
+    // Windows ends the program with an error code when OFF stops it.
+    auto stopped = exited;
+    auto detail = stopped.value("d").toObject();
+    detail["asked_to_stop"] = true;
+    stopped["d"] = detail;
+    found = findings(off, {pressed, stopped});
+    CHECK(found.problems.isEmpty() && found.notes.value(0).contains("Mining is OFF since 2026-12-06 15:00 UTC"));
     // An empty report must not invent anything.
     CHECK(findings({}, {}).problems.isEmpty());
 }
@@ -700,6 +872,53 @@ void minerFolder()
     CHECK(failure.value("where").toArray().at(0) == "light_work_client.py:46 _exchange_at");
     CHECK(result.identity.requests == QStringList{request} && result.identity.script.startsWith("0014"));
     CHECK(!minerInventory(folder.filePath("absent"), 0).description.value("available").toBool());
+
+    // Every minute: names and dates only, whatever the files hold.
+    const auto list = [&] { return minerListing(folder.path(), QDateTime::currentMSecsSinceEpoch()); };
+    const auto listing = list();
+    QStringList names;
+    for (const auto& value : listing.value("report_files").toArray()) {
+        const auto entry = value.toObject();
+        names.append(entry.value("file").toString());
+        CHECK(entry.size() == 2 && QDateTime::fromString(entry.value("changed").toString(), Qt::ISODate).isValid());
+    }
+    names.sort();
+    CHECK(names == QStringList{"ababababab.json", "efefefefef.json"});
+    CHECK(listing.value("audits_to_deliver").toInt() == 1 && !json(listing).contains("SECRET") && !json(listing).contains("271"));
+    CHECK(listing.value("last_failure").toObject().value("type") == "_RetryableWorkResponse");
+    CHECK(!minerListing(folder.filePath("absent"), 0).value("available").toBool());
+#ifdef Q_OS_WIN
+    {
+        // A file that cannot be opened is listed all the same.
+        const auto path = state.filePath("compact-audits/" + request + ".json");
+        const auto native = QDir::toNativeSeparators(path).toStdWString();
+        const auto locked = CreateFileW(native.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        CHECK(locked != INVALID_HANDLE_VALUE);
+        CHECK(list().value("report_files").toArray().size() == 2);
+        CloseHandle(locked);
+        // The miner replaces its file meanwhile: an open file would refuse it, and stop the miner.
+        std::atomic<bool> stop{false};
+        std::atomic<int> lists{0};
+        std::thread reader([&] {
+            while (!stop) {
+                minerListing(folder.path(), 0);
+                ++lists;
+            }
+        });
+        const auto fresh = state.filePath("compact-audits/new.tmp");
+        const auto freshNative = QDir::toNativeSeparators(fresh).toStdWString();
+        while (lists == 0) std::this_thread::yield();
+        int refusedReplacements = 0;
+        for (int index = 0; index < 300; ++index) {
+            CHECK(save(fresh, "{}"));
+            refusedReplacements += !MoveFileExW(freshNative.c_str(), native.c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
+        stop = true;
+        reader.join();
+        CHECK(refusedReplacements == 0 && lists > 1);
+        CHECK(save(path, QJsonDocument(report).toJson()));
+    }
+#endif
 
     // The network's own view of these reports.
     const QJsonObject mine{{"request", request}, {"ticket_number", "271"}, {"state", "submitted_pending_audits"}, {"miner_script", "x"}};

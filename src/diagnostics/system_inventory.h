@@ -7,6 +7,9 @@
 
 namespace pgn::diagnostics {
 
+// Exactly the name of a program that PGN installs, with or without ".exe".
+bool pgnProgram(const QString& fileName);
+
 // Memory currently used by this process, zero when unknown.
 qint64 ownMemoryBytes();
 

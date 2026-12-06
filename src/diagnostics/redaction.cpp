@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QSysInfo>
 
+#include <algorithm>
 #include <functional>
 
 namespace pgn::diagnostics {
@@ -24,20 +25,35 @@ QString replaced(const QString& text, const QRegularExpression& pattern,
         result += replacement(match);
         end = match.capturedEnd();
     }
-    return end == 0 ? text : result + QStringView(text).mid(end);
+    if (end == 0) return text;
+    result += QStringView(text).mid(end);
+    return result;
 }
 
-// Telling a key from an ordinary word or path needs mixed characters.
+// Telling a key from an ordinary word or path needs mixed characters, with few
+// separators or with constant changes between letters, capitals and digits.
 bool looksEncoded(const QString& run)
 {
-    int lower = 0, upper = 0, digits = 0, separators = 0;
+    static const QRegularExpression device("\\A(?:[A-Za-z]{2,8}-)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\z", ignoreCase);
+    if (device.match(run).hasMatch()) return false;
+    int lower = 0, upper = 0, digits = 0, separators = 0, changes = 0, previous = 0;
     for (const auto character : run) {
-        if (character.isLower()) ++lower;
-        else if (character.isUpper()) ++upper;
-        else if (character.isDigit()) ++digits;
+        int kind = 0;
+        if (character.isLower()) kind = 1, ++lower;
+        else if (character.isUpper()) kind = 2, ++upper;
+        else if (character.isDigit()) kind = 3, ++digits;
         else if (character == '/' || character == '-' || character == '_') ++separators;
+        if (kind && previous && kind != previous) ++changes;
+        previous = kind;
     }
-    return lower && upper && digits && separators * 12 <= run.size();
+    return lower && upper && digits && (separators * 12 <= run.size() || changes * 3 >= run.size());
+}
+
+// The portable profile: whoever has this code can sign as that person.
+QString withoutProfileCodes(QString text)
+{
+    static const QRegularExpression code("PGN-PROFILE-\\d+-[A-Za-z0-9+/=_-]*", ignoreCase);
+    return text.replace(code, "<profile code removed>");
 }
 
 QString withoutSecrets(QString text)
@@ -57,15 +73,16 @@ QString withoutSecrets(QString text)
     static const QRegularExpression option(
         "(--?(?:rpcpassword|rpcauth|rpcuser|walletpassphrase|password|token|secret|privkey|cookie))[ =]+\\S+", ignoreCase);
     static const QRegularExpression base58("(?<![A-Za-z0-9+/])[1-9A-HJ-NP-Za-km-z]{50,120}(?![A-Za-z0-9+/])");
-    static const QRegularExpression encoded("(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{60,}={0,2}");
-    static const QRegularExpression hexadecimal("(?<![A-Za-z0-9])[0-9a-fA-F]{33,}(?![A-Za-z0-9])");
+    static const QRegularExpression encoded("(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{40,}={0,2}");
+    static const QRegularExpression hexadecimal("(?<![A-Za-z0-9])(0x)?([0-9a-f]{32,})(?![A-Za-z0-9])", ignoreCase);
     static const QRegularExpression bech32(
-        "\\b([a-z]{2,8}1)([qpzry9x8gf2tvdw0s3jn54khce6mua7l]{20,90})\\b");
+        "\\b([a-z]{2,8}1)([qpzry9x8gf2tvdw0s3jn54khce6mua7l]{20,90})\\b", ignoreCase);
     // A recovery phrase is at least twelve short words in a row. Common words
     // that never belong to one keep ordinary sentences readable.
     static const QRegularExpression phrase(
         "(?<![\\w])(?:(?!(?:the|for|and|was|not|are|from|has|with|its|but|after)\\b)[a-z]{3,8}[ ,]+){11,}[a-z]{3,8}\\b");
 
+    text = withoutProfileCodes(std::move(text));
     text.replace(pem, "<key removed>");
     text.replace(coreCookie, "<cookie removed>");
     text.replace(urlLogin, "\\1<login removed>@");
@@ -75,8 +92,9 @@ QString withoutSecrets(QString text)
     text.replace(named, "\\1 <removed>");
     text.replace(phrase, "<words removed>");
     text = replaced(text, hexadecimal, [](const Match& match) {
-        const auto run = match.captured();
-        return run.size() > 64 ? QStringLiteral("<data removed>") : run.left(10) + QChar(0x2026);
+        // The beginning is enough to match a block or a report between two files.
+        const auto run = match.captured(2);
+        return run.size() > 64 ? QStringLiteral("<data removed>") : match.captured(1) + run.left(10) + QChar(0x2026);
     });
     text = replaced(text, bech32, [](const Match& match) {
         return match.captured(1) + match.captured(2).left(5) + QChar(0x2026) + match.captured(2).right(4);
@@ -96,7 +114,10 @@ Redactor::Redactor(const QStringList& localNames)
     static const QStringList generic{"user", "users", "admin", "administrator", "owner", "guest", "public", "default",
                                      "miner", "mining", "horizon", "pgn", "core", "gpu", "cpu", "light", "worker",
                                      "node", "test", "system", "local", "root", "home", "desktop", "windows", "laptop"};
-    for (const auto& name : localNames) {
+    auto sorted = localNames;
+    // "Jean Dupont" before "Jean".
+    std::stable_sort(sorted.begin(), sorted.end(), [](const QString& a, const QString& b) { return a.size() > b.size(); });
+    for (const auto& name : sorted) {
         if (name.size() < 3 || generic.contains(name, Qt::CaseInsensitive)) continue;
         // The first label of a domain is a configured node, not a person.
         names_.append(QRegularExpression("(?<![\\w.-])" + QRegularExpression::escape(name) +
@@ -124,10 +145,12 @@ QString Redactor::address(const QString& text) const
 
 QString Redactor::people(QString text) const
 {
+    // An account name may hold spaces and nothing marks its end when it closes
+    // the path: hide up to the first character that cannot belong to it.
     static const QRegularExpression profile(
         "([a-z]:[\\\\/]+(?:users|documents and settings)[\\\\/]+)"
-        "(?:[^\\\\/\"'\\r\\n<>|:*?]{1,64}(?=[\\\\/])|[^\\\\/\"'\\s<>|:*?]+)", ignoreCase);
-    static const QRegularExpression home("((?<![\\w.])/(?:home|Users)/)[^/\\s\"'<>|:*?]+");
+        "(?:(?:<name>|[^\\\\/\"\\r\\n<>|:*?]){1,64}(?=[\\\\/])|(?:<name>|[^\\\\/\"'\\r\\n<>|:*?,;()\\[\\]{}=])+)", ignoreCase);
+    static const QRegularExpression home("((?<![\\w.])/(?:home|Users)/)(?:<name>|[^/\\s\"'<>|:*?])+");
     static const QRegularExpression share("(?<![\\w:\\\\])(\\\\\\\\{1,3})[A-Za-z0-9_.-]+(?=\\\\)");
     static const QRegularExpression mail("[A-Za-z0-9._%+-]+@(?=[A-Za-z0-9-]+\\.)[A-Za-z0-9.-]+");
     static const QRegularExpression mac("(?<![\\w:-])(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}(?![\\w:-])", ignoreCase);
@@ -135,16 +158,17 @@ QString Redactor::people(QString text) const
                                          ignoreCase);
     static const QRegularExpression ipv4("(?<![\\w.])(?:\\d{1,3}\\.){3}\\d{1,3}(?![\\w]|\\.\\d)");
 
+    text = withoutProfileCodes(std::move(text));
+    text.replace(mail, "<mail>");
+    // Before the paths: the rules below would cut a name in two and leave the rest visible.
+    for (const auto& name : names_) text.replace(name, "<name>");
     text.replace(profile, "\\1<user>");
     text.replace(home, "\\1<user>");
     text.replace(share, "\\1<computer>");
-    text.replace(mail, "<mail>");
     text.replace(mac, "<mac>");
     const auto hide = [this](const Match& match) { return address(match.captured()); };
     text = replaced(text, ipv6, hide);
-    text = replaced(text, ipv4, hide);
-    for (const auto& name : names_) text.replace(name, "<name>");
-    return text;
+    return replaced(text, ipv4, hide);
 }
 
 QString Redactor::text(QString value) const

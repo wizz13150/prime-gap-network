@@ -8,7 +8,6 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QStorageInfo>
-#include <QTimeZone>
 #include <QUuid>
 
 #include <algorithm>
@@ -29,7 +28,7 @@ constexpr qint64 tailBytes = 16 * 1024;
 
 QString utc(qint64 ms)
 {
-    return QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::UTC).toString(Qt::ISODateWithMs);
+    return QDateTime::fromMSecsSinceEpoch(ms).toUTC().toString(Qt::ISODateWithMs);
 }
 
 bool plainFile(const QFileInfo& file)

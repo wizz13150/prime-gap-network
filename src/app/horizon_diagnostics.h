@@ -196,7 +196,8 @@ private:
         QJsonObject miner, update;
     };
 
-    // Free space, the miner's own folder and the last update; off the interface thread.
+    // Free space, the names and dates in the miner's folder and the last update; off the
+    // interface thread. Its reports stay closed here: an open file can stop the miner.
     void lookAtDisk()
     {
         looking_ = true;
@@ -216,7 +217,7 @@ private:
         });
         watcher->setFuture(QtConcurrent::run([path = dataRoot_, miner = sources_.minerState, genesis = sources_.genesis] {
             DiskView view{QStorageInfo(path).bytesAvailable(),
-                          diagnostics::minerInventory(miner, QDateTime::currentMSecsSinceEpoch()).description, {}};
+                          diagnostics::minerListing(miner, QDateTime::currentMSecsSinceEpoch()), {}};
             // Routine checks every few minutes are not news; everything else is.
             for (const auto& value : update::componentUpdateDiagnosticHistory(genesis)) {
                 const auto event = value.toObject();

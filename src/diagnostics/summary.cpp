@@ -1,8 +1,9 @@
 #include "diagnostics/summary.h"
+#include "diagnostics/system_inventory.h"
 
 #include <QDateTime>
 #include <QJsonDocument>
-#include <QTimeZone>
+#include <QRegularExpression>
 
 #include <algorithm>
 
@@ -19,7 +20,7 @@ qint64 timeOf(const QJsonValue& value)
 
 QString clock(qint64 ms)
 {
-    return QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::UTC).toString("yyyy-MM-dd HH:mm 'UTC'");
+    return QDateTime::fromMSecsSinceEpoch(ms).toUTC().toString("yyyy-MM-dd HH:mm 'UTC'");
 }
 
 QString duration(qint64 ms)
@@ -35,6 +36,12 @@ QString sentence(QString text)
 {
     text = text.trimmed();
     return text.isEmpty() || text.endsWith('.') ? text : text + '.';
+}
+
+QString startedSentence(QString text)
+{
+    if (!text.isEmpty()) text[0] = text[0].toUpper();
+    return text;
 }
 
 class Reader {
@@ -108,46 +115,149 @@ private:
         return QStringLiteral("%1 (%2)").arg(node.value("host").toString(), node.value("node").toString());
     }
 
-    static QString nodeTrouble(const QJsonObject& node)
+    // Who can do something about it differs: only an error of the node itself
+    // allows telling a tester that this computer is not the cause.
+    enum class Cause { None, Node, Version, OtherServer, Certificate, NameNotFound, Unreachable };
+    struct Trouble {
+        Cause cause = Cause::None;
+        QString text;
+    };
+
+    static Trouble nodeTrouble(const QJsonObject& node)
     {
-        if (node.value("identity_matches") == QJsonValue(false)) return "is not the configured server (different key)";
-        const auto certificate = node.value("certificate").toObject();
-        if (certificate.value("valid_now") == QJsonValue(false)) return "has an expired security certificate";
+        if (node.value("identity_matches") == QJsonValue(false))
+            return {Cause::OtherServer, "is not the configured server (different key)"};
+        const auto refusals = node.value("certificate_errors").toArray();
+        if (!refusals.isEmpty() || node.value("certificate").toObject().value("valid_now") == QJsonValue(false))
+            return {Cause::Certificate, QStringLiteral("has a security certificate that this computer does not accept (%1)")
+                                            .arg(refusals.isEmpty() ? "not valid at the date of this computer" : refusals.first().toString())};
         if (!node.value("ok").toBool()) {
             const auto http = node.value("http_status").toInt();
             const auto reason = node.value("node_error").toString();
-            if (http) return QStringLiteral("answers HTTP %1%2").arg(http).arg(reason.isEmpty() ? QString{} : " (" + reason + ")");
-            return QStringLiteral("cannot be reached (%1)").arg(node.value("error").toString());
+            const auto error = node.value("error").toString();
+            if (http == 200) return {Cause::Version, "gives an unexpected answer"};
+            if (http) return {http >= 500 || http == 429 ? Cause::Node : Cause::Version,
+                              QStringLiteral("answers HTTP %1%2").arg(http).arg(reason.isEmpty() ? QString{} : " (" + reason + ")")};
+            return {error.startsWith("name not found") ? Cause::NameNotFound : Cause::Unreachable,
+                    QStringLiteral("cannot be reached (%1)").arg(error)};
         }
-        if (node.value("same_network") == QJsonValue(false)) return "belongs to another network";
-        if (node.value("ready") == QJsonValue(false)) return "is still synchronising";
-        if (node.value("work_issuer_ready") == QJsonValue(false)) return "cannot issue tickets at the moment";
+        if (node.value("same_network") == QJsonValue(false)) return {Cause::Version, "belongs to another network"};
+        if (node.value("ready") == QJsonValue(false)) return {Cause::Node, "is still synchronising"};
+        if (node.value("work_issuer_ready") == QJsonValue(false)) return {Cause::Node, "cannot issue tickets at the moment"};
         return {};
     }
 
-    // Why no work arrives, according to the fresh test of the nodes.
-    QString nodeVerdict() const
+    // Two blocks at the same height: the nodes do not follow the same chain.
+    QString fork() const
     {
-        if (nodes.isEmpty()) return "The nodes were not tested, so the cause is not known.";
+        const auto follows = [](const QJsonObject& node) {
+            return node.value("ok").toBool() && node.value("same_network") != QJsonValue(false) &&
+                   node.value("height").toInteger(-1) >= 0 && !node.value("head").toString().isEmpty();
+        };
+        for (qsizetype first = 0; first < nodes.size(); ++first) {
+            for (qsizetype second = first + 1; second < nodes.size(); ++second) {
+                const auto a = nodes[first].toObject(), b = nodes[second].toObject();
+                if (!follows(a) || !follows(b) || a.value("height").toInteger() != b.value("height").toInteger() ||
+                    a.value("head").toString() == b.value("head").toString()) continue;
+                return QStringLiteral("The nodes are on different chains (fork): at height %1, node %2 has block %3 and node %4 has block %5.")
+                    .arg(QString::number(a.value("height").toInteger()), nodeName(a), a.value("head").toString(), nodeName(b),
+                         b.value("head").toString());
+            }
+        }
+        return {};
+    }
+
+    // What the miner itself says about its requests for work. The status of a
+    // node can be fine while that node refuses every ticket.
+    struct Refusal {
+        bool seen = false;
+        int http = 0;
+        QString node, request;
+    };
+
+    Refusal refusal() const
+    {
+        static const QRegularExpression answer("\\bHTTP (4\\d\\d|5\\d\\d)\\b");
+        Refusal result;
+        const auto failure = miner.value("last_failure").toObject();
+        const auto at = timeOf(failure.value("recorded"));
+        if (at && at >= started && now - at < 15 * minute) {
+            const auto request = failure.value("node_request").toObject();
+            const auto http = request.value("http_status").toInt();
+            static const QStringList declined{"_RetryableWorkResponse", "WorkNotAssigned", "WorkPlanInactive"};
+            if (http >= 400 || declined.contains(failure.value("type").toString()))
+                result = {true, http >= 400 ? http : 0, request.value("node").toString(), request.value("request").toString()};
+        }
+        for (const auto& text : {minerMessage(), ticket.value("network_notice").toString()}) {
+            const auto match = answer.match(text);
+            if (!match.hasMatch() || result.http) continue;
+            result.seen = true;
+            result.http = match.captured(1).toInt();
+        }
+        return result;
+    }
+
+    // Why no work arrives, according to the miner and to the fresh test of the nodes.
+    QString nodeVerdict(const Refusal& refused)
+    {
+        explained = true;
+        QString refusalText;
+        if (refused.seen) {
+            refusalText = QStringLiteral("%1 refuses the miner's requests for work")
+                              .arg(refused.node.isEmpty() ? QString("a node") : "node " + refused.node);
+            QStringList details;
+            if (refused.http) details << QStringLiteral("HTTP %1").arg(refused.http);
+            if (!refused.request.isEmpty()) details << refused.request;
+            if (!details.isEmpty()) refusalText += " (" + details.join(", ") + ')';
+            refusalText += refused.http >= 400 && refused.http < 500 && refused.http != 429
+                ? ". Check that Horizon is up to date, then send this report."
+                : ". The problem is the issuing of tickets by the node: there is nothing to change on this computer.";
+        }
+        const auto split = fork();
+        if (!split.isEmpty()) return refusalText.isEmpty() ? split : split + " The miner also says that " + refusalText;
+        if (nodes.isEmpty())
+            return refusalText.isEmpty() ? QString("The nodes were not tested, so the cause is not known.")
+                                         : "The miner says that " + refusalText;
         QStringList troubles, healthy;
-        bool reached = false, serverSide = true;
+        QList<Cause> causes;
         for (const auto& value : nodes) {
             const auto node = value.toObject();
-            reached |= node.value("ok").toBool() || node.contains("http_status");
             const auto trouble = nodeTrouble(node);
-            serverSide &= node.contains("http_status") && node.value("identity_matches") != QJsonValue(false);
-            if (trouble.isEmpty()) healthy.append(nodeName(node));
-            else troubles.append("node " + nodeName(node) + ' ' + trouble);
+            if (trouble.cause == Cause::None) {
+                healthy.append(nodeName(node));
+                continue;
+            }
+            troubles.append("node " + nodeName(node) + ' ' + trouble.text);
+            causes.append(trouble.cause);
         }
-        if (!reached) return "No node answers: check the Internet connection. " + sentence(troubles.join("; "));
-        if (healthy.isEmpty())
-            return "No node can give work right now: " + sentence(troubles.join("; ")) +
-                   (serverSide ? " This is on the network side: there is nothing to change on this computer." : "");
+        const auto only = [&causes](std::initializer_list<Cause> wanted) {
+            return std::all_of(causes.cbegin(), causes.cend(), [&](Cause cause) {
+                return std::find(wanted.begin(), wanted.end(), cause) != wanted.end();
+            });
+        };
+        if (healthy.isEmpty()) {
+            if (only({Cause::NameNotFound}))
+                return "No node can be found by its name: check the Internet connection. " + sentence(troubles.join("; "));
+            if (only({Cause::NameNotFound, Cause::Unreachable})) {
+                const bool online = sample.value("network").toObject().value("peers").toInt() > 0;
+                return "No node answers. " + sentence(troubles.join("; ")) +
+                       (online ? " PGN Core is connected to other computers, so the Internet connection works: the node itself seems stopped."
+                               : " Either the node is stopped, or this computer is offline: opening any web page tells which.");
+            }
+            auto text = "No node can give work right now: " + sentence(troubles.join("; "));
+            if (only({Cause::Node})) text += " This is on the network side: there is nothing to change on this computer.";
+            if (causes.contains(Cause::Certificate)) text += " Check the date and time of this computer.";
+            if (causes.contains(Cause::Version)) text += " Check that Horizon is up to date: this version may not match the network.";
+            return text;
+        }
+        const auto status = healthy.size() == 1 ? "node " + healthy.first() + " answers its status"
+                                                : "nodes " + healthy.join(", ") + " answer their status";
+        if (!refusalText.isEmpty())
+            return (troubles.isEmpty() ? QString{} : sentence(troubles.join("; ")) + ' ') + status + ", but " + refusalText;
         if (!troubles.isEmpty())
-            return QStringLiteral("%1; %2 looks fine. The miner may be waiting for the node that has a problem.")
-                .arg(troubles.join("; "), healthy.join(", "));
-        return "The nodes answer normally, so the miner itself seems stuck or is waiting for its turn. "
-               "Try turning mining OFF then ON.";
+            return QStringLiteral("%1; %2 (ticket issuing not tested). The miner may be waiting for the node that has a problem.")
+                .arg(troubles.join("; "), status);
+        return status + ", but the issuing of tickets was not tested: the cause is not known.";
     }
 
     void mining()
@@ -162,7 +272,8 @@ private:
         const auto exitDetail = exit.value("d").toObject();
         const bool failedExit = exitDetail.value("code").toInt() != 0 || exitDetail.value("crashed").toBool();
         if (!requested) {
-            if (failedExit && timeOf(exit.value("t")) > timeOf(request.value("t"))) {
+            // A program that ends badly after OFF was pressed did not stop by itself.
+            if (failedExit && !exitDetail.value("asked_to_stop").toBool() && timeOf(exit.value("t")) > timeOf(request.value("t"))) {
                 auto text = QStringLiteral("The mining program stopped by itself at %1 (%2 %3).")
                     .arg(clock(timeOf(exit.value("t"))), exitDetail.value("crashed").toBool() ? "crash" : "exit code")
                     .arg(exitDetail.value("code").toInt());
@@ -181,14 +292,23 @@ private:
         const bool searching = phase == "Searching";
         if (searching && (gpuLoad < 0 || gpuLoad >= 5)) return;
 
-        const auto since = idleSince();
+        const auto refused = refusal();
+        const bool busy = gpuLoad >= 20;
+        if (busy && !refused.seen) {
+            note(QStringLiteral("The GPU is busy (%1 %) while Horizon shows: %2. The display may be late, or another program is using the GPU.")
+                     .arg(qRound(gpuLoad)).arg(phase.isEmpty() ? QString("no work") : phase));
+            return;
+        }
+        const auto since = busy ? 0 : idleSince();
         if (since && now > since && now - since < minute) {
-            note("The GPU became idle " + duration(now - since) + " ago. This is normal between two pieces of work.");
+            note("The last work ended " + duration(now - since) + " ago. A short pause is normal between two pieces of work.");
             return;
         }
         QString text = "Mining is ON but ";
-        if (gpuLoad >= 0 && gpuLoad < 5) text += QStringLiteral("the GPU is idle (%1 %)").arg(qRound(gpuLoad));
-        else text += "no work is being computed";
+        if (busy) text += QStringLiteral("the miner receives no work (the GPU is busy at %1 %, maybe with another program)").arg(qRound(gpuLoad));
+        else if (gpuLoad >= 5) text += QStringLiteral("the GPU is almost idle (%1 %)").arg(qRound(gpuLoad));
+        else if (gpuLoad >= 0) text += QStringLiteral("the GPU is idle (%1 %)").arg(qRound(gpuLoad));
+        else text += "Horizon shows no work being computed";
         if (since && now > since) text += " for " + duration(now - since);
         text += ". ";
         const auto number = ticket.value("ticket_number").toString();
@@ -201,7 +321,7 @@ private:
         else if (!phase.isEmpty()) text += QStringLiteral("State shown: %1. ").arg(phase);
         const auto message = minerMessage();
         if (!message.isEmpty()) text += "The miner says: " + sentence(message) + ' ';
-        problem(text + nodeVerdict());
+        problem(text + startedSentence(nodeVerdict(refused)));
     }
 
     void minerErrors()
@@ -232,6 +352,8 @@ private:
 
     void chain()
     {
+        const auto split = fork();
+        if (!split.isEmpty() && !explained) problem(split);
         qint64 highest = -1;
         QList<qint64> offsets;
         for (const auto& value : nodes) highest = qMax(highest, value.toObject().value("height").toInteger(-1));
@@ -239,7 +361,7 @@ private:
             const auto node = value.toObject();
             const auto trouble = nodeTrouble(node);
             // While nothing is computed, the main finding already says it.
-            if (!trouble.isEmpty() && (!requested || phase == "Searching")) note("Node " + nodeName(node) + ' ' + trouble + '.');
+            if (trouble.cause != Cause::None && !explained) note("Node " + nodeName(node) + ' ' + trouble.text + '.');
             const auto height = node.value("height").toInteger(-1);
             if (height >= 0 && highest - height > 2)
                 note(QStringLiteral("Node %1 is %2 blocks behind the others.").arg(nodeName(node)).arg(highest - height));
@@ -294,7 +416,8 @@ private:
             lostDisk |= detail.contains("c0000006") || detail.contains("0xc000026e");
             if (source == "Display" || source == "nvlddmkm") {
                 if (!drivers++) lastDriver = incident.value("utc").toString();
-            } else if (source == "Application Error" && incident.value("id").toInt() == 1000) {
+            } else if (source == "Application Error" && incident.value("id").toInt() == 1000 &&
+                       pgnProgram(detail.section(" | ", 0, 0))) {
                 if (!crashes++) lastCrash = detail.section(" | ", 0, 0) + " at " + incident.value("utc").toString();
             }
         }
@@ -348,6 +471,7 @@ private:
     }
 
     Findings result;
+    bool explained = false;  // The main finding already describes the nodes.
 };
 
 QString eventLine(const QJsonObject& event)
@@ -422,7 +546,8 @@ QString summaryText(const QJsonObject& report, const QJsonArray& history)
         else {
             facts << QStringLiteral("answers in %1 ms").arg(node.value("latency_ms").toInteger())
                   << QStringLiteral("height %1").arg(node.value("height").toInteger());
-            if (node.contains("work_issuer_ready")) facts << (node.value("work_issuer_ready").toBool() ? "issues tickets" : "NOT issuing tickets");
+            if (node.contains("work_issuer_ready"))
+                facts << (node.value("work_issuer_ready").toBool() ? "says it can issue tickets (not tested)" : "says it CANNOT issue tickets");
         }
         lines << QStringLiteral("  Node %1 (%2): %3").arg(node.value("host").toString(), node.value("node").toString(), facts.join(", "));
         for (const auto& entry : node.value("own_reports").toArray()) {

@@ -9,7 +9,7 @@ namespace pgn::social {
 class AutomaticPublicName final:public QObject {
  PublicDisplayRpc rpc_;Identity identity_;NameLinkFlow flow_;NameLinkPacketStore store_;
  QElapsedTimer clock_;QString address_,native_,settled_,publicProfileName_;QByteArray saved_;
- bool busy_{},queued_{};qint64 nextAttempt_{};quint64 attempt_{};
+ bool busy_{},queued_{},nameRequired_{};qint64 nextAttempt_{};quint64 attempt_{};
  void finish(QString state,QString detail={}){
   busy_=false;nextAttempt_=clock_.elapsed()+60000;
   if(changed)changed(std::move(state),std::move(detail));
@@ -24,7 +24,12 @@ class AutomaticPublicName final:public QObject {
     if(flow_.prepared().displayName.isEmpty()){finish("unavailable","The configured mining account has no verified public name.");return;}
     if(phase==NameLinkPhase::NeedsNativeConsent)flow_.sign(NameLinkSide::Native,true);
     else if(phase==NameLinkPhase::ReadyForSocialConsent)flow_.sign(NameLinkSide::Social,true);
-    else flow_.submit(true);
+    else{
+     // The date of the saved packet is also the date of its last submission.
+     const auto error=store_.save(flow_.packet(),flow_.intent().nameOpening);
+     if(!error.isEmpty()){finish("unavailable",error);return;}
+     flow_.submit(true);
+    }
     break;
    case NameLinkPhase::VerifiedLocal:case NameLinkPhase::Included:
     settled_=address_;finish("active");break;
@@ -57,15 +62,25 @@ class AutomaticPublicName final:public QObject {
     weak->settled_=weak->address_;weak->finish(row["state"]=="linked"?QString("existing"):QString("withdrawn"));return;
    }
    if(row["state"]!="unlinked"){weak->finish("unavailable","The existing association is preserved.");return;}
+   if(weak->nameRequired_&&weak->publicProfileName_.isEmpty()){
+    weak->finish("unnamed");weak->nextAttempt_=weak->clock_.elapsed()+600000;return;
+   }
    QByteArray saved;QJsonObject opening;
    const auto invalid=weak->store_.load(saved,&opening);
    if(!invalid.isEmpty()){weak->finish("unavailable",invalid);return;}
    if(!saved.isEmpty()){
     NameLinkPacket packet;const auto error=decodeNameLinkPacket(saved,weak->identity_.genesis,packet);
     if(!error.isEmpty()||packet.action!="bind"||packet.socialScript!=weak->identity_.subject||packet.nativeScript!=weak->native_||packet.previous!=QString(64,'0')){weak->finish("unavailable","A different saved name association is preserved.");return;}
-    if((!weak->publicProfileName_.isEmpty()&&opening.isEmpty())||
-       (!opening.isEmpty()&&nameOpeningLabel(packet.statement,opening)!=weak->publicProfileName_)){
-     weak->finish("unavailable","The saved association belongs to another public profile.");return;
+    const auto name=opening.isEmpty()?QString{}:nameOpeningLabel(packet.statement,opening);
+    if(name!=weak->publicProfileName_){
+     if(weak->publicProfileName_.isEmpty()){weak->finish("unavailable","The saved association belongs to another public profile.");return;}
+     // The network has accepted nothing, so another name may replace this one. Two accepted
+     // packets would be a lasting conflict: leave the last submission time to show up first.
+     const bool complete=!packet.certificate["social_proof"].toString().isEmpty()&&!packet.certificate["operator_proof"].toString().isEmpty();
+     const auto wait=complete?weak->replaceAfterMs-weak->store_.savedMsAgo():0;
+     if(wait>0){weak->finish("checking");weak->nextAttempt_=weak->clock_.elapsed()+wait;return;}
+     saved.clear();
+     opening=newNameOpening(weak->publicProfileName_);
     }
    }else if(!weak->publicProfileName_.isEmpty()){
     opening=newNameOpening(weak->publicProfileName_);
@@ -77,10 +92,13 @@ class AutomaticPublicName final:public QObject {
  }
 public:
  std::function<void(QString,QString)> changed;
+ qint64 replaceAfterMs{60000};
  AutomaticPublicName(PublicDisplayRpc rpc,NameLinkServices services,Identity identity,QString recovery,QObject* parent=nullptr):
   QObject(parent),rpc_(std::move(rpc)),identity_(std::move(identity)),flow_(std::move(services)),store_(std::move(recovery),identity_){
   clock_.start();flow_.changed=[this]{flowChanged();};
  }
+ // Only look at the network until the user has confirmed a name.
+ void requireName(){nameRequired_=true;}
  void setPublicProfileName(QString name){
   if(publicProfileName_==name)return;
   publicProfileName_=std::move(name);

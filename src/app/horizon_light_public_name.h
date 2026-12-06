@@ -49,6 +49,10 @@ public:
     }
 
 private:
+    // Core accepts any block of its active chain as anchor, but stops showing the
+    // name if that block is ever replaced. The newest ones are the likeliest to be.
+    static constexpr qint64 anchorDepth = 6;
+
     social::PublicDisplayRpc rpc_;
     Wallet wallet_;
     SignProfile profile_;
@@ -83,15 +87,48 @@ private:
         services.submit = [weak](social::NameLinkIntent intent, QByteArray source,
                                  std::function<void(QJsonObject, QString)> done) {
             if (!weak) return;
-            weak->resolver_.submit(std::move(source), [done](QJsonObject answer, QString error) {
-                if (error.isEmpty()) answer.insert("state", "verified_local");
-                done(std::move(answer), std::move(error));
-            }, intent.nameOpening);
+            social::NameLinkPacket packet;
+            const auto invalid = social::decodeNameLinkPacket(source, weak->identity_.genesis, packet);
+            if (!invalid.isEmpty()) { done({}, invalid); return; }
+            weak->whenFree(packet.id, [weak, source, opening = intent.nameOpening, done](QString refusal) {
+                if (!refusal.isEmpty()) { done({}, refusal); return; }
+                weak->resolver_.submit(source, [done](QJsonObject answer, QString error) {
+                    if (error.isEmpty()) answer.insert("state", "verified_local");
+                    done(std::move(answer), std::move(error));
+                }, opening);
+            });
         };
         automatic_ = new social::AutomaticPublicName(rpc, std::move(services), identity_, recovery_, this);
         automatic_->changed = [weak](QString state, QString detail) {
             if (weak && weak->changed) weak->changed(std::move(state), std::move(detail));
         };
+    }
+
+    // Calls back without a reason when the network holds no name for this profile,
+    // or only this very certificate. A second first certificate would be a conflict
+    // that Core never resolves.
+    void whenFree(const QString& certificate, std::function<void(QString)> done, int attempts = 20)
+    {
+        const QPointer<LightPublicName> weak(this);
+        rpc_("getsocialdisplaylinks", {QJsonValue(QJsonArray{identity_.subject})},
+             [weak, certificate, done, attempts](QJsonValue value, QString error) {
+            if (!weak) return;
+            const auto root = value.toObject();
+            if (error.isEmpty() && root["state"] == "loading" && attempts > 0) {
+                QTimer::singleShot(250, weak.data(), [weak, certificate, done, attempts] {
+                    if (weak) weak->whenFree(certificate, done, attempts - 1);
+                });
+                return;
+            }
+            const auto rows = root["results"].toArray();
+            const auto row = rows.isEmpty() ? QJsonObject{} : rows[0].toObject();
+            if (!error.isEmpty() || root["schema"] != "PGN_SOCIAL_CURRENT_DISPLAY_1" || root["genesis"] != weak->identity_.genesis ||
+                rows.size() != 1 || row["social_script"] != weak->identity_.subject || row["complete"] != true)
+                done(QStringLiteral("The Work service could not check this name."));
+            else if (row["state"] != "unlinked" && (certificate.isEmpty() || row["certificate_id"] != certificate))
+                done(QStringLiteral("This profile already has a name on the network."));
+            else done({});
+        });
     }
 
     void present(const social::NameLinkIntent& intent, const QByteArray& source, social::NameLinkPreparedReply done)
@@ -134,8 +171,11 @@ private:
                 return;
             }
             // Replace a saved consent only after its block left the active branch.
-            if (value.toString() == anchor) weak->present(intent, source, done);
-            else weak->create(intent, done);
+            if (value.toString() == anchor) { weak->present(intent, source, done); return; }
+            weak->whenFree({}, [weak, intent, done](QString refusal) {
+                if (refusal.isEmpty()) weak->create(intent, done);
+                else done({}, refusal);
+            });
         });
     }
 
@@ -157,16 +197,30 @@ private:
                 done({}, QStringLiteral("The Work service cannot publish names yet."));
                 return;
             }
-            QJsonObject statement{{"v", 2}, {"genesis", weak->identity_.genesis},
-                {"origin", "pgn-social://" + weak->identity_.genesis}, {"scope", "display_link_for_script_history"},
-                {"action", intent.action}, {"social_script", weak->identity_.subject},
-                {"operator_script", weak->script_}, {"operator_id", operatorId},
-                {"anchor_hash", root["bestblockhash"]}, {"anchor_height", height},
-                {"previous_link", intent.previousHead}, {"nonce", QString(64, '0')}};
-            statement.insert("nonce", social::nameOpeningNonce(statement, intent.nameOpening));
-            weak->present(intent, social::canonical(QJsonObject{{"statement", statement}, {"social_proof", ""},
-                {"operator_proof", ""}, {"authorizer_script", ""}, {"authorization_proof", ""}}), done);
+            // On a chain that short, the first block is the one that cannot change.
+            if (height <= anchorDepth) { weak->compose(intent, operatorId, 0, weak->identity_.genesis, done); return; }
+            weak->rpc_("getblockhash", {height - anchorDepth},
+                       [weak, intent, operatorId, done, anchored = height - anchorDepth](QJsonValue hash, QString error) {
+                if (!weak) return;
+                if (!error.isEmpty() || !social::hexField(hash.toString(), 64))
+                    done({}, QStringLiteral("The Work service could not check this name."));
+                else weak->compose(intent, operatorId, anchored, hash.toString(), done);
+            });
         });
+    }
+
+    void compose(const social::NameLinkIntent& intent, const QString& operatorId, qint64 height, const QString& anchor,
+                 const social::NameLinkPreparedReply& done)
+    {
+        QJsonObject statement{{"v", 2}, {"genesis", identity_.genesis},
+            {"origin", "pgn-social://" + identity_.genesis}, {"scope", "display_link_for_script_history"},
+            {"action", intent.action}, {"social_script", identity_.subject},
+            {"operator_script", script_}, {"operator_id", operatorId},
+            {"anchor_hash", anchor}, {"anchor_height", height},
+            {"previous_link", intent.previousHead}, {"nonce", QString(64, '0')}};
+        statement.insert("nonce", social::nameOpeningNonce(statement, intent.nameOpening));
+        present(intent, social::canonical(QJsonObject{{"statement", statement}, {"social_proof", ""},
+            {"operator_proof", ""}, {"authorizer_script", ""}, {"authorization_proof", ""}}), done);
     }
 
     void sign(social::NameLinkSide side, const QByteArray& challenge, Signed done)

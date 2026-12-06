@@ -168,7 +168,32 @@ QJsonArray recentTickets(const QDir& state, qint64 nowMs)
     return rows;
 }
 
+QJsonObject waitingFiles(const QDir& state, qint64 nowMs)
+{
+    QJsonObject files;
+    for (const auto* name : {"gold-pending-publication.json", "provisional-gold-ticket.json", "pause.request"}) {
+        const QFileInfo file(state.filePath(name));
+        if (plainFile(file)) files.insert(name, QJsonObject{{"age_min", ageMinutes(file, nowMs)}, {"bytes", file.size()}});
+    }
+    return files;
+}
+
 } // namespace
+
+QJsonObject minerListing(const QString& stateDirectory, qint64 nowMs)
+{
+    const QDir state(stateDirectory);
+    if (!state.exists()) return {{"available", false}};
+    QJsonArray reports;
+    for (const auto& file : newest(QDir(state.filePath("compact-audits")), {"*.json", "*.receipt"}))
+        reports.append(QJsonObject{{"file", file.completeBaseName().left(10) + '.' + file.suffix()},
+                                   {"changed", file.lastModified().toUTC().toString(Qt::ISODate)}});
+    QJsonObject result{{"available", true}, {"report_files", reports}, {"waiting_files", waitingFiles(state, nowMs)},
+                       {"audits_to_deliver", qint64(newest(QDir(state.filePath("compact-audit-answers")), {"*.json"}).size())}};
+    const auto failure = lastFailure(state, nowMs);
+    if (!failure.isEmpty()) result.insert("last_failure", failure);
+    return result;
+}
 
 MinerInventory minerInventory(const QString& stateDirectory, qint64 nowMs)
 {
@@ -194,12 +219,7 @@ MinerInventory minerInventory(const QString& stateDirectory, qint64 nowMs)
     }
     description.insert("audits_waiting_for_delivery", deliveries);
 
-    QJsonObject files;
-    for (const auto* name : {"gold-pending-publication.json", "provisional-gold-ticket.json", "pause.request"}) {
-        const QFileInfo file(state.filePath(name));
-        if (plainFile(file)) files.insert(name, QJsonObject{{"age_min", ageMinutes(file, nowMs)}, {"bytes", file.size()}});
-    }
-    description.insert("waiting_files", files);
+    description.insert("waiting_files", waitingFiles(state, nowMs));
     description.insert("followups", qint64(QDir(state.filePath("gold-followups")).entryList(QDir::Files).size()));
 
     QJsonArray cursors;

@@ -10,7 +10,6 @@
 #include <QStorageInfo>
 #include <QSysInfo>
 #include <QThread>
-#include <QTimeZone>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #include <psapi.h>
@@ -57,10 +56,11 @@ void readIncidents(const wchar_t* channel, const QString& query, bool onlyPgn, Q
         if (!EvtNext(handle, 1, &event, 1000, 0, &count)) break;
         const auto xml = eventXml(event);
         EvtClose(event);
-        if (onlyPgn && !xml.contains("pgn", Qt::CaseInsensitive) && !xml.contains("horizon", Qt::CaseInsensitive)) continue;
         QStringList details;
         for (auto matches = data.globalMatch(xml); matches.hasNext() && details.size() < 8;)
             details.append(matches.next().captured(1).simplified());
+        // The first detail is the program that failed.
+        if (onlyPgn && !pgnProgram(details.value(0))) continue;
         result.append(QJsonObject{{"utc", time.match(xml).captured(1).left(19) + "Z"}, {"source", provider.match(xml).captured(1)},
                                   {"id", identifier.match(xml).captured(1).toInt()}, {"detail", details.join(" | ").left(400)}});
     }
@@ -69,6 +69,16 @@ void readIncidents(const wchar_t* channel, const QString& query, bool onlyPgn, Q
 #endif
 
 } // namespace
+
+bool pgnProgram(const QString& fileName)
+{
+    static const QRegularExpression known(
+        "\\A(?:pgn-(?:horizon|core|light-worker|light-key-provider|light-payment-signer|paired-transport|gold-gateway|continuous-gpu|"
+        "native-gap-evidence|gap-evidence|count-proof|vanity-session|psp-tail-producer)|"
+        "horizon-(?:engine-host|updater|cpu-controller|cpu-inventory|cpu-shared68-worker)|"
+        "prime-gap-worker-sm\\d+-k\\d+|riecoind)(?:\\.exe)?\\z", QRegularExpression::CaseInsensitiveOption);
+    return known.match(fileName.trimmed()).hasMatch();
+}
 
 qint64 ownMemoryBytes()
 {
@@ -139,12 +149,11 @@ QJsonArray processInventory()
 #ifdef Q_OS_WIN
     const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE) return result;
-    static const QRegularExpression known("^(?:pgn|horizon|riecoin|frontier)", QRegularExpression::CaseInsensitiveOption);
     PROCESSENTRY32W entry{};
     entry.dwSize = sizeof(entry);
     for (BOOL more = Process32FirstW(snapshot, &entry); more && result.size() < 40; more = Process32NextW(snapshot, &entry)) {
         const auto name = QString::fromWCharArray(entry.szExeFile);
-        if (!known.match(name).hasMatch()) continue;
+        if (!pgnProgram(name)) continue;
         QJsonObject row{{"name", name}, {"pid", qint64(entry.th32ProcessID)}, {"parent", qint64(entry.th32ParentProcessID)}};
         const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
         if (process) {
@@ -153,7 +162,7 @@ QJsonArray processInventory()
             FILETIME created{}, ended{}, kernel{}, user{};
             if (GetProcessTimes(process, &created, &ended, &kernel, &user)) {
                 const auto ticks = (qint64(created.dwHighDateTime) << 32) | created.dwLowDateTime;
-                row.insert("started", QDateTime::fromMSecsSinceEpoch(ticks / 10000 - 11644473600000LL, QTimeZone::UTC)
+                row.insert("started", QDateTime::fromMSecsSinceEpoch(ticks / 10000 - 11644473600000LL).toUTC()
                                           .toString(Qt::ISODate));
             }
             CloseHandle(process);

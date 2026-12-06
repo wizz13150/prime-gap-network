@@ -62,6 +62,7 @@ public:
   resolver_.restoreChatNames();
   consent_.changed=[this]{if(view_)view_->refreshPublicNames();};
   automaticConsent_.changed=[this]{if(view_)view_->refreshPublicNames();};
+  automaticName_.requireName();
   automaticName_.changed=[this](QString state,QString error){if(view_){view_->setProperty("pgn_social_name_state",state);view_->setProperty("pgn_social_name_error",error);}};
   // Display-link events have their own stream, not the Chat history cursor.
   // Refresh the visible Chat only; this reads local Core, never whole history.

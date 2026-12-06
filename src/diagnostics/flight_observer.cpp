@@ -3,7 +3,6 @@
 
 #include <QDateTime>
 #include <QRegularExpression>
-#include <QTimeZone>
 
 namespace pgn::diagnostics {
 namespace {
@@ -30,7 +29,7 @@ double rateOf(const QJsonObject& ticket)
 
 QJsonValue utcOrNull(qint64 ms)
 {
-    return ms > 0 ? QJsonValue(QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::UTC).toString(Qt::ISODate)) : QJsonValue{};
+    return ms > 0 ? QJsonValue(QDateTime::fromMSecsSinceEpoch(ms).toUTC().toString(Qt::ISODate)) : QJsonValue{};
 }
 
 } // namespace
@@ -216,6 +215,8 @@ void FlightObserver::miner(const QString& event, const QJsonObject& detail, qint
 void FlightObserver::nodes(const QJsonArray& results)
 {
     qint64 lowest = -1, highest = -1;
+    QHash<qint64, QString> heads;
+    bool sameChain = true;
     for (const auto& value : results) {
         const auto node = value.toObject();
         auto state = picked(node, {"node", "host", "ok", "http_status", "error", "node_error", "ready", "work_issuer_ready",
@@ -227,26 +228,28 @@ void FlightObserver::nodes(const QJsonArray& results)
         if (height < 0) continue;
         lowest = lowest < 0 ? height : qMin(lowest, height);
         highest = qMax(highest, height);
+        const auto head = node.value("head").toString();
+        if (head.isEmpty() || node.value("same_network") == QJsonValue(false)) continue;
+        sameChain &= heads.value(height, head) == head;
+        heads.insert(height, head);
     }
     // One block apart is normal while a block travels.
-    if (highest >= 0) recorder_.transition("nodes_agree", {{"same_height", highest - lowest <= 1}});
+    if (highest >= 0) recorder_.transition("nodes_agree", {{"same_height", highest - lowest <= 1}, {"same_chain", sameChain}});
 }
 
-void FlightObserver::minerFolder(const QJsonObject& description)
+void FlightObserver::minerFolder(const QJsonObject& listing)
 {
     // Each failure overwrites the previous one in that folder: keep them all.
-    auto failure = description.value("last_failure").toObject();
+    auto failure = listing.value("last_failure").toObject();
     failure.remove("age_min");
     if (!failure.isEmpty()) recorder_.transition("miner_failure", failure);
     QJsonArray reports;
-    for (const auto& value : description.value("pending_reports").toArray()) {
+    for (const auto& value : listing.value("report_files").toArray()) {
         const auto row = value.toObject();
-        reports.append(QStringLiteral("ticket %1: %2, missing %3").arg(row.value("ticket").toString("?"), row.value("stage").toString(),
-                                                                       row.value("missing").toString("?")));
+        reports.append(row.value("file").toString() + " of " + row.value("changed").toString());
     }
-    recorder_.transition("miner_pending", {{"reports", reports},
-        {"audits_to_deliver", qint64(description.value("audits_waiting_for_delivery").toArray().size())},
-        {"waiting_files", QJsonArray::fromStringList(description.value("waiting_files").toObject().keys())}});
+    recorder_.transition("miner_pending", {{"reports", reports}, {"audits_to_deliver", listing.value("audits_to_deliver")},
+        {"waiting_files", QJsonArray::fromStringList(listing.value("waiting_files").toObject().keys())}});
 }
 
 QJsonObject FlightObserver::snapshot(qint64 nowMs) const

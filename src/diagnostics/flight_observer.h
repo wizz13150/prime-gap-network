@@ -15,8 +15,8 @@ public:
     // Process events and status packets of the mining program.
     void miner(const QString& event, const QJsonObject& detail, qint64 nowMs);
     void nodes(const QJsonArray& results);
-    // MinerInventory::description, read from time to time.
-    void minerFolder(const QJsonObject& description);
+    // minerListing(), read from time to time.
+    void minerFolder(const QJsonObject& listing);
 
     bool idleWhileRequested() const;
     // What only a continuous observer knows, for the export.
