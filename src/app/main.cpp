@@ -571,7 +571,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    gatewayStatus=new pgn::app::HorizonLightStatus(&window,installedGenesis,
        QUrl(lightEnvironment.value("PGN_HORIZON_LIGHT_ORIGIN"),QUrl::StrictMode),
        lightEnvironment.value("PGN_HORIZON_LIGHT_PIN").toLatin1(),authorities,!useLocalCore,
-       QJsonDocument::fromJson(lightEnvironment.value("PGN_HORIZON_LIGHT_FALLBACKS").toUtf8()).array());
+       pgn::app::lightStatusFallbacks(lightEnvironment,installedGenesis,applicationDirectory));
   }
   auto* lightStatus=useLocalCore?nullptr:gatewayStatus;
   const auto displayGoldTestnetHead=[networkSummary](const QString& height,const QString& state,const char* color,bool syncing){

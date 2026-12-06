@@ -3,6 +3,7 @@
 #include "app/horizon_light_configuration.h"
 #include "wallet/ticket_atlas_snapshot.h"
 #include "wallet/network_metrics_snapshot.h"
+#include "wallet/public_work_merge.h"
 #include "wallet/public_work_snapshot.h"
 #include "wallet/audit_activity_snapshot.h"
 
@@ -173,42 +174,26 @@ public:
             consume({}, QStringLiteral("Waiting for the verified network head"));
             return;
         }
-        auto request = m_request;
-        auto url = request.url();
-        url.setPath(QStringLiteral("/v1/work-view"));
-        request.setUrl(url);
-        request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-        const auto tip = m_tip;
-        const auto height = m_height;
-        QJsonObject payload{{"head_hash", tip}, {"kind", kind}, {"offset", offset}, {"limit", limit}};
-        if (!id.isEmpty()) payload.insert("request_id", id);
-        read(request, MaxAtlasBytes, [this, tip, height, kind, offset, limit, id,
-                 consume = std::move(consume)](QNetworkReply& reply, bool pinned) {
-            const auto unavailable = QStringLiteral("Verified network work is unavailable at the current head");
-            if (!pinned || !validResponse(reply, MaxAtlasBytes) || tip != m_tip || height != m_height) {
-                consume({}, unavailable);
-                return;
-            }
-            const auto result = QJsonDocument::fromJson(reply.readAll()).object();
-            const auto view = result.value("view").toObject();
-            const auto state = view.value("state").toObject();
-            if (result.value("schema") != "PGN_LIGHT_WORK_VIEW_V1" || result.value("genesis") != m_genesis ||
-                    result.value("ready") != true || result.value("head_hash") != tip ||
-                    result.value("head_height").toInteger(-1) != height || state.value("bestblockhash") != tip ||
-                    state.value("height").toInteger(-1) != height) {
-                consume({}, unavailable);
-                return;
-            }
-            const auto error = wallet::validatePublicWorkSnapshot(view, m_genesis, kind, offset, limit, id);
-            if (!error.isEmpty()) {
-                consume({}, error);
-                return;
-            }
-            auto page = state;
-            page.insert("reports", view.value("reports"));
-            page.insert("audits", view.value("audits"));
-            consume(page, {});
-        }, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+        // An exact ticket stops at the first node that holds it. A table page shows
+        // the unsettled reports of every reachable node.
+        if (!id.isEmpty() || m_endpoints.size() < 2) {
+            readWorkPage(requestOrder(), kind, offset, limit, id, [consume = std::move(consume)](QJsonObject view, QString error) {
+                if (error.isEmpty()) consume(workSnapshot(view), {});
+                else consume({}, error);
+            });
+            return;
+        }
+        auto merge = std::make_shared<WorkMerge>();
+        merge->kind = kind;
+        merge->tip = m_tip;
+        merge->offset = offset;
+        merge->limit = limit;
+        merge->order = requestOrder();
+        merge->sources.resize(merge->order.size());
+        merge->usable = QList<bool>(merge->order.size(), false);
+        merge->waiting = merge->order.size();
+        merge->consume = std::move(consume);
+        for (qsizetype source = 0; source < merge->order.size(); ++source) collectWork(merge, source);
     }
 
     void readAuditActivity(qint64 after, const QString& hash, const QJsonArray& watched,
@@ -340,14 +325,158 @@ private:
     QHash<int, QJsonObject> m_networkHistory;
     QJsonObject m_activityRequest, m_activityView;
     QElapsedTimer m_activityAge;
-    void read(const QNetworkRequest& request, qint64 limit,
-              std::function<void(QNetworkReply&, bool)> consume, const QByteArray& body = {})
+
+    static constexpr int WorkPageRows = 100;
+    static constexpr auto workUnavailable = "Verified network work is unavailable at the current head";
+
+    struct WorkMerge
+    {
+        QString kind, tip;
+        int offset, limit;
+        QList<qsizetype> order;
+        QList<wallet::PublicWorkSource> sources;
+        QList<bool> usable;
+        qsizetype waiting;
+        std::function<void(QJsonObject, QString)> consume;
+    };
+
+    static QJsonObject workSnapshot(const QJsonObject& view)
+    {
+        auto page = view.value("state").toObject();
+        page.insert("reports", view.value("reports"));
+        page.insert("audits", view.value("audits"));
+        return page;
+    }
+
+    void readWorkPage(const QList<qsizetype>& order, const QString& kind, int offset, int limit, const QString& id,
+                      std::function<void(QJsonObject, QString)> consume)
+    {
+        auto request = m_request;
+        auto url = request.url();
+        url.setPath(QStringLiteral("/v1/work-view"));
+        request.setUrl(url);
+        request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        const auto tip = m_tip;
+        const auto height = m_height;
+        QJsonObject payload{{"head_hash", tip}, {"kind", kind}, {"offset", offset}, {"limit", limit}};
+        if (!id.isEmpty()) payload.insert("request_id", id);
+        readAt(request, MaxAtlasBytes, [this, tip, height, kind, offset, limit, id,
+                 consume = std::move(consume)](QNetworkReply& reply, bool pinned) {
+            const auto unavailable = QString::fromLatin1(workUnavailable);
+            if (!pinned || !validResponse(reply, MaxAtlasBytes) || tip != m_tip || height != m_height) {
+                consume({}, unavailable);
+                return;
+            }
+            const auto result = QJsonDocument::fromJson(reply.readAll()).object();
+            const auto view = result.value("view").toObject();
+            const auto state = view.value("state").toObject();
+            if (result.value("schema") != "PGN_LIGHT_WORK_VIEW_V1" || result.value("genesis") != m_genesis ||
+                    result.value("ready") != true || result.value("head_hash") != tip ||
+                    result.value("head_height").toInteger(-1) != height || state.value("bestblockhash") != tip ||
+                    state.value("height").toInteger(-1) != height) {
+                consume({}, unavailable);
+                return;
+            }
+            const auto error = wallet::validatePublicWorkSnapshot(view, m_genesis, kind, offset, limit, id);
+            consume(error.isEmpty() ? view : QJsonObject{}, error);
+        }, QJsonDocument(payload).toJson(QJsonDocument::Compact), order, 0);
+    }
+
+    void collectWork(const std::shared_ptr<WorkMerge>& merge, qsizetype source)
+    {
+        const int offset = int(merge->sources.at(source).received);
+        readWorkPage({merge->order.at(source)}, merge->kind, offset, WorkPageRows, {},
+                     [this, merge, source](QJsonObject view, QString error) {
+            if (error.isEmpty()) {
+                if (merge->sources[source].append(view)) {
+                    collectWork(merge, source);
+                    return;
+                }
+                merge->usable[source] = true;
+            }
+            if (--merge->waiting == 0) presentWork(merge);
+        });
+    }
+
+    void presentWork(const std::shared_ptr<WorkMerge>& merge)
+    {
+        QList<wallet::PublicWorkSource> sources;
+        QList<qsizetype> nodes;
+        for (qsizetype source = 0; source < merge->sources.size(); ++source) {
+            if (!merge->usable.at(source)) continue;
+            nodes.append(merge->order.at(source));
+            sources.append(merge->sources.at(source));
+        }
+        if (sources.isEmpty() || merge->tip != m_tip) {
+            merge->consume({}, QString::fromLatin1(workUnavailable));
+            return;
+        }
+        const wallet::PublicWorkMerge merged(sources);
+        const auto finish = [this, merge, merged](const QList<wallet::PublicWorkSource::Row>& confirmed) {
+            const auto view = merged.page(merge->offset, merge->limit, confirmed);
+            const auto error = wallet::validatePublicWorkSnapshot(view, m_genesis, merge->kind,
+                                                                  merge->offset, merge->limit);
+            if (error.isEmpty()) merge->consume(workSnapshot(view), {});
+            else merge->consume({}, error);
+        };
+        const auto span = merged.confirmedSpan(merge->offset, merge->limit);
+        const auto complete = [this, merge, sources, nodes, span, finish](const QList<wallet::PublicWorkSource::Row>& rows) {
+            addWorkDates(merge, sources, nodes, span, rows, finish);
+        };
+        if (merged.holds(span)) {
+            complete(merged.held(span));
+            return;
+        }
+        readWorkPage({nodes.first()}, merge->kind, int(merged.sourceOffset(span)), int(span.count), {},
+                     [merge, complete](QJsonObject view, QString error) {
+            if (error.isEmpty()) complete(wallet::PublicWorkSource::rows(view));
+            else merge->consume({}, error);
+        });
+    }
+
+    // Fills the dates missing from the first node with those of the other nodes.
+    void addWorkDates(const std::shared_ptr<WorkMerge>& merge, const QList<wallet::PublicWorkSource>& sources,
+                      const QList<qsizetype>& nodes, wallet::PublicWorkMerge::Span span,
+                      QList<wallet::PublicWorkSource::Row> rows,
+                      std::function<void(const QList<wallet::PublicWorkSource::Row>&)> finish)
+    {
+        using Rows = QList<wallet::PublicWorkSource::Row>;
+        if (sources.size() < 2 || std::all_of(rows.cbegin(), rows.cend(), wallet::PublicWorkSource::dated)) {
+            finish(rows);
+            return;
+        }
+        struct Dating { Rows rows; qsizetype waiting; };
+        auto dating = std::make_shared<Dating>(Dating{std::move(rows), sources.size() - 1});
+        const auto add = [dating, finish](const Rows& known) {
+            wallet::PublicWorkSource::addDates(dating->rows, known);
+            if (--dating->waiting == 0) finish(dating->rows);
+        };
+        for (qsizetype index = 1; index < sources.size(); ++index) {
+            const auto& source = sources.at(index);
+            if (span.offset + span.count <= source.confirmed.size()) {
+                add(source.confirmed.mid(span.offset, span.count));
+                continue;
+            }
+            readWorkPage({nodes.at(index)}, merge->kind, int(source.pending.size() + span.offset), int(span.count), {},
+                         [add](QJsonObject view, QString error) {
+                add(error.isEmpty() ? wallet::PublicWorkSource::rows(view) : Rows{});
+            });
+        }
+    }
+
+    QList<qsizetype> requestOrder() const
     {
         QList<qsizetype> order{m_preferred};
         for (qsizetype index = 0; index < m_endpoints.size(); ++index) {
             if (index != m_preferred) order.append(index);
         }
-        readAt(request, limit, std::move(consume), body, std::move(order), 0);
+        return order;
+    }
+
+    void read(const QNetworkRequest& request, qint64 limit,
+              std::function<void(QNetworkReply&, bool)> consume, const QByteArray& body = {})
+    {
+        readAt(request, limit, std::move(consume), body, requestOrder(), 0);
     }
 
     void readAt(QNetworkRequest request, qint64 limit, std::function<void(QNetworkReply&, bool)> consume,

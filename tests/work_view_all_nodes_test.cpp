@@ -1,0 +1,291 @@
+// Every reachable node must contribute its unsettled reports to the Work table.
+// Usage: work_view_all_nodes_test <certificate.pem> <key.pem> [captured.json]
+#include "app/horizon_light_status.h"
+
+#include <QCoreApplication>
+#include <QEventLoop>
+#include <QFile>
+#include <QSslServer>
+#include <QSslSocket>
+#include <cstdio>
+
+namespace {
+const QString Genesis(QString::fromLatin1(pgn::app::GoldTestnetGenesis));
+const QString Tip(64, 'b');
+int failures = 0;
+
+void check(bool passed, const QString& what)
+{
+    std::printf("%s %s\n", passed ? "ok  " : "FAIL", qPrintable(what));
+    std::fflush(stdout);
+    if (!passed) ++failures;
+}
+
+struct Row { QJsonObject lease, report, audit; };
+
+QString identity(int group, int number) { return QString("%1%2").arg(group, 8, 16, QChar('1')).arg(number, 56, 16, QChar('0')); }
+
+Row pendingRow(int group, int number, qint64 reported, bool audited = false)
+{
+    const auto id = identity(group, number + 1), root = QString(64, 'c');
+    return {{{"request", id}, {"ticket_number", QString::number(group * 1000 + number)}, {"start", "1"}, {"end", "2"},
+             {"report_root", root}, {"source", "gateway_pending"}, {"reported_time", reported},
+             {"state", audited ? "audits_passed" : "submitted_pending_audits"}},
+            {{"request_id", id}, {"report_root", root}, {"scientific_accepted", false}, {"source", "gateway_pending"}},
+            {{"request_id", id}, {"audited", audited}, {"jobs", QJsonArray{}}}};
+}
+
+Row confirmedRow(int number)
+{
+    const auto id = identity(0xf, number + 1), root = QString(64, 'd');
+    return {{{"request", id}, {"ticket_number", QString::number(number)}, {"start", "1"}, {"end", "2"},
+             {"report_root", root}, {"state", "audits_passed"}},
+            {{"request_id", id}, {"report_root", root}, {"block", QString(64, 'e')}, {"height", 1}},
+            {{"request_id", id}, {"audited", true}, {"jobs", QJsonArray{}}}};
+}
+
+struct Node
+{
+    QList<Row> rows;
+    QString tip = Tip;
+    qint64 height = 85;
+    int status = 200;
+    int pages = 0;
+    QSslServer server;
+
+    Node(const QSslConfiguration& tls)
+    {
+        server.setSslConfiguration(tls);
+        if (!server.listen(QHostAddress::LocalHost)) qFatal("listen");
+        QObject::connect(&server, &QTcpServer::pendingConnectionAvailable, &server, [this] {
+            while (auto* socket = server.nextPendingConnection()) {
+                auto buffer = std::make_shared<QByteArray>();
+                const auto receive = [this, socket, buffer] {
+                    buffer->append(socket->readAll());
+                    const auto split = buffer->indexOf("\r\n\r\n");
+                    if (split < 0) return;
+                    const auto match = QRegularExpression("content-length: *(\\d+)", QRegularExpression::CaseInsensitiveOption)
+                        .match(QString::fromLatin1(buffer->left(split)));
+                    if (buffer->size() - split - 4 < match.captured(1).toInt()) return;
+                    const bool isStatus = buffer->startsWith("GET /v1/status");
+                    const auto body = QJsonDocument(isStatus ? head("PGN_LIGHT_STATUS_V1") : view(
+                        QJsonDocument::fromJson(buffer->mid(split + 4)).object())).toJson(QJsonDocument::Compact);
+                    buffer->clear();
+                    const int code = isStatus ? 200 : status;
+                    socket->write("HTTP/1.1 " + QByteArray::number(code) + " X\r\nContent-Type: application/json\r\n"
+                                  "Connection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                };
+                QObject::connect(socket, &QIODevice::readyRead, socket, receive);
+                QObject::connect(socket, &QAbstractSocket::disconnected, socket, &QObject::deleteLater);
+                receive();
+            }
+        });
+    }
+
+    QUrl origin() const { return QUrl("https://localhost:" + QString::number(server.serverPort())); }
+
+    QJsonObject head(const char* schema) const
+    {
+        return {{"schema", schema}, {"genesis", Genesis}, {"ready", true}, {"head_hash", tip}, {"head_height", height}};
+    }
+
+    QJsonObject view(const QJsonObject& query)
+    {
+        ++pages;
+        if (query.value("head_hash") != tip) { status = 409; return {}; }
+        const auto request = query.value("request_id").toString();
+        const int offset = query.value("offset").toInt(), limit = query.value("limit").toInt();
+        QList<Row> page;
+        if (request.isEmpty()) page = rows.mid(offset, limit);
+        else for (const auto& row : rows) if (row.lease.value("request") == request) page.append(row);
+        QJsonArray leases, reports, audits;
+        for (const auto& row : page) { leases.append(row.lease); reports.append(row.report); audits.append(row.audit); }
+        QJsonObject result{{"schema", "PGN_WORK_VIEW_V1"}, {"kind", query.value("kind")}, {"offset", offset}, {"limit", limit},
+            {"reports", reports}, {"audits", audits},
+            {"state", QJsonObject{{"genesis", Genesis}, {"bestblockhash", tip}, {"height", height}, {"leases", leases},
+                                  {"lease_offset", offset}, {"active_lease_count", rows.size()}, {"work_order", "live_then_confirmed"}}}};
+        if (!request.isEmpty()) result.insert("request_id", request);
+        auto answer = head("PGN_LIGHT_WORK_VIEW_V1");
+        answer.insert("view", result);
+        return answer;
+    }
+};
+
+struct Table { QList<QJsonObject> rows; qint64 total = -1; QString error; int largest = 0; bool bound = true; };
+
+class Horizon
+{
+public:
+    Horizon(const QList<QUrl>& nodes, const QSslCertificate& certificate)
+    {
+        const auto pin = QCryptographicHash::hash(certificate.publicKey().toDer(), QCryptographicHash::Sha256).toHex();
+        QJsonArray fallbacks;
+        for (const auto& node : nodes.mid(1))
+            fallbacks.append(QJsonObject{{"origin", node.toString()}, {"pin", QString::fromLatin1(pin)}});
+        status = std::make_unique<pgn::app::HorizonLightStatus>(nullptr, Genesis, nodes.first(), pin,
+            QList<QSslCertificate>{certificate}, false, fallbacks);
+        status->observeNativeHead(85, Tip);
+    }
+
+    QJsonObject read(int offset, const QString& id, QString& error)
+    {
+        QEventLoop loop;
+        QJsonObject result;
+        bool done = false;
+        status->readWorkView("tickets", offset, id.isEmpty() ? 100 : 1, id, [&](QJsonObject view, QString issue) {
+            result = view; error = issue; done = true; loop.quit();
+        });
+        QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+        if (!done) loop.exec();
+        if (!done) error = "timeout";
+        return result;
+    }
+
+    // Pages exactly as the Work table does.
+    Table all()
+    {
+        Table table;
+        for (int offset = 0;; offset += 100) {
+            const auto view = read(offset, {}, table.error);
+            if (!table.error.isEmpty()) return table;
+            const auto leases = view.value("leases").toArray();
+            QSet<QString> reports, audits;
+            for (const auto& value : view.value("reports").toArray()) reports.insert(value.toObject().value("request_id").toString());
+            for (const auto& value : view.value("audits").toArray()) audits.insert(value.toObject().value("request_id").toString());
+            for (const auto& value : leases) {
+                table.rows.append(value.toObject());
+                const auto id = value.toObject().value("request").toString();
+                table.bound = table.bound && reports.contains(id) && audits.contains(id);
+            }
+            table.largest = std::max(table.largest, int(leases.size()));
+            table.total = view.value("active_lease_count").toInteger(-1);
+            if (leases.isEmpty() || offset + leases.size() >= table.total) return table;
+        }
+    }
+
+    std::unique_ptr<pgn::app::HorizonLightStatus> status;
+};
+
+QSet<QString> ids(const QList<QJsonObject>& rows)
+{
+    QSet<QString> result;
+    for (const auto& row : rows) result.insert(row.value("request").toString());
+    return result;
+}
+
+QSet<QString> expected(const QList<Node*>& nodes)
+{
+    QSet<QString> result;
+    for (const auto* node : nodes) for (const auto& row : node->rows) result.insert(row.lease.value("request").toString());
+    return result;
+}
+
+void complete(const QString& name, Horizon& horizon, const QList<Node*>& nodes)
+{
+    const auto table = horizon.all();
+    const auto wanted = expected(nodes);
+    check(table.error.isEmpty(), name + ": page read " + table.error);
+    check(ids(table.rows) == wanted, name + QString(": %1 of %2 tickets shown").arg((ids(table.rows) & wanted).size()).arg(wanted.size()));
+    check(table.rows.size() == ids(table.rows).size(), name + ": no duplicate");
+    check(table.total == wanted.size(), name + QString(": total %1").arg(table.total));
+    check(table.largest <= 100 && table.bound, name + ": page bound, reports and audits attached");
+    bool ordered = true, confirmed = false;
+    qint64 last = std::numeric_limits<qint64>::max();
+    for (const auto& row : table.rows) {
+        if (row.value("source") != "gateway_pending") { confirmed = true; continue; }
+        const auto time = row.value("reported_time").toInteger();
+        ordered = ordered && !confirmed && time <= last;
+        last = time;
+    }
+    check(ordered, name + ": newest unsettled reports first, then confirmed tickets");
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+    QCoreApplication application(argc, argv);
+    QFile keyFile(application.arguments().at(2));
+    if (!keyFile.open(QIODevice::ReadOnly)) qFatal("key");
+    const auto certificate = QSslCertificate::fromPath(application.arguments().at(1)).value(0);
+    auto tls = QSslConfiguration::defaultConfiguration();
+    tls.setLocalCertificate(certificate);
+    tls.setPrivateKey(QSslKey(&keyFile, QSsl::Ec));
+    tls.setPeerVerifyMode(QSslSocket::VerifyNone);
+
+    QList<Row> confirmed;
+    for (int i = 0; i < 241; ++i) confirmed.append(confirmedRow(i));
+    const auto fill = [&confirmed](Node& node, int group, int pending, qint64 time) {
+        for (int i = 0; i < pending; ++i) node.rows.append(pendingRow(group, i, time - i * 10));
+        node.rows += confirmed;
+    };
+
+    { Node a(tls), b(tls); fill(a, 1, 11, 5000); fill(b, 2, 12, 5005);
+      Horizon h({a.origin(), b.origin()}, certificate); complete("two nodes", h, {&a, &b});
+      a.pages = b.pages = 0; QString error; h.read(0, {}, error);
+      check(a.pages == 1 && b.pages <= 1, "two nodes: one request per node for the first page"); }
+    { Node a(tls), b(tls), c(tls), d(tls); fill(a, 1, 3, 5000); fill(b, 2, 150, 9000); fill(c, 3, 0, 0); fill(d, 4, 230, 7000);
+      Horizon h({a.origin(), b.origin(), c.origin(), d.origin()}, certificate); complete("four nodes, long queues", h, {&a, &b, &c, &d}); }
+    { Node a(tls), b(tls); a.rows = {pendingRow(7, 1, 50)}; b.rows = {pendingRow(7, 1, 50, true), pendingRow(7, 2, 40)};
+      a.rows += confirmed; b.rows += confirmed; Horizon h({a.origin(), b.origin()}, certificate); complete("shared report", h, {&a, &b});
+      check(h.all().rows.value(0).value("state") == "audits_passed", "shared report: the most advanced state is kept"); }
+    { Node a(tls), b(tls); fill(a, 1, 4, 100); fill(b, 2, 4, 100); const auto gone = b.origin(); b.server.close();
+      Horizon h({a.origin(), gone}, certificate); complete("second node offline", h, {&a}); }
+    { Node a(tls), b(tls); fill(a, 1, 4, 100); fill(b, 2, 4, 100); const auto gone = a.origin(); a.server.close();
+      Horizon h({gone, b.origin()}, certificate); complete("first node offline", h, {&b}); }
+    { Node a(tls), b(tls); fill(a, 1, 4, 100); fill(b, 2, 4, 100); b.tip = QString(64, 'a');
+      Horizon h({a.origin(), b.origin()}, certificate); complete("second node on another head", h, {&a}); }
+    { Node a(tls), b(tls); fill(a, 1, 4, 100); fill(b, 2, 4, 100);
+      Horizon h({a.origin(), b.origin()}, certificate); QString error; const auto id = identity(2, 1);
+      const auto view = h.read(0, id, error);
+      check(error.isEmpty() && view.value("leases").toArray().size() == 1, "exact ticket held by the second node"); }
+    { Node a(tls); fill(a, 1, 4, 100); Horizon h({a.origin()}, certificate); complete("single node", h, {&a}); }
+    { Node a(tls), b(tls); fill(a, 1, 7, 100); fill(b, 2, 130, 100);
+      const auto date = [](Node& node, int parity) {
+          for (auto& row : node.rows) {
+              if (row.lease.value("source") == "gateway_pending" || row.lease.value("ticket_number").toString().toInt() % 2 != parity) continue;
+              row.lease.insert("issued_time", 1796556410); row.lease.insert("deadline_time", 1796600494);
+              row.lease.insert("deadline_clock", "issuer_time");
+          }
+      };
+      const auto dated = [](const QList<QJsonObject>& rows) {
+          int count = 0;
+          for (const auto& row : rows) count += row.value("source") != "gateway_pending" && row.value("issued_time").toInteger() == 1796556410 &&
+              row.value("deadline_time").toInteger() == 1796600494 && row.value("deadline_clock") == "issuer_time";
+          return count;
+      };
+      date(a, 0); date(b, 1);
+      Horizon h({a.origin(), b.origin()}, certificate); complete("split dates", h, {&a, &b});
+      const auto count = dated(h.all().rows); check(count == 241, QString("split dates: %1 of 241 confirmed tickets dated").arg(count));
+      const auto gone = b.origin(); b.server.close(); Horizon alone({a.origin(), gone}, certificate); complete("split dates, one node offline", alone, {&a});
+      const auto left = dated(alone.all().rows); check(left == 121, QString("split dates, one node offline: %1 dated").arg(left)); }
+
+    if (argc > 3) {
+        QFile file(application.arguments().at(3));
+        if (!file.open(QIODevice::ReadOnly)) qFatal("capture");
+        const auto captured = QJsonDocument::fromJson(file.readAll()).object();
+        std::vector<std::unique_ptr<Node>> nodes;
+        for (const auto& name : captured.keys()) {
+            auto node = std::make_unique<Node>(tls);
+            for (const auto& value : captured.value(name).toObject().value("pages").toArray()) {
+                const auto page = value.toObject();
+                if (page.value("kind") != "tickets") continue;
+                const auto view = page.value("response").toObject().value("view").toObject();
+                QHash<QString, QJsonObject> reports, audits;
+                for (const auto& r : view.value("reports").toArray()) reports[r.toObject().value("request_id").toString()] = r.toObject();
+                for (const auto& r : view.value("audits").toArray()) audits[r.toObject().value("request_id").toString()] = r.toObject();
+                for (const auto& l : view.value("state").toObject().value("leases").toArray()) {
+                    const auto id = l.toObject().value("request").toString();
+                    node->rows.append({l.toObject(), reports[id], audits[id]});
+                }
+            }
+            nodes.push_back(std::move(node));
+        }
+        QList<Node*> all; QList<QUrl> origins;
+        for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) { all.append(it->get()); origins.append((*it)->origin()); }
+        Horizon h(origins, certificate);
+        complete("captured network", h, all);
+    }
+    std::printf("%d failure(s)\n", failures);
+    return failures ? 1 : 0;
+}

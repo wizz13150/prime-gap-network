@@ -1,0 +1,167 @@
+#pragma once
+
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QList>
+#include <QSet>
+#include <QString>
+#include <algorithm>
+
+namespace pgn::wallet {
+
+// Unsettled reports exist only on the node that received them. Confirmed tickets
+// come from the chain, so every node at one head lists the same confirmed rows.
+// A node returns its unsettled rows first, followed by the confirmed rows.
+struct PublicWorkSource
+{
+    struct Row { QJsonObject lease, report, audit; };
+
+    QJsonObject view;        // First page, kept for the chain state of that node.
+    QList<Row> pending;
+    QList<Row> confirmed;    // Confirmed rows already received, from the first one.
+    qint64 received = 0;
+    qint64 total = 0;
+
+    static bool unsettled(const QJsonObject& lease) { return lease.value("source") == "gateway_pending"; }
+
+    static QList<Row> rows(const QJsonObject& view)
+    {
+        const auto index = [&view](const char* name) {
+            QHash<QString, QJsonObject> result;
+            for (const auto& value : view.value(QLatin1String(name)).toArray())
+                result.insert(value.toObject().value("request_id").toString(), value.toObject());
+            return result;
+        };
+        const auto reports = index("reports"), audits = index("audits");
+        QList<Row> result;
+        for (const auto& value : view.value("state").toObject().value("leases").toArray()) {
+            const auto lease = value.toObject();
+            const auto id = lease.value("request").toString();
+            result.append({lease, reports.value(id), audits.value(id)});
+        }
+        return result;
+    }
+
+    // Returns true while the following page may still hold unsettled rows.
+    bool append(const QJsonObject& page)
+    {
+        if (view.isEmpty()) view = page;
+        total = page.value("state").toObject().value("active_lease_count").toInteger(-1);
+        const auto received_rows = rows(page);
+        for (const auto& row : received_rows) (unsettled(row.lease) ? pending : confirmed).append(row);
+        received += received_rows.size();
+        return confirmed.isEmpty() && !received_rows.isEmpty() && received < total;
+    }
+
+    qint64 confirmedTotal() const { return std::max<qint64>(0, total - pending.size()); }
+
+    // Only the node that issued a ticket knows its dates, even once it is confirmed.
+    static bool dated(const Row& row) { return row.lease.value("issued_time").toInteger() > 0; }
+
+    static void addDates(QList<Row>& rows, const QList<Row>& known)
+    {
+        QHash<QString, QJsonObject> leases;
+        for (const auto& row : known)
+            if (!unsettled(row.lease) && dated(row)) leases.insert(row.lease.value("request").toString(), row.lease);
+        for (auto& row : rows) {
+            const auto lease = leases.value(row.lease.value("request").toString());
+            if (dated(row) || lease.isEmpty()) continue;
+            const auto same = [&](const char* name) { return lease.value(QLatin1String(name)) == row.lease.value(QLatin1String(name)); };
+            if (!same("start") || !same("end") || !same("report_root")) continue;
+            for (const char* name : {"issued_time", "issued_time_source", "deadline_time", "deadline_clock",
+                                     "compute_deadline_source", "reported_time", "report_deadline_time"}) {
+                const QLatin1String key(name);
+                if (lease.contains(key) && !row.lease.contains(key)) row.lease.insert(key, lease.value(key));
+            }
+        }
+    }
+};
+
+class PublicWorkMerge
+{
+public:
+    // The first source supplies the confirmed rows and the chain state.
+    explicit PublicWorkMerge(const QList<PublicWorkSource>& sources) : m_base(sources.first())
+    {
+        QSet<QString> settled;
+        for (const auto& source : sources)
+            for (const auto& row : source.confirmed) settled.insert(row.lease.value("request").toString());
+        QHash<QString, qsizetype> known;
+        for (const auto& source : sources) {
+            for (const auto& row : source.pending) {
+                const auto id = row.lease.value("request").toString();
+                if (settled.contains(id)) continue;
+                const auto previous = known.constFind(id);
+                if (previous == known.constEnd()) {
+                    known.insert(id, m_pending.size());
+                    m_pending.append(row);
+                } else if (progress(row) > progress(m_pending.at(*previous))) {
+                    m_pending[*previous] = row;
+                }
+            }
+        }
+        std::stable_sort(m_pending.begin(), m_pending.end(), [](const auto& a, const auto& b) {
+            return a.lease.value("reported_time").toInteger() > b.lease.value("reported_time").toInteger();
+        });
+    }
+
+    struct Span { qint64 offset; qint64 count; };
+
+    // Confirmed rows needed by a page, counted from the first confirmed row.
+    Span confirmedSpan(int offset, int limit) const
+    {
+        const qint64 live = std::clamp<qint64>(m_pending.size() - offset, 0, limit);
+        const qint64 start = std::max<qint64>(0, offset - m_pending.size());
+        return {start, std::clamp<qint64>(m_base.confirmedTotal() - start, 0, limit - live)};
+    }
+
+    bool holds(const Span& span) const { return span.count == 0 || span.offset + span.count <= m_base.confirmed.size(); }
+    qint64 sourceOffset(const Span& span) const { return m_base.pending.size() + span.offset; }
+    QList<PublicWorkSource::Row> held(const Span& span) const { return m_base.confirmed.mid(span.offset, span.count); }
+
+    QJsonObject page(int offset, int limit, const QList<PublicWorkSource::Row>& confirmed) const
+    {
+        QJsonArray leases, reports, audits;
+        QSet<QString> shown;
+        const auto show = [&](const PublicWorkSource::Row& row) {
+            const auto id = row.lease.value("request").toString();
+            if (leases.size() >= limit || shown.contains(id)) return;
+            shown.insert(id);
+            leases.append(row.lease);
+            if (!row.report.isEmpty()) reports.append(row.report);
+            if (!row.audit.isEmpty()) audits.append(row.audit);
+        };
+        for (const auto& row : m_pending.mid(offset, limit)) show(row);
+        for (const auto& row : confirmed)
+            if (!PublicWorkSource::unsettled(row.lease)) show(row);
+        auto view = m_base.view;
+        auto state = view.value("state").toObject();
+        state.insert("leases", leases);
+        state.insert("lease_offset", offset);
+        state.insert("active_lease_count", m_base.confirmedTotal() + m_pending.size());
+        view.insert("state", state);
+        view.insert("reports", reports);
+        view.insert("audits", audits);
+        view.insert("offset", offset);
+        view.insert("limit", limit);
+        return view;
+    }
+
+private:
+    static int progress(const PublicWorkSource::Row& row)
+    {
+        if (row.audit.value("audited").toBool()) return 1000;
+        int result = 0;
+        for (const auto& value : row.audit.value("jobs").toArray()) {
+            const auto state = value.toObject().value("state");
+            result += state == "passed" || state == "committed" ? 10 : 1;
+        }
+        return result;
+    }
+
+    PublicWorkSource m_base;
+    QList<PublicWorkSource::Row> m_pending;
+};
+
+} // namespace pgn::wallet

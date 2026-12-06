@@ -174,4 +174,36 @@ inline void preferOwnedGoldWork(QProcessEnvironment& environment, const QString&
     environment.remove("PGN_HORIZON_LIGHT_FALLBACKS");
 }
 
+// An explicit profile may name a single node. Network views also read the nodes
+// of the installed package, which belong to the same chain.
+inline QJsonArray lightStatusFallbacks(const QProcessEnvironment& environment, const QString& genesis,
+                                       const QString& installedRoot)
+{
+    const auto listed = [](const QProcessEnvironment& source) {
+        return QJsonDocument::fromJson(source.value("PGN_HORIZON_LIGHT_FALLBACKS").toUtf8()).array();
+    };
+    auto result = listed(environment);
+    if (installedRoot.isEmpty()) return result;
+    const auto package = lightLaunchEnvironment(installedRoot, genesis, {}, false);
+    // Package nodes under a private authority need that authority's certificate.
+    if (package.value("PGN_HORIZON_LIGHT_CA") != environment.value("PGN_HORIZON_LIGHT_CA") &&
+            !package.value("PGN_HORIZON_LIGHT_CA").isEmpty())
+        return result;
+    QStringList origins{environment.value("PGN_HORIZON_LIGHT_ORIGIN")};
+    for (const auto& value : result) origins.append(value.toObject().value("origin").toString());
+    auto nodes = listed(package);
+    nodes.prepend(QJsonObject{{"origin", package.value("PGN_HORIZON_LIGHT_ORIGIN")},
+                              {"pin", package.value("PGN_HORIZON_LIGHT_PIN")}});
+    for (const auto& value : nodes) {
+        const auto node = value.toObject();
+        const auto origin = node.value("origin").toString();
+        if (result.size() >= 3 || origins.contains(origin) ||
+                !validLightGateway(QUrl(origin, QUrl::StrictMode), node.value("pin").toString()))
+            continue;
+        origins.append(origin);
+        result.append(node);
+    }
+    return result;
+}
+
 } // namespace pgn::app
