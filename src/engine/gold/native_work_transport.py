@@ -20,7 +20,7 @@ IDENTITY_SCHEMA = "PGN_NATIVE_WORK_IDENTITY_V1"
 WORK_ROUTES = frozenset({
     "/v1/planned-work", "/v1/planned-report", "/v1/late-audit-challenge",
     "/v1/compact-audit-offer", "/v1/compact-audit-take", "/v1/compact-audit-reply",
-    "/v1/compact-receipts-stage",
+    "/v1/compact-receipts-stage", "/v1/audit-payment-votes",
 })
 
 

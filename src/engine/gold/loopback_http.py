@@ -39,7 +39,8 @@ POST_OPERATIONS = {"/v1/reconcile": "reconcile", "/v1/prepare": "prepare", "/v1/
                    "/v1/compact-receipts-stage": "stage_compact_receipts",
                    "/v1/compact-receipts-collect": "collect_compact_receipts", "/v1/rosette-claims": "stage_rosette_claims",
                    "/v1/work-view": "work_view", "/v1/audit-activity": "audit_activity", "/v1/social": "social",
-                   "/v1/ticket-atlas-scope": "ticket_atlas", "/v1/network-history": "network_history"}
+                   "/v1/ticket-atlas-scope": "ticket_atlas", "/v1/network-history": "network_history",
+                   "/v1/audit-payment-votes": "audit_payment_votes"}
 GET_OPERATIONS = {"/v1/status": "status", "/v1/ticket-atlas": "ticket_atlas",
                   "/v1/network-metrics": "network_metrics", "/v1/audit-backlog": "audit_backlog",
                   "/v1/work-peers": "work_peers"}

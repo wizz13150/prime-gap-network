@@ -590,6 +590,10 @@ class GoldGatewayServer(HTTPServer):
             discovery.start()
             native_work = Thread(target=self._poll_native_work, args=(stop,), name="gold-native-work", daemon=True)
             native_work.start()
+            from audit_payments import AuditPayments
+            payments = AuditPayments(self.gateway)
+            self.gateway.audit_payment_votes = payments.exchange
+            Thread(target=payments.run, args=(stop,), name="gold-audit-payments", daemon=True).start()
         try:
             super().serve_forever(poll_interval)
         finally:
