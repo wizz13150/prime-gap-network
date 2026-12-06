@@ -21,9 +21,9 @@ int main(int argc,char** argv)try{
  }
  QCoreApplication app(argc,argv);
  need(pgn::ui::miningAttentionStatus("Audit 2: Active parent changed after submission").contains("Network changed")&&!pgn::ui::miningAttentionStatus("Active parent changed").contains("retrying"),"Failure text claimed a retry without observing one");
- need(pgn::ui::miningAttentionStatus("Session index WAL budget reached").contains("storage unavailable")&&!pgn::ui::miningAttentionStatus("Session index WAL budget reached").contains("saved"),"Storage failure claimed an unverified durable save");
+ need(pgn::ui::miningAttentionStatus("Session index WAL budget reached").contains("storage is full")&&!pgn::ui::miningAttentionStatus("Session index WAL budget reached").contains("saved"),"Storage failure claimed an unverified durable save");
  need(pgn::ui::miningAttentionStatus("Invalid audit actor signature").contains("rejected"),"Signature rejection was hidden as success");
- need(pgn::ui::miningAttentionStatus({}).contains("Diagnostics"),"Missing diagnostic reason had no recovery route");
+ need(pgn::ui::miningAttentionStatus({})=="Miner stopped without giving a reason","An unexplained stop was shown as a vague attention text");
  const QStringList original{"-o","StrictHostKeyChecking=yes","-o","ServerAliveInterval=0","user@host","remote-program","--network"};
  const auto hardened=pgn::mining::workerControlArguments("C:\\Windows\\System32\\OpenSSH\\ssh.exe",original);
  need(hardened==QStringList({"-o","ServerAliveInterval=5","-o","ServerAliveCountMax=2","-o","ConnectTimeout=5"})+original,"SSH timeout arguments changed command/authentication boundary");

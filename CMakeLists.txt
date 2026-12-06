@@ -1704,6 +1704,20 @@ target_link_libraries(pgn-paired-horizon-worker-recovery-test PRIVATE Qt6::Widge
 add_test(NAME paired-horizon-worker-recovery COMMAND pgn-paired-horizon-worker-recovery-test)
 set_tests_properties(paired-horizon-worker-recovery PROPERTIES TIMEOUT 20 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(pgn-light-worker-restart-test tests/light_worker_restart_test.cpp)
+target_include_directories(pgn-light-worker-restart-test PRIVATE src)
+target_compile_features(pgn-light-worker-restart-test PRIVATE cxx_std_20)
+target_link_libraries(pgn-light-worker-restart-test PRIVATE Qt6::Widgets)
+add_test(NAME light-worker-restart COMMAND pgn-light-worker-restart-test)
+set_tests_properties(light-worker-restart PROPERTIES TIMEOUT 180 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_executable(pgn-mining-status-line-test tests/mining_status_line_test.cpp src/ui/mining_ticket_progress.cpp)
+target_include_directories(pgn-mining-status-line-test PRIVATE src)
+target_compile_features(pgn-mining-status-line-test PRIVATE cxx_std_20)
+target_link_libraries(pgn-mining-status-line-test PRIVATE Qt6::Widgets)
+add_test(NAME mining-status-line COMMAND pgn-mining-status-line-test)
+set_tests_properties(mining-status-line PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 # Finite runtime queries must not call UI callbacks during owner destruction.
 add_executable(pgn-local-runtime-query-lifecycle-test tests/local_runtime_query_lifecycle_test.cpp)
 target_include_directories(pgn-local-runtime-query-lifecycle-test PRIVATE src)
@@ -1963,6 +1977,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME controlled-lab-audit-actors COMMAND "${Python3_EXECUTABLE}" -B -I -X utf8 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lab_audit_actors.py")
     add_test(NAME audit-partition-prefetch COMMAND "${Python3_EXECUTABLE}" -B -I -X utf8 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_audit_partition_prefetch.py")
     add_test(NAME whole-audit-progress COMMAND "${Python3_EXECUTABLE}" -B -I -X utf8 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_audit_progress.py")
+    add_test(NAME light-miner-keeps-going COMMAND "${Python3_EXECUTABLE}" -B -I -X utf8 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_light_miner_keeps_going.py")
     set_tests_properties(controlled-lab-audit-actors audit-partition-prefetch PROPERTIES TIMEOUT 30 LABELS "audits;recovery;scheduling;synthetic;no-gpu" ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 endif()
 

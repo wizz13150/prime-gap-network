@@ -473,7 +473,7 @@ void MiningTicketProgress::applyFrame(const QJsonObject& frame){
  if(!frame.value("source_stale").toBool()&&cycle.value("schema")=="PGN_MINING_CYCLE_VIEW_V1"&&regular.size()==2)
   for(int slot=0;slot<2;++slot)if(regular[slot].toObject().value("state")=="unavailable")
    auditDetails.append(QString("Audit %1/2 skipped because no eligible independent work was available.").arg(slot+1));
- setToolTip(attention?QString("<qt><b>Mining stopped</b><br>%1</qt>").arg(
+ setToolTip(attention?QString("<qt><b>%1</b><br>%2</qt>").arg(miningProblem(reason).toHtmlEscaped(),
      (reason.isEmpty()?QString("Open Diagnostics for the failure details"):reason).toHtmlEscaped().replace("\n","<br>")):
      auditDetails.isEmpty()?QString{}:QString("<qt>%1</qt>").arg(auditDetails.join('\n').toHtmlEscaped().replace("\n","<br>")));
  setAccessibleDescription(attention?miningAttentionStatus(reason):
@@ -516,6 +516,7 @@ void MiningTicketProgress::paintConcurrentWork(QPainter& painter){
   const auto auditCompletion=disconnected?QString{}:auditCompletionStatus(frame);
   const QString status=phase=="Synchronizing"?chainSyncCaption:
       !auditCompletion.isEmpty()?auditCompletion:
+      phase=="Needs attention"?miningProblem(frame.value("message").toString()):
       measured?phase+QString(" · %1%").arg(100*fraction,0,'f',2):phase;
   const auto color=disconnected?QColor("#a7b8bf"):QColor("#8cb9ec");
   painter.fillRect(QRect(16,top,available,ConcurrentWorkRowHeight-2),QColor("#0b222b"));
@@ -606,9 +607,11 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
  QString title=frame_.contains("bits")?(cycle.known?cycle.title:frame_.value("title").toString(audit?"Network audit":"Network ticket"))+QString(" · %1 bits").arg(frame_.value("bits").toInt()):audit?QString("Network audit"):QString("Network work · awaiting assignment");
  if(height()>PrimaryWorkHeight)title=resourceLabel(workSource_)+" · "+title;
  const double rate=frame_.value("eta_rate").toDouble();const auto eta=active&&rate>0&&std::isfinite(rate)&&total>0?std::optional<double>(std::max(0.,total-done)/rate):std::nullopt;
- const bool attention=frame_.value("phase")=="Needs attention";
+ const auto line=miningStatusLine(frame_,canvas_?canvas_->property("pgn_local_runtime_stage").toString():QString{},
+                                  canvas_?canvas_->property("pgn_local_runtime_status").toString():QString{});
+ const bool attention=line.problem;
  const auto auditCompletion=auditCompletionStatus(frame_);
- const QString status=attention?miningAttentionStatus(frame_.value("message").toString()):
+ const QString status=!line.text.isEmpty()?line.text:
       phase=="Synchronizing"?chainSyncCaption:
       !auditCompletion.isEmpty()?auditCompletion:displayPhase+(fraction?QString(" · ≈ %1%").arg(100* *fraction,0,'f',2):QString{});
  QString positions;
@@ -656,11 +659,11 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
  QFont detailFont("Segoe UI");detailFont.setPixelSize(12);painter.setFont(detailFont);painter.setPen(QColor("#9cbdbb"));
  const int detailLeft=contentLeft+titleWidth+int(gap),detailWidth=std::max(0,width()-18-activityWidth-int(gap)-detailLeft);
  if(detailWidth>0)painter.drawText(QRectF(detailLeft,rowY,detailWidth,rowHeight),Qt::AlignLeft|Qt::AlignVCenter,painter.fontMetrics().elidedText(positions,Qt::ElideRight,detailWidth));
- painter.setFont(metricFont);painter.setPen(accent);painter.drawText(QRectF(width()-18-activityWidth,rowY,activityWidth,rowHeight),Qt::AlignRight|Qt::AlignVCenter,metricMetrics.elidedText(activity,Qt::ElideRight,activityWidth));
+ painter.setFont(metricFont);painter.setPen(line.stopped?QColor("#ff8f8f"):line.problem?QColor("#ffbd69"):accent);painter.drawText(QRectF(width()-18-activityWidth,rowY,activityWidth,rowHeight),Qt::AlignRight|Qt::AlignVCenter,metricMetrics.elidedText(activity,Qt::ElideRight,activityWidth));
  setProperty("pgn_ticket_display_phase",attention?status:displayPhase);setProperty("pgn_ticket_progress_scope",cycle.preparing?"pre_ticket_audit":cycle.known?"ticket_cycle":"task");setProperty("pgn_ticket_header_rows",1);setProperty("pgn_ticket_header_height",height());
  paintConcurrentWork(painter);
  setProperty("pgn_ticket_eta_seconds",eta?QVariant(*eta):QVariant{});setProperty("pgn_ticket_progress_fraction",fraction?QVariant(*fraction):QVariant{});if(storageWait)setProperty("pgn_ticket_cycle_eta_seconds",QVariant{});
- setProperty("pgn_ticket_work_presentation",QJsonObject{{"role",audit?"audit":role},{"phase",displayPhase},{"title",title},{"status",status},{"quantity",positions},{"remaining",remaining}});
+ setProperty("pgn_ticket_work_presentation",QJsonObject{{"role",audit?"audit":role},{"phase",displayPhase},{"title",title},{"status",status},{"problem",line.problem},{"quantity",positions},{"remaining",remaining}});
  setProperty("pgn_ticket_animation_active",flow_.moving());setProperty("pgn_ticket_animation_phase",flow_.moving()?QVariant(std::fmod(clock_.elapsed()/1000.,1.)):QVariant{});
  if(overlay_)overlay_->synchronize();
 }

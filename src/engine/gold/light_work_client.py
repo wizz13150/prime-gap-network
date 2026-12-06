@@ -280,6 +280,12 @@ class LightWorkClient:
                 last_error = error
                 if isinstance(error, (_RetryableWorkResponse, WorkHeadChanged)):
                     refresh_gateway = endpoint
+            except WorkConnectionError as error:
+                # One broken gateway must not hide the next one.
+                if route != "/v1/status":
+                    raise
+                last_error = WorkServiceUnavailable(str(error), http_status=(error.observation or {}).get("http_status"))
+                last_error.observation = error.observation
             else:
                 if route == "/v1/status" and not response["ready"]:
                     held = response if held is None else held
@@ -1175,6 +1181,39 @@ class LightWorkClient:
                              require_active_gold_plan=False, ticket_signer=None, route_root=None,
                              routed_epoch_scope=None, initial_status=None, **options):
         historical = self._owned_work is not None and "previous_audit_lease" in options
+        # A miner that follows the Gold plan waits out every refusal of a new ticket.
+        patient = require_active_gold_plan and ticket_signer is not None
+        routed = {}
+
+        def leave_stuck_route(error):
+            """Name the issuer to avoid once it has refused or ignored this ticket for some minutes."""
+            from time import monotonic
+            journal = routed.get("journal")
+            if (journal is None or not journal.is_file() or "previous_audit_lease" in options
+                    or "assigned_ticket" in options):
+                return None
+            failures = vars(self).setdefault("_stuck_work_routes", {})
+            now = monotonic()
+            first, last, count = failures.get(journal, (now, now, 0))
+            if now - last > 180.0:
+                first, count = now, 0
+            failures[journal] = first, now, count + 1
+            patience = 600.0 if error.http_status is None else 180.0
+            if count < 2 or now - first < patience:
+                return None
+            head, identity = routed["head"], routed["identity"]
+            with journal.open("rb") as source:
+                saved = json.loads(source.read(4097))
+            if all(issuer == saved["issuer"] for issuer, _ in self._work_issuers_at(head["head_hash"], identity)):
+                return None
+            with self._work_route_lock:
+                retired = list(journal.parent.glob(f"{round_index}.*.retired"))
+                if len(retired) >= WORK_REQUEST_ROUNDS_PER_TICKET - 1:
+                    for marker in retired:
+                        marker.unlink(missing_ok=True)
+                journal.replace(journal.with_name(f"{round_index}.{saved['wire_round']}.retired"))
+            del failures[journal]
+            return saved["issuer"]
 
         def read(head=None, retired_issuer=None):
             observed = None
@@ -1216,6 +1255,7 @@ class LightWorkClient:
                                                         exclude=actor_script)
                             gateway = self._work_issuer_gateway(head["head_hash"], identity, issuer, observed)
                         else:
+                            routed.update(journal=journal, head=head, identity=identity)
                             wire_round, issuer, gateway = self._route_work_request(
                                 route_root, head["head_hash"], epoch, actor_script, round_index,
                                 reissuing="previous_audit_lease" in options,
@@ -1244,6 +1284,8 @@ class LightWorkClient:
                 if retired_issuer is not None:
                     raise
                 return read(head, retired_issuer=issuer)
+            if "journal" in routed:
+                vars(self).get("_stuck_work_routes", {}).pop(routed["journal"], None)
             return (head["head_hash"], quote) if include_head else quote
 
         try:
@@ -1251,7 +1293,30 @@ class LightWorkClient:
         except WorkPlanChanged:
             raise
         except WorkServiceUnavailable:
+            pass
+        except WorkConnectionError as error:
+            if not patient or type(error) not in (WorkConnectionError, WorkPlanInactive):
+                raise
+        try:
             return read()
+        except (WorkPlanChanged, WorkHeadChanged):
+            raise
+        except WorkConnectionError as error:
+            if not patient:
+                raise
+            unavailable = error
+            if type(error) in (WorkConnectionError, WorkPlanInactive):
+                # An unexpected answer delays this ticket. It must not end the miner.
+                unavailable = WorkServiceUnavailable(str(error), http_status=(error.observation or {}).get("http_status"))
+                unavailable.observation = error.observation
+            elif not isinstance(error, WorkServiceUnavailable):
+                raise
+            avoided = leave_stuck_route(unavailable)
+            if avoided is None:
+                if unavailable is error:
+                    raise
+                raise unavailable from error
+        return read(routed["head"], retired_issuer=avoided)
 
     def planned_work(self, anchor, actor_script, round_index, head_hash, *, report_root=None, signature=None,
                      stage_report=False, batch_anchor=None, engine_contract=False, genesis_audit_quotes=None,

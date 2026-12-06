@@ -10,6 +10,8 @@
 #include "app/horizon_light_wallet.h"
 #include "app/horizon_portable_social.h"
 #include "app/horizon_profile_activity.h"
+#include "app/computer_network.h"
+#include "app/horizon_error_boxes.h"
 #include "app/horizon_light_worker.h"
 #include "app/horizon_diagnostics.h"
 #include "ui/horizon_role_selector.h"
@@ -44,6 +46,7 @@
 #include "ui/mining_update_abort_resume.h"
 #include "ui/record_submission_view.h"
 #include "ui/diagnostic_capture_view.h"
+#include "ui/mining_attention_status.h"
 #include "ui/mining_startup_status.h"
 #include "ui/mining_control_binding.h"
 #include "ui/mining_process_diagnostics.h"
@@ -687,7 +690,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   auto* tabs=new QTabWidget;auto* canvas=pgn::ui::createMiningCanvas();
   auto* miningPage=new QWidget;miningPage->setObjectName("pgn-mining-page");auto* miningLayout=new QVBoxLayout(miningPage);miningLayout->setContentsMargins(0,0,0,0);miningLayout->setSpacing(0);
   pgn::ui::configureMiningDashboard(canvas);miningLayout->addWidget(canvas);auto* ticketProgressRail=new pgn::ui::MiningTicketProgress;miningLayout->addWidget(ticketProgressRail);ticketProgressRail->bindSourceCanvas(canvas);
-  auto* miningStartupNotice=new QLabel(miningPage);miningStartupNotice->setObjectName("pgn-mining-startup-notice");miningStartupNotice->setTextFormat(Qt::PlainText);miningStartupNotice->setWordWrap(true);miningStartupNotice->setStyleSheet("QLabel{color:#ffbd69;font-size:13px;padding:8px 14px;}");miningStartupNotice->hide();miningLayout->addWidget(miningStartupNotice);
   auto* testnetSummary=new QLabel("TESTNET · connecting to the mining engine",miningPage);testnetSummary->setObjectName("pgn-testnet-mining-summary");testnetSummary->setStyleSheet("font:12px monospace;color:#69efc5;padding:14px 18px;");testnetSummary->setWordWrap(true);auto* miningToggle=new QPushButton("Start mining",miningPage);miningToggle->setObjectName("pgn-testnet-mining-toggle");miningToggle->setCheckable(true);miningToggle->setMinimumHeight(36);miningToggle->hide();auto* testnetProgress=new QProgressBar(miningPage);testnetProgress->setObjectName("pgn-testnet-ticket-progress");testnetProgress->setRange(0,1000);testnetProgress->setFormat("Ticket progress · %p%");testnetSummary->hide();testnetProgress->hide();
   const auto legacyArchiveGenesis=explicitLegacyRoot&&goldOnlyTestnet?installedGenesis:QString{};
   auto* miningResults=pgn::ui::createMiningResultsView(root,nullptr,testnetMode,goldOnlyTestnet,legacyArchiveGenesis);ticketProgressRail->bindResultsView(miningResults);auto* resultScroll=new QScrollArea;resultScroll->setObjectName("pgn-mining-results-scroll");resultScroll->setWidgetResizable(true);resultScroll->setFrameShape(QFrame::NoFrame);resultScroll->setWidget(miningResults);
@@ -1914,11 +1916,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     packet.insert("compute_epoch",lightMining->epoch());
     packet.insert("source_device",device->deviceId);
     packet.insert("phase",lightWorker->stopping()?QString("Stopping"):
-        lightWorker->reconnecting()?QString("Reconnecting"):retained?QString("Report ready"):
+        lightWorker->restarting()?QString("Restarting"):lightWorker->reconnecting()?QString("Reconnecting"):retained?QString("Report ready"):
         active?QString("Searching"):lightMining->active()?(phase=="computing"?QString("Waiting for current telemetry"):QString("Starting")):
         message.contains("needs attention",Qt::CaseInsensitive)?QString("Needs attention"):
         (!lightWorker->requested()||phase=="computing")?QString("Paused"):QString("Waiting for a ticket"));
     packet.insert("message",message);
+    packet.insert("computer_offline",pgn::ui::miningMessageIsProblem(message)&&pgn::app::computerOffline());
     if(!observed.isEmpty()){
      const auto start=pgn::wallet::atlasInteger(observed.value("start"));
      if(start>0)packet.insert("bits",int(boost::multiprecision::msb(start))+1);
@@ -1956,7 +1959,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     canvas->setProperty("pgn_network_ticket_frame",packet);
     canvas->setProperty("pgn_worker_stream_phase",packet.value("phase").toString());
     ticketProgressRail->present(packet);
-    ticketProgressRail->setToolTip(retained&&!reportRoot.isEmpty()?message+"\nReport "+reportRoot:message);
+    auto tip=message;
+    tip.replace("Light Miner","Miner");
+    const auto startup=canvas->property("pgn_local_runtime_status").toString();
+    if(!startup.isEmpty())tip+="\n"+startup;
+    if(retained&&!reportRoot.isEmpty())tip+="\nReport "+reportRoot;
+    ticketProgressRail->setToolTip(tip);
     status->setText(message);
     if(!device->deviceId.isEmpty()&&!observed.isEmpty()){
      FrontierTelemetrySnapshot lane;
@@ -1973,7 +1981,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      if(active&&observed.value("speed_rate").isDouble())lane.e2ePositionsPerSecond=observed.value("speed_rate").toDouble();
      if(active&&observed.value("average_rate").isDouble())lane.e2eWindowPositionsPerSecond=observed.value("average_rate").toDouble();
      if(active&&observed.value("compute_tests_rate").isDouble())lane.powmPerSecond=observed.value("compute_tests_rate").toDouble();
-     lane.raw={{"pgn_work_role",audit?"audit":"search"},{"pgn_device_enabled",(active||lightWorker->stopping())&&lightMining->active()},
+     lane.raw={{"pgn_work_role",audit?"audit":"search"},{"pgn_device_enabled",lightWorker->reconnecting()||((active||lightWorker->stopping())&&lightMining->active())},
                {"pgn_process_running",active},{"pgn_cumulative_tests",observed.value("tests")},
                {"pgn_source_time_ns",observed.value("compute_time_ns")},{"pgn_compute_epoch",lightMining->epoch()},
                {"pgn_clock_namespace",observed.value("ticket_id")},{"pgn_native_min_gap",packet.value("minimum_gap")}};
@@ -1993,10 +2001,17 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    }
    lightMining->start();
   };
-  lightWorker->onReconnecting=[canvas,lightMining](int delay){
+  lightWorker->onReconnecting=[canvas,lightMining,device,pendingControl,testnetSummary](int delay){
    canvas->setProperty("pgn_worker_reconnect_delay_ms",delay);
+   // The ON request stands during the wait, so the card must still offer OFF.
+   if(!pendingControl->isEmpty()){
+    pgn::ui::resolveDeviceControl(canvas,device->deviceId,*pendingControl,true,testnetSummary->text());
+    pendingControl->clear();
+   }
    lightMining->stop();
   };
+  if(paired)lightWorker->linkName=paired->computer;
+  lightWorker->onMessage=[lightMining]{if(lightMining->changed)lightMining->changed();};
   lightWorker->onStopping=[lightMining]{if(lightMining->changed)lightMining->changed();};
   lightWorker->onObservation=[lightWorker,lightMining,paired,state,installedGenesis](const QJsonObject& data){
    if(data.value("work_role")=="audit"){lightMining->presentAudit(data);return;}
@@ -2081,26 +2096,29 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto scanInProgress=std::make_shared<bool>(false);
    auto* hardwareTimer=new QTimer(lightWorker);
    hardwareTimer->setInterval(5000);
-   const auto readHardware=[localHost,usesPairedGpu=paired.has_value(),scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,miningStartupNotice,pendingUpdateResume,requestLightMining,resumeWindow]{
+   const auto readHardware=[localHost,usesPairedGpu=paired.has_value(),scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow]{
     if(*scanInProgress)return;
     const auto paired=usesPairedGpu?pgn::app::horizonC3Executor(state,installedGenesis):std::nullopt;
     if(usesPairedGpu&&!paired){
-     pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"gpu_unavailable","The paired GPU configuration is unavailable");
+     pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"gpu_unavailable","Remote GPU settings missing");
      return;
     }
     const auto hardware=paired?paired->hardware():pgn::app::HorizonC3Command{localHost,{"--hardware"}};
     const bool remotelyConfigured=paired&&paired->mining(installedGenesis).has_value();
     if(!QFileInfo(hardware.program).isFile()){
-     pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"host_missing","The mining engine host is missing from this Horizon installation");
+     pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"host_missing","GPU engine file missing");
      return;
     }
     *scanInProgress=true;
     pgn::engine::localRuntimeQuery(lightWorker,hardware.program,hardware.arguments,{},
-     [paired,remotelyConfigured,scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,miningStartupNotice,pendingUpdateResume,requestLightMining,resumeWindow](QJsonObject value,QString error){
+     [paired,remotelyConfigured,scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow](QJsonObject value,QString error){
       *scanInProgress=false;
       auto sample=pgn::engine::localHardwareSnapshot(value);
       if(!sample){
-       pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"gpu_unavailable",error.isEmpty()?value.value("reason").toString():error);
+       const auto reason=value.value("reason").toString();
+       pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"gpu_unavailable",
+         error.isEmpty()?(reason.isEmpty()?QString("No GPU answer from the engine"):reason):
+         paired?pgn::ui::miningLinkProblem(paired->computer,error):error);
        return;
       }
       if(paired){
@@ -2111,9 +2129,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       pgn::ui::presentBenchmarkResources(benchmark,*sample);
       if(paired&&!remotelyConfigured){
        if(sample->devices.isEmpty())
-        pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"gpu_unavailable","The paired GPU is unavailable");
+        pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"gpu_unavailable",QString("%1 GPU not detected").arg(paired->computer));
        else
-        pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"monitor_only",
+        pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"monitor_only",
           QString("GPU telemetry from %1 · monitor only").arg(paired->computer));
        pgn->present(pgn::ui::miningCardStates(canvas));
        return;
@@ -2144,7 +2162,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        *device=*match;
        canvas->setProperty("pgn_managed_source_device",device->deviceId);
        pgn::ui::registerMiningSourceDevice(canvas,device->deviceId);
-       pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"ready",{});
+       pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"ready",{});
        if(attached&&lightMining->changed)lightMining->changed();
        const auto saved=std::any_of(pendingUpdateResume->cbegin(),pendingUpdateResume->cend(),[device](const auto& value){
         const auto choice=value.toObject();
@@ -2152,13 +2170,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        });
        if(saved&&resumeWindow->elapsed()<=120000)requestLightMining(true,"resume after update");
       }else{
-       if(!lightWorker->running()){
+       if(!lightWorker->running()&&!lightWorker->reconnecting()){
         canvas->setProperty("pgn_controlled_source_devices",QStringList{});
         canvas->setProperty("pgn_managed_source_device",QString{});
         *device=FrontierResourceDevice{};
        }
-       pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"gpu_unavailable",
-         profileGpu.isEmpty()?QString("Light Miner work profile is unavailable"):QString("The configured GPU is unavailable on this computer"));
+       pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"gpu_unavailable",
+         profileGpu.isEmpty()?QString("No compatible NVIDIA GPU"):QString("Configured GPU not detected"));
       }
       pgn->present(pgn::ui::miningCardStates(canvas));
      });
@@ -2186,7 +2204,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      return;
     }
     if(deviceId!=device->deviceId||!requestLightMining(on,"device card")){
-     pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,"No active Light Miner worker for this device");return;
+     pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,"No miner is attached to this GPU");return;
     }
     if(!on&&!lightWorker->running()){
      pgn::ui::resolveDeviceControl(canvas,deviceId,id,true,"Mining is stopped");return;
@@ -2222,7 +2240,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    });
   }else{
    testnetSummary->setText("The Light Miner worker is missing from this Horizon installation.");
-   pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"light_unavailable",testnetSummary->text());
+   pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"light_unavailable","Miner file missing");
   }
   if(lightMining->changed)lightMining->changed();
  }
@@ -2273,12 +2291,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
 #ifdef _WIN32
    &bridge,&hardwareMonitor,
 #endif
-   canvas,miningLayout,miningStartupNotice,hardwareNotice,cpuFleet,ticketProgressRail,miningResults,records,testnetSummary,testnetProgress,pgn,status,gpuControls,inspectWallet,toolsButton,pendingUpdateResume](const QJsonObject& profile,QPushButton* miningToggle){
+   canvas,hardwareNotice,cpuFleet,ticketProgressRail,miningResults,records,testnetSummary,testnetProgress,pgn,status,gpuControls,inspectWallet,toolsButton,pendingUpdateResume](const QJsonObject& profile,QPushButton* miningToggle){
    const auto device=profile.value("gpu_uuid").toString();
    if(device.isEmpty()||gpuControls->contains(device.toLower()))return;
    pgn::ui::registerMiningSourceDevice(canvas,device);
    auto* stream=new QProcess(&window);auto* processDiagnostics=new pgn::ui::MiningProcessDiagnostics(canvas,stream,device);
-    processDiagnostics->failure=[status,miningStartupNotice](const QString& reason){status->setText(reason);miningStartupNotice->setText(reason);miningStartupNotice->show();};QStringList arguments;for(const auto& value:profile.value("arguments").toArray())arguments.append(value.toString());
+    processDiagnostics->failure=[canvas,status,ticketProgressRail](const QString& reason){status->setText(reason);pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"miner_failed",reason);};QStringList arguments;for(const auto& value:profile.value("arguments").toArray())arguments.append(value.toString());
 #ifdef _WIN32
    const auto hardware=profile.value("hardware_endpoint").toObject();
    if(!hardware.isEmpty()){
@@ -2292,14 +2310,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
 #endif
    auto* connectionRecovery=new pgn::mining::NetworkControllerRecovery(stream,&window);
    // A transport warning is independent of genuine audit, ticket and control frames.
-   auto* liveDataNotice=new QLabel(miningStartupNotice->parentWidget());
-   liveDataNotice->setObjectName("pgn-gpu-live-data-notice");
-   liveDataNotice->setProperty("pgn_gpu_device_id",device);
-   liveDataNotice->setTextFormat(Qt::PlainText);
-   liveDataNotice->setWordWrap(true);
-   liveDataNotice->setStyleSheet(miningStartupNotice->styleSheet());
-   liveDataNotice->hide();
-   miningLayout->insertWidget(miningLayout->indexOf(miningStartupNotice)+1,liveDataNotice);
    auto applyMiningIntent=std::make_shared<std::function<void(bool)>>();
    auto networkMode=std::make_shared<bool>(false);auto pendingNetwork=std::make_shared<bool>(false);auto stopRequested=std::make_shared<bool>(false);auto pendingCard=std::make_shared<QStringList>();auto presentationSequence=std::make_shared<qint64>(0);auto gapRates=std::make_shared<pgn::mining::GapRateWindow>();
    gpuControls->insert(device.toLower(),[canvas,device,miningToggle,pendingCard,ticketProgressRail,applyMiningIntent](const QString& id,bool on){
@@ -2308,7 +2318,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     auto frame=canvas->property("pgn_network_ticket_frame").toJsonObject();frame.insert("phase",on?"Starting":"Stopping");ticketProgressRail->present(frame);(*applyMiningIntent)(on);
    });
    canvas->setProperty("pgn_local_gpu_profiles",gpuControls->size());
-   pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"ready","Prepared; computation waits for user ON");
+   pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"ready","Prepared; computation waits for user ON");
    stream->setProgram(profile.value("program").toString());stream->setArguments(pgn::mining::workerControlArguments(stream->program(),arguments));stream->setProcessChannelMode(QProcess::SeparateChannels);
    const auto sendPublicProfile=[stream,networkMode,toolsButton]{
     if(!*networkMode||stream->state()!=QProcess::Running||!toolsButton->property("pgn_public_profile_saved").toBool())return;
@@ -2321,7 +2331,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    auto buffer=std::make_shared<QByteArray>();
     QObject::connect(stream,&QProcess::stateChanged,&window,[canvas,stream,device](QProcess::ProcessState state){canvas->setProperty("pgn_worker_stream_state",int(state));canvas->setProperty("pgn_worker_stream_pid",qint64(stream->processId()));auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();auto entry=intents.value(device).toObject();entry.insert("running",state==QProcess::Running);intents.insert(device,entry);canvas->setProperty("pgn_update_gpu_intents",intents);});
    QObject::connect(stream,&QProcess::errorOccurred,&window,[canvas,stream,processDiagnostics](QProcess::ProcessError error){if(processDiagnostics->expectedObserverReplacement()&&error==QProcess::Crashed)return;canvas->setProperty("pgn_worker_stream_error",stream->errorString().left(400));});
-    QObject::connect(stream,&QProcess::readyReadStandardOutput,&window,[stream,buffer,profile,cpuFleet,miningResults,records,testnetSummary,testnetProgress,pgn,miningToggle,networkMode,stopRequested,canvas,pendingCard,presentationSequence,ticketProgressRail,gapRates,connectionRecovery,status,toolsButton,processDiagnostics,miningStartupNotice]{
+    QObject::connect(stream,&QProcess::readyReadStandardOutput,&window,[stream,buffer,profile,cpuFleet,miningResults,records,testnetSummary,testnetProgress,pgn,miningToggle,networkMode,stopRequested,canvas,pendingCard,presentationSequence,ticketProgressRail,gapRates,connectionRecovery,status,toolsButton,processDiagnostics]{
     const auto received=stream->readAllStandardOutput();canvas->setProperty("pgn_worker_stream_bytes",canvas->property("pgn_worker_stream_bytes").toLongLong()+received.size());buffer->append(received);if(buffer->size()>4194304){buffer->clear();testnetSummary->setText("Worker presentation exceeded its admitted size");return;}
     while(buffer->contains('\n')){const auto newline=buffer->indexOf('\n');const auto line=buffer->left(newline);buffer->remove(0,newline+1);auto packet=QJsonDocument::fromJson(line).object();if(pgn::ui::presentPublicProfileStatus(toolsButton,packet))continue;
      pgn::ui::presentPublicMiningAccess(toolsButton,packet.value("network_admission").toObject());if(cpuFleet->packet(stream,packet))continue;processDiagnostics->packet(packet);cpuFleet->minerReady(stream);
@@ -2337,7 +2347,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      if(packet.value("schema")!="PGN_HORIZON_MINING_VIEW_V1"){auto phaseFrame=canvas->property("pgn_network_ticket_frame").toJsonObject();phaseFrame.insert("phase",packet.value("phase").toString("Starting"));phaseFrame.insert("message",packet.value("message"));phaseFrame=pgn::ui::currentAssignmentPresentation(phaseFrame);canvas->setProperty("pgn_network_ticket_frame",phaseFrame);ticketProgressRail->present(phaseFrame);if(controlPhase.acknowledgeOff){*stopRequested=false;const QSignalBlocker block(miningToggle);miningToggle->setChecked(false);miningToggle->setEnabled(true);if(!pendingCard->isEmpty()&&pendingCard->at(2)=="off"){pgn::ui::resolveDeviceControl(canvas,pendingCard->at(0),pendingCard->at(1),true,"GPU released after checkpoint");pendingCard->clear();}}if(showTicket)testnetSummary->setText(packet.value("message").toString("Starting · waiting for the first coherent worker checkpoint"));if(packet.value("phase")=="Needs attention"){const QSignalBlocker block(miningToggle);miningToggle->setChecked(false);miningToggle->setEnabled(true);miningToggle->setText("Start mining");*stopRequested=false;if(!pendingCard->isEmpty()){pgn::ui::resolveDeviceControl(canvas,pendingCard->at(0),pendingCard->at(1),false,packet.value("message").toString());pendingCard->clear();}}continue;}
      packet=pgn::ui::currentAssignmentPresentation(packet);
      if(packet.value("title").toString().isEmpty())packet.insert("title","Network ticket");
-     const auto phase=packet.value("phase").toString();const bool active=phase=="Searching";if((active||phase=="Paused")&&!packet.value("source_stale").toBool()){miningStartupNotice->hide();const QString connected=active?QString("Mining controller connected · Core verifies network state"):QString("Mining paused");if(status->text()!=connected)status->setText(connected);}if(*networkMode){const QSignalBlocker block(miningToggle);if(*stopRequested&&phase!="Paused"){miningToggle->setChecked(false);miningToggle->setEnabled(false);miningToggle->setText("Stopping…");}else{*stopRequested=false;miningToggle->setEnabled(true);const bool on=phase!="Paused"&&phase!="Needs attention";miningToggle->setChecked(on);miningToggle->setText(on?"Stop mining":"Start mining");}}const auto rate=[](QJsonValue value){return value.isDouble()?QString::number(value.toDouble()/1e9,'f',0)+" Gpos/s":QString("—");};
+     const auto phase=packet.value("phase").toString();const bool active=phase=="Searching";if((active||phase=="Paused")&&!packet.value("source_stale").toBool()){if(canvas->property("pgn_local_runtime_stage")=="miner_failed")pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"ready",{});const QString connected=active?QString("Mining controller connected · Core verifies network state"):QString("Mining paused");if(status->text()!=connected)status->setText(connected);}if(*networkMode){const QSignalBlocker block(miningToggle);if(*stopRequested&&phase!="Paused"){miningToggle->setChecked(false);miningToggle->setEnabled(false);miningToggle->setText("Stopping…");}else{*stopRequested=false;miningToggle->setEnabled(true);const bool on=phase!="Paused"&&phase!="Needs attention";miningToggle->setChecked(on);miningToggle->setText(on?"Stop mining":"Start mining");}}const auto rate=[](QJsonValue value){return value.isDouble()?QString::number(value.toDouble()/1e9,'f',0)+" Gpos/s":QString("—");};
      canvas->setProperty("pgn_network_ticket_frame",packet);ticketProgressRail->present(packet);
      FrontierTelemetrySnapshot lane;lane.authoritative=true;lane.stale=packet.value("source_stale").toBool();lane.sequence=++*presentationSequence;lane.observedUtc=QDateTime::fromString(packet.value("observed_utc").toString(),Qt::ISODateWithMs);lane.runId=packet.value("ticket_id").toString();lane.sourceMode="live";lane.state=active?"running":phase=="Report ready"?"complete":"stopped";lane.terminalSealed=phase=="Report ready";lane.gpuUuid=profile.value("gpu_uuid").toString();lane.gpuName=profile.value("device_name").toString();lane.domainStart=packet.value("start").toString();lane.domainEnd=packet.value("end").toString();lane.domainCurrent=packet.value("current").toString();lane.rowsCompleted=packet.value("positions").toString();lane.rowsTotal=packet.value("positions_total").toString();lane.numberBits=packet.value("bits").toInt();
      if(active){if(packet.value("speed_rate").isDouble())lane.e2ePositionsPerSecond=packet.value("speed_rate").toDouble();if(packet.value("average_rate").isDouble())lane.e2eWindowPositionsPerSecond=packet.value("average_rate").toDouble();if(packet.value("compute_tests_rate").isDouble())lane.powmPerSecond=packet.value("compute_tests_rate").toDouble();}lane.raw.insert("pgn_work_role",packet.value("work_role"));lane.raw.insert("pgn_cumulative_tests",packet.value("tests"));lane.raw.insert("pgn_source_time_ns",packet.value("compute_time_ns"));lane.raw.insert("pgn_clock_namespace",packet.value("ticket_id"));lane.raw.insert("pgn_compute_epoch",packet.value("compute_epoch"));bool ageOk=false;const auto sourceAge=packet.value("source_age_ns").toString().toULongLong(&ageOk);if(ageOk)pgn::mining::stampSourceAge(lane.raw,sourceAge,0,pgn::mining::receiptMonotonicNs());
@@ -2385,16 +2395,19 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    connectionRecovery->reconnect=[startNetwork,canvas](bool wanted){canvas->setProperty("pgn_network_desired_on",wanted);canvas->setProperty("pgn_worker_reconnect_count",canvas->property("pgn_worker_reconnect_count").toInt()+1);startNetwork();};
    connectionRecovery->onWaiting=[canvas,testnetSummary,ticketProgressRail](int delay){canvas->setProperty("pgn_worker_reconnect_delay_ms",delay);testnetSummary->setText("Reconnecting · saved ticket retained");auto frame=canvas->property("pgn_network_ticket_frame").toJsonObject();frame.insert("phase","Reconnecting");frame.insert("source_stale",true);frame=pgn::ui::currentAssignmentPresentation(frame);canvas->setProperty("pgn_network_ticket_frame",frame);ticketProgressRail->present(frame);};
    connectionRecovery->awaitingStop=[networkMode,stopRequested]{return *networkMode&&*stopRequested;};
-   connectionRecovery->onSilent=[liveDataNotice,device,deviceName=profile.value("device_name").toString(),stopRequested]{
+   connectionRecovery->onSilent=[canvas,device,deviceName=profile.value("device_name").toString(),stopRequested]{
     const auto label=QString("%1 (%2)").arg(deviceName.isEmpty()?QString("GPU"):deviceName,device.right(8));
-    liveDataNotice->setText(QString("%1 · %2").arg(label,*stopRequested?
+    // Diagnostics keeps this wait; the ticket rail already shows the phase.
+    auto notices=canvas->property("pgn_gpu_live_data_notices").toJsonObject();
+    notices.insert(device,QString("%1 · %2").arg(label,*stopRequested?
       QString("Stopping · waiting for controller confirmation"):QString("Waiting for live miner data")));
-    // Keep an explicit OFF acknowledgement visible. Generic live-data
-    // waits remain available in Diagnostics without interrupting the layout.
-    liveDataNotice->setVisible(*stopRequested);
+    canvas->setProperty("pgn_gpu_live_data_notices",notices);
    };
-   connectionRecovery->onSilenceCleared=[liveDataNotice]{
-    liveDataNotice->clear();liveDataNotice->hide();
+   connectionRecovery->onSilenceCleared=[canvas=QPointer<QWidget>(canvas),device]{
+    if(!canvas)return;
+    auto notices=canvas->property("pgn_gpu_live_data_notices").toJsonObject();
+    notices.remove(device);
+    canvas->setProperty("pgn_gpu_live_data_notices",notices);
    };
    connectionRecovery->disconnected=[canvas,profile,miningToggle,pendingCard,ticketProgressRail,connectionRecovery,presentationSequence]{
     canvas->setProperty("pgn_worker_stream_phase","Disconnected");auto frame=canvas->property("pgn_network_ticket_frame").toJsonObject();frame.insert("phase","Disconnected");frame.insert("source_stale",true);const auto retainedRun=frame.value("ticket_id").toString();frame=pgn::ui::currentAssignmentPresentation(frame);canvas->setProperty("pgn_network_ticket_frame",frame);ticketProgressRail->present(frame);
@@ -2486,7 +2499,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto profile=QJsonDocument::fromJson(streamProfile.readAll()).object();streamProfile.close();attachWorker(profile,miningToggle);
   }else{
    testnetSummary->setText("Complete wallet setup to prepare local mining and auditing");
-   pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"waiting_wallet","Complete wallet setup to enable mining");
+   pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"waiting_wallet","Complete wallet setup to enable mining");
    const auto bundle=QCoreApplication::applicationDirPath()+"/EngineRuntime";
    const auto host=bundle+"/network/horizon-engine-host"
 #ifdef _WIN32
@@ -2494,26 +2507,26 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
 #endif
     ;
    auto* prepareTimer=new QTimer(&window);prepareTimer->setInterval(3000);auto preparing=std::make_shared<bool>(false);
-   const auto prepareLocal=[preparing,prepareTimer,host,bundle,root,inspectWallet,canvas,miningStartupNotice,testnetSummary,miningToggle,attachWorker,attachAuditIdentity,&window]{
+   const auto prepareLocal=[preparing,prepareTimer,host,bundle,root,inspectWallet,canvas,ticketProgressRail,testnetSummary,miningToggle,attachWorker,attachAuditIdentity,&window]{
     if(*preparing)return;
-    if(!QFileInfo::exists(host)){pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"host_missing","The mining controller is missing from the extracted application folder");return;}
+    if(!QFileInfo::exists(host)){pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"host_missing","The mining controller is missing from the extracted application folder");return;}
     *preparing=true;
-    pgn::ui::readWalletLocalConnection(inspectWallet,[preparing,prepareTimer,host,bundle,root,canvas,miningStartupNotice,testnetSummary,miningToggle,attachWorker,attachAuditIdentity,&window](QJsonObject context,QString error){
-     if(!error.isEmpty()){*preparing=false;pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"wallet_unavailable",error);return;}
+    pgn::ui::readWalletLocalConnection(inspectWallet,[preparing,prepareTimer,host,bundle,root,canvas,ticketProgressRail,testnetSummary,miningToggle,attachWorker,attachAuditIdentity,&window](QJsonObject context,QString error){
+     if(!error.isEmpty()){*preparing=false;pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"wallet_unavailable",error);return;}
      const auto stateRoot=pgn::wallet::normalEngineStateDirectory(root,context.value("genesis").toString());
-     if(stateRoot.isEmpty()){*preparing=false;pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"identity_unverified","Verified network identity is required");return;}
-     pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"preparing","Checking the local mining controller and GPU files");
+     if(stateRoot.isEmpty()){*preparing=false;pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"identity_unverified","Verified network identity is required");return;}
+     pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"preparing","Checking the local mining controller and GPU files");
      pgn::engine::localRuntimeQuery(&window,host,{"--prepare-local","--bundle",bundle,"--state-root",stateRoot},context,
-      [preparing,prepareTimer,canvas,miningStartupNotice,testnetSummary,miningToggle,attachWorker,attachAuditIdentity,&window](QJsonObject value,QString error){
+      [preparing,prepareTimer,canvas,ticketProgressRail,testnetSummary,miningToggle,attachWorker,attachAuditIdentity,&window](QJsonObject value,QString error){
        *preparing=false;
-       if(!error.isEmpty()||value.value("schema")!="PGN_LOCAL_RUNTIME_PROFILES_V1"||value.value("mining_started")!=false||value.value("allocation_requested")!=false||!value.value("profiles").isArray()||value.value("profiles").toArray().size()>32){pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"prepare_failed",error.isEmpty()?QString("Local preparation was refused"):error);return;}
+       if(!error.isEmpty()||value.value("schema")!="PGN_LOCAL_RUNTIME_PROFILES_V1"||value.value("mining_started")!=false||value.value("allocation_requested")!=false||!value.value("profiles").isArray()||value.value("profiles").toArray().size()>32){pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"prepare_failed",error.isEmpty()?QString("Local preparation was refused"):error);return;}
        attachAuditIdentity(value.value("audit_identity").toObject());
        int index=0;for(const auto& item:value.value("profiles").toArray()){
         auto* toggle=index++?new QPushButton(&window):miningToggle;toggle->setCheckable(true);toggle->hide();attachWorker(item.toObject(),toggle);
        }
        canvas->setProperty("pgn_local_runtime_unsupported",value.value("unsupported"));
-       if(canvas->property("pgn_local_gpu_profiles").toInt()>0){prepareTimer->stop();pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"ready","Prepared; computation waits for user ON");}
-       else{prepareTimer->setInterval(15000);const auto hardware=value.value("hardware").toObject();const auto unsupported=value.value("unsupported").toArray();const auto reason=!unsupported.isEmpty()?unsupported.first().toObject().value("reason").toString():hardware.value("reason").toString();pgn::ui::presentMiningStartup(canvas,miningStartupNotice,"gpu_unavailable",reason.isEmpty()?QString("No compatible local GPU worker is available; retrying automatically"):reason);}
+       if(canvas->property("pgn_local_gpu_profiles").toInt()>0){prepareTimer->stop();pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"ready","Prepared; computation waits for user ON");}
+       else{prepareTimer->setInterval(15000);const auto hardware=value.value("hardware").toObject();const auto unsupported=value.value("unsupported").toArray();const auto reason=!unsupported.isEmpty()?unsupported.first().toObject().value("reason").toString():hardware.value("reason").toString();pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"gpu_unavailable",reason.isEmpty()?QString("No compatible local GPU worker is available; retrying automatically"):reason);}
       });
     });
    };
@@ -2708,6 +2721,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
 }
 
 int main(int argc,char** argv) {
+ pgn::app::endCrashedProgramsAtOnce();
  std::optional<HorizonRestart> restart;
  const int status=runHorizon(argc,argv,restart);
  // runHorizon has released the UI scope lease, window and all owned resources.

@@ -23,7 +23,7 @@ from horizon_gold_candidates import combined_scientific_root, first_qualified_go
 from horizon_gold_proof import build, canonical_hex, scientific_commitment
 from horizon_report_outbox import ReportOutbox
 from lease_epoch import audit_reissue_challenge, epoch_lease_reference, signed_lease_issuer
-from light_work_client import (WorkConfirmedReportMismatch, WorkConnectionError, WorkHeadChanged, WorkNotAssigned,
+from light_work_client import (WorkConnectionError, WorkHeadChanged, WorkNotAssigned,
                                WorkPlanChanged, WorkPlanInactive, WorkRoundAlreadyAudited, WorkServiceUnavailable)
 from merit_policy import minimum_gap_ratio
 from native_ticket_job import prepare_native_ticket
@@ -256,6 +256,11 @@ class LightTicketCycle:
                         and waiting_on != anchor and not stopping()):
                     self.on_unassigned(str(error))
                     waiting_on = anchor
+                elif isinstance(error, WorkServiceUnavailable) and self.on_unassigned is not None and not stopping():
+                    reason = f"HTTP {error.http_status}" if error.http_status else str(error)
+                    if idle >= 4.0 and reason != waiting_on:
+                        self.on_unassigned(reason)
+                        waiting_on = reason
             if self._completed_computations != observed_computations:
                 # A useful computation can finish before this stream later loses Work.
                 observed_computations = self._completed_computations
@@ -301,6 +306,7 @@ class LightTicketCycle:
             if previous is not None and not previous.result():
                 return False
             delay = 0.5
+            first_attempt = monotonic()
             while True:
                 try:
                     publish_report(anchor, number, work, root, announce=False)
@@ -310,9 +316,16 @@ class LightTicketCycle:
                     raise WorkPlanChanged("The ticket finished after its plan closed") from error
                 except WorkPlanChanged:
                     raise
-                except (WorkServiceUnavailable, WorkConfirmedReportMismatch):
+                except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError):
                     if not follow_gold_plan:
                         raise
+                    if monotonic() - first_attempt >= 3600.0:
+                        # One hour on, the network has given this ticket to another miner by now.
+                        # The report stays on the disk and mining goes on.
+                        if self.on_publication_wait is not None:
+                            self.on_publication_wait("A report could not be delivered. Mining continues with the next ticket.")
+                        finish_round(number)
+                        return True
                     if delay == 0.5 and self.on_publication_wait is not None:
                         self.on_publication_wait("Gold report retained. Waiting to retry publication.")
                     if stopping() or audit_cancelled.wait(delay * uniform(0.85, 1.15)) or stopping():
