@@ -47,6 +47,12 @@ inline PositionFormats positionFormats(QString exact){
     // Decimal/binary notation is presentation only; exact integer never changes.
     return out;
 }
+inline PositionFormats compactPositionFormats(QString exact){
+    auto out=positionFormats(std::move(exact));
+    const auto exponent=out.decimal.indexOf('e');
+    if(exponent>=0)out.decimal=position_detail::trim(out.decimal.left(exponent))+out.decimal.mid(exponent);
+    return out;
+}
 struct PositionRangeFormats {PositionFormats start,end;bool valid{};};
 inline PositionRangeFormats positionRangeFormats(const QString& start,const QString& end){
     PositionRangeFormats out{positionFormats(start),positionFormats(end),false};

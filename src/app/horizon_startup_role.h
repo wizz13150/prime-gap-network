@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <optional>
 #include <utility>
 
 namespace pgn::app {
@@ -55,28 +56,29 @@ inline bool saveHorizonRole(const QString& path, HorizonRole role) {
 class HorizonRoleTransition {
 public:
     HorizonRoleTransition(HorizonRole active, QString rolePath)
-        : active_(active), next_(active), path_(std::move(rolePath)) {}
+        : active_(active), path_(std::move(rolePath)) {}
 
-    bool stage(HorizonRole role) {
-        // A regular Horizon close leaves detached Core alive. Leave the old
-        // persisted mode available until its owned Core has closed cleanly.
-        if (!(active_ == HorizonRole::FullNode && role == HorizonRole::LightMiner)
-                && !saveHorizonRole(path_, role)) return false;
-        next_ = role;
+    bool stage(HorizonRole role, qulonglong closeEpoch) {
+        if (role == active_ || pending(closeEpoch)) return false;
+        // Both directions persist only after the ordered shutdown allows exit.
+        next_ = Pending{role, closeEpoch};
         return true;
     }
 
-    bool needsOwnedCoreStop() const {
-        return active_ == HorizonRole::FullNode && next_ == HorizonRole::LightMiner;
+    bool pending(qulonglong closeEpoch) const {
+        return next_ && next_->closeEpoch == closeEpoch;
     }
 
-    bool finishAfterOwnedCoreStop() const {
-        return !needsOwnedCoreStop() || saveHorizonRole(path_, next_);
+    bool commit(qulonglong closeEpoch) {
+        if (!pending(closeEpoch) || !saveHorizonRole(path_, next_->role)) return false;
+        next_.reset();
+        return true;
     }
 
 private:
+    struct Pending { HorizonRole role; qulonglong closeEpoch; };
     const HorizonRole active_;
-    HorizonRole next_;
+    std::optional<Pending> next_;
     const QString path_;
 };
 }

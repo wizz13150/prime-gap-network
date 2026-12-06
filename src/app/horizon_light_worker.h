@@ -3,18 +3,53 @@
 #include "app/horizon_c3_executor.h"
 #include "mining/network_controller_recovery.h"
 #include "mining/worker_control_arguments.h"
+#include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QProcess>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSignalBlocker>
 #include <functional>
 #include <memory>
 
 namespace pgn::app {
+
+inline QJsonObject readLightWorkerFailure(const QString& state)
+{
+    const auto path = QDir(state).filePath("supervisor/last-worker-failure.json");
+    const QFileInfo info(path);
+    if (!info.isFile() || info.isSymLink() || info.size() > 4096) return {};
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    const auto source = QJsonDocument::fromJson(file.read(4097)).object();
+    const auto type = source.value("type").toString();
+    static const QRegularExpression identifier("^[A-Za-z_][A-Za-z0-9_]{0,63}$");
+    static const QRegularExpression module("^[A-Za-z_][A-Za-z0-9_]{0,63}\\.py$");
+    if (!identifier.match(type).hasMatch()) return {};
+    QJsonObject failure{{"type", type}, {"recorded_utc", info.lastModified().toUTC().toString(Qt::ISODateWithMs)}};
+    for (const auto* field : {"errno", "winerror", "returncode"}) {
+        const auto value = source.value(field);
+        if (value.isDouble()) failure.insert(field, value.toInt());
+    }
+    QJsonArray frames;
+    for (const auto& entry : source.value("frames").toArray()) {
+        if (frames.size() == 8) break;
+        const auto frame = entry.toObject();
+        const auto file = frame.value("file").toString();
+        const auto function = frame.value("function").toString();
+        const int line = frame.value("line").toInt();
+        if (module.match(file).hasMatch() && identifier.match(function).hasMatch() && line > 0)
+            frames.append(QJsonObject{{"file", file}, {"function", function}, {"line", line}});
+    }
+    failure.insert("frames", frames);
+    return failure;
+}
 
 class HorizonLightWorker final : public QObject
 {
@@ -22,7 +57,7 @@ public:
     HorizonLightWorker(QObject* parent, const QString& root, const QString& state, const QString& genesis,
                        QPushButton* toggle, QLabel* summary, const QProcessEnvironment& environment,
                        const std::optional<HorizonC3Command>& remote)
-        : QObject(parent), m_state(state), m_toggle(toggle), m_summary(summary)
+        : QObject(parent), m_state(state), m_toggle(toggle), m_summary(summary), m_nextEnvironment(environment)
     {
         const auto program = QDir(root).filePath(QStringLiteral("EngineRuntime/light/pgn-light-worker"
 #ifdef Q_OS_WIN
@@ -38,7 +73,6 @@ public:
             m_process.setArguments({QStringLiteral("--state-root"), m_state, QStringLiteral("--genesis"), genesis,
                                     QStringLiteral("--bundle"), QDir(root).filePath(QStringLiteral("EngineRuntime"))});
         }
-        m_process.setProcessEnvironment(environment);
         toggle->show();
         summary->setText(QStringLiteral("Light Miner ready to start"));
         summary->show();
@@ -112,7 +146,7 @@ public:
 
     void setNextEnvironment(const QProcessEnvironment& environment)
     {
-        if (!running()) m_process.setProcessEnvironment(environment);
+        if (!running()) m_nextEnvironment = environment;
     }
 
     bool start()
@@ -123,7 +157,7 @@ public:
         return launch();
     }
 
-    void requestStop(bool closingView = false)
+    void requestStop(bool detachPairedGpu = false)
     {
         if (m_recovery) m_recovery->close();
         if (m_reconnecting) {
@@ -136,12 +170,13 @@ public:
         m_toggle->setEnabled(false);
         m_summary->setText(QStringLiteral("Finishing the current Light Miner step"));
         if (onStopping) onStopping();
-        const bool detach = closingView &&
-                            QFileInfo(m_process.program()).fileName() == QStringLiteral("pgn-paired-transport.exe");
+        const bool detach = detachPairedGpu &&
+            QFileInfo(m_process.program()).completeBaseName().compare(QStringLiteral("pgn-paired-transport"), Qt::CaseInsensitive) == 0;
         m_process.write(detach ? "detach\n" : "stop\n");
     }
 
     std::function<void()> onFinished;
+    std::function<void(QProcessEnvironment&)> beforeLaunch;
     std::function<void()> onStarted;
     std::function<void()> onStopping;
     std::function<void(int)> onReconnecting;
@@ -165,6 +200,9 @@ private:
     bool launch()
     {
         if (!configured() || !QDir().mkpath(m_state)) return false;
+        auto environment = m_nextEnvironment;
+        if (beforeLaunch) beforeLaunch(environment);
+        m_process.setProcessEnvironment(environment);
         m_requested = true;
         m_reconnecting = false;
         m_stderr.clear();
@@ -196,6 +234,7 @@ private:
     QString m_state;
     QPushButton* m_toggle;
     QLabel* m_summary;
+    QProcessEnvironment m_nextEnvironment;
     QProcess m_process;
     QByteArray m_stderr;
     bool discardLine_{false};

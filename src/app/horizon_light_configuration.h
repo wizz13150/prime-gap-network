@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app/horizon_gold_host_config.h"
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -10,6 +12,7 @@
 #include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QSslCertificate>
+#include <QSslKey>
 #include <QUrl>
 #include <algorithm>
 
@@ -55,6 +58,8 @@ inline QProcessEnvironment lightLaunchEnvironment(const QString& applicationRoot
 
     for (const auto* key : {"PGN_HORIZON_LIGHT_ORIGIN", "PGN_HORIZON_LIGHT_PIN", "PGN_HORIZON_LIGHT_FALLBACKS",
                             "PGN_HORIZON_LIGHT_CA", "PGN_HORIZON_LIGHT_PROFILE",
+                            "PGN_HORIZON_OWNED_WORK_DISCOVERY",
+                            "PGN_HORIZON_VERIFIED_WORK_BOOTSTRAP",
                             "PGN_HORIZON_LIGHT_LOCAL_GPU", "PGN_HORIZON_LIGHT_LOCAL_ARCH",
                             "PGN_LIGHT_QUALIFICATION_WIZZ_DRIVER"})
         environment.remove(QString::fromLatin1(key));
@@ -127,6 +132,46 @@ inline QProcessEnvironment lightLaunchEnvironment(const QString& applicationRoot
     if (profile.isFile() && !profile.isSymLink() && !profile.isJunction())
         environment.insert("PGN_HORIZON_LIGHT_PROFILE", profile.absoluteFilePath());
     return environment;
+}
+
+inline void preferOwnedGoldWork(QProcessEnvironment& environment, const QString& directory,
+                                const QString& genesis)
+{
+    const auto config = readGoldHostConfig(directory, genesis);
+    const auto port = config.value("port").toInt();
+    const bool peerListener = config.value("peer_listener") == true;
+    if ((!peerListener && config.value("local_work") != true) || !config.value("early_audit").isObject()
+        || (peerListener && config.value("public_authority").toString().isEmpty())
+        || port < 1 || port > 65535 || !goldGatewayFeatureArguments(config)) return;
+
+    const QDir root(directory);
+    const QFileInfo file(root.filePath("gateway-cert.pem"));
+    const QFileInfo privateKey(root.filePath("gateway-key.pem"));
+    const auto validPem = [](const QFileInfo& pem) {
+        return pem.isFile() && !pem.isSymLink() && !pem.isJunction() && pem.size() > 0 && pem.size() <= 65536;
+    };
+    if (!validPem(file) || !validPem(privateKey)) return;
+    const auto certificates = QSslCertificate::fromPath(file.absoluteFilePath());
+    if (certificates.isEmpty()) return;
+    const auto& certificate = certificates.first();
+    const auto now = QDateTime::currentDateTimeUtc();
+    const auto key = certificate.publicKey();
+    if (key.isNull() || certificate.effectiveDate() > now || certificate.expiryDate() < now
+        || !certificate.subjectAlternativeNames().values(QSsl::IpAddressEntry).contains("127.0.0.1")) return;
+
+    const QUrl origin(environment.value("PGN_HORIZON_LIGHT_ORIGIN"), QUrl::StrictMode);
+    const auto pin = environment.value("PGN_HORIZON_LIGHT_PIN");
+    if (!environment.contains("PGN_HORIZON_OWNED_WORK_DISCOVERY") && validLightGateway(origin, pin)) {
+        const QJsonObject bootstrap{{"origin", origin.toString(QUrl::FullyEncoded)}, {"pin", pin},
+                                    {"ca", environment.value("PGN_HORIZON_LIGHT_CA")},
+                                    {"fallbacks", QJsonDocument::fromJson(environment.value("PGN_HORIZON_LIGHT_FALLBACKS").toUtf8()).array()}};
+        environment.insert("PGN_HORIZON_VERIFIED_WORK_BOOTSTRAP", QString::fromUtf8(QJsonDocument(bootstrap).toJson(QJsonDocument::Compact)));
+    }
+    environment.insert("PGN_HORIZON_LIGHT_ORIGIN", "https://127.0.0.1:" + QString::number(port));
+    environment.insert("PGN_HORIZON_LIGHT_PIN", QString::fromLatin1(QCryptographicHash::hash(key.toDer(), QCryptographicHash::Sha256).toHex()));
+    environment.insert("PGN_HORIZON_LIGHT_CA", file.absoluteFilePath());
+    environment.insert("PGN_HORIZON_OWNED_WORK_DISCOVERY", "1");
+    environment.remove("PGN_HORIZON_LIGHT_FALLBACKS");
 }
 
 } // namespace pgn::app

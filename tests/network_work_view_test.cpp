@@ -13,6 +13,17 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  QJsonObject page{{"leases",leases},{"reports",reports},{"audits",audits},{"genesis",QString(64,'a')},{"bestblockhash",QString(64,'b')},{"height",150},{"active_lease_count",100}};int pageReads=0,detailReads=0;QString error;
  NetworkWorkView view([&](int,NetworkWorkView::Result consume){++pageReads;consume(page,error);},[&](const QString&,NetworkWorkView::Result consume){++detailReads;consume({},"Unexpected per-ticket RPC");});view.resize(1280,800);view.show();app.processEvents();
  auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");auto* tree=view.findChild<QTreeWidget*>();QPushButton* refresh=nullptr;for(auto* b:view.findChildren<QPushButton*>())if(b->text()=="Refresh work")refresh=b;need(table&&tree&&refresh,"real work controls");need(table->rowCount()==100,"100 real widget rows");
+ // Report submission and mining lease times describe different events.
+ auto timed=leases[0].toObject();
+ const qint64 issuedAt=1796528072, expiresAt=1796531672, reportedAt=1796552755;
+ timed.insert("issued_time",issuedAt);timed.insert("deadline_time",expiresAt);
+ timed.insert("reported_time",reportedAt);timed.insert("report_deadline_time",reportedAt+3600);
+ timed.insert("deadline_clock","issuer_time");
+ leases[0]=timed;page.insert("leases",leases);refresh->click();app.processEvents();
+ need(table->item(0,5)->text()==pgn::ui::computeLeaseIssuedText(timed),"submitted row shows original issue time");
+ need(table->item(0,6)->text()==pgn::ui::computeLeaseDeadlineText(timed),"submitted row shows original lease expiry");
+ need(table->item(1,5)->text()=="Ledger record 2","historical issue height is labelled");
+ need(table->item(1,6)->text()=="Unavailable","absent expiry is explicit");
  auto* header=table->horizontalHeader();
  const auto clickTicketHeader=[&]{
   auto* target=header->viewport();

@@ -217,13 +217,12 @@ private:
                !lease.value("start").toString().contains(query)&&!lease.value("end").toString().contains(query)&&
                !lease.value("miner_script").toString().contains(query,Qt::CaseInsensitive))continue;
             const int row=renderedRows++;if(row>=table_->rowCount())table_->insertRow(row);const auto label=lease.value("ticket_number").toString();
-            const auto reportedTime=lease.value("reported_time").toInteger();
-            const auto rowTime=submitted?reportedTime:lease.value("issued_time").toInteger();
-            const auto issued=rowTime>0?computeLeaseIssuedText(QJsonObject{{"issued_time",rowTime}}):QStringLiteral("—");
-            const auto deadlineTime=(submitted?lease.value("report_deadline_time"):lease.value("deadline_time")).toInteger();
-            const auto deadlineText=deadlineTime>0
-                ?computeLeaseDeadlineText(QJsonObject{{"deadline_clock","issuer_time"},{"deadline_time",deadlineTime}}):QStringLiteral("—");
-            const QStringList cells{label.isEmpty()?QString("Issued at %1").arg(issued):"Ticket "+label,lease.value("start").toString()+" → "+lease.value("end").toString(),QString{},QString{},audited?"Audits passed":submitted?"Report submitted":"Assigned",issued,deadlineText};
+            const auto issuedTime=lease.value("issued_time").toInteger();
+            const auto issuedHeight=lease.value("issued").toInteger(-1);
+            const auto issued=issuedTime>0?computeLeaseIssuedText(lease)
+                :issuedHeight>=0?QStringLiteral("Ledger record %1").arg(issuedHeight):QStringLiteral("Unavailable");
+            const auto deadlineText=computeLeaseDeadlineText(lease);
+            const QStringList cells{label.isEmpty()?QStringLiteral("Ticket"):"Ticket "+label,lease.value("start").toString()+" → "+lease.value("end").toString(),QString{},QString{},audited?"Audits passed":submitted?"Report submitted":"Assigned",issued,deadlineText};
             for(int col=0;col<cells.size();++col){auto* item=table_->item(row,col);const bool changed=!item||item->text()!=cells[col];if(!item){item=new WorkTableItem;table_->setItem(row,col,item);}if(changed)item->setText(cells[col]);
                 auto flags=item->flags();
                 flags.setFlag(Qt::ItemIsSelectable,!exactSummary);
@@ -231,7 +230,7 @@ private:
                 auto* sortable=static_cast<WorkTableItem*>(item);
                 if(col==0)sortable->setNumber(ticketNumber);
                 if(col==1)sortable->setNumber(lease.value("start").toString());
-                if(col==5)sortable->setNumber(rowTime>0?QString::number(rowTime):cells[col]);if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);const auto tip="Exact request: "+id+"\nOwned lower-prime interval: ["+lease.value("start").toString()+", "+lease.value("end").toString()+")";if(item->toolTip()!=tip)item->setToolTip(tip);
+                if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);const auto tip="Exact request: "+id+"\nOwned lower-prime interval: ["+lease.value("start").toString()+", "+lease.value("end").toString()+")";if(item->toolTip()!=tip)item->setToolTip(tip);
                 if(col==4)presentAuditStatus(item,ticketAuditPresentation(summaryStage,auditState,audited,submitted));
             }
             presentAuditSlot(table_->item(row,2),auditState,0,submitted);presentAuditSlot(table_->item(row,3),auditState,1,submitted);
@@ -342,6 +341,8 @@ private:
                     }else field("Owned interval","Unavailable");
                     field(lease.contains("issued_time")?"Issued (local)":"Issued at ledger record",computeLeaseIssuedText(lease));
                     field(computeLeaseDeadlineHeading(lease),computeLeaseDeadlineText(lease));
+                    if(const auto reported=lease.value("reported_time").toInteger();reported>0)
+                        field("Report received (local)",QDateTime::fromSecsSinceEpoch(reported,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm:ss"));
                     if(const auto deadline=lease.value("audit_deadline_time").toInteger();deadline>0)
                         field("Active audit expires (local)",QDateTime::fromSecsSinceEpoch(deadline,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm"));
                     if(lease.contains("report_root"))field("Audit request retention","Pending until processed · no expiry of the submitted report");

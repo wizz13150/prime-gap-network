@@ -57,6 +57,15 @@ inline AuditStatusPresentation auditReportPresentation(const QJsonObject& report
     auto result=auditStatusPresentation("awaiting");result.text="Awaiting audits";return result;
 }
 
+inline AuditStatusPresentation ticketAuditPresentation(const QString& summary, const QJsonObject& audit,
+                                                       bool audited, bool submitted){
+    if(!summary.isEmpty()&&summary!="audits_passed")return ticketStagePresentation(summary);
+    if(!audit.isEmpty())return auditReportPresentation(audit);
+    if(audited||summary=="audits_passed")return auditReportPresentation(QJsonObject{{"audited",true}});
+    if(submitted)return {"Status unavailable","Audit state has not been loaded; no waiting verdict is inferred",QColor("#9aacb4")};
+    return ticketStagePresentation("assigned");
+}
+
 inline QIcon auditStatusIcon(const QColor& color){
     QPixmap image(12,12);image.fill(Qt::transparent);QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing);painter.setPen(Qt::NoPen);painter.setBrush(color);painter.drawEllipse(QRectF(2,2,8,8));return QIcon(image);

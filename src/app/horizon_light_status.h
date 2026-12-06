@@ -56,7 +56,8 @@ public:
         tls.setPeerVerifyMode(QSslSocket::VerifyPeer);
         tls.setSslOption(QSsl::SslOptionDisableSessionTickets, true);
         tls.setSslOption(QSsl::SslOptionDisableSessionSharing, true);
-        tls.addCaCertificates(extraAuthorities);
+        // Preserve the system trust store when no extra CA certificates are configured.
+        if (!extraAuthorities.isEmpty()) tls.addCaCertificates(extraAuthorities);
         m_request.setSslConfiguration(tls);
         m_issue.clear();
         if (!monitorHead) return;
@@ -341,7 +342,7 @@ private:
     }
 
     void readAt(QNetworkRequest request, qint64 limit, std::function<void(QNetworkReply&, bool)> consume,
-                QByteArray body, QList<qsizetype> order, qsizetype attempt)
+                QByteArray body, QList<qsizetype> order, qsizetype attempt, bool exactWorkPeerUnavailable = false)
     {
         const auto index = order.at(attempt);
         const auto& endpoint = m_endpoints.at(index);
@@ -363,21 +364,38 @@ private:
             if (reply->bytesAvailable() > limit) reply->abort();
         });
         connect(reply, &QNetworkReply::finished, this, [this, reply, index, limit, request, handshakePin,
-                pin = endpoint.pin, consume = std::move(consume), body = std::move(body), order, attempt]() mutable {
+                pin = endpoint.pin, consume = std::move(consume), body = std::move(body), order, attempt,
+                exactWorkPeerUnavailable]() mutable {
             const bool pinned = handshakePin->has_value() ? **handshakePin : checkPin(*reply, pin).value_or(false);
             const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             const bool healthy = pinned && validResponse(*reply, limit);
             const bool observesHead = reply->url().path() == "/v1/status";
             const auto observed = healthy && observesHead ? parseStatus(reply->peek(limit + 1)) : std::nullopt;
             const bool verifiedHead = observed && observed->ready;
-            const auto temporarilyUnavailable = !pinned || status == 409 || status == 503 ||
+            const auto query = reply->url().path() == "/v1/work-view"
+                ? QJsonDocument::fromJson(body).object() : QJsonObject{};
+            const auto requestId = query.value("request_id").toString();
+            bool missingExactWork = false;
+            if (healthy && !requestId.isEmpty()) {
+                const auto response = QJsonDocument::fromJson(reply->peek(limit + 1)).object();
+                const auto view = response.value("view").toObject();
+                const auto state = view.value("state").toObject();
+                const auto leases = state.value("leases");
+                missingExactWork = response.value("schema") == "PGN_LIGHT_WORK_VIEW_V1" &&
+                    response.value("genesis") == m_genesis && response.value("ready") == true &&
+                    response.value("head_hash") == query.value("head_hash") &&
+                    response.value("head_hash") == m_tip && view.value("request_id") == requestId &&
+                    leases.isArray() && leases.toArray().isEmpty();
+            }
+            const bool temporarilyUnavailable = !pinned || status == 409 || status == 503 ||
                 (status == 0 && reply->error() != QNetworkReply::NoError) ||
-                (observesHead && !verifiedHead);
-            if (temporarilyUnavailable && attempt + 1 < order.size()) {
-                readAt(request, limit, std::move(consume), std::move(body), std::move(order), attempt + 1);
+                (observesHead && !verifiedHead) || (!requestId.isEmpty() && !healthy);
+            if ((temporarilyUnavailable || missingExactWork) && attempt + 1 < order.size()) {
+                const bool incomplete = exactWorkPeerUnavailable || (!requestId.isEmpty() && temporarilyUnavailable);
+                readAt(request, limit, std::move(consume), std::move(body), std::move(order), attempt + 1, incomplete);
             } else {
                 if (verifiedHead) m_preferred = index;
-                consume(*reply, pinned);
+                consume(*reply, pinned && !(missingExactWork && exactWorkPeerUnavailable));
             }
             reply->deleteLater();
         });
@@ -389,9 +407,14 @@ private:
         m_reading = true;
         read(m_request, MaxStatusBytes, [this](QNetworkReply& reply, bool pinned) {
             m_reading = false;
+            const bool wasReady = ready();
             m_issue = readStatus(reply, pinned);
             if (m_issue.isEmpty() && onHead) onHead(m_height, m_tip);
-            if (!ready() || !onMetrics) return;
+            if (!onMetrics) return;
+            if (!ready()) {
+                if (wasReady) onMetrics({});
+                return;
+            }
             if (m_gatewayAuditBacklog) refreshAuditBacklog();
             // Another authenticated observation of the same tip refreshes its
             // metrics without fetching the same chain snapshot again.

@@ -8,23 +8,21 @@
 #include <QProcess>
 #include <QTimer>
 #include <QWidget>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 namespace pgn::app {
 
 class HorizonGoldGateway final : public QObject {
 public:
     HorizonGoldGateway(QWidget* window, QWidget* wallet, const QString& root,
-                       const QString& directory, const QString& genesis)
-        : QObject(window), window_(window), wallet_(wallet), directory_(directory), genesis_(genesis) {
+                       const QString& directory, const QString& genesis, const QString& protectedState)
+        : QObject(window), window_(window), wallet_(wallet), directory_(directory), genesis_(genesis),
+          protectedState_(protectedState) {
         const QDir configRoot(directory_);
         cert_ = configRoot.filePath("gateway-cert.pem");
         key_ = configRoot.filePath("gateway-key.pem");
-        if (!regular(cert_, 65536) || !regular(key_, 65536)) return;
-        const auto config = readGoldHostConfig(directory_, genesis_);
-        const auto port = config.value("port").toInt();
-        const auto workers = config.value("workers").toInt(16);
-        if (port < 1 || port > 65535 || workers < 1 || workers > 64) return;
-
         const auto worker = QDir(root).filePath(QStringLiteral("EngineRuntime/light/pgn-light-worker"
 #ifdef Q_OS_WIN
             ".exe"
@@ -32,17 +30,15 @@ public:
         ));
         if (!QFileInfo(worker).isExecutable()) return;
         process_.setProgram(worker);
-        arguments_ = {"--serve-gold", "--owned", "--genesis", genesis_, "--state-root", directory_,
-                      "--tls-cert", cert_, "--tls-key", key_, "--port", QString::number(port),
-                      "--workers", QString::number(workers)};
-        const auto authority = config.value("public_authority");
-        if (!authority.isUndefined()) {
-            if (!authority.isString() || authority.toString().isEmpty() || authority.toString().size() > 259) return;
-            arguments_ += {"--public-authority", authority.toString()};
-        }
-        const auto features = goldGatewayFeatureArguments(config);
-        if (!features) return;
-        arguments_ += *features;
+        probe_.setProgram(worker);
+        probe_.setArguments({"--serve-gold", "--help"});
+#ifdef Q_OS_WIN
+        const auto hideWindow = [](QProcess::CreateProcessArguments* launch) {
+            launch->flags |= CREATE_NO_WINDOW;
+        };
+        process_.setCreateProcessArgumentsModifier(hideWindow);
+        probe_.setCreateProcessArgumentsModifier(hideWindow);
+#endif
         window_->setProperty("pgn_gold_gateway_state", "waiting_for_core");
         timer_.setInterval(2500);
         connect(&timer_, &QTimer::timeout, this, [this] { refresh(); });
@@ -55,11 +51,33 @@ public:
         });
         process_.setStandardOutputFile(QProcess::nullDevice());
         process_.setStandardErrorFile(QProcess::nullDevice());
+        connect(&probe_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus exit) {
+            const auto capabilities = probe_.readAllStandardOutput();
+            ownedWorkSupported_ = exit == QProcess::NormalExit && code == 0
+                && capabilities.contains("--provision-owned-work") && capabilities.contains("--peer-listener");
+            protectedWorkSupported_ = exit == QProcess::NormalExit && code == 0
+                && capabilities.contains("--protected-work-state");
+            window_->setProperty("pgn_owned_work_supported", ownedWorkSupported_);
+            probeComplete_ = true;
+            refresh();
+        });
+        connect(&probe_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart) probeComplete_ = true;
+        });
+        probe_.start();
+        QTimer::singleShot(5000, &probe_, [this] {
+            if (probe_.state() != QProcess::NotRunning) probe_.kill();
+        });
         timer_.start();
         QTimer::singleShot(0, this, [this] { refresh(); });
     }
 
     ~HorizonGoldGateway() override {
+        disconnect(&probe_, nullptr, this, nullptr);
+        if (probe_.state() != QProcess::NotRunning) {
+            probe_.kill();
+            probe_.waitForFinished(500);
+        }
         stop();
         if (process_.state() != QProcess::NotRunning && !process_.waitForFinished(1500)) {
             process_.kill();
@@ -73,8 +91,43 @@ private:
         return info.isFile() && !info.isSymLink() && !info.isJunction() && info.size() > 0 && info.size() <= limit;
     }
 
+    std::optional<QStringList> launchArguments() const {
+        const QFileInfo profile(QDir(directory_).filePath("serve.json"));
+        const auto config = readGoldHostConfig(directory_, genesis_);
+        const bool provision = !profile.exists() && !profile.isSymLink() && !profile.isJunction();
+        if (provision && !ownedWorkSupported_) return {};
+        if (!provision && (config.isEmpty() || !regular(cert_, 65536) || !regular(key_, 65536))) return {};
+        const auto port = provision ? 30330 : config.value("port").toInt();
+        const auto workers = config.value("workers").toInt(16);
+        if (port < 1 || port > 65535 || workers < 1 || workers > 64) return {};
+        QStringList arguments{"--serve-gold", "--owned", "--genesis", genesis_, "--state-root", directory_,
+                              "--tls-cert", cert_, "--tls-key", key_, "--port", QString::number(port),
+                              "--workers", QString::number(workers)};
+        if (protectedWorkSupported_ && !protectedState_.isEmpty())
+            arguments += {"--protected-work-state", protectedState_};
+        if (provision) {
+            arguments.append("--provision-owned-work");
+            return arguments;
+        }
+        const auto authority = config.value("public_authority");
+        if (!authority.isUndefined()) {
+            if (!authority.isString() || authority.toString().isEmpty() || authority.toString().size() > 259) return {};
+            arguments += {"--public-authority", authority.toString()};
+        }
+        const auto peerListener = config.value("peer_listener");
+        if (!peerListener.isUndefined()) {
+            if (!peerListener.isBool() || (peerListener.toBool() && authority.isUndefined())) return {};
+            if (peerListener.toBool() && ownedWorkSupported_) arguments.append("--peer-listener");
+        }
+        const auto features = goldGatewayFeatureArguments(config);
+        if (!features) return {};
+        return arguments + *features;
+    }
+
     void refresh() {
-        if (!wallet_ || window_->property("pgn_update_shutdown").toBool() || window_->property("pgn_closing").toBool()) {
+        if (!probeComplete_) return;
+        if (!wallet_ || window_->property("pgn_update_shutdown").toBool()
+            || window_->property("pgn_closing").toBool()) {
             stop();
             return;
         }
@@ -92,7 +145,9 @@ private:
                 if (owner->binding_ != binding) owner->stop();
                 return;
             }
-            owner->process_.setArguments(owner->arguments_ + QStringList{"--rpc-port", QString::number(port), "--cookie", cookie});
+            const auto arguments = owner->launchArguments();
+            if (!arguments) return;
+            owner->process_.setArguments(*arguments + QStringList{"--rpc-port", QString::number(port), "--cookie", cookie});
             owner->binding_ = std::move(binding);
             owner->process_.start();
         });
@@ -107,10 +162,11 @@ private:
 
     QWidget* window_;
     QPointer<QWidget> wallet_;
-    QString directory_, genesis_, cert_, key_;
-    QStringList arguments_;
+    QString directory_, genesis_, protectedState_, cert_, key_;
     QJsonObject binding_;
     QProcess process_;
+    QProcess probe_;
+    bool probeComplete_ = false, ownedWorkSupported_ = false, protectedWorkSupported_ = false;
     QTimer timer_;
 };
 

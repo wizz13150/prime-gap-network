@@ -14,12 +14,14 @@ using WalletObservationSink=std::function<void(const std::optional<pgn::wallet::
 QWidget* createWalletCoreView(const QString& productRoot, WalletObservationSink observe={}, bool testnet=false,
                               WalletAccountRequest protectedWallet={}, bool hasProtectedWallet=false);
 QWidget* createLightWalletAccountView(WalletAccountRequest,NetworkMetricsHub*,bool testnet);
+bool showProtectedWalletReceive(QWidget*);
 void bindWalletStartupAttention(QWidget*,std::function<void(QString)>);
 void bindWalletUpdates(QWidget*,std::function<void()>);
 void readWalletLocalConnection(QWidget*,std::function<void(QJsonObject,QString)>);
 QJsonArray walletCoreRpcDiagnosticHistory(QWidget*);
 QMap<QString,QString> walletStorageDirectories(QWidget*);
 void stopWalletCoreForUpdate(QWidget*,std::function<void(QString)>);
+void stopWalletCoreForClose(QWidget*,std::function<void(QString)>);
 void readWalletTicketPage(QWidget*,int,std::function<void(QJsonObject,QString)>);
 void readWalletTicketDetails(QWidget*,const QString&,std::function<void(QJsonObject,QString)>);
 void readWalletTicketNumber(QWidget*,const QString&,std::function<void(QJsonObject,QString)>,std::function<void(QJsonObject)>);
