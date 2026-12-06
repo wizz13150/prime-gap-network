@@ -235,7 +235,24 @@ CoreRuntime::CoreRuntime(QString root,QObject* parent,bool testnet,QString direc
   if(!launching_)return; // Invalid/ambiguous existing owner fails closed.
   if(pending){failStart("An unresolved detached Core may still exist; preserved launch intent blocks a duplicate client");return;}
   if(!allowNew_){failStart("No live owned Core to reattach; no new client launched");return;}
-   const auto setupError=preparationAutomatic_?QString{}:activatePendingWalletSetup(runtimeDirectory_,root_,profile_);
+   const auto retirePreviousOwner=[this]() -> QString {
+    const auto path=runtimeDirectory_+"/wallet-owned.json";
+    QFile owner(path);
+    if(QFileInfo(path).isSymLink()||!owner.open(QIODevice::ReadOnly)||owner.size()>8192)
+     return "Previous Core ownership could not be read safely.";
+    const auto binding=owner.readAll();
+    owner.close();
+    if(coreOwnerPresence(profile_,QJsonDocument::fromJson(binding).object())!=CoreOwnerPresence::Absent)
+     return "Previous Core is not verified stopped. Wallet mode remains unchanged.";
+    if(!owner.open(QIODevice::ReadOnly)||owner.size()>8192)
+     return "Previous Core ownership changed. Wallet mode remains unchanged.";
+    const bool unchanged=owner.readAll()==binding;
+    owner.close();
+    if(!unchanged||!owner.remove())return "Previous Core ownership could not be retired.";
+    return {};
+   };
+   const auto setupError=preparationAutomatic_?QString{}:
+    activatePendingWalletSetup(runtimeDirectory_,root_,profile_,retirePreviousOwner);
    if(!setupError.isEmpty()){failStart(setupError);return;}
   if(preparationAutomatic_&&!QFileInfo(profile_.dataDirectory).isDir()){failStart("Core recovery will not create a missing data directory");return;}
   if(!preparationAutomatic_&&!QDir().mkpath(profile_.dataDirectory)){failStart("Private PGN wallet directory could not be created");return;}
@@ -337,14 +354,11 @@ void CoreRuntime::startPreparedCore(){
    "-listenonion=0","-natpmp=0"};
   const auto gatewayRoot=QDir(app::mutableDataRoot(root_)).filePath(QStringLiteral("runtime/gold-gateway"));
   const auto hostConfig=profile_.chain=="test"?app::readGoldHostConfig(gatewayRoot,profile_.genesisHash):QJsonObject{};
-  const auto seedPort=hostConfig.value("p2p_loopback_port").toInt();
-  // An explicitly configured Gold host can relay native blocks through a
-  // local TLS forwarder. Ordinary desktop Core still uses outbound peers.
-  if(seedPort>0&&seedPort<=65535&&seedPort!=profile_.rpcPort){
-   args.append({"-listen=1","-bind=127.0.0.1:"+QString::number(seedPort)});
-  }else args.append("-listen=0");
+  const auto seedPort=profile_.p2pLoopbackOnly?profile_.peerPort:hostConfig.value("p2p_loopback_port").toInt();
+  const bool gold=profile_.chain=="test"&&profile_.genesisHash.compare(app::GoldTestnetGenesis,Qt::CaseInsensitive)==0;
   if(profile_.frontend=="qt")args.prepend("-min");
-  for(const auto& peer:profile_.peers)args.append("-connect="+peer);
+  args+=app::fullNodePeerArguments(gold,seedPort,profile_.rpcPort,profile_.peers,profile_.p2pLoopbackOnly);
+  if(profile_.explicitWalletMode)args.append(profile_.walletDisabled?"-disablewallet=1":"-disablewallet=0");
   launcher.setArguments(args);launcher.setWorkingDirectory(QFileInfo(profile_.executable).absolutePath());
 #ifdef Q_OS_WIN
   // lpApplicationName avoids CreateProcess's MAX_PATH module-name parsing.
@@ -631,7 +645,7 @@ void CoreRuntime::recoveryTick(){
  const auto now=recoveryTime_.elapsed();
  if(processAlive()){
   readRecoveryLog(false);
-  if(connected_&&walletReady_)recovery_.ready(now);
+  if(connected_&&(walletReady_||profile_.walletDisabled))recovery_.ready(now);
   return;
  }
  if(!recovery_.waiting())return;
@@ -1562,10 +1576,10 @@ void CoreRuntime::inspect(){
     if(managedUpgradeRetry_.isValid()&&managedUpgradeRetry_.elapsed()<5000)return;
     restartAfterManagedUpgrade_=true;recoveryClock_.stop();stopOwned();return;
    }
-    if(!walletManager_->ready())walletManager_->activate(profile_.genesisHash,profile_.chain,profile_.dataDirectory,profile_.walletName,runtimeDirectory_+"/wallet-view.json");
+    if(!profile_.walletDisabled&&!walletManager_->ready())walletManager_->activate(profile_.genesisHash,profile_.chain,profile_.dataDirectory,profile_.walletName,runtimeDirectory_+"/wallet-view.json");
     ensurePeerBootstrap();
     maybeApplyChainBootstrap(*projected.observation);
-   if(!walletReady_&&!walletChecking_)ensureWallet(ownerEpoch);
+   if(!profile_.walletDisabled&&!walletReady_&&!walletChecking_)ensureWallet(ownerEpoch);
     inspectRpc("getconnectioncount",{},[this,ownerEpoch,observation=*projected.observation](CoreRpcResult reply)mutable{
       if(!ownerEpoch.matches(epoch())||!processAlive())return;
      const auto peers=reply.value;

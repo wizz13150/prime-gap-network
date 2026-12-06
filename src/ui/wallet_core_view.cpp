@@ -1,3 +1,5 @@
+#include "app/horizon_gold_host_config.h"
+#include "app/horizon_user_paths.h"
 #include "ui/wallet_console_view.h"
 #include "wallet/exact_rpc_money.h"
 #include "ui/wallet_core_view.h"
@@ -266,7 +268,9 @@ public:
     if(file.open(QIODevice::ReadOnly)&&file.size()<=32768)config=QJsonDocument::fromJson(file.readAll()).object();
     QFile pending(runtime_->runtimeDirectory()+"/wallet-pending-setup.json");QString scheduled;
     if(pending.open(QIODevice::ReadOnly)&&pending.size()<=40000)scheduled=QJsonDocument::fromJson(pending.readAll()).object().value("profile").toObject().value("data_directory").toString();
-    management_->present(config.value("chain").toString(),config.value("data_directory").toString(),!config.isEmpty(),QFileInfo::exists(pending.fileName()),scheduled,config.value("wallet").toString());
+    management_->present(config.value("chain").toString(),config.value("data_directory").toString(),
+                         !config.isEmpty(),QFileInfo::exists(pending.fileName()),scheduled,
+                         config.value("wallet").toString(),config.value("wallet_disabled").toBool());
    };presentSetup();
    management_->onCancelChange=[this,presentSetup]{
     const auto path=runtime_->runtimeDirectory()+"/wallet-pending-setup.json";
@@ -275,15 +279,37 @@ public:
    };
    management_->onApplySetup=[this,root,testnet,presentSetup](const pgn::wallet::WalletSetupSelection& choice){
     if(setupOpen_)return;setupOpen_=true;status_->setText("Checking PGN Core files…");
+    const auto existingNetwork = management_->existingNetworkSettings();
     auto* verification=new QFutureWatcher<pgn::wallet::CoreBundle>(this);
-    connect(verification,&QFutureWatcher<pgn::wallet::CoreBundle>::finished,this,[this,root,testnet,presentSetup,verification,choice]{
+    connect(verification,&QFutureWatcher<pgn::wallet::CoreBundle>::finished,this,[this,root,testnet,presentSetup,verification,choice,existingNetwork]{
      const auto bundle=verification->result();verification->deleteLater();
      if(!bundle.error.isEmpty()){setupOpen_=false;management_->finishSetup(bundle.error);status_->setText(bundle.error);return;}
      QFile current(runtime_->runtimeDirectory()+"/wallet-core.json");QByteArray base;
      if(current.exists()){
       if(!current.open(QIODevice::ReadOnly)||current.size()>32768){setupOpen_=false;management_->finishSetup("Current Core settings could not be read.");return;}base=current.readAll();
      }
-     const auto selection=pgn::wallet::selectedWalletDeployment(bundle.deployment,choice,root);
+     if (existingNetwork && !base.isEmpty()) {
+      setupOpen_=false;
+      const QString error="Core settings changed while setup was open. Reopen setup.";
+      management_->finishSetup(error);
+      status_->setText(error);
+      return;
+     }
+     int loopbackP2pPort = 0;
+     if (existingNetwork && testnet) {
+      const auto directory=QDir(app::mutableDataRoot(root)).filePath(QStringLiteral("runtime/gold-gateway"));
+      const auto config=app::readGoldHostConfig(directory,bundle.deployment.value("genesis_hash").toString());
+      loopbackP2pPort=config.value("p2p_loopback_port").toInt();
+     }
+     auto deployment=bundle.deployment;
+     if(!base.isEmpty()){
+      const auto profile=QJsonDocument::fromJson(base).object();
+      if(profile.value("wallet_disabled").toBool()!=choice.walletDisabled){
+       for(const auto* key:{"rpc_port","peer_port","peers","p2p_loopback_only","wallet_disabled"})
+        deployment.insert(key,profile.value(key));
+      }
+     }
+     const auto selection=pgn::wallet::selectedWalletDeployment(deployment,choice,root,existingNetwork,loopbackP2pPort);
      const auto error=!selection.error.isEmpty()?selection.error:base.isEmpty()?pgn::wallet::publishWalletSetup(runtime_->runtimeDirectory(),selection):pgn::wallet::stageWalletSetupChange(runtime_->runtimeDirectory(),selection,base);
      setupOpen_=false;management_->finishSetup(error);if(!error.isEmpty()){status_->setText(error);return;}presentSetup();
      setProperty("pgn_wallet_setup_required",false);

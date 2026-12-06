@@ -16,14 +16,19 @@ namespace pgn::app {
 inline constexpr auto GoldTestnetGenesis =
     "7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b";
 
-inline QStringList fullNodePeerArguments(bool gold, int relayPort, int rpcPort, const QStringList& peers)
+// Every Gold Full Node accepts and discovers peers. A host that only listens
+// behind its local TLS relay keeps that listener and its configured peers.
+inline QStringList fullNodePeerArguments(bool gold, int relayPort, int rpcPort, const QStringList& peers,
+                                         bool loopbackOnly)
 {
     const bool localRelay = relayPort > 0 && relayPort <= 65535 && relayPort != rpcPort;
-    QStringList arguments{gold || localRelay ? "-listen=1" : "-listen=0",
-                          gold && !localRelay ? "-discover=1" : "-discover=0"};
+    const bool nativePeers = gold && !localRelay && !loopbackOnly;
+    QStringList arguments{nativePeers || localRelay ? "-listen=1" : "-listen=0",
+                          nativePeers ? "-discover=1" : "-discover=0"};
     if (localRelay) arguments.append("-bind=127.0.0.1:" + QString::number(relayPort));
-    const QString peerArgument = gold ? "-addnode=" : "-connect=";
+    const QString peerArgument = nativePeers ? "-addnode=" : "-connect=";
     for (const auto& peer : peers) arguments.append(peerArgument + peer);
+    if (loopbackOnly && peers.isEmpty()) arguments.append("-connect=0");
     return arguments;
 }
 

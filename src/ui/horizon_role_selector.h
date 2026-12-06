@@ -1,13 +1,18 @@
 #pragma once
 
 #include "app/horizon_startup_role.h"
-#include <QButtonGroup>
+#include <QCheckBox>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QMessageBox>
+#include <QPainter>
+#include <QPointer>
 #include <QPushButton>
 #include <QStringList>
 #include <QToolButton>
 #include <QToolTip>
+#include <QVariantAnimation>
 #include <array>
 #include <cmath>
 #include <functional>
@@ -26,48 +31,127 @@ struct CoordinationCapacity {
     std::optional<CoordinationRate> settlement;
 };
 
+class HorizonCapacityLabel final : public QLabel {
+public:
+    using QLabel::QLabel;
+    QSize minimumSizeHint() const override { return {0, QLabel::minimumSizeHint().height()}; }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setPen(palette().color(foregroundRole()));
+        p.drawText(contentsRect(), Qt::AlignVCenter | Qt::AlignLeft,
+                   fontMetrics().elidedText(text(), Qt::ElideRight, contentsRect().width()));
+    }
+};
+
+class HorizonRoleSwitch final : public QCheckBox {
+public:
+    HorizonRoleSwitch(app::HorizonRole active, QWidget* parent)
+        : QCheckBox(app::horizonRoleLabel(active), parent) {
+        setObjectName("pgn-startup-role-switch");
+        setChecked(active == app::HorizonRole::FullNode);
+        setFixedHeight(30);
+        setFocusPolicy(Qt::StrongFocus);
+        setCursor(Qt::PointingHandCursor);
+        setAccessibleName(QStringLiteral("Startup mode, %1").arg(text()));
+        pulse_.setDuration(180);
+        pulse_.setStartValue(0.0);
+        pulse_.setKeyValueAt(.3, 1.0);
+        pulse_.setEndValue(0.0);
+        connect(&pulse_, &QVariantAnimation::valueChanged, this, [this]{ update(); });
+        connect(this, &QAbstractButton::pressed, this, [this]{ pulse_.start(); });
+    }
+
+    QSize sizeHint() const override {
+        return {fontMetrics().horizontalAdvance(text()) + 64, 30};
+    }
+    QSize minimumSizeHint() const override { return sizeHint(); }
+
+protected:
+    // The restart confirmation and next process own any change to the checked state.
+    void nextCheckState() override {}
+    bool hitButton(const QPoint& pos) const override { return rect().contains(pos); }
+    void keyPressEvent(QKeyEvent* event) override {
+        if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+            if (!event->isAutoRepeat()) click();
+            event->accept();
+            return;
+        }
+        QCheckBox::keyPressEvent(event);
+    }
+
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const auto bounds = QRectF(rect()).adjusted(1, 1, -1, -1);
+        p.setBrush(QColor(underMouse() && isEnabled() ? "#122b33" : "#0c2027"));
+        p.setPen(QPen(QColor(hasFocus() ? "#90edda" : "#3e6973"), hasFocus() ? 1.5 : 1));
+        p.drawRoundedRect(bounds, 14, 14);
+
+        const auto track = QRectF(10, (height() - 16) / 2., 32, 16);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(isChecked() ? "#2c7269" : "#375c6d"));
+        p.drawRoundedRect(track, 8, 8);
+        const auto pulse = pulse_.currentValue().toReal();
+        const auto thumb = isChecked() ? track.right() - 8 - 1.5 * pulse : track.left() + 8 + 1.5 * pulse;
+        p.setBrush(QColor(isEnabled() ? (isChecked() ? "#9ef5dc" : "#c3dce6") : "#87a0a9"));
+        p.drawEllipse(QPointF(thumb, track.center().y()), 5 + pulse, 5 + pulse);
+        p.setPen(QColor(isEnabled() ? "#d2eee9" : "#91aeb4"));
+        p.drawText(rect().adjusted(49, 0, -12, 0), Qt::AlignVCenter | Qt::AlignLeft, text());
+    }
+
+private:
+    QVariantAnimation pulse_;
+};
+
 class HorizonRoleSelector final : public QWidget {
 public:
-    HorizonRoleSelector(app::HorizonRoleSelection startup, std::function<bool(app::HorizonRole)> stageRole,
+    HorizonRoleSelector(app::HorizonRoleSelection startup, std::function<bool(app::HorizonRole)> restartInRole,
                         QLabel* notice, QWidget* parent, const QString& lightUnavailable = {})
-        : QWidget(parent), active_(startup.role), preferred_(startup.role) {
+        : QWidget(parent), active_(startup.role) {
         setObjectName("pgn-startup-role-control");
         auto* row = new QHBoxLayout(this);
         row->setContentsMargins(0, 0, 0, 0);
         row->setSpacing(4);
-        capacity_ = new QLabel(this);
+        capacity_ = new HorizonCapacityLabel(this);
         capacity_->setObjectName("pgn-startup-coordination-capacity");
         row->addWidget(capacity_, 0, Qt::AlignVCenter);
         setCoordinationCapacity({});
-        auto* group = new QButtonGroup(this);
-        light_ = addChoice(row, group, app::HorizonRole::LightMiner, "pgn-startup-role-light");
-        full_ = addChoice(row, group, app::HorizonRole::FullNode, "pgn-startup-role-full");
-        if (!lightUnavailable.isEmpty()) {
-            light_->setEnabled(false);
-            light_->setToolTip(lightUnavailable);
-            light_->setAccessibleDescription(lightUnavailable);
-        }
+        auto* mode = new HorizonRoleSwitch(active_, this);
+        const auto target = active_ == app::HorizonRole::FullNode ? app::HorizonRole::LightMiner : app::HorizonRole::FullNode;
+        const bool available = target != app::HorizonRole::LightMiner || lightUnavailable.isEmpty();
+        const auto hint = available ? QStringLiteral("Switch to %1 with a restart.").arg(app::horizonRoleLabel(target))
+                                    : lightUnavailable;
+        mode->setEnabled(available);
+        mode->setToolTip(hint);
+        mode->setAccessibleDescription(hint);
         addCapacityHint(row);
-        showPreference();
+        row->addWidget(mode);
         presentNotice(notice, startup.warning);
 
-        const auto connectChoice = [&](QPushButton* button, app::HorizonRole role) {
-            connect(button, &QPushButton::clicked, notice, [this, stageRole, notice, role] {
-                if (!stageRole(role)) {
-                    showPreference();
-                    presentNotice(notice, QStringLiteral("Could not save the startup mode."));
-                    return;
+        connect(mode, &QAbstractButton::clicked, this, [this, restartInRole, notice, target] {
+            if (confirmation_) return;
+            auto* dialog = new QMessageBox(QMessageBox::Question, QStringLiteral("Restart Horizon?"),
+                QStringLiteral("Restart Horizon to switch from %1 to %2?")
+                    .arg(app::horizonRoleLabel(active_), app::horizonRoleLabel(target)),
+                QMessageBox::Cancel, window());
+            confirmation_ = dialog;
+            dialog->setObjectName("pgn-startup-role-confirmation");
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            auto* restart = dialog->addButton(QStringLiteral("Restart"), QMessageBox::AcceptRole);
+            restart->setObjectName("pgn-startup-role-restart");
+            dialog->button(QMessageBox::Cancel)->setObjectName("pgn-startup-role-cancel");
+            dialog->setDefaultButton(QMessageBox::Cancel);
+            dialog->setEscapeButton(QMessageBox::Cancel);
+            connect(dialog, &QDialog::finished, this, [this, dialog, restart, restartInRole, notice, target] {
+                confirmation_.clear();
+                if (dialog->clickedButton() == restart && restartInRole(target)) {
+                    presentNotice(notice, QStringLiteral("Restarting Horizon…"));
                 }
-                preferred_ = role;
-                const auto message = preferred_ != active_
-                    ? QStringLiteral("Restart Horizon to switch from %1 to %2.")
-                        .arg(app::horizonRoleLabel(active_), app::horizonRoleLabel(preferred_))
-                    : QString{};
-                presentNotice(notice, message);
             });
-        };
-        connectChoice(light_, app::HorizonRole::LightMiner);
-        connectChoice(full_, app::HorizonRole::FullNode);
+            dialog->QDialog::open();
+        });
     }
 
     void setCoordinationCapacity(const CoordinationCapacity& capacity) {
@@ -144,31 +228,13 @@ private:
         row->addWidget(hint, 0, Qt::AlignVCenter);
     }
 
-    static QPushButton* addChoice(QHBoxLayout* row, QButtonGroup* group, app::HorizonRole role,
-                                  const char* objectName) {
-        auto* button = new QPushButton(app::horizonRoleLabel(role));
-        button->setObjectName(QString::fromLatin1(objectName));
-        button->setToolTip(QStringLiteral("Choose the mode for the next Horizon launch."));
-        button->setCheckable(true);
-        button->setFixedHeight(30);
-        group->addButton(button);
-        row->addWidget(button);
-        return button;
-    }
-
-    void showPreference() const {
-        (preferred_ == app::HorizonRole::LightMiner ? light_ : full_)->setChecked(true);
-    }
-
     static void presentNotice(QLabel* notice, const QString& message) {
         notice->setText(message);
         notice->setVisible(!message.isEmpty());
     }
 
     const app::HorizonRole active_;
-    app::HorizonRole preferred_;
-    QPushButton* light_{};
-    QPushButton* full_{};
+    QPointer<QMessageBox> confirmation_;
     QLabel* capacity_{};
 };
 }

@@ -34,11 +34,17 @@ QJsonObject coreLaunchIntent(const CoreProfile& p,const QString& transaction,con
  intent.insert("schema","pgn-core-launch-intent-1");intent.insert("transaction",transaction);intent.insert("utc",utc);
  return intent;
 }
+// Earlier releases did not record these two settings. A receipt without them
+// still identifies the same process, program, data directory and network.
+static bool sameCoreBinding(const QJsonObject& saved,QJsonObject expected){
+ for(const auto* key:{"wallet_disabled","p2p_loopback_only"})if(!saved.contains(QLatin1String(key)))expected.remove(QLatin1String(key));
+ return saved==expected;
+}
 QString verifyCoreLaunchIntent(const CoreProfile& p,const QJsonObject& intent){
  static const QRegularExpression transaction("^[0-9a-f]{32}$");
  const auto id=intent.value("transaction").toString(),utc=intent.value("utc").toString();
  if(!transaction.match(id).hasMatch()||!QDateTime::fromString(utc,Qt::ISODateWithMs).isValid()||
-    intent!=coreLaunchIntent(p,id,utc))return "Unresolved Core launch intent is invalid or belongs to another deployment; no new client launched";
+    !sameCoreBinding(intent,coreLaunchIntent(p,id,utc)))return "Unresolved Core launch intent is invalid or belongs to another deployment; no new client launched";
  return {};
 }
 QJsonObject coreOwnershipBinding(const CoreProfile& p,qint64 pid,const QString& birth){
@@ -48,11 +54,13 @@ QJsonObject coreOwnershipBinding(const CoreProfile& p,qint64 pid,const QString& 
   {"rpc_port",p.rpcPort},{"peer_port",p.peerPort}};
  if(p.chain!="main"||p.frontend!="qt"||!p.walletName.isEmpty()){owned.insert("schema","pgn-core-owned-2");owned.insert("chain",p.chain);owned.insert("frontend",p.frontend);owned.insert("wallet",p.walletName);}
  if(p.userSelectedDirectory){owned.insert("schema","pgn-core-owned-3");owned.insert("approved_data_directory",QDir::cleanPath(p.approvedDataDirectory));}
+ if(p.explicitWalletMode)owned.insert("wallet_disabled",p.walletDisabled);
+ if(p.p2pLoopbackOnly)owned.insert("p2p_loopback_only",true);
  return owned;
 }
 QString verifyCoreOwnership(const CoreProfile& p,const QJsonObject& saved,qint64 pid,
                             const QString& birth,const QString& observedImage){
- if(pid<=0||birth.isEmpty()||saved!=coreOwnershipBinding(p,pid,birth))
+ if(pid<=0||birth.isEmpty()||!sameCoreBinding(saved,coreOwnershipBinding(p,pid,birth)))
   return "Saved Core process ownership does not match this deployment/creation epoch";
  const auto expectedPath=QFileInfo(p.executable).canonicalFilePath();
  const auto observedPath=QFileInfo(observedImage).canonicalFilePath();
@@ -75,13 +83,22 @@ QString verifyCoreOwnershipForAbsenceProbe(const CoreProfile& p,const QJsonObjec
  const auto previous=saved.value("executable").toString();
  if(!QFileInfo(previous).isAbsolute()||QDir::cleanPath(previous).compare(QDir::cleanPath(QFileInfo(p.executable).absoluteFilePath()),Qt::CaseInsensitive)!=0)return strict;
  auto expected=coreOwnershipBinding(p,pid,birth);expected.insert("executable",previous);
- return saved==expected?QString{}:strict;
+ return sameCoreBinding(saved,expected)?QString{}:strict;
 }
 CoreProfile CoreProfile::fromJson(const QJsonObject& json){
  CoreProfile p;
  if(json.value("schema")=="pgn-core-deployment-3"&&
     ((json.value("data_directory_origin")!="user_setup"&&json.value("data_directory_origin")!="default_existing_wallet")||!json.value("approved_data_directory").isString()||!json.value("create_wallet").isBool()))return p;
  if(json.value("data_directory_origin")=="default_existing_wallet"&&json.value("create_wallet")!=false)return p;
+ if(json.contains("wallet_disabled")&&
+    (json.value("schema")!="pgn-core-deployment-3"||!json.value("wallet_disabled").isBool()||
+     json.value("data_directory_origin")!="user_setup"||json.value("create_wallet")!=false))return p;
+ if(json.contains("p2p_loopback_only")&&
+    (json.value("schema")!="pgn-core-deployment-3"||!json.value("p2p_loopback_only").isBool()))return p;
+ const auto walletDisabled=json.value("wallet_disabled").toBool();
+ if(walletDisabled&&(json.value("data_directory_origin")!="user_setup"||
+    json.value("create_wallet")!=false||!json.value("wallet").isString()||
+    !json.value("wallet").toString().isEmpty()))return p;
  // No legacy default executable, network, port, genesis or wallet directory.
  if((json.value("schema").toString()!="pgn-core-deployment-1"&&json.value("schema").toString()!="pgn-core-deployment-2"&&json.value("schema").toString()!="pgn-core-deployment-3") ||
     json.value("product").toString()!="PGN Core" ||
@@ -96,6 +113,9 @@ CoreProfile CoreProfile::fromJson(const QJsonObject& json){
   p.userSelectedDirectory=json.value("data_directory_origin")=="user_setup"||json.value("data_directory_origin")=="default_existing_wallet";
   p.approvedDataDirectory=json.value("approved_data_directory").toString();
   p.createWallet=json.value("create_wallet").toBool();
+  p.walletDisabled=walletDisabled;
+  p.explicitWalletMode=json.contains("wallet_disabled");
+  p.p2pLoopbackOnly=json.value("p2p_loopback_only").toBool();
  }
  for(const auto peer:json.value("peers").toArray())p.peers.append(peer.toString());
  return p;
@@ -112,8 +132,15 @@ QString CoreProfile::validate(const QString& productRoot) const {
  // wallet into an old wallet directory or another product's live data.
  if((chain!="main"&&chain!="test")||(frontend!="qt"&&frontend!="daemon"))return "Explicit supported Core chain and frontend required";
  if(walletName.size()>64||(!walletName.isEmpty()&&!QRegularExpression("^[A-Za-z0-9_-]+$").match(walletName).hasMatch()))return "Explicit wallet name is malformed";
+ if(walletDisabled&&(!explicitWalletMode||!userSelectedDirectory||createWallet||
+    !walletName.isEmpty()||!QFileInfo(dataDirectory).isDir()))
+  return "Running without a wallet requires an existing Core folder.";
+ if(explicitWalletMode&&(!userSelectedDirectory||createWallet))
+  return "Choose an existing Core folder to change its wallet mode.";
+ if(p2pLoopbackOnly&&(!userSelectedDirectory||createWallet))
+  return "Local-only peer listening requires an existing Core folder.";
  if(userSelectedDirectory){
-  if(walletName.isEmpty()||QDir::cleanPath(approvedDataDirectory)!=QDir::cleanPath(dataDirectory))return "Wallet location does not match the confirmed setup selection";
+  if((walletName.isEmpty()&&!walletDisabled)||QDir::cleanPath(approvedDataDirectory)!=QDir::cleanPath(dataDirectory))return "Wallet location does not match the confirmed setup selection";
   const auto invalid=validateWalletLocation(dataDirectory,productRoot);if(!invalid.isEmpty())return invalid;
  }else{
  const QString allowed=QDir(productRoot).absoluteFilePath(chain=="test"?"data/testnet":"data/wallet-core");
