@@ -28,7 +28,7 @@ inline QJsonObject networkSummaryRows(const QJsonObject& value){
     add("Reporting miners",QString::number(value.value("reporting_operators_in_window").toInteger()));
     add("Reported search",rateText);
     add("Gold merit",meritTargetText(target));
-    add("Audit slots pending",QString::number(value.value("pending_audits").toInteger()));
+    add("Audits available",integer(value.value("available_audits"))?QString::number(value.value("available_audits").toInteger()):QString("—"));
     return {{"available",true},{"rows",rows},{"window_seconds",seconds},{"parent",value.value("parent")},
             {"scope","Reported search excludes audits; registrations are not online counts"}};
 }
@@ -63,7 +63,7 @@ inline QJsonObject networkMiningCoreSummary(const QJsonObject& metrics,const QSt
     for(const auto* key:{"awaiting","awaiting_seed","assigned","committed"}){if(!integer(queue.value(key)))return missing;pending+=queue.value(key).toInteger();}
     QJsonObject value{{"schema","PGN_NETWORK_SUMMARY_V1"},{"available",true},{"parent",metrics.value("bestblockhash")},{"genesis",expectedGenesis},
         {"rate_scope","reported_search_excludes_audits_not_hardware_capacity"},{"registered_operators",metrics.value("audit_enabled_operators")},
-        {"reporting_operators_in_window",metrics.value("reporting_operators_in_window")},{"pending_audits",pending},
+        {"reporting_operators_in_window",metrics.value("reporting_operators_in_window")},{"pending_audits",pending},{"available_audits",queue.value("awaiting")},
         {"window_seconds",tip.value("window_seconds")},{"merit_target_q16",tip.value("merit_target_q16")},{"reported_positions",reported}};
     const bool gatewayObserved=metrics.contains("gateway_audit_backlog")||metrics.contains("gateway_recent_search");
     const auto backlog=metrics.value("gateway_audit_backlog").toObject();
@@ -85,8 +85,8 @@ inline QJsonObject networkMiningCoreSummary(const QJsonObject& metrics,const QSt
     if(metrics.contains("gateway_audit_backlog") && summary.value("available")==true){
         auto rows=summary.value("rows").toArray();
         const auto counts=auditBacklogCounts(backlog);
-        rows[4]=QJsonObject{{"label","Audit slots pending"},{"value",counts?QString::number(counts->pendingSlots):QString("—")}};
-        rows.append(QJsonObject{{"label","Reports awaiting audits"},{"value",counts?QString::number(counts->reports):QString("—")}});
+        rows[4]=QJsonObject{{"label","Reports pending"},{"value",counts?QString::number(counts->reports):QString("—")}};
+        rows.append(QJsonObject{{"label","Audits available"},{"value",counts&&counts->available>=0?QString::number(counts->available):QString("—")}});
         summary.insert("rows",rows);
     }
     if(gatewayObserved&&summary.value("available")==true){

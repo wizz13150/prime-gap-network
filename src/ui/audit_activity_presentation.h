@@ -5,7 +5,8 @@
 #include <optional>
 
 namespace pgn::ui {
-struct AuditBacklogCounts { qint64 reports; qint64 pendingSlots; };
+// available: audit slots that a miner can take now, -1 when the node does not say.
+struct AuditBacklogCounts { qint64 reports; qint64 pendingSlots; qint64 available{-1}; };
 inline std::optional<AuditBacklogCounts> auditBacklogCounts(const QJsonObject& backlog){
     const auto integer=[](const QJsonValue& value){
         const auto n=value.toInteger(-1);
@@ -17,7 +18,9 @@ inline std::optional<AuditBacklogCounts> auditBacklogCounts(const QJsonObject& b
        ||!integer(checked)||!integer(unsettled)||!integer(pending)
        ||unsettled.toInteger()>checked.toInteger()||pending.toInteger()!=2*unsettled.toInteger())
         return {};
-    return AuditBacklogCounts{unsettled.toInteger(),pending.toInteger()};
+    const auto available=backlog.value("available_audits");
+    return AuditBacklogCounts{unsettled.toInteger(),pending.toInteger(),
+        integer(available)&&available.toInteger()<=pending.toInteger()?available.toInteger():-1};
 }
 inline QJsonArray auditAnimationRows(const QJsonObject& view){
     auto rows=view.value("audits").toArray();
@@ -40,10 +43,10 @@ inline QString auditActivityHeadline(const QJsonObject& view){
         // The backlog covers every reachable node; the live rows are the sample of one node.
         const auto occupied=view.value("gateway_audit_backlog").toObject().value("occupied_audits").toInteger(-1);
         const auto assigned=counts&&occupied>=0?occupied:view.contains("live_audits")?auditAnimationLiveJobs(view):-1;
-        return QString("Audit slots pending · %1 · %2 reports awaiting audits%3%4")
-            .arg(counts?QString::number(counts->pendingSlots):QString("—"),
-                 counts?QString::number(counts->reports):QString("—"))
-            .arg(assigned>=0?QString(" · %1 assigned or committed").arg(assigned):QString{})
+        return QString("Reports pending · %1 · %2 audits available%3%4")
+            .arg(counts?QString::number(counts->reports):QString("—"),
+                 counts&&counts->available>=0?QString::number(counts->available):QString("—"))
+            .arg(assigned>=0?QString(" · %1 in progress").arg(assigned):QString{})
             .arg(view.value("live_audits").toObject().value("truncated").toBool()?" · bounded visual sample":"");
     }
     const auto totals=view.value("totals").toObject();
@@ -53,8 +56,8 @@ inline QString auditActivityHeadline(const QJsonObject& view){
 }
 inline QString auditActivityExplanation(const QJsonObject& view){
     if(view.contains("live_audits")||view.contains("gateway_audit_backlog"))
-        return "Pending includes both slots for each seeded report still awaiting its complete audit receipt. "
-               "Assigned or committed slots are shown separately for the displayed sample. "
+        return "A pending report still needs its two audits. An available audit can be taken now; "
+               "one in progress is already assigned to a miner or answered. "
                "Verified off-chain audit results appear as passed. A Gold block confirms the ticket on-chain.";
     return "Network-wide confirmed audit slots: assigned and not expired, or answer committed. "
         "Pending slots additionally include slots awaiting an auditor or the next-block seed. "

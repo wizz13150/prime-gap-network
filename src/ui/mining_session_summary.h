@@ -217,7 +217,7 @@ protected:
             networkDelayed?QString("Network · last verified"):QString("Network · %1 min").arg(seconds/60.);
         p.drawText(QRectF(left,y,usable,18),Qt::AlignVCenter,p.fontMetrics().elidedText(networkTitle,Qt::ElideRight,int(usable)));region("Network",networkTitle,QRectF(left,y,usable,18),font.pixelSize());y+=18;
         QJsonArray networkRegions;auto rows=network.value("rows").toArray();
-        if(rows.isEmpty())for(const auto* label:{"Registered operators","Reporting miners","Reported search","Gold merit","Audit slots pending"})rows.append(QJsonObject{{"label",label},{"value","—"}});
+        if(rows.isEmpty())for(const auto* label:{"Registered operators","Reporting miners","Reported search","Gold merit","Reports pending","Audits available"})rows.append(QJsonObject{{"label",label},{"value","—"}});
         if(networkTickets_>=0){
             rows.prepend(QJsonObject{{"label","Confirmed tickets"},{"value",confirmedTickets_>=0?QString::number(confirmedTickets_):QString("—")}});
             rows.prepend(QJsonObject{{"label","Network tickets"},{"value",QString::number(networkTickets_)}});

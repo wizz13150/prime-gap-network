@@ -324,7 +324,7 @@ int main(int argc, char** argv)
         const auto counts = pgn::ui::auditBacklogCounts(total);
         check(counts && counts->reports == 11 && counts->pendingSlots == 22, "counters add both nodes");
         check(pgn::ui::auditActivityHeadline({{"gateway_audit_backlog", total}}) ==
-              "Audit slots pending · 22 · 11 reports awaiting audits · 9 assigned or committed", "headline covers both nodes");
+              "Reports pending · 11 · 13 audits available · 9 in progress", "headline covers both nodes");
         const auto search = total.value("gateway_recent_search").toObject();
         check(search.value("reported_positions") == "1000000000000000" && search.value("reports").toInteger() == 6 &&
               search.value("reporting_miners").toInteger() == 1, "reported search adds both nodes, one miner counted once");
