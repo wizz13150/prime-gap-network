@@ -2,20 +2,44 @@
 
 from base64 import b64decode
 from contextlib import closing
+from functools import lru_cache
+from hashlib import sha256
+from pathlib import Path
+import json
 from secrets import token_hex
 import sqlite3
 from struct import pack
 from time import time
 
+from compact_audit_relay import AUDIT_LEASE_SECONDS
+from epoch_issuance import EpochIssuance
+from genesis_audit_queue import exact_audit_states, settled_audit_requests
+from gold_audit_proof import GoldReport
 from horizon_gold_proof import canonical_hex, compact
-from light_gateway import CoreObservationError, InvalidScope, _hash, _uint, _validate_signature, _wire
-from ticket_intent import _script, assigned_ticket_challenge, early_ticket_challenge
+from lease_epoch import audit_reissue_challenge, epoch_lease_reference
+from light_gateway import (ActorOrRoundNotAssigned, CoreObservationError, HeadChanged, InvalidScope,
+                           RoundAlreadyAudited, TicketAssignmentRejected,
+                           TicketPlanInactive, _hash, _uint, _validate_signature, _wire)
+from native_active_work import NativeActiveWork
+from ticket_intent import _script, assigned_ticket_challenge, early_ticket_challenge, scoped_audit_challenge
+
+
+TICKET_REGISTRIES = ("open_gold_tickets", "work_epoch_leases", "replica_gold_tickets")
+LOCAL_TICKET_REGISTRIES = TICKET_REGISTRIES[:-1]
 
 
 class OpenTicketAssignments:
-    def __init__(self, database, issuer, *, clock=time):
+    def __init__(self, database, issuer, *, clock=time, epoch_issuer=None, epoch_fallback_issuer=None,
+                 branch_availability=False,
+                 signed_active_frontier=False):
         self.database, self.issuer, self.clock = database, issuer, clock
+        self.epoch_issuer = epoch_issuer
+        self.epoch_fallback_issuer = epoch_fallback_issuer
+        self.branch_availability = branch_availability
+        self.signed_active_frontier = signed_active_frontier
+        self.accepted_work_time = None
         with closing(sqlite3.connect(database)) as db, db:
+            EpochIssuance.initialize(db)
             db.execute("""CREATE TABLE IF NOT EXISTS open_gold_tickets (
                 genesis TEXT NOT NULL, anchor TEXT NOT NULL, issuer TEXT NOT NULL,
                 owner TEXT NOT NULL, client_round INTEGER NOT NULL, issuer_round INTEGER NOT NULL,
@@ -32,10 +56,188 @@ class OpenTicketAssignments:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0")
             db.execute("""CREATE INDEX IF NOT EXISTS open_gold_tickets_by_expiry
                        ON open_gold_tickets(genesis,anchor,issuer,submitted,expires,issuer_round)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS expired_gold_reports (
+                genesis TEXT NOT NULL,request_id TEXT NOT NULL,lease_proof TEXT NOT NULL,
+                expired_at INTEGER NOT NULL,evidence TEXT NOT NULL,replacement_proof TEXT,
+                PRIMARY KEY(genesis,request_id,lease_proof))""")
+            db.execute("""CREATE INDEX IF NOT EXISTS expired_gold_reports_by_replacement
+                ON expired_gold_reports(genesis,request_id,replacement_proof) WHERE replacement_proof IS NOT NULL""")
+
+    def expire_audits(self, gateway, head, anchor):
+        chain, tip, now = gateway.genesis, head["head_hash"], int(self.clock())
+        scope = chain, anchor, self.issuer.script, chain, anchor
+        due_sql = """WITH owned AS (
+            SELECT genesis,request_id,owner,issuer,proof,expires FROM open_gold_tickets
+            WHERE genesis=? AND anchor=? AND issuer=?
+            UNION ALL
+            SELECT genesis,request_id,owner,issuer,proof,expires FROM work_epoch_leases
+            WHERE genesis=? AND anchor=?
+        )
+        SELECT c.request,c.owner,t.proof,c.report,c.head,c.audit_deadline,t.expires FROM challenges c JOIN owned t
+                ON t.genesis=c.chain AND t.request_id=c.request AND t.owner=c.owner AND t.issuer=c.challenger
+            WHERE c.audit_deadline<=? AND c.report IS NOT NULL AND c.receipt IS NULL"""
+        unfinished_legacy = """chain=? AND audit_deadline IS NULL AND report IS NOT NULL AND receipt IS NULL"""
+        expired = []
+        reoffered = False
+        try:
+            with closing(sqlite3.connect(self.database)) as db, db:
+                legacy = db.execute(f"SELECT 1 FROM challenges WHERE {unfinished_legacy} LIMIT 1", (chain,)).fetchone()
+                if legacy is None and db.execute(due_sql + " LIMIT 1", (*scope, now)).fetchone() is None:
+                    return []
+                db.execute("BEGIN IMMEDIATE")
+                if legacy is not None:
+                    db.execute(f"""UPDATE challenges AS c SET audit_deadline=coalesce(
+                        (SELECT min(l.expires_at) FROM compact_gold_audit_slots s
+                         JOIN compact_gold_audit_leases l USING (genesis,id)
+                         WHERE s.genesis=c.chain AND s.request_id=c.request
+                           AND json_extract(CAST(s.job AS TEXT),'$.report_block')=c.report
+                           AND json_extract(CAST(s.job AS TEXT),'$.seed_block')=c.head), ?)
+                        WHERE {unfinished_legacy}""", (now + AUDIT_LEASE_SECONDS, chain))
+                due = db.execute(due_sql + " ORDER BY c.audit_deadline,c.request", (*scope, now)).fetchall()
+                for start in range(0, len(due), 100):
+                    group = due[start:start + 100]
+                    settled = settled_audit_requests(gateway._call, [row[0] for row in group], tip)
+                    for request, owner, lease, report, seed, deadline, compute_deadline in group:
+                        if request in settled:
+                            continue
+                        if self._reoffer_expired_audits(db, gateway, head, anchor, request, report, seed, now, compute_deadline):
+                            reoffered = True
+                            continue
+                        self._archive_expired(db, chain, request, owner, lease, report, seed, deadline, now)
+                        for registry in LOCAL_TICKET_REGISTRIES:
+                            db.execute(f"""UPDATE {registry} SET submitted=0,expires=?
+                                WHERE genesis=? AND request_id=? AND proof=?""", (now, chain, request, lease))
+                        expired.append(request)
+                if expired or reoffered:
+                    gateway._ready_head(tip, "expired Gold audit requeue")
+        except sqlite3.Error as error:
+            raise CoreObservationError("Expired Gold audit requeue unavailable") from error
+        if expired or reoffered:
+            gateway.gold_settlement.batches.early_reports_changed()
+        return expired
+
+    @staticmethod
+    def _reoffer_expired_audits(db, gateway, head, anchor, request, report, seed, now, compute_deadline):
+        # The hour is absolute: an unfinished report always returns its range to the pool.
+        # Only a ticket that already gave a block stays, because Core never reissues it and
+        # dropping its report would lose its other Golds.
+        chain = gateway.genesis
+        batches = db.execute("""SELECT b.height,b.block FROM compact_gold_batch_members m
+            JOIN compact_gold_batches b USING(genesis,parent,winner)
+            WHERE m.genesis=? AND m.request_id=? AND b.block IS NOT NULL AND b.height<=?""",
+                             (chain, request, head["head_height"])).fetchall()
+        if not any(gateway._call("getblockhash", [height]) == block for height, block in batches):
+            # An owner may have reported again on an already archived lease: keep both records.
+            db.execute("""UPDATE expired_gold_reports SET lease_proof=lease_proof||':'||expired_at
+                WHERE genesis=? AND request_id=? AND lease_proof IN (
+                    SELECT proof FROM work_epoch_leases WHERE genesis=? AND request_id=?)""",
+                       (chain, request, chain, request))
+            return False
+
+        db.execute("""DELETE FROM compact_gold_audit_leases WHERE genesis=? AND id IN (
+            SELECT id FROM compact_gold_audit_slots
+            WHERE genesis=? AND request_id=? AND answer IS NULL
+            AND json_extract(CAST(job AS TEXT),'$.report_block')=?
+            AND json_extract(CAST(job AS TEXT),'$.seed_block')=?)""", (chain, chain, request, report, seed))
+        db.execute("""DELETE FROM compact_gold_local_audit_leases
+            WHERE genesis=? AND request_id=? AND report_block=? AND seed_block=?""",
+            (chain, request, report, seed))
+        db.execute("""UPDATE challenges SET audit_deadline=? WHERE chain=? AND request=?
+            AND report=? AND head=? AND receipt IS NULL""",
+            (now + AUDIT_LEASE_SECONDS, chain, request, report, seed))
+        return True
+
+    @staticmethod
+    def _archive_expired(db, chain, request, owner, lease, report, seed, deadline, now):
+        key = chain, request
+        slots = db.execute("""SELECT s.id,s.job,s.owner_signature,s.answer,l.actor,l.expires_at
+            FROM compact_gold_audit_slots s LEFT JOIN compact_gold_audit_leases l USING(genesis,id)
+            WHERE s.genesis=? AND s.request_id=?
+                AND json_extract(CAST(s.job AS TEXT),'$.report_block')=?
+                AND json_extract(CAST(s.job AS TEXT),'$.seed_block')=?""", (*key, report, seed)).fetchall()
+        pledge = db.execute("SELECT nonce,pledge FROM challenges WHERE chain=? AND request=?", key).fetchone()
+        submitted = db.execute("SELECT * FROM compact_gold_reports WHERE genesis=? AND request_id=?", key).fetchone()
+        has_local_progress = db.execute("""SELECT 1 FROM sqlite_schema
+            WHERE type='table' AND name='compact_gold_local_audit_progress'""").fetchone() is not None
+        local_answers = []
+        if has_local_progress:
+            local_answers = db.execute("""SELECT actor,worker,slot,expires_at,answer_hash
+                FROM compact_gold_local_audit_progress WHERE genesis=? AND request_id=?
+                  AND report_block=? AND seed_block=?""", (*key, report, seed)).fetchall()
+            db.execute("""DELETE FROM compact_gold_local_audit_progress WHERE genesis=? AND request_id=?
+                AND report_block=? AND seed_block=?""", (*key, report, seed))
+        evidence = json.dumps(dict(owner=owner, report=report, seed=seed, deadline=deadline,
+                                   pledge=pledge, submitted=submitted, slots=slots, local_answers=local_answers),
+                              default=lambda value: {"hex": bytes(value).hex()}, separators=(",", ":"))
+        db.execute("""INSERT INTO expired_gold_reports
+            (genesis,request_id,lease_proof,expired_at,evidence) VALUES (?,?,?,?,?)""", (*key, lease, now, evidence))
+        for identity, *_ in slots:
+            slot_key = chain, identity
+            db.execute("DELETE FROM compact_gold_audit_leases WHERE genesis=? AND id=?", slot_key)
+            db.execute("DELETE FROM compact_gold_audit_slots WHERE genesis=? AND id=?", slot_key)
+        db.execute("""DELETE FROM compact_gold_local_audit_leases WHERE genesis=? AND request_id=?
+            AND report_block=? AND seed_block=?""", (*key, report, seed))
+        db.execute("DELETE FROM challenges WHERE chain=? AND request=? AND owner=? AND receipt IS NULL", (*key, owner))
+        provisional = db.execute("""SELECT b.parent,b.winner FROM compact_gold_batches b
+            JOIN compact_gold_batch_members m USING(genesis,parent,winner)
+            WHERE m.genesis=? AND m.request_id=? AND b.block IS NULL""", key).fetchall()
+        for parent, winner in provisional:
+            batch = chain, parent, winner
+            db.execute("DELETE FROM compact_gold_batch_members WHERE genesis=? AND parent=? AND winner=?", batch)
+            db.execute("DELETE FROM compact_gold_batches WHERE genesis=? AND parent=? AND winner=?", batch)
+        db.execute("DELETE FROM compact_gold_reports WHERE genesis=? AND request_id=? AND actor_script=?", (*key, owner))
+        db.execute("DELETE FROM compact_gold_assignments WHERE genesis=? AND request_id=? AND proof=?", (*key, lease))
+
+    @staticmethod
+    def require_live_challenge(db, scope, nonce):
+        if db.execute("""SELECT 1 FROM expired_gold_reports WHERE genesis=? AND request_id=?
+            AND json_extract(evidence,'$.pledge[0]')=? LIMIT 1""", (scope.chain, scope.request, nonce)).fetchone():
+            raise InvalidScope("The report belongs to an expired audit challenge")
+
+    @staticmethod
+    def _proof_hash(proof):
+        return sha256(canonical_hex(proof)).hexdigest()
+
+    @classmethod
+    def _reissue_message(cls, chain, request, ticket, previous, *, scoped=False):
+        return audit_reissue_challenge(chain, request, ticket["anchor"], ticket["round"], ticket["proof"],
+                                       previous, scoped=scoped)
+
+    def certify_reissue(self, chain, request, ticket, previous_lease=None):
+        replacement = ticket["proof"]
+        visited = set()
+        try:
+            with closing(sqlite3.connect(self.database)) as db:
+                while replacement not in visited:
+                    visited.add(replacement)
+                    replaced = db.execute("""SELECT lease_proof FROM expired_gold_reports
+                        WHERE genesis=? AND request_id=? AND replacement_proof=?""",
+                        (chain, request, replacement)).fetchone()
+                    if replaced is None:
+                        return ticket
+                    replacement = replaced[0]
+                    previous = self._proof_hash(replacement)
+                    if previous_lease is None or previous == previous_lease:
+                        break
+                else:
+                    raise CoreObservationError("The expired ticket lease history contains a cycle")
+        except sqlite3.Error as error:
+            raise CoreObservationError("Audit reissue record unavailable") from error
+        scope = epoch_lease_reference(ticket["proof"])
+        # The persisted replacement links to the signing key of the exact lease,
+        # even if a different local key now serves the current epoch.
+        signer = self.issuer if scope is None else next(
+            (key for key in (self.epoch_issuer, self.epoch_fallback_issuer)
+             if key is not None and key.chain == chain and key.script == scope[0]), None)
+        if signer is None:
+            raise CoreObservationError("The audit reissue signing key is unavailable")
+        proof = signer.sign(signer.script, self._reissue_message(
+            chain, request, ticket, previous, scoped=previous_lease is not None))
+        return {**ticket, "previous_audit_lease": previous, "audit_reissue": proof}
 
     @staticmethod
     def mark_submitted(db, genesis, request):
-        for table in ("open_gold_tickets", "replica_gold_tickets"):
+        for table in TICKET_REGISTRIES:
             db.execute(f"UPDATE {table} SET submitted=1 WHERE genesis=? AND request_id=? AND submitted=0",
                        (genesis, request))
 
@@ -43,43 +245,118 @@ class OpenTicketAssignments:
         with closing(sqlite3.connect(self.database)) as db, db:
             self.mark_submitted(db, genesis, request)
 
-    def public_deadlines(self, genesis, requests):
+    def public_deadlines(self, genesis, requests, *, display=False):
         if not requests:
             return {}
-        placeholders = ",".join("?" for _ in requests)
         register = {}
         try:
             with closing(sqlite3.connect(self.database)) as db, db:
-                for table in ("open_gold_tickets", "replica_gold_tickets"):
-                    rows = db.execute(f"""SELECT request_id,owner,expires FROM {table}
-                        WHERE genesis=? AND request_id IN ({placeholders})""", (genesis, *requests))
-                    for request, owner, expires in rows:
-                        register.setdefault((request, owner), expires)
+                for start in range(0, len(requests), 100):
+                    group = requests[start:start + 100]
+                    placeholders = ",".join("?" for _ in group)
+                    for table in TICKET_REGISTRIES:
+                        fields = "t.request_id,t.owner,t.expires"
+                        if display:
+                            fields += ",t.proof," + ("issued_time" if table == "work_epoch_leases" else "NULL")
+                            fields += ",r.range_hex,r.round,r.count_root,r.scientific_root"
+                            joins = """LEFT JOIN compact_gold_assignments a
+                                ON a.genesis=t.genesis AND a.request_id=t.request_id AND a.proof=t.proof
+                                LEFT JOIN compact_gold_reports r
+                                ON r.genesis=a.genesis AND r.request_id=a.request_id AND r.actor_script=t.owner"""
+                            committed = """AND NOT EXISTS (SELECT 1 FROM compact_gold_assignments r
+                                WHERE r.genesis=t.genesis AND r.request_id=t.request_id AND r.proof<>t.proof)"""
+                        else:
+                            joins = ""
+                            committed = ""
+                        rows = db.execute(f"""SELECT {fields} FROM {table} t {joins}
+                            WHERE t.genesis=? AND t.request_id IN ({placeholders}) {committed}""", (genesis, *group))
+                        for request, owner, expires, *details in rows:
+                            value = expires
+                            if display:
+                                proof, issued, number, round_index, count_root, scientific_root = details
+                                try:
+                                    chain_clock = epoch_lease_reference(proof) is not None
+                                    report_root = (GoldReport(genesis, request, int(number, 16), round_index, owner,
+                                                              count_root, scientific_root).identity[::-1].hex()
+                                                   if number is not None else None)
+                                except (TypeError, ValueError, IndexError):
+                                    continue
+                                deadline = int.from_bytes(bytes.fromhex(proof)[:8], "little") if chain_clock else expires
+                                value = deadline, issued, chain_clock, proof, report_root
+                            register.setdefault((request, owner), value)
         except sqlite3.Error as error:
             raise CoreObservationError("Ticket deadlines are temporarily unavailable") from error
         return register
+
+    @staticmethod
+    def ticket_duration(gateway, head, owner):
+        address = gateway._call("decodescript", [owner]).get("address")
+        _wire(isinstance(address, str) and bool(address), "assigned wallet address")
+        policy = gateway._call("getpgnticketrequest", [address, address, None, head["head_hash"]])
+        duration = policy.get("lease_seconds")
+        _wire(type(duration) is int and duration > 0, "native ticket lease duration")
+        return duration
+
+    def stamped_work_time(self, db, chain, proof, expected_head=None):
+        if self.accepted_work_time is None or proof is None:
+            return None
+        reference = epoch_lease_reference(proof)
+        if reference is None or not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='active_work_grants'").fetchone():
+            return None
+        if db.execute("SELECT 1 FROM active_work_grants WHERE genesis=? AND epoch=? AND proof=? LIMIT 1",
+                      (chain, reference[1], proof)).fetchone():
+            return self.accepted_work_time(expected_head)
+        return None
+
+    def lease_time_for_quote(self, chain, proof, expected_head):
+        with closing(sqlite3.connect(self.database)) as db:
+            return self.stamped_work_time(db, chain, proof, expected_head)
 
     def assigned_owner(self, scope, *, for_attestation=False):
         with closing(sqlite3.connect(self.database)) as db:
             lease = self._read(db, scope.chain, scope.request)
             if lease is None or lease[0] != scope.owner:
                 return False
-            if for_attestation or lease[2] > int(self.clock()):
+            if for_attestation:
+                return True
+            timestamp = self.stamped_work_time(db, scope.chain, lease[1])
+            if lease[2] > (int(self.clock()) if timestamp is None else timestamp):
                 return True
             return db.execute("""SELECT 1 FROM challenges c WHERE c.chain=? AND c.request=?
                AND c.owner=? AND c.report IS NOT NULL UNION ALL
                SELECT 1 FROM compact_gold_reports r WHERE r.genesis=? AND r.request_id=? AND r.actor_script=?
                LIMIT 1""", (scope.chain, scope.request, scope.owner)*2).fetchone() is not None
 
+    def active_owner(self, genesis, anchor, owner):
+        """Check a signed issuance on the live plan using the existing owner index."""
+        try:
+            with closing(sqlite3.connect(self.database)) as db:
+                return db.execute("""SELECT 1 FROM open_gold_tickets
+                    WHERE genesis=? AND anchor=? AND owner=? AND expires>?
+                    UNION ALL SELECT 1 FROM work_epoch_leases
+                    WHERE genesis=? AND anchor=? AND owner=? AND expires>? LIMIT 1""",
+                    (genesis, anchor, owner, int(self.clock()))*2).fetchone() is not None
+        except sqlite3.Error as error:
+            raise CoreObservationError("Current issued ticket owners unavailable") from error
+
     @staticmethod
-    def _read(db, genesis, request):
+    def _read_local(db, genesis, request):
         return db.execute("""SELECT owner,proof,expires FROM open_gold_tickets
                              WHERE genesis=? AND request_id=? UNION ALL
-                             SELECT owner,proof,expires FROM replica_gold_tickets
+                             SELECT owner,proof,expires FROM work_epoch_leases
                              WHERE genesis=? AND request_id=? LIMIT 1""", (genesis, request)*2).fetchone()
 
+    @classmethod
+    def _read(cls, db, genesis, request):
+        return cls._read_local(db, genesis, request) or db.execute("""
+                             SELECT owner,proof,expires FROM replica_gold_tickets
+                             WHERE genesis=? AND request_id=?""", (genesis, request)).fetchone()
+
     def verify_replica(self, gateway, head, scope, ticket):
-        if (type(ticket) is not dict or ticket.keys() != {"anchor", "round", "proof"}
+        required = {"anchor", "round", "proof"}
+        reissue = {"previous_audit_lease", "audit_reissue"}
+        if (type(ticket) is not dict or ticket.keys() not in (required, required | reissue)
                 or not _hash(ticket["anchor"]) or not _uint(ticket["round"], 1 << 32)
                 or type(ticket["proof"]) is not str or not 0 < len(ticket["proof"]) <= 16384):
             raise InvalidScope("Expected the exact issuer-signed ticket for the audit replica")
@@ -96,33 +373,57 @@ class OpenTicketAssignments:
                 or quote.get("request_id") != scope.request
                 or not self.issuer.authorize(scope, head, assigned=True)):
             raise InvalidScope("The ticket replica differs from its native assignment")
+        if "audit_reissue" in ticket:
+            previous = ticket["previous_audit_lease"]
+            signature = ticket["audit_reissue"]
+            _validate_signature(signature)
+            if not _hash(previous) or not self.issuer.verify(scope.challenger, signature,
+                    self._reissue_message(scope.chain, scope.request, ticket, previous)):
+                raise InvalidScope("Invalid issuer authorization for an expired audit reissue")
         deadline = int.from_bytes(encoded[:8], "little")
         return deadline
 
-    def retain_replica(self, db, scope, ticket, deadline):
+    def retain_replica(self, db, scope, ticket, deadline, gateway, head):
         key = scope.chain, scope.request
+        local = self._read_local(db, *key)
+        if local is not None and local[:2] != (scope.owner, ticket["proof"]):
+            raise InvalidScope("The ticket differs from the issuer's current assignment")
         current = db.execute("""SELECT owner,issuer,expires,proof,submitted FROM replica_gold_tickets
                                WHERE genesis=? AND request_id=?""", key).fetchone()
         replacement = scope.owner, scope.challenger, deadline, ticket["proof"]
-        if current is not None and current[:4] == replacement:
-            return
         now = int(self.clock())
-        if deadline <= now:
+        if deadline <= now or db.execute("""SELECT 1 FROM expired_gold_reports
+            WHERE genesis=? AND request_id=? AND lease_proof=?""", (*key, ticket["proof"])).fetchone():
             raise InvalidScope("Replica ticket lease already expired")
+        if current is not None and current[:4] == replacement:
+            return False
+        requeued = False
         if current is not None:
-            if current[1] != scope.challenger or current[2] > now:
+            if current[1] != scope.challenger or deadline <= current[2]:
                 raise InvalidScope("Replica ticket conflicts with an active lease")
-            submitted = db.execute("""SELECT 1 FROM challenges WHERE chain=? AND request=? AND report IS NOT NULL
-                UNION ALL SELECT 1 FROM compact_gold_reports WHERE genesis=? AND request_id=? LIMIT 1""",
-                                   key*2).fetchone()
-            if current[4] or submitted:
-                raise InvalidScope("Replica cannot replace a lease with a submitted report")
+            report = db.execute("""SELECT report,head,receipt,audit_deadline FROM challenges
+                WHERE chain=? AND request=? AND owner=? AND challenger=?""",
+                                (*key, current[0], current[1])).fetchone()
+            identity, seed, receipt, audit_deadline = report or (None, None, None, None)
+            certified = ticket.get("previous_audit_lease") == self._proof_hash(current[3])
+            if identity is not None or certified:
+                tip = head["head_hash"]
+                if (receipt is not None or (not certified and (audit_deadline is None or now < audit_deadline))
+                        or scope.request in settled_audit_requests(gateway._call, [scope.request], tip)):
+                    raise InvalidScope("Replica report is still active or has been audited")
+                self._archive_expired(db, *key, current[0], current[3], identity, seed, audit_deadline or now, now)
+                gateway._ready_head(tip, "expired Gold audit replica")
+                requeued = True
+            elif current[2] > now or current[4] or db.execute("""SELECT 1 FROM compact_gold_reports
+                   WHERE genesis=? AND request_id=?""", key).fetchone():
+                raise InvalidScope("Replica cannot replace an active or submitted lease")
             db.execute("DELETE FROM challenges WHERE chain=? AND request=? AND owner=? AND challenger=? AND report IS NULL",
                        (*key, current[0], current[1]))
         db.execute("""INSERT INTO replica_gold_tickets (genesis,request_id,owner,issuer,expires,proof)
                    VALUES (?,?,?,?,?,?)
                    ON CONFLICT(genesis,request_id) DO UPDATE SET owner=excluded.owner,issuer=excluded.issuer,
-                       expires=excluded.expires,proof=excluded.proof""", (*key, *replacement))
+                       expires=excluded.expires,proof=excluded.proof,submitted=0""", (*key, *replacement))
+        return requeued
 
     def require_current(self, db, claim, *, early):
         local = self._read(db, claim.chain, claim.request)
@@ -130,7 +431,8 @@ class OpenTicketAssignments:
             return
         if local[:2] != (claim.owner, claim.assigned_ticket):
             raise InvalidScope("The ticket was reissued to a different lease")
-        if local[2] <= int(self.clock()):
+        timestamp = self.stamped_work_time(db, claim.chain, local[1])
+        if local[2] <= (int(self.clock()) if timestamp is None else timestamp):
             report = db.execute("""SELECT 1 FROM compact_gold_reports
                                  WHERE genesis=? AND request_id=? AND actor_script=?""",
                                 (claim.chain, claim.request, claim.owner)).fetchone()
@@ -140,7 +442,103 @@ class OpenTicketAssignments:
             if not (report or acknowledged):
                 raise InvalidScope("The ticket lease expired before the report was submitted")
 
-    def accept(self, gateway, head, anchor, owner, client_round, authorization):
+    def epoch_signer(self, epoch):
+        if epoch is None:
+            return None
+        return next((key for key in (self.epoch_issuer, self.epoch_fallback_issuer)
+                     if key is not None and key.chain == epoch.genesis
+                     and key.script in epoch.issuers and epoch.share(key.script)), None)
+
+    @lru_cache(maxsize=3)
+    def epoch_store(self, epoch):
+        authority = self.epoch_signer(epoch)
+        if authority is None:
+            return None
+        return EpochIssuance(self.database, epoch, authority.script, authority.verify,
+                             branch_availability=self.branch_availability)
+
+    @lru_cache(maxsize=3)
+    def active_epoch(self, gateway, head, epoch):
+        if (not self.signed_active_frontier or epoch is None or epoch.end_range_68 is None
+                or epoch.width != 100):
+            return None
+        if self.epoch_store(epoch) is None or not self.branch_availability:
+            raise CoreObservationError("The exact signed Work frontier is unavailable")
+        return NativeActiveWork(self.database, gateway._call, head, epoch, self.epoch_signer(epoch))
+
+    def accept_epoch(self, gateway, head, epoch, owner, client_round, authorization, *, owned=False):
+        store = self.epoch_store(epoch)
+        if store is None:
+            raise CoreObservationError("This full node has no authorized signing key for the Work epoch")
+        _validate_signature(authorization)
+        signer = self.epoch_signer(epoch)
+        if owned:
+            if owner != signer.script:
+                raise InvalidScope("The ticket owner is not this Full Node's Work identity")
+            challenge = early_ticket_challenge(epoch.genesis, epoch.identity, client_round,
+                                               head["head_hash"], owner, signer.script)
+            if not signer.verify(owner, authorization, challenge):
+                raise InvalidScope("The local Work ticket requires its owner's signature")
+        self.expire_audits(gateway, head, epoch.anchor)
+        active = self.active_epoch(gateway, head["head_hash"], epoch)
+        now = active.scope.mtp if active is not None else int(self.clock())
+        deadline = now + self.ticket_duration(gateway, head, owner)
+        scope = {"active": active} if active is not None else {}
+        try:
+            if owned:
+                return store.issue_owned_native(signer, head["head_hash"], client_round, deadline, reuse_at=now, **scope)
+            return store.issue_native(gateway._call, head["head_hash"], owner, client_round, authorization,
+                                      deadline, signer.sign, reuse_at=now, **scope)
+        except ValueError as error:
+            from epoch_issuance import _NoEpochRanges
+            if isinstance(error, _NoEpochRanges):
+                if error.args == ("work_route_retired",):
+                    outcome = CoreObservationError("work_route_retired")
+                    outcome.retired_work_route = dict(head_hash=head["head_hash"], work_epoch=epoch.identity,
+                                                      actor_script=owner, round=client_round, issuer=signer.script)
+                    raise outcome from error
+                raise CoreObservationError("issuer_work_window_unavailable") from error
+            raise InvalidScope("The ticket does not belong to this issuer or Work epoch") from error
+        except sqlite3.Error as error:
+            raise CoreObservationError("Work epoch ticket assignments are unavailable") from error
+
+    def _archived_round_is_audited(self, gateway, head, anchor, owner, client_round):
+        database = Path(self.database).resolve().as_uri() + "?mode=ro"
+        try:
+            with closing(sqlite3.connect(database, uri=True)) as db:
+                archived = db.execute("""SELECT t.request_id FROM open_gold_tickets t
+                    WHERE t.genesis=? AND t.anchor=? AND t.issuer=? AND t.owner=? AND t.client_round=?
+                      AND t.submitted=1 AND t.expires<=?
+                      AND NOT EXISTS (SELECT 1 FROM challenges c WHERE c.chain=t.genesis AND c.request=t.request_id)
+                      AND NOT EXISTS (SELECT 1 FROM compact_gold_reports r
+                                      WHERE r.genesis=t.genesis AND r.request_id=t.request_id)""",
+                                      (gateway.genesis, anchor, self.issuer.script, owner, client_round,
+                                       int(self.clock()))).fetchone()
+        except sqlite3.Error as error:
+            raise CoreObservationError("Archived Gold ticket lookup is unavailable") from error
+        if archived is None:
+            return False
+        rows = exact_audit_states(gateway._call, [archived[0]], head["head_hash"])
+        if len(rows) != 1 or not rows[0]["audited"] or rows[0].get("certified_owner") != owner:
+            return False
+        if gateway._head() != head:
+            raise HeadChanged("Core moved while confirming an audited round")
+        return True
+
+    @staticmethod
+    def _published_on_branch(db, gateway, head, request):
+        rows = db.execute("""SELECT b.height,b.block FROM compact_gold_batch_members m
+            JOIN compact_gold_batches b USING(genesis,parent,winner)
+            WHERE m.genesis=? AND m.request_id=? AND b.block IS NOT NULL AND b.height<=?""",
+                          (gateway.genesis, request, head["head_height"])).fetchall()
+        if not rows:
+            return False
+        published = any(gateway._call("getblockhash", [height]) == block for height, block in rows)
+        if gateway._head() != head:
+            raise HeadChanged("Core moved while checking whether the ticket was already published")
+        return published
+
+    def accept(self, gateway, head, anchor, owner, client_round, authorization, *, detect_audited=False):
         signer = self.issuer
         _validate_signature(authorization)
         tip = head["head_hash"]
@@ -150,11 +548,11 @@ class OpenTicketAssignments:
         plan, _ = gateway.gold_plan_at(head)
         if plan["anchor"] != anchor:
             raise InvalidScope("The requested ticket plan is no longer active")
-        owner_address = gateway._call("decodescript", [owner]).get("address")
-        _wire(isinstance(owner_address, str) and bool(owner_address), "assigned wallet address")
-        policy = gateway._call("getpgnticketrequest", [owner_address, owner_address, None, tip])
-        duration = policy.get("lease_seconds")
-        _wire(type(duration) is int and duration > 0, "native ticket lease duration")
+        if detect_audited and self._archived_round_is_audited(gateway, head, anchor, owner, client_round):
+            raise RoundAlreadyAudited()
+        if getattr(gateway, "early_audit_challenges", None) is not None:
+            self.expire_audits(gateway, head, anchor)
+        duration = self.ticket_duration(gateway, head, owner)
         now = int(self.clock())
         key = gateway.genesis, anchor, owner, client_round
         issuer_scope = gateway.genesis, anchor, signer.script
@@ -170,31 +568,47 @@ class OpenTicketAssignments:
                     reported += """ OR EXISTS (SELECT 1 FROM challenges c
                         WHERE c.chain=t.genesis AND c.request=t.request_id AND c.owner=t.owner AND c.report IS NOT NULL)"""
                 if existing is not None:
+                    if self._published_on_branch(db, gateway, head, existing[3]):
+                        if detect_audited:
+                            raise RoundAlreadyAudited()
+                        return existing[0], existing[1]
                     started = db.execute(f"""SELECT 1 FROM open_gold_tickets t
                         WHERE t.genesis=? AND t.anchor=? AND t.owner=? AND t.client_round=? AND ({reported})""",
                                          key).fetchone()
                     if existing[2] > now or started:
                         return existing[0], existing[1]
-                expired = db.execute(f"""SELECT issuer_round,request_id,owner FROM open_gold_tickets t
-                    WHERE t.genesis=? AND t.anchor=? AND t.issuer=? AND t.submitted=0
-                    AND t.expires<=? AND NOT ({reported})
-                    ORDER BY issuer_round LIMIT 1""", (*issuer_scope, now)).fetchone() if existing is None else (
-                        existing[0], existing[3], owner)
+                if existing is None:
+                    available = db.execute(f"""SELECT issuer_round,request_id,owner,proof FROM open_gold_tickets t
+                        WHERE t.genesis=? AND t.anchor=? AND t.issuer=? AND t.submitted=0
+                        AND t.expires<=? AND NOT ({reported}) ORDER BY issuer_round""", (*issuer_scope, now))
+                    expired = next((row for row in available
+                                    if not self._published_on_branch(db, gateway, head, row[1])), None)
+                else:
+                    expired = existing[0], existing[3], owner, existing[1]
+                next_unused, = db.execute("""SELECT coalesce(max(issuer_round)+1,0) FROM open_gold_tickets
+                    WHERE genesis=? AND anchor=? AND issuer=?""", issuer_scope).fetchone()
                 if expired:
-                    round_index, previous_request, previous_owner = expired
+                    round_index, previous_request, previous_owner, previous_proof = expired
+                else:
+                    round_index = next_unused
+                round_limit = gateway.gold_ticket_round_limit_at(head)
+                while round_index < round_limit:
+                    args = [anchor,"",signer.script,round_index] + [None]*6 + [tip]
+                    work = gateway._call("pgnpreviewticketlane", args)
+                    _wire(type(work) is dict and work.get("verified_head") == tip, "exclusive native issuer ticket")
+                    request_id = work["request_id"]
+                    if not self._published_on_branch(db, gateway, head, request_id):
+                        break
+                    round_index = max(next_unused, round_index + 1)
+                else:
+                    raise ActorOrRoundNotAssigned("The active issuer plan has no unpublished ticket left")
+                if expired:
                     if challenges is not None:
                         db.execute("""DELETE FROM challenges WHERE chain=? AND request=? AND owner=?
                                       AND challenger=? AND report IS NULL""",
                                    (gateway.genesis, previous_request, previous_owner, signer.script))
                     db.execute("DELETE FROM open_gold_tickets WHERE genesis=? AND anchor=? AND issuer=? AND issuer_round=?",
-                               (*issuer_scope,round_index))
-                else:
-                    round_index, = db.execute("""SELECT coalesce(max(issuer_round)+1,0) FROM open_gold_tickets
-                        WHERE genesis=? AND anchor=? AND issuer=?""", issuer_scope).fetchone()
-                args = [anchor,"",signer.script,round_index] + [None]*6 + [tip]
-                work = gateway._call("pgnpreviewticketlane", args)
-                _wire(type(work) is dict and work.get("verified_head") == tip, "exclusive native issuer ticket")
-                request_id = work["request_id"]
+                               (*issuer_scope,expired[0]))
                 generation, deadline = token_hex(16), now + duration
                 message = assigned_ticket_challenge(gateway.genesis,anchor,request_id,int(work["range"]),
                                                     owner,signer.script,generation,deadline)
@@ -204,6 +618,10 @@ class OpenTicketAssignments:
                 db.execute("""INSERT INTO open_gold_tickets (genesis,anchor,issuer,owner,client_round,issuer_round,
                            request_id,expires,proof) VALUES (?,?,?,?,?,?,?,?,?)""",
                            (gateway.genesis,anchor,signer.script,owner,client_round,round_index,request_id,deadline,proof))
+                if expired and previous_request == request_id:
+                    db.execute("""UPDATE expired_gold_reports SET replacement_proof=?
+                        WHERE genesis=? AND request_id=? AND lease_proof=?""",
+                        (proof, gateway.genesis, request_id, previous_proof))
         except sqlite3.Error as error:
             raise CoreObservationError("Ticket assignments are temporarily unavailable") from error
         return round_index, proof

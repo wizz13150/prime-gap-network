@@ -1,47 +1,72 @@
 """Compute and publish Light Miner tickets with an owned engine and signer."""
 
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager, nullcontext
+from fractions import Fraction
+from hashlib import sha256
 import json
 from math import log
 from random import uniform
-from threading import Event
-from time import monotonic, sleep
+from subprocess import SubprocessError
+from threading import Event, Lock
+from time import monotonic, sleep, time
 
+from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET, MAX_PENDING_REPORTS
 from compact_audit_worker import compact_report_path, read_state
 from early_gold_count_proof import EarlyGoldCountProof
 from gold_audit_dialogue import sign_report_release
 from gold_audit_proof import (CountCommitment, EarlyAuditScope, EarlyGoldAudit, GoldReport, MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES,
                               publication_receipt_budget)
-from gold_publication import MAX_PROOF_HEX, sign_publication
-from horizon_gold_proof import build, scientific_commitment
+from gold_publication import MAX_PROOF_HEX, sign_publication, validate_gold_candidate
+from horizon_gold_candidates import combined_scientific_root, first_qualified_gold, iter_gold_candidates, prove_gold_candidate
+from horizon_gold_proof import build, canonical_hex, scientific_commitment
 from horizon_report_outbox import ReportOutbox
-from light_work_client import (WorkConnectionError, WorkHeadChanged, WorkNotAssigned, WorkPlanChanged,
-                               WorkPlanInactive, WorkServiceUnavailable)
+from lease_epoch import audit_reissue_challenge, epoch_lease_reference, signed_lease_issuer
+from light_work_client import (WorkConfirmedReportMismatch, WorkConnectionError, WorkHeadChanged, WorkNotAssigned,
+                               WorkPlanChanged, WorkPlanInactive, WorkRoundAlreadyAudited, WorkServiceUnavailable)
+from merit_policy import minimum_gap_ratio
 from native_ticket_job import prepare_native_ticket
 from pgn_session import atomic_bytes
 from report_commitment import (MAX_REPORT_BYTES, canonical_bytes, hash_text, seal_report, validate_computed_report,
                                verify_report_reveal)
 from ticket_intent import planned_report_intent
 
+HANDOFF_HEAD_FRESH_SECONDS = 1.0
 
-MAX_PENDING_REPORTS = 4
-AUDIT_SLOTS_PER_TICKET = 3
-GOLD_STARTUP_AUDIT_WAIT_SECONDS = 0.25
+
+class WorkerInterrupted(Exception):
+    pass
+
+
+def _wait_to_retry(seconds, stopping):
+    deadline = monotonic() + seconds * uniform(0.85, 1.15)
+    while not stopping():
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return True
+        sleep(min(0.25, remaining))
+    return False
 
 
 class LightTicketCycle:
     def __init__(self, client, *, actor, actor_script, sign, state, observe=None, on_unassigned=None,
-                 count_proof_helper=None, verify=None):
+                 count_proof_helper=None, verify=None, on_publication_wait=None):
         self.client = client
         self.actor = actor
         self.script = actor_script
         self.sign = sign
         self.outbox = ReportOutbox(state)
+        self._work_route_root = self.outbox.root / "work-request-rounds"
         self.observe = observe
         self.on_unassigned = on_unassigned
+        self.on_publication_wait = on_publication_wait
         self.count_proof_helper, self.verify = count_proof_helper, verify
+        self._report_state_lock = Lock()
+        self._completed_computations = 0
+
+    def note_completed_computation(self):
+        self._completed_computations += 1
 
     def _announce(self, phase, work, root=None):
         if self.observe is not None:
@@ -76,7 +101,7 @@ class LightTicketCycle:
         work, root = self.compute_planned(assignment, run_job)
         return self.publish_planned(anchor, round_index, work, root)
 
-    def compute_planned(self, assignment, run_job):
+    def compute_planned(self, assignment, run_job, on_native_finished=None):
         """Seal and retain a verified planned ticket before any network publication."""
         job = prepare_native_ticket(dict(assignment, state="assigned"))
         request, ticket = assignment["request_id"], assignment["ticket"]
@@ -84,13 +109,17 @@ class LightTicketCycle:
                     start=job["start"], length=str(int(job["end"]) - int(job["start"])), work_id=request,
                     target_numerator=assignment["target_numerator"], target_denominator=assignment["target_denominator"])
         display_work = dict(work, range=assignment.get("range"))
-        saved = self.outbox.root / "tickets" / ticket / "network-report.json"
+        if "publication_quote" in assignment:
+            display_work["publication_quote"] = assignment["publication_quote"]
+        saved = self._planned_report_path(ticket)
         retained = saved.is_file()
         if retained:
             sealed, body = self._retained_report(ticket)
         else:
             self._announce("computing", display_work)
             computed = run_job(job)
+            if on_native_finished is not None:
+                on_native_finished()
             sealed = seal_report(computed, work)
             body = sealed["body"]
         if (any(body[key] != work[key] for key in ("genesis", "request_id", "ticket"))
@@ -108,12 +137,15 @@ class LightTicketCycle:
                 if committed_body != {**body, "commitment_nonce": committed_body["commitment_nonce"]}:
                     raise ValueError("Concurrent computation differs from the retained planned report")
                 sealed = committed
+            self.note_completed_computation()
         root = sealed["report_root"]
         self._announce("computed", display_work, root)
         if "early_audit" in assignment:
             display_work["early_audit"] = assignment["early_audit"]
         if "assigned_ticket" in assignment:
             display_work.update(assigned_ticket=assignment["assigned_ticket"], issued_round=assignment["issued_round"])
+        if "audit_reissue" in assignment:
+            display_work["audit_reissue"] = assignment["audit_reissue"]
         return display_work, root
 
     def publish_planned(self, anchor, round_index, work, root, *, announce=True):
@@ -136,14 +168,66 @@ class LightTicketCycle:
             self._announce("staged", work, root)
         return {"request_id": request, "report_root": root, "report_id": receipt["report_id"]}
 
+    @contextmanager
+    def _audit_sender(self, stopping, audit_handoff):
+        replay_cancelled = Event()
+
+        def replay_stopping():
+            return replay_cancelled.is_set() or stopping()
+
+        def replay():
+            while not replay_stopping():
+                audit_handoff.replay_pending_replies(replay_stopping)
+                replay_cancelled.wait(2.0)
+
+        def deliver(send):
+            if stopping():
+                return
+            try:
+                send()
+            except (OSError, ValueError, SubprocessError, WorkConnectionError):
+                if self.on_publication_wait is not None:
+                    self.on_publication_wait("Gold audit answer retained. Waiting to retry delivery.")
+
+        pending = deque()
+        with ThreadPoolExecutor(max_workers=2) as sender:
+            recovery = sender.submit(replay)
+
+            def submit(send):
+                while pending and (pending[0].done() or len(pending) >= 2 * AUDIT_SLOTS_PER_TICKET):
+                    pending.popleft().result()
+                pending.append(sender.submit(deliver, send))
+
+            try:
+                yield submit
+                for reply in pending:
+                    reply.result()
+            finally:
+                replay_cancelled.set()
+                recovery.result()
+
     def stream_gold_plans(self, initial_anchor, first_round, run_job, stopping, *, audit_handoff, publish_report,
-                          observe_plan=None):
+                          observe_plan=None, prepare_during_search=None):
+        with self._audit_sender(stopping, audit_handoff) as submit_audit:
+            self._stream_gold_plans(initial_anchor, first_round, run_job, stopping,
+                                    audit_handoff=audit_handoff, publish_report=publish_report,
+                                    observe_plan=observe_plan, submit_audit=submit_audit,
+                                    prepare_during_search=prepare_during_search)
+
+    def _stream_gold_plans(self, initial_anchor, first_round, run_job, stopping, *, audit_handoff, publish_report,
+                           observe_plan, submit_audit, prepare_during_search=None):
         idle = 1.0
+        observed_computations = self._completed_computations
         waiting_on = None
         while not stopping():
+            head = None
             try:
                 status = self.client.status()
-                if not status["ready"] or "ticket_plan" not in status:
+                observed_at = monotonic()
+                if not status["ready"]:
+                    raise WorkServiceUnavailable("The Gold network is synchronizing")
+                head = status["head_hash"]
+                if "ticket_plan" not in status:
                     raise WorkServiceUnavailable("The active Gold ticket plan is unavailable")
                 if observe_plan is not None:
                     observe_plan(status)
@@ -151,42 +235,37 @@ class LightTicketCycle:
                 self.stream_planned(anchor, first_round if anchor == initial_anchor else 0, run_job, stopping,
                                     audit_handoff=audit_handoff, publish_report=publish_report, follow_gold_plan=True,
                                     round_limit=status.get("ticket_work_rounds", status.get("ticket_plan_rounds")),
-                                    observe_plan=observe_plan)
-                idle = 1.0
+                                    observe_plan=observe_plan, submit_audit=submit_audit,
+                                     prepare_during_search=prepare_during_search, initial_status=(status, observed_at))
                 waiting_on = None
                 continue
             except WorkPlanChanged:
-                idle = 1.0
                 waiting_on = None
                 continue
-            except WorkNotAssigned as error:
+            except (WorkNotAssigned, WorkServiceUnavailable) as error:
                 # Absence from the current roster affects tickets only. A
                 # registered signer can still serve the live audit backlog.
-                deadline = monotonic() + 0.5
-                try:
-                    audit = audit_handoff.prepare_until(lambda: stopping() or monotonic() >= deadline)
-                except WorkServiceUnavailable:
-                    audit = None
+                audit = None
+                if head is not None and audit_handoff is not None:
+                    audit = audit_handoff.try_one(stopping, head)
                 if audit is not None and not stopping():
-                    audit_handoff.compute(audit)
-                    idle = 1.0
+                    audit_handoff.compute(audit, submit=submit_audit)
                     waiting_on = None
                     continue
-                if self.on_unassigned is not None and waiting_on != anchor and not stopping():
+                if (isinstance(error, WorkNotAssigned) and self.on_unassigned is not None
+                        and waiting_on != anchor and not stopping()):
                     self.on_unassigned(str(error))
                     waiting_on = anchor
-            except WorkServiceUnavailable:
-                pass
-            until = monotonic() + idle * uniform(0.85, 1.15)
+            if self._completed_computations != observed_computations:
+                # A useful computation can finish before this stream later loses Work.
+                observed_computations = self._completed_computations
+                idle = 1.0
+            _wait_to_retry(idle, stopping)
             idle = min(60.0, idle * 2)
-            while not stopping():
-                remaining = until - monotonic()
-                if remaining <= 0:
-                    break
-                sleep(min(0.25, remaining))
 
     def stream_planned(self, anchor, first_round, run_job, stopping, *, audit_handoff=None, publish_report=None,
-                       follow_gold_plan=False, round_limit=None, observe_plan=None):
+                       follow_gold_plan=False, round_limit=None, observe_plan=None, submit_audit=None,
+                       prepare_during_search=None, initial_status=None):
         """Prepare the next ticket and publish retained work while the GPU is busy."""
         name = (f"planned-work-cursor-{anchor}.json" if follow_gold_plan and anchor != self.client.genesis
                 else "planned-work-cursor.json")
@@ -209,68 +288,205 @@ class LightTicketCycle:
         plan_requirement = {"require_active_gold_plan": True} if follow_gold_plan else {}
         if follow_gold_plan:
             plan_requirement["ticket_signer"] = self.sign
+            plan_requirement["route_root"] = self._work_route_root
 
-        def observe(number):
+        def observe(number, **observation):
             return self.client.observe_planned_work(anchor, self.script, number, include_head=True,
-                                                    engine_contract=True, **plan_requirement)
+                                                    engine_contract=True, **plan_requirement, **observation)
+
+        def finish_round(number):
+            atomic_bytes(cursor, canonical_bytes({**identity, "round": number + 1}) + b"\n")
 
         def publish(previous, number, work, root):
-            if previous is not None:
-                previous.result()
-            try:
-                publish_report(anchor, number, work, root, announce=False)
-            except WorkPlanInactive as error:
-                if not follow_gold_plan:
+            if previous is not None and not previous.result():
+                return False
+            delay = 0.5
+            while True:
+                try:
+                    publish_report(anchor, number, work, root, announce=False)
+                except WorkPlanInactive as error:
+                    if not follow_gold_plan:
+                        raise
+                    raise WorkPlanChanged("The ticket finished after its plan closed") from error
+                except WorkPlanChanged:
                     raise
-                raise WorkPlanChanged("The ticket finished after its plan closed") from error
-            atomic_bytes(cursor, canonical_bytes({**identity, "round": number + 1}) + b"\n")
+                except (WorkServiceUnavailable, WorkConfirmedReportMismatch):
+                    if not follow_gold_plan:
+                        raise
+                    if delay == 0.5 and self.on_publication_wait is not None:
+                        self.on_publication_wait("Gold report retained. Waiting to retry publication.")
+                    if stopping() or audit_cancelled.wait(delay * uniform(0.85, 1.15)) or stopping():
+                        return False
+                    delay = min(delay * 2, 8.0)
+                else:
+                    finish_round(number)
+                    return True
 
         with (
             ThreadPoolExecutor(max_workers=2 if audit_handoff else 1) as network,
             ThreadPoolExecutor(max_workers=1) as publisher,
             ExitStack() as lifetime,
         ):
+            if submit_audit is None and follow_gold_plan and audit_handoff is not None:
+                submit_audit = lifetime.enter_context(self._audit_sender(stopping, audit_handoff))
+            audit_network = (lifetime.enter_context(ThreadPoolExecutor(max_workers=1))
+                             if follow_gold_plan and audit_handoff is not None else network)
             audit_cancelled = Event()
             lifetime.callback(audit_cancelled.set)
             pending = deque()
             prepared_audit = None
             if stopping():
                 return
-            _, assignment = observe(round_index)
+            observation = {}
+            if initial_status is not None:
+                status, observed_at = initial_status
+                if monotonic() - observed_at <= HANDOFF_HEAD_FRESH_SECONDS:
+                    observation["initial_status"] = status
+            try:
+                assignment_head, assignment = observe(round_index, **observation)
+            except WorkRoundAlreadyAudited:
+                if not follow_gold_plan:
+                    raise
+                if not stopping():
+                    finish_round(round_index)
+                return
+
+            def audit_stopping():
+                return audit_cancelled.is_set() or stopping()
+
             def prefetch_audits():
-                return network.submit(audit_handoff.prepare_audits,
-                    lambda: audit_cancelled.is_set() or stopping(), AUDIT_SLOTS_PER_TICKET)
+                return audit_network.submit(audit_handoff.prepare_audits, audit_stopping, AUDIT_SLOTS_PER_TICKET)
+
+            def refresh_assignment(head, planned, number):
+                status = None
+                if follow_gold_plan:
+                    status = self.client.status()
+                    if not status["ready"] or "ticket_plan" not in status:
+                        raise WorkServiceUnavailable("The active Gold ticket plan is unavailable")
+                    if status["ticket_plan"]["anchor"] != anchor:
+                        raise WorkPlanChanged("The active Gold ticket plan changed")
+                    current_head = status["head_hash"]
+                else:
+                    current_head = self._ready_head()
+                if head != current_head:
+                    observation = {"initial_status": status} if status is not None else {}
+                    head, planned = observe(number, **observation)
+                return head, planned, status
+
+            def expired_lease(planned):
+                proof = planned.get("assigned_ticket")
+                if proof is None:
+                    return False
+                encoded = canonical_hex(proof)
+                accepted_time = planned.get("work_lease_time")
+                if accepted_time is not None and (type(accepted_time) is not int or accepted_time < 0
+                        or epoch_lease_reference(proof) is None):
+                    raise WorkServiceUnavailable("Invalid native Work clock for the signed ticket")
+                now = time() if accepted_time is None else accepted_time
+                return len(encoded) <= 8 or int.from_bytes(encoded[:8], "little") <= now
+
+            def run_audits(prepared):
+                for audit in prepared:
+                    if stopping():
+                        break
+                    if submit_audit is None:
+                        audit_handoff.compute(audit)
+                    else:
+                        audit_handoff.compute(audit, submit=submit_audit)
+
             def run_prepared_audits():
                 nonlocal prepared_audit
+                if follow_gold_plan and not stopping():
+                    # A ticket never starts on a guess: ask the relays for its audits now, even just after
+                    # a restart, instead of relying on a background lookup that may be asleep.
+                    from time import monotonic, sleep
+                    cells = dict(zip(prefetch_audits.__code__.co_freevars, prefetch_audits.__closure__))
+                    lookup = vars(cells["audit_handoff"].cell_contents)
+                    asked = monotonic()
+                    if asked - lookup.get("_audit_asked", asked - 60.0) >= 5.0:
+                        lookup["_audit_asked"] = asked
+                        if prepared_audit is None:
+                            prepared_audit = prefetch_audits()
+                        if not prepared_audit.done():
+                            empty = lookup.get("_audit_empty_looks", 0)
+                            lookup["_audit_wanted"] = True
+                            while not (prepared_audit.done() or lookup.get("_audit_empty_looks", 0) > empty
+                                       or stopping() or monotonic() - asked > 20.0):
+                                sleep(0.05)
                 if prepared_audit is None or not prepared_audit.done():
                     return
                 prepared = prepared_audit.result()
                 prepared_audit = None
-                for audit in prepared:
-                    if stopping():
-                        break
-                    audit_handoff.compute(audit)
+                if follow_gold_plan:
+                    prepared = tuple(audit for audit in prepared
+                                     if audit.expires_at is None or audit.expires_at > time())
+                run_audits(prepared)
                 if prepared and not stopping():
                     prepared_audit = prefetch_audits()
 
-            first_gold_search = follow_gold_plan
+            def drain_publications(*, flush=False):
+                while pending and (flush or pending[0].done() or len(pending) >= MAX_PENDING_REPORTS):
+                    oldest = pending[0]
+                    if oldest.done() or not follow_gold_plan:
+                        pending.popleft().result()
+                        continue
+                    if stopping():
+                        return
+                    if audit_handoff is not None:
+                        run_prepared_audits()
+                    audit_cancelled.wait(0.05)
+
             while not stopping():
                 next_round = round_index + 1
-                following = (network.submit(observe, next_round)
-                             if round_limit is None or next_round < round_limit else None)
-                if audit_handoff and prepared_audit is None:
-                    prepared_audit = prefetch_audits()
-                if follow_gold_plan:
-                    if first_gold_search and prepared_audit is not None:
-                        # Start promptly even when the gateway is still preparing audits.
-                        wait((prepared_audit,), timeout=GOLD_STARTUP_AUDIT_WAIT_SECONDS)
-                    # Consume at most one batch per Gold ticket. The next batch
-                    # may be prepared during the search and belongs to the next cycle.
-                    run_prepared_audits()
-                first_gold_search = False
+                if audit_handoff:
+                    if follow_gold_plan:
+                        run_prepared_audits()
+                    if prepared_audit is None:
+                        prepared_audit = prefetch_audits()
                 if stopping():
                     break
-                work, root = self.compute_planned(assignment, run_job)
+                following = (network.submit(observe, next_round)
+                             if round_limit is None or next_round < round_limit else None)
+                if (follow_gold_plan and not self._planned_report_path(assignment["ticket"]).is_file()
+                        and expired_lease(assignment)):
+                    assignment_head, assignment = observe(round_index)
+                    if expired_lease(assignment):
+                        raise WorkServiceUnavailable("The signed Gold ticket lease expired before calculation")
+                next_preparation = []
+                final_validation = []
+
+                def schedule_next():
+                    if next_preparation or stopping():
+                        return
+
+                    def prepare_next(future, number):
+                        head, planned = future.result()
+                        return refresh_assignment(head, planned, number)
+
+                    next_preparation.append(network.submit(prepare_next, following, next_round))
+
+                def start_closing_check(*, early=False):
+                    if not next_preparation or final_validation or stopping():
+                        return
+                    preparation = next_preparation[0]
+                    if early and (not preparation.done() or preparation.exception() is not None):
+                        return
+
+                    def validate():
+                        head, planned, status = preparation.result()
+                        checking_at = monotonic()
+                        if status.get("gold_work_head_view") is not True or not self.client.confirm_work_head(head):
+                            head, planned, status = refresh_assignment(head, planned, next_round)
+                        return head, planned, status, checking_at
+
+                    final_validation.append(network.submit(validate))
+
+                prefetch = (prepare_during_search(schedule_next, lambda: start_closing_check(early=True))
+                            if (prepare_during_search is not None and follow_gold_plan and audit_handoff
+                                and following and len(pending) + 1 < MAX_PENDING_REPORTS)
+                            else nullcontext())
+                with prefetch:
+                    work, root = self.compute_planned(assignment, run_job, start_closing_check)
                 previous = pending[-1] if pending else None
                 pending.append(publisher.submit(publish, previous, round_index, work, root))
                 round_index += 1
@@ -280,33 +496,41 @@ class LightTicketCycle:
                     run_prepared_audits()
                 # Signed receipts advance the cursor in order. Computed reports
                 # stay on disk if publication fails or the worker stops.
-                while pending and (pending[0].done() or len(pending) >= MAX_PENDING_REPORTS):
-                    pending.popleft().result()
+                drain_publications()
                 if following is None:
                     break
                 try:
-                    observed_head, assignment = following.result()
-                    if follow_gold_plan:
-                        status = self.client.status()
-                        if not status["ready"] or "ticket_plan" not in status:
-                            raise WorkServiceUnavailable("The active Gold ticket plan is unavailable")
-                        if observe_plan is not None:
-                            observe_plan(status)
-                        if status["ticket_plan"]["anchor"] != anchor:
-                            break
-                        current_head = status["head_hash"]
+                    if next_preparation:
+                        start_closing_check()
+                        if final_validation:
+                            assignment_head, assignment, status, checked_at = final_validation[0].result()
+                            if monotonic() - checked_at > HANDOFF_HEAD_FRESH_SECONDS:
+                                assignment_head, assignment, status = refresh_assignment(
+                                    assignment_head, assignment, round_index)
+                        else:
+                            assignment_head, assignment, _ = next_preparation[0].result()
+                            assignment_head, assignment, status = refresh_assignment(
+                                assignment_head, assignment, round_index)
                     else:
-                        current_head = self._ready_head()
-                    if observed_head != current_head:
-                        _, assignment = observe(round_index)
+                        assignment_head, assignment = following.result()
+                        assignment_head, assignment, status = refresh_assignment(
+                            assignment_head, assignment, round_index)
+                    if status is not None and observe_plan is not None:
+                        observe_plan(status)
                 except WorkPlanChanged:
                     break
+                except WorkRoundAlreadyAudited:
+                    if not follow_gold_plan:
+                        raise
+                    drain_publications(flush=True)
+                    if not pending and not stopping():
+                        finish_round(round_index)
+                    return
                 except WorkServiceUnavailable:
                     if follow_gold_plan:
                         raise
-                    _, assignment = observe(round_index)
-            for publication in pending:
-                publication.result()
+                    assignment_head, assignment = observe(round_index)
+            drain_publications(flush=True)
 
     def release_genesis(self, parent, work, root, assigned_auditors, verify):
         """Open a retained report after both verified slot commitments."""
@@ -381,52 +605,398 @@ class LightTicketCycle:
         atomic_bytes(pending, canonical_bytes(intent) + b"\n")
         return self._recover_genesis_publication(pending)
 
-    def _owned_compact_report(self, anchor, work, root, round_index, builder, body, evidence):
+    def _archive_expired_commitment(self, path, state, scope, reissue):
+        if type(reissue) is not dict:
+            return False
+        fields = {"previous_lease", "signature"}
+        scoped = reissue.keys() == fields | {"format"} and reissue["format"] == "scoped"
+        if not scoped and reissue.keys() != fields:
+            return False
+        old_proof = state.get("assigned_ticket")
+        new_proof = scope.get("assigned_ticket")
+        pledge = scope.get("early_pledge")
+        if not old_proof or not new_proof or old_proof == new_proof or pledge is None:
+            return False
+        issuer = signed_lease_issuer(old_proof)
+        if (issuer != signed_lease_issuer(new_proof) or issuer != pledge["challenger"]
+                or issuer != (state.get("early_pledge") or {}).get("challenger")):
+            return False
+        unchanged = ("genesis", "request", "ticket", "owner", "anchor", "range", "round")
+        if any(state.get(field) != scope[field] for field in unchanged):
+            return False
+        previous = sha256(canonical_hex(old_proof)).hexdigest()
+        if reissue["previous_lease"] != previous:
+            return False
+        signed = audit_reissue_challenge(scope["genesis"], scope["request"], scope["anchor"],
+                                       scope["round"], new_proof, previous, scoped=scoped)
+        if not self.verify(issuer, signed, reissue["signature"]):
+            return False
+        archived = path.with_name(f"{path.name}.expired-{previous}")
+        try:
+            atomic_bytes(archived, canonical_bytes(state) + b"\n", replace=False)
+        except FileExistsError:
+            if read_state(archived) != state:
+                raise ValueError("An archived commitment differs from the expired lease")
+        return True
+
+    def _owned_compact_report(self, anchor, work, root, round_index, builder, body, evidence,
+                              membership=None, *, refresh_reissue=False):
         request, ticket = work["request_id"], work["ticket"]
+        client_round = round_index
         round_index = work.get("issued_round", round_index)
         path = compact_report_path(self.outbox.root,request)
         scope = dict(genesis=self.client.genesis, request=request, ticket=ticket, owner=self.script,
                      report_root=root,anchor=anchor,range=int(work["range"]),round=round_index)
         if "assigned_ticket" in work:
             scope["assigned_ticket"] = work["assigned_ticket"]
+        if membership is not None:
+            scope["gold_membership_root"] = membership["root"]
+            scope["rosette_root"] = membership["legacy_root"]
         pledge = work.get("early_audit")
+        reference = epoch_lease_reference(scope.get("assigned_ticket"))
+        self_issued = reference is not None and reference[0] == self.script
+        early = pledge is not None or self_issued
+        if early and (self.count_proof_helper is None or self.verify is None):
+            raise ValueError("The early Gold audit requires a local proof helper and signature verifier")
         if pledge is not None:
-            if (type(pledge) is not dict or pledge.keys() != {"anchor", "challenger", "seal", "pledge"}
-                    or self.count_proof_helper is None or self.verify is None):
-                raise ValueError("The early Gold audit has no local proof helper or bounded pledge")
+            if type(pledge) is not dict or pledge.keys() != {"anchor", "challenger", "seal", "pledge"}:
+                raise ValueError("The early Gold audit has no bounded pledge")
             quoted = EarlyAuditScope(self.client.genesis, pledge["anchor"], request, self.script, pledge["challenger"])
             if not self.verify(quoted.challenger, quoted.pledge(pledge["seal"]), pledge["pledge"]):
                 raise ValueError("The early Gold audit pledge is not signed by its challenger")
             scope["early_pledge"] = pledge
         counts = body["computed"]["counts"]
-        if path.is_file():
-            state = read_state(path)
-            if (any(state.get(name) != value for name, value in scope.items())
-                    or state.get("early_pledge") != pledge):
-                raise ValueError("Retained compact report belongs to a different ticket")
-            if pledge is None:
-                count_root = CountCommitment(self.client.genesis, request, counts, salts=state["salts"]).root
+
+        def matches(saved):
+            if saved is None or any(saved.get(name) != value for name, value in scope.items()
+                                    if name != "early_pledge"):
+                return False
+            previous = saved.get("early_pledge")
+            return (previous == pledge or (self_issued and (previous is None or pledge is None))) and (
+                not early or "early_proof" in saved)
+
+        state = read_state(path) if path.is_file() else None
+        retained = matches(state)
+        if not retained:
+            reissue = work.get("audit_reissue")
+            if state is not None:
+                old_proof = state.get("assigned_ticket")
+                new_proof = scope.get("assigned_ticket")
+                if not old_proof or not new_proof or old_proof == new_proof or pledge is None:
+                    raise ValueError("Retained compact report belongs to a different ticket")
+                previous = sha256(canonical_hex(old_proof)).hexdigest()
+                if refresh_reissue:
+                    renewed = self.client.observe_planned_work(
+                        anchor, self.script, client_round, require_active_gold_plan=True,
+                        ticket_signer=self.sign, engine_contract=True, previous_audit_lease=previous,
+                        route_root=self._work_route_root,
+                    )
+                    if (renewed["request_id"] != request or renewed.get("assigned_ticket") != new_proof
+                            or renewed.get("early_audit") != pledge):
+                        raise WorkPlanChanged("Gold lease changed during report recovery")
+                    reissue = renewed.get("audit_reissue")
+                if not isinstance(reissue, dict) or reissue.get("previous_lease") != previous:
+                    raise WorkServiceUnavailable("Waiting for the issuer to confirm replacement of the retained commitment")
+            if membership is not None:
+                scientific_root = combined_scientific_root(membership["legacy_root"], membership["root"])
             else:
-                count_root = EarlyGoldCountProof.create(self.count_proof_helper, counts,
-                                                       retained=state["early_proof"]).count_root
-            if count_root != state["count_root"]:
-                raise ValueError("Local counts differ from the staged compact Gold commitment")
-        else:
-            scientific_root = (evidence["details_root"] if evidence is not None
-                               else scientific_commitment(builder, work, body["computed"]))
-            if pledge is None:
-                commitment = CountCommitment(self.client.genesis, request, counts)
-                state = dict(scope, count_root=commitment.root, salts=commitment.salts)
-            else:
+                scientific_root = (evidence["details_root"] if evidence is not None
+                                   else scientific_commitment(builder, work, body["computed"]))
+            if early:
                 proof = EarlyGoldCountProof.create(self.count_proof_helper, counts)
                 state = dict(scope, count_root=proof.count_root, early_proof=proof.pending_state())
+            else:
+                commitment = CountCommitment(self.client.genesis, request, counts)
+                state = dict(scope, count_root=commitment.root, salts=commitment.salts)
             state["scientific_root"] = scientific_root
             path.parent.mkdir(parents=True,exist_ok=True)
-            atomic_bytes(path, canonical_bytes(state) + b"\n")
+            with self._report_state_lock:
+                latest = read_state(path) if path.is_file() else None
+                if matches(latest):
+                    state, retained = latest, True
+                else:
+                    if latest is not None and not self._archive_expired_commitment(
+                        path, latest, scope, reissue
+                    ):
+                        raise ValueError("Retained compact report belongs to a different ticket")
+                    atomic_bytes(path, canonical_bytes(state) + b"\n")
+        if retained:
+            if early:
+                count_root = EarlyGoldCountProof.create(self.count_proof_helper, counts,
+                                                       retained=state["early_proof"]).count_root
+            else:
+                count_root = CountCommitment(self.client.genesis, request, counts, salts=state["salts"]).root
+            if count_root != state["count_root"]:
+                raise ValueError("Local counts differ from the staged compact Gold commitment")
+            if self_issued and pledge is not None and state.get("early_pledge") is None:
+                state = self._merge_compact_report(path, state, early_pledge=pledge)
         if evidence is not None and evidence["details_root"] != state["scientific_root"]:
             raise ValueError("Gold evidence differs from the staged scientific commitment")
+        if membership is not None and state["scientific_root"] != combined_scientific_root(
+            membership["legacy_root"], membership["root"]
+        ):
+            raise ValueError("Gold catalogue differs from the staged scientific commitment")
         return (GoldReport(self.client.genesis, request, int(work["range"]), round_index, self.script,
                            state["count_root"], state["scientific_root"], scope.get("assigned_ticket")),path,state)
+
+    def _merge_compact_report(self, path, expected, **publication):
+        identity = ("genesis", "owner", "request", "ticket", "report_root", "count_root", "scientific_root",
+                    "assigned_ticket", "early_pledge")
+        with self._report_state_lock:
+            try:
+                current = read_state(path)
+            except FileNotFoundError as error:
+                raise WorkServiceUnavailable("The retained compact report changed during publication") from error
+            if any(current.get(key) != expected.get(key) for key in identity):
+                raise WorkServiceUnavailable("The retained compact report changed during publication")
+            opening = publication.get("early_opening", current.get("early_opening"))
+            has_answers = (any(current.get("early_answers", ())) or current.get("early_remote_answers")
+                           or current.get("early_receipt"))
+            if has_answers and current.get("early_opening") != opening:
+                raise WorkServiceUnavailable("The relay opening changed while audit evidence was retained")
+            if any(current.get(key) != value for key, value in publication.items()):
+                current.update(publication)
+                atomic_bytes(path, canonical_bytes(current) + b"\n")
+            return current
+
+    def _catalogue_publication(self, work, body, sealed, builder, *, admission=None):
+        ticket = hash_text(work["ticket"])
+        folder = self.outbox.root / "tickets" / ticket
+        manifest = folder / "report.json"
+        if not manifest.is_file():
+            return None, None
+        with manifest.open("rb") as stream:
+            raw = stream.read(MAX_REPORT_BYTES + 1)
+        if len(raw) > MAX_REPORT_BYTES:
+            raise ValueError("Retained catalogue manifest exceeds the report budget")
+        computed = json.loads(raw)
+        if computed["body"] != body["computed"]:
+            raise ValueError("The Gold catalogue differs from the sealed range report")
+        if "complete_gap_source" not in computed:
+            return None, None
+        issued = Fraction(int(body["target_numerator"]), int(body["target_denominator"]))
+        target = max(issued, admission) if admission is not None else issued
+        candidate, membership = first_qualified_gold(folder, computed,
+                                                     dict(numerator=str(target.numerator), denominator=str(target.denominator)))
+        if candidate is None:
+            return None, None
+        membership["legacy_root"] = scientific_commitment(builder, work, body["computed"])
+        root = combined_scientific_root(membership["legacy_root"], membership["root"])
+        issued_terms = dict(numerator=str(body["target_numerator"]), denominator=str(body["target_denominator"]))
+        self._retain_gold_followups(work, sealed, issued_terms, root, membership["legacy_root"],
+                                    membership["root"], sha256(raw).hexdigest())
+        return candidate, membership
+
+    def _retain_gold_followups(self, work, sealed, target, root, legacy_root, membership_root, manifest):
+        path = self.outbox.root / "gold-followups" / f'{hash_text(work["request_id"])}.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        intent = dict(schema="PGN_GOLD_FOLLOWUP_INTENT_V1", genesis=self.client.genesis, owner=self.script,
+                      request=work["request_id"], ticket=hash_text(work["ticket"]), target=target,
+                      retained_manifest=manifest, commitment=root, membership_root=membership_root,
+                      rosette_root=legacy_root, sealed=sealed)
+        exact = canonical_bytes(intent) + b"\n"
+        try:
+            atomic_bytes(path, exact, replace=False)
+        except FileExistsError:
+            with path.open("rb") as stream:
+                if stream.read(len(exact) + 1) != exact:
+                    raise ValueError("The immutable Gold follow-up intent differs from the retained catalogue")
+
+    @staticmethod
+    def _legacy_gold_candidates(body):
+        numerator = int(body["target_numerator"])
+        denominator = int(body["target_denominator"])
+        retained = {}
+        for row in body["computed"]["best"]:
+            lower = int(row["lower_prime"])
+            gap = int(row["gap"])
+            if gap >= minimum_gap_ratio(lower, numerator, denominator):
+                retained[lower, gap] = dict(lower_prime=str(lower), gap=gap)
+        return [retained[key] for key in sorted(retained)]
+
+    def publish_audited_gold_followup(self, builder, *, audit_handoff=None, publication_lock=None,
+                                      stopping=lambda: False):
+        """Sign the earliest unpaid Gold from an already audited catalogue."""
+        outbox = self.outbox.root
+        pending = outbox / "gold-pending-publication.json"
+        if pending.is_file():
+            with publication_lock if publication_lock is not None else nullcontext():
+                if not stopping() and pending.is_file():
+                    return self._recover_genesis_publication(pending, audit_handoff=audit_handoff)
+            return None
+        journals = sorted((outbox / "gold-followups").glob("*.json"))
+        if not journals:
+            return None
+        parent = self._ready_head()
+        if getattr(self.client, "gold_followup_head", None) != parent:
+            return None
+
+        for journal in journals:
+            if stopping():
+                return None
+            with journal.open("rb") as stream:
+                raw = stream.read(MAX_REPORT_BYTES + 4097)
+            if len(raw) > MAX_REPORT_BYTES + 4096:
+                raise ValueError("Retained Gold follow-up intent exceeds its report budget")
+            intent = json.loads(raw)
+            request, ticket = (hash_text(intent[key]) for key in ("request", "ticket"))
+            legacy = intent["membership_root"] is None
+            root = (hash_text(intent["rosette_root"]) if legacy else
+                    combined_scientific_root(intent["rosette_root"], intent["membership_root"]))
+            if (intent["schema"] != "PGN_GOLD_FOLLOWUP_INTENT_V1" or intent["genesis"] != self.client.genesis
+                    or intent["owner"] != self.script or journal.stem != request or root != intent["commitment"]):
+                raise ValueError("Retained Gold follow-up intent differs from the owned ticket")
+            confirmed = self.client.settled_compact_report(parent, request, self.script)
+            if confirmed is None:
+                continue
+            if confirmed["details_root"] != root:
+                raise ValueError("The audited report has a different Gold catalogue")
+
+            sealed = intent["sealed"]
+            sealed_root = hash_text(sealed["report_root"])
+            body = verify_report_reveal(sealed, sealed_root)
+            target = dict(numerator=str(body["target_numerator"]), denominator=str(body["target_denominator"]))
+            if (body["genesis"] != self.client.genesis or body["request_id"] != request or body["ticket"] != ticket
+                    or target != intent["target"]):
+                raise ValueError("Retained Gold follow-up report differs from its original intent")
+            folder = outbox / "tickets" / ticket
+            if legacy:
+                if intent["retained_manifest"] is not None:
+                    raise ValueError("The legacy Gold report carries a different catalogue")
+                candidates = self._legacy_gold_candidates(body)
+            else:
+                with (folder / "report.json").open("rb") as stream:
+                    original = stream.read(MAX_REPORT_BYTES + 1)
+                if len(original) > MAX_REPORT_BYTES or sha256(original).hexdigest() != intent["retained_manifest"]:
+                    raise ValueError("The retained Gold manifest has changed since publication")
+                computed = json.loads(original)
+                if computed["body"] != body["computed"]:
+                    raise ValueError("The Gold catalogue differs from the sealed range report")
+                candidates = iter_gold_candidates(folder, computed, target)
+
+            for row in candidates:
+                if stopping():
+                    return None
+                lower = row["lower_prime"]
+                candidate = dict(lower_prime=lower, gap=str(row["gap"]))
+                offer = self.client.planned_gold_work(parent, request, scientific_root=root,
+                                                      commitment=root, gold_candidate=candidate)
+                contract = offer["work"]
+                if "claimed_gold_block" in contract:
+                    continue
+                target_gap = minimum_gap_ratio(int(lower), int(contract["target_numerator"]),
+                                                int(contract["target_denominator"]))
+                if row["gap"] < target_gap:
+                    # Keep it in the original audited catalogue and allow
+                    # later candidates that meet the current native target.
+                    continue
+                membership = None
+                if not legacy:
+                    membership = prove_gold_candidate(folder, computed, lower)
+                    if membership is None or membership["root"] != intent["membership_root"]:
+                        raise ValueError("The unpaid Gold is missing from the audited catalogue")
+                    membership["legacy_root"] = intent["rosette_root"]
+                proof = sign_publication(contract, self.client.genesis, parent, self.script, body, lower, builder,
+                                         self.sign, membership=membership, gold_candidate=candidate)
+                submission = dict(genesis=self.client.genesis, actor=self.script, parent=parent, request_id=request,
+                                  ticket=ticket, report_root=sealed_root, commitment=root, proof=proof,
+                                  height=contract["height"], sealed_report=sealed, gold_candidate=candidate)
+                if legacy:
+                    submission["legacy_gold_followup"] = True
+                if "header_time" in contract:
+                    submission["header_time"] = contract["header_time"]
+                if "publication_gateway" in offer:
+                    submission["gateway"] = list(offer["publication_gateway"])
+                with publication_lock if publication_lock is not None else nullcontext():
+                    if stopping() or pending.is_file() or self._ready_head() != parent:
+                        return None
+                    atomic_bytes(pending, canonical_bytes(submission) + b"\n", replace=False)
+                    return self._recover_genesis_publication(pending)
+        return None
+
+    def run_audited_gold_followups(self, stopping, builder, publication_lock, *,
+                                  audit_handoff, on_accept, on_failure):
+        warned = False
+        while not stopping.is_set():
+            try:
+                receipt = self.publish_audited_gold_followup(builder, audit_handoff=audit_handoff,
+                                                             publication_lock=publication_lock,
+                                                             stopping=stopping.is_set)
+                warned = False
+                if receipt is not None and receipt.get("accepted") is True:
+                    on_accept(receipt)
+            except WorkerInterrupted:
+                return
+            except WorkServiceUnavailable:
+                pass
+            except (KeyError, OSError, TypeError, ValueError, RuntimeError, SubprocessError):
+                if not warned:
+                    on_failure()
+                    warned = True
+            stopping.wait(1)
+
+    def stage_recovery_report(self, anchor, assignment, expected_ticket, expected_root, builder, audit_handoff):
+        """Offer the already sealed recovery report to auditors without initiating settlement."""
+        if (assignment.get("ticket") != expected_ticket or "early_audit" not in assignment
+                or "assigned_ticket" not in assignment or audit_handoff is None):
+            raise ValueError("An exact retained recovery ticket with its signed audit pledge is required")
+        if not self._planned_report_path(expected_ticket).is_file():
+            raise ValueError("The recovery report is not retained")
+
+        def retained_only(_job):
+            raise ValueError("The recovery report cannot be recalculated")
+
+        _, body = self._retained_report(expected_ticket, expected_root)
+        work, root = self.compute_planned(assignment, retained_only)
+        if root != expected_root:
+            raise ValueError("The retained recovery report changed before staging")
+        parent = self._ready_head()
+        owned, path, state = self._owned_compact_report(anchor, work, root, work["issued_round"], builder, body, None)
+        staged, _ = self._stage_owned_compact_report(anchor, parent, owned, path, state, audit_handoff)
+        return staged
+
+    def _stage_owned_compact_report(self, anchor, parent, owned, path, state, audit_handoff):
+        signature = self.sign(owned.challenge(parent))
+        pledge = state.get("early_pledge")
+        options = {}
+        if pledge is not None:
+            quoted = EarlyAuditScope(owned.chain, pledge["anchor"], owned.request, owned.owner, pledge["challenger"])
+            acknowledgement = state.get("early_ack")
+            if acknowledgement is None:
+                acknowledgement = self.sign(quoted.acknowledgement(pledge["seal"], owned.identity[::-1].hex()))
+                state = self._merge_compact_report(path, state, early_ack=acknowledgement)
+            options["early_ack"] = acknowledgement
+        try:
+            staged = self.client.stage_compact_report(anchor, parent, owned, signature, **options)
+        except WorkServiceUnavailable:
+            raise
+        except WorkConnectionError:
+            # A restarted worker can have a different local report for the
+            # exact ticket already settled on this branch by the same owner.
+            confirmed = self.client.settled_compact_report(parent, owned.request, owned.owner)
+            if confirmed is None:
+                raise
+            return {"report_included": True, "confirmed_report": confirmed}, signature
+        late_pledge = staged.get("early_pledge")
+        if pledge is None and late_pledge is not None:
+            reference = epoch_lease_reference(owned.assigned_ticket)
+            if reference is None or reference[0] != owned.owner or "early_proof" not in state:
+                raise ValueError("The publication returned an unexpected late audit pledge")
+            opening = staged["early_audit"]
+            validated = EarlyGoldAudit.from_opening(owned, late_pledge, opening, self.verify)
+            acknowledgement = self.sign(validated.scope.acknowledgement(late_pledge["seal"], opening["report"]))
+            state = self._merge_compact_report(path, state, staged_parent=parent, early_pledge=late_pledge,
+                                               early_ack=acknowledgement, early_opening=opening)
+            pledge = late_pledge
+        elif pledge is not None:
+            opening = staged["early_audit"]
+            EarlyGoldAudit.from_opening(owned, pledge, opening, self.verify)
+            state = self._merge_compact_report(path, state, staged_parent=parent, early_opening=opening)
+        elif state.get("staged_parent") != parent:
+            state = self._merge_compact_report(path, state, staged_parent=parent)
+        if pledge is not None and audit_handoff is not None and not staged.get("report_included"):
+            audit_handoff.offer_staged_early_report(parent, path, state, owned, opening)
+        return staged, signature
 
     def publish_compact(self, anchor, round_index, work, root, *, builder, audit_handoff=None, announce=True):
         """Stage every report and submit an eligible Gold through the same owned signer."""
@@ -439,62 +1009,84 @@ class LightTicketCycle:
         sealed, body = self._retained_report(ticket, root)
         if body["genesis"] != self.client.genesis or body["request_id"] != request or body["ticket"] != ticket:
             raise ValueError("Compact Gold report differs from the local ticket")
+        parent = self._ready_head()
+        followups = getattr(self.client, "gold_followup_head", None) == parent
+        retained = compact_report_path(self.outbox.root, request)
+        prior = read_state(retained) if retained.is_file() else None
+        candidate, membership = None, None
+        if prior is not None and "gold_membership_root" in prior and not followups:
+            raise WorkPlanInactive("The retained Gold catalogue is inactive at the current head")
+        if followups and (prior is None or "gold_membership_root" in prior):
+            candidate, membership = self._catalogue_publication(work, body, sealed, builder)
+            if prior is not None and membership is None:
+                raise ValueError("The original audited Gold catalogue is unavailable")
         def merit(record):
             return int(record["gap"]) / log(int(record["lower_prime"]))
         best = max(body["computed"]["best"], key=merit, default=None)
         target = int(work["target_numerator"]) / int(work["target_denominator"])
         evidence = None
         certification_failed = False
-        if best is not None and merit(best) >= target * (1 - 1e-12):
+        if membership is None and best is not None and merit(best) >= target * (1 - 1e-12):
             try:
                 evidence = build(builder, work, body["computed"], best["lower_prime"])
             except RuntimeError:
                 certification_failed = True
-        owned,path,state = self._owned_compact_report(anchor,work,root,round_index,builder,body,evidence)
-        parent = self._ready_head()
-        signature = self.sign(owned.challenge(parent))
-        pledge = state.get("early_pledge")
-        options = {}
-        if pledge is not None:
-            quoted = EarlyAuditScope(owned.chain, pledge["anchor"], owned.request, owned.owner, pledge["challenger"])
-            acknowledgement = state.get("early_ack")
-            if acknowledgement is None:
-                acknowledgement = self.sign(quoted.acknowledgement(pledge["seal"], owned.identity[::-1].hex()))
-                state["early_ack"] = acknowledgement
-                atomic_bytes(path, canonical_bytes(state) + b"\n")
-            options["early_ack"] = acknowledgement
-        try:
-            staged = self.client.stage_compact_report(anchor, parent, owned, signature, **options)
-        except WorkServiceUnavailable:
-            raise
-        except WorkConnectionError:
-            # A restarted worker can have a different local report for the
-            # exact ticket already settled on this branch by the same owner.
-            confirmed = self.client.settled_compact_report(parent, owned.request, owned.owner)
-            if confirmed is None:
-                raise
-            return {"report_included": True, "confirmed_report": confirmed}
-        if pledge is not None:
-            opening = staged["early_audit"]
-            EarlyGoldAudit.from_opening(owned, pledge, opening, self.verify)
-            state.update(early_ack=acknowledgement, early_opening=opening)
-        if state.get("staged_parent") != parent or pledge is not None:
-            state["staged_parent"] = parent
-            atomic_bytes(path,canonical_bytes(state)+b"\n")
+        owned,path,state = self._owned_compact_report(
+            anchor, work, root, round_index, builder, body, evidence, membership, refresh_reissue=True)
+        if followups and membership is None and len(self._legacy_gold_candidates(body)) > 1:
+            target_terms = dict(numerator=str(body["target_numerator"]), denominator=str(body["target_denominator"]))
+            self._retain_gold_followups(work, sealed, target_terms, owned.scientific_root,
+                                       owned.scientific_root, None, None)
+        staged, signature = self._stage_owned_compact_report(anchor, parent, owned, path, state, audit_handoff)
         if announce:
             self._announce("staged", work, root)
-        if evidence is None or staged.get("report_included") is True:
+        if (evidence is None and candidate is None) or staged.get("report_included") is True:
             return {**staged, "gold_proof_needs_attention": True} if certification_failed else staged
         if audit_handoff is not None:
             audit_handoff.prepare_batch(parent,owned.request)
         batch_info = self.client.planned_gold_batch(parent,owned)
         batch = batch_info["commitment"]
         claim = owned.claim(signature,batch_info["position"],batch_info["path"])
-        offer = self.client.planned_gold_work(parent, owned.request, claim=claim,
-                                              scientific_root=owned.scientific_root, commitment=batch)
+        def quote(discovery):
+            options = {"gold_candidate": discovery} if discovery is not None else {}
+            return self.client.planned_gold_work(parent, owned.request, claim=claim,
+                                                 scientific_root=owned.scientific_root, commitment=batch, report=owned,
+                                                 **options)
+
+        def admission_target(contract):
+            return Fraction(int(contract["target_numerator"]), int(contract["target_denominator"]))
+
+        def meets_target(discovery, target):
+            return int(discovery["gap"]) >= minimum_gap_ratio(int(discovery["lower_prime"]),
+                                                               target.numerator, target.denominator)
+
+        offer = quote(candidate)
         contract = offer["work"]
-        proof = sign_publication(contract, self.client.genesis, parent, self.script, body, best["lower_prime"],
-                                 builder, self.sign, evidence=evidence)
+        if candidate is not None and "claimed_gold_block" in contract:
+            return {**staged, "claimed_gold_block": contract["claimed_gold_block"]}
+        if candidate is not None and not meets_target(candidate, admission_target(contract)):
+            # The whole issued catalogue stays retained. A higher publication
+            # target must not prevent a later, eligible Gold from opening it.
+            candidate, membership = self._catalogue_publication(work, body, sealed, builder,
+                                                               admission=admission_target(contract))
+            if candidate is None:
+                return staged
+            if combined_scientific_root(membership["legacy_root"], membership["root"]) != owned.scientific_root:
+                raise ValueError("The candidate differs from the staged Gold catalogue")
+            offer = quote(candidate)
+            contract = offer["work"]
+            if "claimed_gold_block" in contract:
+                return {**staged, "claimed_gold_block": contract["claimed_gold_block"]}
+            if not meets_target(candidate, admission_target(contract)):
+                return staged
+        selected = candidate if candidate is not None else best
+        try:
+            proof = sign_publication(contract, self.client.genesis, parent, self.script, body, selected["lower_prime"],
+                                     builder, self.sign, evidence=evidence, membership=membership, gold_candidate=candidate)
+        except RuntimeError:
+            if candidate is None:
+                raise
+            return {**staged, "gold_proof_needs_attention": True}
         if len(proof) > MAX_PROOF_HEX:
             raise ValueError("Signed Gold proof exceeds the transport budget")
         audit_receipts = None
@@ -505,6 +1097,12 @@ class LightTicketCycle:
         intent = dict(genesis=self.client.genesis, actor=self.script, parent=parent, request_id=owned.request,
                       ticket=work["ticket"], report_root=root, commitment=batch, proof=proof, height=contract["height"],
                       claim=claim, audit_receipts=audit_receipts, sealed_report=sealed)
+        if candidate is not None:
+            intent["gold_candidate"] = candidate
+        if "publication_gateway" in offer:
+            intent["gateway"] = list(offer["publication_gateway"])
+        if "header_time" in contract:
+            intent["header_time"] = contract["header_time"]
         atomic_bytes(pending, canonical_bytes(intent) + b"\n")
         accepted = self._recover_genesis_publication(pending,audit_handoff=audit_handoff)
         if accepted is None:
@@ -534,17 +1132,36 @@ class LightTicketCycle:
         try:
             options = (dict(claim=intent["claim"], audit_receipts=intent["audit_receipts"])
                        if "claim" in intent else {})
+            if "header_time" in intent:
+                options["header_time"] = intent["header_time"]
+            if intent.get("legacy_gold_followup") is True:
+                options["legacy_followup"] = True
+            if "gateway" in intent:
+                options["gateway"] = tuple(intent["gateway"])
             receipt = self.client.submit_planned_gold(intent["parent"], intent["request_id"], intent["commitment"],
                                                       intent["proof"], intent["height"], **options)
         except WorkHeadChanged:
-            if "sealed_report" in intent:
+            if "gold_candidate" in intent:
+                journal = self.outbox.root / "gold-followups" / f'{hash_text(intent["request_id"])}.json'
+                with journal.open("rb") as stream:
+                    saved = json.loads(stream.read(MAX_REPORT_BYTES + 4097))
+                if saved.get("sealed") != intent.get("sealed_report"):
+                    raise ValueError("The Gold parent changed and the original audited catalogue is unavailable")
+            elif "sealed_report" in intent:
                 try:
                     self._retained_report(ticket, root)
                 except (ValueError, FileNotFoundError) as error:
                     raise ValueError("The Gold parent changed and the signed report remains in its pending journal") from error
             pending.unlink()
             return None
-        path = self.outbox.root / "tickets" / ticket / "gold-network-acceptance.json"
+        folder = self.outbox.root / "tickets" / ticket
+        candidate = intent.get("gold_candidate")
+        if candidate is None:
+            path = folder / "gold-network-acceptance.json"
+        else:
+            validate_gold_candidate(candidate)
+            path = folder / "gold-confirmations" / f'{candidate["lower_prime"]}-{candidate["gap"]}.json'
+            path.parent.mkdir(parents=True, exist_ok=True)
         atomic_bytes(path, canonical_bytes(receipt) + b"\n")
         pending.unlink()
         if audit_handoff is not None and intent.get("audit_receipts") is not None:
@@ -648,6 +1265,9 @@ class LightTicketCycle:
             atomic_bytes(path, canonical_bytes(signed) + b"\n")
         self.client.stage_opening(signed, actor_script=self.script)
         return "opening_staged"
+
+    def _planned_report_path(self, ticket):
+        return self.outbox.root / "tickets" / ticket / "network-report.json"
 
     def _retained_report(self, ticket, root=None):
         with (self.outbox.root / "tickets" / ticket / "network-report.json").open("rb") as stream:

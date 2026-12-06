@@ -1,4 +1,4 @@
-"""Read Core's Gold ticket plans and derive an unchanged-roster successor."""
+"""Read Core's Gold ticket plans and derive a continuous successor."""
 
 from dataclasses import dataclass
 from hashlib import sha256
@@ -6,7 +6,7 @@ import struct
 
 from gold_audit_dialogue import serialize
 from horizon_gold_proof import canonical_hex, compact
-from ticket_intent import _id, _tagged_hash, scoped_audit_challenge
+from ticket_intent import _id, _script, _tagged_hash, scoped_audit_challenge
 
 
 PLAN_HEADER = struct.Struct("<QIi")
@@ -65,18 +65,20 @@ class GoldTicketPlan:
         # locally authorized roster, window length, or reporting deadline.
         return sha256(b"PGN/GOLD/PLAN-RENEWAL-POLICY/1\0" + self.encode()[8:]).hexdigest()
 
-    def successor(self, carrier_height):
+    def successor(self, carrier_height, *, actors=None):
         if type(carrier_height) is not int or not 0 < carrier_height < 2**31 - 1:
             raise ValueError("Invalid Gold plan carrier height")
-        span = self.rounds * len(self.actors)
-        first_range = self.first_range + span
-        if first_range + span >= 2**64:
+        first_range = self.first_range + self.rounds * len(self.actors)
+        next_actors = self.actors if actors is None else tuple(actors)
+        if not next_actors or tuple(sorted(set(next_actors))) != next_actors:
+            raise ValueError("Gold plan successor signers must be sorted and distinct")
+        if first_range + self.rounds * len(next_actors) >= 2**64:
             raise ValueError("No room for the next Gold ticket plan")
-        return GoldTicketPlan(first_range, self.rounds, max(self.last_report_height, carrier_height + 1), self.actors)
+        return GoldTicketPlan(first_range, self.rounds, max(self.last_report_height, carrier_height + 1), next_actors)
 
     def approval(self, genesis, previous, parent, actor):
-        if actor not in self.actors:
-            raise ValueError("Signer is outside this Gold plan")
+        # Core verifies this against the previous plan's incumbent quorum.
+        _script(actor)
         commitment = sha256(serialize(b"PGN_TICKET_LANES_V1") + _id(genesis) + _id(parent) + self.encode()).digest()
         vote = _tagged_hash("PGN/GOLD/TICKET-PLAN-APPROVAL/1",
                             _id(genesis) + _id(previous) + _id(parent) + commitment)

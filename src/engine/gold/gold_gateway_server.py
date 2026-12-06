@@ -1,26 +1,497 @@
 """HTTPS gateway for the Gold Full Node's own Core."""
 
 import argparse
+from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
+from ipaddress import ip_address
+import json
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from http.server import HTTPServer
 from pathlib import Path
+import logging
 import re
+import sqlite3
 import ssl
 import sys
-from threading import BoundedSemaphore, Thread
+from threading import BoundedSemaphore, Event, Thread
+from time import monotonic, time
 
-from horizon_core_rpc import CoreRpc
+from compact_audit_relay import AUDIT_LEASE_SECONDS
+from horizon_core_rpc import CoreRpc, CoreRpcError, CoreRpcUnavailable
 from early_gold_challenges import ChallengeStore, CoreEarlyAuditIssuer, EarlyGoldChallengeBroker
-from light_gateway import CoreObservationError, InvalidScope, _hash, _uint, _wire
+from gold_audit_proof import EarlyAuditScope
+from gold_work_identity import DEFAULT_WORK_PORT, probe_native_work_peer, signed_identity
+from late_audit_challenge import ROUTE as LATE_AUDIT_ROUTE, SCHEMA as LATE_AUDIT_SCHEMA
+from late_audit_challenge import LateAuditChallenge, offer_authorization
+from lease_epoch import LeaseEpoch, epoch_lease_reference
+from light_gateway import CoreObservationError, HeadChanged, InvalidScope, _hash, _uint, _validate_signature, _wire
+from light_wallet_worker import Wallet, WalletError
 from light_wallet_gateway import LightWalletGateway
-from light_work_client import LightWorkClient, WorkConnectionError
+from light_work_client import LightWorkClient, WorkConnectionError, certificate_key_pin
+from native_work_transport import (IDENTITY_SCHEMA, REQUEST_ID, call_work_peer, connection_session, dispatch_work_frame,
+                                   verify_work_peer, work_identity_challenge, work_overloaded)
+from pgn_session import atomic_bytes
 from loopback_http import _Handler
+from gold_plan_approvals import FirstGoldLeaseHandover
 from open_ticket_assignments import OpenTicketAssignments
 from planned_work_gateway import PlannedWorkGateway
 
 
 class GoldGateway(PlannedWorkGateway, LightWalletGateway):
     """Serve Gold coordination and wallet routes from one verified branch."""
+    advertised_work = None
+    work_signer = None
+    native_work_peers = None
+    application_owned_work = False
+    _native_audit_scan_offset = 0
+    _native_work_api = None
+
+    def status(self):
+        packet = super().status()
+        signer = self.work_signer
+        if signer is not None and packet["ready"]:
+            head = packet["head_hash"]
+            anchor, plan = self.gold_plan_at(packet)
+            epoch = self.gold_lease_epoch_at(packet)
+            identity_scope = anchor["anchor"]
+            if epoch is not None:
+                identity_scope = epoch.identity
+                packet["work_epoch"] = {"identity": epoch.identity, "width": epoch.width, "issuers": list(epoch.issuers)}
+                store = self.ticket_assignments.epoch_store(epoch) if self.ticket_assignments is not None else None
+                if store is not None:
+                    signer = self.ticket_assignments.epoch_signer(epoch)
+                    packet["work_issuer"] = signer.script
+                packet["work_issuer_ready"] = store is not None
+                if self.application_owned_work and store is not None and self.supports_native_work():
+                    packet["native_owned_work"] = True
+            else:
+                packet["work_issuer_ready"] = signer.script in plan.actors
+            if self.advertised_work is not None and packet["work_issuer_ready"]:
+                packet["work_identity"] = self.work_identity(head, identity_scope, signer)
+        return packet
+
+    def work_mtp(self, expected_head=None):
+        observed = self._head()
+        tip = observed["head_hash"]
+        if not observed["ready"] or (expected_head is not None and tip != expected_head):
+            raise HeadChanged("The accepted Work head changed before reading its clock")
+        epoch = self.gold_lease_epoch_at(observed)
+        active = self.ticket_assignments.active_epoch(self, tip, epoch)
+        if active is None:
+            raise CoreObservationError("The branch-scoped Work clock is unavailable")
+        active.require_head()
+        return active.scope.mtp
+
+    def supports_native_work(self):
+        if self._native_work_api is None:
+            try:
+                self._native_work_api = type(self.work_signer.rpc.call("getpgnworkpeers", [])) is list
+            except CoreRpcError as error:
+                if error.code == -32601:
+                    self._native_work_api = False
+                return False
+            except (OSError, CoreRpcUnavailable):
+                return False
+        return self._native_work_api
+
+    def work_peers(self):
+        head = self._head()
+        peers = self.native_work_peers
+        current = peers[1] if peers is not None and peers[0] == head["head_hash"] else []
+        return {"schema":"PGN_GOLD_WORK_PEERS_V1", **head, "peers":current}
+
+    def reserve_owned_work(self, payload):
+        observation = self.planned_work(payload, owned_reservation=True)
+        if self.application_owned_work and self.early_audit_challenges is not None:
+            epoch = self.gold_lease_epoch_at(observation)
+            work = observation["work"]
+            pledge = self._offer_owned_audit(epoch, observation["head_hash"], work["request_id"],
+                                            payload["actor_script"], work["assigned_ticket"])
+            if pledge is not None:
+                work["early_audit"] = pledge
+        return observation
+
+    def _owned_audit_peers(self, authority, tip, epoch, until, challenger=None):
+        rpc, owner = authority.rpc, authority.script
+        ids = rpc.call("getpgnworkpeers", [])
+        if type(ids) is not list or not ids:
+            return
+        ids = ids[:32]
+        offset = self._native_audit_scan_offset % len(ids)
+        self._native_audit_scan_offset = offset + 1
+        for peer in ids[offset:] + ids[:offset]:
+            remaining = until - monotonic()
+            if remaining <= 0:
+                return
+            if type(peer) is not int or peer < 0:
+                continue
+            try:
+                session = connection_session(rpc, peer)
+                if session is None:
+                    continue
+                identity = verify_work_peer(rpc, peer, self.genesis, tip, epoch, authority.verify, timeout=min(remaining, 0.3))
+                if identity == owner or (challenger is not None and identity != challenger):
+                    continue
+                operators = (authority.operator_id(tip, owner), authority.operator_id(tip, identity))
+                if (LateAuditChallenge._distinct_operators(operators) and connection_session(rpc, peer) == session):
+                    yield peer, session, identity
+            except HeadChanged:
+                raise
+            except (OSError, ValueError, CoreObservationError, CoreRpcError, CoreRpcUnavailable):
+                continue
+
+    def _owned_audit_exchange(self, rpc, peer, session, tip, request, payload, until):
+        remaining = until - monotonic()
+        if remaining <= 0 or connection_session(rpc, peer) != session:
+            raise TimeoutError("The chosen native audit peer is unavailable")
+        status, response = call_work_peer(rpc, peer, LATE_AUDIT_ROUTE, payload, timeout=remaining)
+        if (status != 200 or response.get("schema") != LATE_AUDIT_SCHEMA or response.get("ready") is not True
+                or (response.get("genesis"), response.get("head_hash"), response.get("request")) != (self.genesis, tip, request)
+                or connection_session(rpc, peer) != session):
+            raise CoreObservationError("The native audit reply differs from its verified Work scope")
+        challenge = response.get("challenge")
+        if (type(challenge) is not dict or (challenge.get("anchor"), challenge.get("challenger"))
+                != (payload["head_hash"], payload["challenger"])):
+            raise InvalidScope("The native audit reply differs from its retained challenger")
+        return challenge
+
+    def _offer_owned_audit(self, epoch, tip, request, owner, lease):
+        assignments = self.ticket_assignments
+        authority, store = assignments.epoch_signer(epoch), assignments.epoch_store(epoch)
+        if store is None:
+            return None
+        now = (lambda: self.work_mtp(tip)) if assignments.signed_active_frontier else (lambda: int(assignments.clock()))
+        try:
+            retained = store.owned_offer(request, lease, now())
+            if retained is not None:
+                anchor, challenger, seal, pledge = retained
+                if tip != anchor:
+                    self._late_challenge_at(epoch)._require_ancestor(tip, anchor)
+                if seal is not None:
+                    return {"anchor": anchor, "challenger": challenger, "seal": seal, "pledge": pledge}
+            until = monotonic() + 1.0
+            chosen = retained[1] if retained is not None else None
+            for peer, session, challenger in self._owned_audit_peers(authority, tip, epoch, until, chosen):
+                anchor, bound, seal, pledge = store.bind_owned_offer(request, lease, tip, challenger, now())
+                if bound != challenger:
+                    continue
+                if tip != anchor:
+                    self._late_challenge_at(epoch)._require_ancestor(tip, anchor)
+                if seal is not None:
+                    return {"anchor": anchor, "challenger": bound, "seal": seal, "pledge": pledge}
+                offer = {"kind": "offer", "head_hash": anchor, "owner": owner, "challenger": bound, "lease": lease}
+                offer["authorization"] = authority.sign(owner, offer_authorization(self.genesis, offer))
+                reply = self._owned_audit_exchange(authority.rpc, peer, session, tip, request, offer, until)
+                if reply.keys() != {"anchor", "challenger", "seal", "pledge"} or not _hash(reply["seal"]):
+                    raise InvalidScope("The native audit pledge has invalid fields")
+                _validate_signature(reply["pledge"])
+                scope = EarlyAuditScope(self.genesis, anchor, request, owner, bound)
+                if not authority.verify(bound, reply["pledge"], scope.pledge(reply["seal"])):
+                    raise InvalidScope("The native challenger did not sign the retained pledge")
+                self._ready_head(tip, "owned Work audit offer")
+                store.retain_owned_offer(request, lease, anchor, bound, reply["seal"], reply["pledge"], now())
+                return reply
+        except HeadChanged:
+            raise
+        except (OSError, ValueError, CoreObservationError, CoreRpcError, CoreRpcUnavailable, sqlite3.Error):
+            # The signed compute lease remains usable when no independent auditor is reachable.
+            return None
+
+    def owned_report_epoch(self, observation, owner, lease):
+        if not self.application_owned_work or self.ticket_assignments is None:
+            return None
+        reference = epoch_lease_reference(lease)
+        if reference is None or reference[0] != owner:
+            return None
+        epoch = self.gold_lease_epoch_at(observation)
+        authority = self.ticket_assignments.epoch_signer(epoch)
+        if authority is not None and owner == authority.script and reference[1] == epoch.identity:
+            return epoch
+        return None
+
+    def native_owned_audit_eligibility(self, head, inclusion, actor):
+        work, owner = inclusion.get("work"), inclusion["owner"]
+        if type(work) is not dict or actor == owner:
+            return None
+        epoch = self.owned_report_epoch(head, owner, work.get("assigned_ticket"))
+        if epoch is None:
+            return None
+        challenge = self._late_challenge_at(epoch)
+        try:
+            operators = (challenge._operator_at(head["head_hash"], owner), challenge._operator_at(head["head_hash"], actor, auditing=True))
+        except InvalidScope:
+            return False
+        if not challenge._distinct_operators(operators):
+            return False
+        return True if actor in epoch.issuers else None
+
+    def native_peer_audit_take(self, payload):
+        if not self.application_owned_work or self.compact_audits is None:
+            raise InvalidScope("Native owned audits are unavailable")
+        return self.compact_audits.take(payload, native_owned_only=True)
+
+    def owned_compact_audit_take(self, payload):
+        local = self.compact_audit_take(payload)
+        if ("worker" not in payload or local["assignments"] or local["local"] or self.ticket_assignments is None):
+            return local
+        epoch = self.gold_lease_epoch_at(local)
+        authority = self.ticket_assignments.epoch_signer(epoch)
+        if authority is None or authority.script != payload["actor"]:
+            return local
+        tip = local["head_hash"]
+        until = monotonic() + 0.65
+        try:
+            for peer, session, issuer in self._owned_audit_peers(authority, tip, epoch, until):
+                result = self._native_audit_call(authority.rpc, peer, session, tip, "/v1/owned-peer-audit-take", payload, until)
+                if result is None:
+                    continue
+                assignments = result.get("assignments")
+                if (result.get("worker") != payload["worker"] or result.get("local") != []
+                        or type(assignments) is not list or len(assignments) > payload["limit"]):
+                    raise CoreObservationError("The audit peer returned a mismatched batch")
+                if not assignments:
+                    continue
+                now = int(time())
+                for assignment in assignments:
+                    if (type(assignment) is not dict or not _hash(assignment.get("id"))
+                            or not _hash(assignment.get("lease")) or assignment.get("auditor") != authority.script
+                            or type(assignment.get("expires_at")) is not int
+                            or not now < assignment["expires_at"] <= now + AUDIT_LEASE_SECONDS + 5
+                            or type(assignment.get("inclusion")) is not dict or assignment["inclusion"].get("owner") != issuer
+                            or type(assignment.get("work")) is not dict
+                            or epoch_lease_reference(assignment["work"].get("assigned_ticket")) != (issuer, epoch.identity)):
+                        raise CoreObservationError("The audit lease differs from its authenticated native issuer")
+                self._ready_head(tip, "native audit take")
+                self.compact_audits.retain_native_routes(issuer, assignments)
+                return result
+        except (CoreRpcError, CoreRpcUnavailable, OSError):
+            # A network interruption leaves the worker free to compute its own ticket.
+            return local
+        except (ValueError, sqlite3.Error) as error:
+            raise CoreObservationError("The native audit lease could not be retained") from error
+        return local
+
+    def owned_compact_audit_reply(self, payload):
+        if (type(payload) is not dict or not _hash(payload.get("id")) or not _hash(payload.get("lease")) or self.compact_audits is None):
+            return self.compact_audit_reply(payload)
+        try:
+            issuer = self.compact_audits.native_route(payload["id"], payload["lease"])
+        except sqlite3.Error as error:
+            raise CoreObservationError("The native audit reply route is unavailable") from error
+        if issuer is None:
+            return self.compact_audit_reply(payload)
+        if not _hash(payload.get("head_hash")):
+            raise InvalidScope("Expected the exact audit reply head")
+        head = self._ready_head(payload["head_hash"], "native audit reply")
+        tip = head["head_hash"]
+        epoch = self.gold_lease_epoch_at(head)
+        authority = self.ticket_assignments.epoch_signer(epoch) if self.ticket_assignments is not None else None
+        if authority is None:
+            raise CoreObservationError("The native audit reply has no ready local authority")
+        until = monotonic() + 1.5
+        try:
+            for peer, session, _ in self._owned_audit_peers(authority, tip, epoch, until, challenger=issuer):
+                result = self._native_audit_call(authority.rpc, peer, session, tip, "/v1/compact-audit-reply", payload, until)
+                if result is not None and result.get("id") == payload["id"] and result.get("staged") is True:
+                    return result
+        except (OSError, ValueError, CoreRpcError, CoreRpcUnavailable) as error:
+            raise CoreObservationError("The native audit issuer could not confirm the reply") from error
+        raise CoreObservationError("The native audit issuer could not confirm the reply")
+
+    def _native_audit_call(self, rpc, peer, session, tip, route, payload, until):
+        remaining = until - monotonic()
+        if remaining <= 0 or connection_session(rpc, peer) != session:
+            return None
+        status, reply = call_work_peer(rpc, peer, route, payload, timeout=remaining)
+        if (status == 200 and reply.get("schema") == "PGN_LIGHT_COMPACT_AUDIT_V1"
+                and (reply.get("genesis"), reply.get("head_hash"), reply.get("ready")) == (self.genesis, tip, True)
+                and connection_session(rpc, peer) == session):
+            return reply
+        return None
+
+    def acknowledge_owned_report(self, epoch, observation, claim, acknowledgement):
+        assignments = self.ticket_assignments
+        authority, store = assignments.epoch_signer(epoch), assignments.epoch_store(epoch)
+        if store is None:
+            raise CoreObservationError("The exact local Work report has no authorized signer")
+        tip, lease, request, owner = observation["head_hash"], claim.assigned_ticket, claim.request, claim.owner
+        report = claim.identity[::-1].hex()
+        now = (lambda: self.work_mtp(tip)) if assignments.signed_active_frontier else (lambda: int(assignments.clock()))
+        try:
+            retained = store.owned_replica(request, lease, now())
+            if retained is None:
+                offer = store.owned_offer(request, lease, now())
+                if offer is None or offer[2] is None:
+                    if acknowledgement is not None:
+                        raise InvalidScope("The report acknowledgement has no retained audit pledge")
+                    pledge = self._offer_owned_audit(epoch, tip, request, owner, lease)
+                    if pledge is None:
+                        raise CoreObservationError("The exact local Work report is awaiting an independent audit peer")
+                    offer = (pledge["anchor"], pledge["challenger"], pledge["seal"], pledge["pledge"])
+            else:
+                offer = retained[:4]
+            anchor, challenger, seal, pledge = offer
+            if tip != anchor:
+                self._late_challenge_at(epoch)._require_ancestor(tip, anchor)
+            scope = EarlyAuditScope(self.genesis, anchor, request, owner, challenger)
+            retained_pledge = {"anchor": anchor, "challenger": challenger, "seal": seal, "pledge": pledge}
+            if acknowledgement is None:
+                acknowledgement = authority.sign(owner, scope.acknowledgement(seal, report))
+            verify_owner = lambda signature, message: authority.verify(owner, signature, message)
+            verify_peer = lambda signature, message: authority.verify(challenger, signature, message)
+            if not verify_owner(acknowledgement, scope.acknowledgement(seal, report)):
+                raise InvalidScope("The report acknowledgement differs from its owned lease")
+            if retained is not None:
+                if retained[4] != report:
+                    raise InvalidScope("This local Work lease already contains a different signed report")
+                return {"anchor": anchor, "challenger": challenger, "nonce": retained[5], "report": report}, retained_pledge
+            until = monotonic() + 1.5
+            packet = {"kind": "ack", "head_hash": anchor, "owner": owner, "challenger": challenger,
+                      "lease": lease, "request": request, "count_root": claim.count_root,
+                      "scientific_root": claim.scientific_root, "ack": acknowledgement}
+            for peer, session, _ in self._owned_audit_peers(authority, tip, epoch, until, challenger):
+                reply = self._owned_audit_exchange(authority.rpc, peer, session, tip, request, packet, until)
+                if (reply.keys() != {"anchor", "challenger", "nonce", "report", "replication_signature"}
+                        or reply["report"] != report or not _hash(reply["nonce"]) or scope.digest("SEAL", reply["nonce"]) != seal):
+                    raise InvalidScope("The native challenger returned a different report or audit opening")
+                nonce, replica = reply["nonce"], reply["replication_signature"]
+                _validate_signature(replica)
+                if not verify_peer(replica, scope.replication(seal, report)):
+                    raise InvalidScope("The native challenger did not sign the replicated report")
+                self._ready_head(tip, "owned Work report replication")
+                challenges = self.early_audit_challenges.store
+                def verify_binding(db):
+                    if store.owned_offer(request, lease, now(), db=db) != offer:
+                        raise ValueError("The exact local Work lease changed before acknowledgement")
+                def retain_binding(db):
+                    store.retain_owned_replica(db, request, lease, now(), offer, report, nonce, replica)
+                challenges.retain_pledge(scope, nonce, pledge, verify_peer, bind=verify_binding)
+                challenges.retain_replica(scope, nonce, report, acknowledgement, replica, verify_owner, verify_peer, bind=retain_binding)
+                return {"anchor": anchor, "challenger": challenger, "nonce": nonce, "report": report}, retained_pledge
+        except InvalidScope:
+            raise
+        except (OSError, ValueError, CoreRpcError, CoreRpcUnavailable, sqlite3.Error) as error:
+            raise CoreObservationError("The exact owned Work report replica is temporarily unavailable") from error
+        raise CoreObservationError("The accepted native challenger is temporarily unavailable")
+
+    def native_work_identity(self, request_id, session):
+        if not _hash(session):
+            raise InvalidScope("Work identity requires this peer's native encrypted connection")
+        head = self._ready_head(None, "native Work identity")
+        epoch = self.gold_lease_epoch_at(head)
+        assignments = self.ticket_assignments
+        signer = assignments.epoch_signer(epoch) if assignments is not None else None
+        if signer is None:
+            raise CoreObservationError("This Full Node has no Work issuer for the accepted epoch")
+        tip = head["head_hash"]
+        message = work_identity_challenge(self.genesis, tip, epoch.identity, signer.script, request_id, session)
+        signed = signer.sign(signer.script, message)
+        self._ready_head(tip, "native Work identity")
+        return {"schema": IDENTITY_SCHEMA, **head, "epoch": epoch.identity, "issuer": signer.script, "signature": signed}
+
+    def native_peer_active_grants(self, payload):
+        assignments = self.ticket_assignments
+        if assignments is None or not assignments.signed_active_frontier:
+            raise CoreObservationError("The signed Work frontier is inactive")
+        observed = self._ready_head(None, "native Work occupancy")
+        active = assignments.active_epoch(self, observed["head_hash"], self.gold_lease_epoch_at(observed))
+        if active is None:
+            raise CoreObservationError("The signed Work frontier is inactive")
+        if type(payload) is dict and set(payload) == {"scope", "after"}:
+            if payload["scope"] != asdict(active.scope):
+                raise InvalidScope("The signed Work page belongs to a different head")
+            return active.page(payload["after"])
+        return active.receive(payload)
+
+    def sync_signed_active_work(self):
+        assignments = self.ticket_assignments
+        if assignments is None or not assignments.signed_active_frontier:
+            return
+        observed = self._ready_head(None, "native Work occupancy")
+        active = assignments.active_epoch(self, observed["head_hash"], self.gold_lease_epoch_at(observed))
+        if active is None:
+            return
+        prior = getattr(self, "_native_active_cursors", {})
+        self._native_active_cursors = {key: value for key, value in prior.items() if key[0] == active.scope}
+        for peer in active.authority.rpc.call("getpgnworkpeers", []):
+            try:
+                active.pull(peer, self._native_active_cursors)
+            except (OSError, ValueError, RuntimeError):
+                continue
+
+    @lru_cache(maxsize=3)
+    def _late_challenge_at(self, epoch):
+        assignments = self.ticket_assignments
+        challenges = self.early_audit_challenges
+        signer = assignments.epoch_signer(epoch) if assignments is not None else None
+        if signer is None or challenges is None:
+            return None
+        broker = EarlyGoldChallengeBroker(challenges.store, signer.script, signer.sign, signer.verify,
+            lambda scope, head: signer.authorize(scope, head, assigned=True),)
+        if assignments.signed_active_frontier and epoch.end_range_68 is not None:
+            return LateAuditChallenge(epoch, signer, broker, clock=self.work_mtp)
+        return LateAuditChallenge(epoch, signer, broker)
+
+    def late_audit_challenge(self, payload):
+        if (type(payload) is not dict or not _hash(payload.get("head_hash"))
+                or not isinstance(payload.get("lease"), str) or not 0 < len(payload["lease"]) <= 3072):
+            raise InvalidScope("Expected a scoped late audit challenge")
+        try:
+            reference = epoch_lease_reference(payload["lease"])
+        except ValueError as error:
+            raise InvalidScope("The signed Work lease is malformed") from error
+        if reference is None:
+            raise InvalidScope("Expected an epoch-bound Work lease")
+        head = self._head()
+        epoch = self.gold_lease_epoch_at(head) if head["ready"] else None
+        anchor, tip = payload["head_hash"], head["head_hash"]
+        if head["ready"] and anchor != tip and (epoch is None or epoch.identity != reference[1]):
+            state = self._call("getpgngoldticketplan", [tip, anchor])
+            if type(state) is not dict or state.get("head_hash") != tip or state.get("challenge_anchor") != anchor:
+                raise HeadChanged("The signed audit anchor changed")
+            try:
+                epoch = LeaseEpoch.from_core(state, self.genesis)
+            except ValueError as error:
+                raise CoreObservationError("Core supplied an invalid historical Work epoch") from error
+        challenge = self._late_challenge_at(epoch) if epoch is not None and epoch.identity == reference[1] else None
+        if challenge is None:
+            raise CoreObservationError("This Full Node cannot challenge leases in an active Work epoch")
+        return challenge.late_audit_challenge(payload)
+
+    @lru_cache(maxsize=8)
+    def work_identity(self, head, anchor, signer):
+        return signed_identity(self.genesis, head, anchor, signer.script, *self.advertised_work, signer.sign)
+
+    def discover_native_work(self):
+        signer = self.work_signer
+        head = self._head()
+        if signer is None or not head["ready"]:
+            return
+        metadata, plan = self.gold_plan_at(head)
+        epoch = self.gold_lease_epoch_at(head)
+        scope, actors = (metadata["anchor"], plan.actors) if epoch is None else (epoch.identity, epoch.issuers)
+        peers = signer.rpc.call("getpeerinfo", [])
+        hosts = set()
+        discovered = []
+        for peer in peers:
+            if len(hosts) >= 6 or len(discovered) >= 3:
+                break
+            if peer.get("version", 0) <= 0:
+                continue
+            host = peer.get("addr", "").rpartition(":")[0].strip("[]")
+            if not host or host in hosts:
+                continue
+            hosts.add(host)
+            try:
+                work = probe_native_work_peer(host, DEFAULT_WORK_PORT, genesis=self.genesis, head=head["head_hash"], anchor=scope,
+                                              actors=actors, verify=signer.verify)
+            except (OSError, ValueError, CoreObservationError):
+                continue
+            if work is not None:
+                (origin, pin), pem = work
+                discovered.append(dict(origin=origin, pin=pin, certificate=pem))
+        self.native_work_peers = head["head_hash"], discovered
 
     def social(self, payload):
         if (type(payload) is not dict or set(payload) != {"head_hash", "method", "args"} or
@@ -29,8 +500,7 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
         method, args = payload["method"], payload["args"]
         allowed = False
         if method == "submitsocialevent":
-            allowed = (len(args) == 2 and type(args[0]) is str and
-                       64 <= len(args[0].encode("utf-8", "surrogatepass")) <= 24576 and
+            allowed = (len(args) == 2 and type(args[0]) is str and 64 <= len(args[0].encode("utf-8", "surrogatepass")) <= 24576 and
                        type(args[1]) is str and 1 <= len(args[1]) <= 512)
         elif method == "getsocialevents":
             allowed = (len(args) == 3 and (args[0] == "" or _hash(args[0])) and
@@ -43,63 +513,53 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
                     allowed = all(type(script) is str and len(script) == 44 and script.startswith("0014") and
                                   all(ch in "0123456789abcdef" for ch in script) for script in args[0])
                 else:
-                    allowed = (args[1] == payload["head_hash"] and all(_hash(op) for op in args[0]) and
-                               len(set(args[0])) == len(args[0]))
+                    allowed = (args[1] == payload["head_hash"] and all(_hash(op) for op in args[0]) and len(set(args[0])) == len(args[0]))
         elif method == "getblockhash":
             allowed = len(args) == 1 and _uint(args[0], 1 << 31)
         elif method == "getpgnparticipants":
-            allowed = (len(args) == 3 and _uint(args[0], 1) and _uint(args[1], 2) and
-                       args[0:2] == [0, 1] and type(args[2]) is str and
+            allowed = (len(args) == 3 and _uint(args[0], 1) and _uint(args[1], 2) and args[0:2] == [0, 1] and type(args[2]) is str and
                        re.fullmatch(r"[A-Za-z0-9]{8,90}", args[2]) is not None)
         elif method == "getpgnprofilebinding":
             allowed = len(args) == 1 and _hash(args[0])
         elif method == "submitsocialdisplaylink":
-            allowed = (1 <= len(args) <= 2 and type(args[0]) is str and
-                       64 <= len(args[0].encode("utf-8", "surrogatepass")) <= 24576)
+            allowed = (1 <= len(args) <= 2 and type(args[0]) is str and 64 <= len(args[0].encode("utf-8", "surrogatepass")) <= 24576)
             if allowed and len(args) == 2:
                 opening = args[1]
-                allowed = (type(opening) is dict and set(opening) == {"name_b64", "salt"} and
-                           type(opening["name_b64"]) is str and
-                           re.fullmatch(r"[A-Za-z0-9+/]{1,384}={0,2}", opening["name_b64"]) is not None and
-                           _hash(opening["salt"]))
+                allowed = (type(opening) is dict and set(opening) == {"name_b64", "salt"} and type(opening["name_b64"]) is str and
+                           re.fullmatch(r"[A-Za-z0-9+/]{1,384}={0,2}", opening["name_b64"]) is not None and _hash(opening["salt"]))
         elif method == "getpgnprofileleaderboard":
-            allowed = (2 <= len(args) <= 6 and _uint(args[0], 1 << 53) and
-                       _uint(args[1], 101) and args[1] > 0 and
+            allowed = (2 <= len(args) <= 6 and _uint(args[0], 1 << 53) and _uint(args[1], 101) and args[1] > 0 and
                        (len(args) < 3 or args[2] is None or _hash(args[2])) and
                        (len(args) < 4 or type(args[3]) is str and len(args[3]) <= 16) and
-                       (len(args) < 5 or args[4] is None or _uint(args[4], 1 << 53)) and
-                       (len(args) < 6 or _hash(args[5])) and
+                       (len(args) < 5 or args[4] is None or _uint(args[4], 1 << 53)) and (len(args) < 6 or _hash(args[5])) and
                        (args[0] == 0 or len(args) == 6 and _hash(args[2])))
         elif method == "getpgnleaderboard":
-            allowed = (2 <= len(args) <= 5 and _uint(args[0], 1 << 53) and
-                       _uint(args[1], 101) and args[1] > 0 and
+            allowed = (2 <= len(args) <= 5 and _uint(args[0], 1 << 53) and _uint(args[1], 101) and args[1] > 0 and
                        (len(args) < 3 or args[2] is None or _hash(args[2])) and
-                       (len(args) < 4 or type(args[3]) is str and len(args[3]) <= 16) and
-                       (len(args) < 5 or _uint(args[4], 1 << 53)))
+                       (len(args) < 4 or type(args[3]) is str and len(args[3]) <= 16) and (len(args) < 5 or _uint(args[4], 1 << 53)))
         if not allowed:
             raise InvalidScope("Unsupported Gold Social operation or arguments")
         head = self._ready_head(payload["head_hash"], "Gold Social")
         result = self._call(method, args)
-        matching = (_hash(result) if method == "getblockhash" else
-                    type(result) is dict and result.get("genesis") == self.genesis)
+        matching = (_hash(result) if method == "getblockhash" else type(result) is dict and result.get("genesis") == self.genesis)
         if matching and method == "getpgnparticipants":
             matching = result.get("bestblockhash") == head["head_hash"]
         if matching and method == "getpgnprofilebinding":
-            matching = (result.get("operator_id") == args[0] and
-                        result.get("bestblockhash") == head["head_hash"])
+            matching = (result.get("operator_id") == args[0] and result.get("bestblockhash") == head["head_hash"])
         if matching and method == "getpgnprofileleaderboard":
             anchor = args[2] if len(args) >= 3 and args[2] else head["head_hash"]
-            matching = (result.get("bestblockhash") == anchor and
-                        _hash(result.get("profile_revision")))
+            matching = (result.get("bestblockhash") == anchor and _hash(result.get("profile_revision")))
         _wire(matching, "native Gold Social response")
         self._ready_head(head["head_hash"], "Gold Social")
         return {"schema": "PGN_LIGHT_SOCIAL_V1", **head, "result": result}
 
-
 class GoldGatewayServer(HTTPServer):
     request_queue_size = 128
+    audit_deadline_poll_seconds = 1.0
 
-    def __init__(self, gateway, tls, port, workers, *, public_authority=None):
+    def __init__(self, gateway, tls, port, workers, *, public_authority=None, peer_listener=False):
+        if peer_listener and public_authority is None:
+            raise ValueError("A peer Work listener requires its advertised TLS authority")
         if public_authority is not None:
             host, separator, service_port = public_authority.partition(":")
             labels = host.split(".")
@@ -109,12 +569,109 @@ class GoldGatewayServer(HTTPServer):
                 raise ValueError("Expected a canonical public Gold DNS name and port")
         self.gateway = gateway
         self.tls = tls
-        super().__init__(("127.0.0.1", port), _Handler)
+        super().__init__(("0.0.0.0" if peer_listener else "127.0.0.1", port), _Handler)
         self.accepted_hosts = {f"127.0.0.1:{self.server_port}"}
         if public_authority is not None:
             self.accepted_hosts.add(public_authority)
         self.slots = BoundedSemaphore(workers * 2)
         self.executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="gold-gateway")
+
+    def serve_forever(self, poll_interval=0.5):
+        if self.gateway.ticket_assignments is None:
+            return super().serve_forever(poll_interval)
+        stop = Event()
+        maintenance = Thread(target=self._maintain_audit_deadlines, args=(stop,),
+                             name="gold-audit-deadlines", daemon=True)
+        maintenance.start()
+        discovery = None
+        native_work = None
+        if self.gateway.work_signer is not None:
+            discovery = Thread(target=self._discover_work_peers, args=(stop,), name="gold-work-peers", daemon=True)
+            discovery.start()
+            native_work = Thread(target=self._poll_native_work, args=(stop,), name="gold-native-work", daemon=True)
+            native_work.start()
+        try:
+            super().serve_forever(poll_interval)
+        finally:
+            stop.set()
+            maintenance.join()
+            if discovery is not None:
+                discovery.join(timeout=3)
+            if native_work is not None:
+                native_work.join(timeout=3)
+
+    def _poll_native_work(self, stop):
+        rpc = self.gateway.work_signer.rpc
+        while not stop.is_set():
+            started = monotonic()
+            try:
+                frame = rpc.call("pgnworkpoll", [False, 250])
+            except CoreRpcError as error:
+                if error.code == -32601:
+                    return
+                stop.wait(.25)
+                continue
+            except (OSError, RuntimeError, ValueError):
+                stop.wait(.25)
+                continue
+            if type(frame) is not dict or set(frame) != {"peer", "id", "payload"}:
+                # Disabled or older Core builds can return an empty poll immediately.
+                stop.wait(max(0, .25 - (monotonic() - started)))
+                continue
+            peer, identity, payload = frame["peer"], frame["id"], frame["payload"]
+            if (type(peer) is not int or peer < 0 or type(identity) is not str
+                    or REQUEST_ID.fullmatch(identity) is None or type(payload) is not str):
+                continue
+            if not self.slots.acquire(blocking=False):
+                self._send_native_work(rpc, peer, identity, work_overloaded(identity))
+                continue
+            try:
+                self.executor.submit(self._serve_native_work, rpc, peer, identity, payload)
+            except RuntimeError:
+                self.slots.release()
+                return
+
+    def _serve_native_work(self, rpc, peer, identity, payload):
+        try:
+            response = dispatch_work_frame(self.gateway, payload.encode("utf-8"), identity,
+                                           session_lookup=lambda: connection_session(rpc, peer))
+            if response is not None:
+                self._send_native_work(rpc, peer, identity, response)
+        finally:
+            self.slots.release()
+
+    @staticmethod
+    def _send_native_work(rpc, peer, identity, response):
+        try:
+            rpc.call("pgnworksend", [peer, identity, True, response.decode("ascii")])
+        except (OSError, RuntimeError):
+            # A disconnected peer retries using the original signed request.
+            return
+
+    def _discover_work_peers(self, stop):
+        while not stop.is_set():
+            try:
+                self.gateway.discover_native_work()
+            except (OSError, ValueError, RuntimeError):
+                self.gateway.native_work_peers = None
+            try:
+                self.gateway.sync_signed_active_work()
+            except (OSError, ValueError, RuntimeError):
+                pass
+            stop.wait(2.0)
+
+    def _maintain_audit_deadlines(self, stop):
+        logger = logging.getLogger(__name__)
+        last_error = None
+        while not stop.wait(self.audit_deadline_poll_seconds):
+            try:
+                self.gateway.expire_due_reports()
+            except CoreObservationError as error:
+                if str(error) != last_error:
+                    last_error = str(error)
+                    logger.warning("Audit deadline maintenance will retry: %s", last_error)
+            else:
+                last_error = None
 
     def process_request(self, request, address):
         if not self.slots.acquire(blocking=False):
@@ -143,6 +700,49 @@ class GoldGatewayServer(HTTPServer):
             self.executor.shutdown()
 
 
+def provision_owned_work(config, rpc):
+    """Keep the Work identity alongside the native wallet owned by this application."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    directory = config.state_root
+    profile = directory / "serve.json"
+    if any(path.is_symlink() for path in (profile, config.tls_cert, config.tls_key)):
+        raise ValueError("The local Work identity must stay in the application data directory")
+    if profile.exists():
+        raise ValueError("Refusing to replace an existing Work identity")
+    if config.tls_key.exists():
+        key = serialization.load_pem_private_key(config.tls_key.read_bytes(), password=None)
+    else:
+        key = ec.generate_private_key(ec.SECP256R1())
+        private_pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                        serialization.NoEncryption())
+        atomic_bytes(config.tls_key, private_pem, replace=False)
+    if not config.tls_cert.exists():
+        now = datetime.now(timezone.utc)
+        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "PGN Horizon Work")])
+        certificate_ips = [x509.IPAddress(ip_address("127.0.0.1"))]
+        certificate = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+                       .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                       .not_valid_before(now - timedelta(minutes=5)).not_valid_after(now + timedelta(days=825))
+                       .add_extension(x509.SubjectAlternativeName(certificate_ips), False)
+                       .sign(key, hashes.SHA256()))
+        atomic_bytes(config.tls_cert, certificate.public_bytes(serialization.Encoding.PEM), replace=False)
+    wallet_name = "horizon-work"
+    if wallet_name not in rpc.call("listwallets"):
+        available = {entry["name"] for entry in rpc.call("listwalletdir")["wallets"]}
+        rpc.call("loadwallet" if wallet_name in available else "createwallet", [wallet_name])
+    wallet = CoreRpc(config.rpc_port, config.cookie, config.genesis, wallet_name)
+    address = wallet.call("getnewaddress", ["Work identity", "bech32"], wallet=True)
+    document = {"schema":"PGN_HORIZON_GOLD_GATEWAY_V1", "genesis":config.genesis, "port":config.port,
+                "local_work":True, "gold_plan_renewal":True, "gold_rosettes":True,
+                "early_audit":{"wallet":wallet_name, "address":address}}
+    atomic_bytes(profile, json.dumps(document, separators=(",", ":")).encode() + b"\n", replace=False)
+    return wallet_name, address
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--genesis", required=True)
@@ -155,22 +755,52 @@ def main(argv=None):
     parser.add_argument("--public-authority")
     parser.add_argument("--workers", type=int, default=16)
     parser.add_argument("--owned", action="store_true")
+    parser.add_argument("--owned-ready-marker", action="store_true",
+                        help="Signal to the app when the Work listener is bound")
+    parser.add_argument("--provision-owned-work", action="store_true")
+    parser.add_argument("--protected-work-state", type=Path)
+    parser.add_argument("--common-owned-work", action="store_true",
+                        help="Use the accepted Core V4 window for this application-owned Work profile")
     parser.add_argument("--gold-plan-renewal", action="store_true")
     parser.add_argument("--gold-rosettes", action="store_true")
+    parser.add_argument("--peer-listener", action="store_true")
+    parser.add_argument("--gold-publication-quotes", action="store_true",
+                        help="Request candidate block targets from a compatible native Core")
     parser.add_argument("--early-audit-wallet")
     parser.add_argument("--early-audit-address")
     parser.add_argument("--early-audit-peer", metavar=("ORIGIN", "TLS_PIN"), nargs=2, action="append", default=[])
     config = parser.parse_args(argv)
     if not 0 <= config.port < 65536 or not 1 <= config.workers <= 64:
         parser.error("Invalid local gateway port or worker count")
+    if config.owned_ready_marker and not config.owned:
+        parser.error("Work readiness signaling requires an application-owned listener")
     if bool(config.early_audit_wallet) != bool(config.early_audit_address):
         parser.error("Configure the dedicated audit wallet and its PGN address together")
     if len(config.early_audit_peer) > 3 or (config.early_audit_peer and not config.early_audit_wallet):
         parser.error("Configure at most three pinned replicas with an early audit authority")
+    if config.protected_work_state is not None and (not config.owned or not config.protected_work_state.is_absolute()):
+        parser.error("Protected Work signing belongs to the application's local profile")
+    if config.common_owned_work and (not config.owned or not (config.early_audit_wallet or config.provision_owned_work)):
+        parser.error("A common Work window requires an application-owned wallet identity")
+    rpc = CoreRpc(config.rpc_port, config.cookie, config.genesis, "", exact_amounts=True)
+    config.state_root.mkdir(parents=True, exist_ok=True)
+    configured_authority = config.early_audit_wallet is not None
+    if config.provision_owned_work:
+        if (not config.owned or config.early_audit_wallet or config.peer_listener or config.public_authority or config.port == 0
+                or config.tls_cert != config.state_root / "gateway-cert.pem"
+                or config.tls_key != config.state_root / "gateway-key.pem"):
+            parser.error("Automatic provisioning is limited to the application's local Work profile")
+        rpc.verify()
+        config.early_audit_wallet, config.early_audit_address = provision_owned_work(config, rpc)
+        config.gold_plan_renewal = config.gold_rosettes = True
+    if config.owned and sys.platform == "win32" and config.peer_listener:
+        # An older profile can still contain the former automatic peer flag.
+        # It must not expose the versioned worker on the network after an update.
+        config.peer_listener = False
+        config.public_authority = None
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(config.tls_cert, config.tls_key)
-    rpc = CoreRpc(config.rpc_port, config.cookie, config.genesis, "", exact_amounts=True)
     if config.gold_plan_renewal:
         help_text = rpc.call("help", ["getpgnscientifictemplate"])
         if (not isinstance(help_text, str) or "successor_plan" not in help_text
@@ -180,18 +810,38 @@ def main(argv=None):
         help_text = rpc.call("help", ["getpgnscientifictemplate"])
         if not isinstance(help_text, str) or "gold_rosettes" not in help_text:
             parser.error("The selected Core does not support rosette settlement")
-    config.state_root.mkdir(parents=True, exist_ok=True)
     database = config.state_root / "publications.sqlite"
-    early = authority = ticket_assignments = None
+    early = authority = epoch_authority = ticket_assignments = None
     if config.early_audit_wallet:
         help_text = rpc.call("help", ["getpgnscientifictemplate"])
         if not isinstance(help_text, str) or "early_gold_audits" not in help_text:
             parser.error("The selected Core does not support early audit receipts")
+        if (config.owned and not config.provision_owned_work
+                and config.early_audit_wallet not in rpc.call("listwallets")):
+            rpc.call("loadwallet", [config.early_audit_wallet])
         wallet = CoreRpc(config.rpc_port, config.cookie, config.genesis, config.early_audit_wallet)
         authority = CoreEarlyAuditIssuer(rpc, wallet, config.genesis, config.early_audit_address)
+        if config.protected_work_state is not None:
+            protected = Wallet(config.protected_work_state, Path(sys.executable).absolute().parent.parent, config.genesis)
+            if protected.vault.is_file() and not protected.vault.is_symlink():
+                try:
+                    epoch_authority = CoreEarlyAuditIssuer(rpc, protected, config.genesis)
+                except (WalletError, CoreObservationError):
+                    logging.warning("The protected Work identity could not be opened")
         work_help = rpc.call("help", ["pgnpreviewticketlane"])
         if isinstance(work_help,str) and "assigned_ticket" in work_help:
-            ticket_assignments = OpenTicketAssignments(database,authority)
+            branch_availability = re.search(r"\bbranch_availability\b", work_help) is not None
+            if config.common_owned_work and not branch_availability:
+                parser.error("The managed Core does not provide branch-scoped Work reservations")
+            if config.common_owned_work and epoch_authority is None:
+                # The existing wallet signs only for its own script. The store
+                # validates that script against the Core's accepted epoch.
+                epoch_authority = authority
+            fallback = authority if config.common_owned_work and configured_authority else None
+            ticket_assignments = OpenTicketAssignments(database,authority,epoch_issuer=epoch_authority,
+                                                         epoch_fallback_issuer=fallback,
+                                                         branch_availability=branch_availability,
+                                                         signed_active_frontier=config.common_owned_work)
             authority.assigned_owner = ticket_assignments.assigned_owner
         replication = {}
         if config.early_audit_peer:
@@ -217,19 +867,39 @@ def main(argv=None):
                     scope, nonce, report=identity, owner_signature=signature, attestation=proof),
                 "mirror_receipt": mirror_receipt,
             }
-        early = EarlyGoldChallengeBroker(ChallengeStore(database), authority.script, authority.sign,
+        def sign_for_scope(actor, challenge):
+            signer = epoch_authority if epoch_authority is not None and actor == epoch_authority.script else authority
+            return signer.sign(actor, challenge)
+
+        early = EarlyGoldChallengeBroker(ChallengeStore(database), authority.script, sign_for_scope,
                                          authority.verify, authority.authorize, **replication)
     gateway = GoldGateway(rpc, config.genesis, report_database=database, archive_free_gold=True,
                           plan_renewal=config.gold_plan_renewal, rosettes=config.gold_rosettes,
-                          early_audit_challenges=early, plan_signer=authority, ticket_assignments=ticket_assignments)
+                          early_audit_challenges=early, plan_signer=authority, ticket_assignments=ticket_assignments,
+                          publication_quotes=config.gold_publication_quotes)
+    gateway.work_signer = authority
+    gateway.application_owned_work = config.owned
+    if config.common_owned_work and ticket_assignments is not None:
+        # Core refuses native reservations while the node is in initial download,
+        # including at genesis. Report the same readiness to the worker.
+        gateway.genesis_work = False
+        ticket_assignments.accepted_work_time = gateway.work_mtp
+    if config.owned and config.state_root.is_absolute():
+        gateway.gold_settlement.lease_handover = FirstGoldLeaseHandover(
+            gateway, config.state_root / "first-gold-lease-handover-v3.json")
+    if config.peer_listener and config.public_authority:
+        certificate = ssl.PEM_cert_to_DER_cert(config.tls_cert.read_text(encoding="ascii"))
+        gateway.advertised_work = "https://" + config.public_authority, certificate_key_pin(certificate)
     with GoldGatewayServer(gateway, tls, config.port, config.workers,
-                           public_authority=config.public_authority) as server:
+                           public_authority=config.public_authority, peer_listener=config.peer_listener) as server:
         if config.owned:
             def until_owner_closes():
                 if sys.stdin.buffer.readline(32) in (b"", b"stop\n"):
                     server.shutdown()
 
             Thread(target=until_owner_closes, daemon=True).start()
+        if config.owned_ready_marker:
+            print("PGN_OWNED_WORK_READY_V1", flush=True)
         try:
             server.serve_forever(poll_interval=.2)
         except KeyboardInterrupt:

@@ -21,7 +21,6 @@ def claim_wire_key(entry):
     segment = int.from_bytes(entry[32:36], "little") & 0x7fff_ffff
     return entry[:32], segment, record
 
-
 class CompactGoldRosettes:
     def __init__(self, gateway, database):
         self.gateway = gateway

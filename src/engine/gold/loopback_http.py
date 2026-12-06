@@ -2,16 +2,18 @@
 
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from gzip import compress
 import json
 import re
 
 from gold_audit_proof import MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES
 from gold_publication import MAX_PROOF_HEX
-from light_gateway import ActorOrRoundNotAssigned, CoreObservationError, HeadChanged, InvalidScope, TicketPlanInactive
+from light_gateway import ActorOrRoundNotAssigned, CoreObservationError, HeadChanged, InvalidScope, RoundAlreadyAudited, TicketPlanInactive
 
 
 MAX_BODY_BYTES = 4096
 MAX_OPENING_BODY_BYTES = 131072 + MAX_BODY_BYTES
+WORK_VIEW_COMPRESSION_MIN_BYTES = 8192
 CONTENT_LENGTH = re.compile(r"0|[1-9][0-9]*")
 JSON_TYPE = re.compile(r'application/json(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?',
                        re.IGNORECASE)
@@ -22,6 +24,7 @@ POST_OPERATIONS = {"/v1/reconcile": "reconcile", "/v1/prepare": "prepare", "/v1/
                    "/v1/wallet-coin": "wallet_coin", "/v1/wallet-submit": "wallet_submit",
                    "/v1/wallet-activity": "wallet_activity", "/v1/wallet-fee": "wallet_fee",
                    "/v1/planned-work": "planned_work", "/v1/planned-report": "planned_report",
+                   "/v1/owned-work-reserve": "reserve_owned_work",
                    "/v1/planned-audit-ticket": "planned_audit_ticket", "/v1/planned-audit-nonce": "planned_audit_nonce",
                    "/v1/planned-audit-state": "planned_audit_state", "/v1/planned-audit-message": "planned_audit_message",
                    "/v1/planned-owner-opening": "planned_owner_opening", "/v1/planned-owner-gold": "planned_owner_gold",
@@ -32,15 +35,14 @@ POST_OPERATIONS = {"/v1/reconcile": "reconcile", "/v1/prepare": "prepare", "/v1/
                    "/v1/compact-audit-offer": "compact_audit_offer", "/v1/compact-audit-take": "compact_audit_take",
                    "/v1/compact-audit-reply": "compact_audit_reply",
                    "/v1/early-audit-replica": "retain_early_replica",
+                   "/v1/late-audit-challenge": "late_audit_challenge",
                    "/v1/compact-receipts-stage": "stage_compact_receipts",
-                   "/v1/compact-receipts-collect": "collect_compact_receipts",
-                   "/v1/rosette-claims": "stage_rosette_claims",
-                   "/v1/work-view": "work_view", "/v1/audit-activity": "audit_activity",
-                   "/v1/social": "social",
-                   "/v1/ticket-atlas-scope": "ticket_atlas",
-                   "/v1/network-history": "network_history"}
+                   "/v1/compact-receipts-collect": "collect_compact_receipts", "/v1/rosette-claims": "stage_rosette_claims",
+                   "/v1/work-view": "work_view", "/v1/audit-activity": "audit_activity", "/v1/social": "social",
+                   "/v1/ticket-atlas-scope": "ticket_atlas", "/v1/network-history": "network_history"}
 GET_OPERATIONS = {"/v1/status": "status", "/v1/ticket-atlas": "ticket_atlas",
-                  "/v1/network-metrics": "network_metrics", "/v1/audit-backlog": "audit_backlog"}
+                  "/v1/network-metrics": "network_metrics", "/v1/audit-backlog": "audit_backlog",
+                  "/v1/work-peers": "work_peers"}
 ROUTES = {**dict.fromkeys(GET_OPERATIONS, "GET"), **dict.fromkeys(POST_OPERATIONS, "POST")}
 
 
@@ -57,6 +59,44 @@ def _reject_constant(_value):
     raise ValueError("Non-JSON number")
 
 
+def work_operation_result(operation, *args):
+    try:
+        return HTTPStatus.OK, operation(*args)
+    except InvalidScope:
+        status, error = HTTPStatus.BAD_REQUEST, "invalid_scope"
+    except HeadChanged:
+        status, error = HTTPStatus.CONFLICT, "head_changed"
+    except RoundAlreadyAudited:
+        status, error = HTTPStatus.CONFLICT, "round_already_audited"
+    except ActorOrRoundNotAssigned:
+        status, error = HTTPStatus.FORBIDDEN, "actor_or_round_not_assigned"
+    except TicketPlanInactive:
+        status, error = HTTPStatus.FORBIDDEN, "ticket_plan_inactive"
+    except CoreObservationError as rejected:
+        if rejected.args == ("work_route_retired",):
+            return HTTPStatus.GONE, {"schema": "PGN_LIGHT_ERROR_V1", "error": "work_route_retired", **rejected.retired_work_route}
+        else:
+            status, error = HTTPStatus.SERVICE_UNAVAILABLE, "core_observation_unavailable"
+    return status, {"schema": "PGN_LIGHT_ERROR_V1", "error": error}
+
+
+def _accepts_gzip(header):
+    for entry in header.lower().split(","):
+        coding, separator, parameter = entry.strip().partition(";")
+        if coding.strip() != "gzip":
+            continue
+        if not separator:
+            return True
+        name, _, value = parameter.strip().partition("=")
+        if name.strip() != "q":
+            continue
+        try:
+            return 0 < float(value) <= 1
+        except ValueError:
+            return False
+    return False
+
+
 class _Handler(BaseHTTPRequestHandler):
     def setup(self):
         self.request.settimeout(2.0)
@@ -68,12 +108,21 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _send_json(self, status, result, allow=None):
         body = json.dumps(result, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        work_view = status == HTTPStatus.OK and self.path == "/v1/work-view"
+        compressed = (work_view and len(body) >= WORK_VIEW_COMPRESSION_MIN_BYTES
+                      and _accepts_gzip(self.headers.get("Accept-Encoding", "")))
+        if compressed:
+            body = compress(body, compresslevel=1, mtime=0)
         self.close_connection = True
         self.send_response_only(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
+        if work_view:
+            self.send_header("Vary", "Accept-Encoding")
+        if compressed:
+            self.send_header("Content-Encoding", "gzip")
         if allow is not None:
             self.send_header("Allow", allow)
         self.end_headers()
@@ -97,6 +146,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if method != ROUTES[path]:
             self._error(HTTPStatus.METHOD_NOT_ALLOWED, "wrong_method", ROUTES[path])
+            return
+        if path == "/v1/owned-work-reserve" and self.client_address[0] != "127.0.0.1":
+            self._error(HTTPStatus.NOT_FOUND, "capability_unavailable")
             return
         expected_host = getattr(self.server, "expected_host", f"127.0.0.1:{self.server.server_port}")
         host = self.headers.get_all("Host", [])
@@ -123,6 +175,7 @@ class _Handler(BaseHTTPRequestHandler):
             limits["/v1/planned-gold-inclusion"] = MAX_GOLD_CLAIM_HEX + MAX_BODY_BYTES
             limits["/v1/planned-gold-submit"] += MAX_GOLD_CLAIM_HEX + 2 * MAX_GOLD_SCRIPT_BYTES
             limits["/v1/compact-receipts-stage"] = 2 * MAX_GOLD_SCRIPT_BYTES + MAX_BODY_BYTES
+            limits["/v1/late-audit-challenge"] = 2 * MAX_BODY_BYTES
             limits["/v1/rosette-claims"] = 2 * MAX_GOLD_SCRIPT_BYTES + MAX_BODY_BYTES
         limit = limits.get(path, MAX_BODY_BYTES)
         raw = self._read_body(lengths, limit)
@@ -136,6 +189,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._get(path)
 
     def _get(self, path):
+        if path == "/v1/work-peers" and self.client_address[0] != "127.0.0.1":
+            self._error(HTTPStatus.NOT_FOUND, "capability_unavailable")
+            return
         operation = getattr(self.server.gateway, GET_OPERATIONS[path], None)
         if operation is None:
             self._error(HTTPStatus.NOT_FOUND, "capability_unavailable")
@@ -178,26 +234,17 @@ class _Handler(BaseHTTPRequestHandler):
             self._error(HTTPStatus.BAD_REQUEST, "invalid_json")
             return
         operation = getattr(self.server.gateway, POST_OPERATIONS[path], None)
+        if (self.client_address[0] == "127.0.0.1" and getattr(self.server.gateway, "application_owned_work", False)
+                and path in ("/v1/compact-audit-take", "/v1/compact-audit-reply")):
+            operation = getattr(self.server.gateway, "owned_" + POST_OPERATIONS[path], operation)
         if operation is None:
             self._error(HTTPStatus.NOT_FOUND, "capability_unavailable")
             return
         self._invoke(operation, payload)
 
     def _invoke(self, operation, *args):
-        try:
-            result = operation(*args)
-        except InvalidScope:
-            self._error(HTTPStatus.BAD_REQUEST, "invalid_scope")
-        except HeadChanged:
-            self._error(HTTPStatus.CONFLICT, "head_changed")
-        except ActorOrRoundNotAssigned:
-            self._error(HTTPStatus.FORBIDDEN, "actor_or_round_not_assigned")
-        except TicketPlanInactive:
-            self._error(HTTPStatus.FORBIDDEN, "ticket_plan_inactive")
-        except CoreObservationError:
-            self._error(HTTPStatus.SERVICE_UNAVAILABLE, "core_observation_unavailable")
-        else:
-            self._send_json(HTTPStatus.OK, result)
+        status, result = work_operation_result(operation, *args)
+        self._send_json(status, result)
 
     do_GET = do_POST = do_HEAD = do_OPTIONS = _route
 

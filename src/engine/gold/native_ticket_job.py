@@ -19,5 +19,7 @@ def prepare_native_ticket(assignment):
         "start": str(start),
         "end": str(end),
         "target_merit_q16": encode_target_q16(assignment),
+        "gold_target": {"numerator": str(assignment["target_numerator"]),
+                        "denominator": str(assignment["target_denominator"])},
         "threshold_policy": fields(start, end, retention_policy=retention)["threshold_policy"],
     }

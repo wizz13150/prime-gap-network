@@ -155,6 +155,10 @@ class CompactGoldBatches:
         """Read unsettled reports at the relay's exact canonical tip."""
         broker = getattr(self.gateway, "early_audit_challenges", None)
         if broker is not None:
+            assignments = getattr(self.gateway, "ticket_assignments", None)
+            if assignments is not None:
+                plan, _ = self.gateway.gold_plan_at(head)
+                assignments.expire_audits(self.gateway, head, plan["anchor"])
             with self._pending_lock:
                 rows = self._early_pending_at(head, broker.store)
                 selected = rows if request_id is None else [row for row in rows if row[2].request == request_id]
@@ -329,10 +333,18 @@ class CompactGoldBatches:
         return self.describe_backlog(*self.pending_work(head))
 
     @staticmethod
-    def describe_backlog(checked, rows):
-        unsettled = sum(not ready for _,_,_,ready in rows)
-        return {"scope":"gateway_signed_reports","checked":checked,"unsettled":unsettled,
-                "complete":True,"pending_audits":2*unsettled}
+    def describe_backlog(checked, rows, slots=None, *, open_slots=None):
+        waiting = [report.request for _,_,report,ready in rows if not ready]
+        unsettled = len(waiting)
+        unresolved = 2 * unsettled
+        backlog = {"scope":"gateway_signed_reports","checked":checked,"unsettled":unsettled,
+                   "complete":True,"pending_audits":unresolved}
+        if slots is not None:
+            occupied = {(request, job["slot"]) for request in waiting for job in slots[request]
+                        if job["state"] == "committed" or (job["state"] == "assigned" and not job["expired"])}
+            available = unresolved - len(occupied) if open_slots is None else len(open_slots - occupied)
+            backlog.update(available_audits=available, occupied_audits=len(occupied))
+        return backlog
 
     def early_audit_assignment(self, head, job):
         g = self.gateway
@@ -424,12 +436,19 @@ class CompactGoldBatches:
         request = payload["request_id"]
         head = g._ready_head(payload["head_hash"], "Gold report inclusion")
         early = getattr(g, "early_audit_challenges", None) is not None
+        early_receipt = None
         try:
             with closing(sqlite3.connect(self.database)) as db:
                 db.execute("BEGIN")
                 staged_here = db.execute("""SELECT 1 FROM compact_gold_reports
                     WHERE genesis=? AND request_id=? AND parent=?""",
                     (g.genesis,request,head["head_hash"])).fetchone() is not None
+                if early:
+                    row = db.execute("""SELECT head,report FROM challenges
+                        WHERE chain=? AND request=? AND receipt IS NOT NULL""",
+                        (g.genesis, request)).fetchone()
+                    if row is not None:
+                        early_receipt = dict(anchor=row[0], report=row[1])
                 rows = [] if early else db.execute("""SELECT b.root,b.block,b.height,b.parent,m.position,m.path,m.signature,
                                             r.count_root,r.scientific_root,r.actor_script,r.range_hex,r.round,r.plan_anchor
                                      FROM compact_gold_batch_members m JOIN compact_gold_batches b USING(genesis,parent,winner)
@@ -467,9 +486,12 @@ class CompactGoldBatches:
             _wire(inclusion is None or (type(inclusion) is dict and inclusion.get("height")==retained["height"]
                                       and inclusion.get("block")==retained["block"]),"recovered Gold report anchor")
         g._ready_head(head["head_hash"], "Gold report inclusion")
-        return {"schema": "PGN_LIGHT_COMPACT_INCLUSION_V1", **head, "request_id": request,
-                "inclusion": inclusion, "staged_here": staged_here, "confirmed_report": canonical,
-                "audit_anchor_recovery": recoverable}
+        result = {"schema": "PGN_LIGHT_COMPACT_INCLUSION_V1", **head, "request_id": request,
+                  "inclusion": inclusion, "staged_here": staged_here, "confirmed_report": canonical,
+                  "audit_anchor_recovery": recoverable}
+        if early:
+            result["early_receipt"] = early_receipt
+        return result
 
     @lru_cache(maxsize=4096)
     def _confirmed_report(self, head_hash, request):

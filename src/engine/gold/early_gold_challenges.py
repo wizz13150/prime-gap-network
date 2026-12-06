@@ -2,27 +2,39 @@
 
 from contextlib import closing
 from functools import lru_cache
+from hashlib import sha256
 from secrets import token_hex
 import json
 import sqlite3
+from time import time
 
+from compact_audit_relay import AUDIT_LEASE_SECONDS
 from gold_audit_proof import EarlyAuditScope, MAX_EARLY_GOLD_RECEIPTS_PER_BLOCK
 from gold_ticket_plan import GoldTicketPlan
 from horizon_core_rpc import CoreRpcError
 from horizon_gold_proof import compact
+from lease_epoch import LeaseEpoch
 from light_gateway import CoreObservationError, InvalidScope, _wire
-from ticket_intent import _id
+from ticket_intent import _id, _script
 
 
 class CoreEarlyAuditIssuer:
-    """Bind challenge signing to a dedicated key in the local Core wallet."""
+    """Bind challenge signing to an existing local Work key."""
 
-    def __init__(self, rpc, wallet, chain, address):
-        self.rpc, self.wallet, self.chain, self.address = rpc, wallet, chain, address
-        own = wallet.call("getaddressinfo", [address], wallet=True)
-        _wire(type(own) is dict and own.get("ismine") is True and type(own.get("scriptPubKey")) is str,
-              "local audit authority key")
-        self.script = own["scriptPubKey"]
+    def __init__(self, rpc, wallet, chain, address=None):
+        self.rpc, self.chain = rpc, chain
+        if address is None:
+            identity = wallet.identity()
+            _wire(bool(identity), "protected Work signing key")
+            self.script = identity["script"]
+            _wire(bool(self._address(self.script)), "protected Work signing script decoded by Core")
+            self._sign_work = wallet.sign_work
+        else:
+            own = wallet.call("getaddressinfo", [address], wallet=True)
+            _wire(type(own) is dict and own.get("ismine") is True and type(own.get("scriptPubKey")) is str,
+                  "local audit authority key")
+            self.script = own["scriptPubKey"]
+            self._sign_work = lambda _actor, challenge: wallet.call("signmessage", [address, challenge], wallet=True)
         self.assigned_owner = None
 
     @lru_cache(maxsize=128)
@@ -30,34 +42,52 @@ class CoreEarlyAuditIssuer:
         state = self.rpc.call("getpgngoldticketplan", [tip, anchor])
         _wire(type(state) is dict and state.get("head_hash") == tip and state.get("challenge_anchor") == anchor,
               "branch-scoped Gold ticket roster")
-        return frozenset(GoldTicketPlan.from_hex(state["plan"]).actors)
+        plan = GoldTicketPlan.from_hex(state["plan"])
+        epoch = LeaseEpoch.from_core(state, self.chain)
+        return frozenset(plan.actors), frozenset(epoch.issuers if epoch is not None else ())
 
     def authorize(self, scope, head, *, assigned=False):
         if scope.chain != self.chain or scope.owner == scope.challenger:
             return False
         try:
-            actors = self._actors(head["head_hash"], scope.head)
+            actors, epoch_issuers = self._actors(head["head_hash"], scope.head)
         except CoreRpcError as error:
             if error.code == -25 and str(error) == "Audit challenge is outside the accepted chain":
                 return False
             raise CoreObservationError("Early audit roster unavailable on this branch") from error
         except (KeyError, OSError, RuntimeError, ValueError) as error:
             raise CoreObservationError("Early audit roster unavailable on this branch") from error
-        if scope.challenger not in actors:
+        if scope.challenger not in actors and scope.challenger not in epoch_issuers:
             return False
-        return assigned or scope.owner in actors or (self.assigned_owner is not None and self.assigned_owner(scope))
+        return (assigned or (scope.challenger in actors and scope.owner in actors)
+                or (self.assigned_owner is not None and self.assigned_owner(scope)))
 
     def sign(self, actor, challenge):
         if actor != self.script:
             raise InvalidScope("This Core does not hold the selected audit authority")
         try:
-            return self.wallet.call("signmessage", [self.address, challenge], wallet=True)
+            return self._sign_work(actor, challenge)
         except (OSError, RuntimeError, ValueError) as error:
             raise CoreObservationError("Local audit authority cannot sign the challenge") from error
 
     @lru_cache(maxsize=512)
     def _address(self, actor):
         return self.rpc.call("decodescript", [actor]).get("address")
+
+    @lru_cache(maxsize=512)
+    def operator_id(self, tip, actor):
+        address = self._address(actor)
+        _wire(bool(address), "audit operator signing address")
+        state = self.rpc.call("getpgnparticipants", [0, 1, address])
+        _wire(type(state) is dict and state.get("bestblockhash") == tip
+              and state.get("genesis") == self.chain, "audit operator membership at the current tip")
+        rows = state.get("participants")
+        _wire(type(rows) is list and len(rows) <= 1, "bounded audit operator membership")
+        if not rows:
+            return sha256(bytes.fromhex(actor)).hexdigest()
+        member = rows[0]
+        _wire(type(member) is dict and member.get("signing_script") == actor, "exact audit operator script")
+        return _id(member["operator_id"])[::-1].hex()
 
     def verify(self, actor, signature, challenge):
         try:
@@ -77,8 +107,13 @@ class ChallengeStore:
                 owner TEXT NOT NULL, challenger TEXT NOT NULL, nonce TEXT NOT NULL, report TEXT,
                 pledge TEXT, receipt BLOB, verified_auditors TEXT,
                 PRIMARY KEY (chain, request))""")
-            if not any(column[1] == "verified_auditors" for column in db.execute("PRAGMA table_info(challenges)")):
+            columns = {column[1] for column in db.execute("PRAGMA table_info(challenges)")}
+            if "verified_auditors" not in columns:
                 db.execute("ALTER TABLE challenges ADD COLUMN verified_auditors TEXT")
+            if "audit_deadline" not in columns:
+                db.execute("ALTER TABLE challenges ADD COLUMN audit_deadline INTEGER")
+            db.execute("""CREATE INDEX IF NOT EXISTS challenges_audit_deadline
+                ON challenges(chain,audit_deadline) WHERE report IS NOT NULL AND receipt IS NULL""")
 
     def issue(self, scope, sign, *, replicate=None):
         with closing(sqlite3.connect(self.database)) as db, db:
@@ -104,6 +139,15 @@ class ChallengeStore:
             row = db.execute("""SELECT head,owner,challenger FROM challenges
                                 WHERE chain=? AND request=?""", (chain, request)).fetchone()
         return EarlyAuditScope(chain, row[0], request, row[1], row[2]) if row else None
+
+    def report_deadlines(self, chain, requests):
+        if not requests:
+            return {}
+        marks = ",".join("?" for _ in requests)
+        with closing(sqlite3.connect(self.database)) as db:
+            return dict(db.execute(f"""SELECT request,audit_deadline FROM challenges
+                WHERE chain=? AND receipt IS NULL AND audit_deadline IS NOT NULL AND request IN ({marks})""",
+                                   (chain, *requests)))
 
     def retain_pledge(self, scope, nonce, pledge, verify, *, bind=None):
         seal = scope.digest("SEAL", nonce)
@@ -132,25 +176,31 @@ class ChallengeStore:
                 raise ValueError("The challenge changed during acknowledgement")
             if accepted is not None and accepted != report:
                 raise ValueError("This ticket already acknowledged a different report")
-            db.execute("UPDATE challenges SET report=? WHERE chain=? AND request=?",
-                       (report, scope.chain, scope.request))
+            db.execute("""UPDATE challenges SET report=?,audit_deadline=?
+                          WHERE chain=? AND request=? AND report IS NULL""",
+                       (report, int(time()) + AUDIT_LEASE_SECONDS, scope.chain, scope.request))
         return nonce
 
-    def retain_replica(self, scope, nonce, report, owner_signature, issuer_signature, verify_owner, verify_issuer):
+    def retain_replica(self, scope, nonce, report, owner_signature, issuer_signature, verify_owner, verify_issuer, *, bind=None):
         seal = scope.digest("SEAL", nonce)
         if not verify_owner(owner_signature, scope.acknowledgement(seal, report)):
             raise ValueError("Owner acknowledgement is invalid")
         if not verify_issuer(issuer_signature, scope.replication(seal, report)):
             raise ValueError("Challenger replication signature is invalid")
         with closing(sqlite3.connect(self.database)) as db, db:
-            db.execute("INSERT OR IGNORE INTO challenges (chain,request,head,owner,challenger,nonce,report) VALUES (?,?,?,?,?,?,?)",
-                       (scope.chain, scope.request, scope.head, scope.owner, scope.challenger, nonce, report))
+            db.execute("BEGIN IMMEDIATE")
+            if bind is not None:
+                bind(db)
+            deadline = int(time()) + AUDIT_LEASE_SECONDS
+            db.execute("""INSERT OR IGNORE INTO challenges
+                (chain,request,head,owner,challenger,nonce,report,audit_deadline) VALUES (?,?,?,?,?,?,?,?)""",
+                (scope.chain, scope.request, scope.head, scope.owner, scope.challenger, nonce, report, deadline))
             existing_nonce, existing_report, _ = self._record(db, scope)
             if existing_nonce != nonce or (existing_report is not None and existing_report != report):
                 raise ValueError("Replica already has a different challenge or report")
             if existing_report is None:
-                db.execute("UPDATE challenges SET report=? WHERE chain=? AND request=?",
-                           (report, scope.chain, scope.request))
+                db.execute("UPDATE challenges SET report=?,audit_deadline=? WHERE chain=? AND request=?",
+                           (report, deadline, scope.chain, scope.request))
 
     def reveal_after_replica(self, scope, report, owner_signature, verify_owner, sign_issuer, replicate):
         nonce = self.reveal(scope, report, owner_signature, verify_owner)
@@ -194,10 +244,11 @@ class ChallengeStore:
                        (json.dumps(scopes, separators=(",", ":")), chain)).fetchall()
         return {request: json.loads(auditors) for request, auditors in rows}
 
-    def ready_receipts(self, chain):
+    def ready_receipts(self, chain, preferred=None):
         with closing(sqlite3.connect(self.database)) as db:
             rows = db.execute("""SELECT head,request,owner,challenger,receipt FROM challenges
-                    WHERE chain=? AND receipt IS NOT NULL ORDER BY rowid LIMIT 2500""", (chain,)).fetchall()
+                    WHERE chain=? AND receipt IS NOT NULL ORDER BY (request=?) DESC, rowid LIMIT 2500""",
+                              (chain, preferred)).fetchall()
         return [(EarlyAuditScope(chain, anchor, request, owner, challenger), receipt)
                 for anchor, request, owner, challenger, receipt in rows]
 
@@ -238,13 +289,16 @@ class EarlyGoldChallengeBroker:
         self.mirror_pledge, self.mirror_report = mirror_pledge, mirror_report
         self.mirror_receipt = mirror_receipt
 
-    def offer(self, head, request, owner, *, ticket=None):
+    def offer(self, head, request, owner, *, ticket=None, challenger=None):
         chain, tip = head["genesis"], head["head_hash"]
         scope = self.store.pending_scope(chain, request)
         if scope is None:
-            if owner == self.issuer:
+            challenger = self.issuer if challenger is None else challenger
+            if owner == challenger:
                 raise CoreObservationError("This gateway needs another authority for this miner")
-            scope = EarlyAuditScope(chain, tip, request, owner, self.issuer)
+            scope = EarlyAuditScope(chain, tip, request, owner, challenger)
+        elif challenger is not None and scope.challenger != challenger:
+            raise InvalidScope("The ticket belongs to a different Work signing key")
         if scope.owner != owner or not self.authorize(scope, head):
             raise InvalidScope("The early audit pledge is outside its authorized ticket scope")
         sign = lambda value: self.sign(scope.challenger, value)
@@ -275,6 +329,7 @@ class EarlyGoldChallengeBroker:
         scope = self.store.pending_scope(head["genesis"], request)
         if scope is None or not self.authorize(scope, head):
             raise InvalidScope("The receipt has no authorized early audit pledge")
+        actors = tuple(answer["actor"] for answer in answers)
         nonce, pledge = self.store.receipt_context(scope, report)
         admitted = verify_receipt([scope.head, claim, scope.challenger, nonce, pledge, opening, answers])
         if (type(admitted) is not dict or admitted.get("request_id") != request
@@ -292,7 +347,7 @@ class EarlyGoldChallengeBroker:
             raise InvalidScope("Core returned an invalid early Gold receipt") from error
         if receipt.hex() != encoded:
             raise InvalidScope("Core returned a noncanonical early Gold receipt")
-        self.store.retain_receipt(scope, report, receipt, [answer["actor"] for answer in answers])
+        self.store.retain_receipt(scope, report, receipt, actors)
         if replicate and self.mirror_receipt is not None and scope.challenger == self.issuer:
             self.mirror_receipt(head["head_hash"], dict(request_id=request, report_id=report,
                                                        claim=claim, opening=opening, answers=answers))

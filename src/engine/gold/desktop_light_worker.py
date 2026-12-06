@@ -16,19 +16,17 @@ from traceback import extract_tb
 
 from compact_audit_worker import CompactAuditHandoff
 from gold_plan_signer import GoldPlanSigner
-from light_ticket_cycle import LightTicketCycle
+from light_ticket_cycle import LightTicketCycle, WorkerInterrupted
 from light_owned_progress import OwnedTicketProgress
 from horizon_gold_proof import proof_builder_for
+from horizon_gold_candidates import retain_gold_candidates
 from light_audit_cycle import LightAuditCycle, ResidentGenesisAudits, run_genesis_audits, run_planned_audit
 from light_audit_handoff import LightAuditHandoff
 from light_work_client import (LightWorkClient, WorkConnectionError, WorkHeadChanged, WorkNotAssigned,
                                WorkServiceUnavailable)
-from light_wallet_worker import protected_key_path, run_wallet
+from light_wallet_worker import Wallet, run_wallet
 from pgn_session import SessionControllerBusy, SessionControllerLock, atomic_bytes
-
-
-class WorkerInterrupted(Exception):
-    pass
+from ticket_intent import early_ticket_challenge
 
 
 def program(path):
@@ -43,12 +41,15 @@ def status(message, **packet):
         pass
 
 
-def record_worker_failure(state, error):
-    # Retain the owned worker fault across a closed control channel. Trace
-    # locations and error types suffice without storing arguments or keys.
+def store_worker_failure(state, error, *, retrying=False):
+    # Keep the error and transport outcome without recording request or response bodies.
     frames = [{"file": Path(frame.filename).name, "function": frame.name, "line": frame.lineno}
               for frame in extract_tb(error.__traceback__, limit=-8)]
     failure = {"type": type(error).__name__, "frames": frames}
+    if isinstance(error, WorkConnectionError) and error.observation is not None:
+        failure["work_observation"] = error.observation
+    if retrying:
+        failure["retrying"] = True
     if isinstance(error, OSError) and error.errno is not None:
         failure["errno"] = error.errno
     if isinstance(error, subprocess.CalledProcessError):
@@ -58,7 +59,13 @@ def record_worker_failure(state, error):
                      (json.dumps(failure, separators=(",", ":")) + "\n").encode("utf-8"))
     except OSError:
         pass
-    status(f"Light Miner needs attention · {failure['type']}")
+    return failure
+
+
+def record_worker_failure(state, error):
+    failure = store_worker_failure(state, error)
+    detail = str(error) if isinstance(error, WorkNotAssigned) else failure["type"]
+    status(f"Light Miner needs attention · {detail}")
 
 
 def read_object(path, maximum):
@@ -84,9 +91,11 @@ def configured_gold_plan_signer(bundle, client, actor, sign, settings):
                 or manifest["genesis"] != client.genesis):
             raise ValueError("Gold plan authority is for a different network")
         packaged = {key: manifest[key] for key in ("first_range", "policy_sha256")}
-        if profile is not None and profile != packaged:
+        if profile is None:
+            return GoldPlanSigner(client, actor, sign, packaged)
+        if type(profile) is not dict or any(profile.get(key) != value for key, value in packaged.items()):
             raise ValueError("Gold plan authorities disagree")
-        return GoldPlanSigner(client, actor, sign, packaged)
+        return GoldPlanSigner(client, actor, sign, profile)
     except (OSError, ValueError):
         sys.stderr.write("Automatic Gold plan approval disabled: invalid local authority\n")
         return None
@@ -94,20 +103,36 @@ def configured_gold_plan_signer(bundle, client, actor, sign, settings):
 
 def wait_for_work_network(client, stopping):
     delay = 1.0
-    announced = False
+    previous_reason = None
     while not stopping.is_set():
         try:
             observation = client.status()
             if observation["ready"]:
                 return observation
-        except WorkServiceUnavailable:
-            pass
-        if not announced:
-            status("Waiting for the Gold network · reconnecting automatically")
-            announced = True
+            reason = "relay is not ready"
+        except WorkHeadChanged:
+            reason = "relay head changed"
+        except WorkServiceUnavailable as error:
+            reason = f"relay returned HTTP {error.http_status}" if error.http_status else "relay unavailable"
+        if reason != previous_reason:
+            status(f"Waiting for Gold Work · {reason} · retrying automatically")
+            previous_reason = reason
         stopping.wait(delay * uniform(0.85, 1.15))
         delay = min(30.0, delay * 2)
     raise WorkerInterrupted
+
+
+def wait_for_session_controller(supervisor, stopping):
+    announced = False
+    while not stopping.is_set():
+        try:
+            return SessionControllerLock(supervisor)
+        except SessionControllerBusy:
+            if not announced:
+                status("Waiting for the previous Gold session to close")
+                announced = True
+            stopping.wait(0.5)
+    return None
 
 
 def main():
@@ -147,33 +172,33 @@ def main():
         if not os.environ.get("PGN_HORIZON_LIGHT_ORIGIN"):
             status("Light Miner needs attention · The Gold gateway is not configured")
             return 1
-        if "PGN_HORIZON_LIGHT_CA" in os.environ:
-            os.environ["SSL_CERT_FILE"] = os.environ["PGN_HORIZON_LIGHT_CA"]
+        ca_file = os.environ.get("PGN_HORIZON_LIGHT_CA")
+        bootstrap = json.loads(os.environ.get("PGN_HORIZON_VERIFIED_WORK_BOOTSTRAP", "null"))
+        last_retry = None
+        retry_lock = threading.Lock()
+
+        def observe_work_retry(error):
+            nonlocal last_retry
+            observed = type(error), error.observation
+            with retry_lock:
+                if observed != last_retry:
+                    store_worker_failure(state, error, retrying=True)
+                    last_retry = observed
+
         client = LightWorkClient(os.environ["PGN_HORIZON_LIGHT_ORIGIN"], args.genesis,
                                  os.environ["PGN_HORIZON_LIGHT_PIN"],
-                                 fallbacks=LightWorkClient.configured_fallbacks(settings.get("gateway_fallbacks", ())))
+                                 fallbacks=LightWorkClient.configured_fallbacks(settings.get("gateway_fallbacks", ())),
+                                 owned_work=os.environ.get("PGN_HORIZON_OWNED_WORK_DISCOVERY") == "1",
+                                 ca_file=ca_file, verified_bootstrap=bootstrap,
+                                 observe_work_retry=observe_work_retry)
+        if ca_file:
+            os.environ["SSL_CERT_FILE"] = ca_file
         engine = program(args.bundle / "network" / "horizon-engine-host")
         signer = program(args.bundle / "light" / "pgn-light-key-provider")
         state.mkdir(parents=True, exist_ok=True)
         supervisor = state / "supervisor"
         supervisor.mkdir(exist_ok=True)
-        owner = SessionControllerLock(supervisor)
-        vault = protected_key_path(state)
-        if not vault.is_file():
-            status("Light Miner needs attention · Set up the protected wallet from Horizon's Wallet tab")
-            return 1
-        public = subprocess.check_output([signer, "--public-script", vault], timeout=15)
-        script = public.decode("ascii").strip()
-        if profile and script != settings["actor_script"]:
-            raise ValueError("The protected work key does not match this profile")
-        if not profile:
-            address = subprocess.check_output([signer, "--public-address", vault], timeout=15)
-            settings = {"kind":"planned_ticket", "actor":address.decode("ascii").strip(),
-                        "round":0, "continuous":True}
-        actor = settings["actor"]
-        sign_command = [signer, "--sign", vault]
         pause = state / "pause.request"
-        pause.unlink(missing_ok=True)
 
         def read_control():
             data = b""
@@ -187,26 +212,41 @@ def main():
                 with control_lock:
                     if not finished:
                         stopping.set()
-                        try:
-                            atomic_bytes(pause, b"stop\n")
-                        except OSError:
-                            control_failed.set()
+                        if owner is not None:
+                            try:
+                                atomic_bytes(pause, b"stop\n")
+                            except OSError:
+                                control_failed.set()
 
         threading.Thread(target=read_control, daemon=True).start()
+        owner = wait_for_session_controller(supervisor, stopping)
+        with control_lock:
+            if owner is None or stopping.is_set():
+                return 0
+            pause.unlink(missing_ok=True)
+
+        work_wallet = Wallet(state, args.bundle, client.genesis)
+        identity = work_wallet.identity()
+        if not identity:
+            status("Light Miner needs attention · Set up the protected wallet from Horizon's Wallet tab")
+            return 1
+        script = identity["script"]
+        if profile and script != settings["actor_script"]:
+            raise ValueError("The protected work key does not match this profile")
+        if not profile:
+            settings = {"kind":"planned_ticket", "actor":identity["address"],
+                        "round":0, "continuous":True}
+        actor = settings["actor"]
 
         def local_sign(challenge):
             if stopping.is_set():
                 raise WorkerInterrupted
-            data = f"{script}\n{challenge}\n".encode("ascii")
-            raw = subprocess.check_output(sign_command, input=data, timeout=15)
-            signature = raw.decode("ascii").strip()
-            if not re.fullmatch(r"[A-Za-z0-9+/]{1,2048}={0,2}", signature):
-                raise ValueError("Local key provider returned an invalid signature")
-            return signature
+            return work_wallet.sign_work(script, challenge)
 
         def local_verify(other_script, challenge, signature):
             data = f"{other_script}\n{challenge}\n{signature}\n".encode("ascii")
-            result = subprocess.run([signer, "--verify-work"], input=data, timeout=15, capture_output=True)
+            result = subprocess.run([signer, "--verify-work"], input=data, timeout=15, capture_output=True,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             return result.returncode == 0
 
         progress = OwnedTicketProgress(state, read_object, status)
@@ -255,16 +295,48 @@ def main():
                                        stdout=output, stderr=subprocess.STDOUT, env=engine_environment, check=True)
             if stopping.is_set() and any(not result.exists() for result in results):
                 raise WorkerInterrupted
-            return [read_object(result, 512000) for result in results]
+            reports = [read_object(result, 512000) for result in results]
+            for job, result, report in zip(jobs, results, reports, strict=True):
+                if "gold_target" in job:
+                    catalogue = retain_gold_candidates(result.parent, report, job["gold_target"])
+                    if catalogue is None:
+                        status("Legacy report has no complete Gold catalogue; existing publication path retained")
+            return reports
 
         context = dict(actor=actor, actor_script=script, sign=local_sign, state=state)
         try:
             kind = settings.get("kind", "ticket")
-            if kind == "planned_ticket":
+            if kind == "recovery_audit_offer":
+                marker = read_object(state / "gold-pool-recovery.json", 1024)
+                ticket = settings["recovery_ticket"]
+                if marker != {"genesis": args.genesis, "actor": script, "ticket": ticket} or not ticket:
+                    raise ValueError("The recovery report has no exact consumed authorization")
+                network = wait_for_work_network(client, stopping)
+                if network.get("archive_free_gold") is not True:
+                    raise ValueError("The recovery report requires the Gold audit protocol")
+                anchor, head, issued_round = settings["anchor"], network["head_hash"], settings["issuer_round"]
+                if network.get("ticket_plan", {}).get("anchor") != anchor:
+                    raise ValueError("The retained recovery ticket belongs to a different plan")
+                proof = settings["assigned_ticket"]
+                authorization = local_sign(early_ticket_challenge(args.genesis, anchor, issued_round, head, script))
+                assignment = client.planned_work(anchor, script, issued_round, head, engine_contract=True,
+                                                 assigned_ticket=proof, ticket_authorization=authorization)
+                if assignment.get("request_id") != settings["request_id"] or assignment.get("assigned_ticket") != proof:
+                    raise ValueError("The relay did not return the original signed recovery ticket")
+                count_helper = program(args.bundle / "light" / "pgn-count-proof")
+                builder = proof_builder_for(args.bundle)
+                if not count_helper.is_file() or not builder.is_file():
+                    raise ValueError("The recovery report requires its verified native proof helpers")
+                cycle = LightTicketCycle(client, **context, verify=local_verify, count_proof_helper=count_helper)
+                handoff = CompactAuditHandoff(cycle, None, local_verify, status, worker_device=gpu)
+                cycle.stage_recovery_report(anchor, assignment, ticket, settings["report_root"], builder, handoff)
+                status("Recovery report submitted for audit")
+            elif kind == "planned_ticket":
                 count_helper = Path(args.bundle) / "light" / ("pgn-count-proof.exe" if os.name == "nt" else "pgn-count-proof")
                 cycle = LightTicketCycle(client, **context, observe=progress.announce,
                                          count_proof_helper=count_helper if count_helper.is_file() else None,
                                          verify=local_verify,
+                                         on_publication_wait=status,
                                          on_unassigned=lambda reason: status(f"Waiting for a Gold ticket · {reason}"))
                 def compute(job):
                     return run_jobs((job,), "Light Miner calculating the planned ticket", ticket=True)[0]
@@ -286,17 +358,20 @@ def main():
                         local_verify, status, observe=progress.monitor_audit,
                         auditors=settings.get("gold_auditors") or (),
                         rosette_builder=builder if network.get("gold_rosettes") is True else None,
+                        worker_device=gpu,
                     )
+                    publication_lock = threading.Lock()
 
                     def publish_report(anchor, round_index, work, root, *, announce=True):
-                        for attempt in range(2):
-                            try:
-                                receipt = cycle.publish_compact(anchor, round_index, work, root, builder=builder,
-                                                                audit_handoff=compact_audits,announce=announce)
-                                break
-                            except WorkHeadChanged:
-                                if attempt == 1:
-                                    raise
+                        with publication_lock:
+                            for attempt in range(2):
+                                try:
+                                    receipt = cycle.publish_compact(anchor, round_index, work, root, builder=builder,
+                                                                    audit_handoff=compact_audits,announce=announce)
+                                    break
+                                except WorkHeadChanged:
+                                    if attempt == 1:
+                                        raise
                         if receipt.get("accepted") is True:
                             status("Gold accepted by the network", height=receipt["height"], block=receipt["block"])
                         elif receipt.get("gold_proof_needs_attention") is True:
@@ -308,6 +383,15 @@ def main():
                     releases = None
                     audit_handoff = compact_audits
                     observe_plan = None
+                    if block_only:
+                        releases = threading.Thread(target=cycle.run_audited_gold_followups,
+                            args=(stopping, builder, publication_lock), kwargs={
+                                "audit_handoff": compact_audits,
+                                "on_accept": lambda receipt: status("Gold accepted by the network",
+                                    height=receipt["height"], block=receipt["block"]),
+                                "on_failure": lambda: status("Gold follow-up needs attention. The original report is retained."),
+                            }, daemon=True)
+                        releases.start()
                     renewal = (configured_gold_plan_signer(args.bundle, client, script, local_sign, settings)
                                if block_only else None)
                     if renewal is not None:
@@ -368,7 +452,9 @@ def main():
                         options = dict(audit_handoff=audit_handoff, publish_report=publish_report)
                         if block_only:
                             cycle.stream_gold_plans(settings["anchor"], settings["round"], compute, stopping.is_set,
-                                                    observe_plan=observe_plan, **options)
+                                                    observe_plan=observe_plan,
+                                                    prepare_during_search=progress.prepare_before_search_finishes,
+                                                    **options)
                         else:
                             cycle.stream_planned(settings["anchor"], settings["round"], compute, stopping.is_set,
                                                  **options)
@@ -388,7 +474,7 @@ def main():
             elif kind == "planned_audit" and client.status().get("archive_free_gold") is True:
                 cycle = LightTicketCycle(client, **context)
                 handoff = CompactAuditHandoff(cycle,lambda jobs:run_jobs(jobs,"Light Miner calculating a Gold audit"),
-                                              local_verify,status,observe=progress.monitor_audit)
+                                              local_verify,status,observe=progress.monitor_audit,worker_device=gpu)
                 while not stopping.is_set():
                     assignment = handoff.prepare_until(stopping.is_set)
                     if assignment is not None:
@@ -449,9 +535,6 @@ def main():
         if stopping.is_set():
             status("Light Miner stopped")
         return 0
-    except WorkNotAssigned as error:
-        status(f"Light Miner needs attention · {error}")
-        return 1
     except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SessionControllerBusy, sqlite3.Error,
             subprocess.SubprocessError) as error:
         record_worker_failure(state, error)

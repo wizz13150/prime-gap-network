@@ -1,22 +1,23 @@
 """Schedule compact Gold audits on the same owned engine as the next ticket."""
 
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
+from itertools import chain
 import json
 from random import uniform
+from secrets import token_hex
 from subprocess import SubprocessError
-from threading import Lock
-from time import sleep
+from time import monotonic, sleep, time
 
-from compact_audit_dialogue import dialogue_challenge, job_id
+from compact_audit_dialogue import MAX_PENDING_REPORTS, audit_draw_key, dialogue_challenge, job_id
 from early_gold_count_proof import EarlyGoldCountProof
 from gold_audit_proof import (CountCommitment, EarlyGoldAudit, GoldAudit, GoldReport, MAX_GOLD_SCRIPT_BYTES,
                               receipt_batch, rosette_batch, rosette_claim)
 from horizon_gold_proof import build
-from light_work_client import (LightWorkClient, WorkConnectionError, WorkPlanInactive, WorkReceiptRejected,
-                               WorkServiceUnavailable)
+from light_work_client import (LightWorkClient, WorkAuditPoolUnavailable, WorkConfirmedReportMismatch,
+                               WorkConnectionError, WorkPlanInactive, WorkReceiptRejected, WorkServiceUnavailable)
 from merit_policy import minimum_gap_ratio
 from native_audit_partitions import native_audit_counts, prepare_native_audit
 from pgn_session import atomic_bytes
@@ -45,16 +46,20 @@ class RemoteCompactAudit:
     slot: int
     salts: list | None
     work: dict
+    gateway: tuple[str, int, str]
 
 
 @dataclass(frozen=True)
 class LocalCompactAudit:
     report: tuple
     slot: int
+    expires_at: int | None = None
+    lease_scope: tuple | None = None
 
 
 class CompactAuditHandoff:
-    def __init__(self, cycle, run_jobs, verify, status, observe=None, *, auditors=(), rosette_builder=None):
+    def __init__(self, cycle, run_jobs, verify, status, observe=None, *, auditors=(), rosette_builder=None,
+                 worker_device=""):
         self.cycle, self.client = cycle, cycle.client
         self.run_jobs, self.verify, self.status, self.observe = run_jobs, verify, status, observe
         if auditors and (len(auditors) != 2 or len(set(auditors)) != 2):
@@ -63,10 +68,14 @@ class CompactAuditHandoff:
             _script(auditor)
         self.auditors = tuple(auditors)
         self.rosette_builder = rosette_builder
-        self._files = Lock()
+        self._worker_device = worker_device
+        self._worker_id = None
+        self._files = cycle._report_state_lock
+        self._reply_in_flight = set()
         self._announced = {}
-        self._unacknowledged_answers = OrderedDict()
         self._settled_conflicts = (None, set())
+        self._confirmation_retries = OrderedDict()
+        self._served_local_slots = deque(maxlen=2 * MAX_PENDING_REPORTS)
 
     def _active(self):
         for path in sorted((self.cycle.outbox.root / "compact-audits").glob("*.json")):
@@ -82,29 +91,65 @@ class CompactAuditHandoff:
                 raise ValueError("Active compact audit has a different request path")
             yield path,state,report
 
-    def _inspect(self, head, *, rebind):
+    def _inspect(self, head, *, rebind, cancelled=None, deferred_unstaged=None):
         observed_head, settled_conflicts = self._settled_conflicts
         if observed_head != head:
             settled_conflicts = set()
             self._settled_conflicts = (head, settled_conflicts)
         for path,state,report in self._active():
+            if cancelled is not None and cancelled():
+                return
             if not state.get("staged_parent") or report.request in settled_conflicts:
+                continue
+            observation_key = (head, report.request)
+            with self._files:
+                retry_at = self._confirmation_retries.get(observation_key, 0)
+            if monotonic() < retry_at:
                 continue
             pledge = state.get("early_pledge")
             try:
-                observation = self.client.observe_compact_report(
-                    head, report, early_anchor=pledge["anchor"] if pledge else None)
+                early_anchor = pledge["anchor"] if pledge else None
+                gateway = None
+                if pledge is not None and state.get("early_receipt_head") == head:
+                    observation, gateway = self.client.observe_compact_report(
+                        head, report, early_anchor=early_anchor, include_gateway=True)
+                else:
+                    observation = self.client.observe_compact_report(head, report, early_anchor=early_anchor)
             except WorkServiceUnavailable:
                 raise
-            except WorkConnectionError:
-                if self.client.settled_compact_report(head, report.request, report.owner) is None:
-                    raise
-                # Preserve a superseded local report and recheck after a reorg.
-                settled_conflicts.add(report.request)
+            except WorkConnectionError as observation_error:
+                try:
+                    confirmed = self.client.settled_compact_report(head, report.request, report.owner)
+                except WorkConfirmedReportMismatch:
+                    self._defer_confirmation(observation_key)
+                    continue
+                if confirmed is None:
+                    if not isinstance(observation_error, WorkConfirmedReportMismatch):
+                        raise
+                    self._defer_confirmation(observation_key)
+                else:
+                    # Preserve a superseded local report and recheck after a reorg.
+                    settled_conflicts.add(report.request)
                 continue
             if pledge is not None:
                 if observation.get("confirmed_report") is None:
-                    yield path, state, report, state["early_opening"]
+                    opening = state["early_opening"]
+                    if (gateway is not None and "early_receipt" in observation and observation["early_receipt"] != {
+                            "anchor": opening["anchor"], "report": opening["report"]}
+                            and state.get("early_receipt_head") == head
+                            and state.get("early_receipt_gateway") == list(gateway)):
+                        state = self._clear_missing_early_receipt(path, state)
+                    planned = path, state, report, opening
+                    if (deferred_unstaged is not None
+                            and observation.get("staged_here") is False
+                            and observation.get("inclusion") is None
+                            and observation.get("early_receipt") is None
+                            and state.get("open_audit_offer") is not None):
+                        # A parent-specific miss can still have a valid lease
+                        # from an ancestor. Try that offer after visible work.
+                        deferred_unstaged.append(planned)
+                    else:
+                        yield planned
                     continue
             inclusion = observation.get("inclusion")
             if inclusion is None and observation.get("confirmed_report") is None and rebind:
@@ -241,6 +286,147 @@ class CompactAuditHandoff:
         prepared = self.prepare_audits(cancelled, 1)
         return prepared[0] if prepared else None
 
+    def try_one(self, cancelled, head):
+        if cancelled():
+            return None
+        # Restore the first beta's remote-first acquisition for audit-only work.
+        assignments = self.take_gold_batch(cancelled, 1, None, expected_head=head)
+        if cancelled():
+            return None
+        if assignments:
+            retained = self.cycle.outbox.root / "compact-audits"
+            if next(retained.glob("*.json"), None) is not None:
+                self.prepare_gold_candidates(cancelled, expected_head=head)
+        else:
+            prepared = self.prepare_gold_candidates(cancelled, expected_head=head)
+            if prepared is None or cancelled():
+                return None
+            assignments = self.take_gold_batch(cancelled, 1, prepared, expected_head=head)
+        return assignments[0] if assignments and not cancelled() else None
+
+    def _audit_candidates(self, head, cancelled):
+        local = {}
+        receipt_waiting = False
+        offer_waiting = False
+        attention = False
+        unreachable = set()
+        unstaged = []
+        reports = self._inspect(head, rebind=True, cancelled=cancelled, deferred_unstaged=unstaged)
+        for planned, deferred in chain(((row, False) for row in reports), ((row, True) for row in unstaged)):
+            if deferred and cancelled():
+                break
+            issuer = planned[3].get("challenger")
+            if issuer is not None and issuer in unreachable:
+                offer_waiting = True
+                continue
+            # One report that has to wait must not hide the audits of the others.
+            try:
+                for slot in self._missing_local_slots(planned, head):
+                    local[(planned[2].request, slot)] = LocalCompactAudit(planned, slot)
+            except WorkReceiptRejected:
+                receipt_waiting = True
+            except WorkAuditPoolUnavailable:
+                offer_waiting = True
+            except WorkServiceUnavailable:
+                if issuer is None:
+                    raise
+                unreachable.add(issuer)
+                offer_waiting = True
+            except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError):
+                attention = True
+        if receipt_waiting and not cancelled():
+            self.status("Gold audit receipt waiting for retry")
+        if offer_waiting and not cancelled():
+            self.status("Audit offer waiting for the relay")
+        if attention and not cancelled():
+            self.status("Gold audit needs attention")
+        ranked = sorted(local, key=lambda key: audit_draw_key(head, self.cycle.script, *key))
+        return {key: local[key] for key in ranked[:2 * MAX_PENDING_REPORTS]}
+
+    def _missing_local_slots(self, planned, head):
+        path, state, report, inclusion = planned
+        if state.get("early_pledge") is not None:
+            answers = state.get("early_answers", [None, None])
+            if all(answers):
+                if not self._early_receipt_staged(state, head):
+                    self._share_early(planned, head)
+                return ()
+            self._flush_early_progress(path, state, report, head)
+            offer = self._offer_early
+        else:
+            ready = self._ready(path, inclusion, report)
+            if ready is not None:
+                self._share(head, report.request, ready)
+                return ()
+            answers = self._local_answers(path, inclusion)
+            offer = self._offer
+        if not any(answers) and self._open_audit_slots(planned, head):
+            return ()
+        if self.auditors:
+            offer(planned, head)
+            return ()
+        return tuple(slot for slot, answer in enumerate(answers) if answer is None)
+
+    def prepare_gold_candidates(self, cancelled, *, expected_head=None):
+        try:
+            head = expected_head if expected_head is not None else self.cycle._ready_head()
+            local = self._audit_candidates(head, cancelled)
+            return head, local, list(self._retained_slots(local))
+        except WorkServiceUnavailable:
+            return None
+        except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError):
+            if not cancelled():
+                self.status("Gold audit needs attention")
+            return None
+
+    def take_gold_batch(self, cancelled, limit, prepared, *, expected_head=None):
+        if cancelled():
+            return None
+        # Each issuing relay keeps its own audit pool. Ask every configured relay
+        # and alternate the first one, so that no pool waits behind another.
+        client = self.client
+        gateways = list(dict.fromkeys((client.preferred_gateway, *client._gateways)))
+        turn = self.__dict__.get("_audit_gateway_turn", 0)
+        self._audit_gateway_turn = turn + 1
+        first = turn % len(gateways)
+        local, slots = prepared[1:] if prepared is not None else ({}, [])
+        grants, reserved, attention = [], set(), False
+        for gateway in gateways[first:] + gateways[:first]:
+            if cancelled() or len(grants) >= limit:
+                break
+            try:
+                if gateway != client.preferred_gateway and not client.status(gateway=gateway)["ready"]:
+                    continue
+                head = expected_head if expected_head is not None else self.cycle._ready_head()
+                # A prepared slot is an immutable proposal. The relay checks
+                # ownership, canonical seed and settlement on the take's head
+                # before granting a lease. Moving tips do not invalidate its seed.
+                available, offered = {}, []
+                for slot in slots:
+                    key = slot["request_id"], slot["slot"]
+                    scope = (*key, slot["report_block"], slot["seed_block"])
+                    if scope in self._served_local_slots or key[0] in reserved:
+                        continue
+                    available[key] = replace(local[key], lease_scope=scope)
+                    offered.append(slot)
+                # A retry on the same relay returns the same worker's leases.
+                client._pending_audit_gateway = gateway
+                batch = self._take_many(head, limit - len(grants), available, slots=offered)
+            except WorkServiceUnavailable:
+                continue
+            except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError):
+                attention = True
+                continue
+            finally:
+                client._pending_audit_gateway = None
+            fresh = [(grant.audit.report if isinstance(grant, RemoteCompactAudit) else grant.report[2], grant)
+                     for grant in batch]
+            grants.extend(grant for report, grant in fresh if report.request not in reserved)
+            reserved.update(report.request for report, _ in fresh)
+        if attention and not grants and not cancelled():
+            self.status("Gold audit needs attention")
+        return tuple(grants)
+
     def prepare_audits(self, cancelled, limit):
         """Prefetch distinct local audits while a native ticket is running."""
         idle = 1.0
@@ -248,49 +434,16 @@ class CompactAuditHandoff:
         while not cancelled():
             prepared = []
             try:
-                head = self.cycle._ready_head()
-                remote = self._take(head)
-                if remote is not None:
-                    # The server returns the same outstanding lease until it
-                    # is answered. The other slots can still run owned work.
-                    prepared.append(remote)
-                    if len(prepared) == limit:
-                        return tuple(prepared)
-                for planned in self._inspect(head,rebind=True):
+                if limit == 1:
+                    audit = self.try_one(cancelled, self.cycle._ready_head())
+                    if audit is not None:
+                        prepared.append(audit)
+                else:
+                    prepared_batch = self.prepare_gold_candidates(cancelled)
                     if cancelled():
                         return ()
-                    path,state,report,inclusion = planned
-                    if remote is not None and remote.audit.report.request == report.request:
-                        continue
-                    if state.get("early_pledge") is not None:
-                        if self.auditors:
-                            self._offer_early(planned, head)
-                        elif all(state.get("early_answers", [None, None])):
-                            if state.get("early_receipt_head") != head:
-                                self._share_early(planned, head)
-                        else:
-                            for slot, answer in enumerate(state.get("early_answers", [None, None])):
-                                if answer is None:
-                                    prepared.append(LocalCompactAudit(planned, slot))
-                                    if len(prepared) == limit:
-                                        break
-                        if len(prepared) == limit:
-                            break
-                        continue
-                    ready = self._ready(path,inclusion,report)
-                    if ready is not None:
-                        self._share(head,report.request,ready)
-                    elif self.auditors:
-                        self._offer(planned,head)
-                    else:
-                        answers = self._local_answers(path, inclusion)
-                        for slot, answer in enumerate(answers):
-                            if answer is None:
-                                prepared.append(LocalCompactAudit(planned, slot))
-                                if len(prepared) == limit:
-                                    break
-                        if len(prepared) >= limit:
-                            break
+                    head = prepared_batch[0] if prepared_batch is not None else self.cycle._ready_head()
+                    prepared.extend(self.take_gold_batch(cancelled, limit, prepared_batch, expected_head=head) or ())
                 warned = False
             except WorkServiceUnavailable:
                 pass
@@ -300,24 +453,38 @@ class CompactAuditHandoff:
                     warned = True
             if prepared:
                 return tuple(prepared)
+            lookup = vars(self)
+            lookup["_audit_empty_looks"] = lookup.get("_audit_empty_looks", 0) + 1
             remaining = idle * uniform(0.85,1.15)
             idle = min(60.0,idle*2)
-            while remaining > 0 and not cancelled():
+            # The next ticket is about to start: look again at once.
+            while remaining > 0 and not cancelled() and not lookup.pop("_audit_wanted", False):
                 interval = min(0.25,remaining)
                 sleep(interval)
                 remaining -= interval
         return ()
 
-    def compute(self, planned):
+    def compute(self, planned, *, submit=None):
         try:
+            self._require_live_lease(planned)
             if isinstance(planned,RemoteCompactAudit):
-                self._compute_remote(planned)
+                self._compute_remote(planned, submit=submit)
             else:
-                self._compute(planned)
+                return self._compute(planned, submit=submit)
         except (KeyError,OSError,TypeError,ValueError,WorkConnectionError,SubprocessError):
             self.status("Gold audit calculation could not be retained")
             return False
         return True
+
+    def _retained_local_grant(self, plan):
+        if plan.lease_scope is not None and plan.lease_scope not in self._served_local_slots:
+            self._served_local_slots.append(plan.lease_scope)
+        return True
+
+    @staticmethod
+    def _require_live_lease(plan):
+        if plan.expires_at is not None and time() >= plan.expires_at:
+            raise WorkConnectionError("The compact audit assignment expired")
 
     @staticmethod
     def _audit(report,inclusion):
@@ -345,19 +512,28 @@ class CompactAuditHandoff:
         _,jobs = prepare_native_audit(assignment, centiles=audit.centiles)
         with self.observe(assignment,jobs) if self.observe else nullcontext():
             counts = native_audit_counts(jobs,self.run_jobs(jobs),centiles=audit.centiles)
-        return self.cycle.sign(audit.answer_challenge(slot,actor,tuple(map(str,counts)),salts))
+        answer = self.cycle.sign(audit.answer_challenge(slot,actor,tuple(map(str,counts)),salts))
+        self.cycle.note_completed_computation()
+        return answer
 
-    def _store_receipt(self,path,inclusion,audit,commitment,auditors,signatures):
+    def _store_receipt(self,path,inclusion,audit,commitment,auditors,signatures,*,submit=None):
         receipt = audit.receipt(commitment.open_for(audit),auditors,signatures,inclusion["signature"],
                                 self.verify,self.cycle.sign,position=inclusion["position"],path=inclusion["path"])
         with self._files:
             if not path.is_file():
-                return
+                return False
             atomic_bytes(path.with_suffix(".receipt"),
                          canonical_bytes(dict(scope=self._scope(inclusion),entry=receipt.hex()))+b"\n")
             self._announced.pop(audit.report.request,None)
-        self._share(self.cycle._ready_head(),audit.report.request,receipt)
-        self.status("Gold audit ready for the next block")
+        def deliver():
+            self._share(self.cycle._ready_head(),audit.report.request,receipt)
+            self.status("Gold audit ready for the next block")
+
+        if submit is None:
+            deliver()
+        else:
+            submit(deliver)
+        return True
 
     def _local_answers(self, path, inclusion):
         try:
@@ -370,59 +546,129 @@ class CompactAuditHandoff:
             return answers
         return [None, None]
 
-    def _compute(self, plan):
+    def _compute(self, plan, *, submit=None):
         planned, slot = plan.report, plan.slot
         path,state,report,inclusion = planned
         if state.get("early_pledge") is not None:
-            self._compute_early(plan)
-            return
+            return self._compute_early(plan, submit=submit)
         answers = self._local_answers(path, inclusion)
         if answers[slot] is not None or self._ready(path, inclusion, report) is not None:
-            return
+            return self._retained_local_grant(plan)
         audit,commitment,work = self._local_audit(planned)
         salts = [commitment.salts[i] for i in audit.partitions[slot]]
-        answers[slot] = self._calculate_slot(audit,work,slot,report.owner,salts)
+        answers[slot] = self._calculate_slot(audit,work,slot,report.owner,salts,plan.expires_at)
+        self._require_live_lease(plan)
         partial = path.with_suffix(".partial")
         if all(answers):
             try:
-                self._store_receipt(path,inclusion,audit,commitment,(report.owner,report.owner),answers)
+                if not self._store_receipt(path,inclusion,audit,commitment,(report.owner,report.owner),answers,submit=submit):
+                    return False
             except ValueError:
                 partial.unlink(missing_ok=True)
                 raise
             partial.unlink(missing_ok=True)
         else:
             with self._files:
-                if path.is_file():
-                    atomic_bytes(partial, canonical_bytes(dict(scope=self._scope(inclusion),answers=answers))+b"\n")
+                if not path.is_file():
+                    return False
+                atomic_bytes(partial, canonical_bytes(dict(scope=self._scope(inclusion),answers=answers))+b"\n")
+        return self._retained_local_grant(plan)
 
-    def _compute_early(self, plan):
+    def _compute_early(self, plan, *, submit=None):
         path, _, report, _ = plan.report
         with self._files:
             if not path.is_file():
-                return
+                return False
             state = read_state(path)
+        opening = state.get("early_opening") or {}
+        if plan.lease_scope is not None and (report.request, plan.slot, opening.get("report"),
+                                              opening.get("anchor")) != plan.lease_scope:
+            return False
         answers = state.get("early_answers", [None, None])
         slot = plan.slot
         if answers[slot] is not None:
-            return
+            return self._retained_local_grant(plan)
         audit = EarlyGoldAudit.from_opening(report, state["early_pledge"], state["early_opening"], self.verify)
         _, body = self.cycle._retained_report(state["ticket"], state["report_root"])
         work = dict(ticket=state["ticket"], start=body["computed"]["start"], end=body["computed"]["end"],
                     target_numerator=body["target_numerator"], target_denominator=body["target_denominator"])
-        answer = self._calculate_slot(audit, work, slot, report.owner, None)
+        answer = self._calculate_slot(audit, work, slot, report.owner, None, plan.expires_at)
+        self._require_live_lease(plan)
         with self._files:
             if not path.is_file():
-                return
+                return False
             current = read_state(path)
             if (current["early_pledge"], current["early_opening"]) != (state["early_pledge"], state["early_opening"]):
-                return
+                return False
             answers = current.get("early_answers", [None, None])
             if answers[slot] is None:
                 answers[slot] = answer
                 current["early_answers"] = answers
+                if all(answers):
+                    current.pop("early_progress", None)
+                elif plan.expires_at is not None:
+                    current["early_progress"] = dict(slot=slot, expires_at=plan.expires_at)
                 atomic_bytes(path, canonical_bytes(current) + b"\n")
-        if all(answers):
-            self._share_early((path, current, report, current["early_opening"]), self.cycle._ready_head())
+        self._retained_local_grant(plan)
+        def deliver():
+            if all(answers):
+                self._share_early((path, current, report, current["early_opening"]), self.cycle._ready_head())
+            elif plan.expires_at is not None:
+                try:
+                    self._flush_early_progress(path, current, report, self.cycle._ready_head())
+                except WorkConnectionError:
+                    self.status("Local audit answer retained · awaiting the complete audit")
+
+        if submit is None:
+            deliver()
+        else:
+            submit(deliver)
+        return True
+
+    def _flush_early_progress(self, path, state, report, head):
+        pending = state.get("early_progress")
+        if pending is None:
+            return
+        slot, expires_at = pending["slot"], pending["expires_at"]
+        opening = state["early_opening"]
+        answer = state["early_answers"][slot]
+        if time() < expires_at:
+            progress = dict(actor=self.cycle.script, request_id=report.request, report_block=opening["report"],
+                            seed_block=opening["anchor"], worker=self._lease_worker(), slot=slot,
+                            expires_at=expires_at, answer_hash=sha256(answer.encode("ascii")).hexdigest())
+            signature = self.cycle.sign(dialogue_challenge(report.chain, opening["anchor"], self.cycle.script,
+                                                          "local-reply", progress))
+            try:
+                echoed = self.client.exchange_compact_audit(head, "reply", dict(local=progress, signature=signature))
+            except WorkConnectionError:
+                return
+            if echoed is None:
+                return
+            if echoed.get("staged") is not True or echoed.get("local") != progress:
+                raise WorkConnectionError("Local audit progress acknowledgement differs")
+        with self._files:
+            if not path.is_file():
+                return
+            current = read_state(path)
+            if (current.get("early_progress") == pending and current.get("early_opening") == opening
+                    and current["early_answers"][slot] == answer):
+                del current["early_progress"]
+                atomic_bytes(path, canonical_bytes(current) + b"\n")
+
+    def _early_receipt_staged(self, state, head):
+        # The receipt of an issued ticket always goes to its issuing relay.
+        return (state.get("early_receipt_head") == head
+                and (state.get("early_receipt_gateway") == list(self.client.preferred_gateway)
+                     or (bool(state.get("assigned_ticket")) and state.get("early_receipt_gateway") is not None)))
+
+    def _clear_missing_early_receipt(self, path, state):
+        with self._files:
+            if path.is_file() and read_state(path) == state:
+                state = dict(state)
+                del state["early_receipt_head"]
+                del state["early_receipt_gateway"]
+                atomic_bytes(path, canonical_bytes(state) + b"\n")
+        return state
 
     def _share_early(self, planned, head):
         path, state, report, opening = planned
@@ -434,35 +680,65 @@ class CompactAuditHandoff:
         answers = state.get("early_remote_answers")
         if answers is None:
             answers = [dict(actor=report.owner, signature=signature) for signature in state["early_answers"]]
-        self.client.stage_early_audit(head, report, state["early_ack"], sampled, answers)
+        _, gateway = self.client.stage_early_audit(
+            head, report, state["early_ack"], sampled, answers, include_gateway=True)
         with self._files:
             if path.is_file():
                 current = read_state(path)
                 if (current["early_opening"] == opening and current.get("early_answers") == state.get("early_answers")
                         and current.get("early_remote_answers") == state.get("early_remote_answers")
-                        and current.get("early_receipt_head") == state.get("early_receipt_head")):
+                        and current.get("early_receipt_head") == state.get("early_receipt_head")
+                        and current.get("early_receipt_gateway") == state.get("early_receipt_gateway")):
                     current["early_receipt_head"] = head
+                    current["early_receipt_gateway"] = list(gateway)
                     atomic_bytes(path, canonical_bytes(current) + b"\n")
         self.status("Gold audit ready for the next block")
 
-    def _offer_early(self, planned, head):
+    def _open_audit_slots(self,planned,head):
+        path,state,_,_ = planned
+        offer = self._offer_early if state.get("early_pledge") is not None else self._offer
+        try:
+            offer(planned,head,open_pool=True)
+        except WorkAuditPoolUnavailable:
+            with self._files:
+                current = read_state(path) if path.is_file() else {}
+            if current.get("open_audit_offer") is not None:
+                raise
+            return False
+        return True
+
+    def offer_staged_early_report(self, head, path, state, report, opening):
+        if self.auditors or any(state.get("early_answers", ())):
+            return
+        try:
+            self._open_audit_slots((path, state, report, opening), head)
+        except (WorkConnectionError, OSError, SubprocessError, ValueError, TypeError, KeyError):
+            self.status("Audit offer waiting for the relay")
+
+    def _record_open_offer(self,path,state,job):
+        identity = [job["report_block"],job["seed_block"]]
+        with self._files:
+            if path.is_file():
+                current = read_state(path)
+                if (current.get("report_root") == state.get("report_root") and
+                        current.get("open_audit_offer") != identity):
+                    current["open_audit_offer"] = identity
+                    atomic_bytes(path,canonical_bytes(current)+b"\n")
+
+    def _offer_early(self, planned, head, *, open_pool=False, defer_offer_failure=False):
         path, state, report, opening = planned
-        if state.get("early_receipt_head") == head:
+        if self._early_receipt_staged(state, head):
             return
         if state.get("early_remote_answers") is not None:
             self._share_early(planned, head)
             return
-        _, body = self.cycle._retained_report(state["ticket"], state["report_root"])
-        answers = []
-        for slot, actor in enumerate(self.auditors):
-            job = dict(request_id=report.request, report_block=opening["report"], seed_block=opening["anchor"],
-                       slot=slot, auditor=actor, salts=[], start=body["computed"]["start"],
-                       end=body["computed"]["end"], reassign=True, early=True)
-            signature = self.cycle.sign(dialogue_challenge(report.chain, job["seed_block"], report.owner, "offer", job))
-            result = self.client.exchange_compact_audit(head, "offer", dict(job=job, signature=signature))
-            if result.get("id") != job_id(job):
-                raise WorkConnectionError("Early audit offer was replaced in transit")
-            answers.append(dict(actor=result["auditor"], signature=result["answer"]))
+        try:
+            answers = self._send_early_offers(planned, head, open_pool)
+        except (WorkConnectionError, OSError, SubprocessError, ValueError, TypeError, KeyError):
+            if not defer_offer_failure:
+                raise
+            self.status("Audit offer waiting for the relay")
+            return
         if any(answer["signature"] is None for answer in answers):
             return
         with self._files:
@@ -475,31 +751,146 @@ class CompactAuditHandoff:
             atomic_bytes(path, canonical_bytes(current) + b"\n")
         self._share_early((path, current, report, opening), head)
 
-    def _offer(self,planned,head):
-        path,_,report,inclusion = planned
+    def _send_early_offers(self, planned, head, open_pool):
+        path, state, report, opening = planned
+        _, body = self.cycle._retained_report(state["ticket"], state["report_root"])
+        # Only the relay that issued this ticket knows its report and answers.
+        client, issuer = self.client, opening["challenger"]
+        routes = self.__dict__.setdefault("_offer_routes", {})
+        known_head, gateway, until = routes.get(issuer, (None, None, 0))
+        if known_head != head or monotonic() >= until:
+            try:
+                gateway = client._assigned_work_gateway(head, report)
+            except WorkServiceUnavailable:
+                gateway = None  # A relay that mirrors the report can still accept the offer.
+            routes[issuer] = head, gateway, monotonic() + 30.0
+        answers = []
+        actors = (self.cycle.script,)*2 if open_pool else self.auditors
+        for slot, actor in enumerate(actors):
+            job = dict(request_id=report.request, report_block=opening["report"], seed_block=opening["anchor"],
+                       slot=slot, auditor=actor, salts=[], start=body["computed"]["start"],
+                       end=body["computed"]["end"], reassign=True, early=True)
+            if open_pool:
+                job["open"] = True
+            signature = self.cycle.sign(dialogue_challenge(report.chain, job["seed_block"], report.owner, "offer", job))
+            if gateway is None:
+                result = client.exchange_compact_audit(head, "offer", dict(job=job, signature=signature))
+            else:
+                try:
+                    result = client._exchange_at(gateway, "POST", "/v1/compact-audit-offer", "PGN_LIGHT_COMPACT_AUDIT_V1",
+                                                 dict(job=job, signature=signature, head_hash=head))
+                except WorkServiceUnavailable:
+                    routes.pop(issuer, None)
+                    raise
+                if not result["ready"] or result["head_hash"] != head:
+                    raise WorkConnectionError("Compact audit reply differs from its requested head")
+            if result.get("id") != job_id(job):
+                raise WorkConnectionError("Early audit offer was replaced in transit")
+            if open_pool:
+                self._record_open_offer(path,state,job)
+            answers.append(dict(actor=result["auditor"], signature=result["answer"]))
+        return answers
+
+    def _offer(self,planned,head,*,open_pool=False):
+        path,state,report,inclusion = planned
         audit,commitment,work = self._local_audit(planned)
         answers, actors = [], []
-        for slot,actor in enumerate(self.auditors):
+        nominated = (self.cycle.script,)*2 if open_pool else self.auditors
+        for slot,actor in enumerate(nominated):
             salts = [commitment.salts[i] for i in audit.partitions[slot]]
             job = dict(request_id=report.request,report_block=audit.report_block,seed_block=audit.seed_block,
                        slot=slot,auditor=actor,salts=salts,start=work["start"],end=work["end"],reassign=True)
+            if open_pool:
+                job["open"] = True
             signature = self.cycle.sign(dialogue_challenge(report.chain,audit.seed_block,report.owner,"offer",job))
             response = self.client.exchange_compact_audit(head,"offer",dict(job=job,signature=signature))
             if response.get("id") != job_id(job):
                 raise WorkConnectionError("Compact audit offer was replaced in transit")
+            if open_pool:
+                self._record_open_offer(path,state,job)
             answers.append(response.get("answer"))
             actors.append(response.get("auditor",actor))
         if all(answers):
             self._store_receipt(path,inclusion,audit,commitment,tuple(actors),answers)
 
-    def _take(self,head):
+    def _lease_worker(self):
+        if self._worker_id is None:
+            path = self.cycle.outbox.root / "compact-audit-worker-id"
+            if not path.is_file():
+                try:
+                    atomic_bytes(path,token_hex(32).encode("ascii"),replace=False)
+                except FileExistsError:
+                    pass
+            with path.open("rb") as stream:
+                seed = hash_text(stream.read(65).decode("ascii"))
+            self._worker_id = sha256(canonical_bytes([seed,self._worker_device.lower()])).hexdigest()
+        return self._worker_id
+
+    def _retained_slots(self,local):
+        scopes = {}
+        for (request,slot),planned in local.items():
+            if request not in scopes:
+                _,state,_,inclusion = planned.report
+                early = state.get("early_pledge") is not None
+                block,seed = (inclusion["report"],inclusion["anchor"]) if early else self._scope(inclusion)
+                _,body = self.cycle._retained_report(state["ticket"],state["report_root"])
+                computed = body["computed"]
+                scopes[request] = dict(request_id=request, report_block=block, seed_block=seed,
+                                       start=computed["start"], end=computed["end"], early=early)
+            yield dict(scopes[request],slot=slot)
+
+    def _take_many(self,head,limit,local,*,slots=None):
         actor,chain = self.cycle.script,self.client.genesis
-        lookup = {"actor":actor}
+        if slots is None:
+            slots = list(self._retained_slots(local))
+        lookup = {"actor":actor,"limit":limit,"local":slots,"worker":self._lease_worker()}
+        gateway, paired = self.client.compact_audit_take_target()
+        head = self.client.compact_audit_retry_head(head)
+        if paired:
+            lookup["paired"] = True
         signature = self.cycle.sign(dialogue_challenge(chain,head,actor,"take",lookup))
-        response = self.client.exchange_compact_audit(head,"take",dict(lookup,signature=signature))
-        assignment = response.get("assignment")
-        if assignment is None:
-            return None
+        response, gateway = self.client.exchange_compact_audit(
+            head, "take", dict(lookup, signature=signature), gateway=gateway, include_gateway=True)
+        if response.get("worker") != lookup["worker"]:
+            raise WorkConnectionError("Compact audit batch did not acknowledge this worker")
+        assignments = response.get("assignments")
+        local_keys = response.get("local")
+        if (type(assignments) is not list or type(local_keys) is not list or len(assignments)+len(local_keys) > limit
+                or any(type(choice) is not list or len(choice)!=3 or type(choice[0]) is not str
+                       or type(choice[1]) is not int or tuple(choice[:2]) not in local
+                       or type(choice[2]) is not int or choice[2] <= 0 for choice in local_keys)):
+            raise WorkConnectionError("Compact audit batch differs from the requested limit")
+        decoded = tuple(self._decode_audit_assignment(assignment, gateway) for assignment in assignments)
+        remote_slots = {(item.audit.report.request,item.slot) for item in decoded}
+        selected = {tuple(choice[:2]) for choice in local_keys}
+        if (len(remote_slots)!=len(decoded) or len(selected)!=len(local_keys) or
+                {request for request,_ in remote_slots} & {request for request,_ in selected}):
+            raise WorkConnectionError("Compact audit batch repeated a slot")
+        grants = decoded + tuple(replace(local[(request,slot)],expires_at=deadline)
+                                 for request,slot,deadline in local_keys)
+        if paired and response.get("paired_batch") is not True:
+            raise WorkConnectionError("The relay did not acknowledge a paired audit request")
+        if paired and len(grants) >= 2:
+            local_offers = {(item["request_id"],item["slot"]):item for item in slots}
+            jobs = [assignment["job"] for assignment in assignments]
+            jobs.extend(local_offers[(request,slot)] for request,slot,_ in local_keys)
+            groups = {}
+            for grant,job in zip(grants,jobs,strict=True):
+                scope = job["request_id"],job["report_block"],job["seed_block"]
+                groups.setdefault(scope,[]).append(grant)
+            pairs = [(scope,pair) for scope,pair in groups.items() if {grant.slot for grant in pair} == {0,1}]
+            if len(pairs) != 1 or len(groups) != len(grants)-1:
+                raise WorkConnectionError("The two regular audits must cover the same report")
+            scope,pair = pairs[0]
+            catchup = tuple(grant for key,group in groups.items() if key != scope for grant in group)
+            if any(key != scope and key[0] == scope[0] for key in groups):
+                raise WorkConnectionError("The catch-up audit must cover another report")
+            grants = tuple(sorted(pair,key=lambda grant:grant.slot)) + catchup
+        self.client.confirm_compact_audit_take()
+        return grants
+
+    def _decode_audit_assignment(self, assignment, gateway):
+        actor,chain = self.cycle.script,self.client.genesis
         job,included,work = (assignment[name] for name in ("job","inclusion","work"))
         if (assignment.get("auditor") != actor or (job["auditor"] != actor and job.get("reassign") is not True)
                 or assignment["id"] != job_id(job)
@@ -520,7 +911,7 @@ class CompactAuditHandoff:
                                        assignment["owner_signature"])):
                 raise WorkConnectionError("Early audit assignment differs from the signed report")
             return RemoteCompactAudit(audit, assignment["id"], assignment["lease"], assignment["expires_at"],
-                                      job["slot"], None, work)
+                                      job["slot"], None, work, gateway)
         if (job["report_block"] != included["block"] or job["seed_block"] != included["seed"]["block"]
                 or len(job["salts"]) != included.get("audit_centiles",5)):
             raise WorkConnectionError("Compact audit assignment has a different report or seed")
@@ -530,26 +921,77 @@ class CompactAuditHandoff:
                                    assignment["owner_signature"])):
             raise WorkConnectionError("Compact audit assignment differs from its signed owner and inclusion")
         return RemoteCompactAudit(self._audit(report,included),assignment["id"],assignment["lease"],
-                                  assignment["expires_at"],job["slot"],job["salts"],work)
+                                  assignment["expires_at"],job["slot"],job["salts"],work,gateway)
 
-    def _compute_remote(self, plan):
-        actor = self.cycle.script
+    def _compute_remote(self, plan, *, submit=None):
+        name = f"{hash_text(plan.identity)}-{hash_text(plan.lease)}.json"
+        path = self.cycle.outbox.root / "compact-audit-answers" / name
         with self._files:
-            answer = self._unacknowledged_answers.get(plan.identity)
-        if answer is None:
-            answer = self._calculate_slot(plan.audit,plan.work,plan.slot,actor,plan.salts,plan.expires_at)
+            retained = read_state(path) if path.is_file() else None
+        scope = dict(genesis=self.client.genesis, actor=self.cycle.script, gateway=list(plan.gateway),
+                     seed=plan.audit.seed_block, expires_at=plan.expires_at)
+        if retained is None:
+            answer = self._calculate_slot(plan.audit,plan.work,plan.slot,self.cycle.script,plan.salts,plan.expires_at)
+            payload = dict(id=plan.identity, lease=plan.lease, answer=answer)
+            retained = dict(scope, payload=payload)
             with self._files:
-                self._unacknowledged_answers[plan.identity] = answer
-                self._unacknowledged_answers.move_to_end(plan.identity)
-                if len(self._unacknowledged_answers) > 16:
-                    self._unacknowledged_answers.popitem(last=False)
-        payload = dict(id=plan.identity,lease=plan.lease,answer=answer)
-        signature = self.cycle.sign(dialogue_challenge(self.client.genesis,plan.audit.seed_block,actor,"reply",payload))
-        observed = self.client.exchange_compact_audit(self.cycle._ready_head(),"reply",dict(payload,signature=signature))
-        if observed.get("id") != plan.identity or observed.get("staged") is not True:
-            raise WorkConnectionError("Compact audit answer acknowledgement differs")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_bytes(path, canonical_bytes(retained) + b"\n")
+        elif any(retained.get(key) != value for key, value in scope.items()):
+            raise ValueError("Retained answer belongs to a different audit assignment")
+        if submit is None:
+            self._deliver_remote(path, retained)
+        else:
+            submit(lambda: self._deliver_remote(path, retained))
+
+    def replay_pending_replies(self, stopping):
+        for path in (self.cycle.outbox.root / "compact-audit-answers").glob("*-*.json"):
+            if stopping():
+                return
+            try:
+                retained = read_state(path)
+                self._deliver_remote(path, retained)
+            except FileNotFoundError:
+                continue
+            except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError):
+                self.status("Gold audit answer retained. Waiting to retry delivery.")
+
+    def _deliver_remote(self, path, retained):
+        if (retained["genesis"], retained["actor"]) != (self.client.genesis, self.cycle.script):
+            return
+        if time() >= retained["expires_at"]:
+            return
+        payload = retained["payload"]
+        identity, lease = hash_text(payload["id"]), hash_text(payload["lease"])
+        if path.name != f"{identity}-{lease}.json":
+            raise ValueError("Retained audit answer differs from its lease file")
+        gateway = tuple(retained["gateway"])
         with self._files:
-            self._unacknowledged_answers.pop(plan.identity,None)
+            if path in self._reply_in_flight or not path.is_file() or read_state(path) != retained:
+                return
+            self._reply_in_flight.add(path)
+        try:
+            if "signature" not in payload:
+                signature = self.cycle.sign(dialogue_challenge(self.client.genesis, retained["seed"],
+                                                              self.cycle.script, "reply", payload))
+                payload = dict(payload, signature=signature)
+                retained = dict(retained, payload=payload)
+                with self._files:
+                    atomic_bytes(path, canonical_bytes(retained) + b"\n")
+            status = self.client.status(gateway=gateway)
+            if not status["ready"]:
+                raise WorkServiceUnavailable("The issuing audit gateway is not ready")
+            if time() >= retained["expires_at"]:
+                return
+            observed = self.client.exchange_compact_audit(status["head_hash"], "reply", payload, gateway=gateway)
+            if observed.get("id") != identity or observed.get("staged") is not True:
+                raise WorkConnectionError("Compact audit answer acknowledgement differs")
+            with self._files:
+                if path.is_file() and read_state(path) == retained:
+                    path.unlink()
+        finally:
+            with self._files:
+                self._reply_in_flight.remove(path)
         self.status("Gold audit answer delivered")
 
     def _share(self,head,request,entry):
@@ -566,27 +1008,75 @@ class CompactAuditHandoff:
             self._announced[request] = (digest, gateway)
 
     def prepare_batch(self,head,winner):
+        receipt_waiting = False
         for path,state,report,inclusion in self._inspect(head,rebind=True):
-            if report.request != winner:
-                if state.get("early_pledge") is not None:
-                    if self.auditors:
-                        self._offer_early((path, state, report, inclusion), head)
-                    elif all(state.get("early_answers", [None, None])) and state.get("early_receipt_head") != head:
-                        self._share_early((path, state, report, inclusion), head)
-                    continue
-                receipt = self._ready(path,inclusion,report)
-                if receipt is not None:
-                    self._share(head,report.request,receipt)
+            if report.request == winner:
+                continue
+            try:
+                self._prepare_batch_receipt((path, state, report, inclusion), head)
+            except WorkReceiptRejected:
+                receipt_waiting = True
+        if receipt_waiting:
+            self.status("Gold audit receipt waiting for retry")
 
-    def collect_batch(self,head,winner,max_bytes=MAX_GOLD_SCRIPT_BYTES):
-        gateway = self.client.preferred_gateway
-        receipt = self.client.collect_compact_receipts(head,winner,max_bytes)
-        if self.client.preferred_gateway != gateway:
-            # The first collection may have reached a backup that lacks the
-            # locally retained proofs already acknowledged by the old gateway.
+    def _defer_confirmation(self, key):
+        # A conflicting receipt cannot retire the report or enter a Gold batch.
+        # Retry the same head after a short cooldown and a new head immediately.
+        with self._files:
+            self._confirmation_retries[key] = monotonic() + 2.0
+            self._confirmation_retries.move_to_end(key)
+            if len(self._confirmation_retries) > 16:
+                self._confirmation_retries.popitem(last=False)
+        self.status("Gold audit confirmation differs. Retained report waiting for retry.")
+
+    def _prepare_batch_receipt(self, planned, head):
+        path, state, report, inclusion = planned
+        if state.get("early_pledge") is not None:
+            answers = state.get("early_answers", ())
+            if state.get("open_audit_offer") is not None or (not self.auditors and not any(answers)):
+                self._offer_early(planned, head, open_pool=True, defer_offer_failure=True)
+            elif self.auditors:
+                self._offer_early(planned, head)
+            elif len(answers) == 2 and all(answers) and not self._early_receipt_staged(state, head):
+                self._share_early(planned, head)
+            return
+        receipt = self._ready(path, inclusion, report)
+        if receipt is not None:
+            self._share(head, report.request, receipt)
+        elif state.get("open_audit_offer") is not None:
+            self._poll_open_audit(planned, head)
+
+    def _poll_open_audit(self,planned,head):
+        try:
+            self._open_audit_slots(planned,head)
+        except WorkAuditPoolUnavailable:
+            # Keep the signed pool offer and its pending report on failover.
+            # A legacy gateway cannot acknowledge a shared slot.
+            return
+
+    def collect_batch(self, head, winner, max_bytes=MAX_GOLD_SCRIPT_BYTES):
+        prepared_on = self.client.preferred_gateway
+        visited = set()
+        while True:
+            receipt, gateway = self.client.collect_compact_receipts(head, winner, max_bytes, include_gateway=True)
+            if gateway == prepared_on and self._early_receipts_on(head, winner, gateway):
+                return receipt
+            if gateway in visited:
+                if gateway == prepared_on:
+                    self.status("Gold audit receipt waiting for retry on the serving relay")
+                    return receipt
+                raise WorkServiceUnavailable("Audit relays changed during receipt collection")
+            visited.add(gateway)
+            # A change between reports can split a batch even if collection
+            # stays on the relay that received the last proof.
             self.prepare_batch(head,winner)
-            receipt = self.client.collect_compact_receipts(head,winner,max_bytes)
-        return receipt
+            prepared_on = self.client.preferred_gateway
+
+    def _early_receipts_on(self, head, winner, gateway):
+        with self._files:
+            return all(state.get("early_receipt_gateway") == list(gateway)
+                       for _, state, report in self._active()
+                       if report.request != winner and state.get("early_receipt_head") == head)
 
     def ready_batch(self,head,winner,max_bytes=MAX_GOLD_SCRIPT_BYTES):
         self.prepare_batch(head,winner)

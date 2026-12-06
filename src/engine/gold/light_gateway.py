@@ -4,6 +4,8 @@ from base64 import b64decode, b64encode
 from binascii import Error as Base64Error
 import re
 
+from horizon_core_rpc import CoreRpcError
+
 
 MAX_REQUEST_IDS = 8
 SUPPORTED_CORE_READS = frozenset({
@@ -42,12 +44,20 @@ class HeadChanged(CoreObservationError):
     """The request must be retried against an explicitly refreshed head."""
 
 
+class RoundAlreadyAudited(CoreObservationError):
+    """The authenticated miner's archived round is audited on the requested head."""
+
+
 class ActorOrRoundNotAssigned(CoreObservationError):
     """Core rejected this actor or round against the verified Gold plan."""
 
 
 class TicketPlanInactive(CoreObservationError):
     """Core rejected the plan at the exact requested head."""
+
+
+class TicketAssignmentRejected(CoreObservationError):
+    """Core definitively rejected the supplied Gold assignment proof."""
 
 
 def _validate_signature(signature):
@@ -205,6 +215,10 @@ class LightGateway:
             if (method == "pgnpreviewticketlane" and getattr(exc, "code", None) == -25
                     and str(exc) == "Ticket plan is no longer active at this tip"):
                 raise TicketPlanInactive() from None
+            if (method == "pgnpreviewticketlane" and isinstance(exc, CoreRpcError)
+                    and exc.code == -25 and args and len(args) > 13 and args[13] is not None
+                    and str(exc) in ("Ticket assignment signature rejected", "Ticket assignment epoch rejected")):
+                raise TicketAssignmentRejected() from None
             if (method == "pgnpreviewticketlane" and getattr(exc, "code", None) == -25
                     and str(exc) == "Expected ready chain tip is unavailable"
                     and args and len(args) > 10 and args[10] is not None

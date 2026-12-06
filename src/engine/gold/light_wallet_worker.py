@@ -54,7 +54,8 @@ class Wallet:
     def local(self, operation, argument, data=b""):
         try:
             return subprocess.run([self.signer, operation, argument], input=data, capture_output=True,
-                                  check=True, timeout=15).stdout.decode("ascii").strip()
+                                  check=True, timeout=15,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.decode("ascii").strip()
         except (OSError, UnicodeError, subprocess.SubprocessError) as error:
             raise WalletError("The local wallet provider rejected the operation.") from error
 
@@ -68,6 +69,17 @@ class Wallet:
         if not address.startswith("tpgn1") or not SCRIPT.fullmatch(script):
             raise WalletError("The protected testnet wallet could not be verified.")
         return {"address": address, "script": script}
+
+    def sign_work(self, script, challenge):
+        if not SCRIPT.fullmatch(script) or "\n" in challenge or "\r" in challenge:
+            raise ValueError("Invalid protected Work signing scope.")
+        try:
+            signature = self.local("--sign", self.vault, f"{script}\n{challenge}\n".encode("ascii"))
+        except WalletError as error:
+            raise RuntimeError("The local key provider could not sign Work.") from error
+        if not re.fullmatch(r"[A-Za-z0-9+/]{1,2048}={0,2}", signature):
+            raise ValueError("The local key provider returned an invalid Work signature.")
+        return signature
 
     def client(self):
         if "PGN_HORIZON_LIGHT_CA" in os.environ:

@@ -96,8 +96,12 @@ def scoped_audit_challenge(genesis, identity, parent, signer):
     return CHALLENGE_TAG + ":" + _tagged_hash(CHALLENGE_TAG, payload)
 
 
-def early_ticket_challenge(genesis, plan, round_index, head, actor):
-    identity = _tagged_hash("PGN/GOLD/EARLY-TICKET/1", _id(plan) + struct.pack("<I", round_index))
+def early_ticket_challenge(genesis, plan, round_index, head, actor, issuer=None):
+    fields = _id(plan) + struct.pack("<I", round_index)
+    if issuer is None:
+        identity = _tagged_hash("PGN/GOLD/EARLY-TICKET/1", fields)
+    else:
+        identity = _tagged_hash("PGN/GOLD/EARLY-TICKET/2", fields + _script(issuer))
     return scoped_audit_challenge(genesis, identity, head, actor)
 
 

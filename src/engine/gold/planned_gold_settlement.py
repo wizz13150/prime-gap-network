@@ -1,9 +1,8 @@
 """Prepare and admit scoped Gold blocks through the native Core RPC."""
 
 from contextlib import closing
+from compact_audit_relay import AUDIT_LEASE_SECONDS
 from hashlib import sha256
-import logging
-from pathlib import Path
 import json
 import sqlite3
 import struct
@@ -15,7 +14,8 @@ from compact_gold_rosettes import CompactGoldRosettes
 from gold_audit_dialogue import serialize
 from gold_audit_proof import (ASSIGNED_CLAIM_TAG, CLAIM_TAG, GoldReport, MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES, RECEIPT_TAG,
                               publication_receipt_budget)
-from gold_publication import MAX_PROOF_HEX, pushed_payload
+from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, pushed_payload,
+                              validate_gold_candidate)
 from horizon_gold_proof import canonical_hex, push
 from light_gateway import CoreObservationError, HeadChanged, InvalidScope, _hash, _validate_signature, _wire
 from ticket_intent import _id
@@ -75,19 +75,32 @@ class RecentGoldReports:
                           ON compact_gold_recent_reports(genesis,received)""")
             db.execute("INSERT OR IGNORE INTO compact_gold_observation_start VALUES (?,?)",
                        (genesis, int(clock())))
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_report_display_times (
+                genesis TEXT NOT NULL, request_id TEXT NOT NULL, actor TEXT NOT NULL, report_root TEXT NOT NULL,
+                received INTEGER NOT NULL, audit_deadline INTEGER,
+                PRIMARY KEY(genesis,request_id,actor,report_root)) WITHOUT ROWID""")
             self._prune(db, int(clock()))
 
     def _prune(self, db, now):
         db.execute("DELETE FROM compact_gold_recent_reports WHERE genesis=? AND received<=?",
                    (self.genesis, now - self.window_seconds))
 
-    def record(self, db, request, positions, actor):
+    def record(self, db, request, positions, actor, *, report_root=None, early=False):
         # Commit the observed work together with the signed report. Two
         # gateways on the same Core can neither lose it at restart nor count it twice.
         now = int(self.clock())
         self._prune(db, now)
         db.execute("INSERT INTO compact_gold_recent_reports VALUES (?,?,?,?,?)",
                    (self.genesis, request, actor, now, str(positions)))
+        if report_root is not None:
+            key = self.genesis, request, actor, report_root
+            row = (db.execute("""SELECT audit_deadline FROM challenges
+                    WHERE chain=? AND request=? AND owner=? AND report=?""", key).fetchone() if early else None)
+            deadline = row[0] if row and type(row[0]) is int and row[0] > AUDIT_LEASE_SECONDS else None
+            received = deadline - AUDIT_LEASE_SECONDS if deadline is not None else now
+            db.execute("""INSERT OR IGNORE INTO compact_gold_report_display_times
+                        (genesis,request_id,actor,report_root,received,audit_deadline) VALUES (?,?,?,?,?,?)""",
+                       (*key, received, deadline))
 
     def snapshot(self):
         now = int(self.clock())
@@ -205,7 +218,8 @@ class PlannedGoldSettlement:
                                (*key,*immutable,parent,signature))
                     if claim.assigned_ticket is not None:
                         db.execute("INSERT INTO compact_gold_assignments VALUES (?,?,?)", (*key,claim.assigned_ticket))
-                    self.recent_reports.record(db, claim.request, int(work["end"]) - int(work["start"]), actor)
+                    self.recent_reports.record(db, claim.request, int(work["end"]) - int(work["start"]), actor,
+                                               report_root=claim.identity[::-1].hex(), early=early)
                 elif not confirmed:
                     db.execute("""UPDATE compact_gold_reports SET parent=?,signature=?
                                   WHERE genesis=? AND request_id=? AND parent<>?""",
@@ -223,7 +237,7 @@ class PlannedGoldSettlement:
         return result
 
     def prepare(self, payload):
-        if type(payload) is dict and "claim" in payload:
+        if type(payload) is dict and ("claim" in payload or "gold_candidate" in payload):
             if not self.gateway.archive_free_gold:
                 raise InvalidScope("This gateway does not accept compact Gold claims")
             return self.prepare_compact(payload)
@@ -268,21 +282,41 @@ class PlannedGoldSettlement:
 
     def prepare_compact(self, payload):
         identities = {"head_hash", "request_id", "commitment", "scientific_root"}
-        if set(payload) != identities | {"claim"} or any(not _hash(payload[key]) for key in identities):
+        candidate = payload.get("gold_candidate")
+        fields = identities | (set(payload) & {"gold_candidate", "claim"})
+        if set(payload) != fields or any(not _hash(payload[key]) for key in identities):
             raise InvalidScope("Expected a scoped and signed compact Gold report")
+        if "gold_candidate" in payload:
+            try:
+                validate_gold_candidate(candidate)
+            except ValueError as error:
+                raise InvalidScope(str(error)) from None
         parent, request, root, scientific_root = (payload[key] for key in
                                                   ("head_hash", "request_id", "commitment", "scientific_root"))
-        claim = _compact_claim(payload, request)
         g = self.gateway
         head = g._ready_head(parent, "compact Gold work")
-        self.batches.require((g.genesis,parent,request), root)
-        work = g._call("getpgnscientificwork", [request, scientific_root, None, claim, root])
+        if "claim" in payload:
+            claim = _compact_claim(payload, request)
+            self.batches.require((g.genesis,parent,request), root)
+            parameters = [request, scientific_root, None, claim, root]
+        else:
+            if candidate is None or root != scientific_root:
+                raise InvalidScope("A follow-up Gold requires the original audited commitment")
+            parameters = [request, scientific_root, None, None, None]
+        if candidate is not None:
+            parameters.append(candidate)
+        work = g._call("getpgnscientificwork", parameters)
         _wire(type(work) is dict and work.get("schema") == "PGN_NATIVE_SCIENTIFIC_WORK1"
               and work.get("parent") == parent and work.get("request_id") == request
               and work.get("genesis") == g.genesis and work.get("accepted") is False
               and work.get("report_root") == scientific_root
+              and work.get("gold_candidate") == candidate
               and work.get("height") == head["head_height"] + 1, "native compact Gold work")
         g._ready_head(parent, "compact Gold work")
+        if "claimed_gold_block" in work:
+            _wire(candidate is not None and _hash(work["claimed_gold_block"]), "active-chain Gold claim")
+            return {"schema": "PGN_LIGHT_GOLD_WORK_V1", **head, "commitment": root, "work": work,
+                    "settlement_count": 0}
         try:
             with closing(sqlite3.connect(self.database)) as db, db:
                 db.execute("""INSERT OR IGNORE INTO genesis_gold_publications (genesis,request_id,parent,root)
@@ -292,55 +326,71 @@ class PlannedGoldSettlement:
         return {"schema": "PGN_LIGHT_GOLD_WORK_V1", **head, "commitment": root, "work": work,
                 "settlement_count": 0}
 
-    def _gold_template(self, parent, parameters):
-        """Attach only the locally approved payment for this exact Gold parent."""
-        gateway = self.gateway
-        payment_file = Path(self.database).with_name("certified-audit-payment.json")
-        try:
-            with payment_file.open("rb") as stream:
-                raw = stream.read(1024 * 1024 + 1)
-            if len(raw) > 1024 * 1024:
-                raise ValueError("Audit payment exceeds the local input limit")
-            record = json.loads(raw)
-            if type(record) is not dict or set(record) != {"genesis", "parent", "payout"}:
-                raise ValueError("Invalid local audit payment envelope")
-            if record["genesis"] == gateway.genesis and record["parent"] == parent:
-                payout = record["payout"]
-                if type(payout) is not dict or set(payout) != {"authorization", "payments"}:
-                    raise ValueError("Invalid native audit payment")
-                # Core checks the native payment commitment, quorum, reserve and cursor.
-                with_payout = list(parameters)
-                with_payout.extend([None] * (12 - len(with_payout)))
-                with_payout[11] = payout
-                try:
-                    return gateway._call("getpgnscientifictemplate", with_payout)
-                except CoreObservationError:
-                    gateway._ready_head(parent, "Gold publication")
-                    logging.warning("Core could not include the local audit payment at %s", parent)
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError, RecursionError):
-            logging.warning("Could not read the local audit payment at %s", parent)
-        return gateway._call("getpgnscientifictemplate", parameters)
-
     def submit(self, payload):
+        def _gold_template(parent, parameters):
+            """Attach only the locally approved payment for this exact Gold parent."""
+            import logging
+            from pathlib import Path
+
+            gateway = self.gateway
+            payment_file = Path(self.database).with_name("certified-audit-payment.json")
+            try:
+                with payment_file.open("rb") as stream:
+                    raw = stream.read(1024 * 1024 + 1)
+                if len(raw) > 1024 * 1024:
+                    raise ValueError("Audit payment exceeds the local input limit")
+                record = json.loads(raw)
+                if type(record) is not dict or set(record) != {"genesis", "parent", "payout"}:
+                    raise ValueError("Invalid local audit payment envelope")
+                if record["genesis"] == gateway.genesis and record["parent"] == parent:
+                    payout = record["payout"]
+                    if type(payout) is not dict or set(payout) != {"authorization", "payments"}:
+                        raise ValueError("Invalid native audit payment")
+                    # Core checks the native payment commitment, quorum, reserve and cursor.
+                    with_payout = list(parameters)
+                    with_payout.extend([None] * (12 - len(with_payout)))
+                    with_payout[11] = payout
+                    try:
+                        return gateway._call("getpgnscientifictemplate", with_payout)
+                    except CoreObservationError:
+                        gateway._ready_head(parent, "Gold publication")
+                        logging.warning("Core could not include the local audit payment at %s", parent)
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, RecursionError):
+                logging.warning("Could not read the local audit payment at %s", parent)
+            return gateway._call("getpgnscientifictemplate", parameters)
+
         names = {"head_hash", "request_id", "commitment", "proof"}
         compact = type(payload) is dict and "claim" in payload
-        if compact != self.gateway.archive_free_gold:
-            raise InvalidScope("Wrong Gold proof format for the selected network")
         allowed = names | {"claim", "audit_receipts"} if compact else names
-        if (type(payload) is not dict or set(payload) != allowed
+        legacy = type(payload) is dict and payload.get("legacy_followup") is True
+        if legacy and not compact:
+            allowed = allowed | {"legacy_followup"}
+        header_time = payload.get("header_time") if type(payload) is dict else None
+        if type(payload) is dict and "header_time" in payload and (
+                type(header_time) is not int or not 0 < header_time < 1 << 63):
+            raise InvalidScope("Expected the candidate time of a compact Gold claim")
+        if (type(payload) is not dict or set(payload) - {"header_time"} != allowed
                 or any(not _hash(payload[key]) for key in names - {"proof"})
                 or type(payload["proof"]) is not str or not 0 < len(payload["proof"]) <= MAX_PROOF_HEX):
             raise InvalidScope("Expected a bounded scoped signed Gold proof")
         request, parent, root, proof = (payload[k] for k in ("request_id", "head_hash", "commitment", "proof"))
         try:
             raw = canonical_hex(proof)
-            if not pushed_payload(raw, b"PGNPROOF-UNAPPROVED-1").startswith(b"PGN/SCIENCE-BLOCK/1\0" + _id(request)):
+            envelope = pushed_payload(raw, b"PGNPROOF-UNAPPROVED-1")
+            individual = envelope.startswith(AUDITED_GOLD_BLOCK + _id(request))
+            if not individual and not envelope.startswith(SCIENCE_BLOCK + _id(request)):
                 raise ValueError("Gold proof covers a different report")
         except ValueError:
             raise InvalidScope("Expected a native proof for the reserved Gold report") from None
         g = self.gateway
+        followup = (individual or legacy) and not compact and g.archive_free_gold
+        domain = SCIENCE_BLOCK if legacy else AUDITED_GOLD_BLOCK
+        if ((compact or followup) != g.archive_free_gold or (individual and not g.archive_free_gold)
+                or (header_time is not None and not (compact or followup))
+                or (followup and not envelope.startswith(domain + _id(request) + canonical_hex(root, 32)))):
+            raise InvalidScope("Wrong Gold proof format for the selected network and report")
         claim = audits = None
         if compact:
             claim = _compact_claim(payload, request)
@@ -348,9 +398,10 @@ class PlannedGoldSettlement:
             audits = payload["audit_receipts"]
             if audits is not None:
                 _compact_envelope(audits, RECEIPT_TAG, 2 * MAX_GOLD_SCRIPT_BYTES)
+        time_field = struct.pack("<q", header_time) if header_time is not None else b""
         digest = (sha256(serialize(raw) + serialize(bytes.fromhex(claim)) +
-                         serialize(bytes.fromhex(audits) if audits else b"")).hexdigest()
-                  if compact else sha256(raw).hexdigest())
+                         serialize(bytes.fromhex(audits) if audits else b"") + time_field).hexdigest()
+                  if compact else sha256(raw + time_field).hexdigest())
         key = g.genesis, request, parent, root
         read = """SELECT proof_hash,candidate_hash,candidate_block,candidate_height,report_batch FROM genesis_gold_publications
                   WHERE genesis=? AND request_id=? AND parent=? AND root=?"""
@@ -361,7 +412,7 @@ class PlannedGoldSettlement:
                 raise InvalidScope("Unknown prepared Gold publication")
             if stored[0] is not None and stored[0] != digest:
                 raise InvalidScope("Gold publication already holds a different proof")
-            retry_after_reorg = (compact and stored[0] is not None and stored[2] is None
+            retry_after_reorg = ((compact or followup) and stored[0] is not None and stored[2] is None
                                  and g._head()["head_hash"] == parent)
             if stored[0] is None or retry_after_reorg:
                 head = g._ready_head(parent, "Gold publication")
@@ -402,11 +453,16 @@ class PlannedGoldSettlement:
                         if witness is not None:
                             parameters.extend([None] * (10 - len(parameters)))
                             parameters.append(witness)
+                elif followup:
+                    parameters = [proof]
                 elif stored[4] is not None:
                     parameters = [proof, root, None, json.loads(stored[4])["commitment"]]
                 else:
                     parameters = [proof, root]
-                template = (self._gold_template(parent, parameters) if compact else
+                if header_time is not None:
+                    parameters.extend([None] * (12 - len(parameters)))
+                    parameters.append(header_time)
+                template = (_gold_template(parent, parameters) if (compact or followup) else
                             g._call("getpgnscientifictemplate", parameters))
                 _wire(type(template) is dict and template.get("work_verified") is True
                       and template.get("accepted") is False and template.get("parent") == parent
@@ -436,11 +492,12 @@ class PlannedGoldSettlement:
                 if decision is not None:
                     raise InvalidScope("Core refused the signed Gold candidate")
                 raise CoreObservationError("Gold inclusion is still unconfirmed")
-        if compact:
+        if compact or followup:
             # Leave only the receipt identifiers for idempotent retries.
             try:
                 with closing(sqlite3.connect(self.database)) as db, db:
-                    self.batches.accept(db,(g.genesis,parent,request),root,block_hash,height)
+                    if compact:
+                        self.batches.accept(db,(g.genesis,parent,request),root,block_hash,height)
                     db.execute("""UPDATE genesis_gold_publications SET candidate_block=NULL
                                   WHERE genesis=? AND request_id=? AND parent=? AND root=?""", key)
             except sqlite3.Error as error:

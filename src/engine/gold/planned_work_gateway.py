@@ -2,28 +2,38 @@
 
 from base64 import b64decode
 from contextlib import closing
+from functools import lru_cache
 from hashlib import sha256
 import sqlite3
 import struct
 from threading import Lock
 from time import monotonic
 
-from compact_audit_relay import CompactAuditRelay
+from compact_audit_relay import AUDIT_LEASE_SECONDS, CompactAuditRelay
 from genesis_audit_queue import GenesisAuditQueue
 from gold_audit_proof import EarlyAuditScope, MAX_GOLD_CLAIM_HEX
 from gold_plan_approvals import GoldPlanApprovals
-from gold_ticket_plan import GoldTicketPlan
+from gold_publication import validate_gold_publication_quote
+from gold_ticket_plan import GoldTicketPlan, read_compact
 from horizon_gold_proof import canonical_hex, compact
+from lease_epoch import LeaseEpoch
 from light_gateway import (DECIMAL, SCRIPT, CoreObservationError, HeadChanged, InvalidScope,
                            LightGateway, _hash, _uint, _validate_signature, _wire)
 from planned_gold_settlement import PlannedGoldSettlement
 from ticket_intent import _id, _script, early_ticket_challenge, genesis_audit_seed
 
 
+PUBLICATION_QUOTE_FIELDS = {
+    "publication_target_numerator": "target_numerator",
+    "publication_target_denominator": "target_denominator",
+    "publication_header_time": "header_time",
+}
+
+
 class PlannedWorkGateway(LightGateway):
     def __init__(self, rpc, expected_genesis, *, report_database=None, atomic_reads=True, initial_plan=None,
                  approved_report_batch=None, archive_free_gold=False, plan_renewal=False, rosettes=False,
-                 early_audit_challenges=None, plan_signer=None, ticket_assignments=None):
+                 early_audit_challenges=None, plan_signer=None, ticket_assignments=None, publication_quotes=False):
         if initial_plan is not None and (not isinstance(initial_plan, str) or not initial_plan or
                 len(initial_plan) > 8192 or bytes.fromhex(initial_plan).hex() != initial_plan):
             raise ValueError("Expected a bounded canonical genesis lane witness")
@@ -37,6 +47,8 @@ class PlannedWorkGateway(LightGateway):
             raise ValueError("Early audit challenges require a block-only Gold gateway")
         if ticket_assignments is not None and early_audit_challenges is None:
             raise ValueError("Open ticket assignments need the existing early audit authority")
+        if publication_quotes and not (archive_free_gold and atomic_reads):
+            raise ValueError("Publication quotes require atomic Gold reads")
         super().__init__(rpc, expected_genesis, genesis_work=archive_free_gold or initial_plan is not None)
         self.report_database = report_database
         self.atomic_reads = atomic_reads
@@ -44,6 +56,7 @@ class PlannedWorkGateway(LightGateway):
         self.archive_free_gold = archive_free_gold
         self.early_audit_challenges = early_audit_challenges
         self.ticket_assignments = ticket_assignments
+        self.publication_quotes = publication_quotes
         self.audit_queue = (GenesisAuditQueue(report_database, self.genesis, initial_plan, self._call)
                             if not archive_free_gold and initial_plan is not None and report_database is not None else None)
         if approved_report_batch is not None and self.audit_queue is None:
@@ -69,6 +82,10 @@ class PlannedWorkGateway(LightGateway):
         status = {**super().status(), "gateway_audit_backlog": self.archive_free_gold or self.audit_queue is not None}
         if self.archive_free_gold:
             status["archive_free_gold"] = True
+            status["gold_work_head_view"] = True
+            status["compact_audit_worker_leases"] = True
+            status["compact_audit_paired_batches"] = True
+            status["compact_local_audit_progress"] = True
             if self.early_audit_challenges is not None:
                 status["early_gold_audits"] = True
             if status["ready"]:
@@ -77,11 +94,18 @@ class PlannedWorkGateway(LightGateway):
                 status["ticket_plan_rounds"] = plan.rounds
                 status["ticket_work_rounds"] = self.gold_ticket_round_limit_at(status)
                 status["gold_audit_centiles"] = self.gold_audit_centiles_at(status)
+                if self.gold_followups_at(status):
+                    status["gold_followups"] = True
                 if self.plan_approvals is not None:
                     status["gold_plan_renewal"] = True
                 if self.gold_settlement.rosettes is not None:
                     status["gold_rosettes"] = True
         return status
+
+    def expire_due_reports(self):
+        head = self._ready_head(None, "audit deadline maintenance")
+        plan, _ = self.gold_plan_at(head)
+        self.ticket_assignments.expire_audits(self, head, plan["anchor"])
 
     def gold_plan_at(self, head):
         tip = head["head_hash"]
@@ -98,19 +122,29 @@ class PlannedWorkGateway(LightGateway):
                           "active Gold ticket plan")
                     try:
                         verified_plan = GoldTicketPlan.from_hex(plan.get("plan"))
+                        lease_epoch = LeaseEpoch.from_core(plan, self.genesis)
                     except ValueError as error:
-                        raise CoreObservationError("Invalid Gold ticket plan structure") from error
+                        raise CoreObservationError("Invalid Gold ticket plan or Work epoch") from error
                     centiles = plan.get("audit_centiles",5)
                     _wire(type(centiles) is int and centiles in (4,5), "active Gold audit profile")
                     recovery = plan.get("audit_anchor_recovery",False)
                     _wire(type(recovery) is bool, "Gold audit anchor recovery capability")
+                    followups = plan.get("gold_followups", False)
+                    _wire(type(followups) is bool, "Audited Gold follow-up capability")
                     work_rounds = plan.get("work_rounds", verified_plan.rounds)
                     _wire(type(work_rounds) is int and verified_plan.rounds <= work_rounds < 2**32,
                           "active Gold ticket reserve limit")
                     cached = (tip, {"anchor": plan["anchor"], "anchor_height": plan["anchor_height"]},
-                              verified_plan, centiles, recovery, work_rounds)
+                              verified_plan, centiles, recovery, work_rounds, followups, lease_epoch)
                     self._gold_plan_cache = cached
         return cached[1], cached[2]
+
+    def gold_lease_epoch_at(self, head):
+        self.gold_plan_at(head)
+        cached = self._gold_plan_cache
+        if cached is None or cached[0] != head["head_hash"]:
+            raise HeadChanged("The Work epoch changed while reading the Gold plan")
+        return cached[7]
 
     def gold_audit_centiles_at(self, head):
         self.gold_plan_at(head)
@@ -118,6 +152,13 @@ class PlannedWorkGateway(LightGateway):
         if cached is None or cached[0] != head["head_hash"]:
             raise HeadChanged("Gold audit profile changed while reading the plan")
         return cached[3]
+
+    def gold_followups_at(self, head):
+        self.gold_plan_at(head)
+        cached = self._gold_plan_cache
+        if cached is None or cached[0] != head["head_hash"]:
+            raise HeadChanged("Gold follow-up capability changed while reading the plan")
+        return cached[6]
 
     def gold_audit_anchor_recovery_at(self, head):
         self.gold_plan_at(head)
@@ -157,7 +198,7 @@ class PlannedWorkGateway(LightGateway):
 
     def _audit_backlog_at(self, head):
         if self.early_audit_challenges is not None:
-            return self.gold_settlement.batches.backlog_snapshot(head)
+            return self._live_audit_sample(head)[1]
         tip = head["head_hash"]
         cache = self._backlog_cache
         snapshot = cache[2] if cache is not None and cache[0] == tip else None
@@ -239,18 +280,25 @@ class PlannedWorkGateway(LightGateway):
                                 payload["owner"], payload["challenger"])
         head = self._ready_head(None, "early audit replica")
         registry = self.ticket_assignments
-        bind = None
+        requeued = False
         if "ticket" in payload:
             if registry is None:
                 raise InvalidScope("Signed ticket replication is unavailable")
             ticket = payload["ticket"]
             deadline = registry.verify_replica(self, head, scope, ticket)
-            bind = lambda db: registry.retain_replica(db, scope, ticket, deadline)
         elif not broker.authorize(scope, head) and not (
                 "report" in payload and registry is not None
                 and registry.assigned_owner(scope, for_attestation=True)
                 and registry.issuer.authorize(scope, head, assigned=True)):
             raise InvalidScope("Early audit replica is outside the accepted ticket plan")
+
+        def bind(db):
+            nonlocal requeued
+            if registry is not None:
+                registry.require_live_challenge(db, scope, payload["nonce"])
+                if "ticket" in payload:
+                    requeued = registry.retain_replica(db, scope, ticket, deadline, self, head)
+
         verify_owner = lambda signature, challenge: broker.verify(scope.owner, signature, challenge)
         verify_issuer = lambda signature, challenge: broker.verify(scope.challenger, signature, challenge)
         try:
@@ -263,9 +311,11 @@ class PlannedWorkGateway(LightGateway):
                 _validate_signature(payload["owner_signature"])
                 _validate_signature(payload["attestation"])
                 broker.store.retain_replica(scope, payload["nonce"], payload["report"], payload["owner_signature"],
-                                            payload["attestation"], verify_owner, verify_issuer)
+                                            payload["attestation"], verify_owner, verify_issuer, bind=bind)
         except (ValueError, sqlite3.Error) as error:
             raise InvalidScope("Early audit replica conflicts with its signed scope") from error
+        if requeued:
+            self.gold_settlement.batches.early_reports_changed()
         return {"schema": "PGN_EARLY_AUDIT_REPLICA_V1", **head, "request_id": scope.request, "retained": True}
 
     def compact_audit_take(self, payload):
@@ -447,6 +497,15 @@ class PlannedWorkGateway(LightGateway):
         return {"schema": "PGN_LIGHT_NETWORK_METRICS_V1", **head, "metrics": metrics}
 
     def work_view(self, payload):
+        if type(payload) is dict and payload.get("kind") == "head":
+            if not self.archive_free_gold or payload.keys() != {"kind", "head_hash"} or not _hash(payload["head_hash"]):
+                raise InvalidScope("Expected an exact Gold Work head")
+            head = self._head()
+            if head["head_hash"] != payload["head_hash"]:
+                raise HeadChanged("Expected Gold Work head is no longer current")
+            if not head["ready"]:
+                raise CoreObservationError("Core is not ready for Gold Work handoff")
+            return {"schema": "PGN_LIGHT_WORK_VIEW_V1", "kind": "head", **head}
         fields = {"head_hash", "kind", "offset", "limit"}
         if (type(payload) is not dict or not fields.issubset(payload)
                 or payload.keys() - fields - {"request_id"}
@@ -464,9 +523,10 @@ class PlannedWorkGateway(LightGateway):
             request_id = payload.get("request_id")
             _, pending = self.gold_settlement.batches.pending_work(
                 head, newest_first=True)
-            # A report still awaiting audits belongs ahead of completed work.
-            # The existing recency order remains stable within each group.
-            pending = sorted(pending, key=lambda row: row[3])
+            if self.ticket_assignments is not None:
+                grants = self.ticket_assignments.public_deadlines(
+                    self.genesis, [report.request for _, _, report, _ in pending])
+                pending.sort(key=lambda row: grants.get((row[2].request, row[2].owner), 0), reverse=True)
             if request_id is not None:
                 pending_rank = next((index for index, row in enumerate(pending)
                                      if row[2].request == request_id), None)
@@ -502,22 +562,134 @@ class PlannedWorkGateway(LightGateway):
             state["lease_offset"] = view["offset"] = payload["offset"]
             view["limit"] = payload["limit"]
             if self.ticket_assignments is not None:
-                leases = state["leases"]
-                deadlines = self.ticket_assignments.public_deadlines(
-                    self.genesis, [lease["request"] for lease in leases])
-                duration = state.get("ticket_lease_seconds")
-                for lease in leases:
-                    deadline = deadlines.get((lease["request"], lease.get("miner_script")))
-                    if deadline is not None:
-                        lease.update(deadline_clock="issuer_time", deadline_time=deadline)
-                        if type(duration) is int and 0 < duration < deadline:
-                            lease["issued_time"] = deadline - duration
+                self._add_ticket_issue_times(view, head, pending_page)
         if payload["kind"] == "tickets" and "request_id" not in payload:
             coverage = self._scientific_coverage_at(head)
             if coverage is not None:
                 state["scientific_coverage"] = coverage
         self._ready_head(head["head_hash"], "public work page")
         return {"schema": "PGN_LIGHT_WORK_VIEW_V1", **head, "view": view}
+
+    def _add_ticket_issue_times(self, view, head, pending=()):
+        state = view["state"]
+        leases = state["leases"]
+        times = self.ticket_assignments.public_deadlines(
+            self.genesis, [lease["request"] for lease in leases], display=True)
+        reporting_proofs = {(report.request, report.owner, report.identity[::-1].hex()): report.assigned_ticket
+                            for _, _, report, _ in pending}
+        report_roots = {(r["request_id"], r["miner_script"]): r["report_root"] for r in view.get("reports", ())
+                        if r.get("request_id") and r.get("miner_script") and r.get("report_root")}
+        confirmed_blocks = {(r["request_id"], r["miner_script"], r["report_root"]): r["block"]
+                            for r in view.get("reports", ())
+                            if r.get("request_id") and r.get("miner_script") and r.get("report_root")
+                            and r.get("block") and _hash(r["block"])}
+        self._add_report_display_times(leases, report_roots)
+        if not times:
+            return
+        duration = state.get("ticket_lease_seconds")
+        if type(duration) is not int or duration <= 0:
+            legacy = next((owner for (_, owner), (_, _, chain_clock, _, _) in times.items() if not chain_clock), None)
+            duration = self.ticket_assignments.ticket_duration(self, head, legacy) if legacy else 0
+        for lease in leases:
+            timing = times.get((lease["request"], lease.get("miner_script")))
+            if timing is None:
+                continue
+            deadline, issued, chain_clock, proof, committed_root = timing
+            owner_key = lease["request"], lease.get("miner_script")
+            report_root = lease.get("report_root") or report_roots.get(owner_key)
+            if chain_clock and report_root is not None:
+                report_key = (*owner_key, report_root)
+                if committed_root != report_root and reporting_proofs.get(report_key) != proof:
+                    block = confirmed_blocks.get(report_key)
+                    if block is None or not self._confirmed_report_has_lease(block, report_key, proof):
+                        continue
+            lease.update(deadline_clock="issuer_time", deadline_time=deadline)
+            if chain_clock:
+                lease.pop("issued_time", None)
+                lease["compute_deadline_source"] = "chain_signed"
+                if type(issued) is int and issued > 0:
+                    lease["issued_time"] = issued
+                    lease["issued_time_source"] = "issuer_wall"
+            elif deadline > duration:
+                lease["issued_time"] = deadline - duration
+
+    def _add_report_display_times(self, leases, report_roots):
+        reports = self.gold_settlement.recent_reports
+        if reports is None or not report_roots:
+            return
+        requests = tuple({request for request, _ in report_roots})
+        placeholders = ','.join('?' for _ in requests)
+        try:
+            with closing(sqlite3.connect(reports.database, timeout=.2)) as db:
+                rows = db.execute(f"""SELECT request_id,actor,report_root,received,audit_deadline
+                    FROM compact_gold_report_display_times WHERE genesis=? AND request_id IN ({placeholders})""",
+                    (self.genesis, *requests)).fetchall()
+        except sqlite3.Error:
+            return
+        timestamps = {(request, actor, root): (received, deadline)
+                      for request, actor, root, received, deadline in rows}
+        for lease in leases:
+            key = lease['request'], lease.get('miner_script')
+            root = lease.get('report_root') or report_roots.get(key)
+            known = timestamps.get((*key, root))
+            if known is not None:
+                lease['reported_time'], lease['report_deadline_time'] = known
+
+    def _confirmed_report_has_lease(self, block_hash, report_key, proof):
+        try:
+            receipt = self._accepted_report_witnesses(block_hash).get(report_key)
+            return receipt is not None and receipt.endswith(bytes.fromhex(proof))
+        except (CoreObservationError, ValueError, TypeError, KeyError, IndexError):
+            return False
+
+    @lru_cache(maxsize=8)
+    def _accepted_report_witnesses(self, block_hash):
+        block = self._call("getblock", [block_hash, 2])
+        if block.get("hash") != block_hash or block.get("confirmations", 0) <= 0:
+            return {}
+        witness = block["tx"][0]["vin"][0].get("txinwitness", ())
+        if len(witness) != 2 or len(witness[1]) > 8_000_000:
+            return {}
+        payload = bytes.fromhex(witness[1])
+        batch, tag = b"PGN-EARLY-BATCH-1", b"PGN-EARLY-COUNT-1"
+
+        def field(raw, offset):
+            size, start = read_compact(raw, offset)
+            end = start + size
+            if end > len(raw):
+                raise ValueError("Truncated Gold receipt field")
+            return raw[start:end], end
+
+        if payload.startswith(batch):
+            count, offset = read_compact(payload, len(batch))
+            if not 2 <= count <= 2500:
+                return {}
+            entries = []
+            for _ in range(count):
+                item, offset = field(payload, offset)
+                entries.append(item)
+            if offset != len(payload):
+                return {}
+        else:
+            entries = (payload,)
+
+        reports = {}
+        for item in entries:
+            if not item.startswith(tag):
+                continue
+            request = item[len(tag):len(tag) + 32]
+            owner, offset = field(item, len(tag) + 44)
+            science = item[offset:offset + 32]
+            _, offset = field(item, offset + 32)
+            _, offset = field(item, offset + 32)
+            _, offset = field(item, offset + 32)
+            sample_commitment = item[offset:offset + 48]
+            if len(sample_commitment) != 48:
+                continue
+            counts = sha256(sample_commitment).digest()
+            root = sha256(b"PGN/GOLD/AUDIT-REPORT/1\0" + _id(self.genesis) + request + counts + science)
+            reports[request[::-1].hex(), owner.hex(), root.digest()[::-1].hex()] = item
+        return reports
 
     def _scientific_coverage_at(self, head):
         tip = head["head_hash"]
@@ -583,6 +755,8 @@ class PlannedWorkGateway(LightGateway):
         _wire(0<=origin<limit and width>0,"native range policy")
         jobs = self._compact_public_slots(rows)
         broker = self.early_audit_challenges
+        report_deadlines = (broker.store.report_deadlines(self.genesis, [report.request for _, _, report, _ in rows])
+                            if broker is not None else {})
         verified = self._verified_receipt_auditors(rows)
         pending_leases, pending_reports, pending_audits = [], [], []
         for block,height,report,ready in rows:
@@ -604,7 +778,10 @@ class PlannedWorkGateway(LightGateway):
             else:
                 active = [job["deadline_time"] for job in report_jobs
                           if job["state"] == "assigned" and not job["expired"]]
-                if active:
+                report_deadline = report_deadlines.get(report.request)
+                if report_deadline is not None:
+                    lease.update(audit_deadline_time=report_deadline)
+                elif active:
                     lease.update(audit_deadline_time=min(active))
             pending_leases.append(lease)
             observation = dict(request_id=report.request, report_root=root, miner_script=report.owner,
@@ -649,10 +826,14 @@ class PlannedWorkGateway(LightGateway):
                 return cached[2]
             checked, pending = self.gold_settlement.batches.pending_work(head, newest_first=True)
             waiting = [row for row in pending if not row[3]]
-            ready = [row for row in pending if row[3]] if self.early_audit_challenges is not None else []
+            early = self.early_audit_challenges is not None
+            ready = [row for row in pending if row[3]] if early else []
             candidates = (waiting + ready)[:64]
             verified = self._verified_receipt_auditors(candidates)
-            slots = self._compact_public_slots(candidates)
+            # The relay can project every waiting scope at once on the early
+            # Gold network, independently of the visualization's row budget.
+            scopes = waiting + ready[:max(0,64 - len(waiting))] if early else candidates
+            slots = self._compact_public_slots(scopes)
             domain = None
             if any(not slots[report.request] for _, _, report, _ in candidates):
                 state = self._call("getpgnstate", [0, 1])
@@ -687,8 +868,12 @@ class PlannedWorkGateway(LightGateway):
                                     "lease_deadline": job["deadline_time"]} for job in jobs]
                 sample.append({"request_id": report.request, "start": start, "end": end,
                                "audited": audited, "jobs": public_jobs})
+            open_slots = (self.compact_audits.open_early_slots([
+                (report.request, report.identity[::-1].hex(), anchor) for anchor, _, report, _ in waiting
+            ]) if early else None)
             value = ({"rows": sample, "truncated": len(waiting) + len(ready) > len(sample)},
-                     self.gold_settlement.batches.describe_backlog(checked, pending))
+                     self.gold_settlement.batches.describe_backlog(checked, pending, slots if early else None,
+                                                                 open_slots=open_slots))
             self._audit_animation_cache = tip, monotonic() + 1, value
             return value
 
@@ -724,12 +909,13 @@ class PlannedWorkGateway(LightGateway):
         self._ready_head(head["head_hash"], "audit activity")
         return {"schema": "PGN_LIGHT_AUDIT_ACTIVITY_V1", **head, "view": view}
 
-    def planned_work(self, payload, *, accepted_report=None, audit_assignment=False):
+    def planned_work(self, payload, *, accepted_report=None, audit_assignment=False, owned_reservation=False):
         required = {"anchor", "actor_script", "round", "head_hash"}
         quoted = type(payload) is dict and "genesis_audit_quotes" in payload
         if (type(payload) is not dict or not required.issubset(payload)
                 or payload.keys() - required - {"report_root", "signature", "batch_anchor", "engine_contract",
-                                                "genesis_audit_quotes", "ticket_authorization", "assigned_ticket"}
+                                                "genesis_audit_quotes", "ticket_authorization", "assigned_ticket",
+                                                "work_epoch", "previous_audit_lease"}
                 or not all(_hash(payload[key]) for key in ("anchor", "head_hash"))
                 or not isinstance(payload["actor_script"], str) or not SCRIPT.fullmatch(payload["actor_script"])
                 or not _uint(payload["round"], 1 << 32)
@@ -742,6 +928,12 @@ class PlannedWorkGateway(LightGateway):
                     or not isinstance(payload["signature"], str)))
                 or ("ticket_authorization" in payload and (self.early_audit_challenges is None
                     or "engine_contract" not in payload or "report_root" in payload or "batch_anchor" in payload))
+                or ("previous_audit_lease" in payload and (not _hash(payload["previous_audit_lease"])
+                    or "ticket_authorization" not in payload or audit_assignment))
+                or ("work_epoch" in payload and (not _hash(payload["work_epoch"])
+                    or "ticket_authorization" not in payload or "assigned_ticket" in payload or audit_assignment))
+                or (owned_reservation and (not self.archive_free_gold or "work_epoch" not in payload
+                    or "previous_audit_lease" in payload))
                 or (quoted and (self.initial_plan is None or payload["anchor"] != self.genesis
                     or "signature" not in payload or "batch_anchor" in payload
                     or type(payload["genesis_audit_quotes"]) is not str
@@ -749,6 +941,7 @@ class PlannedWorkGateway(LightGateway):
             raise InvalidScope("Expected the exact Gold plan and local actor")
         assignment = payload.get("assigned_ticket")
         issued_round = payload["round"]
+        epoch_challenger = None
         if "assigned_ticket" in payload:
             if not self.archive_free_gold or type(assignment) is not str or not 0 < len(assignment) <= MAX_GOLD_CLAIM_HEX:
                 raise InvalidScope("Expected a bounded signed ticket assignment")
@@ -756,15 +949,39 @@ class PlannedWorkGateway(LightGateway):
                 canonical_hex(assignment)
             except ValueError as error:
                 raise InvalidScope("Ticket assignment is malformed") from error
-        if assignment is None and self.ticket_assignments is not None and "ticket_authorization" in payload:
+        if "work_epoch" in payload:
+            observed = self._ready_head(payload["head_hash"], "Work epoch assignment")
+            epoch = self.gold_lease_epoch_at(observed)
+            if epoch is None or epoch.identity != payload["work_epoch"] or epoch.anchor != payload["anchor"]:
+                raise HeadChanged("The Work ticket epoch changed")
+            if self.ticket_assignments is None:
+                raise CoreObservationError("The Work epoch issuer is unavailable on this node")
+            if owned_reservation:
+                issued_round, assignment = self.ticket_assignments.accept_epoch(
+                    self, observed, epoch, payload["actor_script"], payload["round"],
+                    payload["ticket_authorization"], owned=True)
+            else:
+                try:
+                    epoch_challenger, _ = epoch.assignment(payload["actor_script"], payload["round"], payload["head_hash"])
+                except ValueError as error:
+                    raise InvalidScope("No independent issuer is available for this Work owner") from error
+                issued_round, assignment = self.ticket_assignments.accept_epoch(
+                    self, observed, epoch, payload["actor_script"], payload["round"], payload["ticket_authorization"])
+        elif assignment is None and self.ticket_assignments is not None and "ticket_authorization" in payload:
             observed = self._ready_head(payload["head_hash"], "open ticket assignment")
+            if self.gold_lease_epoch_at(observed) is not None:
+                raise CoreObservationError("The current Work epoch requires its signed ticket request")
             _, plan = self.gold_plan_at(observed)
             if payload["actor_script"] not in plan.actors:
                 issued_round, assignment = self.ticket_assignments.accept(self,observed,payload["anchor"],
-                    payload["actor_script"],payload["round"],payload["ticket_authorization"])
+                    payload["actor_script"],payload["round"],payload["ticket_authorization"],
+                    detect_audited=accepted_report is None and not audit_assignment)
         witness = self.initial_plan if payload["anchor"] == self.genesis and self.initial_plan else ""
         if accepted_report is not None and (not self.archive_free_gold or not _hash(accepted_report)):
             raise InvalidScope("Expected an authenticated historical Gold report block")
+        publication_quote = (self.publication_quotes and accepted_report is None and not audit_assignment
+                             and "engine_contract" in payload and not quoted
+                             and "report_root" not in payload and "batch_anchor" not in payload)
         args = [payload["anchor"], witness, payload["actor_script"], issued_round]
         if "report_root" in payload:
             args.append(payload["report_root"])
@@ -786,6 +1003,9 @@ class PlannedWorkGateway(LightGateway):
             if assignment is not None:
                 args.extend([None] * (13 - len(args)))
                 args.append(assignment)
+            if publication_quote:
+                args.extend([None] * (14 - len(args)))
+                args.append(True)
             quote = self._call("pgnpreviewticketlane", args)
             _wire(type(quote) is dict and quote.get("verified_head") == payload["head_hash"]
                   and (accepted_report is None or quote.get("verified_report_block") == accepted_report)
@@ -811,25 +1031,57 @@ class PlannedWorkGateway(LightGateway):
               and ("signature" not in payload or quote.get("signature_verified") is True)
               and ("batch_anchor" not in payload or (quote.get("batch_anchor_verified") is True
                    and _hash(quote.get("committed_report_root")))), "planned work")
+        _wire("publication_quote" not in quote, "Gold publication quote encoding")
+        publication_fields = quote.keys() & PUBLICATION_QUOTE_FIELDS.keys()
+        if publication_quote:
+            _wire(publication_fields == PUBLICATION_QUOTE_FIELDS.keys(), "Complete Gold publication quote")
+            try:
+                quote["publication_quote"] = validate_gold_publication_quote(
+                    {field: quote.pop(key) for key, field in PUBLICATION_QUOTE_FIELDS.items()})
+            except ValueError as error:
+                raise CoreObservationError("Invalid native Gold publication quote") from error
+        else:
+            _wire(not publication_fields, "Gold publication quote scope")
         if self.archive_free_gold and "engine_contract" in payload:
             quote["gold_audit_centiles"] = self.gold_audit_centiles_at(head)
             if (self.early_audit_challenges is not None and accepted_report is None and not audit_assignment
+                    and not owned_reservation
                     and "batch_anchor" not in payload):
                 signature = payload.get("ticket_authorization")
                 _validate_signature(signature)
                 actor = payload["actor_script"]
-                challenge = early_ticket_challenge(self.genesis, payload["anchor"], payload["round"],
-                                                   head["head_hash"], actor)
-                if not self.early_audit_challenges.verify(actor, signature, challenge):
-                    raise InvalidScope("Early audit ticket must be authorized by its assigned miner")
+                if epoch_challenger is None:
+                    challenge = early_ticket_challenge(self.genesis, payload["anchor"], payload["round"],
+                                                       head["head_hash"], actor)
+                    if not self.early_audit_challenges.verify(actor, signature, challenge):
+                        raise InvalidScope("Early audit ticket must be authorized by its assigned miner")
                 if assignment is None:
                     quote["early_audit"] = self.early_audit_challenges.offer(head, quote["request_id"], actor)
                 else:
                     ticket = {"anchor": payload["anchor"], "round": issued_round, "proof": assignment}
+                    renewal = ticket
+                    if self.ticket_assignments is not None:
+                        previous_lease = payload.get("previous_audit_lease")
+                        if previous_lease is not None:
+                            renewal = self.ticket_assignments.certify_reissue(
+                                self.genesis, quote["request_id"], ticket, previous_lease=previous_lease)
+                        ticket = self.ticket_assignments.certify_reissue(self.genesis, quote["request_id"], ticket)
+                        if previous_lease is None:
+                            renewal = ticket
+                    if "audit_reissue" in renewal:
+                        quote["audit_reissue"] = {"previous_lease": renewal["previous_audit_lease"],
+                                                  "signature": renewal["audit_reissue"]}
+                        if payload.get("previous_audit_lease") is not None:
+                            quote["audit_reissue"]["format"] = "scoped"
                     quote["early_audit"] = self.early_audit_challenges.offer(
-                        head, quote["request_id"], actor, ticket=ticket)
+                        head, quote["request_id"], actor, ticket=ticket, challenger=epoch_challenger)
         if assignment is not None:
             quote.update(assigned_ticket=assignment, issued_round=issued_round)
+            work_time = getattr(self.ticket_assignments, "lease_time_for_quote", None)
+            if work_time is not None:
+                accepted_time = work_time(self.genesis, assignment, head["head_hash"])
+                if accepted_time is not None:
+                    quote["work_lease_time"] = accepted_time
         if quoted:
             try:
                 seed = genesis_audit_seed(self.genesis, quote["request_id"], payload["report_root"],
