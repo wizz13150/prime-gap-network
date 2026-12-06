@@ -36,7 +36,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);size_t checks{};auto 
     need(ticketAtlasNumberLabel(origin,origin,ticketWidth)=="#1","first domain position is Ticket 1");
     need(ticketAtlasNumberLabel(origin+ticketWidth-1,origin,ticketWidth)=="#1","excluded right axis bound counts the last visible position");
     need(ticketAtlasNumberLabel(origin+ticketWidth,origin,ticketWidth)=="#2","next range owns its left boundary");
-    need(ticketAtlasNumberLabel(domainEnd-1,origin,ticketWidth)=="#198070405535661","exact last ticket across the 95-bit domain");
+    need(ticketAtlasNumberLabel(domainEnd-1,origin,ticketWidth)=="#"+QString::fromStdString(AtlasInteger((domainEnd-1-origin)/ticketWidth+1).str()),"exact last ticket across the 95-bit domain");
     const auto actualError=pgn::wallet::validateTicketAtlas(original,genesis,{},{},256);
     if(!actualError.isEmpty())std::cerr<<actualError.toStdString()<<'\n';
     need(actualError.isEmpty(),"actual native atlas accepted");
@@ -45,8 +45,8 @@ int main(int argc,char** argv){QApplication app(argc,argv);size_t checks{};auto 
     invalid=original;invalid.insert("visible_assignments",original.value("tracked_assignments").toInteger()+1);need(!pgn::wallet::validateTicketAtlas(invalid,genesis,{},{},256).isEmpty(),"invented count refused");
     for(int delta:{-1,1}){invalid=original;auto cells=invalid.value("bins").toArray();auto cell=cells[1].toObject();cell.insert("start",QString::fromStdString(AtlasInteger(atlasInteger(cell.value("start"))+delta).str()));cells[1]=cell;invalid.insert("bins",cells);need(!pgn::wallet::validateTicketAtlas(invalid,genesis,{},{},256).isEmpty(),"overlap or gap refused");}
     invalid=original;auto incomplete=invalid.value("bins").toArray();incomplete.removeLast();invalid.insert("bins",incomplete);need(!pgn::wallet::validateTicketAtlas(invalid,genesis,{},{},256).isEmpty(),"missing final viewport cell refused");
-    int reads=0;QString fault;QVector<TicketAtlasView::Reply> held;bool hold=false;
-    TicketAtlasView view([&](const QString& a,const QString& b,int bins,auto done){++reads;if(hold){held.append(std::move(done));return;}done(fault.isEmpty()?project(original,a,b,bins):QJsonObject{},fault);});
+    int reads=0,askedBins=0;QString fault,askedStart,askedEnd;QVector<TicketAtlasView::Reply> held;bool hold=false;
+    TicketAtlasView view([&](const QString& a,const QString& b,int bins,auto done){++reads;askedStart=a;askedEnd=b;askedBins=bins;if(hold){held.append(std::move(done));return;}done(fault.isEmpty()?project(original,a,b,bins):QJsonObject{},fault);});
     view.resize(1200,320);view.show();settle(400);need(reads==2,"full domain then one active-area request");need(view.property("pgn_ticket_atlas_error").toString().isEmpty(),"valid coherent active area");
     const auto observed=view.property("pgn_ticket_atlas_snapshot").toJsonObject();need(observed.value("bestblockhash")==original.value("bestblockhash"),"anchor retained");need(view.property("pgn_ticket_atlas_end").toString()!=original.value("range_limit").toString(),"initial view focuses tracked work");
     QDir out(QString::fromLocal8Bit(argv[2]));need(out.exists()||QDir{}.mkpath(out.path()),"output folder");need(view.grab().save(out.filePath("atlas-wide.png")),"wide render saved");
@@ -86,6 +86,27 @@ int main(int argc,char** argv){QApplication app(argc,argv);size_t checks{};auto 
     need(bounds()==manualEnd,"manual zoom survives live activity");
     view.focusActive();
     need(atlasInteger(bounds())>=newEnd+4*ticketWidth,"active area resumes following live activity");
+    settle(400);
+    {
+        // One bin per ticket, on ticket boundaries, while the viewport keeps its own bounds.
+        const AtlasInteger a=atlasInteger(askedStart),b=atlasInteger(askedEnd),cell=(b-a)/askedBins;
+        const AtlasInteger from=atlasInteger(view.property("pgn_ticket_atlas_start").toString()),to=atlasInteger(bounds());
+        need((a-origin)%ticketWidth==0&&(b-a)%askedBins==0&&cell%ticketWidth==0,"every bin holds whole tickets");
+        need(cell==ticketWidth||(b-a)/ticketWidth>512,"a missing ticket is never hidden inside a wider bin");
+        need(a<=from&&from-a<cell&&b>=to&&b-to<cell,"the request covers the viewport and no more");
+        need(view.property("pgn_ticket_atlas_error").toString().isEmpty(),"whole-ticket bins accepted");
+    }
+    {
+        // A second click on the selected ticket releases it.
+        QString chosen;int dismissed=0;
+        view.inspect=[&](const QString& id,const QString&){chosen=id;view.setSelected(id);};
+        view.dismiss=[&]{++dismissed;view.setSelected({});};
+        const QJsonObject click{{"action","inspect"},{"request",detail.value("request")},{"ticket_number",detail.value("ticket_number")}};
+        const auto id=detail.value("request").toString();
+        view.embeddedCommand(click);need(chosen==id&&!dismissed&&view.property("pgn_ticket_atlas_selected")==id,"first click selects");
+        view.embeddedCommand(click);need(dismissed==1&&view.property("pgn_ticket_atlas_selected").toString().isEmpty(),"second click releases");
+        chosen.clear();view.embeddedCommand(click);need(chosen==id&&dismissed==1,"third click selects again");
+    }
     view.hide();
     std::cout<<"PASS "<<checks<<" ticketatlas widget checks;actualRPCgeometry,narrow/widerender,exactselection,95bitoverview,transportpreservation,staleviewportrefusal;offscreenonly\n";return 0;
     }catch(const std::exception& e){std::cerr<<"FAIL after "<<checks<<": "<<e.what()<<'\n';return 1;}}

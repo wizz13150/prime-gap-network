@@ -87,8 +87,11 @@ function redraw(view=atlas&&visualViewport()){
   const key=stage+x.toFixed(2);
   if(!marks.has(key))marks.set(key,{x,stage,data:{...data,'data-stage':stage}});
  };
+ const amount=(bin,state)=>BigInt(bin.stages?.[state]?.positions??0);
+ // Linear bins hold whole tickets: a bin that misses one is drawn faint.
+ const whole=bin=>view.bitScale||states.reduce((sum,state)=>sum+amount(bin,state),0n)>=BigInt(bin.end)-BigInt(bin.start);
  if(binned)atlas.bins.forEach((bin,i)=>{
-  for(const state of states)if(BigInt(bin.stages?.[state]?.positions??0)>0n)mark(place(middle(bin)),state,{'data-bin':i});
+  for(const state of states)if(amount(bin,state)>0n)mark(place(middle(bin)),state,{'data-bin':i,opacity:whole(bin)?1:.4});
  });
  const identity=item=>({'data-request':item.request,'data-ticket-number':ticketLabel(BigInt(item.start)).slice(1)});
  // Bins already hold every detailed ticket; only the live overlay is added to them.
@@ -98,7 +101,8 @@ function redraw(view=atlas&&visualViewport()){
   const n=middle(item),bin=binned&&atlas.bins.find(bin=>BigInt(bin.start)<=n&&n<BigInt(bin.end));
   mark(place(bin?middle(bin):n),item.stage,identity(item));
  }
- // One size for every mark, small enough that two neighbours never merge.
+ // One size for every mark, narrow enough that two neighbours never merge and a
+ // missing ticket stays visible; crowded marks keep their height.
  let gap=Infinity;
  for(const state of states){
   const line=[...marks.values()].filter(({x,stage})=>stage===state&&x>=0&&x<=width).map(({x})=>x).sort((p,q)=>p-q);
@@ -106,12 +110,17 @@ function redraw(view=atlas&&visualViewport()){
  }
  const radius=clamp(gap*.42,1,3.2);
  const draw=(x,stage,data,attributes)=>{
-  const node=make('circle',{cx:x,cy:y(stage),r:radius,fill:colors[states.indexOf(stage)]??colors[0],...attributes,...data},movingLayer);
+  const node=make('ellipse',{cx:x,cy:y(stage),rx:radius,ry:Math.max(radius,2.6),fill:colors[states.indexOf(stage)]??colors[0],...attributes,...data},movingLayer);
   node.style.cursor='pointer';
  };
  for(const {x,stage,data} of marks.values())draw(x,stage,data,{});
- const selected=markers.find(item=>item.request===atlas.selected);
- if(selected)draw(place(middle(selected)),selected.stage,{...identity(selected),'data-stage':selected.stage},{r:4.1,stroke:'#f4fff9','stroke-width':1.4});
+ const chosen=atlas.selected_ticket,selected=markers.find(item=>item.request===atlas.selected)??
+  (chosen?.start&&chosen.end&&chosen.request===atlas.selected?chosen:null);
+ if(selected){
+  const n=middle(selected),bin=atlas.bins?.find(bin=>BigInt(bin.start)<=n&&n<BigInt(bin.end));
+  const stage=selected.stage??states.find(state=>bin&&amount(bin,state)>0n);
+  if(stage)draw(place(n),stage,{...identity(selected),'data-stage':stage},{rx:4.1,ry:4.1,stroke:'#f4fff9','stroke-width':1.4});
+ }
  reprojectPan();
  rail.dataset.detailCount=String(atlas.details?.length??0);rail.dataset.totalVisible=String(atlas.visible_assignments??0);
 }

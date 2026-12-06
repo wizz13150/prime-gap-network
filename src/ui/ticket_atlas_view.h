@@ -42,10 +42,11 @@ public:
     using Reply=std::function<void(QJsonObject,QString)>;
     using Reader=std::function<void(const QString&,const QString&,int,Reply)>;
     std::function<void(const QString&,const QString&)> inspect;
-    std::function<void()> onViewportChanged;
+    std::function<void()> onViewportChanged,dismiss;
 private:
     using Int=pgn::wallet::AtlasInteger;
-    Reader reader_;QJsonObject snapshot_;QString first_,last_,selected_;
+    Reader reader_;QJsonObject snapshot_,selectedTicket_;QString first_,last_,selected_;
+    QString readFirst_,readLast_; // viewport that snapshot_ was read for
     QTimer debounce_,poll_;QLabel *status_,*domain_;QVector<QPair<QRectF,QJsonObject>> hits_;
     QPoint pressed_;Int pressedFirst_{},pressedLast_{};bool dragging_{},busy_{},pending_{},autoFocused_{},bitScale_{},pressedBitScale_{},embedded_{};
     bool startupWarm_{},followActive_{true};
@@ -110,28 +111,55 @@ private:
         viewport(a-margin,b+margin);
         requestSoon();
     }
+    struct Scope{QString start,end;int bins;};
+    // Each bin holds whole tickets, one when the view allows it, so a single missing
+    // ticket shows. The viewport itself stays where the user put it.
+    Scope scope()const{
+        const Scope whole{first_,last_,256};
+        if(first_.isEmpty()||bitScale_||snapshot_.isEmpty())return whole;
+        const Int origin=pgn::wallet::atlasInteger(snapshot_.value("range_origin")),limit=pgn::wallet::atlasInteger(snapshot_.value("range_limit"));
+        const Int width=pgn::wallet::atlasInteger(snapshot_.value("ticket_width"));
+        if(width<=0||first()<origin)return whole;
+        for(Int tickets=std::max(Int(1),Int((last()-first())/width/512));;++tickets){
+            const Int cell=width*tickets,a=origin+(first()-origin)/cell*cell,n=(last()-a+cell-1)/cell;
+            if(n>512)continue;
+            if(a+n*cell>limit)return whole;
+            return {text(a),text(a+n*cell),n.convert_to<int>()};
+        }
+    }
     void fetch(){
         if(!reader_||!readable())return;if(busy_){pending_=true;return;}
-        const QString start=first_,end=last_;busy_=true;pending_=false;const QPointer<TicketAtlasView> guard(this);
-        reader_(start,end,256,[guard,start,end](QJsonObject value,QString error){
+        const QString start=first_,end=last_;const auto asked=scope();busy_=true;pending_=false;const QPointer<TicketAtlasView> guard(this);
+        reader_(asked.start,asked.end,asked.bins,[guard,start,end,asked](QJsonObject value,QString error){
             if(!guard)return;guard->busy_=false;
             if(start!=guard->first_||end!=guard->last_){guard->requestSoon();return;}
-            if(error.isEmpty())error=pgn::wallet::validateTicketAtlas(value,value.value("genesis").toString(),start,end,256);
+            if(error.isEmpty())error=pgn::wallet::validateTicketAtlas(value,value.value("genesis").toString(),asked.start,asked.end,asked.bins);
             if(!error.isEmpty()){guard->status_->setText("Atlas unavailable · "+error);guard->setProperty("pgn_ticket_atlas_error",error);}
             else{
                 guard->snapshot_=value;guard->setProperty("pgn_ticket_atlas_snapshot",value);guard->setProperty("pgn_ticket_atlas_error",QString{});
-                guard->viewport(pgn::wallet::atlasInteger(value.value("start")),pgn::wallet::atlasInteger(value.value("end")));
+                if(start.isEmpty())guard->viewport(pgn::wallet::atlasInteger(value.value("start")),pgn::wallet::atlasInteger(value.value("end")));
+                else guard->viewport(guard->first(),guard->last());
+                guard->readFirst_=guard->first_;guard->readLast_=guard->last_;
                 guard->status_->setText(QString("%1 tickets in view · %2 tracked · %3 · wheel to zoom, drag to move").arg(value.value("visible_assignments").toInteger()).arg(value.value("tracked_assignments").toInteger()).arg(value.value("details_truncated").toBool()?QString("Coverage groups: click a color to inspect its tickets"):QString("Individual tickets: click to inspect")));
                 if(!guard->autoFocused_){guard->autoFocused_=true;guard->fitActiveArea(true);}
                 else if(guard->followActive_)guard->fitActiveArea(false);
-                if(value.value("start")==guard->first_&&value.value("end")==guard->last_)guard->startupWarm_=false;
+                if(guard->readFirst_==guard->first_&&guard->readLast_==guard->last_)guard->startupWarm_=false;
             }
             if(guard->pending_)guard->requestSoon();
         });
     }
     void selectTicket(const QJsonObject& row){
-        const auto id=row.value("request").toString();
-        if(inspect)inspect(id,row.value("ticket_number").toString());
+        choose(row.value("request").toString(),row.value("ticket_number").toString(),row);
+    }
+    // A second click on the selected ticket releases it, as in the table.
+    void choose(const QString& id,const QString& number,const QJsonObject& row={}){
+        if(!id.isEmpty()&&id==selected_){
+            if(dismiss)dismiss();
+            else setSelected({});
+            return;
+        }
+        if(!row.isEmpty())selectedTicket_=row;
+        if(inspect)inspect(id,number);
         else setSelected(id);
     }
     void inspectRange(const QString& start,const QString& end,const QString& stage={}){
@@ -304,7 +332,7 @@ public:
         }
         if(followActive_)fitActiveArea(false);
     }
-    void setSelected(QString id){selected_=std::move(id);setProperty("pgn_ticket_atlas_selected",selected_);update();if(embedded_&&onViewportChanged)onViewportChanged();}
+    void setSelected(QString id,const QJsonObject& ticket={}){selected_=std::move(id);if(!ticket.isEmpty())selectedTicket_=ticket;setProperty("pgn_ticket_atlas_selected",selected_);update();if(embedded_&&onViewportChanged)onViewportChanged();}
     void embed(){embedded_=true;hide();QTimer::singleShot(0,this,[this]{fetch();});}
     void embeddedCommand(const QJsonObject& command){
         const auto action=command.value("action").toString();
@@ -330,7 +358,7 @@ public:
             static const QRegularExpression requestId("^[0-9a-f]{64}$");
             static const QRegularExpression ticketNumber("^[1-9][0-9]{0,37}$");
             const auto number=command.value("ticket_number").toString();
-            if(inspect&&requestId.match(id).hasMatch()&&ticketNumber.match(number).hasMatch())inspect(id,number);
+            if(inspect&&requestId.match(id).hasMatch()&&ticketNumber.match(number).hasMatch())choose(id,number);
         }
         if(onViewportChanged)onViewportChanged();
     }
@@ -339,8 +367,10 @@ public:
     QPointF inspectionPoint(const QString& id={})const{for(const auto& hit:hits_)if(id.isEmpty()?hit.second.value("atlas_bin").toBool():hit.second.value("request")==id)return hit.first.center();return {-1,-1};}
     QJsonObject auditProjection(const QJsonArray& audits,QWidget* surface)const{
         QJsonObject result;if(!surface||first_.isEmpty()||surface->width()<1||surface->height()<1)return result;
-        if(startupWarm_&&(!autoFocused_||snapshot_.value("start")!=first_||snapshot_.value("end")!=last_))return result;
-        if(embedded_){auto map=snapshot_;map.insert("start",first_);map.insert("end",last_);map.insert("bit_scale",bitScale_);map.insert("pan_sequence",embeddedPanSequence_);map.insert("selected",selected_);result.insert("__atlas",map);}
+        if(startupWarm_&&(!autoFocused_||readFirst_!=first_||readLast_!=last_))return result;
+        if(embedded_){auto map=snapshot_;map.insert("start",first_);map.insert("end",last_);map.insert("bit_scale",bitScale_);map.insert("pan_sequence",embeddedPanSequence_);map.insert("selected",selected_);
+            if(!selected_.isEmpty()&&selectedTicket_.value("request")==selected_)map.insert("selected_ticket",QJsonObject{{"request",selected_},{"start",selectedTicket_.value("start")},{"end",selectedTicket_.value("end")}});
+            result.insert("__atlas",map);}
         auto rows=audits;if(rows.isEmpty()){const auto details=snapshot_.value("details").toArray();for(int i=0;i<4&&!details.isEmpty();++i){auto row=details[std::min(details.size()-1,qsizetype(i)*details.size()/4)].toObject();row.insert("request_id",row.value("request"));rows.append(row);}}
         for(const auto& entry:rows){const auto row=entry.toObject();if(!row.value("start").isString()||!row.value("end").isString())continue;
             const Int a=pgn::wallet::atlasInteger(row.value("start")),b=pgn::wallet::atlasInteger(row.value("end"));if(b<=a)continue;const Int midpoint=a+(b-a)/2;
