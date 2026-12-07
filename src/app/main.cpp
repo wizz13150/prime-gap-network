@@ -1228,22 +1228,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      });
     };
    }
-   // Community service is optional and independent of Chat/Core availability.
-   // These bootstrap account pins are the two explicitly requested moderators;
-   // no permission follows a displayed nickname or a name-link certificate.
-   if(genesis=="710b38654faa9f45a759ef589e818839dcc775ceebe16f7830a306ed6f8fd314"){
-    const QString community="b4895f1d46e938c9447e51557a8e7826afbf9ebc269b42f96d42505e75eb84d6";
-    pgn::ui::SocialAccessSession::Signer accessSigner=[inspectWallet,root,socialConnection,owner=QPointer<pgn::social::CoreSocialService>(service),identity=service->identity(),community](QString actor,QByteArray command,auto done){
-     const auto binding=pgn::ui::walletSocialBinding(inspectWallet);const auto current=[inspectWallet,socialConnection,owner,identity,binding]{return owner&&*socialConnection==owner&&owner->identity()==identity&&pgn::ui::walletSocialBinding(inspectWallet)==binding;};
-     pgn::ui::signWalletSocialAccess(inspectWallet,identity.subject,identity.genesis,actor,community,command,[current,owner,root,identity,community,actor,command,done](QString signature,QString error){
-      if(!current()){done({},"Wallet changed; access confirmation discarded.");return;}
-      if(error=="PGN_ACCESS_OTHER_WALLET"&&actor!=identity.subject){pgn::ui::requestRemoteAccessConsent(owner.data(),pgn::app::mutableDataRoot(root)+"/testnet/ui-runtime/worker-stream.json",identity,community,actor,command,current,done);return;}
-      done(signature,error=="PGN_ACCESS_OTHER_WALLET"?QString("The current wallet does not own this community key."):error);
-     });
-    };
-    auto* access=new pgn::ui::SocialAccessSession(service->identity(),address,community,QUrl("https://alex.tail6acec6.ts.net/pgn-social/v1/access"),pgn::app::mutableDataRoot(root)+"/social/"+genesis+"/"+script+"/community",[inspectWallet](QString method,QJsonArray args,auto done){pgn::ui::requestWalletDisplayLink(inspectWallet,method,args,std::move(done));},std::move(accessSigner),service);
-    access->changed=[socialWeak]{if(socialWeak)socialWeak->refresh();};*accessConnection=access;
-   }
    service->changed=[socialWeak]{if(socialWeak)socialWeak->refresh();};service->diagnostic=[socialWeak](QString error){if(socialWeak)socialWeak->setProperty("pgn_social_service_error",error);};
    socialWeak->setProperty("pgn_social_identity",QJsonObject{{"genesis",genesis},{"script",script}});socialWeak->setIdentity(service->identity());service->start();
   };
