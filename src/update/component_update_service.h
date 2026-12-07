@@ -38,10 +38,14 @@ public:
     DetachedComponentInstall(DetachedComponentInstall&&)noexcept;
     DetachedComponentInstall& operator=(DetachedComponentInstall&&)noexcept;
     QString resultPath;
+    // True once the helper process is known to have ended. False while it may
+    // still run, and for an install that was never started.
     bool hasExited() const;
 private:
     void closeProcess() noexcept;
-    void* process_{};
+    void* process_{};             // Windows: the helper's process handle.
+    qint64 processId_{};          // Other systems: the helper's PID from startDetached.
+    QByteArray processStartTime_; // Linux: its start time, so a reused PID is not taken for it.
     friend DetachedComponentInstall startDetachedComponentInstall(const ComponentUpdateDeployment&,const QJsonObject&);
 };
 DetachedComponentInstall startDetachedComponentInstall(const ComponentUpdateDeployment&,const QJsonObject& request);

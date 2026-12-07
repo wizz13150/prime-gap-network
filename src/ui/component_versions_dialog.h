@@ -64,6 +64,11 @@ private:
  QByteArray inventoryProfileIdentity_,preparedProfileIdentity_;
  pgn::update::DetachedComponentInstall detachedInstall_;
  QElapsedTimer installerExitObserved_;
+ // Backstop for an installer whose exit cannot be observed: after this long
+ // without a final result the dialog stops waiting. An installation restarts
+ // Horizon well before it; tests shorten it.
+ QElapsedTimer installerStarted_;
+ qint64 installerResultDeadlineMs_{2*60*60*1000};
  bool localBusy_{},busy_{},closing_{},installStarted_{},publishedFresh_{},recoveryNeeded_{};
  QPointer<QFutureWatcher<QJsonObject>> preparationInventory_;
  void startPreparation(const QStringList& selected);

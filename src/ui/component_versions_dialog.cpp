@@ -196,7 +196,10 @@ ComponentVersionsDialog::ComponentVersionsDialog(ComponentVersionsContext contex
   const bool progress=pgn::update::validComponentUpdateProgress(value);
   const auto schema=value.value("schema").toString();
   // A terminal receipt may be briefly unreadable after the writer exits.
-  const bool missingResult=exited&&installerExitObserved_.hasExpired(1500)&&(schema.isEmpty()||progress);
+  const bool closedWithoutResult=exited&&installerExitObserved_.hasExpired(1500);
+  // If the installer's end cannot be observed, stop waiting after a generous deadline.
+  const bool silentTooLong=!closedWithoutResult&&installerStarted_.isValid()&&installerStarted_.hasExpired(installerResultDeadlineMs_);
+  const bool missingResult=(closedWithoutResult||silentTooLong)&&(schema.isEmpty()||progress);
   if(progress&&!missingResult){if(!exited)presentProgress(value);return;}
   const bool stopped=schema=="PGN_UPDATE_INSTALL_RESULT_V1"
       &&value.value("publisher_authenticated")==QJsonValue(true)
@@ -209,11 +212,12 @@ ComponentVersionsDialog::ComponentVersionsDialog(ComponentVersionsContext contex
   const bool installed=(schema=="PGN_UPDATE_INSTALL_RESULT_V1"&&value.value("installation_committed")==QJsonValue(true))||rolledBack;
   const bool restored=schema=="PGN_UPDATE_RECOVERY_RESULT_V1"&&value.value("recovery_performed")==QJsonValue(true);
   if(schema=="PGN_UPDATE_HELPER_ERROR_V1"||stopped||rollbackStopped||missingResult){
-   resultPoll_->stop();detachedInstall_={};installStarted_=false;setBusy(false);preparedRequest_={};
+   resultPoll_->stop();detachedInstall_={};installerStarted_.invalidate();installStarted_=false;setBusy(false);preparedRequest_={};
    install_->hide();prepare_->show();updateRecovery();
    if(schema=="PGN_UPDATE_HELPER_ERROR_V1")setStatus(value.value("error").toString("Installation could not finish. The previous version is retained."));
    else if(!recoveryNeeded_)setStatus(rollbackStopped?"The previous version did not start. Horizon kept the current version."
                                      :stopped?"Installation did not complete. Check for updates again."
+                                     :silentTooLong?"The installer did not report a result in time. Horizon stopped waiting for it. Check for updates again."
                                      :"The installer closed and its result is unavailable. Check for updates again.");
    if(!recoveryNeeded_){
     if(isHidden()&&testAttribute(Qt::WA_DeleteOnClose))deleteLater();
@@ -222,7 +226,7 @@ ComponentVersionsDialog::ComponentVersionsDialog(ComponentVersionsContext contex
   }
   else if(installed||restored){
    if(installed)QCoreApplication::instance()->setProperty(RestartRequiredProperty,true);
-   resultPoll_->stop();detachedInstall_={};installStarted_=false;preparedRequest_={};setBusy(false);install_->hide();updateRecovery();
+   resultPoll_->stop();detachedInstall_={};installerStarted_.invalidate();installStarted_=false;preparedRequest_={};setBusy(false);install_->hide();updateRecovery();
    if(isHidden()&&testAttribute(Qt::WA_DeleteOnClose))deleteLater();
    else if(restored)refreshLocal();
    setStatus(restored?"Horizon is ready to check for updates again."
@@ -508,6 +512,7 @@ void ComponentVersionsDialog::invalidatePreparedUpdate(){
 void ComponentVersionsDialog::followDetachedInstall(pgn::update::DetachedComponentInstall install,bool recovering){
  detachedInstall_=std::move(install);
  installerExitObserved_.invalidate();
+ installerStarted_.start();
  setProperty("pgn_update_result_file",detachedInstall_.resultPath);
  installStarted_=true;
  setBusy(true);

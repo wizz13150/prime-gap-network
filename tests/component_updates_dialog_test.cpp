@@ -14,6 +14,7 @@
 #include <QJsonArray>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QStandardPaths>
 #include <QUuid>
@@ -22,14 +23,15 @@
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <thread>
-#ifdef Q_OS_WIN
 namespace pgn::ui {
 struct ComponentVersionsDialogTest {
  static void follow(ComponentVersionsDialog& dialog,update::DetachedComponentInstall install,update::ComponentUpdateDeployment deployment){
   dialog.deployment_=std::move(deployment);
   dialog.followDetachedInstall(std::move(install),false);
  }
+ static void shortenInstallerDeadline(ComponentVersionsDialog& dialog,qint64 milliseconds){dialog.installerResultDeadlineMs_=milliseconds;}
  // A preparation that keeps running, as a slow download does.
  static bool download(ComponentVersionsDialog& dialog,const update::ComponentUpdateDeployment& deployment){
   dialog.deployment_=deployment;
@@ -41,14 +43,20 @@ struct ComponentVersionsDialogTest {
  static bool downloading(const ComponentVersionsDialog& dialog){return dialog.service_&&dialog.service_->busy();}
 };
 }
-#endif
 int main(int argc,char** argv){
  // The slow helper of the background-download check: no output, no result.
  if(qEnvironmentVariableIsSet("PGN_DIALOG_TEST_SLOW_HELPER")){std::this_thread::sleep_for(std::chrono::seconds(20));return 1;}
+ // This program also plays the detached installer. It ends without writing a
+ // result, at once or, when asked, after staying silent until the test lets it go.
+ if(argc==5&&std::string(argv[1])=="--request-file"&&std::string(argv[3])=="--result-file"){
+  if(qEnvironmentVariableIsSet("PGN_DIALOG_TEST_QUIET_INSTALLER")){
+   const auto release=QFileInfo(QString::fromLocal8Bit(argv[4])).absolutePath()+"/finish";
+   QElapsedTimer wait;wait.start();
+   while(wait.elapsed()<10000&&!QFileInfo::exists(release))std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return 9;
+ }
  QApplication app(argc,argv);
-#ifdef Q_OS_WIN
- if(app.arguments().size()==5&&app.arguments().at(1)=="--request-file"&&app.arguments().at(3)=="--result-file")return 9;
-#endif
  int checks=0;const auto check=[&](bool ok){++checks;if(!ok)throw std::runtime_error("Update dialog check "+std::to_string(checks));};
  QStandardPaths::setTestModeEnabled(true);app.setApplicationName("PGN-Recovery-QA-"+QUuid::createUuid().toString(QUuid::Id128));
  {
@@ -226,6 +234,61 @@ int main(int argc,char** argv){
  attached->close();
  check(!attached->isVisible()&&attachedPoll->isActive());
  check(owner.close());
+ {
+  // The installer closes without writing any result (it crashed, or was
+  // killed). On every system the dialog notices, stops waiting and lets the
+  // user check again; a dialog closed meanwhile is destroyed, so the footer
+  // strip resumes its own update checks.
+  const pgn::update::ComponentUpdateDeployment launcher{app.applicationFilePath(),
+      {{"owned_update_protocol",1},{"genesis_hash",QString(64,'3')}}};
+  const auto launch=[&](const QString& cache){
+   return pgn::update::startDetachedComponentInstall(launcher,{{"schema","PGN_UPDATE_REQUEST_V1"},
+       {"action","install"},{"cache",receipts.filePath(cache)}});
+  };
+  const auto pollOf=[&](pgn::ui::ComponentVersionsDialog& target){
+   QTimer* poll=nullptr;
+   for(auto* timer:target.findChildren<QTimer*>())if(timer->interval()==500)poll=timer;
+   check(poll);return poll;
+  };
+  const auto waitUntil=[](const std::function<bool()>& done,int milliseconds){
+   QElapsedTimer clock;clock.start();
+   while(!done()&&clock.elapsed()<milliseconds){QEventLoop step;QTimer::singleShot(30,&step,&QEventLoop::quit);step.exec();}
+   return done();
+  };
+  const QString closedMessage="The installer closed and its result is unavailable. Check for updates again.";
+
+  pgn::ui::ComponentVersionsDialog crashed(context);crashed.show();
+  auto* crashedPoll=pollOf(crashed);
+  auto* crashedStatus=crashed.findChild<QLabel*>("pgn-components-status");
+  pgn::ui::ComponentVersionsDialogTest::follow(crashed,launch("closed-cache"),launcher);
+  check(crashedPoll->isActive()&&!crashed.findChild<QPushButton*>("pgn-components-check")->isEnabled());
+  check(waitUntil([&]{return crashedStatus->text()==closedMessage;},8000));
+  check(!crashedPoll->isActive()&&crashed.findChild<QPushButton*>("pgn-components-check")->isEnabled());
+
+  auto* hidden=new pgn::ui::ComponentVersionsDialog(context);
+  hidden->setAttribute(Qt::WA_DeleteOnClose);
+  const QPointer<pgn::ui::ComponentVersionsDialog> closedEarly(hidden);
+  hidden->show();
+  pgn::ui::ComponentVersionsDialogTest::follow(*hidden,launch("hidden-cache"),launcher);
+  hidden->close();
+  check(closedEarly&&!closedEarly->isVisible());
+  check(waitUntil([&]{app.sendPostedEvents(nullptr,QEvent::DeferredDelete);return closedEarly.isNull();},8000));
+
+  // An installer that stays alive but never reports: the deadline ends the wait.
+  qputenv("PGN_DIALOG_TEST_QUIET_INSTALLER","1");
+  auto quiet=launch("quiet-cache");
+  qunsetenv("PGN_DIALOG_TEST_QUIET_INSTALLER");
+  const auto quietSession=QFileInfo(quiet.resultPath).absolutePath();
+  pgn::ui::ComponentVersionsDialog waiting(context);waiting.show();
+  auto* waitingPoll=pollOf(waiting);
+  auto* waitingStatus=waiting.findChild<QLabel*>("pgn-components-status");
+  pgn::ui::ComponentVersionsDialogTest::shortenInstallerDeadline(waiting,1200);
+  pgn::ui::ComponentVersionsDialogTest::follow(waiting,std::move(quiet),launcher);
+  QElapsedTimer quietClock;quietClock.start();
+  check(waitUntil([&]{return !waitingPoll->isActive();},6000));
+  check(quietClock.elapsed()>=1200&&waitingStatus->text().startsWith("The installer did not report a result in time."));
+  QFile release(quietSession+"/finish");check(release.open(QIODevice::WriteOnly));release.close();
+ }
 #ifdef Q_OS_WIN
  {
   // Closing during a download asks first: keep it in the background, or stop it.
