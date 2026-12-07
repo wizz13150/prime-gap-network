@@ -43,6 +43,13 @@ class ReassignmentTests(unittest.TestCase):
                     return dict(hash=args[0],height=10 if args[0]==outer.new['hash'] else 9,confirmations=1)
                 if method=='getblockhash':return outer.old['hash'] if self.canonical and args[0]==7 else outer.new['hash'] if args[0]==10 else '8'*64 if args[0]==8 else 'a'*64 if args[0]==9 else 'c'*64
                 if method=='getpgnauditstate':return [dict(request_id=outer.request,jobs=[dict(slot=0,attempt=0,state=self.stage,commitment=outer.answer['commitment'])])]
+                if method=='getpgnworkview':
+                    # The anchored native view of the same controlled assignment.
+                    request=args[3]
+                    return dict(schema='PGN_WORK_VIEW_V1',kind='audits',request_id=request,offset=0,limit=1,
+                                state=dict(genesis='9'*64,height=10,bestblockhash=self.tip),
+                                reports=[dict(request_id=request,ticket='2'*64,report_root='3'*64)],
+                                audits=[dict(request_id=request,jobs=[dict(slot=0,attempt=0,state=self.stage,commitment=outer.answer['commitment'])])])
                 if method=='getpgnauditevent':
                     if args[0]=='assign' and self.stage=='committed':return dict(available=False,unavailable_reason='no_eligible_independent_work',genesis='9'*64,parent=self.tip)
                     return dict(available=True,challenge='fixture',envelope=args[0],request_id=outer.request,slot=0,attempt=0,ranges=outer.ranges)
@@ -106,8 +113,20 @@ class ReassignmentTests(unittest.TestCase):
         self.assertEqual(task['block'],self.new['hash']);self.assertEqual(task['stage'],'committed')
         self.assertFalse(self.cycles.may_search(self.work));self.assertEqual((self.compute,self.publications),(0,1))
         saved=json.loads(self.sealed.read_bytes());self.assertEqual(saved['answer'],self.answer);self.assertEqual(saved['counts'],[1]*5)
-    def test_archive_only_orphan_recovers_after_current_file_was_removed(self):
-        self.current.unlink();self.test_current_journal_orphan_republishes_exact_answer_without_compute()
+    def held_with_exact_seal(self):
+        # Only the live journal may supply a publication intent: a recovered
+        # seal never inherits a cached one. Without it the old confirmation is
+        # not replaced; the cycle is held and the exact sealed answer retained.
+        with self.assertRaisesRegex(RuntimeError,'Previously committed audit is assigned again'):self.audits.process_one()
+        self.assertEqual((self.compute,self.publications),(0,0))
+        state=self.cycles.snapshot(self.work);task=state['audits'][0]
+        self.assertEqual(task['block'],self.old['hash']);self.assertEqual(task['stage'],'committed')
+        self.assertEqual(state['hold'],'Audit confirmation changed branch; retained work needs reconciliation')
+        saved=json.loads(self.sealed.read_bytes());self.assertEqual(saved['answer'],self.answer)
+        self.assertEqual(saved['counts'],[1]*5);self.assertEqual(saved['ranges'],self.ranges)
+        self.assertNotIn('publication_intent',saved)
+    def test_archive_only_orphan_is_held_without_live_publication_intent(self):
+        self.current.unlink();self.held_with_exact_seal()
     def test_crash_after_local_reopen_resumes_idempotently(self):
         def crash(a,b):self.flow.reopen_audit_cycle(0,a,b);raise RuntimeError('Controlled crash after durable reopen')
         self.audits.on_reassigned=crash
@@ -127,7 +146,15 @@ class ReassignmentTests(unittest.TestCase):
     def test_moving_tip_does_not_change_local_service_accounting(self):
         self.rpc.moving=True;self.refused(RuntimeError,'Chain changed')
     def test_different_active_attempt_cannot_reopen_old_confirmation(self):
-        self.audit['attempt']=1;save(self.current,self.audit);self.refused(RuntimeError,'assignment changed')
+        # Core's anchored view shows only attempt 0 for this report, so local
+        # attempt 1 was replaced: it is retired with its seal, never replayed.
+        self.audit['attempt']=1;self.audit['answer']=audit_commitment('2'*64,1,list(range(5)),['1']*5,'6'*64)
+        save(self.current,self.audit);raw=self.sealed.read_bytes();before=self.cycles.snapshot(self.work)
+        self.assertEqual(self.audits.process_one(),'retired')
+        self.assertEqual(self.cycles.snapshot(self.work),before);self.assertEqual((self.compute,self.publications),(0,0))
+        self.assertFalse(self.current.exists());self.assertEqual(self.sealed.read_bytes(),raw)
+        retained=json.loads((self.audits.folder/(self.request+'-0-1.json')).read_bytes())
+        self.assertEqual(retained['answer'],self.audit['answer'])
     def test_running_search_replays_without_discarding_search_state(self):
         self.cycles.published(self.work,1,'4'*64,1,0,'8'*64);self.cycles.advance(self.work,'running')
         before=self.cycles.snapshot(self.work)
@@ -141,20 +168,25 @@ class ReassignmentTests(unittest.TestCase):
         self.cycles.hold(self.work,'Audit confirmation changed branch; retained work needs reconciliation')
         self.test_current_journal_orphan_republishes_exact_answer_without_compute()
     def test_cached_count_tampering_cannot_reuse_answer(self):
+        # A divergent working copy cannot veto the valid immutable seal.
         self.current.unlink();self.audit['counts'][0]=9;save(self.sealed,self.audit)
-        self.refused(ValueError,'committed counts')
+        self.held_with_exact_seal()
+    def test_cached_count_tampering_without_independent_seal_is_refused(self):
+        self.current.unlink();(self.audits.answers.folder/'sealed-answers'/(self.name+'.json')).unlink()
+        self.audit['counts'][0]=9;save(self.sealed,self.audit);raw=self.sealed.read_bytes()
+        self.refused(ValueError,'committed counts');self.assertEqual(self.sealed.read_bytes(),raw)
     def test_cached_answer_tampering_recovers_exact_independent_seal(self):
         self.current.unlink();bad=copy.deepcopy(self.audit);bad['answer']['body']['counts'][0]='9';save(self.sealed,bad)
-        self.test_current_journal_orphan_republishes_exact_answer_without_compute()
+        self.held_with_exact_seal()
     def test_independent_seal_tampering_is_refused_by_catalogue_digest(self):
         self.current.unlink();self.audit['answer']['body']['counts'][0]='9';save(self.sealed,self.audit)
         save(self.audits.answers.folder/'sealed-answers'/(self.name+'.json'),self.audit)
         self.refused(ValueError,'changed after registration')
     def test_reassigned_ranges_must_match_sealed_work(self):
         self.current.unlink();self.audit['ranges']=copy.deepcopy(self.ranges);self.audit['ranges'][0]['end']='150000000000000000002';save(self.sealed,self.audit)
-        self.refused(ValueError,'differs from the reassigned')
-    def test_incomplete_cached_counts_are_refused(self):
-        self.current.unlink();self.audit['counts'].pop();save(self.sealed,self.audit);self.refused(ValueError,'incomplete counts')
+        self.held_with_exact_seal()
+    def test_incomplete_cached_counts_are_not_reused(self):
+        self.current.unlink();self.audit['counts'].pop();save(self.sealed,self.audit);self.held_with_exact_seal()
     def test_wrong_old_block_cannot_reopen_journal(self):
         before=self.cycles.snapshot(self.work)
         with self.assertRaisesRegex(ValueError,'retained block'):self.cycles.reopen_audit(self.work,0,self.request,0,0,'7'*64)

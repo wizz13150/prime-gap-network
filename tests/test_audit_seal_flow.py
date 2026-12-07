@@ -23,6 +23,8 @@ class AuditSealFlowTests(unittest.TestCase):
             self.notified.set()
         flow.worker = SimpleNamespace(running=running, quitting=quitting, message=message)
         flow.cycles = SimpleNamespace(pending=lambda *_a, **_kw: 'cycle')
+        # No search ticket is running or queued, so no fresh prepared boundary exists.
+        flow.gpu = SimpleNamespace(condition=threading.Condition(), active=None, resume_job=None, search=[])
         return flow
 
     def test_unrecoverable_original_parks_only_lane_without_retrying(self):

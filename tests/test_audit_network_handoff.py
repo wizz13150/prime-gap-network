@@ -46,11 +46,23 @@ class NetworkHandoffTests(unittest.TestCase):
         gpu = SimpleNamespace(run_scheduled_ticket=lambda *args: calls.append(('scheduled', args)),
                               run_ticket=lambda *args: calls.append(('gpu', args)))
         source = LogicalMinerCpuResources(gpu, Path('unused'), lambda event: None)
-        source.lanes['CPU/TEST/0'] = SimpleNamespace(enabled=True)
+        source.lanes['CPU/TEST/0'] = SimpleNamespace(enabled=True, bind_cycle=lambda *binding: None)
         source.head = SimpleNamespace(run_ticket=lambda *args: calls.append(('mixed', args)))
+        # A normal CPU grant owns a whole qualified result boundary.
+        source.bind_cycle('w' * 64)
         callback = lambda: True
         source.run_scheduled_ticket({'ticket_id': 'a'}, 4, callback)
         self.assertEqual(calls, [('mixed', ({'ticket_id': 'a'}, 4))])
+
+    def test_enabled_CPU_resources_without_grant_keep_audits_interruptible(self):
+        calls = []
+        gpu = SimpleNamespace(run_scheduled_ticket=lambda *args: calls.append(('scheduled', args)))
+        source = LogicalMinerCpuResources(gpu, Path('unused'), lambda event: None)
+        source.lanes['CPU/TEST/0'] = SimpleNamespace(enabled=True)
+        source.head = SimpleNamespace(run_ticket=lambda *args: self.fail('Ungranted CPU lane selected'))
+        callback = lambda: True
+        source.run_scheduled_ticket({'ticket_id': 'a'}, 4, callback)
+        self.assertEqual(calls, [('scheduled', ({'ticket_id': 'a'}, 4, callback))])
 
     def test_disabled_CPU_resources_allow_cooperative_GPU_service(self):
         calls = []

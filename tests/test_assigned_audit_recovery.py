@@ -4,6 +4,7 @@ import copy,json,sys,tempfile,threading,unittest
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/'src/engine/runtime_host'),str(ROOT/'src/protocol')]
 from horizon_assigned_audit_recovery import AssignedAuditRecovery
+from horizon_core_rpc import CoreRpcError
 from report_commitment import audit_commitment
 
 CHAIN='a'*64;ANCHOR='b'*64;ACTOR='0014'+'c'*40
@@ -18,6 +19,10 @@ class Rpc:
     def call(self,method,args=None):
         self.calls.append((method,args))
         if method=='validateaddress':return dict(isvalid=True,scriptPubKey=ACTOR)
+        # These cases exercise the bounded history scan. The optional active
+        # index is covered by test_active_audit_discovery.py; a Core without
+        # it must fall back to this scan.
+        if method=='getpgnauditactivity':raise CoreRpcError(-32601,'Method not found')
         if method=='getpgnworkview':return copy.deepcopy(self.pages[args[1]])
         if method=='getbestblockhash':return self.tip
         raise AssertionError(method)
@@ -133,10 +138,12 @@ class Tests(unittest.TestCase):
             self.rpc.pages[0]['audits'][0]['jobs'][0]['actor_policy_accepted']=accepted
             with self.assertRaises(ValueError):self.recovery.claim(self.folders[0])
             self.assertFalse((self.folders[0]/'current.json').exists())
-    def legacy(self):
+    def legacy(self,actor=ACTOR):
+        # A retained seal is migrated only under the signer it names.
         r=report(1);v=dict(schema='PGN_HORIZON_ASSIGNED_AUDIT_V1',request_id=r['request_id'],
             ticket=r['ticket'],report_root=r['report_root'],slot=0,attempt=0,ranges=job(1)['ranges'],
             counts=[9,17,7,6,11],target_merit_q16=1821634)
+        if actor is not None:v['actor']=actor
         v['answer']=audit_commitment(v['ticket'],0,[p['index']for p in v['ranges']],
                                       [str(n)for n in v['counts']],'a'*64)
         p=self.root/'audit-lanes/0/audits/current.json';p.parent.mkdir(parents=True);p.write_text(json.dumps(v));return p,v
@@ -151,7 +158,16 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):self.recovery.claim(self.folders[0])
         self.assertEqual(p.read_bytes(),before);self.assertFalse((self.folders[0]/'current.json').exists())
     def test_legacy_range_mismatch_retains_both_originals(self):
+        # Another scientific work under the same name is not this assignment's
+        # answer: it stays untouched and the Core-assigned ranges start empty.
         p,v=self.legacy();v['ranges'][0]['end']='1199';p.write_text(json.dumps(v));before=p.read_bytes()
-        with self.assertRaises(ValueError):self.recovery.claim(self.folders[0])
-        self.assertEqual(p.read_bytes(),before);self.assertFalse((self.folders[0]/'current.json').exists())
+        a,_=self.recovery.claim(self.folders[0])
+        self.assertEqual(a['request_id'],report(1)['request_id']);self.assertEqual(a['ranges'],job(1)['ranges'])
+        self.assertEqual(a['counts'],[]);self.assertNotIn('answer',a);self.assertNotIn('legacy_answer_recovery',a)
+        self.assertEqual(p.read_bytes(),before)
+    def test_legacy_seal_without_signer_is_retained_not_migrated(self):
+        p,v=self.legacy(actor=None);before=p.read_bytes()
+        a,_=self.recovery.claim(self.folders[0])
+        self.assertEqual(a['request_id'],report(2)['request_id']);self.assertEqual(a['counts'],[])
+        self.assertNotIn('answer',a);self.assertEqual(p.read_bytes(),before)
 if __name__=='__main__':unittest.main()
