@@ -2041,6 +2041,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    // The completed report is durable on the paired worker before network publication.
    const auto ticket=Presentation::nativeTicketId(data.value("ticket_id").toString());
    if(ticket.isEmpty()||!Presentation::retainedReport(state,installedGenesis,data).isEmpty())return;
+   // Each worker observation reaches this point while the report is not stored yet, and each
+   // fetch starts a remote process on the paired computer. One fetch per ticket at a time, and
+   // after a failure the next one waits 2 s, then 4 s, 8 s... up to one minute.
+   struct PairedReportAttempt{qint64 next=0;qint64 delay=0;bool inFlight=false;};
+   static QHash<QString,PairedReportAttempt> pairedReportAttempts;
+   if(pairedReportAttempts.size()>64)pairedReportAttempts.clear();
+   auto& attempt=pairedReportAttempts[ticket];
+   if(attempt.inFlight||attempt.next>QDateTime::currentMSecsSinceEpoch())return;
    const auto reportCommand=paired->report(ticket);
    if(!reportCommand)return;
    const auto retain=[state,ticket,lightMining,installedGenesis,data](QJsonObject report,QString error){
@@ -2062,9 +2070,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto fetch=[lightWorker,command=*reportCommand](auto consume){
     pgn::engine::localRuntimeQuery(lightWorker,command.program,command.arguments,{},consume);
    };
-   fetch([lightWorker,fetch,retain](QJsonObject report,QString error){
-    if(error.isEmpty())retain(report,error);
-    else QTimer::singleShot(1000,lightWorker,[fetch,retain]{fetch(retain);});
+   attempt.inFlight=true;
+   fetch([ticket,retain](QJsonObject report,QString error){
+    auto& done=pairedReportAttempts[ticket];
+    done.inFlight=false;
+    if(error.isEmpty()){pairedReportAttempts.remove(ticket);retain(report,error);return;}
+    done.delay=qBound<qint64>(2000,done.delay*2,60000);
+    done.next=QDateTime::currentMSecsSinceEpoch()+done.delay;
    });
   };
   if(lightWorker->configured()){
