@@ -1351,6 +1351,44 @@ void CoreRuntime::readBlockPage(int height,std::function<void(QJsonObject,QStrin
   rpc("getblockhash",{start},[this,owner,state,consume=std::move(consume)](QJsonValue hash,QString error){if(!error.isEmpty()||!owner.matches(epoch())){consume({},error.isEmpty()?QString("Block page epoch changed"):error);return;}networkHeaders(owner,state,hash.toString(),25,{},[consume](QJsonObject page,QString error){if(error.isEmpty())page.insert("height",page.value("tip_height"));consume(page,error);});});
  });
 }
+void CoreRuntime::readChainTip(std::function<void(int,QString,QString)> consume){
+ if(!connected_||!processAlive()){consume(-1,{},"Verified Core connection required");return;}
+ const auto owner=epoch();
+ rpc("getbestblockhash",{},[this,owner,consume=std::move(consume)](QJsonValue tip,QString error){
+  if(!error.isEmpty()||!owner.matches(epoch())||!tip.isString()){consume(-1,{},error.isEmpty()?QString("Core connection changed"):error);return;}
+  const auto hash=tip.toString();
+  rpc("getblockheader",{hash},[this,owner,hash,consume](QJsonValue value,QString error){
+   const auto header=value.toObject();
+   if(!error.isEmpty()||!owner.matches(epoch())||header.value("hash")!=hash){consume(-1,{},error.isEmpty()?QString("Core tip changed"):error);return;}
+   consume(header.value("height").toInt(-1),hash,{});
+  });
+ });
+}
+void CoreRuntime::readBlockHash(int height,std::function<void(QString,QString)> consume){
+ if(!connected_||!processAlive()||height<0){consume({},"Verified Core connection required");return;}
+ const auto owner=epoch();
+ rpc("getblockhash",{height},[this,owner,consume=std::move(consume)](QJsonValue hash,QString error){
+  if(!error.isEmpty()||!owner.matches(epoch())||!hash.isString()){consume({},error.isEmpty()?QString("Core connection changed"):error);return;}
+  consume(hash.toString(),{});
+ });
+}
+void CoreRuntime::readCoinbase(int height,std::function<void(QJsonObject,QString)> consume){
+ readBlockHash(height,[this,height,consume=std::move(consume)](QString hash,QString error){
+  if(!error.isEmpty()){consume({},error);return;}
+  const auto owner=epoch();
+  rpc("getblock",{hash,1},[this,owner,height,hash,consume](QJsonValue value,QString error){
+   const auto block=value.toObject();const auto transactions=block.value("tx").toArray();
+   if(!error.isEmpty()||!owner.matches(epoch())||block.value("hash")!=hash||block.value("height").toInt(-1)!=height||transactions.isEmpty()){
+    consume({},error.isEmpty()?QString("Core block changed during the read"):error);return;}
+   // The block hash lets Core find the coinbase without a transaction index.
+   rpc("getrawtransaction",{transactions.first().toString(),false,hash},[this,owner,block,consume](QJsonValue raw,QString error){
+    if(!error.isEmpty()||!owner.matches(epoch())||!raw.isString()){consume({},error.isEmpty()?QString("Core coinbase unavailable"):error);return;}
+    consume({{"height",block.value("height")},{"hash",block.value("hash")},{"previousblockhash",block.value("previousblockhash")},
+             {"coinbase_hex",raw}},{});
+   });
+  });
+ });
+}
 void CoreRuntime::readAuditDetails(const QString& request,std::function<void(QJsonObject,QString)> consume){
  readWorkView("audits",0,1,request,[consume=std::move(consume)](QJsonObject view,QString error){
   if(!error.isEmpty()){consume({},error);return;}const auto state=view.value("state").toObject();if(view.value("reports").toArray().size()!=1){consume({},"Confirmed audit report unavailable at the inspected branch");return;}
