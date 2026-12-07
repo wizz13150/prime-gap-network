@@ -35,6 +35,9 @@ from ticket_intent import planned_report_intent
 HANDOFF_HEAD_FRESH_SECONDS = 1.0
 # How often a report that keeps failing checks that the network still gives its round the same ticket.
 ASSIGNMENT_CHECK_SECONDS = 60.0
+# Longest wait between two asks for a ticket. At 60 s a miner sat idle up to a minute after the
+# network came back (7 December, 3 min 18 s from restart to the first ticket on WIZZ).
+RETRY_CEILING_SECONDS = 15.0
 # Local key, never sent: the monotonic moment the issuer gives this ticket back to the pool.
 TICKET_HOUR_ENDS = "_ticket_hour_ends"
 
@@ -314,7 +317,7 @@ class LightTicketCycle:
                 observed_computations = self._completed_computations
                 idle = 1.0
             _wait_to_retry(idle, stopping)
-            idle = min(60.0, idle * 2)
+            idle = min(RETRY_CEILING_SECONDS, idle * 2)
 
     def stream_planned(self, anchor, first_round, run_job, stopping, *, audit_handoff=None, publish_report=None,
                        follow_gold_plan=False, round_limit=None, observe_plan=None, submit_audit=None,

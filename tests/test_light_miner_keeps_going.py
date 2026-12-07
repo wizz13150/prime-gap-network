@@ -198,6 +198,22 @@ class MiningLoop(unittest.TestCase):
                                          publish_report=None, observe_plan=None, submit_audit=None)
             self.assertEqual(miner.messages, ["Waiting for a Gold ticket · HTTP 503"])
 
+    def test_wait_for_a_ticket_stays_short(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = mock.Mock(genesis=GENESIS)
+            waits = []
+
+            def status():
+                raise client.WorkServiceUnavailable("Work service returned HTTP 503", http_status=503)
+
+            work.status = status
+            miner = self.prepare(folder, work)
+            with mock.patch.object(cycle, "_wait_to_retry", lambda seconds, stopping: waits.append(seconds)):
+                miner._stream_gold_plans(ANCHOR, 0, None, lambda: len(waits) >= 12, audit_handoff=None,
+                                         publish_report=None, observe_plan=None, submit_audit=None)
+            self.assertEqual(waits[:4], [1.0, 2.0, 4.0, 8.0])
+            self.assertLessEqual(max(waits), 15.0)
+
     def publish(self, error, forgive_after=None, given_out_after=None):
         """Mine two tickets while the first report meets an error. Returns the state of the miner."""
         with tempfile.TemporaryDirectory() as folder:
