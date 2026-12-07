@@ -21,6 +21,7 @@
 #include "app/horizon_ui_lease.h"
 #include "update/update_paths.h"
 #include "update/mining_update_resume.h"
+#include "update/mining_requested_marker.h"
 #include "mining/cpu_normal_resources.h"
 #include "ui/mining_frame_selection.h"
 #include "mining/network_controller_recovery.h"
@@ -878,9 +879,23 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  try{*pendingUpdateResume=pgn::update::takeMiningUpdateResume(pgn::app::mutableDataRoot(root),installedGenesis,
      startupArguments.contains("--update-healthcheck")||startupArguments.contains("--resume-mining"));}
  catch(const std::exception& error){window.setProperty("pgn_update_resume_error",QString::fromUtf8(error.what()));}
+ // Mining that was requested when Horizon was cut off (crash, power cut, killed
+ // process) resumes like after an update. A user Stop or a normal close leaves no marker.
+ const auto interruptedMining=pendingUpdateResume->isEmpty()?
+     pgn::update::interruptedMiningRequest(pgn::app::mutableDataRoot(root),installedGenesis):QJsonArray{};
+ const bool resumeAfterInterruption=!interruptedMining.isEmpty();
+ *pendingUpdateResume=pgn::update::miningChoicesAtLaunch(*pendingUpdateResume,interruptedMining);
+ if(resumeAfterInterruption)pgn::diagnostics::recordEvent("mining_resume_after_interruption",{{"devices",*pendingUpdateResume}});
  captureMiningUpdate=[canvas,cpuFleet,pendingUpdateResume]{
   return pgn::ui::captureMiningUpdateChoices(*pendingUpdateResume,cpuFleet->updateResumeChoices(),
       canvas->property("pgn_update_gpu_intents").toJsonObject());
+ };
+ // After every applied mining request: the marker holds exactly what is requested now.
+ const auto recordMiningRequested=[&captureMiningUpdate,data=pgn::app::mutableDataRoot(root),installedGenesis](const char* by){
+  try{pgn::update::recordMiningRequested(data,installedGenesis,captureMiningUpdate?captureMiningUpdate():QJsonArray{});}
+  catch(const std::exception& error){
+   pgn::diagnostics::recordEvent("mining_request_marker_error",{{"by",by},{"error",QString::fromUtf8(error.what())}});
+  }
  };
  const bool localCpuOnly=!QFileInfo::exists(pgn::app::mutableDataRoot(root)+"/testnet/ui-runtime/cpu-controllers.json");
  const auto discoverCpus=[cpuEndpoints,canvas,pgn,cpuFleet,localCpuOnly,root,installedGenesis,&window]{
@@ -2062,18 +2077,20 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(lightWorker->configured()){
    canvas->setProperty("pgn_source_only_control",true);
    const auto resumeWindow=std::make_shared<QElapsedTimer>();resumeWindow->start();
-   if(!pendingUpdateResume->isEmpty())QTimer::singleShot(120000,&window,[pendingUpdateResume,status,&window]{
+   if(!pendingUpdateResume->isEmpty())QTimer::singleShot(120000,&window,[pendingUpdateResume,status,&window,resumeAfterInterruption]{
     bool expired=false;
     for(qsizetype i=pendingUpdateResume->size();i-->0;){
      if(pendingUpdateResume->at(i).toObject().value("kind")!="gpu")continue;
      pendingUpdateResume->removeAt(i);expired=true;
     }
     if(expired){
-     const QString message="The GPU could not resume after the update. Start it from its card.";
+     const QString message=resumeAfterInterruption?
+         QStringLiteral("The GPU could not resume after Horizon was interrupted. Start it from its card."):
+         QStringLiteral("The GPU could not resume after the update. Start it from its card.");
      status->setText(message);window.setProperty("pgn_update_resume_error",message);
     }
    });
-   const auto requestLightMining=[canvas,lightWorker,device,pendingUpdateResume,&window](bool on,const char* by){
+   const auto requestLightMining=[canvas,lightWorker,device,pendingUpdateResume,&window,recordMiningRequested](bool on,const char* by){
     pgn::diagnostics::recordEvent("mining_request",{{"on",on},{"by",by}});
     const auto id=device->deviceId;
     if(on&&(id.isEmpty()||window.property("pgn_closing").toBool()||window.property("pgn_update_shutdown").toBool()||
@@ -2094,6 +2111,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       pendingUpdateResume->removeAt(i);
     }
     if(!on)lightWorker->requestStop();
+    recordMiningRequested(by);
     return true;
    };
    const auto localHost=QDir(root).filePath("EngineRuntime/network/horizon-engine-host"
@@ -2104,7 +2122,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto scanInProgress=std::make_shared<bool>(false);
    auto* hardwareTimer=new QTimer(lightWorker);
    hardwareTimer->setInterval(5000);
-   const auto readHardware=[localHost,usesPairedGpu=paired.has_value(),scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow]{
+   const auto readHardware=[localHost,usesPairedGpu=paired.has_value(),scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption]{
     if(*scanInProgress)return;
     const auto paired=usesPairedGpu?pgn::app::horizonC3Executor(state,installedGenesis):std::nullopt;
     if(usesPairedGpu&&!paired){
@@ -2119,7 +2137,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     }
     *scanInProgress=true;
     pgn::engine::localRuntimeQuery(lightWorker,hardware.program,hardware.arguments,{},
-     [paired,remotelyConfigured,scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow](QJsonObject value,QString error){
+     [paired,remotelyConfigured,scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption](QJsonObject value,QString error){
       *scanInProgress=false;
       auto sample=pgn::engine::localHardwareSnapshot(value);
       if(!sample){
@@ -2176,7 +2194,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
         const auto choice=value.toObject();
         return choice.value("kind")=="gpu"&&choice.value("device").toString().compare(device->deviceId,Qt::CaseInsensitive)==0;
        });
-       if(saved&&resumeWindow->elapsed()<=120000)requestLightMining(true,"resume after update");
+       if(saved&&resumeWindow->elapsed()<=120000)requestLightMining(true,resumeAfterInterruption?"resume after interruption":"resume after update");
       }else{
        if(!lightWorker->running()&&!lightWorker->reconnecting()){
         canvas->setProperty("pgn_controlled_source_devices",QStringList{});
@@ -2287,19 +2305,22 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   };
   if(!pendingUpdateResume->isEmpty())updateResumeTimer->start();
   auto ownedGpuSelected=std::make_shared<bool>(false);
-  pgn::ui::bindMiningResourceControls(canvas,[canvas,cpuFleet,gpuControls,pendingUpdateResume](const QString& device,const QString& id,bool on,int percent){
+  pgn::ui::bindMiningResourceControls(canvas,[canvas,cpuFleet,gpuControls,pendingUpdateResume,recordMiningRequested](const QString& device,const QString& id,bool on,int percent){
    for(qsizetype i=pendingUpdateResume->size();i-->0;)if(pendingUpdateResume->at(i).toObject().value("device").toString().compare(device,Qt::CaseInsensitive)==0)pendingUpdateResume->removeAt(i);
-   if(cpuFleet->control(device,id,on,percent))return;
-   if(on&&!canvas->property("pgn_vanity_gpu_lease").toString().isEmpty()){pgn::ui::resolveDeviceControl(canvas,device,id,false,"GPU reserved by the vanity search");return;}
-   const auto found=gpuControls->constFind(device.toLower());
-   if(found==gpuControls->cend()){pgn::ui::resolveDeviceControl(canvas,device,id,false,"No qualified local worker is attached");return;}
-   (*found)(id,on);
+   [&]{
+    if(cpuFleet->control(device,id,on,percent))return;
+    if(on&&!canvas->property("pgn_vanity_gpu_lease").toString().isEmpty()){pgn::ui::resolveDeviceControl(canvas,device,id,false,"GPU reserved by the vanity search");return;}
+    const auto found=gpuControls->constFind(device.toLower());
+    if(found==gpuControls->cend()){pgn::ui::resolveDeviceControl(canvas,device,id,false,"No qualified local worker is attached");return;}
+    (*found)(id,on);
+   }();
+   recordMiningRequested("device card");
   });
    const auto attachWorker=[&window,closeOwned,&startOwned,&stopOwned,ownedGpuSelected,
 #ifdef _WIN32
    &bridge,&hardwareMonitor,
 #endif
-   canvas,hardwareNotice,cpuFleet,ticketProgressRail,miningResults,records,testnetSummary,testnetProgress,pgn,status,gpuControls,inspectWallet,toolsButton,pendingUpdateResume](const QJsonObject& profile,QPushButton* miningToggle){
+   canvas,hardwareNotice,cpuFleet,ticketProgressRail,miningResults,records,testnetSummary,testnetProgress,pgn,status,gpuControls,inspectWallet,toolsButton,pendingUpdateResume,recordMiningRequested](const QJsonObject& profile,QPushButton* miningToggle){
    const auto device=profile.value("gpu_uuid").toString();
    if(device.isEmpty()||gpuControls->contains(device.toLower()))return;
    pgn::ui::registerMiningSourceDevice(canvas,device);
@@ -2382,17 +2403,18 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(on&&!*networkMode){*pendingNetwork=true;if(stream->state()==QProcess::NotRunning)startNetwork();else{processDiagnostics->replacingObserver();stream->kill();}return;}
     if(*networkMode&&stream->state()==QProcess::Running){stream->write(on?"{\"action\":\"resume\"}\n":"{\"action\":\"pause\"}\n");testnetSummary->setText(on?"Starting · resuming the saved checkpoint":"Stopping · saving the current checkpoint");}
    };
-   QObject::connect(miningToggle,&QPushButton::toggled,&window,[applyMiningIntent,pendingUpdateResume,device](bool on){for(qsizetype i=pendingUpdateResume->size();i-->0;)if(pendingUpdateResume->at(i).toObject().value("device").toString().compare(device,Qt::CaseInsensitive)==0)pendingUpdateResume->removeAt(i);(*applyMiningIntent)(on);});
+   QObject::connect(miningToggle,&QPushButton::toggled,&window,[applyMiningIntent,pendingUpdateResume,device,recordMiningRequested](bool on){for(qsizetype i=pendingUpdateResume->size();i-->0;)if(pendingUpdateResume->at(i).toObject().value("device").toString().compare(device,Qt::CaseInsensitive)==0)pendingUpdateResume->removeAt(i);(*applyMiningIntent)(on);recordMiningRequested("mining button");});
    if(!*ownedGpuSelected){
     *ownedGpuSelected=true;
     // The same normal controller as the visible ON/OFF control, with no
     // navigation, synthetic mouse event, focus change or CPU control.
-    const auto requestMining=[&window,canvas,miningToggle,applyMiningIntent,device,pendingUpdateResume](const QString& id,bool on){
+    const auto requestMining=[&window,canvas,miningToggle,applyMiningIntent,device,pendingUpdateResume,recordMiningRequested](const QString& id,bool on){
      if(window.property("pgn_closing").toBool())return QJsonObject{{"request_delivered",false},{"error","Application is closing"}};
      if(on&&!canvas->property("pgn_vanity_gpu_lease").toString().isEmpty())return QJsonObject{{"request_delivered",false},{"error","GPU reserved by vanity search"}};
      if(on&&!miningToggle->isEnabled())return QJsonObject{{"request_delivered",false},{"error","Mining control transition is pending"}};
      for(qsizetype i=pendingUpdateResume->size();i-->0;)if(pendingUpdateResume->at(i).toObject().value("device").toString().compare(device,Qt::CaseInsensitive)==0)pendingUpdateResume->removeAt(i);
      (*applyMiningIntent)(on);
+     recordMiningRequested("local command");
      return QJsonObject{{"request_id",id},{"request_delivered",canvas->property("pgn_network_desired_on").toBool()==on},
        {"device_id",device},{"requested_enabled",on},{"scope","DELIVERED_TO_NORMAL_MINER_NOT_PHYSICAL_ACK"}};
     };
@@ -2554,6 +2576,16 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  }
  // Binding requests the catalogue immediately, so do it after attachment.
  pgn::ui::bindEngineModuleActions(engineConfiguration,[&bridge](const QJsonObject& command){bridge.moduleAction(command);});
+ // A normal close ends the user's mining request, as a Stop does: the next launch
+ // stays stopped. An update or a mode change keeps it (their restart resumes the
+ // same choices); a crash, a power cut or a killed process never reaches this point.
+ new pgn::ui::MiningCloseRequestWatch(&window,[&window,roleTransition,data=pgn::app::mutableDataRoot(root)]{
+  try{pgn::update::miningCloseRequested(data,window.property("pgn_update_shutdown").toBool(),
+       roleTransition->pending(window.property("pgn_worker_close_epoch").toULongLong()));}
+  catch(const std::exception& error){
+   pgn::diagnostics::recordEvent("mining_request_marker_error",{{"by","closing Horizon"},{"error",QString::fromUtf8(error.what())}});
+  }
+ });
  QObject::connect(&app,&QCoreApplication::aboutToQuit,&window,[canvas,status]{
   // A bounded pre-exit receipt; process exit must be observed separately.
   QJsonObject receipt{{"type","pgn_application_about_to_quit"},{"pid",QCoreApplication::applicationPid()},
