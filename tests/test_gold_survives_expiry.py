@@ -109,7 +109,7 @@ class IssuerTest(unittest.TestCase):
 
     def test_ticket_with_a_block_keeps_its_other_golds(self):
         self.record_block(BLOCK)
-        for _ in range(72):
+        for _ in range(24):
             self.now += HOUR
             self.assertEqual(self.expire(), [])
             self.assertEqual(self.read("SELECT count(*) FROM compact_gold_reports"), 1, "the other Golds are lost")
@@ -120,6 +120,15 @@ class IssuerTest(unittest.TestCase):
             self.assertEqual(self.read("SELECT audit_deadline FROM challenges"), START + HOUR, "the ticket's hour moved")
             self.assertEqual(self.read("SELECT audit_relaunch FROM challenges"), self.now)
             self.give_audit()
+        # A day after its hour without its miner's final receipt, the ticket is closed (FV, 7 December 2026):
+        # its auditors are no longer relaunched, its hour stays, and none of its Golds is deleted.
+        last = self.now
+        for _ in range(48):
+            self.now += HOUR
+            self.assertEqual(self.expire(), [])
+            self.assertEqual(self.read("SELECT count(*) FROM compact_gold_reports"), 1, "the other Golds are lost")
+            self.assertEqual(self.read("SELECT audit_deadline FROM challenges"), START + HOUR, "the ticket's hour moved")
+            self.assertEqual(self.read("SELECT audit_relaunch FROM challenges"), last, "a closed ticket was relaunched")
         self.assertEqual(self.read("SELECT count(*) FROM expired_gold_reports"), 0)
 
     def test_block_this_node_did_not_record(self):
