@@ -513,6 +513,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    args.removeAll(QStringLiteral("--start-hidden"));
    args.removeAll(QStringLiteral("--start-minimized"));
    args.removeAll(QStringLiteral("--update-healthcheck"));
+   args.removeAll(QStringLiteral("--resume-mining"));
+   args.append(QStringLiteral("--resume-mining"));
    restart=HorizonRestart{QCoreApplication::applicationFilePath(),std::move(args),QDir::currentPath()};
    return true;
   };
@@ -831,10 +833,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   roleNotice->setObjectName("pgn-startup-role-notice");
   roleNotice->setStyleSheet("QLabel{background:#101c21;color:#ffbd69;padding:6px 14px;}");
   topBox->addWidget(new pgn::ui::HorizonRoleSelector(startupRole,
-      [&window,roleTransition,closeOwned](pgn::app::HorizonRole role){
+      [&window,roleTransition,closeOwned,&captureMiningUpdate,pendingUpdateResume](pgn::app::HorizonRole role){
        if(window.property("pgn_closing").toBool()||window.property("pgn_update_shutdown").toBool())return false;
        const auto epoch=window.property("pgn_worker_close_epoch").toULongLong();
        if(!roleTransition->stage(role,epoch))return false;
+       // A mode change restarts Horizon like an update: the devices that were mining start again
+       // by themselves in the new mode (Robert had to switch his GPU back on, 7 December).
+       try{const auto choices=captureMiningUpdate?captureMiningUpdate():QJsonArray{};pgn::update::saveMiningUpdateResume(window.property("pgn_update_data_root").toString(),window.property("pgn_update_genesis").toString(),choices);*pendingUpdateResume=choices;window.setProperty("pgn_update_abort_resume_ready",true);}
+       catch(const std::exception&){}
        QTimer::singleShot(0,&window,closeOwned);
        return true;
       },roleNotice,top));
@@ -869,7 +875,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  }
  cpuInventoryProfile.close();
  auto* cpuFleet=new pgn::mining::CpuNormalResources(&window);
- try{*pendingUpdateResume=pgn::update::takeMiningUpdateResume(pgn::app::mutableDataRoot(root),installedGenesis,startupArguments.contains("--update-healthcheck"));}
+ try{*pendingUpdateResume=pgn::update::takeMiningUpdateResume(pgn::app::mutableDataRoot(root),installedGenesis,
+     startupArguments.contains("--update-healthcheck")||startupArguments.contains("--resume-mining"));}
  catch(const std::exception& error){window.setProperty("pgn_update_resume_error",QString::fromUtf8(error.what()));}
  captureMiningUpdate=[canvas,cpuFleet,pendingUpdateResume]{
   return pgn::ui::captureMiningUpdateChoices(*pendingUpdateResume,cpuFleet->updateResumeChoices(),
