@@ -107,6 +107,14 @@ int main(int argc,char** argv){
   require(pgn::update::componentUpdateFailureMessage("HTTP 429").contains("429"),"Rate-limit detail lost");
   require(pgn::update::componentUpdateFailureMessage("getaddrinfo failed").contains("Internet connection"),"Connection failure has no actionable message");
   require(pgn::update::componentUpdateFailureMessage("Signature mismatch")=="Signature mismatch","Integrity error was relabelled as a network outage");
+  {
+   const auto slow=pgn::update::componentUpdateFailureMessage("The update operation timed out. Installed components are unchanged.");
+   require(!slow.contains("Internet")&&!slow.contains("update server")&&slow.contains("unchanged"),"A slow computer was reported as an Internet outage");
+   require(pgn::update::componentUpdateFailureMessage(slow)==slow,"The slow-computer message changed when shown a second time");
+   const auto stale=pgn::update::componentUpdateFailureMessage("timestamp.json is expired");
+   require(stale.contains("date and time")&&stale.contains("next publication"),"Expired update information has no actionable message");
+   require(pgn::update::componentUpdateFailureMessage("Connection timed out").contains("Internet connection"),"A network timeout lost its message");
+  }
   QTemporaryDir temp;require(temp.isValid(),"Temporary directory unavailable");QDir().mkpath(temp.path()+"/UpdateRuntime");const auto helper=temp.path()+"/UpdateRuntime/"+helperName;require(QFile::copy(app.applicationFilePath(),helper),"Inert helper copy failed");QFile binary(helper);require(binary.open(QIODevice::ReadOnly),"Helper fixture unreadable");QCryptographicHash digest(QCryptographicHash::Sha256);require(digest.addData(&binary),"Fixture hash failed");binary.close();
   QJsonObject deployment{{"schema","PGN_UPDATE_DEPLOYMENT_V1"},{"network","testnet"},{"genesis_hash",QString(64,'5')},{"helper","UpdateRuntime/"+QString(helperName)},{"sha256",QString::fromLatin1(digest.result().toHex())}};
   QFile descriptor(temp.path()+"/UpdateRuntime/deployment.json");require(descriptor.open(QIODevice::WriteOnly),"Descriptor fixture unavailable");descriptor.write(QJsonDocument(deployment).toJson());descriptor.close();
@@ -281,6 +289,34 @@ int main(int argc,char** argv){
           "A fresh process failed to recover the bounded own-chain update history");
   require(QFile::remove(pgn::update::updateStateDirectory(testGenesis)+"/update-diagnostics.json"),
           "Could not remove private updater diagnostic fixture");
+  {
+   // The application and the updater must agree on "repair needed".
+   const auto store=pgn::update::updateStateDirectory(testGenesis)+"/installation";
+   require(QDir().mkpath(store),"Could not create the installation-state fixture");
+   const auto write=[&](const QString& name,const QJsonObject& value){
+    QFile file(store+"/"+name);if(!file.open(QIODevice::WriteOnly|QIODevice::Truncate))return false;
+    const auto raw=QJsonDocument(value).toJson();return file.write(raw)==raw.size();};
+   const QJsonObject before{{"schema","PGN_ACTIVE_COHORT_V1"},{"network","testnet"},{"genesis_hash",testGenesis},
+    {"cohort",store+"/cohorts/old"},{"inventory_sha256",QString(64,'a')},{"sequence",4},{"previous",QJsonValue()}};
+   const QJsonObject candidate{{"cohort",store+"/cohorts/new"},{"inventory_sha256",QString(64,'b')},{"sequence",5},{"expected_current",before}};
+   auto previous=before;previous.remove("previous");
+   const QJsonObject selected{{"schema","PGN_ACTIVE_COHORT_V1"},{"network","testnet"},{"genesis_hash",testGenesis},
+    {"cohort",candidate.value("cohort")},{"inventory_sha256",candidate.value("inventory_sha256")},{"sequence",5},{"previous",previous}};
+   const auto transaction=[&](const QString& state){
+    return QJsonObject{{"schema","PGN_COHORT_ACTIVATION_V1"},{"state",state},{"before",before},{"candidate",candidate},{"restoration_completed",false}};};
+   require(write("transaction.json",transaction("starting_candidate"))&&write("current.json",before)&&
+           pgn::update::componentUpdateNeedsRecovery(testGenesis),"A candidate that never became the selection must require repair");
+   require(write("current.json",selected)&&!pgn::update::componentUpdateNeedsRecovery(testGenesis),
+           "A published selection with a missing final receipt was reported as needing repair");
+   auto moved=selected;moved.insert("sequence",6);
+   require(write("current.json",moved)&&pgn::update::componentUpdateNeedsRecovery(testGenesis),
+           "A selection that differs from the intended one must still require repair");
+   require(write("current.json",selected)&&write("transaction.json",transaction("prepared"))&&
+           pgn::update::componentUpdateNeedsRecovery(testGenesis),"Only the starting state may be completed by the selection");
+   require(write("transaction.json",transaction("committed"))&&!pgn::update::componentUpdateNeedsRecovery(testGenesis),
+           "A committed installation was reported as needing repair");
+   require(QFile::remove(store+"/transaction.json")&&QFile::remove(store+"/current.json"),"Could not remove the installation-state fixture");
+  }
   std::cout<<"PASS "<<checks<<" updater transport/lifecycle checks; inert helper only, no network/GPU/wallet/installed code touched\n";return 0;
  }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
 }

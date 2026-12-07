@@ -210,6 +210,12 @@ QString componentUpdateFailureMessage(const QString& detail){
  const auto value=detail.left(512);
  if(value.startsWith("Cannot reach the update server.")||
     value.startsWith("GitHub update service is temporarily unavailable"))return value;
+ // This computer was too slow or busy; the network was not involved.
+ if(value.startsWith("The update operation timed out")||value.startsWith("The update timed out on this computer"))
+  return "The update timed out on this computer and was stopped. Installed components are unchanged. Close other heavy programs and try again.";
+ // Signed update information carries an expiry date.
+ if(QRegularExpression("\\b(?:root|timestamp|snapshot|targets)(?:\\.json)? is expired|expired metadata",QRegularExpression::CaseInsensitiveOption).match(value).hasMatch())
+  return "The published update information has expired. Check that the date and time of this computer are correct. If they are, wait for the next publication. Installed components are unchanged.";
  const auto http=QRegularExpression("\\b(?:status|HTTP)\\D{0,32}(5[0-9]{2}|429)\\b",QRegularExpression::CaseInsensitiveOption).match(value);
  if(http.hasMatch())return "GitHub update service is temporarily unavailable (HTTP "+http.captured(1)+"). Version status could not be checked. Try again later.";
  if(QRegularExpression("getaddrinfo|name.?resolution|connection.*(?:failed|refused|reset)|timed? ?out|network.*unreachable|WinError (?:10060|10061|11001)",QRegularExpression::CaseInsensitiveOption).match(value).hasMatch())
@@ -263,6 +269,22 @@ bool componentUpdateNeedsRecovery(const QString& genesis){
     QJsonParseError error;const auto doc=QJsonDocument::fromJson(file.readAll(),&error);const auto value=doc.object();
     if(error.error!=QJsonParseError::NoError||value.value("schema")!="PGN_COHORT_ACTIVATION_V1")return true;
     const auto status=value.value("state").toString();
+    if(status=="starting_candidate"){
+        // The selector is the commit point. A cut after it was published, but
+        // before the final receipt, leaves this state on a completed update;
+        // the updater treats it as committed, so no repair is offered.
+        const auto before=value.value("before").toObject(),candidate=value.value("candidate").toObject();
+        QFile selector(state+"/installation/current.json");
+        if(!before.isEmpty()&&candidate.value("expected_current").toObject()==before&&
+           selector.open(QIODevice::ReadOnly)&&selector.size()<=256*1024){
+            auto previous=before;previous.remove("previous");
+            const QJsonObject expected{{"schema","PGN_ACTIVE_COHORT_V1"},{"network",before.value("network")},
+                {"genesis_hash",before.value("genesis_hash")},{"cohort",candidate.value("cohort")},
+                {"inventory_sha256",candidate.value("inventory_sha256")},{"sequence",candidate.value("sequence")},
+                {"previous",previous}};
+            if(candidate.value("cohort").isString()&&QJsonDocument::fromJson(selector.readAll()).object()==expected)return false;
+        }
+    }
     return status!="committed"&&!(value.value("restoration_completed").toBool()&&
         QStringList{"shutdown_failed","shutdown_refused","startup_failed","activation_failed","recovered_previous"}.contains(status));
 }

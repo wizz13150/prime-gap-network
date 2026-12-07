@@ -173,8 +173,14 @@ class InstallTests(unittest.TestCase):
   self.assertEqual(calls,['drain','start']);self.assertEqual(self.store.current()['cohort'],candidate['cohort'])
   self.assertIn('Update installed',self.store.commit_warning);self.store.require_resolved_transaction()
   reopened=install.CohortStore(self.store.root,self.context,self.context_sha)
-  self.assertEqual(reopened.recover_previous(lambda *a:self.fail('Committed runtime must not be restarted')),self.store.current())
+  with patch.object(install,'_write',side_effect=full):
+   self.assertEqual(reopened.recover_previous(lambda *a:self.fail('Committed runtime must not be restarted')),self.store.current())
   self.assertEqual(json.loads((self.store.root/'transaction.json').read_bytes())['state'],'starting_candidate')
+  # Once the disk has room again, the same repair writes the missing receipt.
+  selected=self.store.current()
+  self.assertEqual(reopened.recover_previous(lambda *a:self.fail('Committed runtime must not be restarted')),selected)
+  self.assertEqual(json.loads((self.store.root/'transaction.json').read_bytes())['state'],'committed')
+  self.assertEqual(self.store.current(),selected);self.store.require_resolved_transaction()
  def test_incomplete_final_receipt_cannot_authorise_a_changed_selector(self):
   candidate=self.store.prepare(self.client,['cpu']);write=install._write
   def full(path,value):

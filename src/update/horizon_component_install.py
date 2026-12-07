@@ -865,7 +865,12 @@ class CohortStore:
             stage.require((current['cohort'],current['inventory_sha256'])in
                 ((str(previous),before['inventory_sha256']),(str(failed),candidate['inventory_sha256'])),
                 'Installation changed outside the interrupted transaction')
-            if self._selector_commits_transaction(transaction,current):return current
+            if self._selector_commits_transaction(transaction,current):
+                # The update completed; only its final receipt is missing.
+                # Write it, so that no one is offered a repair again.
+                try:_write(journal,dict(transaction,state='committed'))
+                except OSError:pass
+                return current
             if transaction['state']=='recovered_previous'and transaction.get('restoration_completed')is True:
                 stage.require(current['cohort']==str(previous)and current['inventory_sha256']==before['inventory_sha256'],
                     'Recovered selector no longer matches previous code')
