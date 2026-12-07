@@ -3,7 +3,9 @@
 from hashlib import sha256
 from hmac import compare_digest
 from http.client import HTTPSConnection, IncompleteRead
+from ipaddress import ip_address
 import json
+import logging
 import os
 import re
 import ssl
@@ -197,6 +199,58 @@ def certificate_key_pin(certificate):
     return sha256(certificate[field:key_end]).hexdigest()
 
 
+# Names that never reach a public certificate authority: they stay pin-only.
+_PRIVATE_NAME_SUFFIXES = (".localhost", ".local", ".localdomain", ".internal", ".lan", ".home.arpa")
+KEY_CHANGED_MESSAGE = "Gateway certificate key changed; accepted by its public authority"
+_key_changes_noted = set()
+_key_changes_lock = Lock()
+
+
+def public_dns_name(host):
+    """True for a public DNS name, the only kind of gateway a public authority can vouch for.
+
+    IP addresses, localhost and single-label or local names keep their pin as their only proof.
+    """
+    if not isinstance(host, str) or not host or len(host) > 253:
+        return False
+    name = host.lower().rstrip(".")
+    try:
+        ip_address(name.strip("[]"))
+        return False
+    except ValueError:
+        pass
+    labels = name.split(".")
+    return (len(labels) >= 2 and name != "localhost" and not name.endswith(_PRIVATE_NAME_SUFFIXES)
+            and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels)
+            and not labels[-1].isdigit())
+
+
+def public_authority_context():
+    """Verify a certificate against the public authorities this computer trusts.
+
+    The whole chain, its dates and the host name are checked. certifi's authorities are added when bundled.
+    """
+    context = ssl.create_default_context()
+    try:
+        import certifi
+    except ImportError:
+        pass
+    else:
+        context.load_verify_locations(cafile=certifi.where())
+    if context.verify_mode != ssl.CERT_REQUIRED or not context.check_hostname:
+        raise ssl.SSLError("A public authority context must verify the certificate and its host name")
+    return context
+
+
+def _note_key_change(host, port):
+    origin = f"{host}:{port}"
+    with _key_changes_lock:
+        if origin in _key_changes_noted:
+            return
+        _key_changes_noted.add(origin)
+    logging.getLogger("light_work_client").warning("%s (%s)", KEY_CHANGED_MESSAGE, origin)
+
+
 class LightWorkClient:
     @staticmethod
     def configured_fallbacks(profile=()):
@@ -256,6 +310,12 @@ class LightWorkClient:
             trust = ssl.create_default_context(cafile=verified_bootstrap["ca"] or None)
             self._peer_tls.update(dict.fromkeys(self._verified_bootstrap, trust))
         self._gateways = tuple(dict.fromkeys([primary, *(self._endpoint(*endpoint) for endpoint in fallbacks)]))
+        # Configured gateway entries at a public DNS name may prove a renewed key through a public authority.
+        # Discovered peers and local gateways keep their pin as their only proof.
+        self._public_gateways = frozenset(endpoint for endpoint in (*self._gateways, *self._verified_bootstrap)
+                                          if endpoint != self._owned_work and public_dns_name(endpoint[0]))
+        self._public_tls = None
+        self._key_changed = set()
         self._preferred = primary
         self.host, self.port, _ = primary
         self.genesis, self.public_key_pin = genesis, public_key_pin
@@ -331,6 +391,10 @@ class LightWorkClient:
             if self._tls_context is None:
                 self._tls_context = ssl.create_default_context()
             context = self._peer_tls.get(endpoint, self._tls_context)
+            key_changed = endpoint in self._key_changed
+        if key_changed:
+            # Its key already changed: go straight to the public authority's check.
+            context = self._public_authority_tls()
         connection = HTTPSConnection(host, port, timeout=self.timeout, context=context)
         http_status = None
         started = perf_counter()
@@ -344,10 +408,30 @@ class LightWorkClient:
             return error
 
         try:
-            connection.connect()
+            try:
+                connection.connect()
+            except ssl.SSLError:
+                with self._tls_lock:
+                    self._key_changed.discard(endpoint)  # The next exchange tries the pinned path again.
+                raise
             certificate = connection.sock.getpeercert(binary_form=True)
             if not certificate or not compare_digest(certificate_key_pin(certificate), pin):
-                raise WorkServiceUnavailable("Work-service public-key pin differs")
+                if endpoint not in self._public_gateways:
+                    raise WorkServiceUnavailable("Work-service public-key pin differs")
+                public = self._public_authority_tls()
+                if context is not public:
+                    # The pinned path may trust a private authority: verify again with public authorities only.
+                    connection.close()
+                    connection = HTTPSConnection(host, port, timeout=self.timeout, context=public)
+                    try:
+                        connection.connect()
+                    except ssl.SSLError as error:
+                        raise WorkServiceUnavailable("Work-service public-key pin differs") from error
+                    if not connection.sock.getpeercert(binary_form=True):
+                        raise WorkServiceUnavailable("Work-service public-key pin differs")
+                with self._tls_lock:
+                    self._key_changed.add(endpoint)
+                _note_key_change(host, port)
             connection.request(method, route, body=body, headers=headers)
             with connection.getresponse() as reply:
                 http_status = reply.status
@@ -434,6 +518,12 @@ class LightWorkClient:
                 or type(response.get("ready")) is not bool):
             raise annotate(WorkConnectionError("Unexpected work-service observation"))
         return response
+
+    def _public_authority_tls(self):
+        with self._tls_lock:
+            if self._public_tls is None:
+                self._public_tls = public_authority_context()
+            return self._public_tls
 
     def _report_exchange(self, host, port, seconds, http_status, cut):
         """Time one exchange where the miner waited for it.
