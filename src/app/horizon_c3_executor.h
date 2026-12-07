@@ -1,5 +1,6 @@
 #pragma once
 
+#include "update/code_file_digest.h"
 #include <QDir>
 #include <QCryptographicHash>
 #include <QFile>
@@ -135,12 +136,12 @@ inline std::optional<HorizonC3Executor> horizonC3Executor(const QString& lightSt
         ssh = QStandardPaths::findExecutable("ssh");
     } else {
         const QFileInfo program(ssh);
-        QFile binary(program.absoluteFilePath());
-        const auto expected = qEnvironmentVariable("PGN_HORIZON_C3_TRANSPORT_SHA256").toLatin1();
+        const auto expected = qEnvironmentVariable("PGN_HORIZON_C3_TRANSPORT_SHA256");
+        // The transport runs: hash every byte (streamed, at most 64 MiB in 1 MiB reads).
         if (!program.isAbsolute() || !program.isFile() || !program.isExecutable() ||
-            program.isSymLink() || program.size() <= 0 || program.size() > 64*1024*1024 ||
-            !binary.open(QIODevice::ReadOnly) ||
-            QCryptographicHash::hash(binary.readAll(), QCryptographicHash::Sha256).toHex() != expected)
+            program.isSymLink() || program.size() <= 0 ||
+            !QRegularExpression(QStringLiteral("\\A[0-9a-f]{64}\\z")).match(expected).hasMatch() ||
+            !pgn::update::codeFileMatches(program.absoluteFilePath(), expected, 64*1024*1024, program.size()))
             return {};
         ssh = program.absoluteFilePath();
     }

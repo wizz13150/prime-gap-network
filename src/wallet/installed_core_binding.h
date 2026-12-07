@@ -16,6 +16,11 @@ inline InstalledCoreProfile readInstalledCoreProfile(const QString& path){
 struct InstalledCoreBinding {QString program,genesis;};
 // Code inventory does not require a wallet. An explicit existing profile still
 // takes precedence: never hide its failure by silently selecting another Core.
+// This binding only names the installed Core for the versions view and runs on
+// the UI thread (at startup, and after each use of the updates dialog), so it
+// checks the bundle layout without reading file contents. It never starts Core:
+// the inventory hashes these files on a worker thread, and readCoreBundle
+// verifies every fingerprint before any Core launch.
 inline InstalledCoreBinding installedCoreBinding(const QString& applicationRoot,const InstalledCoreProfile& profile,bool testnet){
  if(profile.identity!="absent"){
   QJsonParseError error;const auto document=QJsonDocument::fromJson(profile.bytes,&error);
@@ -24,7 +29,7 @@ inline InstalledCoreBinding installedCoreBinding(const QString& applicationRoot,
   if(!program.isAbsolute()||!program.isFile()||!program.isExecutable())return {};
   return {program.canonicalFilePath(),object.value("genesis_hash").toString()};
  }
- const auto bundle=readCoreBundle(applicationRoot,testnet?QString("test"):QString("main"));
+ const auto bundle=readCoreBundle(applicationRoot,testnet?QString("test"):QString("main"),CoreBundleCheck::LayoutForDisplayOnly);
  if(!bundle.error.isEmpty())return {};
  return {bundle.deployment.value("executable").toString(),bundle.deployment.value("genesis_hash").toString()};
 }

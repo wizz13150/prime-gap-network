@@ -1,6 +1,9 @@
 #pragma once
+#include "update/code_file_digest.h"
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -9,21 +12,47 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QString>
+#include <QThread>
 #include <QVersionNumber>
+#include <exception>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 
 namespace pgn::app {
 struct SelectedCohort {QString executable,error;bool preferRunning{};};
 // Match the installer's expanded-cohort bound (horizon_update_client.MAX_CACHE).
 inline constexpr qint64 MaxSelectedCohortBytes = 1024LL * 1024 * 1024;
-// The selector was committed only after reference-TUF verification and native
-// startup health. Re-check its binding and UI files when an old shortcut runs.
-// This is local installation integrity, not a new signature/trust authority.
-inline SelectedCohort selectedUpdateCohort(const QString& applicationDirectory,const QString& store,
-        const QString& network,const QString& genesis,bool healthCheck){
- if(healthCheck||!QFileInfo::exists(store+"/current.json"))return {};
+
+// Runs work on its own thread. When called from the UI thread, keeps that
+// thread's event loop running meanwhile (painting, timers, Windows messages),
+// so a window stays drawn and is never marked "Not responding". User input and
+// socket notifiers wait until the work is done. Returns only after the work
+// has finished: callers still act on its complete result.
+template<class Work>
+auto awaitWithoutBlockingUi(Work work)->decltype(work()){
+ const auto* application=QCoreApplication::instance();
+ if(!application||QThread::currentThread()!=application->thread())return work();
+ using Result=decltype(work());
+ std::optional<Result> result;std::exception_ptr failure;
+ std::unique_ptr<QThread> worker(QThread::create([&]{
+  try{result.emplace(work());}catch(...){failure=std::current_exception();}
+ }));
+ QEventLoop loop;
+ QObject::connect(worker.get(),&QThread::finished,&loop,&QEventLoop::quit,Qt::QueuedConnection);
+ worker->start();
+ if(!worker->isRunning()&&!worker->isFinished())return work(); // No thread available: stay correct.
+ loop.exec(QEventLoop::ExcludeUserInputEvents|QEventLoop::ExcludeSocketNotifiers);
+ worker->wait();
+ if(failure)std::rethrow_exception(failure);
+ return std::move(*result);
+}
+
+namespace update_selector_detail {
+inline SelectedCohort verifySelectedUpdateCohort(const QString& applicationDirectory,const QString& store,
+        const QString& network,const QString& genesis){
  const auto require=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
  const auto read=[&](const QString& path,qint64 maximum){QFile file(path);const QFileInfo info(path);require(info.isFile()&&!info.isSymLink()&&!info.isJunction()&&file.open(QIODevice::ReadOnly)&&file.size()<=maximum,"Update selection file is unavailable");return file.readAll();};
  const auto digest=[](const QByteArray& raw){return QString::fromLatin1(QCryptographicHash::hash(raw,QCryptographicHash::Sha256).toHex());};
@@ -93,13 +122,31 @@ inline SelectedCohort selectedUpdateCohort(const QString& applicationDirectory,c
     require(!paths.contains(relative.toCaseFolded()),"Overlapping selected component path");paths.insert(relative.toCaseFolded());
     require(info.canonicalFilePath().startsWith(directory+"/")&&info.isFile()&&!info.isSymLink()&&!info.isJunction()&&info.size()==row.value("bytes").toInteger(-1)&&info.size()<=128*1024*1024,"Selected component file differs");
     total+=info.size();require(total<=MaxSelectedCohortBytes,"Selected cohort exceeds its byte budget");
-    QFile file(path);require(file.open(QIODevice::ReadOnly),"Selected UI file cannot be read");QCryptographicHash hash(QCryptographicHash::Sha256);
-    require(hash.addData(&file)&&QString::fromLatin1(hash.result().toHex())==row.value("sha256").toString(),"Selected UI fingerprint differs");
+    // Everything selected here is about to run: always read every byte.
+    static const QRegularExpression lowercaseDigest("\\A[0-9a-f]{64}\\z");
+    const auto expected=row.value("sha256").toString();
+    if(!lowercaseDigest.match(expected).hasMatch()||!pgn::update::codeFileMatches(path,expected,128*1024*1024,info.size()))
+     throw std::runtime_error(("A file of the selected update differs from its inventory: "+id+": "+relative).toStdString());
     if(id=="ui"&&relative==primaryName)primary=true;
    }
   }
   require(primary,"Selected UI entry point is absent");
   return {directory+"/"+primaryName,{}};
  }catch(const std::exception& error){return {{},QString::fromUtf8(error.what())};}
+}
+}
+
+// The selector was committed only after reference-TUF verification and native
+// startup health. Re-check its binding and every selected code file when an old
+// shortcut runs. This is local installation integrity, not a new
+// signature/trust authority. Up to MaxSelectedCohortBytes are hashed: that work
+// runs off the UI thread while the startup window stays responsive, and this
+// function still returns only with the complete verdict.
+inline SelectedCohort selectedUpdateCohort(const QString& applicationDirectory,const QString& store,
+        const QString& network,const QString& genesis,bool healthCheck){
+ if(healthCheck||!QFileInfo::exists(store+"/current.json"))return {};
+ return awaitWithoutBlockingUi([=]{
+  return update_selector_detail::verifySelectedUpdateCohort(applicationDirectory,store,network,genesis);
+ });
 }
 }

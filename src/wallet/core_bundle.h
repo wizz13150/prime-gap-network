@@ -1,6 +1,6 @@
 #pragma once
+#include "update/code_file_digest.h"
 #include "wallet/core_bundle_template.h"
-#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -12,9 +12,18 @@
 namespace pgn::wallet {
 struct CoreBundle { QJsonObject deployment; QString error; };
 
+enum class CoreBundleCheck {
+    // Hash every Core file against its manifest. Required before Core runs.
+    Fingerprints,
+    // Check the manifest, paths and sizes only, without reading file contents.
+    // For showing which Core is installed; never a reason to start it.
+    LayoutForDisplayOnly,
+};
+
 // A release supplies executables only. User data and wallet selection belong
 // to the explicit setup workflow, never to this portable bundle.
-inline CoreBundle readCoreBundle(const QString& applicationRoot, const QString& chain) {
+inline CoreBundle readCoreBundle(const QString& applicationRoot, const QString& chain,
+                                 CoreBundleCheck check = CoreBundleCheck::Fingerprints) {
     const auto reject=[](const QString& error){return CoreBundle{{},error};};
     const auto directory=QFileInfo(applicationRoot+"/Core").canonicalFilePath();
     QFile manifest(applicationRoot+"/Core/core-template.json");
@@ -52,17 +61,12 @@ inline CoreBundle readCoreBundle(const QString& applicationRoot, const QString& 
         const auto path=info.canonicalFilePath();
         if(!info.isFile()||path.isEmpty()||QFileInfo(path).absolutePath().compare(directory,Qt::CaseInsensitive)!=0||info.size()!=size)
             return reject("Core bundle file is missing, changed or outside the bundle.");
-        QFile file(path);if(!file.open(QIODevice::ReadOnly))return reject("Core bundle file could not be read.");
-        QCryptographicHash hash(QCryptographicHash::Sha256);
-        auto remaining=size;
-        while(remaining>0){
-            const auto bytes=file.read(qMin<qint64>(1048576,remaining));
-            if(bytes.isEmpty())return reject("Core bundle changed or could not be checked.");
-            hash.addData(bytes);remaining-=bytes.size();
+        if(check==CoreBundleCheck::Fingerprints){
+            const auto digest=update::codeFileSha256(path,size,size);
+            if(!digest)return reject("Core bundle changed or could not be checked.");
+            if(QString::fromLatin1(digest->toHex()).compare(expected,Qt::CaseInsensitive)!=0)
+                return reject("Core bundle fingerprint mismatch; setup has not changed wallet data.");
         }
-        if(!file.atEnd())return reject("Core bundle changed while its fingerprint was being checked.");
-        if(QString::fromLatin1(hash.result().toHex()).compare(expected,Qt::CaseInsensitive)!=0)
-            return reject("Core bundle fingerprint mismatch; setup has not changed wallet data.");
         if(fileName==executableName){
             if(expected.compare(deployment.value("executable_sha256").toString(),Qt::CaseInsensitive)!=0)
                 return reject("Core executable fingerprint disagrees with its file manifest.");

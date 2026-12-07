@@ -56,7 +56,11 @@
 #include <QRegularExpression>
 #include <QCoreApplication>
 #include <QSet>
+#include <QFutureWatcher>
+#include <QtConcurrent/QtConcurrentRun>
+#include <functional>
 #include <memory>
+#include <vector>
 namespace pgn::ui {
 namespace {
 void paintVanityCheck(QPainter& painter,QRectF area,bool checked,bool enabled){
@@ -91,6 +95,10 @@ class VanityView final:public QWidget {
  std::unique_ptr<pgn::wallet::VanityResultStore> store_;QSet<QString> checked_,imported_;QString importedBinding_;int pageOffset_{};bool devicePrepared_{};
  QSet<QString> cancelling_;bool busy_{},cancelled_{},resume_{},finalizing_{},polling_{};int waitCount_{};
  using Done=std::function<void(QJsonObject)>;
+ struct RuntimeVerdict {QJsonObject profile;QString error;};
+ struct RuntimeWaiter {std::function<void()> ready;std::function<void(QString)> failed;};
+ std::vector<RuntimeWaiter> runtimeWaiters_,queuedRuntimeWaiters_;bool runtimeChecking_{},runtimeCheckFull_{},queuedRuntimeFull_{};
+ std::uint64_t startCheck_{},startCheckSerial_{};
 public:
  explicit VanityView(QString root,pgn::wallet::CoreRuntime* runtime,QString vaultDirectory,bool testnet):root_(std::move(root)),vaultDirectory_(std::move(vaultDirectory)),testnet_(testnet),runtime_(runtime){
   setObjectName("pgn-vanity-generator");setStyleSheet(dataPanelStyle()+
@@ -152,7 +160,7 @@ public:
   if(QFileInfo::exists(vaultRoot()+"/index/addresses.sqlite")){ensureStore();loadResults();}
 
   patternValidation_=new QTimer(this);patternValidation_->setSingleShot(true);patternValidation_->setInterval(140);connect(patternValidation_,&QTimer::timeout,this,[this]{validatePattern();});connect(prefix_,&QLineEdit::textChanged,this,[this]{patternInputChanged();});connect(suffix_,&QLineEdit::textChanged,this,[this]{patternInputChanged();});connect(patternModes_,&QButtonGroup::idClicked,this,[this](int){patternInputChanged();});patternInputChanged();
-  connect(generate_,&QPushButton::clicked,this,[this]{begin();});connect(cancel_,&QPushButton::clicked,this,[this]{batch_.stop();cancelled_=true;state_->setText("Cancelling selected workers safely…");stopWorkers();if(workers_.isEmpty()&&!polling_&&!preparingToken_)finish();});
+  connect(generate_,&QPushButton::clicked,this,[this]{begin();});connect(cancel_,&QPushButton::clicked,this,[this]{if(startCheck_){startCheck_=0;cancelled_=true;state_->setText("Search cancelled before it started.");busy(false);return;}batch_.stop();cancelled_=true;state_->setText("Cancelling selected workers safely…");stopWorkers();if(workers_.isEmpty()&&!polling_&&!preparingToken_)finish();});
   auto* cancellationClock=new QTimer(this);cancellationClock->setInterval(1500);connect(cancellationClock,&QTimer::timeout,this,[this]{if(busy_&&(cancelled_||!winner_.isEmpty()))stopWorkers();});cancellationClock->start();
   QTimer::singleShot(0,this,[this,accepted=callbacksAlive_]{if(*accepted){inventory();updateKeyActions();}});auto* keyClock=new QTimer(this);keyClock->setInterval(1000);connect(keyClock,&QTimer::timeout,this,[this]{updateKeyActions();});keyClock->start();
  }
@@ -165,7 +173,9 @@ public:
  }
  void setGpuServices(const VanityGpuServices& services){gpuServices_=services;auto label=services.label;label.remove("NVIDIA GeForce ");gpu_->setText(label+" · GPU");gpu_->setToolTip(services.label);gpu_->setChecked(true);gpu_->setEnabled(!busy_);devicePicker_->refresh();}
  bool drainForClose(std::function<void()> done){
-  if(!busy_)return false;closing_=true;resume_=false;drained_=std::move(done);batch_.stop();cancelled_=true;state_->setText("Closing · stopping the selected vanity workers…");stopWorkers();if(workers_.isEmpty()&&!polling_&&!preparingToken_)finish();return true;
+  if(!busy_)return false;
+  if(startCheck_){startCheck_=0;busy(false);return false;} // Nothing started yet: nothing to drain.
+  closing_=true;resume_=false;drained_=std::move(done);batch_.stop();cancelled_=true;state_->setText("Closing · stopping the selected vanity workers…");stopWorkers();if(workers_.isEmpty()&&!polling_&&!preparingToken_)finish();return true;
  }
 protected:
  void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);if(composer_){const bool compact=width()<800;composer_->setDirection(compact?QBoxLayout::TopToBottom:QBoxLayout::LeftToRight);composer_->setStretch(0,compact?0:3);composer_->setStretch(1,compact?0:2);}QTimer::singleShot(0,this,[this]{arrangeResults();});}
@@ -180,13 +190,61 @@ private:
   patternFeedback_->setStyleSheet("color:#9eb0bb");patternFeedback_->setText("Checking pattern…");setProperty("pgn_vanity_validation_pending",true);patternValidation_->start();
  }
  void validatePattern(){
-  const auto revision=patternRevision_;if(!load()){setProperty("pgn_vanity_validation_pending",false);patternFeedback_->setText("Generator unavailable; no search will start.");return;}
+  // Runs after each pause in typing: reuse the generator verification of the
+  // unchanged files instead of re-reading them for every keystroke.
+  const auto revision=patternRevision_;
+  verifyRuntime(VanityRuntimeCheck::ReuseVerified,[this,revision]{if(revision==patternRevision_)planPattern(revision);},[this,revision](const QString&){
+   if(revision!=patternRevision_)return;setProperty("pgn_vanity_validation_pending",false);patternFeedback_->setText("Generator unavailable; no search will start.");
+  });
+ }
+ void planPattern(quint64 revision){
   const auto prefix=patternPrefix(),suffix=patternSuffix();local({"--plan",prefix,network(),suffix},[this,revision,prefix,suffix](const QJsonObject& reply){if(revision!=patternRevision_)return;patternReady_=reply.value("status")=="pattern_ready"&&reply.value("prefix")==prefix&&reply.value("suffix")==suffix&&reply.value("pattern_modes").toArray().contains("both");setProperty("pgn_vanity_pattern_ready",patternReady_);setProperty("pgn_vanity_validation_pending",false);patternFeedback_->setStyleSheet(patternReady_?"color:#91dfbb":"color:#ef9b99");patternFeedback_->setText(patternReady_?((prefix==fixedPrefix()&&suffix.isEmpty())?QString("Ready · leave matching text empty for a random address."):QString("Ready · %1 prefix characters · %2 ending characters").arg(prefix.size()-fixedPrefix().size()).arg(suffix.size())):reply.value("error").toString("This generator cannot search the requested pattern."));updateKeyActions();});
  }
  void busy(bool b){busy_=b;updateKeyActions();count_->setEnabled(!b&&countChoices_->checkedId()!=0);for(auto* button:countChoices_->buttons())button->setEnabled(!b);generate_->setEnabled(!b&&!keyOperation_);prefix_->setEnabled(!b);suffix_->setEnabled(!b);for(auto* mode:patternModes_->buttons())mode->setEnabled(!b);gpu_->setEnabled(!b&&bool(gpuServices_.pause));for(const auto& d:devices_)d.box->setEnabled(!b);cancel_->setEnabled(b);setProperty("pgn_vanity_busy",b);setProperty("pgn_vanity_resume_pending",resume_);}
- bool load(){
+ // The generator and its GPU module (up to 192 MiB) are hashed on a worker
+ // thread. Every action that runs the generator waits for the verdict before
+ // it starts; a search and every private-key operation require a full re-read.
+ // Requests made while a check runs share it when it is enough for them.
+ void verifyRuntime(VanityRuntimeCheck check,std::function<void()> ready,std::function<void(QString)> failed={}){
+  const bool full=check==VanityRuntimeCheck::Full;RuntimeWaiter waiter{std::move(ready),std::move(failed)};
+  if(runtimeChecking_&&(runtimeCheckFull_||!full)){runtimeWaiters_.push_back(std::move(waiter));return;}
+  if(runtimeChecking_){queuedRuntimeFull_=true;queuedRuntimeWaiters_.push_back(std::move(waiter));return;}
+  runtimeWaiters_.push_back(std::move(waiter));startRuntimeCheck(full);
+ }
+ void startRuntimeCheck(bool full){
+  runtimeChecking_=true;runtimeCheckFull_=full;setProperty("pgn_vanity_runtime_checking",true);
+  auto* watcher=new QFutureWatcher<RuntimeVerdict>(this);
+  connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,accepted=callbacksAlive_]{
+   const auto verdict=watcher->result();watcher->deleteLater();if(!*accepted)return;
+   runtimeChecking_=false;setProperty("pgn_vanity_runtime_checking",false);
+   auto waiters=std::move(runtimeWaiters_);runtimeWaiters_.clear();
+   const auto error=verdict.error.isEmpty()?adoptRuntime(verdict.profile):verdict.error;
+   if(!error.isEmpty()){helper_.clear();remote_.clear();state_->setText(error);}
+   if(!queuedRuntimeWaiters_.empty()){
+    runtimeWaiters_=std::move(queuedRuntimeWaiters_);queuedRuntimeWaiters_.clear();
+    const bool queuedFull=queuedRuntimeFull_;queuedRuntimeFull_=false;startRuntimeCheck(queuedFull);
+   }
+   for(auto& waiter:waiters){
+    if(!*accepted)return;
+    if(error.isEmpty()){if(waiter.ready)waiter.ready();}else if(waiter.failed)waiter.failed(error);
+   }
+  });
+  watcher->setFuture(QtConcurrent::run([codeRoot=root_,dataRoot=pgn::app::mutableDataRoot(root_),application=QCoreApplication::applicationDirPath(),
+     check=full?VanityRuntimeCheck::Full:VanityRuntimeCheck::ReuseVerified]{
+   try{return RuntimeVerdict{loadVanityRuntime(codeRoot,dataRoot,application,check),{}};}
+   catch(const std::exception& error){return RuntimeVerdict{{},QString::fromUtf8(error.what())};}
+  }));
+ }
+ // Private keys pass through the generator: re-read it completely first.
+ void verifyBeforeKeyOperation(std::function<void()> next){
+  keyOperation_=true;updateKeyActions();const auto previous=state_->text();const QString checking("Checking the address generator…");state_->setText(checking);
+  verifyRuntime(VanityRuntimeCheck::Full,[this,previous,checking,next=std::move(next)]{
+   keyOperation_=false;if(state_->text()==checking)state_->setText(previous);updateKeyActions();next();
+  },[this](const QString& error){endKeyOperation(error);});
+ }
+ QString adoptRuntime(const QJsonObject& profile){
   try {
-   profile_=loadVanityRuntime(root_,pgn::app::mutableDataRoot(root_),QCoreApplication::applicationDirPath());
+   profile_=profile;
    helper_=profile_.value("executable").toString();remote_=profile_.value("remote_executable").toString();
    if(!remote_.isEmpty()){
     const auto endpoint=gpuServices_.remoteEndpoint.isEmpty()?profile_.value("remote_endpoint").toObject():gpuServices_.remoteEndpoint;
@@ -196,8 +254,8 @@ private:
     sshEndpoint_.port=quint16(port);sshEndpoint_.hostKeyAlias=endpoint.value("host_key_alias").toString();
     (void)pgn::mining::makeSshConnectionCommand(sshEndpoint_,remote_+" --cpu-inventory");
    }
-   return true;
-  }catch(const std::exception& error){state_->setText(QString::fromUtf8(error.what()));return false;}
+   return {};
+  }catch(const std::exception& error){return QString::fromUtf8(error.what());}
  }
  QProcess* execute(const QString& program,const QStringList& args,const QByteArray& input,Done done,int timeout=20000){
   auto* p=new QProcess(this);
@@ -214,7 +272,13 @@ private:
  QStringList sshArgs(const QString& command)const{return pgn::mining::makeSshConnectionCommand(sshEndpoint_,command).arguments;}
  QString ssh()const{return qEnvironmentVariable("SystemRoot","C:/Windows")+"/System32/OpenSSH/ssh.exe";}
  void remote(const QString& cmd,Done done){execute(sshEndpoint_.executable,sshArgs(cmd),{},std::move(done));}
- void inventory(){if(!load())return;local({"--cpu-inventory"},[this](const auto& o){addCpus("local",QSysInfo::machineHostName(),o);state_->setText("Choose the processors and the number of addresses to find.");recoverEarlierResults();});if(!remote_.isEmpty())remote(remote_+" --cpu-inventory",[this](const auto& o){addCpus("remote","Remote",o);});}
+ void inventory(){
+  state_->setText("Checking the address generator…");
+  verifyRuntime(VanityRuntimeCheck::Full,[this]{
+   local({"--cpu-inventory"},[this](const auto& o){addCpus("local",QSysInfo::machineHostName(),o);state_->setText("Choose the processors and the number of addresses to find.");recoverEarlierResults();});
+   if(!remote_.isEmpty())remote(remote_+" --cpu-inventory",[this](const auto& o){addCpus("remote","Remote",o);});
+  });
+ }
  void addCpus(const QString& host,const QString& label,const QJsonObject& o){for(const auto& value:o.value("packages").toArray()){const auto v=value.toObject();const auto mask=v.value("mask").toString();if(!QRegularExpression("^[0-9a-f]{1,16}$").match(mask).hasMatch())continue;auto* box=devicePicker_->addDevice("cpu-"+host+"-"+v.value("id").toString(),QString("%1 · CPU %2 · %3 threads").arg(label).arg(v.value("id").toString().toInt()+1).arg(v.value("logical").toInt()),VanityDevicePicker::Kind::Cpu,!busy_,false);box->setObjectName("pgn-vanity-cpu-"+host+"-"+v.value("id").toString());box->setEnabled(!busy_);if(std::none_of(devices_.begin(),devices_.end(),[box](const auto& existing){return existing.box==box;}))devices_.append({box,host,mask});}devicePicker_->refresh();setProperty("pgn_vanity_cpu_packages",devices_.size());}
 
  void arrangeResults(){if(!results_)return;const int available=std::max(0,results_->viewport()->width()-32);results_->setColumnWidth(0,32);results_->setColumnWidth(2,available*19/100);results_->setColumnWidth(3,available*17/100);results_->setColumnWidth(4,available*14/100);}
@@ -242,8 +306,9 @@ private:
   });
  }
  void endKeyOperation(const QString& message){keyOperation_=false;state_->setText(message);updateKeyActions();}
- void exportSelected(){
-  if(keyOperation_||!load())return;const auto records=selectedRecords();if(records.isEmpty())return;
+ void exportSelected(){if(!keyOperation_)verifyBeforeKeyOperation([this]{exportVerified();});}
+ void exportVerified(){
+  if(keyOperation_)return;const auto records=selectedRecords();if(records.isEmpty())return;
   const auto path=QFileDialog::getSaveFileName(this,"Export private keys",QDir::homePath()+"/PGN-private-keys.pgnkeys.json","PGN private key file (*.pgnkeys.json)");if(path.isEmpty())return;
   keyOperation_=true;updateKeyActions();collectKeys(records,0,{},[this,path](QJsonArray packets,QString error){
    if(!error.isEmpty()){endKeyOperation(error);return;}
@@ -253,8 +318,9 @@ private:
    endKeyOperation(QString("%1 private keys exported. This file can spend their funds; keep it protected.").arg(packets.size()));
   });
  }
- void importSelected(){
-  if(keyOperation_||!runtime_||!runtime_->walletReady()||!load())return;const auto records=selectedRecords();if(records.isEmpty())return;
+ void importSelected(){if(!keyOperation_&&runtime_&&runtime_->walletReady())verifyBeforeKeyOperation([this]{importSelectedVerified();});}
+ void importSelectedVerified(){
+  if(keyOperation_||!runtime_||!runtime_->walletReady())return;const auto records=selectedRecords();if(records.isEmpty())return;
   for(const auto& record:records)if(record.toObject().value("network").toString("main")!=network()){state_->setText("Select addresses from the same network as the open wallet.");return;}
   const auto binding=runtime_->walletBinding();keyOperation_=true;updateKeyActions();collectKeys(records,0,{},[this,binding](QJsonArray packets,QString error){if(!error.isEmpty()){endKeyOperation(error);return;}importPackets(std::move(packets),0,0,binding,false);});
  }
@@ -283,8 +349,9 @@ private:
    auto packet=response;if(store_){const auto id=store_->sessionFor(response.value("address").toString(),response.value("network").toString());if(!id.isEmpty())packet.insert("session_id",id);}packets.append(packet);inspectImportedKeys(keys,index+1,std::move(packets),binding);
   },QJsonDocument(QJsonObject{{"private_key",key},{"network",sourceNetwork}}).toJson(QJsonDocument::Compact));
  }
- void importFile(){
-  if(keyOperation_||!runtime_||!runtime_->walletReady()||!load())return;
+ void importFile(){if(!keyOperation_&&runtime_&&runtime_->walletReady())verifyBeforeKeyOperation([this]{importFileVerified();});}
+ void importFileVerified(){
+  if(keyOperation_||!runtime_||!runtime_->walletReady())return;
   const auto path=QFileDialog::getOpenFileName(this,"Import PGN private keys",QDir::homePath(),"PGN private key file (*.pgnkeys.json *.json)");if(path.isEmpty())return;
   QFile file(path);if(!file.open(QIODevice::ReadOnly)||file.size()>8*1024*1024){state_->setText("Private key file is unavailable or larger than8MiB.");return;}
   const auto data=QJsonDocument::fromJson(file.readAll()).object();const auto keys=data.value("keys").toArray();const auto genesis=data.value("genesis").toString();
@@ -292,8 +359,9 @@ private:
   if(!genesis.isEmpty()&&genesis!=runtime_->networkGenesis()){state_->setText("This file belongs to another PGN network; no key was imported.");return;}
   const auto binding=runtime_->walletBinding();keyOperation_=true;updateKeyActions();inspectImportedKeys(keys,0,{},binding);
  }
- void importPrivateKey(){
-  if(keyOperation_||!runtime_||!runtime_->walletReady()||!load())return;bool okay=false;
+ void importPrivateKey(){if(!keyOperation_&&runtime_&&runtime_->walletReady())verifyBeforeKeyOperation([this]{importPrivateKeyVerified();});}
+ void importPrivateKeyVerified(){
+  if(keyOperation_||!runtime_||!runtime_->walletReady())return;bool okay=false;
   auto secret=QInputDialog::getText(this,"Import PGN private key","Native PGN private key",QLineEdit::Password,{},&okay);if(!okay||secret.isEmpty())return;
   const auto binding=runtime_->walletBinding();keyOperation_=true;updateKeyActions();inspectImportedKeys({QJsonObject{{"private_key",secret}}},0,{},binding);secret.fill(QChar(0));
  }
@@ -330,10 +398,20 @@ private:
   newer_->setEnabled(pageOffset_>0);older_->setEnabled(store_->count()>pageOffset_+rows.size());setProperty("pgn_vanity_saved_results",store_->count());arrangeResults();updateKeyActions();
  }
  void begin(){
-  if(busy_||keyOperation_||!patternReady_||!load())return;bool selected=gpu_->isChecked();for(const auto& device:devices_)selected|=device.box->isChecked();if(!selected){state_->setText("Select at least one CPU or GPU.");return;}
-  if(!ensureStore()||!batch_.start(countChoices_->checkedId()==0?0:count_->value()))return;
-  batchCount_->setText(batch_.target()?QString("0 / %1 found").arg(batch_.target()):QString("0 found"));
-  cancelled_=false;resume_=false;devicePrepared_=false;busy(true);prepareItem();
+  if(busy_||keyOperation_||!patternReady_)return;bool selected=gpu_->isChecked();for(const auto& device:devices_)selected|=device.box->isChecked();if(!selected){state_->setText("Select at least one CPU or GPU.");return;}
+  if(!ensureStore())return;
+  // The search runs the generator: re-read it completely before the first
+  // worker starts. The page stays responsive and "Stop search" stays usable.
+  const int target=countChoices_->checkedId()==0?0:count_->value();
+  batchCount_->setText(target?QString("0 / %1 found").arg(target):QString("0 found"));
+  const auto token=++startCheckSerial_;startCheck_=token;cancelled_=false;resume_=false;busy(true);
+  state_->setText("Checking the address generator before the search…");
+  verifyRuntime(VanityRuntimeCheck::Full,[this,token,target]{
+   if(startCheck_!=token)return;startCheck_=0;
+   if(!patternReady_||!batch_.start(target)){state_->setText("The search could not start. Check the pattern and try again.");busy(false);return;}
+   batchCount_->setText(batch_.target()?QString("0 / %1 found").arg(batch_.target()):QString("0 found"));
+   devicePrepared_=false;prepareItem();
+  },[this,token](const QString&){if(startCheck_!=token)return;startCheck_=0;busy(false);});
  }
  void prepareItem(){
   item_=batch_.beginItem();if(!item_){restoreMining();return;}const auto token=item_;preparingToken_=token;
