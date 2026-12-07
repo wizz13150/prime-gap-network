@@ -50,6 +50,7 @@ class OpenTicketAssignments:
         self.signed_active_frontier = signed_active_frontier
         self.accepted_work_time = None
         self.unreported_hour_error = None
+        self.unaudited_hour_error = None
         with closing(sqlite3.connect(database)) as db, db:
             EpochIssuance.initialize(db)
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='challenges'").fetchone():
@@ -109,6 +110,8 @@ class OpenTicketAssignments:
             with closing(sqlite3.connect(self.database)) as db, db:
                 self.hold_ticket_hours(db, chain)
                 self.close_unreported_hours(db, chain, anchor, now)
+                if getattr(gateway, "early_audit_challenges", None) is not None:
+                    self.close_unaudited_hours(db, gateway, head, anchor, now)
                 # A verified report only waits for the next Gold block. Once the chain has dropped the block
                 # that drew its audits, no block can take it any more and its hour applies like any other.
                 verified = db.execute(verified_sql, (*scope, now)).fetchall()
@@ -217,6 +220,114 @@ class OpenTicketAssignments:
             db.rollback()
             self.unreported_hour_error = str(error)
             return []
+
+    # A report received in time (submitted=1) whose audit dialogue is gone: the issuer retires it once Core
+    # reports its audits settled at the tip. If that settlement leaves the chain, nothing reopens it.
+    UNAUDITED_DUE = """SELECT t.ordinal,t.request_id,t.owner,t.proof,t.issued_time,t.issuer FROM work_epoch_leases t
+        WHERE t.genesis=? AND t.anchor=? AND t.submitted=1 AND t.issued_time>0 AND t.issued_time<=?
+          AND NOT EXISTS (SELECT 1 FROM expired_gold_reports e
+                          WHERE e.genesis=t.genesis AND e.request_id=t.request_id AND e.lease_proof=t.proof)
+          AND NOT EXISTS (SELECT 1 FROM work_epoch_verified_ranges v WHERE v.epoch=t.epoch AND v.ordinal=t.ordinal)
+          AND NOT EXISTS (SELECT 1 FROM challenges c WHERE c.chain=t.genesis AND c.request=t.request_id
+                          AND c.owner=t.owner AND c.report IS NOT NULL)"""
+    UNAUDITED_REASON = "report_without_audit"
+
+    def close_unaudited_hours(self, db, gateway, head, anchor, now):
+        """At E, give back a ticket whose report came in time but has no audit on the best chain.
+
+        Seen on WIZZ on 7 December 2026: the audits of 22 reports were settled in blocks of a branch that
+        was later abandoned. The issuer had already retired their audit dialogue (retire_early_audit), so
+        no expiry path saw them any more and their ranges stayed held for good. Such a ticket is closed at
+        E like any other unaudited report: archived with its report as evidence (expired_gold_reports,
+        reason report_without_audit), and its range goes back to the pool. E itself never moves.
+
+        Kept as they are: tickets whose audits Core reports settled at this tip, and tickets whose Gold is
+        in a block of the best chain (their audits continue, Alex, 7 December 2026). A Gold published only
+        on an abandoned branch has no block: its ticket is closed like the others, its report kept as
+        evidence. Any failure, Core's included, closes nothing and never stops ticket issuance.
+        """
+        self.unaudited_hour_error = None
+        chain, tip, height = gateway.genesis, head["head_hash"], head["head_height"]
+        try:
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"challenges", "compact_gold_reports", "work_epoch_leases", "expired_gold_reports"} <= tables:
+                return []
+            limit = now - TICKET_HOUR_SECONDS
+            due = db.execute(self.UNAUDITED_DUE, (chain, anchor, limit)).fetchall()
+            if not due:
+                return []
+            kept = self._kept_on_branch(gateway, tip, height)
+            unknown = [row[1] for row in due if row[1] not in kept]
+            for start in range(0, len(unknown), 100):
+                kept.update(settled_audit_requests(gateway._call, unknown[start:start + 100], tip))
+            close = {}
+            for row in due:
+                if row[1] in kept:
+                    continue
+                try:
+                    in_block = self._gold_in_best_chain(db, gateway, head, anchor, row[1], row[5], row[3])
+                except CoreObservationError as error:
+                    # Undecided: this ticket waits for the next pass, the others are not held up by it.
+                    self.unaudited_hour_error = f"{row[1]}: {error or type(error).__name__}"
+                    continue
+                if in_block:
+                    kept.add(row[1])
+                else:
+                    close[row[1]] = row
+            # Settled on this chain, or in one of its blocks: still true on every later block of the same chain.
+            self._kept_branch = tip, height, frozenset(kept & {row[1] for row in due})
+            if not close:
+                return []
+            db.execute("BEGIN IMMEDIATE")
+            closed = []
+            for row in db.execute(self.UNAUDITED_DUE, (chain, anchor, limit)).fetchall():
+                ordinal, request, owner, proof, issued, _ = row
+                if close.get(request) != row:
+                    continue
+                self._archive_expired(db, chain, request, owner, proof, None, None, issued + TICKET_HOUR_SECONDS, now)
+                db.execute("""UPDATE expired_gold_reports SET evidence=json_set(evidence,'$.reason',?)
+                    WHERE genesis=? AND request_id=? AND lease_proof=?""",
+                           (self.UNAUDITED_REASON, chain, request, proof))
+                db.execute("""UPDATE work_epoch_leases SET submitted=0,expires=min(expires,?),client_round=?
+                    WHERE genesis=? AND request_id=? AND proof=? AND submitted=1""",
+                           (now, -1 - int.from_bytes(ordinal, "little"), chain, request, proof))
+                closed.append(request)
+            db.commit()
+            return closed
+        except (sqlite3.Error, CoreObservationError, KeyError, TypeError, ValueError) as error:
+            if db.in_transaction:
+                db.rollback()
+            self.unaudited_hour_error = str(error) or type(error).__name__
+            return []
+
+    def _kept_on_branch(self, gateway, tip, height):
+        cached = getattr(self, "_kept_branch", None)
+        if cached is None:
+            return set()
+        old_tip, old_height, kept = cached
+        if old_tip == tip or (old_height <= height and gateway._call("getblockhash", [old_height]) == old_tip):
+            return set(kept)
+        return set()  # The chain was reorganized: ask Core again.
+
+    @staticmethod
+    def _gold_in_best_chain(db, gateway, head, anchor, request, issuer, proof):
+        """True when the ticket's Gold is in a block of the best chain (same test as _reoffer_expired_audits)."""
+        batches = db.execute("""SELECT b.height,b.block FROM compact_gold_batch_members m
+            JOIN compact_gold_batches b USING(genesis,parent,winner)
+            WHERE m.genesis=? AND m.request_id=? AND b.block IS NOT NULL AND b.height<=?""",
+                             (gateway.genesis, request, head["head_height"])).fetchall()
+        if any(gateway._call("getblockhash", [height]) == block for height, block in batches):
+            return True
+        # Another node may have published it without this node recording the block. The chain knows.
+        try:
+            ordinal = int.from_bytes(bytes.fromhex(proof)[-8:], "little")
+            _, round_index = gateway.gold_lease_epoch_at(head).locator(issuer, ordinal)
+        except (AttributeError, ValueError, TypeError):
+            return False
+        quoted = gateway._call("pgnpreviewticketlane", dict(
+            anchor=anchor, plan_witness="", round=round_index, expected_head=head["head_hash"],
+            actor=issuer, lease_ordinal=ordinal, branch_availability=True))
+        return type(quoted) is dict and quoted.get("request_id") == request and "published_gold_block" in quoted
 
     def hour_closed(self, db, chain, request, proof, now):
         """True once a local ticket without a report has passed its hour."""
