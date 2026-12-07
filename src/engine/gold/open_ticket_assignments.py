@@ -76,11 +76,27 @@ class OpenTicketAssignments:
         SELECT c.request,c.owner,t.proof,c.report,c.head,c.audit_deadline,t.expires FROM challenges c JOIN owned t
                 ON t.genesis=c.chain AND t.request_id=c.request AND t.owner=c.owner AND t.issuer=c.challenger
             WHERE c.audit_deadline<=? AND c.report IS NOT NULL AND c.receipt IS NULL"""
+        verified_sql = due_sql.replace("c.receipt IS NULL", "c.receipt IS NOT NULL")
         unfinished_legacy = """chain=? AND audit_deadline IS NULL AND report IS NOT NULL AND receipt IS NULL"""
         expired = []
         reoffered = False
+
+        def left_the_chain(block):
+            try:
+                return gateway._call("getblockheader", [block])["confirmations"] < 1
+            except CoreObservationError as error:
+                return getattr(error.__context__, "code", None) == -5  # Core does not know this block.
+
         try:
             with closing(sqlite3.connect(self.database)) as db, db:
+                # A verified report only waits for the next Gold block. Once the chain has dropped the block
+                # that drew its audits, no block can take it any more and its hour applies like any other.
+                verified = db.execute(verified_sql, (*scope, now)).fetchall()
+                dropped = {block for block in {row[4] for row in verified} if left_the_chain(block)}
+                for request, block in {(row[0], row[4]) for row in verified if row[4] in dropped}:
+                    db.execute("""UPDATE challenges SET receipt=NULL,verified_auditors=NULL
+                        WHERE chain=? AND request=? AND head=? AND audit_deadline<=?""", (chain, request, block, now))
+                db.commit()
                 legacy = db.execute(f"SELECT 1 FROM challenges WHERE {unfinished_legacy} LIMIT 1", (chain,)).fetchone()
                 if legacy is None and db.execute(due_sql + " LIMIT 1", (*scope, now)).fetchone() is None:
                     return []
