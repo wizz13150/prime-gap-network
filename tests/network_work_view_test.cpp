@@ -387,5 +387,73 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   atlas->inspect(leases[35].toObject().value("request").toString(),"36");
   need(extraDetailReads==beforeMapClicks+1,"an unrelated Atlas selection was blocked during a search");
  }
+ {// One stage mapping: a ticket in each stage has the same colour in the ticket bar and in the table,
+  // even where the native atlas lists that ticket in another stage (table page is the newer view).
+  const auto genesis=QString(64,'a');
+  const auto request=[](int n){return QString::number(0x500+n,16).rightJustified(64,'0');};
+  const auto job=[](int slot,const char* state,bool expired=false){
+   return QJsonObject{{"slot",slot},{"attempt",0},{"state",state},{"expired",expired}};};
+  struct Case{const char* stage;QJsonObject audit;bool submitted;};
+  const QList<Case> cases{
+   {"assigned",{},false},
+   {"pending_audits",QJsonObject{{"audited",false},{"jobs",QJsonArray{}}},true},
+   {"pending_audits",QJsonObject{{"audited",false},{"jobs",QJsonArray{job(0,"assigned",true)}}},true},
+   {"audits_assigned",QJsonObject{{"audited",false},{"jobs",QJsonArray{job(0,"assigned")}}},true},
+   {"audits_assigned",QJsonObject{{"audited",false},{"jobs",QJsonArray{job(0,"committed"),job(1,"assigned",true)}}},true},
+   {"audits_assigned",QJsonObject{{"audited",false},{"jobs",QJsonArray{job(0,"passed"),job(1,"assigned",true)}}},true},
+   {"audits_passed",QJsonObject{{"audited",true},{"jobs",QJsonArray{job(0,"passed"),job(1,"passed")}}},true},
+   {"audit_failed",QJsonObject{{"audited",false},{"jobs",QJsonArray{job(0,"failed"),job(1,"committed")}}},true}};
+  QJsonArray stageLeases,stageAudits;
+  for(int n=0;n<cases.size();++n){
+   QJsonObject lease{{"request",request(n)},{"ticket_number",QString::number(n+1)},
+       {"start",QString::number(1000+5*n)},{"end",QString::number(1005+5*n)},{"issued",n}};
+   if(cases[n].submitted)lease.insert("report_root",QString(64,'c'));
+   stageLeases.append(lease);
+   if(!cases[n].audit.isEmpty()){auto audit=cases[n].audit;audit.insert("request_id",request(n));stageAudits.append(audit);}
+  }
+  const QJsonObject stagePage{{"leases",stageLeases},{"reports",QJsonArray{}},{"audits",stageAudits},{"genesis",genesis},
+      {"bestblockhash",QString(64,'b')},{"height",150},{"active_lease_count",stageLeases.size()}};
+  // The native atlas still reports the committed ticket (index 4) as awaiting its audits.
+  QJsonObject nativeStages;
+  for(const auto* stage:pgn::wallet::AtlasStates)
+   nativeStages.insert(stage,QJsonObject{{"tickets",QString(stage)=="pending_audits"?1:0},{"positions",QString(stage)=="pending_audits"?"5":"0"}});
+  const QJsonObject nativeAtlas{{"schema","PGN_TICKET_ATLAS_V1"},{"genesis",genesis},
+      {"bestblockhash",QString(64,'b')},{"height",150},{"current_assignments_complete",true},
+      {"range_origin","1000"},{"range_limit","2000"},{"ticket_width","5"},
+      {"start","1000"},{"end","2000"},{"tracked_assignments",1},{"visible_assignments",1},
+      {"details_truncated",false},{"details",QJsonArray{QJsonObject{{"request",request(4)},{"ticket_number","5"},
+          {"start","1020"},{"end","1025"},{"miner_script","ab"},{"stage","pending_audits"}}}},{"totals",nativeStages},
+      {"bins",QJsonArray{QJsonObject{{"start","1000"},{"end","2000"},{"stages",nativeStages}}}}};
+  NetworkWorkView staged([&](int,NetworkWorkView::Result done){done(stagePage,{});},
+    [](const QString&,NetworkWorkView::Result done){done({},"Detail omitted");},
+    nullptr,[&](const QString&,const QString&,int,auto done){done(nativeAtlas,{});});
+  staged.resize(1280,800);staged.show();
+  for(int n=0;n<20;++n)app.processEvents();
+  auto* stagedTable=staged.findChild<QTableWidget*>("pgn-network-ticket-table");
+  auto* bar=static_cast<pgn::ui::TicketAtlasView*>(staged.findChild<QWidget*>("pgn-ticket-atlas"));
+  need(stagedTable&&bar&&stagedTable->rowCount()==cases.size(),"every staged ticket has a table row");
+  bar->embed();for(int n=0;n<20;++n)app.processEvents();
+  need(!bar->property("pgn_ticket_atlas_snapshot").toJsonObject().isEmpty(),"the bar read its native atlas");
+  const auto projected=staged.auditProjection(stageAudits,&staged).value("__atlas").toObject();
+  need(!projected.isEmpty(),"the embedded bar received its atlas");
+  QHash<QString,QString> palette;
+  for(const auto& entry:projected.value("stage_palette").toArray())
+   palette.insert(entry.toObject().value("stage").toString(),entry.toObject().value("color").toString());
+  QHash<QString,QString> railStage;
+  for(const auto& entry:projected.value("ticket_stages").toArray())
+   railStage.insert(entry.toObject().value("request").toString(),entry.toObject().value("stage").toString());
+  const auto reportStages=projected.value("report_stages").toObject();
+  for(int n=0;n<cases.size();++n){
+   int row=-1;for(int r=0;r<stagedTable->rowCount();++r)if(stagedTable->item(r,0)->data(Qt::UserRole).toString()==request(n))row=r;
+   need(row>=0,"staged ticket row present");
+   const auto tableColor=stagedTable->item(row,4)->foreground().color();
+   need(tableColor==pgn::ui::ticketStagePresentation(cases[n].stage).color,"table shows the expected stage colour");
+   need(railStage.value(request(n))==cases[n].stage,"embedded bar receives the table's stage");
+   need(QColor(palette.value(railStage.value(request(n))))==tableColor,"embedded bar colour differs from the table colour");
+   need(bar->ticketColor(request(n))==tableColor,"drawn bar colour differs from the table colour");
+   if(!cases[n].audit.isEmpty())
+    need(QColor(palette.value(reportStages.value(request(n)).toString()))==tableColor,"live sample stage differs from the table");
+  }
+ }
  std::cout<<"PASS "<<checks<<" real NetworkWorkView checks;completepage100selections/0detailRPC,partialpageboundedprefetch/exactfallback,stable row+detail identities across advancing anchors,real audit delta,selection and transport recovery,distinct95bitbounds/sharedauditquantity,responsivecompactrows\n";return 0;
  }catch(const std::exception& e){std::cerr<<"FAIL after "<<checks<<": "<<e.what()<<'\n';return 1;}}

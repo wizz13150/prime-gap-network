@@ -234,13 +234,20 @@ private:
         QList<QJsonObject> leases;
         leases.reserve(visibleLeases.size());
         for(const auto& entry:visibleLeases)leases.append(entry.toObject());
-        int renderedRows=0;const int filter=filter_->currentIndex();
+        int renderedRows=0;const int filter=filter_->currentIndex();QJsonArray railStages;
         for(const auto& lease:leases){const auto ticketNumber=lease.value("ticket_number").toString();
             if(!number.isEmpty()&&ticketNumber!=number)continue;
             const auto summaryStage=exactSummary?lease.value("stage").toString():QString{};
             QJsonObject auditState;for(const auto& check:display.value("audits").toArray())if(check.toObject().value("request_id")==lease.value("request")){auditState=check.toObject();break;}const bool submitted=exactSummary?summaryStage!="assigned":lease.contains("report_root");
             const bool audited=exactSummary?summaryStage=="audits_passed":
-                lease.value("audited").toBool()||auditState.value("audited").toBool();if((filter==1&&submitted)||(filter==2&&!submitted)||(filter==3&&!audited))continue;
+                lease.value("audited").toBool()||auditState.value("audited").toBool();
+            // The rail shows each ticket of this page in the very stage its Stage cell shows.
+            const auto railStage=ticketStageForTicket(summaryStage,auditState,audited,submitted);
+            bool knownStage=false;for(const auto* stage:pgn::wallet::AtlasStates)knownStage|=railStage==QLatin1String(stage);
+            if(knownStage&&lease.value("start").isString()&&lease.value("end").isString())
+                railStages.append(QJsonObject{{"request",lease.value("request")},{"ticket_number",ticketNumber},
+                    {"start",lease.value("start")},{"end",lease.value("end")},{"stage",railStage}});
+            if((filter==1&&submitted)||(filter==2&&!submitted)||(filter==3&&!audited))continue;
             const auto id=lease.value("request").toString();
             if(number.isEmpty()&&!query.isEmpty()&&!id.contains(query,Qt::CaseInsensitive)&&
                !(QString("Ticket ")+ticketNumber).contains(query,Qt::CaseInsensitive)&&
@@ -266,6 +273,7 @@ private:
             presentAuditSlot(table_->item(row,2),auditState,0,submitted);presentAuditSlot(table_->item(row,3),auditState,1,submitted);
         }
         table_->setRowCount(renderedRows);
+        if(atlas_)atlas_->setTableStages(railStages,display.value("genesis").toString());
         table_->setSortingEnabled(sorting);
         compactRows();
         bool selectedVisible=false;for(int row=0;row<table_->rowCount();++row)if(table_->item(row,0)->data(Qt::UserRole).toString()==selectedId_){table_->selectRow(row);selectedVisible=true;break;}
