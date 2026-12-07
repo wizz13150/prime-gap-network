@@ -12,6 +12,7 @@ from active_frontier import Frontier, Grant, ROUTE, Scope, WIDTH, from_wire
 from horizon_core_rpc import CoreRpcError
 from light_gateway import CoreObservationError, HeadChanged, _hash, _wire
 from native_work_transport import call_work_peer, connection_session, verify_work_peer
+from tirage_mode import mode_tirage, parts_egales
 
 
 class NativeActiveWork:
@@ -128,6 +129,17 @@ class NativeActiveWork:
         released = self._release_expired_reports(db)
         observed = {grant.physical for grant in self.frontier._observed(db, self.scope)}
         result = {}
+        if parts_egales(mode_tirage(self.frontier.path)):
+            # A miner reaches each issuer with odds proportional to its share. Offering exactly
+            # that many of its own free ranges gives every ticket of the pool the same chance.
+            share = self.epoch.share(self.authority.script)
+            for physical, ordinal, issuer in self._range_pages():
+                if issuer != self.authority.script or physical in observed and ordinal not in released:
+                    continue
+                result[ordinal] = str(physical)
+                if len(result) == share:
+                    break
+            return result
         remaining = WIDTH
         for physical, ordinal, issuer in self._range_pages():
             if physical in observed and not (issuer == self.authority.script and ordinal in released):

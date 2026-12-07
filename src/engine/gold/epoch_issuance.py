@@ -11,6 +11,7 @@ from time import time
 from horizon_gold_proof import compact
 from light_gateway import CoreObservationError, DECIMAL, RoundAlreadyAudited, _hash, _wire
 from ticket_intent import _script, assigned_ticket_challenge
+from tirage_mode import choisir, mode_tirage, noter
 
 
 class _NoEpochRanges(ValueError):
@@ -200,6 +201,7 @@ class EpochIssuance:
             scanned = ()
             blocked_expired = False
             pooled = previous is None and window is not None and reuse_at is not None
+            tirage = None
             if pooled:
                 # Returned ranges and never issued ranges share one equal draw over the active window.
                 leased = {unpack("<Q", row[0])[0] for row in db.execute(
@@ -216,8 +218,10 @@ class EpochIssuance:
                     if ordinal in window and active.deadline(row[2]) <= reuse_at:
                         pool[ordinal] = row
                 proof = None
+                mode = mode_tirage(self.path)
                 while pool:
-                    ordinal = list(pool)[randbelow(len(pool))]
+                    candidats = list(pool)
+                    ordinal = choisir(candidats, window, mode, randbelow)
                     drawn = pool.pop(ordinal)
                     try:
                         proof = sign_lease(ordinal, window[ordinal])
@@ -231,6 +235,7 @@ class EpochIssuance:
                                        (epoch.identity, drawn[0]))
                     else:
                         expired = drawn
+                        tirage = mode, candidats
                         break
             while reuse_at is not None and not pooled:
                 scope = (*key, self.issuer, reuse_at) if previous is not None else (epoch.identity, self.issuer, reuse_at)
@@ -344,6 +349,8 @@ class EpochIssuance:
                 db.execute("""UPDATE expired_gold_reports SET replacement_proof=?
                               WHERE genesis=? AND request_id=? AND lease_proof=?""",
                            (proof, epoch.genesis, request, prior_proof))
+            if tirage is not None:
+                noter(self.path, *tirage, window, ordinal, owner)
             return ordinal, proof
 
     def issue_native(self, core, head, owner, client_round, authorization, deadline, sign, *, reuse_at=None, active=None):
