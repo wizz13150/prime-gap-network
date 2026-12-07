@@ -11,8 +11,9 @@ import tempfile
 def check(root, rcc, cmake, output):
     source = (root / 'CMakeLists.txt').read_text(encoding='utf-8')
     marker = 'SOURCE_DATE_EPOCH=1 QT_RCC_SOURCE_DATE_OVERRIDE=1'
+    # The audit-animation bundle; number-lens.rcc uses the same pinned environment.
     commands = [line.strip() for line in source.splitlines()
-                if line.strip().startswith('COMMAND ') and marker in line]
+                if line.strip().startswith('COMMAND ') and marker in line and 'audit-animation.qrc' in line]
     assert len(commands) == 1 and '--binary --no-compress' in commands[0]
     # Execute the exact production command via CMake, not a parallel imitation.
     command = commands[0].replace('${_pgn_audit_bundle}', '${CMAKE_CURRENT_BINARY_DIR}/fixture.rcc')

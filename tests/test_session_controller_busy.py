@@ -25,7 +25,9 @@ class ControllerBusyTests(unittest.TestCase):
    with patch(name,side_effect=OSError(errno.EINVAL,'Invalid lock fixture')):
     with self.assertRaises(OSError):SessionControllerLock(Path(temporary))
  def emission(self,error):
-  args=SimpleNamespace(proof_builder=Path('unused'),bundle=Path('unused'));output=io.StringIO()
+  # Every option main() reads before starting the worker: a GPU miner, not CPU-only.
+  args=SimpleNamespace(proof_builder=Path('unused'),bundle=Path('unused'),state_root=Path('unused'),cookie=Path('unused'),
+                       cpu_only=False,gpu='0',architecture=86,import_work=None,legacy_lease=None);output=io.StringIO()
   with patch('argparse.ArgumentParser.parse_args',return_value=args),patch.object(worker,'NetworkWorker',side_effect=error),contextlib.redirect_stdout(output):self.assertEqual(worker.main(),1)
   return json.loads(output.getvalue())
  def test_only_typed_lock_contention_is_waiting(self):

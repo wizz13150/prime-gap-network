@@ -30,6 +30,10 @@ class FullOutboxRecoveryTests(unittest.TestCase):
    self.assertIsNotNone(flow.recovered_report);self.assertFalse(advanced)
    # Auditing stays eligible; new searches wait until the durable recovery
    # has been admitted, rather than overwriting the completed assignment.
+   # Whether an audit without a cycle may run is today the native service
+   # policy's decision (_may_unbound_audit); here it allows it, so that only
+   # the recovery barrier is under test.
+   flow.unbound_service_lock=threading.RLock();flow._may_unbound_audit=lambda job,prefetch_owner=None:True
    self.assertTrue(flow.may_start_work(SimpleNamespace(context=dict(role='audit',work_cycle=None))))
    self.assertFalse(flow.may_start_work(SimpleNamespace(context=dict(role='search'))))
    def submit(_,work):

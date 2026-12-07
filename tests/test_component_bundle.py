@@ -1,7 +1,7 @@
 """Publisher payload filtering; inert code only, strict client rules retained."""
 from pathlib import Path
 import hashlib,json,sys,tempfile,unittest,zipfile
-P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tools'),str(P/'src/update')]
+P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tools'),str(P/'src/update'),str(P/'tests')]
 import build_component_bundle as builder
 import generate_component_manifest as component
 import stage_component_bundle as stage
