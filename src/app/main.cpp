@@ -2722,8 +2722,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    });ready->start();});
  }
  markStartup(5,"Opening the main window");
- QTimer::singleShot(0,&window,[&startupWindow,&markStartup,&window,auditAnimation,networkWork]{
+ QTimer::singleShot(0,&window,[&startupWindow,&markStartup,&window,&flightRecorder,&startupHistory,auditAnimation,networkWork]{
   markStartup(6,"Interface ready");
+  flightRecorder.startup(startupHistory);
   startupWindow.finish();
   // Keep the optional map and renderer off the interface startup path.
   QTimer::singleShot(0,&window,[auditAnimation,networkWork]{

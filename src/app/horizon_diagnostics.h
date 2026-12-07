@@ -14,6 +14,7 @@
 
 #include <QCoreApplication>
 #include <QFutureWatcher>
+#include <QJsonArray>
 #include <QLabel>
 #include <QMutex>
 #include <QPointer>
@@ -65,6 +66,19 @@ public:
         if (!recorder_) return;
         qInstallMessageHandler(previousHandler_);
         diagnostics::installRecorder(nullptr);
+    }
+
+    // When each startup step began, in ms since startup, so a slow start can be explained
+    // from the flight log (zero manipulation, point 4: the mining starts as early as possible).
+    void startup(const QJsonArray& stages)
+    {
+        if (!recorder_) return;
+        QJsonArray steps;
+        for (const auto& value : stages) {
+            const auto stage = value.toObject();
+            steps.append(QJsonArray{stage.value("stage"), stage.value("elapsed_ms")});
+        }
+        recorder_->record("startup", {{"steps_ms", steps}});
     }
 
     // The mining program's launches, exits and messages.
