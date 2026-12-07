@@ -1114,7 +1114,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  major->addWidget(social);
  auto socialBinding=std::make_shared<QString>();auto socialPreparing=std::make_shared<bool>(false);auto socialEpoch=std::make_shared<quint64>(0);
  auto syncSocial=std::make_shared<std::function<void()>>();const QPointer<pgn::ui::SocialView> socialWeak(social);
- const auto pairedNameWallet=pairedWallet.has_value()?protectedWallet:pgn::ui::WalletAccountRequest{};
+ // The protected key mines in every Gold mode, so it also signs the native side of a name link in Full Node.
+ const auto pairedNameWallet=hasProtectedWallet?protectedWallet:pgn::ui::WalletAccountRequest{};
  *syncSocial=[socialConnection,displayConnection,accessConnection,socialBinding,socialPreparing,socialEpoch,socialWeak,inspectWallet,root,testnetMode,toolsButton,pairedNameWallet,portableProfile]{
   if(!socialWeak)return;const auto binding=pgn::ui::walletSocialBinding(inspectWallet);
   const auto profileSlot=portableProfile?portableProfile->binding():QString{};
@@ -1243,7 +1244,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(!address.isEmpty())attachAuditIdentity(QJsonObject{{"address",address},{"genesis",genesis}});
    }
   }
-  if(hasProtectedWallet&&(!useLocalCore||pairedWallet)&&toolsButton->property("pgn_public_audit_address").toString().isEmpty())
+  // Full Node mining also signs with the protected key: show that identity, not the Core wallet's address.
+  if(hasProtectedWallet&&toolsButton->property("pgn_public_audit_address").toString().isEmpty())
    protectedWallet("miningIdentity",{},presentWalletIdentity);
  }
  if(testnetMode){
