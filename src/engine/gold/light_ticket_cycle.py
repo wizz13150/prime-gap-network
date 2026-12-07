@@ -843,8 +843,9 @@ class LightTicketCycle:
         parent = self._ready_head()
         if getattr(self.client, "gold_followup_head", None) != parent:
             return None
+        from light_work_client import WorkConfirmedReportMismatch
 
-        for journal in journals:
+        def publish(journal):
             if stopping():
                 return None
             with journal.open("rb") as stream:
@@ -859,9 +860,13 @@ class LightTicketCycle:
             if (intent["schema"] != "PGN_GOLD_FOLLOWUP_INTENT_V1" or intent["genesis"] != self.client.genesis
                     or intent["owner"] != self.script or journal.stem != request or root != intent["commitment"]):
                 raise ValueError("Retained Gold follow-up intent differs from the owned ticket")
-            confirmed = self.client.settled_compact_report(parent, request, self.script)
+            try:
+                confirmed = self.client.settled_compact_report(parent, request, self.script)
+            except WorkConfirmedReportMismatch:
+                # The hour of this ticket ran out here and another miner finished it.
+                return None
             if confirmed is None:
-                continue
+                return None
             if confirmed["details_root"] != root:
                 raise ValueError("The audited report has a different Gold catalogue")
 
@@ -925,6 +930,21 @@ class LightTicketCycle:
                         return None
                     atomic_bytes(pending, canonical_bytes(submission) + b"\n", replace=False)
                     return self._recover_genesis_publication(pending)
+            return None
+
+        failure = None
+        for journal in journals:
+            # One ticket in trouble must not hold the Golds of all the others.
+            try:
+                receipt = publish(journal)
+            except WorkHeadChanged:
+                raise
+            except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError) as error:
+                failure, receipt = failure or error, None
+            if receipt is not None or pending.is_file():
+                return receipt
+        if failure is not None:
+            raise failure
         return None
 
     def run_audited_gold_followups(self, stopping, builder, publication_lock, *,
@@ -1153,7 +1173,13 @@ class LightTicketCycle:
                 options["gateway"] = tuple(intent["gateway"])
             receipt = self.client.submit_planned_gold(intent["parent"], intent["request_id"], intent["commitment"],
                                                       intent["proof"], intent["height"], **options)
-        except WorkHeadChanged:
+        except WorkConnectionError as error:
+            # A block whose parent is gone can enter no chain, and its issuer forgets an expired ticket. Kept
+            # for ever, it would stop every later report. A silent issuer keeps its hour to return the receipt.
+            if not isinstance(error, WorkHeadChanged) and (
+                    self._ready_head() == intent["parent"]
+                    or isinstance(error, WorkServiceUnavailable) and time() - pending.stat().st_mtime < 3600.0):
+                raise
             if "gold_candidate" in intent:
                 journal = self.outbox.root / "gold-followups" / f'{hash_text(intent["request_id"])}.json'
                 with journal.open("rb") as stream:

@@ -126,7 +126,21 @@ class OpenTicketAssignments:
             JOIN compact_gold_batches b USING(genesis,parent,winner)
             WHERE m.genesis=? AND m.request_id=? AND b.block IS NOT NULL AND b.height<=?""",
                              (chain, request, head["head_height"])).fetchall()
-        if not any(gateway._call("getblockhash", [height]) == block for height, block in batches):
+        published = any(gateway._call("getblockhash", [height]) == block for height, block in batches)
+        lease = db.execute("SELECT issuer,proof FROM work_epoch_leases WHERE genesis=? AND request_id=?",
+                           (chain, request)).fetchone()
+        if not published and lease is not None:
+            # This node may have stopped before recording the block it published. The chain knows.
+            try:
+                ordinal = int.from_bytes(bytes.fromhex(lease[1])[-8:], "little")
+                _, round_index = gateway.gold_lease_epoch_at(head).locator(lease[0], ordinal)
+                quoted = gateway._call("pgnpreviewticketlane", dict(
+                    anchor=anchor, plan_witness="", round=round_index, expected_head=head["head_hash"],
+                    actor=lease[0], lease_ordinal=ordinal, branch_availability=True))
+                published = quoted.get("request_id") == request and "published_gold_block" in quoted
+            except (AttributeError, ValueError, CoreObservationError):
+                pass
+        if not published:
             # An owner may have reported again on an already archived lease: keep both records.
             db.execute("""UPDATE expired_gold_reports SET lease_proof=lease_proof||':'||expired_at
                 WHERE genesis=? AND request_id=? AND lease_proof IN (
