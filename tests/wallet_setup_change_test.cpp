@@ -20,5 +20,23 @@ int main(int argc,char** argv){
  auto edited=QJsonDocument::fromJson(activeBase).object();edited.insert("external_edit",true);{QSaveFile changed(config.fileName());require(changed.open(QIODevice::WriteOnly));changed.write(QJsonDocument(edited).toJson(QJsonDocument::Compact));require(changed.commit());}
  require(!pgn::wallet::activatePendingWalletSetup(runtime,root,profile).isEmpty());require(QFileInfo::exists(runtime+"/wallet-pending-setup.json")&&!QFileInfo::exists(temp.filePath("third"))&&profile.dataDirectory==second);
  {QSaveFile restore(config.fileName());require(restore.open(QIODevice::WriteOnly));restore.write(activeBase);require(restore.commit());}require(pgn::wallet::activatePendingWalletSetup(runtime,root,profile).isEmpty());
- std::cout<<"PASS "<<checks<<" controlled Core folder checks: stale base/network rejected, staged only, duplicate guarded, atomic activation, no data creation/movement\n";
+ {
+  // ZM: the suggested folder already holds this node's chain but no wallet. Creating there needs no choice.
+  const auto roaming=temp.filePath("roaming");qputenv("APPDATA",roaming.toLocal8Bit());qputenv("XDG_DATA_HOME",roaming.toLocal8Bit());
+  const auto suggested=pgn::wallet::defaultCoreDataDirectory(QString(64,'b'));require(suggested.contains("networks/bbbbbbbbbbbbbbbb"));
+  QDir().mkpath(suggested+"/testnet/blocks");QDir().mkpath(suggested+"/testnet/chainstate");QDir().mkpath(suggested+"/testnet/wallets");
+  auto created=pgn::wallet::selectedWalletDeployment(bundle,{suggested,"PGN",false},root);require(created.error.isEmpty()&&created.profile.value("create_wallet")==true);
+  require(!QFileInfo::exists(suggested+"/testnet/wallets/PGN"));
+  // A wallet already there, junk in wallets/, another folder, or no chain data: Open existing stays required.
+  QDir().mkpath(suggested+"/testnet/wallets/Old");require(!pgn::wallet::selectedWalletDeployment(bundle,{suggested,"PGN",false},root).error.isEmpty());
+  QDir(suggested+"/testnet/wallets/Old").removeRecursively();
+  {QFile marker(suggested+"/testnet/wallets/note.txt");require(marker.open(QIODevice::WriteOnly));}require(!pgn::wallet::selectedWalletDeployment(bundle,{suggested,"PGN",false},root).error.isEmpty());
+  QFile::remove(suggested+"/testnet/wallets/note.txt");require(pgn::wallet::selectedWalletDeployment(bundle,{suggested,"PGN",false},root).error.isEmpty());
+  const auto other=temp.filePath("other-node");QDir().mkpath(other+"/testnet/blocks");require(!pgn::wallet::selectedWalletDeployment(bundle,{other,"PGN",false},root).error.isEmpty());
+  auto foreign=bundle;foreign.insert("genesis_hash",QString(64,'c'));require(!pgn::wallet::selectedWalletDeployment(foreign,{suggested,"PGN",false},root).error.isEmpty());
+  QDir(suggested+"/testnet/blocks").removeRecursively();QDir(suggested+"/testnet/chainstate").removeRecursively();{QFile marker(suggested+"/notes.txt");require(marker.open(QIODevice::WriteOnly));}
+  require(!pgn::wallet::selectedWalletDeployment(bundle,{suggested,"PGN",false},root).error.isEmpty());
+  {QFile wallet(suggested+"/wallet.dat");require(wallet.open(QIODevice::WriteOnly));}QDir().mkpath(suggested+"/blocks");require(!pgn::wallet::selectedWalletDeployment(bundle,{suggested,"PGN",false},root).error.isEmpty());
+ }
+ std::cout<<"PASS "<<checks<<" controlled Core folder checks: stale base/network rejected, staged only, duplicate guarded, atomic activation, no data creation/movement, suggested node folder without wallet accepted\n";
 }

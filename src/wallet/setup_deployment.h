@@ -59,7 +59,10 @@ inline WalletSetupDeployment selectedWalletDeployment(const QJsonObject& verifie
     const WalletSetupSelection& choice, const QString& applicationRoot,
     const std::optional<ExistingCoreNetworkSelection>& existingNetwork = std::nullopt, int loopbackP2pPort = 0)
 {
-    const auto invalid=validateWalletSetup(choice,applicationRoot);if(!invalid.isEmpty())return {{},invalid};
+    static const QRegularExpression genesisPattern("^[0-9a-fA-F]{64}$");
+    const auto genesis=verifiedBundle.value("genesis_hash").toString();
+    const auto suggested=genesisPattern.match(genesis).hasMatch()?defaultCoreDataDirectory(genesis):QString{};
+    const auto invalid=validateWalletSetup(choice,applicationRoot,suggested);if(!invalid.isEmpty())return {{},invalid};
     QJsonObject profile;
     for(const auto* key:{"product","chain","frontend","executable","executable_sha256","genesis_hash","rpc_port","peer_port","peers"})profile.insert(key,verifiedBundle.value(key));
     if(choice.existing&&verifiedBundle.value("p2p_loopback_only")==true)profile.insert("p2p_loopback_only",true);

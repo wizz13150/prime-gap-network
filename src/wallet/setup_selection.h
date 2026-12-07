@@ -48,7 +48,32 @@ inline QString validateWalletLocation(const QString& dataDirectory,const QString
     if(QFileInfo(target).exists()&&!QFileInfo(target).isDir())return "Choose a folder, not a wallet file.";
     return {};
 }
-inline QString validateWalletSetup(const WalletSetupSelection& choice,const QString& applicationDirectory){
+// A node folder that already holds chain data but no wallet at all. Creating the
+// wallet there only adds it under wallets/; blocks and chain state stay as they are.
+inline bool nodeFolderWithoutWallet(const QString& target){
+    const QDir top(target);bool chainData=false;
+    for(const auto& network:{top,QDir(top.filePath("testnet"))}){
+        if(network.exists("wallet.dat"))return false;
+        const QFileInfo wallets(network.filePath("wallets"));
+        if(wallets.isSymLink())return false;
+        if(wallets.exists()&&(!wallets.isDir()||!QDir(wallets.filePath()).entryList(QDir::AllEntries|QDir::NoDotAndDotDot|QDir::Hidden).isEmpty()))return false;
+        chainData=chainData||network.exists("blocks")||network.exists("chainstate");
+    }
+    return chainData;
+}
+inline bool sameFolder(const QString& left,const QString& right){
+    if(left.isEmpty()||right.isEmpty())return false;
+#ifdef Q_OS_WIN
+    constexpr auto sensitivity=Qt::CaseInsensitive;
+#else
+    constexpr auto sensitivity=Qt::CaseSensitive;
+#endif
+    return QDir::cleanPath(QFileInfo(left).absoluteFilePath()).compare(QDir::cleanPath(QFileInfo(right).absoluteFilePath()),sensitivity)==0;
+}
+// suggestedNodeFolder is this network's own suggested folder. A new wallet may go
+// there even if the node already ran in it, as long as no wallet exists yet
+// (zero manipulation, Robert 7 Dec). Any other non-empty folder still needs Open existing.
+inline QString validateWalletSetup(const WalletSetupSelection& choice,const QString& applicationDirectory,const QString& suggestedNodeFolder={}){
     static const QRegularExpression name("^[A-Za-z0-9_-]{1,64}$");
     if(choice.walletDisabled&&(!choice.existing||!choice.walletName.isEmpty()))
         return "Choose an existing Core folder to run without a wallet.";
@@ -61,7 +86,8 @@ inline QString validateWalletSetup(const WalletSetupSelection& choice,const QStr
         const QDir directory(target);
         if(directory.exists("wallet.dat")&&!directory.exists("blocks")&&!directory.exists("chainstate")&&!directory.exists("wallets")&&!directory.exists("testnet"))return "This is a wallet folder, not a Core data folder. Select the node's data folder, or create a new node in an empty folder first. Existing wallet files are unchanged.";
         if(!directory.exists("blocks")&&!directory.exists("chainstate")&&!directory.exists("wallets")&&!directory.exists("testnet"))return "This folder does not contain an existing Core data layout.";
-    }else if(QFileInfo(target).isDir()&&!QDir(target).entryList(QDir::AllEntries|QDir::NoDotAndDotDot|QDir::Hidden).isEmpty())return "Use an empty folder for a new wallet, or choose Open existing.";
+    }else if(QFileInfo(target).isDir()&&!QDir(target).entryList(QDir::AllEntries|QDir::NoDotAndDotDot|QDir::Hidden).isEmpty()&&
+             !(!choice.walletDisabled&&sameFolder(target,suggestedNodeFolder)&&!QFileInfo(target).isSymLink()&&nodeFolderWithoutWallet(target)))return "Use an empty folder for a new wallet, or choose Open existing.";
     return {};
 }
 }
