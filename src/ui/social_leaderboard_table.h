@@ -58,16 +58,7 @@ public:
             const QRect avatar(rect.left()+42,rect.top()+6,24,24);p->setPen(Qt::NoPen);p->setBrush(SocialAvatarColor(id));p->drawEllipse(avatar);
             small.setWeight(QFont::DemiBold);p->setFont(small);p->setPen(QColor("#214b50"));p->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(id,name));
             const int x=avatar.right()+10,w=rect.right()-x-10;body.setPixelSize(14);body.setWeight(QFont::DemiBold);p->setFont(body);p->setPen(QColor("#193d38"));
-            // Your own row carries a "You" badge after the name (Robert, 7 December).
-            const int badgeWidth=own?28:0,badgeGap=own?6:0;
-            const auto shown=p->fontMetrics().elidedText(name,Qt::ElideRight,qMax(0,w-badgeWidth-badgeGap));
-            p->drawText(QRect(x,rect.top()+2,w,17),Qt::AlignVCenter,shown);
-            if(own){
-                const QRect badge(x+qMin(p->fontMetrics().horizontalAdvance(shown),qMax(0,w-badgeWidth-badgeGap))+badgeGap,rect.top()+3,badgeWidth,15);
-                p->setPen(Qt::NoPen);p->setBrush(QColor("#397d70"));p->drawRoundedRect(badge,7,7);
-                QFont tag("Segoe UI");tag.setPixelSize(10);tag.setWeight(QFont::DemiBold);p->setFont(tag);p->setPen(QColor("#f4fbf8"));
-                p->drawText(badge,Qt::AlignCenter,QStringLiteral("You"));
-            }
+            p->drawText(QRect(x,rect.top()+2,w,17),Qt::AlignVCenter,p->fontMetrics().elidedText(name,Qt::ElideRight,w));
             small.setWeight(QFont::Normal);small.setPixelSize(11);p->setFont(small);p->setPen(QColor("#36575f"));
             p->drawText(QRect(x,rect.top()+19,w,14),Qt::AlignVCenter,p->fontMetrics().elidedText(id,Qt::ElideMiddle,w));
             if(own){p->setPen(Qt::NoPen);p->setBrush(QColor("#397d70"));p->drawRoundedRect(QRect(rect.left()+1,rect.top()+7,3,22),1,1);}

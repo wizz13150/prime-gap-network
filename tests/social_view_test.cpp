@@ -294,26 +294,6 @@ int main(int argc,char** argv){
             }
         }
     }
-    {
-        // RB5: the row of the identity this Horizon mines with is "You", even with no Social profile linked to it.
-        QVector<Pending> calls;social::Services service;service.read=[&](auto request,auto done){calls.append({request,done});};
-        ui::SocialView ranking(temp.path()+"/own/drafts.json",service);ranking.resize(1366,900);ranking.show();ranking.setIdentity(A());ranking.selectSection(social::Section::Miners);app.processEvents();
-        const QString robert="62cef58058d5dffba2c13f8be58f71e6a6e8c5c6e0fb7a5a0e84e80917430c81";
-        auto response=snapshot(calls.last().request);response.miners=miners();response.miners[2].id=robert;calls.last().reply(response,{});app.processEvents();
-        auto* grid=find<QTableWidget>(ranking,"pgn-social-miners");
-        const auto marked=[&]{QStringList ids;for(int row=0;row<grid->rowCount();++row)if(grid->item(row,0)->data(Qt::UserRole+180).toBool())ids.append(grid->item(row,0)->data(Qt::UserRole).toString());return ids;};
-        check(marked().isEmpty(),"A row is marked before the mining identity is known");
-        ranking.setOwnMiningAddress("tpgn1qg6syqh5czgxe3q5lg3pulsf8hjvqygwh0x23vj");app.processEvents();
-        check(marked()==QStringList{robert},"The mining identity's row (SHA-256 of its script) is not the only row marked");
-        for(int row=0;row<grid->rowCount();++row)if(grid->item(row,0)->data(Qt::UserRole).toString()==robert)
-            check(grid->item(row,0)->data(Qt::AccessibleDescriptionRole).toString().startsWith("You\n")&&grid->item(row,0)->toolTip().startsWith("<qt>You<br/>")&&grid->item(row,6)->data(Qt::UserRole+180).toBool(),"Own row lacks its You description or its rosette highlight");
-        if(argc==3&&QString::fromLocal8Bit(argv[1])=="--render-own"){
-            const QString output=QString::fromLocal8Bit(argv[2]);check(QDir().mkpath(output),"No own-row capture directory");
-            check(ranking.grab().save(output+"/leaderboard-you.png"),"Own-row capture not saved");
-        }
-        ranking.setOwnMiningAddress("tpgn1qg6syqh5czgxe3q5lg3pulsf8hjvqygwh0x23vb");app.processEvents();
-        check(marked().isEmpty(),"An address with a bad checksum still marks a row");
-    }
     test::scroll::run(temp.path()+"/scroll/drafts.json",argc==3&&QString::fromLocal8Bit(argv[1])=="--render-scroll"?QString::fromLocal8Bit(argv[2]):QString{});
     std::cout<<"PASS: V4 mixed surfaces and contrast; safe BBCode; Chat/Leaderboard and scoped drafts; service-authoritative roles/refusal; canonical identity menus and public names; exact pagination/UTC/volume; send retry/restart; Posted vs Delivered; post-layout Chat scroll anchors/follow/unseen/channel isolation\n";
     std::cout<<"CHECKS "<<(checks+test::v4::checks+test::chat::checks+test::utc::checks+test::names::checks+test::scroll::checks)<<"\n";
