@@ -2075,7 +2075,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     auto& done=pairedReportAttempts[ticket];
     done.inFlight=false;
     if(error.isEmpty()){pairedReportAttempts.remove(ticket);retain(report,error);return;}
-    done.delay=qBound<qint64>(2000,done.delay*2,60000);
+    done.delay=qBound(qint64(2000),done.delay*2,qint64(60000));
     done.next=QDateTime::currentMSecsSinceEpoch()+done.delay;
    });
   };
