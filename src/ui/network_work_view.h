@@ -251,7 +251,7 @@ private:
             const auto issuedHeight=lease.value("issued").toInteger(-1);
             const auto issued=issuedTime>0?computeLeaseIssuedText(lease)
                 :issuedHeight>=0?QStringLiteral("Ledger record %1").arg(issuedHeight):QStringLiteral("Unavailable");
-            const auto deadlineText=ticketExpiryText(lease);
+            const auto deadlineText=ticketExpiryText(lease,QTimeZone::systemTimeZone(),audited);
             const QStringList cells{label.isEmpty()?QStringLiteral("Ticket"):"Ticket "+label,lease.value("start").toString()+" → "+lease.value("end").toString(),QString{},QString{},audited?"Audits passed":submitted?"Report submitted":"Assigned",issued,deadlineText};
             for(int col=0;col<cells.size();++col){auto* item=table_->item(row,col);const bool changed=!item||item->text()!=cells[col];if(!item){item=new WorkTableItem;table_->setItem(row,col,item);}if(changed)item->setText(cells[col]);
                 auto flags=item->flags();
@@ -377,8 +377,13 @@ private:
                     field(computeLeaseDeadlineHeading(lease),computeLeaseDeadlineText(lease));
                     if(const auto reported=lease.value("reported_time").toInteger();reported>0)
                         field("Report received (local)",QDateTime::fromSecsSinceEpoch(reported,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm:ss"));
-                    if(const auto deadline=lease.value("audit_deadline_time").toInteger();deadline>0)
-                        field("Report expires (local)",QDateTime::fromSecsSinceEpoch(deadline,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm")+" · the ticket then returns to the pool");
+                    if(const auto deadline=lease.value("audit_deadline_time").toInteger();deadline>0){
+                        bool audited=lease.value("audited").toBool();
+                        for(const auto& check:value.value("audits").toArray())if(check.toObject().value("request_id")==lease.value("request")&&check.toObject().value("audited").toBool())audited=true;
+                        field("Report expires (local)",lease.contains("settlement_height")?QStringLiteral("Settled")
+                            :audited?QStringLiteral("Waiting for block · both audits passed, the next Gold block settles it")
+                            :QDateTime::fromSecsSinceEpoch(deadline,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm")+" · the ticket then returns to the pool");
+                    }
                     field("Owner signing script",lease.value("miner_script").toString());
                     field("Reward signing script",lease.value("reward_script").toString());
                 }

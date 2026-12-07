@@ -21,9 +21,11 @@ inline QString computeLeaseDeadlineText(const QJsonObject& lease,const QTimeZone
 }
 // A submitted report has one hour to be fully processed, then its ticket returns
 // to the pool. The 24-hour compute lease only matters before submission.
-inline QString ticketExpiryText(const QJsonObject& lease,const QTimeZone& zone=QTimeZone::systemTimeZone()){
+// A report whose two audits passed no longer expires: it only waits for the next Gold block to settle it.
+inline QString ticketExpiryText(const QJsonObject& lease,const QTimeZone& zone=QTimeZone::systemTimeZone(),bool audited=false){
     if(!lease.contains("report_root"))return computeLeaseDeadlineText(lease,zone);
     if(lease.contains("settlement_height"))return "Settled";
+    if(audited)return "Waiting for block";
     auto seconds=lease.value("audit_deadline_time").toInteger();
     if(seconds<=0)seconds=lease.value("report_deadline_time").toInteger();
     if(seconds<=0)return "Unavailable";

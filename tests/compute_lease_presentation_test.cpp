@@ -19,7 +19,10 @@ int main(int argc,char** argv){
     auto reported=historical;require(ticketExpiryText(reported,QTimeZone(3600))=="Unavailable");
     reported.insert("report_deadline_time",1793520000+3600);require(ticketExpiryText(reported,QTimeZone(3600))=="2026-11-01 10:00");
     reported.insert("audit_deadline_time",1793520000+1800);require(ticketExpiryText(reported,QTimeZone(3600))=="2026-11-01 09:30");
+    require(ticketExpiryText(reported,QTimeZone(3600),true)=="Waiting for block");
+    require(ticketExpiryText(timed,QTimeZone(3600),true)=="2026-11-01 09:00");
     reported.insert("settlement_height",89);require(ticketExpiryText(reported,QTimeZone(3600))=="Settled");
+    require(ticketExpiryText(reported,QTimeZone(3600),true)=="Settled");
     require(computeLeaseDeadlineText({{"deadline_clock",QJsonValue{}},{"deadline",432}})=="Unavailable");
     for(const auto& invalid:QJsonArray{QJsonValue{},QJsonValue(true),QJsonValue("432"),QJsonValue(-1),QJsonValue(0),QJsonValue(1.5)})require(computeLeaseDeadlineText({{"deadline",invalid}})=="Unavailable");
     std::cout<<"PASS "<<checks<<" legacy/time deadline display checks: explicit clocks, local offsets, historical retention, absent/unknown/invalid fields never become zero or another clock\n";
