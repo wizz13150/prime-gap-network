@@ -99,6 +99,7 @@ WalletManagementPanel::WalletManagementPanel(pgn::wallet::WalletManager* manager
   onApplySetup({QDir::cleanPath(directory_->text().trimmed()),
                 walletDisabled?QString{}:setupWallet_->text().trimmed(),existing,walletDisabled});
  };
+ apply_=apply;
  connect(applySetup_,&QPushButton::clicked,this,[this,apply]{apply(configured_);});
  connect(existingSetup_,&QPushButton::clicked,this,[this,apply]{const auto path=QFileDialog::getExistingDirectory(this,"Open existing PGN Core data folder",directory_->text());if(path.isEmpty())return;directory_->setText(path);apply(true);});
  connect(cancelChange_,&QPushButton::clicked,this,[this]{if(onCancelChange)onCancelChange();});
@@ -152,6 +153,11 @@ void WalletManagementPanel::setChainBootstrapStatus(const QString& status,bool f
  bootstrap_->setEnabled(finished);bootstrapStatus_->setText(status);bootstrapStatus_->setVisible(!status.isEmpty());
 }
 void WalletManagementPanel::showConnectionIssue(const QString& reason){setupFields_->setVisible(true);message_->setText("The existing wallet could not be reconnected. "+reason);}
+bool WalletManagementPanel::createSuggested(){
+ if(configured_||pending_||setupBusy_||!apply_||!onApplySetup||preserveNetwork_->isChecked()||disableWallet_->isChecked()||
+    !applySetup_->isEnabled()||directory_->text().trimmed().isEmpty()||setupWallet_->text().trimmed().isEmpty())return false;
+ apply_(false);return true;
+}
 void WalletManagementPanel::finishSetup(const QString& error){setupBusy_=false;setupError_=error;setupFields_->setEnabled(!pending_);message_->setText(error);}
 void WalletManagementPanel::refresh(){
  const auto rows=manager_->wallets();const auto previous=wallets_->currentData().toString();wallets_->blockSignals(true);wallets_->clear();

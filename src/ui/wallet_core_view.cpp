@@ -417,7 +417,13 @@ public:
     connect(discovery,&QFutureWatcher<pgn::wallet::ExistingWalletDiscovery>::finished,this,[this,discovery,presentSetup,walletPages]{
      const auto result=discovery->result();discovery->deleteLater();setupOpen_=false;management_->setEnabled(true);
      if(QFileInfo::exists(runtime_->runtimeDirectory()+"/wallet-core.json")){presentSetup();launchCore();return;}
-     if(!result.found){management_->finishSetup(result.notice);status_->setText(result.notice.isEmpty()?QString("No existing wallet found. Create a wallet below, or open an existing Core folder."):result.notice);return;}
+     if(!result.found){
+      management_->finishSetup(result.notice);
+      // Nothing to open and nothing to warn about: create the node in the suggested folder now,
+      // exactly as the button would. Without this, Full Node waited forever on a click (Robert, 7 Dec).
+      if(result.notice.isEmpty()&&management_->createSuggested()){status_->setText("Creating your PGN node in the suggested folder…");return;}
+      status_->setText(result.notice.isEmpty()?QString("No existing wallet found. Create a wallet below, or open an existing Core folder."):result.notice);return;
+     }
      const auto error=pgn::wallet::publishWalletSetup(runtime_->runtimeDirectory(),result.setup);
      management_->finishSetup(error);if(!error.isEmpty()){status_->setText(error);return;}
      presentSetup();setProperty("pgn_wallet_setup_required",false);walletPages->setCurrentIndex(0);status_->setText(result.notice);launchCore();

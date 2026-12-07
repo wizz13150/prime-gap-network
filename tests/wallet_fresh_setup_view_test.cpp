@@ -4,6 +4,7 @@
 #include <QLabel>
 #include <QWizard>
 #include "wallet/runtime_paths.h"
+#include "wallet/setup_selection.h"
 #include "wallet/core_runtime.h"
 #include "ui/wallet_management_panel.h"
 #include "ui/render/horizon_workspace_style.h"
@@ -20,13 +21,36 @@
 #include <QThread>
 #include <iostream>
 int main(int argc,char** argv){
- QApplication app(argc,argv);QCoreApplication::setOrganizationName("PGN-TEST");QCoreApplication::setApplicationName("wallet-fresh-"+QUuid::createUuid().toString(QUuid::Id128));QTemporaryDir temp;if(!temp.isValid())return 2;
+ QTemporaryDir temp;if(!temp.isValid())return 2;
+ // The suggested node folder follows the user profile: keep it inside this test.
+ const auto userData=temp.filePath("suggested-profile");qputenv("APPDATA",QFile::encodeName(userData));qputenv("XDG_DATA_HOME",QFile::encodeName(userData));
+ QApplication app(argc,argv);QCoreApplication::setOrganizationName("PGN-TEST");QCoreApplication::setApplicationName("wallet-fresh-"+QUuid::createUuid().toString(QUuid::Id128));
  const auto root=temp.filePath("application"),data=temp.filePath("user-data/PGNCore");QDir().mkpath(root+"/Core");QFile executable(root+"/Core/pgn-core.exe");if(!executable.open(QIODevice::WriteOnly))return 3;const QByteArray fixture("INERT TEST FIXTURE NEVER EXECUTED");executable.write(fixture);executable.close();
  const QJsonObject deployment{{"product","PGN Core"},{"chain","test"},{"frontend","daemon"},{"executable","pgn-core.exe"},{"executable_sha256",QString::fromLatin1(QCryptographicHash::hash(fixture,QCryptographicHash::Sha256).toHex())},{"genesis_hash",QString(64,'b')},{"rpc_port",30101},{"peer_port",30102}};
  QFile manifest(root+"/Core/core-template.json");if(!manifest.open(QIODevice::WriteOnly))return 4;manifest.write(QJsonDocument(QJsonObject{{"schema","PGN_CORE_BUNDLE_V1"},{"deployment",deployment},{"files",QJsonArray{QJsonObject{{"path","pgn-core.exe"},{"bytes",fixture.size()},{"sha256",deployment.value("executable_sha256")}}}}}).toJson());manifest.close();
  const auto configuration=pgn::wallet::coreRuntimeDirectory(root,true);if(QFileInfo::exists(configuration))return 5;
+ // Zero manipulation: with nothing to reopen, the first Full Node start creates the node and its
+ // wallet in the suggested folder by itself, exactly as "Create node and wallet" would, without a wizard.
+ const auto suggested=QDir::cleanPath(QFileInfo(pgn::wallet::defaultCoreDataDirectory(QString(64,'b'))).absoluteFilePath());
+ if(!suggested.startsWith(QDir::cleanPath(userData)))return 16;
+ {
+  auto* first=pgn::ui::createWalletCoreView(root,{},true);first->show();app.processEvents();
+  const auto profilePath=QDir(configuration).filePath("wallet-core.json");
+  QElapsedTimer created;created.start();while(!QFileInfo::exists(profilePath)&&created.elapsed()<8000){app.processEvents();QThread::msleep(5);}
+  QFile saved(profilePath);if(!saved.open(QIODevice::ReadOnly))return 17;const auto profile=QJsonDocument::fromJson(saved.readAll()).object();saved.close();
+  if(profile.value("data_directory").toString()!=suggested||profile.value("wallet")!="PGN"||profile.value("create_wallet")!=true||!first->findChildren<QWizard*>().isEmpty())return 18;
+  for(int i=0;i<40;++i){app.processEvents();QThread::msleep(5);}delete first;app.processEvents();
+  // Only this run's own profile folder (unique PGN-TEST name) is removed, so the next part starts fresh.
+  if(!configuration.contains("PGN-TEST")||!QDir(configuration).removeRecursively())return 19;
+ }
+ // A suggestion that cannot be used (here: inside the application folder) leaves the same usable
+ // page with its reason, and nothing is created.
+ qputenv("APPDATA",QFile::encodeName(root));qputenv("XDG_DATA_HOME",QFile::encodeName(root));
  auto* view=pgn::ui::createWalletCoreView(root,{},true);view->setStyleSheet("QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());view->resize(850,650);view->show();app.processEvents();
  auto* pages=view->findChild<QStackedWidget*>("pgn-wallet-pages");auto* create=view->findChild<QPushButton*>("pgn-wallet-create-initial");auto* open=view->findChild<QPushButton*>("pgn-wallet-open-core");
+ {QElapsedTimer refused;refused.start();auto* status=view->findChild<QLabel*>("pgn-wallet-management-status");
+  while(!(status&&status->text().contains("outside the Horizon application folder")&&create&&create->isEnabled())&&refused.elapsed()<8000){app.processEvents();QThread::msleep(5);}
+  if(!status||!status->text().contains("outside the Horizon application folder"))return 20;}
  if(!view->property("pgn_wallet_setup_required").toBool()||!pages||pages->currentIndex()!=1||!create||!open||!create->isVisible()||!create->isEnabled()||!open->isVisible()||!open->isEnabled()||!view->findChildren<QWizard*>().isEmpty())return 6;
  if(QFileInfo::exists(data)||QFileInfo::exists(root+"/data")||QFileInfo::exists(configuration))return 7;
  if(argc>1){QDir().mkpath(QString::fromLocal8Bit(argv[1]));QPixmap image(view->size());view->render(&image);if(!image.save(QDir(QString::fromLocal8Bit(argv[1])).filePath("wallet-first-run-management.png")))return 9;}
@@ -52,5 +76,5 @@ int main(int argc,char** argv){
  wait.restart();while(!create->isEnabled()&&wait.elapsed()<4000){app.processEvents();QThread::msleep(5);}
  if(!create->isEnabled()||panel->setupError().isEmpty())return 15;
  const bool untouched=!QFileInfo::exists(data)&&!QFileInfo::exists(root+"/data")&&!QFileInfo::exists(configuration);delete view;
- if(!untouched)return 8;std::cout<<"PASS fresh startup opens actual Manage wallets with enabled create/open, no wizard; closing and invalid setup create no wallet/config/data; inert Core never launched\n";
+ if(!untouched)return 8;std::cout<<"PASS fresh startup creates the node in the suggested folder by itself, no wizard; an unusable suggestion keeps Manage wallets with enabled create/open and its reason; invalid setup creates no wallet/config/data\n";
 }

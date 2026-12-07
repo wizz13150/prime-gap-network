@@ -13,6 +13,10 @@ public:
  void setChainBootstrapStatus(const QString&,bool);
  void showConnectionIssue(const QString& reason);
  void finishSetup(const QString& error={});
+ // First Full Node start with nothing to open: does what "Create node and wallet" does with the
+ // suggested folder and wallet name, so nobody has to click to get a working node. False if the
+ // panel is not in that first-setup state (configured, busy, or custom network settings).
+ bool createSuggested();
  QString setupError()const{return setupError_;}
  std::optional<pgn::wallet::ExistingCoreNetworkSelection> existingNetworkSettings() const;
  std::function<void(const pgn::wallet::WalletSetupSelection&)> onApplySetup;
@@ -33,6 +37,7 @@ private:
  QSpinBox *existingRpcPort_{}, *existingPeerPort_{};
  QLineEdit* existingPeers_{};
  QString setupError_;
+ std::function<void(bool)> apply_;
  bool configured_{},pending_{},setupBusy_{},walletDisabled_{};
 };
 }
