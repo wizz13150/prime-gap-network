@@ -924,10 +924,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  miningBox->addWidget(tabs,1);
  auto* major=new QStackedWidget;major->setObjectName("pgn-primary-workspaces");major->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);major->addWidget(miningWorkspace);
   markStartup(4,"Opening the wallet connection and device controls");
-  const auto attachAuditIdentity=[canvas,toolsButton,installedGenesis,portableProfile](const QJsonObject& identityData){
+  // The leaderboard is built later; it learns the mining address through this hook.
+  auto ownMiningAddress=std::make_shared<std::function<void(QString)>>();
+  const auto attachAuditIdentity=[canvas,toolsButton,installedGenesis,portableProfile,ownMiningAddress](const QJsonObject& identityData){
   const auto address=identityData.value("address").toString(),genesis=identityData.value("genesis").toString();
    if(address.isEmpty()||genesis.isEmpty()||genesis!=installedGenesis)return;
   toolsButton->setProperty("pgn_public_mining_genesis",genesis);pgn::ui::presentPublicAuditIdentity(toolsButton,address);
+   if(*ownMiningAddress)(*ownMiningAddress)(toolsButton->property("pgn_public_audit_address").toString());
   canvas->setProperty("pgn_cpu_audit_network_status","CPU qualification belongs to the normal ticket cycle; standalone audit allocation is disabled");
    if(portableProfile&&!toolsButton->property("pgn_public_audit_address").toString().isEmpty())portableProfile->prepareExisting();
  };
@@ -1075,6 +1078,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  socialServices.sendChat=[socialConnection](auto request,auto done){if(*socialConnection)(*socialConnection)->services().sendChat(std::move(request),std::move(done));else done({request.identity,request.channel,request.requestId,pgn::social::SendOutcome::Uncertain,{},"Wallet connection changed; draft retained."});};
  const auto socialRoot=pgn::app::mutableDataRoot(root)+"/social";
  auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices));
+ *ownMiningAddress=[weak=QPointer<pgn::ui::SocialView>(social)](QString address){if(weak)weak->setOwnMiningAddress(address);};
+ if(toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis)
+  (*ownMiningAddress)(toolsButton->property("pgn_public_audit_address").toString());
  std::function<QString()> currentNameTip;
  if(goldOnlyTestnet)currentNameTip=[light=QPointer<pgn::app::HorizonLightStatus>(lightStatus),networkObservation,installedGenesis]{
   if(light)return light->verifiedTip();
