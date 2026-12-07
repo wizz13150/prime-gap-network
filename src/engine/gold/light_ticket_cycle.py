@@ -33,6 +33,8 @@ from report_commitment import (MAX_REPORT_BYTES, canonical_bytes, hash_text, sea
 from ticket_intent import planned_report_intent
 
 HANDOFF_HEAD_FRESH_SECONDS = 1.0
+# How often a report that keeps failing checks that the network still gives its round the same ticket.
+ASSIGNMENT_CHECK_SECONDS = 60.0
 # Local key, never sent: the monotonic moment the issuer gives this ticket back to the pool.
 TICKET_HOUR_ENDS = "_ticket_hour_ends"
 
@@ -349,11 +351,19 @@ class LightTicketCycle:
         def finish_round(number):
             atomic_bytes(cursor, canonical_bytes({**identity, "round": number + 1}) + b"\n")
 
+        def still_assigned(number, work):
+            # A report can only count for the ticket the network still gives to its round.
+            try:
+                _, current = observe(number)
+            except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError):
+                return True
+            return current.get("ticket") == work.get("ticket")
+
         def publish(previous, number, work, root):
             if previous is not None and not previous.result():
                 return False
             delay = 0.5
-            first_attempt = monotonic()
+            first_attempt = last_check = monotonic()
             while True:
                 try:
                     publish_report(anchor, number, work, root, announce=False)
@@ -373,6 +383,13 @@ class LightTicketCycle:
                             self.on_publication_wait("A report could not be delivered. Mining continues with the next ticket.")
                         finish_round(number)
                         return True
+                    if monotonic() - last_check >= ASSIGNMENT_CHECK_SECONDS:
+                        # The ticket can be given out again while its report waits, as when its issuer
+                        # stopped at an old block. Retrying a report that can no longer count would
+                        # hold every later report and stop the GPU. Start again from this round.
+                        last_check = monotonic()
+                        if not still_assigned(number, work):
+                            raise WorkPlanChanged("The ticket of this round was given out again")
                     if delay == 0.5 and self.on_publication_wait is not None:
                         self.on_publication_wait("Gold report retained. Waiting to retry publication.")
                     if stopping() or audit_cancelled.wait(delay * uniform(0.85, 1.15)) or stopping():

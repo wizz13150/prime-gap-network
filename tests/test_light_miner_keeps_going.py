@@ -198,7 +198,7 @@ class MiningLoop(unittest.TestCase):
                                          publish_report=None, observe_plan=None, submit_audit=None)
             self.assertEqual(miner.messages, ["Waiting for a Gold ticket · HTTP 503"])
 
-    def publish(self, error, forgive_after=None):
+    def publish(self, error, forgive_after=None, given_out_after=None):
         """Mine two tickets while the first report meets an error. Returns the state of the miner."""
         with tempfile.TemporaryDirectory() as folder:
             clock = Clock()
@@ -207,6 +207,8 @@ class MiningLoop(unittest.TestCase):
             attempts, rounds, done = [], [], Event()
 
             def observe(anchor, script, number, **ignored):
+                if number == 0 and given_out_after is not None and len(attempts) >= given_out_after:
+                    return HEAD, {"ticket": "f" * 64, "number": number}
                 return HEAD, {"ticket": f"{number}" * 64, "number": number}
 
             def compute(assignment, run_job, *ignored):
@@ -248,6 +250,15 @@ class MiningLoop(unittest.TestCase):
             self.assertEqual((attempts[-1], cursor), (1, 2))
             self.assertGreaterEqual(attempts.count(0) * 90, 3600)
             self.assertEqual(messages[-1], "A report could not be delivered. Mining continues with the next ticket.")
+
+    def test_report_whose_ticket_was_given_out_again_is_left_at_once(self):
+        # 7 December: the issuer of the ticket stopped at an old block; the network gave the round a new
+        # ticket, and the old report held the GPU for 18 minutes until the miner was restarted by hand.
+        failure, rounds, attempts, cursor, messages = self.publish(client.WorkServiceUnavailable("issuer stopped"),
+                                                                   given_out_after=3)
+        self.assertIsInstance(failure, client.WorkPlanChanged)
+        self.assertLess(attempts.count(0) * 90, 600)
+        self.assertEqual(cursor, 0)  # the round starts again with its new ticket
 
 
 if __name__ == "__main__":
