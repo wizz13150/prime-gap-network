@@ -43,6 +43,12 @@ int main(int argc,char** argv){
     require(ticketDeadlineDetailText(inBlock,QTimeZone(3600))=="In a block");
     require(ticketDeadlineDetailText(reportedHour,QTimeZone(3600))==ticketExpiryText(reportedHour,QTimeZone(3600)));
     require(ticketExpiryText(inBlock,QTimeZone(3600),true)=="Waiting for block");
+    // A day past E without its miner's final receipt, the issuer closes it (tickets 288 and 301).
+    auto closed=reportedHour;closed.insert("ticket_closed",true);
+    require(ticketExpiryText(closed,QTimeZone(3600))=="Closed");
+    require(ticketDeadlineDetailText(closed,QTimeZone(3600))=="Closed");
+    auto settledClosed=closed;settledClosed.insert("settlement_height",90);
+    require(ticketExpiryText(settledClosed,QTimeZone(3600))=="Settled");
     // A node that did not issue the ticket may still count an hour from the report's arrival (ticket 381:
     // issued 03:34, reported 03:43, shown 04:43). The issuer's E wins over it.
     auto lateRow=reportedHour;lateRow.insert("audit_deadline_time",1793520000+540);lateRow.insert("report_deadline_time",1793520000+540);

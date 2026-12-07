@@ -17,7 +17,8 @@ from epoch_issuance import EpochIssuance
 from genesis_audit_queue import exact_audit_states, settled_audit_requests
 from gold_audit_proof import GoldReport
 from horizon_gold_proof import canonical_hex, compact
-from lease_epoch import TICKET_HOUR_SECONDS, audit_reissue_challenge, epoch_lease_reference
+from lease_epoch import (FINAL_RECEIPT_GRACE_SECONDS, TICKET_HOUR_SECONDS, audit_reissue_challenge,
+                         epoch_lease_reference)
 from light_gateway import (ActorOrRoundNotAssigned, CoreObservationError, HeadChanged, InvalidScope,
                            RoundAlreadyAudited, TicketAssignmentRejected,
                            TicketPlanInactive, _hash, _uint, _validate_signature, _wire)
@@ -92,6 +93,8 @@ class OpenTicketAssignments:
         verified_sql = due_sql.replace("c.receipt IS NULL", "c.receipt IS NOT NULL")
         # A ticket already in a block keeps its hour; only its auditors are relaunched, once per audit lease.
         due_sql += f" AND (c.audit_relaunch IS NULL OR c.audit_relaunch<={now - AUDIT_LEASE_SECONDS})"
+        # A day after E without its miner's final receipt, relaunching its auditors serves nothing: it is closed.
+        due_sql += f" AND NOT (c.audit_relaunch IS NOT NULL AND c.audit_deadline<={now - FINAL_RECEIPT_GRACE_SECONDS})"
         unfinished_legacy = """chain=? AND audit_deadline IS NULL AND report IS NOT NULL AND receipt IS NULL"""
         expired = []
         reoffered = False

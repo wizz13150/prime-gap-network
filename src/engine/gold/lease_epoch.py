@@ -25,6 +25,10 @@ GOLD_SHUFFLE_TAG = sha256(b"PGN/TRIAL/TICKET-WINDOW/1").digest()
 # A ticket without a report goes back to the pool one hour after its issue, on the issuer's clock.
 # The signed 24-hour lease stays as it is: Core does not check it and the chain must not change.
 TICKET_HOUR_SECONDS = 60 * 60
+# A ticket already in a block waits for its miner's final receipt: only that miner holds the opening of its counts.
+# A miner that has not filed it a day after the hour E is treated as gone: the ticket shows Closed and its
+# auditors are no longer relaunched. A late receipt is still accepted; nothing is deleted (7 December 2026).
+FINAL_RECEIPT_GRACE_SECONDS = 24 * 60 * 60
 
 
 

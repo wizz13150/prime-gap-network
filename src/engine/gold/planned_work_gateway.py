@@ -16,7 +16,7 @@ from gold_plan_approvals import GoldPlanApprovals
 from gold_publication import validate_gold_publication_quote
 from gold_ticket_plan import GoldTicketPlan, read_compact
 from horizon_gold_proof import canonical_hex, compact
-from lease_epoch import TICKET_HOUR_SECONDS, LeaseEpoch
+from lease_epoch import FINAL_RECEIPT_GRACE_SECONDS, TICKET_HOUR_SECONDS, LeaseEpoch
 from light_gateway import (DECIMAL, SCRIPT, CoreObservationError, HeadChanged, InvalidScope,
                            LightGateway, _hash, _uint, _validate_signature, _wire)
 from planned_gold_settlement import PlannedGoldSettlement
@@ -771,6 +771,9 @@ class PlannedWorkGateway(LightGateway):
                             if broker is not None else {})
         in_block = (broker.store.reports_in_block(self.genesis, [report.request for _, _, report, _ in rows])
                     if broker is not None else set())
+        closed = (broker.store.reports_in_block(self.genesis, sorted(in_block),
+                                                closed_before=time() - FINAL_RECEIPT_GRACE_SECONDS)
+                  if broker is not None else set())
         verified = self._verified_receipt_auditors(rows)
         pending_leases, pending_reports, pending_audits = [], [], []
         for block,height,report,ready in rows:
@@ -797,7 +800,10 @@ class PlannedWorkGateway(LightGateway):
                     lease.update(audit_deadline_time=report_deadline)
                 elif active:
                     lease.update(audit_deadline_time=min(active))
-                if report.request in in_block:
+                if report.request in closed:
+                    # A day past its hour, its miner never filed the final receipt: the screen shows "Closed".
+                    lease.update(ticket_closed=True)
+                elif report.request in in_block:
                     # Past its hour, its other Golds are still audited: the screen shows "In a block".
                     lease.update(ticket_in_block=True)
             pending_leases.append(lease)

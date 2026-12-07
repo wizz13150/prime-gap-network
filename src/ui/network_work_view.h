@@ -382,6 +382,7 @@ private:
                         for(const auto& check:value.value("audits").toArray())if(check.toObject().value("request_id")==lease.value("request")&&check.toObject().value("audited").toBool())audited=true;
                         field("Report expires (local)",lease.contains("settlement_height")?QStringLiteral("Settled")
                             :audited?QStringLiteral("Waiting for block · both audits passed, the next Gold block settles it")
+                            :lease.value("ticket_closed").toBool()?QStringLiteral("Closed · its miner never filed the final receipt; its block stays in the chain")
                             :lease.value("ticket_in_block").toBool()?QStringLiteral("In a block · its other Golds settle when their audits pass")
                             :QDateTime::fromSecsSinceEpoch(deadline,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm")+" · the ticket then returns to the pool");
                     }

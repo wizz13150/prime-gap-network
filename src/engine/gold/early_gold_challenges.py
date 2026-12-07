@@ -150,14 +150,18 @@ class ChallengeStore:
             row = db.execute("SELECT audit_deadline FROM challenges WHERE chain=? AND request=?", (chain, request)).fetchone()
         return row[0] if row is not None and type(row[0]) is int else None
 
-    def reports_in_block(self, chain, requests):
-        """Reports past their hour whose ticket already gave a block: their other Golds are still being audited."""
+    def reports_in_block(self, chain, requests, *, closed_before=None):
+        """Reports past their hour whose ticket already gave a block: their other Golds are still being audited.
+
+        With closed_before, return only those whose hour ended before it: their miner never filed the final receipt."""
         if not requests:
             return set()
         marks = ",".join("?" for _ in requests)
+        closed = "" if closed_before is None else " AND audit_deadline<=?"
+        values = (chain, *requests) + (() if closed_before is None else (int(closed_before),))
         with closing(sqlite3.connect(self.database)) as db:
             return {row[0] for row in db.execute(f"""SELECT request FROM challenges WHERE chain=? AND receipt IS NULL
-                AND report IS NOT NULL AND audit_relaunch IS NOT NULL AND request IN ({marks})""", (chain, *requests))}
+                AND report IS NOT NULL AND audit_relaunch IS NOT NULL AND request IN ({marks}){closed}""", values)}
 
     def issue(self, scope, sign, *, replicate=None):
         with closing(sqlite3.connect(self.database)) as db, db:

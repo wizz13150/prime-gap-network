@@ -31,6 +31,8 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   need(pgn::ui::ticketDeadlineDetailText(ticket)==table->item(0,6)->text(),"details and column show different deadlines");
   ticket.insert("ticket_in_block",true);leases[0]=ticket;page.insert("leases",leases);refresh->click();app.processEvents();
   need(table->item(0,6)->text()=="In a block"&&pgn::ui::ticketDeadlineDetailText(ticket)=="In a block","a ticket in a block shows a time past its hour");
+  ticket.remove("ticket_in_block");ticket.insert("ticket_closed",true);leases[0]=ticket;page.insert("leases",leases);refresh->click();app.processEvents();
+  need(table->item(0,6)->text()=="Closed"&&pgn::ui::ticketDeadlineDetailText(ticket)=="Closed","a closed ticket still waits for its miner");
   leases[0]=timed;page.insert("leases",leases);refresh->click();app.processEvents();}
  need(table->item(1,5)->text()=="Ledger record 2","historical issue height is labelled");
  need(table->item(1,6)->text()=="Unavailable","absent expiry is explicit");
