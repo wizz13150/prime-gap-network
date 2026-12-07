@@ -824,7 +824,19 @@ class CohortStore:
             self._prune_retired(selected)
             return True
 
-    def recover_previous(self,restore_and_verify):
+    def _lifecycle_never_recorded(self,lifecycle_journal,before):
+        """True when the native lifecycle frame of this attempt was never written.
+
+        The platform lifecycle records its frame before it stops anything.
+        A missing frame, or one left by an earlier installation, proves that
+        no process was stopped and no profile was changed.
+        """
+        if lifecycle_journal is None:return False
+        path=self.root/lifecycle_journal
+        if not path.exists():return True
+        return stage._json(stage._read_plain(path,stage.MAX_MANIFEST)).get('before')!=before
+
+    def recover_previous(self,restore_and_verify,*,lifecycle_journal=None):
         """Recover an interrupted transaction without losing its original frame.
 
         The platform adapter owns graceful process handling and exact profile
@@ -858,15 +870,22 @@ class CohortStore:
                 stage.require(current['cohort']==str(previous)and current['inventory_sha256']==before['inventory_sha256'],
                     'Recovered selector no longer matches previous code')
                 return current
+            # Interrupted between the transaction and the lifecycle frame: the
+            # running programs were never touched, so there is nothing to
+            # restore. Close the transaction instead of asking the platform
+            # for a frame that does not exist.
+            untouched=(transaction['state']=='prepared'and current['cohort']==str(previous)and
+                current['inventory_sha256']==before['inventory_sha256']and
+                self._lifecycle_never_recorded(lifecycle_journal,before))
             recovery_path=self.root/'recovery.json';identity=stage.sha(raw)
             recovery=None
-            if recovery_path.exists():
+            if not untouched and recovery_path.exists():
                 old=stage._json(stage._read_plain(recovery_path,stage.MAX_MANIFEST))
                 if old.get('transaction_sha256')==identity:recovery=old
-            if recovery is None:
+            if recovery is None and not untouched:
                 recovery=dict(schema='PGN_COHORT_RECOVERY_V1',state='restoring_runtime',transaction_sha256=identity)
                 _write(recovery_path,recovery)
-            if recovery.get('state')!='runtime_verified':
+            if not untouched and recovery.get('state')!='runtime_verified':
                 stage.require(restore_and_verify(previous,failed)is True,
                     'Previous runtime recovery was not confirmed; original backups retained')
                 recovery['state']='runtime_verified';_write(recovery_path,recovery)
@@ -876,5 +895,5 @@ class CohortStore:
             _write(self.root/'current.json',restored)
             transaction.update(state='recovered_previous',restoration_completed=True)
             _write(journal,transaction)
-            recovery['state']='completed';_write(recovery_path,recovery)
+            if not untouched:recovery['state']='completed';_write(recovery_path,recovery)
             return restored

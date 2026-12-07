@@ -285,6 +285,45 @@ class InstallTests(unittest.TestCase):
   calls=[]
   with self.assertRaisesRegex(ValueError,'Known interrupted'):self.store.recover_previous(lambda *args:calls.append('bad'))
   self.assertFalse(calls)
+ def prepared_only(self):
+  candidate=self.store.prepare(self.client,['cpu']);before=self.store.current()
+  install._write(self.store.root/'transaction.json',dict(schema='PGN_COHORT_ACTIVATION_V1',state='prepared',before=before,candidate=candidate,restoration_completed=False))
+  return candidate,before
+ def test_cut_before_the_lifecycle_frame_is_closed_without_platform_actions(self):
+  candidate,before=self.prepared_only();frame=self.store.root/'windows-lifecycle.json'
+  with self.assertRaisesRegex(ValueError,'requires recovery'):self.store.prepare(self.client,['cpu'])
+  recovered=self.store.recover_previous(lambda *args:self.fail('Nothing was stopped; nothing may be restarted'),lifecycle_journal=frame.name)
+  self.assertEqual((recovered['cohort'],recovered['inventory_sha256']),(str(self.base),before['inventory_sha256']));self.assertEqual(recovered['sequence'],2)
+  self.assertFalse(frame.exists());self.assertFalse((self.store.root/'recovery.json').exists())
+  self.store.require_resolved_transaction();self.assertTrue(Path(self.store.prepare(self.client,['cpu'])['cohort']).is_dir())
+ def test_cut_before_the_lifecycle_frame_ignores_the_frame_of_an_earlier_installation(self):
+  candidate,before=self.prepared_only();frame=self.store.root/'windows-lifecycle.json'
+  install._write(frame,dict(schema='PGN_WINDOWS_COHORT_LIFECYCLE_V1',state='started',before=dict(before,cohort=str(self.root/'older-code'))));original=frame.read_bytes()
+  self.store.recover_previous(lambda *args:self.fail('The earlier frame belongs to another installation'),lifecycle_journal=frame.name)
+  self.assertEqual(frame.read_bytes(),original);self.store.require_resolved_transaction()
+ def test_cut_before_the_lifecycle_frame_survives_a_cut_during_its_own_closure(self):
+  self.prepared_only();original=install._write;written=[]
+  def fail(path,value):
+   if path.name=='transaction.json':raise PermissionError('Temporary journal sharing failure')
+   written.append(path.name);return original(path,value)
+  with patch.object(install,'_write',side_effect=fail):
+   with self.assertRaises(PermissionError):self.store.recover_previous(lambda *args:self.fail('Untouched'),lifecycle_journal='windows-lifecycle.json')
+  self.assertEqual(written,['current.json'])
+  with self.assertRaisesRegex(ValueError,'requires recovery'):self.store.require_resolved_transaction()
+  self.store.recover_previous(lambda *args:self.fail('Untouched'),lifecycle_journal='windows-lifecycle.json');self.store.require_resolved_transaction()
+ def test_recorded_lifecycle_frame_still_requires_the_platform_restoration(self):
+  candidate,before=self.prepared_only();calls=[]
+  install._write(self.store.root/'windows-lifecycle.json',dict(schema='PGN_WINDOWS_COHORT_LIFECYCLE_V1',state='prepared',before=before))
+  def restore(old,failed):calls.append((old,failed));return True
+  self.store.recover_previous(restore,lifecycle_journal='windows-lifecycle.json')
+  self.assertEqual(calls,[(self.base,Path(candidate['cohort']))]);self.assertEqual(json.loads((self.store.root/'recovery.json').read_bytes())['state'],'completed')
+ def test_missing_lifecycle_frame_never_excuses_a_later_state_or_an_unnamed_frame(self):
+  candidate,before=self.interrupted();calls=[]
+  def restore(old,failed):calls.append('restore');return True
+  self.store.recover_previous(restore,lifecycle_journal='windows-lifecycle.json');self.assertEqual(calls,['restore'])
+  install._write(self.store.root/'current.json',before);(self.store.root/'recovery.json').unlink()
+  install._write(self.store.root/'transaction.json',dict(schema='PGN_COHORT_ACTIVATION_V1',state='prepared',before=before,candidate=candidate,restoration_completed=False))
+  self.store.recover_previous(restore);self.assertEqual(calls,['restore','restore'])
 class LifecycleObservationTests(unittest.TestCase):
  def test_one_observation_timeout_is_a_lifecycle_error_not_a_failed_process(self):
   import subprocess

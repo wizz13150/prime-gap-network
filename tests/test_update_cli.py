@@ -264,4 +264,19 @@ class CliTests(unittest.TestCase):
    self.assertTrue(result['recovery_performed']);self.assertEqual(calls,['constructed','health_verified','handles_closed'])
    self.assertFalse(Path(request['cache']).exists())
   finally:base.tearDown()
+ def test_recovery_of_a_cut_before_the_native_frame_touches_no_process(self):
+  base=InstallTests();base.setUp();parent=self
+  try:
+   candidate=base.store.prepare(base.client,['cpu'])
+   from horizon_component_install import _write
+   _write(base.store.root/'transaction.json',dict(schema='PGN_COHORT_ACTIVATION_V1',state='prepared',before=base.store.current(),candidate=candidate,restoration_completed=False))
+   request=dict(schema='PGN_UPDATE_REQUEST_V1',action='recover',context=base.context,cache=str(base.root/'recovery-cache'),installation_store=str(base.store.root))
+   class Recovery:
+    lifecycle_class=type('Lifecycle',(),dict(journal_name='windows-lifecycle.json'))
+    def __init__(self,store):parent.fail('No native frame exists; the platform recovery must not be built')
+   def no_network(*args):parent.fail('Offline recovery requested a download')
+   result=cli.run(request,repositories=self.repositories,fetcher=no_network,recovery_factory=Recovery)
+   self.assertTrue(result['recovery_performed']);self.assertFalse(result['installation_committed'])
+   self.assertEqual(result['current']['cohort'],str(base.base));base.store.require_resolved_transaction()
+  finally:base.tearDown()
 if __name__=='__main__':unittest.main()

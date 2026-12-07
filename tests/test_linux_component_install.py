@@ -20,6 +20,7 @@ from horizon_linux_recovery import LinuxRecovery,ui_scope_lease
 
 
 class LinuxInventoryPathTests(unittest.TestCase):
+    @unittest.skipIf(os.name=='nt','Windows files have no executable bit')
     def test_gpu_and_cpu_inventory_accepts_both_root_layouts(self):
         with tempfile.TemporaryDirectory(prefix="pgn-linux-inventory-") as temporary:
             root=Path(temporary)
