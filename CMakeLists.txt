@@ -1980,6 +1980,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME light-miner-keeps-going COMMAND "${Python3_EXECUTABLE}" -B -I -X utf8 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_light_miner_keeps_going.py")
     add_test(NAME gold-survives-expiry COMMAND "${Python3_EXECUTABLE}" -B -I -X utf8 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gold_survives_expiry.py")
     add_test(NAME report-hour-is-absolute COMMAND "${Python3_EXECUTABLE}" -B -I -X utf8 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_report_hour_is_absolute.py")
+    add_test(NAME unreported-ticket-hour COMMAND "${Python3_EXECUTABLE}" -B -I -X utf8 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_unreported_ticket_hour.py")
     set_tests_properties(controlled-lab-audit-actors audit-partition-prefetch PROPERTIES TIMEOUT 30 LABELS "audits;recovery;scheduling;synthetic;no-gpu" ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 endif()
 

@@ -22,6 +22,9 @@ PRIVATE_FRESH_GOLD_GENESIS = "7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd
 GOLD_TESTNET_WINDOW = 10000
 GOLD_COMPLETE_68_BIT_RANGES = ((1 << 68) - 150_000_000_000_000_000_000) // 200_000_000_000_000
 GOLD_SHUFFLE_TAG = sha256(b"PGN/TRIAL/TICKET-WINDOW/1").digest()
+# A ticket without a report goes back to the pool one hour after its issue, on the issuer's clock.
+# The signed 24-hour lease stays as it is: Core does not check it and the chain must not change.
+TICKET_HOUR_SECONDS = 60 * 60
 
 
 

@@ -8,12 +8,11 @@ import json
 import sqlite3
 from time import time
 
-from compact_audit_relay import AUDIT_LEASE_SECONDS
 from gold_audit_proof import EarlyAuditScope, MAX_EARLY_GOLD_RECEIPTS_PER_BLOCK
 from gold_ticket_plan import GoldTicketPlan
 from horizon_core_rpc import CoreRpcError
 from horizon_gold_proof import compact
-from lease_epoch import LeaseEpoch
+from lease_epoch import TICKET_HOUR_SECONDS, LeaseEpoch
 from light_gateway import CoreObservationError, InvalidScope, _wire
 from ticket_intent import _id, _script
 
@@ -97,6 +96,25 @@ class CoreEarlyAuditIssuer:
             raise CoreObservationError("Core could not verify the early audit signature") from error
 
 
+def add_audit_relaunch(db):
+    """The auditors' own clock for a ticket already in a block; the ticket's hour (audit_deadline) never moves."""
+    if "audit_relaunch" not in {column[1] for column in db.execute("PRAGMA table_info(challenges)")}:
+        db.execute("ALTER TABLE challenges ADD COLUMN audit_relaunch INTEGER")
+
+
+def ticket_hour_end(db, chain, request, owner):
+    """E: one hour after the ticket's issue, on its issuer's clock. None when this node did not issue it.
+
+    E is fixed at issuance: it does not move when the report arrives, when audits restart, at a restart,
+    or on another node (which receives it from the issuer).
+    """
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_epoch_leases'").fetchone() is None:
+        return None
+    row = db.execute("""SELECT issued_time FROM work_epoch_leases WHERE genesis=? AND request_id=? AND owner=?
+                        AND issued_time IS NOT NULL""", (chain, request, owner)).fetchone()
+    return row[0] + TICKET_HOUR_SECONDS if row is not None and type(row[0]) is int and row[0] > 0 else None
+
+
 class ChallengeStore:
     def __init__(self, database):
         self.database = database
@@ -112,8 +130,34 @@ class ChallengeStore:
                 db.execute("ALTER TABLE challenges ADD COLUMN verified_auditors TEXT")
             if "audit_deadline" not in columns:
                 db.execute("ALTER TABLE challenges ADD COLUMN audit_deadline INTEGER")
+            add_audit_relaunch(db)
             db.execute("""CREATE INDEX IF NOT EXISTS challenges_audit_deadline
                 ON challenges(chain,audit_deadline) WHERE report IS NOT NULL AND receipt IS NULL""")
+
+    @staticmethod
+    def _fix_hour(db, scope, deadline=None):
+        """Set the ticket's single deadline once; an existing one is never moved."""
+        if deadline is None:
+            deadline = ticket_hour_end(db, scope.chain, scope.request, scope.owner)
+        if deadline is None:
+            # Not issued here and not given by the issuer (an older peer): the pledge is offered at issuance.
+            deadline = int(time()) + TICKET_HOUR_SECONDS
+        db.execute("UPDATE challenges SET audit_deadline=? WHERE chain=? AND request=? AND audit_deadline IS NULL",
+                   (deadline, scope.chain, scope.request))
+
+    def ticket_deadline(self, chain, request):
+        with closing(sqlite3.connect(self.database)) as db:
+            row = db.execute("SELECT audit_deadline FROM challenges WHERE chain=? AND request=?", (chain, request)).fetchone()
+        return row[0] if row is not None and type(row[0]) is int else None
+
+    def reports_in_block(self, chain, requests):
+        """Reports past their hour whose ticket already gave a block: their other Golds are still being audited."""
+        if not requests:
+            return set()
+        marks = ",".join("?" for _ in requests)
+        with closing(sqlite3.connect(self.database)) as db:
+            return {row[0] for row in db.execute(f"""SELECT request FROM challenges WHERE chain=? AND receipt IS NULL
+                AND report IS NOT NULL AND audit_relaunch IS NOT NULL AND request IN ({marks})""", (chain, *requests))}
 
     def issue(self, scope, sign, *, replicate=None):
         with closing(sqlite3.connect(self.database)) as db, db:
@@ -121,6 +165,7 @@ class ChallengeStore:
                           VALUES (?,?,?,?,?,?)""",
                        (scope.chain, scope.request, scope.head, scope.owner, scope.challenger, token_hex(32)))
             nonce, _, pledge = self._record(db, scope)
+            self._fix_hour(db, scope)
         seal = scope.digest("SEAL", nonce)
         if pledge is None:
             pledged = sign(scope.pledge(seal))
@@ -149,7 +194,7 @@ class ChallengeStore:
                 WHERE chain=? AND receipt IS NULL AND audit_deadline IS NOT NULL AND request IN ({marks})""",
                                    (chain, *requests)))
 
-    def retain_pledge(self, scope, nonce, pledge, verify, *, bind=None):
+    def retain_pledge(self, scope, nonce, pledge, verify, *, bind=None, deadline=None):
         seal = scope.digest("SEAL", nonce)
         if not verify(pledge, scope.pledge(seal)):
             raise ValueError("Challenger pledge is invalid")
@@ -163,6 +208,7 @@ class ChallengeStore:
                 raise ValueError("Replica already holds a different challenge")
             db.execute("""UPDATE challenges SET pledge=? WHERE chain=? AND request=? AND pledge IS NULL""",
                        (pledge, scope.chain, scope.request))
+            self._fix_hour(db, scope, deadline)
 
     def reveal(self, scope, report, signature, verify):
         with closing(sqlite3.connect(self.database)) as db, db:
@@ -176,12 +222,17 @@ class ChallengeStore:
                 raise ValueError("The challenge changed during acknowledgement")
             if accepted is not None and accepted != report:
                 raise ValueError("This ticket already acknowledged a different report")
-            db.execute("""UPDATE challenges SET report=?,audit_deadline=?
-                          WHERE chain=? AND request=? AND report IS NULL""",
-                       (report, int(time()) + AUDIT_LEASE_SECONDS, scope.chain, scope.request))
+            # The report does not move the ticket's hour, and it cannot arrive after it.
+            self._fix_hour(db, scope)
+            if accepted is None and db.execute("""SELECT audit_deadline<=? FROM challenges
+                    WHERE chain=? AND request=?""", (int(time()), scope.chain, scope.request)).fetchone()[0]:
+                raise ValueError("The ticket's hour ended before its report")
+            db.execute("""UPDATE challenges SET report=? WHERE chain=? AND request=? AND report IS NULL""",
+                       (report, scope.chain, scope.request))
         return nonce
 
-    def retain_replica(self, scope, nonce, report, owner_signature, issuer_signature, verify_owner, verify_issuer, *, bind=None):
+    def retain_replica(self, scope, nonce, report, owner_signature, issuer_signature, verify_owner, verify_issuer, *,
+                       bind=None, deadline=None):
         seal = scope.digest("SEAL", nonce)
         if not verify_owner(owner_signature, scope.acknowledgement(seal, report)):
             raise ValueError("Owner acknowledgement is invalid")
@@ -191,16 +242,17 @@ class ChallengeStore:
             db.execute("BEGIN IMMEDIATE")
             if bind is not None:
                 bind(db)
-            deadline = int(time()) + AUDIT_LEASE_SECONDS
             db.execute("""INSERT OR IGNORE INTO challenges
-                (chain,request,head,owner,challenger,nonce,report,audit_deadline) VALUES (?,?,?,?,?,?,?,?)""",
-                (scope.chain, scope.request, scope.head, scope.owner, scope.challenger, nonce, report, deadline))
+                (chain,request,head,owner,challenger,nonce,report) VALUES (?,?,?,?,?,?,?)""",
+                (scope.chain, scope.request, scope.head, scope.owner, scope.challenger, nonce, report))
             existing_nonce, existing_report, _ = self._record(db, scope)
             if existing_nonce != nonce or (existing_report is not None and existing_report != report):
                 raise ValueError("Replica already has a different challenge or report")
             if existing_report is None:
-                db.execute("UPDATE challenges SET report=?,audit_deadline=? WHERE chain=? AND request=?",
-                           (report, deadline, scope.chain, scope.request))
+                db.execute("UPDATE challenges SET report=? WHERE chain=? AND request=?",
+                           (report, scope.chain, scope.request))
+            # The issuer's hour, as the issuer fixed it; it never moves on this node either.
+            self._fix_hour(db, scope, deadline)
 
     def reveal_after_replica(self, scope, report, owner_signature, verify_owner, sign_issuer, replicate):
         nonce = self.reveal(scope, report, owner_signature, verify_owner)
@@ -304,10 +356,12 @@ class EarlyGoldChallengeBroker:
         sign = lambda value: self.sign(scope.challenger, value)
         mirror = None
         if self.mirror_pledge is not None and scope.challenger == self.issuer:
+            # The other node keeps the ticket's hour exactly as this issuer fixed it.
+            hour = lambda: self.store.ticket_deadline(scope.chain, scope.request)
             if ticket is None:
-                mirror = lambda nonce, pledge: self.mirror_pledge(scope, nonce, pledge)
+                mirror = lambda nonce, pledge: self.mirror_pledge(scope, nonce, pledge, deadline=hour())
             else:
-                mirror = lambda nonce, pledge: self.mirror_pledge(scope, nonce, pledge, ticket=ticket)
+                mirror = lambda nonce, pledge: self.mirror_pledge(scope, nonce, pledge, ticket=ticket, deadline=hour())
         seal, pledge = self.store.issue(scope, sign, replicate=mirror)
         return {"anchor": scope.head, "challenger": scope.challenger, "seal": seal, "pledge": pledge}
 
@@ -319,7 +373,8 @@ class EarlyGoldChallengeBroker:
         verify = lambda sig, value: self.verify(scope.owner, sig, value)
         if self.mirror_report is not None and scope.challenger == self.issuer:
             sign = lambda value: self.sign(scope.challenger, value)
-            mirror = lambda nonce, proof: self.mirror_report(scope, identity, nonce, signature, proof)
+            mirror = lambda nonce, proof: self.mirror_report(
+                scope, identity, nonce, signature, proof, deadline=self.store.ticket_deadline(scope.chain, scope.request))
             nonce = self.store.reveal_after_replica(scope, identity, signature, verify, sign, mirror)
         else:
             nonce = self.store.reveal(scope, identity, signature, verify)

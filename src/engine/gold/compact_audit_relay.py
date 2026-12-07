@@ -926,11 +926,16 @@ class CompactAuditRelay:
         self._bind_worker(db,key,lease,worker)
         return lease,expires
 
+    # The audits of a report end with its ticket's hour, unless the ticket is already in a block:
+    # then its auditors work on their own clock (audit_relaunch) and the ticket's hour still never moves.
+    AUDIT_WINDOW = f"""CASE WHEN audit_relaunch IS NULL THEN audit_deadline
+        ELSE max(coalesce(audit_deadline,0),audit_relaunch+{AUDIT_LEASE_SECONDS}) END"""
+
     def _lease_deadline(self, db, owner, job, now):
         deadline = now + AUDIT_LEASE_SECONDS
         if not job.get("early"):
             return deadline
-        row = db.execute("""SELECT audit_deadline FROM challenges WHERE chain=? AND owner=? AND request=?
+        row = db.execute(f"""SELECT {self.AUDIT_WINDOW} FROM challenges WHERE chain=? AND owner=? AND request=?
             AND report=? AND head=? AND receipt IS NULL""",
             self._local_scope(self.gateway.genesis,owner,job)).fetchone()
         if row is None or (row[0] is not None and row[0] <= now):
@@ -940,8 +945,8 @@ class CompactAuditRelay:
     def _reply_window_open(self, db, job, now):
         if not job.get("early"):
             return True
-        return db.execute("""SELECT 1 FROM challenges WHERE chain=? AND request=? AND report=? AND head=?
-            AND receipt IS NULL AND (audit_deadline IS NULL OR audit_deadline>?)""",
+        return db.execute(f"""SELECT 1 FROM challenges WHERE chain=? AND request=? AND report=? AND head=?
+            AND receipt IS NULL AND ({self.AUDIT_WINDOW} IS NULL OR {self.AUDIT_WINDOW}>?)""",
             (self.gateway.genesis,job["request_id"],job["report_block"],job["seed_block"],now)).fetchone() is not None
 
     def _native_early_eligible(self,head,inclusion,actor,cache=None):

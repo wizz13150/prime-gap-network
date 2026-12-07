@@ -830,9 +830,11 @@ class LightWorkClient:
         self._pending_audit_gateway = None
 
     def mirror_early_audit(self, scope, nonce, pledge=None, *, report=None, owner_signature=None, attestation=None,
-                           ticket=None):
+                           ticket=None, deadline=None):
         payload = dict(chain=scope.chain, anchor=scope.head, request=scope.request,
                        owner=scope.owner, challenger=scope.challenger, nonce=nonce)
+        if deadline is not None:
+            payload["deadline"] = deadline  # the ticket's single hour, fixed by its issuer
         if report is None:
             payload.update(pledge=pledge)
             if ticket is not None:

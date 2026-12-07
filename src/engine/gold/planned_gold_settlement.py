@@ -96,8 +96,9 @@ class RecentGoldReports:
             key = self.genesis, request, actor, report_root
             row = (db.execute("""SELECT audit_deadline FROM challenges
                     WHERE chain=? AND request=? AND owner=? AND report=?""", key).fetchone() if early else None)
+            # The deadline is the ticket's hour E, fixed at its issue: it says nothing about the report's arrival.
             deadline = row[0] if row and type(row[0]) is int and row[0] > AUDIT_LEASE_SECONDS else None
-            received = deadline - AUDIT_LEASE_SECONDS if deadline is not None else now
+            received = now
             db.execute("""INSERT OR IGNORE INTO compact_gold_report_display_times
                         (genesis,request_id,actor,report_root,received,audit_deadline) VALUES (?,?,?,?,?,?)""",
                        (*key, received, deadline))

@@ -852,9 +852,15 @@ def main(argv=None):
             primary, *fallbacks = config.early_audit_peer
             peer = LightWorkClient(primary[0], config.genesis, primary[1], fallbacks=fallbacks, timeout=1.5)
 
-            def mirror(scope, nonce, **data):
+            def mirror(scope, nonce, *, deadline=None, **data):
                 try:
-                    peer.mirror_early_audit(scope, nonce, **data)
+                    try:
+                        peer.mirror_early_audit(scope, nonce, deadline=deadline, **data)
+                    except WorkConnectionError as error:
+                        # An older peer refuses the ticket's hour field: it then keeps its own estimate.
+                        if deadline is None or (error.observation or {}).get("http_status") != 400:
+                            raise
+                        peer.mirror_early_audit(scope, nonce, **data)
                 except WorkConnectionError as error:
                     raise CoreObservationError("Early audit replica is temporarily unavailable") from error
 
@@ -867,8 +873,8 @@ def main(argv=None):
             replication = {
                 "mirror_pledge": lambda scope, nonce, pledge, **assignment: mirror(
                     scope, nonce, pledge=pledge, **assignment),
-                "mirror_report": lambda scope, identity, nonce, signature, proof: mirror(
-                    scope, nonce, report=identity, owner_signature=signature, attestation=proof),
+                "mirror_report": lambda scope, identity, nonce, signature, proof, deadline=None: mirror(
+                    scope, nonce, report=identity, owner_signature=signature, attestation=proof, deadline=deadline),
                 "mirror_receipt": mirror_receipt,
             }
         def sign_for_scope(actor, challenge):

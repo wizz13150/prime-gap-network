@@ -116,7 +116,9 @@ class IssuerTest(unittest.TestCase):
             self.assertEqual(self.read("SELECT count(*) FROM compact_gold_audit_slots WHERE answer='answer'"), 1)
             self.assertEqual(self.read("SELECT count(*) FROM compact_gold_audit_leases"), 0,
                              "the silent auditor still holds the missing audit")
-            self.assertEqual(self.read("SELECT audit_deadline FROM challenges"), self.now + HOUR)
+            # The ticket's hour never moves (Alex, 7 December 2026): only its auditors get a new hour.
+            self.assertEqual(self.read("SELECT audit_deadline FROM challenges"), START + HOUR, "the ticket's hour moved")
+            self.assertEqual(self.read("SELECT audit_relaunch FROM challenges"), self.now)
             self.give_audit()
         self.assertEqual(self.read("SELECT count(*) FROM expired_gold_reports"), 0)
 

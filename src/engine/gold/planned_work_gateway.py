@@ -7,7 +7,7 @@ from hashlib import sha256
 import sqlite3
 import struct
 from threading import Lock
-from time import monotonic
+from time import monotonic, time
 
 from compact_audit_relay import AUDIT_LEASE_SECONDS, CompactAuditRelay
 from genesis_audit_queue import GenesisAuditQueue
@@ -16,7 +16,7 @@ from gold_plan_approvals import GoldPlanApprovals
 from gold_publication import validate_gold_publication_quote
 from gold_ticket_plan import GoldTicketPlan, read_compact
 from horizon_gold_proof import canonical_hex, compact
-from lease_epoch import LeaseEpoch
+from lease_epoch import TICKET_HOUR_SECONDS, LeaseEpoch
 from light_gateway import (DECIMAL, SCRIPT, CoreObservationError, HeadChanged, InvalidScope,
                            LightGateway, _hash, _uint, _validate_signature, _wire)
 from planned_gold_settlement import PlannedGoldSettlement
@@ -269,6 +269,13 @@ class PlannedWorkGateway(LightGateway):
         common = {"chain", "anchor", "request", "owner", "challenger", "nonce"}
         pledge_fields = common | {"pledge"}
         report_fields = common | {"report", "owner_signature", "attestation"}
+        # The issuer sends the ticket's single hour; an older issuer does not.
+        hour = None
+        if type(payload) is dict and "deadline" in payload:
+            hour = payload["deadline"]
+            payload = {key: value for key, value in payload.items() if key != "deadline"}
+        if hour is not None and (type(hour) is not int or not 0 < hour <= int(time()) + TICKET_HOUR_SECONDS + 300):
+            raise InvalidScope("Expected the ticket's hour as its issuer fixed it")
         if (broker is None or type(payload) is not dict
                 or payload.keys() not in (pledge_fields, pledge_fields | {"ticket"}, report_fields)
                 or payload["chain"] != self.genesis
@@ -304,14 +311,16 @@ class PlannedWorkGateway(LightGateway):
         try:
             if "pledge" in payload:
                 _validate_signature(payload["pledge"])
-                broker.store.retain_pledge(scope, payload["nonce"], payload["pledge"], verify_issuer, bind=bind)
+                broker.store.retain_pledge(scope, payload["nonce"], payload["pledge"], verify_issuer, bind=bind,
+                                           deadline=hour)
             else:
                 if not _hash(payload["report"]):
                     raise InvalidScope("Expected the exact early audit report")
                 _validate_signature(payload["owner_signature"])
                 _validate_signature(payload["attestation"])
                 broker.store.retain_replica(scope, payload["nonce"], payload["report"], payload["owner_signature"],
-                                            payload["attestation"], verify_owner, verify_issuer, bind=bind)
+                                            payload["attestation"], verify_owner, verify_issuer, bind=bind,
+                                            deadline=hour)
         except (ValueError, sqlite3.Error) as error:
             raise InvalidScope("Early audit replica conflicts with its signed scope") from error
         if requeued:
@@ -610,6 +619,9 @@ class PlannedWorkGateway(LightGateway):
                 if type(issued) is int and issued > 0:
                     lease["issued_time"] = issued
                     lease["issued_time_source"] = "issuer_wall"
+                    # One deadline per ticket, with or without a report: one hour after its issue.
+                    lease["deadline_time"] = min(deadline, issued + TICKET_HOUR_SECONDS)
+                    lease["compute_deadline_source"] = "issuer_hour"
             elif deadline > duration:
                 lease["issued_time"] = deadline - duration
 
@@ -757,6 +769,8 @@ class PlannedWorkGateway(LightGateway):
         broker = self.early_audit_challenges
         report_deadlines = (broker.store.report_deadlines(self.genesis, [report.request for _, _, report, _ in rows])
                             if broker is not None else {})
+        in_block = (broker.store.reports_in_block(self.genesis, [report.request for _, _, report, _ in rows])
+                    if broker is not None else set())
         verified = self._verified_receipt_auditors(rows)
         pending_leases, pending_reports, pending_audits = [], [], []
         for block,height,report,ready in rows:
@@ -783,6 +797,9 @@ class PlannedWorkGateway(LightGateway):
                     lease.update(audit_deadline_time=report_deadline)
                 elif active:
                     lease.update(audit_deadline_time=min(active))
+                if report.request in in_block:
+                    # Past its hour, its other Golds are still audited: the screen shows "In a block".
+                    lease.update(ticket_in_block=True)
             pending_leases.append(lease)
             observation = dict(request_id=report.request, report_root=root, miner_script=report.owner,
                                scientific_accepted=False, source="gateway_pending")
@@ -1077,6 +1094,12 @@ class PlannedWorkGateway(LightGateway):
                         head, quote["request_id"], actor, ticket=ticket, challenger=epoch_challenger)
         if assignment is not None:
             quote.update(assigned_ticket=assignment, issued_round=issued_round)
+            hour_left = getattr(self.ticket_assignments, "ticket_hour_left", None)
+            if hour_left is not None:
+                # The miner stops computing when its ticket goes back to the pool.
+                left = hour_left(self.genesis, assignment)
+                if left is not None:
+                    quote["ticket_hour_left"] = left
             work_time = getattr(self.ticket_assignments, "lease_time_for_quote", None)
             if work_time is not None:
                 accepted_time = work_time(self.genesis, assignment, head["head_hash"])

@@ -12,11 +12,12 @@ from struct import pack
 from time import time
 
 from compact_audit_relay import AUDIT_LEASE_SECONDS
+from early_gold_challenges import add_audit_relaunch
 from epoch_issuance import EpochIssuance
 from genesis_audit_queue import exact_audit_states, settled_audit_requests
 from gold_audit_proof import GoldReport
 from horizon_gold_proof import canonical_hex, compact
-from lease_epoch import audit_reissue_challenge, epoch_lease_reference
+from lease_epoch import TICKET_HOUR_SECONDS, audit_reissue_challenge, epoch_lease_reference
 from light_gateway import (ActorOrRoundNotAssigned, CoreObservationError, HeadChanged, InvalidScope,
                            RoundAlreadyAudited, TicketAssignmentRejected,
                            TicketPlanInactive, _hash, _uint, _validate_signature, _wire)
@@ -26,6 +27,15 @@ from ticket_intent import _script, assigned_ticket_challenge, early_ticket_chall
 
 TICKET_REGISTRIES = ("open_gold_tickets", "work_epoch_leases", "replica_gold_tickets")
 LOCAL_TICKET_REGISTRIES = TICKET_REGISTRIES[:-1]
+
+
+def audits_continue_in_block():
+    """A ticket already in a block when its hour ends keeps auditing its other Golds (Alex, 7 December 2026).
+
+    Its hour never moves: only its auditors are relaunched, on their own clock, and the screen says
+    "In a block". Return False to archive such a ticket at its hour like any other.
+    """
+    return True
 
 
 class OpenTicketAssignments:
@@ -38,8 +48,11 @@ class OpenTicketAssignments:
         self.branch_availability = branch_availability
         self.signed_active_frontier = signed_active_frontier
         self.accepted_work_time = None
+        self.unreported_hour_error = None
         with closing(sqlite3.connect(database)) as db, db:
             EpochIssuance.initialize(db)
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='challenges'").fetchone():
+                add_audit_relaunch(db)
             db.execute("""CREATE TABLE IF NOT EXISTS open_gold_tickets (
                 genesis TEXT NOT NULL, anchor TEXT NOT NULL, issuer TEXT NOT NULL,
                 owner TEXT NOT NULL, client_round INTEGER NOT NULL, issuer_round INTEGER NOT NULL,
@@ -77,6 +90,8 @@ class OpenTicketAssignments:
                 ON t.genesis=c.chain AND t.request_id=c.request AND t.owner=c.owner AND t.issuer=c.challenger
             WHERE c.audit_deadline<=? AND c.report IS NOT NULL AND c.receipt IS NULL"""
         verified_sql = due_sql.replace("c.receipt IS NULL", "c.receipt IS NOT NULL")
+        # A ticket already in a block keeps its hour; only its auditors are relaunched, once per audit lease.
+        due_sql += f" AND (c.audit_relaunch IS NULL OR c.audit_relaunch<={now - AUDIT_LEASE_SECONDS})"
         unfinished_legacy = """chain=? AND audit_deadline IS NULL AND report IS NOT NULL AND receipt IS NULL"""
         expired = []
         reoffered = False
@@ -89,6 +104,8 @@ class OpenTicketAssignments:
 
         try:
             with closing(sqlite3.connect(self.database)) as db, db:
+                self.hold_ticket_hours(db, chain)
+                self.close_unreported_hours(db, chain, anchor, now)
                 # A verified report only waits for the next Gold block. Once the chain has dropped the block
                 # that drew its audits, no block can take it any more and its hour applies like any other.
                 verified = db.execute(verified_sql, (*scope, now)).fetchall()
@@ -132,11 +149,97 @@ class OpenTicketAssignments:
             gateway.gold_settlement.batches.early_reports_changed()
         return expired
 
+    # Rows whose deadline is not yet the ticket's single hour E: older tickets, whose report or audit restart
+    # had moved it. Only ever lowered to E, never raised: E = issue + 1 h on this issuer's clock.
+    LATE_HOURS = """FROM challenges c JOIN work_epoch_leases t
+        ON t.genesis=c.chain AND t.request_id=c.request AND t.owner=c.owner
+        WHERE c.chain=? AND t.issued_time>0 AND (c.audit_deadline IS NULL OR c.audit_deadline>t.issued_time+?)"""
+
+    def hold_ticket_hours(self, db, chain):
+        """Bring every local ticket back to its single hour E = issue + 1 h. Never stops the expiry pass."""
+        try:
+            if db.execute("SELECT 1 " + self.LATE_HOURS + " LIMIT 1", (chain, TICKET_HOUR_SECONDS)).fetchone() is None:
+                return 0
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("""UPDATE challenges AS c SET audit_deadline=(
+                    SELECT min(t.issued_time)+? FROM work_epoch_leases t
+                    WHERE t.genesis=c.chain AND t.request_id=c.request AND t.owner=c.owner AND t.issued_time>0)
+                WHERE rowid IN (SELECT c.rowid """ + self.LATE_HOURS + ")",
+                                 (TICKET_HOUR_SECONDS, chain, TICKET_HOUR_SECONDS)).rowcount
+            db.commit()
+            return changed
+        except sqlite3.Error as error:
+            db.rollback()
+            self.unreported_hour_error = str(error)
+            return 0
+
+    UNREPORTED_DUE = """SELECT t.ordinal,t.request_id,t.owner,t.proof,t.issued_time FROM work_epoch_leases t
+        WHERE t.genesis=? AND t.anchor=? AND t.submitted=0 AND t.issued_time<=?
+          AND NOT EXISTS (SELECT 1 FROM expired_gold_reports e
+                          WHERE e.genesis=t.genesis AND e.request_id=t.request_id AND e.lease_proof=t.proof)
+          AND NOT EXISTS (SELECT 1 FROM work_epoch_verified_ranges v WHERE v.epoch=t.epoch AND v.ordinal=t.ordinal)
+          AND NOT EXISTS (SELECT 1 FROM compact_gold_reports r
+                          WHERE r.genesis=t.genesis AND r.request_id=t.request_id AND r.actor_script=t.owner)
+          AND NOT EXISTS (SELECT 1 FROM challenges c WHERE c.chain=t.genesis AND c.request=t.request_id
+                          AND c.owner=t.owner AND c.report IS NOT NULL)"""
+
+    def close_unreported_hours(self, db, chain, anchor, now):
+        """Give back every ticket that reached its hour without a report, exactly like an expired report.
+
+        The ticket keeps its signed 24-hour lease: it is archived (expired_gold_reports), so the issuer's
+        window releases its range and the next draw may give it to anyone, with a reissue link for the
+        other nodes. Its round moves aside, so that the same request from the same miner draws again
+        instead of getting the same range back for one more hour. A failure here never stops ticket
+        issuance: the ticket then simply stays reserved, and its late report is still refused.
+        """
+        self.unreported_hour_error = None
+        try:
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"challenges", "compact_gold_reports", "work_epoch_leases"} <= tables:
+                return []
+            limit = now - TICKET_HOUR_SECONDS
+            if db.execute(self.UNREPORTED_DUE + " LIMIT 1", (chain, anchor, limit)).fetchone() is None:
+                return []
+            db.execute("BEGIN IMMEDIATE")
+            closed = []
+            for ordinal, request, owner, proof, issued in db.execute(self.UNREPORTED_DUE, (chain, anchor, limit)).fetchall():
+                self._archive_expired(db, chain, request, owner, proof, None, None, issued + TICKET_HOUR_SECONDS, now)
+                db.execute("""UPDATE work_epoch_leases SET expires=min(expires,?),client_round=?
+                    WHERE genesis=? AND request_id=? AND proof=? AND submitted=0""",
+                           (now, -1 - int.from_bytes(ordinal, "little"), chain, request, proof))
+                closed.append(request)
+            db.commit()
+            return closed
+        except sqlite3.Error as error:
+            db.rollback()
+            self.unreported_hour_error = str(error)
+            return []
+
+    def hour_closed(self, db, chain, request, proof, now):
+        """True once a local ticket without a report has passed its hour."""
+        row = db.execute("SELECT issued_time FROM work_epoch_leases WHERE genesis=? AND request_id=? AND proof=?",
+                         (chain, request, proof)).fetchone()
+        return row is not None and type(row[0]) is int and row[0] + TICKET_HOUR_SECONDS <= now
+
+    def ticket_hour_left(self, chain, proof):
+        """Seconds left before an issued ticket without a report goes back to the pool; None if unknown."""
+        try:
+            with closing(sqlite3.connect(self.database, timeout=0.5)) as db:
+                row = db.execute("""SELECT t.issued_time FROM work_epoch_leases t WHERE t.genesis=? AND t.proof=?
+                    AND t.submitted=0 AND NOT EXISTS (SELECT 1 FROM expired_gold_reports e
+                        WHERE e.genesis=t.genesis AND e.request_id=t.request_id AND e.lease_proof=t.proof)""",
+                                 (chain, proof)).fetchone()
+        except sqlite3.Error:
+            return None
+        if row is None or type(row[0]) is not int:
+            return None
+        return max(0, row[0] + TICKET_HOUR_SECONDS - int(self.clock()))
+
     @staticmethod
     def _reoffer_expired_audits(db, gateway, head, anchor, request, report, seed, now, compute_deadline):
         # The hour is absolute: an unfinished report always returns its range to the pool.
-        # Only a ticket that already gave a block stays, because Core never reissues it and
-        # dropping its report would lose its other Golds.
+        # Only a ticket that already gave a block may stay (audits_continue_in_block), because Core never
+        # reissues it and dropping its report would lose its other Golds. Its hour still never moves.
         chain = gateway.genesis
         batches = db.execute("""SELECT b.height,b.block FROM compact_gold_batch_members m
             JOIN compact_gold_batches b USING(genesis,parent,winner)
@@ -156,7 +259,7 @@ class OpenTicketAssignments:
                 published = quoted.get("request_id") == request and "published_gold_block" in quoted
             except (AttributeError, ValueError, CoreObservationError):
                 pass
-        if not published:
+        if not published or not audits_continue_in_block():
             # An owner may have reported again on an already archived lease: keep both records.
             db.execute("""UPDATE expired_gold_reports SET lease_proof=lease_proof||':'||expired_at
                 WHERE genesis=? AND request_id=? AND lease_proof IN (
@@ -172,9 +275,9 @@ class OpenTicketAssignments:
         db.execute("""DELETE FROM compact_gold_local_audit_leases
             WHERE genesis=? AND request_id=? AND report_block=? AND seed_block=?""",
             (chain, request, report, seed))
-        db.execute("""UPDATE challenges SET audit_deadline=? WHERE chain=? AND request=?
-            AND report=? AND head=? AND receipt IS NULL""",
-            (now + AUDIT_LEASE_SECONDS, chain, request, report, seed))
+        # The auditors get a new hour of their own; the ticket's hour (audit_deadline) stays E.
+        db.execute("""UPDATE challenges SET audit_relaunch=? WHERE chain=? AND request=?
+            AND report=? AND head=? AND receipt IS NULL""", (now, chain, request, report, seed))
         return True
 
     @staticmethod
@@ -351,7 +454,8 @@ class OpenTicketAssignments:
             if for_attestation:
                 return True
             timestamp = self.stamped_work_time(db, scope.chain, lease[1])
-            if lease[2] > (int(self.clock()) if timestamp is None else timestamp):
+            if (lease[2] > (int(self.clock()) if timestamp is None else timestamp)
+                    and not self.hour_closed(db, scope.chain, scope.request, lease[1], int(self.clock()))):
                 return True
             return db.execute("""SELECT 1 FROM challenges c WHERE c.chain=? AND c.request=?
                AND c.owner=? AND c.report IS NOT NULL UNION ALL
@@ -462,7 +566,8 @@ class OpenTicketAssignments:
         if local[:2] != (claim.owner, claim.assigned_ticket):
             raise InvalidScope("The ticket was reissued to a different lease")
         timestamp = self.stamped_work_time(db, claim.chain, local[1])
-        if local[2] <= (int(self.clock()) if timestamp is None else timestamp):
+        if (local[2] <= (int(self.clock()) if timestamp is None else timestamp)
+                or self.hour_closed(db, claim.chain, claim.request, local[1], int(self.clock()))):
             report = db.execute("""SELECT 1 FROM compact_gold_reports
                                  WHERE genesis=? AND request_id=? AND actor_script=?""",
                                 (claim.chain, claim.request, claim.owner)).fetchone()
