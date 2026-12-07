@@ -2,6 +2,7 @@
 #pragma once
 #include <pgn/social_display_name.h>
 #include <pgn/social_storage.h>
+#include <pgn/social_display_wallet_fork.h>
 #include <dbwrapper.h>
 #include <memory>
 #include <mutex>
@@ -39,10 +40,16 @@ struct DisplayState {
  std::string root,head,conflict_a,conflict_b;uint64_t detached{};bool pending{};
  SERIALIZE_METHODS(DisplayState,obj){READWRITE(obj.root,obj.head,obj.conflict_a,obj.conflict_b,obj.detached,obj.pending);}
 };
+// Wallet-settled forks (social_display_wallet_fork.h). Separate records: proofs and
+// indexes keep their format, and an older Core can still open the store.
+struct WalletMark {
+ bool marked{};std::string child;uint8_t children{};
+ SERIALIZE_METHODS(WalletMark,obj){READWRITE(obj.marked,obj.child,obj.children);}
+};
 class Store {
  using Key=std::pair<uint8_t,std::string>;
  fs::path path_;std::string genesis_;Source source_;std::unique_ptr<CDBWrapper> db_;std::mutex mutex_;
- uint64_t sequence_{},pending_namespaces_{},replica_sequence_{},work_head_{},work_tail_{};std::atomic<uint64_t> logical_bytes_{},proof_reads_{};std::string generation_,replica_generation_;
+ uint64_t sequence_{},pending_namespaces_{},replica_sequence_{},work_head_{},work_tail_{};bool marks_complete_{};std::atomic<uint64_t> logical_bytes_{},proof_reads_{};std::string generation_,replica_generation_;
  std::map<std::string,std::string> crypto_;std::list<std::string> crypto_order_;
  static std::string Number(uint64_t n){auto s=std::to_string(n);return std::string(20-s.size(),'0')+s;}
  static bool ProfileActivity(const Certificate& proof) {
@@ -68,6 +75,41 @@ class Store {
  }
  static bool Related(const Certificate& child,const Certificate& parent){
   return child.social_script==parent.social_script&&child.operator_script==parent.operator_script&&child.operator_id==parent.operator_id;
+ }
+ // A bind carries the miner's signature; a withdrawal does only when the miner authorized it.
+ static bool WalletSigned(const Certificate& p){return p.action=="bind"||(p.action=="withdraw"&&p.authorizer==p.operator_script);}
+ walletfork::Mark ReadMark(const std::string& id){WalletMark m;db_->Read(Key{'a',id},m);return {m.marked,m.child,m.children};}
+ // Marks a wallet-signed proof and its ancestors in the caller's batch. Returns whether anything changed.
+ bool MarkWalletBranch(const Certificate& p,CDBBatch& b){
+  std::map<std::string,walletfork::Mark> written;
+  walletfork::PropagateWalletMark(p.id,
+   [&](const std::string& id){const auto it=written.find(id);return it!=written.end()?it->second:ReadMark(id);},
+   [&](const std::string& id,const walletfork::Mark& m){written[id]=m;b.Write(Key{'a',id},WalletMark{m.marked,m.child,m.children});},
+   [&](const std::string& id){const auto previous=id==p.id?p.previous:Read(id).previous;return previous==std::string(64,'0')?std::string{}:previous;},
+   sequence_+1);
+  return !written.empty();
+ }
+ // Marks follow the journal. A first opening, or a return from an older Core that
+ // admitted proofs without marking them, rebuilds them from every attached proof.
+ void EnsureWalletMarks(){
+  uint64_t marked{};
+  if(db_->Read(std::string("wallet_marks_sequence"),marked)&&marked==sequence_){marks_complete_=true;return;}
+  bool complete=true;
+  auto it=std::unique_ptr<CDBIterator>(db_->NewIterator());it->Seek(Key{'n',std::string{}});
+  for(;it->Valid();it->Next()){
+   Key key;DisplayNode node;if(!it->GetKey(key)||key.first!='n')break;
+   if(!it->GetValue(node)||!node.attached||!node.sequence)continue;
+   // One unreadable record must not close the whole store: its namespace stays as it was, and the next opening tries again.
+   try{
+    const auto p=Read(key.second);
+    if(!WalletSigned(p))continue;
+    CDBBatch b(*db_);if(MarkWalletBranch(p,b))CommitSocialBatch(*db_,b);
+   }catch(const StorageCommitUncertain&){throw;}
+    catch(const dbwrapper_error&){throw;}
+    catch(const std::exception&){complete=false;}
+  }
+  marks_complete_=complete;if(!complete)return;
+  CDBBatch done(*db_);done.Write(std::string("wallet_marks_sequence"),sequence_);CommitSocialBatch(*db_,done);
  }
  bool HasWaiting(const std::string& parent){
   auto it=std::unique_ptr<CDBIterator>(db_->NewIterator());it->Seek(Key{'w',parent+std::string(64,'0')});Key key;
@@ -141,6 +183,8 @@ class Store {
    if(!opening.empty()&&state.head==p.id&&state.conflict_a.empty()&&!state.detached)
     b.Write(Key{'o',p.operator_id+p.social_script},p.id);
   }
+  if(attached&&WalletSigned(p))MarkWalletBranch(p,b);
+  if(!migration&&marks_complete_)b.Write(std::string("wallet_marks_sequence"),seq);
   CommitSocialBatch(*db_,b);
 #ifdef PGN_SOCIAL_DISPLAY_INDEX_TESTING
   if(DisplayIndexCommittedTestHook)DisplayIndexCommittedTestHook();
@@ -199,6 +243,7 @@ class Store {
   }
   if(!identity::Hex(replica_generation_,64)||work_head_>work_tail_||replica_sequence_>sequence_)throw ContextUnavailable("Display replica metadata inconsistent; proofs preserved");
   uint32_t schema{};if(!db_->Read(std::string("display_index_schema"),schema))Migrate();else if(schema!=3)throw ContextUnavailable("Unsupported display index schema; proofs preserved");Drain();
+  EnsureWalletMarks();
   }
   catch(...){db_.reset();throw;}
  }
@@ -222,6 +267,7 @@ class Store {
   // One new durable journal entry for the disclosure, with the original certificate bytes.
   b.Write(Key{'e',Number(sequence_+1)},p.source);
   b.Write(std::string("sequence"),sequence_+1);
+  if(marks_complete_)b.Write(std::string("wallet_marks_sequence"),sequence_+1);
   b.Write(Key{'r',Number(replica_sequence_+1)},p.id);
   b.Write(std::string("replica_sequence"),replica_sequence_+1);
   DisplayState state;
@@ -239,14 +285,27 @@ class Store {
   if(!state.conflict_a.empty()){
    const auto a=Read(state.conflict_a),b=Read(state.conflict_b);
    if(Namespace(a)!=s||Namespace(b)!=s||a.id==b.id||a.previous!=b.previous)throw ContextUnavailable("Display conflict evidence mismatch");
-   return {"conflict"};
+   // Two roots are two binds: the wallet signed both, nobody can choose for it.
+   if(a.previous==std::string(64,'0'))return {"conflict"};
+   // The one branch that holds a wallet-signed proof continues; a former profile key alone cannot freeze the namespace.
+   const auto settled=walletfork::WalletHead(state.root,
+    [&](const std::string& id){DisplayNode node;if(!db_->Read(Key{'n',id},node)||!node.attached)throw ContextUnavailable("Display lineage index incomplete");return std::pair{node.first_child,node.second_child};},
+    [&](const std::string& id){return ReadMark(id);},sequence_+1);
+   if(!settled)return {"conflict"};
+   if(state.detached)return {"pending_parent"};
+   return HeadAt(s,*settled,true);
   }
   if(state.detached)return {"pending_parent"};
-  DisplayNode node;const auto at=Read(state.head,&node);
+  return HeadAt(s,state.head,false);
+ }
+ // settled: the head was reached through a wallet-settled fork, so its parent may have other children.
+ Head HeadAt(const std::string& s,const std::string& id,bool settled){
+  DisplayNode node;const auto at=Read(id,&node);
   if(Namespace(at)!=s||!node.attached||!node.first_child.empty())throw ContextUnavailable("Display head index is stale or inconsistent");
   if(at.previous!=std::string(64,'0')){
    DisplayNode parent;const auto proof=Read(at.previous,&parent);
-   if(Namespace(proof)!=s||parent.first_child!=at.id||!parent.second_child.empty()||(at.action=="withdraw"&&!Related(at,proof)))throw ContextUnavailable("Display head lineage mismatch");
+   const bool lineage=settled?(parent.first_child==at.id||!parent.second_child.empty()):(parent.first_child==at.id&&parent.second_child.empty());
+   if(Namespace(proof)!=s||!lineage||(at.action=="withdraw"&&!Related(at,proof)))throw ContextUnavailable("Display head lineage mismatch");
   }
   if(at.action=="withdraw")return {"withdrawn",{},at.id,at.operator_script,at.operator_id};
   return {"linked",{},at.id,at.operator_script,at.operator_id};

@@ -106,6 +106,12 @@ target_compile_features(pgn-social-mining-operator-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-social-mining-operator-test PRIVATE Qt6::Core)
 add_test(NAME social-mining-operator COMMAND pgn-social-mining-operator-test)
 set_tests_properties(social-mining-operator PROPERTIES TIMEOUT 15)
+# The Core's wallet-settled fork rule is pure logic: tried here without building the Core.
+add_executable(pgn-social-display-wallet-fork-test tests/social_display_wallet_fork_test.cpp)
+target_include_directories(pgn-social-display-wallet-fork-test PRIVATE wallet/riecoin-core-upstream-v2606/src)
+target_compile_features(pgn-social-display-wallet-fork-test PRIVATE cxx_std_20)
+add_test(NAME social-display-wallet-fork COMMAND pgn-social-display-wallet-fork-test)
+set_tests_properties(social-display-wallet-fork PROPERTIES TIMEOUT 15)
 
 add_executable(pgn-window-screen-fit-test tests/window_screen_fit_test.cpp)
 target_include_directories(pgn-window-screen-fit-test PRIVATE src)
