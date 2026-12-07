@@ -19,7 +19,8 @@ from gold_audit_proof import (CountCommitment, EarlyGoldAudit, GoldAudit, GoldRe
 from horizon_gold_proof import build
 from light_work_client import (LightWorkClient, WorkAuditAnswerRefused, WorkAuditPoolUnavailable,
                                WorkConfirmedForAnotherMiner, WorkConfirmedReportMismatch, WorkConnectionError,
-                               WorkPlanInactive, WorkReceiptRejected, WorkServiceUnavailable)
+                               WorkAuditOfferRejected, WorkPlanInactive, WorkReceiptRejected,
+                               WorkServiceUnavailable)
 from merit_policy import minimum_gap_ratio
 from native_audit_partitions import native_audit_counts, prepare_native_audit
 from pgn_session import atomic_bytes
@@ -42,6 +43,13 @@ ANSWER_RETRY_LIMIT = 60.0
 ANSWER_WAITING = "Gold audit answer retained. Waiting to retry delivery."
 ANSWER_EXPIRED = "Gold audit answer expired before delivery. Answer set aside."
 ANSWER_REFUSED = "Gold audit answer no longer taken by its relay. Answer set aside."
+
+
+# A failed audit offer waits before the next try: 5 s, doubling, at most 10 minutes (7 December:
+# the same refused offer was sent every 5 s). An "invalid scope" refusal is final for its offer.
+OFFER_RETRY_FIRST_SECONDS = 5.0
+OFFER_RETRY_CEILING_SECONDS = 600.0
+OFFER_REFUSED = "Audit offer refused by its issuer at this block. It is not sent again before the next block."
 
 
 def compact_report_path(root, request):
@@ -438,12 +446,54 @@ class CompactAuditHandoff:
                 return ()
             answers = self._local_answers(path, inclusion)
             offer = self._offer
-        if not any(answers) and self._open_audit_slots(planned, head):
+        key = self._offer_key(planned)
+        backoff = self.__dict__.setdefault("_offer_backoff", {})
+        due, delay = backoff.get(key, (0.0, 0.0))
+        if monotonic() < due:
+            return ()  # a failed offer waits its turn; it never holds the other audits nor the GPU
+        try:
+            if not any(answers) and self._open_audit_slots(planned, head):
+                backoff.pop(key, None)
+                return ()
+            if self.auditors:
+                offer(planned, head)
+                backoff.pop(key, None)
+                return ()
+        except WorkAuditOfferRejected:
+            # Refused at this head: not sent again before the next block (see _send_offer).
             return ()
-        if self.auditors:
-            offer(planned, head)
-            return ()
+        except (WorkConnectionError, OSError, SubprocessError, ValueError, TypeError, KeyError):
+            # Retried later with a growing pause (5 s doubling up to 10 min), never every 5 s.
+            delay = min(max(delay * 2, OFFER_RETRY_FIRST_SECONDS), OFFER_RETRY_CEILING_SECONDS)
+            backoff[key] = monotonic() + delay, delay
+            raise
+        backoff.pop(key, None)
         return tuple(slot for slot, answer in enumerate(answers) if answer is None)
+
+    @staticmethod
+    def _offer_key(planned):
+        _, state, report, _ = planned
+        return report.request, state.get("report_root")
+
+    def _send_offer(self, head, job, send):
+        """Send one signed audit offer, unless its issuer already refused this exact request.
+
+        The request is the signed job at this head. "invalid scope" is final for it: one line in the
+        journal, and it is never sent again. The next block makes a new request (the offer is
+        rebuilt on that head), sent once. The report and its state are kept: a Gold is never lost.
+        """
+        refused = self.__dict__.setdefault("_refused_offer_requests", {})
+        key = job_id(job), head
+        if key in refused:
+            raise WorkAuditOfferRejected("This exact audit offer was already refused at this head")
+        try:
+            return send()
+        except WorkAuditOfferRejected:
+            if len(refused) >= 4096:
+                refused.clear()
+            refused[key] = True
+            self.status(OFFER_REFUSED)
+            raise
 
     def prepare_gold_candidates(self, cancelled, *, expected_head=None):
         try:
@@ -844,11 +894,13 @@ class CompactAuditHandoff:
                 job["open"] = True
             signature = self.cycle.sign(dialogue_challenge(report.chain, job["seed_block"], report.owner, "offer", job))
             if gateway is None:
-                result = client.exchange_compact_audit(head, "offer", dict(job=job, signature=signature))
+                result = self._send_offer(head, job, lambda: client.exchange_compact_audit(
+                    head, "offer", dict(job=job, signature=signature)))
             else:
                 try:
-                    result = client._exchange_at(gateway, "POST", "/v1/compact-audit-offer", "PGN_LIGHT_COMPACT_AUDIT_V1",
-                                                 dict(job=job, signature=signature, head_hash=head))
+                    result = self._send_offer(head, job, lambda: client._exchange_at(
+                        gateway, "POST", "/v1/compact-audit-offer", "PGN_LIGHT_COMPACT_AUDIT_V1",
+                        dict(job=job, signature=signature, head_hash=head)))
                 except WorkServiceUnavailable:
                     routes.pop(issuer, None)
                     raise
@@ -873,7 +925,8 @@ class CompactAuditHandoff:
             if open_pool:
                 job["open"] = True
             signature = self.cycle.sign(dialogue_challenge(report.chain,audit.seed_block,report.owner,"offer",job))
-            response = self.client.exchange_compact_audit(head,"offer",dict(job=job,signature=signature))
+            response = self._send_offer(head, job, lambda: self.client.exchange_compact_audit(
+                head, "offer", dict(job=job, signature=signature)))
             if response.get("id") != job_id(job):
                 raise WorkConnectionError("Compact audit offer was replaced in transit")
             if open_pool:

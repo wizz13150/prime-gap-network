@@ -132,6 +132,15 @@ class WorkReceiptRejected(WorkConnectionError):
     pass
 
 
+class WorkAuditOfferRejected(WorkAuditPoolUnavailable):
+    """The issuer answered "invalid scope" to a signed audit offer: final for this exact offer.
+
+    7 December 23:23: the issuer had no canonical report for the offered request, report and seed
+    (a request id given out again after the chain rebuild), and the same offer came back every 5 s.
+    A pool unavailability for the callers of an open offer, as before; never sent again as such.
+    """
+
+
 class WorkAuditAnswerRefused(WorkConnectionError):
     """The relay that leased an audit will never take this answer for it.
 
@@ -379,13 +388,15 @@ class LightWorkClient:
                 receipt_rejected = reply.status == 400 and route == "/v1/compact-receipts-stage"
                 answer_refused = (reply.status == 400 and route == "/v1/compact-audit-reply"
                                   and "local" not in (payload or {}))
-                if reply.status == 400 and ((route == "/v1/compact-audit-take" and "limit" in (payload or {})
-                                              and "worker" not in payload) or
-                        (route == "/v1/compact-audit-offer" and (payload or {}).get("job",{}).get("open") is True)):
+                offer_refused = reply.status == 400 and route == "/v1/compact-audit-offer"
+                open_offer = (payload or {}).get("job", {}).get("open") is True
+                if reply.status == 400 and route == "/v1/compact-audit-take" and "limit" in (payload or {})                         and "worker" not in payload:
                     raise WorkAuditPoolUnavailable("Gateway declined the signed compact audit pool request")
-                if reply.status != 200 and not (scope_denied or receipt_rejected or answer_refused):
+                if reply.status != 200 and not (scope_denied or receipt_rejected or answer_refused or offer_refused):
                     raise WorkConnectionError(f"Work service returned HTTP {reply.status}")
                 if (reply.getheader("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+                    if offer_refused and open_offer:
+                        raise WorkAuditPoolUnavailable("Gateway declined the signed compact audit pool request")
                     raise WorkConnectionError("Unexpected work-service response type")
                 response_limit = MAX_BODY
                 if route == "/v1/compact-receipts-collect":
@@ -405,6 +416,12 @@ class LightWorkClient:
                 if receipt_rejected:
                     if response == {"schema": "PGN_LIGHT_ERROR_V1", "error": "invalid_scope"}:
                         raise WorkReceiptRejected("The gateway declined the compact receipt at this head")
+                    raise WorkConnectionError("Work service returned HTTP 400")
+                if offer_refused:
+                    if response == {"schema": "PGN_LIGHT_ERROR_V1", "error": "invalid_scope"}:
+                        raise WorkAuditOfferRejected("The issuer declined this exact audit offer")
+                    if open_offer:
+                        raise WorkAuditPoolUnavailable("Gateway declined the signed compact audit pool request")
                     raise WorkConnectionError("Work service returned HTTP 400")
                 if answer_refused:
                     if response == {"schema": "PGN_LIGHT_ERROR_V1", "error": "invalid_scope"}:
