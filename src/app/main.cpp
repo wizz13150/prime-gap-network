@@ -10,6 +10,7 @@
 #include "app/horizon_light_wallet.h"
 #include "app/horizon_portable_social.h"
 #include "app/horizon_profile_activity.h"
+#include "app/horizon_public_name_log.h"
 #include "app/computer_network.h"
 #include "app/horizon_error_boxes.h"
 #include "app/horizon_light_worker.h"
@@ -1229,12 +1230,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      });
     };
    *displayConnection=new pgn::ui::SocialDisplaySession(displayRpc,displaySigner,service->identity(),pgn::app::mutableDataRoot(root)+"/social/"+genesis+"/"+script+"/public-consent.json",socialWeak.data(),service);
+   (*displayConnection)->nameStatus=[](QString state,QString detail){pgn::app::recordPublicNameStatus("public_name",state,detail);};
    if(!profileSlot.isEmpty()){
     const auto identity=service->identity();
     auto* binding=new pgn::app::ProfileActivityBinding(portableProfile,identity,displayRpc,
         [displaySigner,identity](QString actor,QByteArray consent,auto done){
           displaySigner(identity,pgn::social::NameLinkSide::Native,actor,consent,std::move(done));
         },service);
+    binding->diagnostic=[](QString state,QString detail){pgn::app::recordPublicNameStatus("profile_binding",state,detail);};
     (*displayConnection)->linkActivity=[displayRpc,weak=QPointer<pgn::app::ProfileActivityBinding>(binding)](QString address){
      if(!weak||address.isEmpty()||address==weak->property("pgn_activity_lookup").toString())return;
      const auto knownAddress=weak->property("pgn_activity_address").toString();

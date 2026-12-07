@@ -314,6 +314,44 @@ int main(int argc,char** argv){
         ranking.setOwnMiningAddress("tpgn1qg6syqh5czgxe3q5lg3pulsf8hjvqygwh0x23vb");app.processEvents();
         check(marked().isEmpty(),"An address with a bad checksum still marks a row");
     }
+    {
+        // PN (Alex, 7 December): "You" never hides a missing nickname. When the network shows
+        // other miners' published names, your own row shows your published name too, beside "You".
+        QVector<Pending> calls;social::Services service;service.read=[&](auto request,auto done){calls.append({request,done});};
+        ui::SocialView ranking(temp.path()+"/own-name/drafts.json",service);
+        const QString robert="62cef58058d5dffba2c13f8be58f71e6a6e8c5c6e0fb7a5a0e84e80917430c81",dejan=QString(64,'7');
+        QStringList asked;
+        ranking.setLeaderboardNameReader([&](social::LeaderboardPeriod,QStringList operators,social::LeaderboardNamesReply done){
+            asked+=operators;done(QHash<QString,QString>{{robert,"Elongo Guy"},{dejan,"Dejan"}},{});
+        });
+        ranking.resize(1366,900);ranking.show();ranking.setIdentity(A());ranking.selectSection(social::Section::Miners);app.processEvents();
+        ranking.setOwnMiningAddress("tpgn1qg6syqh5czgxe3q5lg3pulsf8hjvqygwh0x23vj");
+        check(!calls.isEmpty()&&calls.last().request.window==social::Window::AllTime,"The leaderboard does not open on its Total period");
+        auto response=snapshot(calls.last().request);response.miners=miners();response.miners[2].id=robert;response.miners[1].id=dejan;
+        social::LeaderboardPeriod period;period.anchor=QString(64,'c');period.height=178;period.total=response.miners.size();
+        response.leaderboardPeriod=period;
+        calls.last().reply(response,{});app.processEvents();
+        auto* grid=find<QTableWidget>(ranking,"pgn-social-miners");
+        check(asked.contains(robert)&&asked.contains(dejan),"Your own row is left out of the published name lookup");
+        bool ownSeen=false,otherSeen=false;
+        for(int row=0;row<grid->rowCount();++row){
+            const auto* item=grid->item(row,0);const auto id=item->data(Qt::UserRole).toString();
+            if(id==robert){
+                ownSeen=true;
+                check(item->text().startsWith("Elongo Guy · "),"Your own row hides your published nickname");
+                check(item->data(Qt::UserRole+180).toBool()&&item->data(Qt::AccessibleDescriptionRole).toString().startsWith("You\n"),
+                      "Your own row with a nickname lost its You badge");
+            }else if(id==dejan){
+                otherSeen=true;
+                check(item->text().startsWith("Dejan · ")&&!item->data(Qt::UserRole+180).toBool(),"Another miner's nickname or badge is wrong");
+            }
+        }
+        check(ownSeen&&otherSeen,"The named rows are missing from the leaderboard");
+        if(argc==3&&QString::fromLocal8Bit(argv[1])=="--render-own-name"){
+            const QString output=QString::fromLocal8Bit(argv[2]);check(QDir().mkpath(output),"No own-name capture directory");
+            check(ranking.grab().save(output+"/leaderboard-you-nickname.png"),"Own-name capture not saved");
+        }
+    }
     test::scroll::run(temp.path()+"/scroll/drafts.json",argc==3&&QString::fromLocal8Bit(argv[1])=="--render-scroll"?QString::fromLocal8Bit(argv[2]):QString{});
     std::cout<<"PASS: V4 mixed surfaces and contrast; safe BBCode; Chat/Leaderboard and scoped drafts; service-authoritative roles/refusal; canonical identity menus and public names; exact pagination/UTC/volume; send retry/restart; Posted vs Delivered; post-layout Chat scroll anchors/follow/unseen/channel isolation\n";
     std::cout<<"CHECKS "<<(checks+test::v4::checks+test::chat::checks+test::utc::checks+test::names::checks+test::scroll::checks)<<"\n";

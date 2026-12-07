@@ -12,6 +12,7 @@ struct Fixture {
  int reads{},signs{},submits{},prepares{};bool uncertain{};QByteArray submitted;QString packetId;
  PublicDisplayRpc rpc(){return [this](QString method,QJsonArray,auto done){++reads;
   if(method=="validateaddress")done(QJsonObject{{"isvalid",true},{"scriptPubKey",native}},{});
+  else if(method=="getblockhash")done(QString(64,'e'),{});
   else done(QJsonObject{{"schema","PGN_SOCIAL_CURRENT_DISPLAY_1"},{"genesis",identity.genesis},{"current_display_only",true},{"permissions_granted",false},{"results",QJsonArray{QJsonObject{{"social_script",identity.subject},{"complete",true},{"state",state},{"operator_script",native}}}}},{});
  };}
  NameLinkServices services(){NameLinkServices services;services.currentDisplayOnly=true;
