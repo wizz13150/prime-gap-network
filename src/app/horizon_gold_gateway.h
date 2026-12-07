@@ -3,6 +3,7 @@
 #include "app/horizon_gold_host_config.h"
 #include "ui/wallet_core_view.h"
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QPointer>
 #include <QProcess>
@@ -51,8 +52,10 @@ public:
                 {"utc", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}});
             window_->setProperty("pgn_gold_gateway_state", "waiting_for_core");
         });
-        process_.setStandardOutputFile(QProcess::nullDevice());
-        process_.setStandardErrorFile(QProcess::nullDevice());
+        // The gateway's own output used to go to the null device, so its errors left no trace (review CO,
+        // 7 Dec 2026). It now goes to gateway.log in its state folder, rolled over at 10 MB before each start.
+        process_.setProcessChannelMode(QProcess::MergedChannels);
+        process_.setStandardOutputFile(QDir(directory_).filePath("gateway.log"), QIODevice::Append);
         connect(&probe_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus exit) {
             const auto capabilities = probe_.readAllStandardOutput();
             ownedWorkSupported_ = exit == QProcess::NormalExit && code == 0
@@ -88,6 +91,14 @@ public:
     }
 
 private:
+    void rollLog() const {
+        const QString log = QDir(directory_).filePath("gateway.log");
+        if (QFileInfo(log).size() > 10LL * 1024 * 1024) {
+            QFile::remove(log + ".1");
+            QFile::rename(log, log + ".1");
+        }
+    }
+
     static bool regular(const QString& path, qint64 limit) {
         const QFileInfo info(path);
         return info.isFile() && !info.isSymLink() && !info.isJunction() && info.size() > 0 && info.size() <= limit;
@@ -151,6 +162,7 @@ private:
             if (!arguments) return;
             owner->process_.setArguments(*arguments + QStringList{"--rpc-port", QString::number(port), "--cookie", cookie});
             owner->binding_ = std::move(binding);
+            owner->rollLog();
             owner->process_.start();
         });
     }
