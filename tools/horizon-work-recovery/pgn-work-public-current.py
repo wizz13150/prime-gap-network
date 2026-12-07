@@ -8,6 +8,42 @@ from http import HTTPStatus
 from pathlib import Path
 import re
 import ssl
+import time
+from collections import Counter
+
+
+class Journal:
+    """Relay log next to this script: one line per refusal or gateway error, and a count every 10 minutes.
+
+    Before 7 Dec 2026 the relay wrote nothing, so refusals and gateway failures were invisible (review CO).
+    At most 200 detail lines per 10 minutes, then counts only; the file rolls over at 5 MB (one old copy kept).
+    """
+    PERIOD, LINES, SIZE = 600, 200, 5 * 1024 * 1024
+
+    def __init__(self, path):
+        self.path, self.counts, self.lines = path, Counter(), 0
+        self.next = time.monotonic() + self.PERIOD
+
+    def write(self, line):
+        try:
+            if self.path.exists() and self.path.stat().st_size > self.SIZE:
+                os.replace(self.path, self.path.with_name(self.path.name + ".1"))
+            with self.path.open("a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
+        except OSError:
+            pass
+
+    def note(self, kind, method="", path="", detail=""):
+        self.counts[kind] += 1
+        if kind != "ok" and self.lines < self.LINES:
+            self.lines += 1
+            self.write(" ".join(part for part in (kind, method, path, detail) if part))
+        if time.monotonic() >= self.next:
+            self.write("bilan 10 min : " + ", ".join(f"{k} {v}" for k, v in sorted(self.counts.items())))
+            self.counts, self.lines, self.next = Counter(), 0, time.monotonic() + self.PERIOD
+
+
+JOURNAL = Journal(Path(__file__).with_name("relais-public.log"))
 
 
 async def close(writer):
@@ -47,14 +83,17 @@ class Relay:
 
     async def work(self, prefix, reader, writer):
         if self.light_slots.locked():
+            JOURNAL.note("refus-503-plein")
             return await self.http_error(writer, 503)
         async with self.light_slots:
+            method = path = ""
             try:
                 raw = prefix + await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 2)
                 first, *fields = raw[:-4].decode("ascii").split("\r\n")
                 method, path, version = first.split(" ")
                 allowed = self.routes.get((method, path))
                 if allowed is None or version not in ("HTTP/1.0", "HTTP/1.1"):
+                    JOURNAL.note("refus-404", method, path)
                     return await self.http_error(writer, 404)
                 headers = {}
                 for line in fields:
@@ -68,16 +107,20 @@ class Relay:
                     raise ValueError("Unsupported HTTP framing")
                 length = singleton(headers, "content-length", method == "POST")
                 if not re.fullmatch("[0-9]{1,9}", length or "0") or int(length or 0) > allowed:
+                    JOURNAL.note("refus-413", method, path, length)
                     return await self.http_error(writer, 413)
                 if method == "POST" and singleton(headers, "content-type", True) != "application/json":
+                    JOURNAL.note("refus-415", method, path)
                     return await self.http_error(writer, 415)
                 body = await asyncio.wait_for(reader.readexactly(int(length or 0)), 3)
-            except (ValueError, UnicodeError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError):
+            except (ValueError, UnicodeError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError) as error:
+                JOURNAL.note("refus-400", method, path, f"{type(error).__name__}: {error}"[:160])
                 return await self.http_error(writer, 400)
             try:
                 source, upstream = await asyncio.wait_for(asyncio.open_connection(
                     "127.0.0.1", self.work_port, ssl=self.certificate, server_hostname="127.0.0.1"), 3)
-            except (OSError, asyncio.TimeoutError):
+            except (OSError, asyncio.TimeoutError) as error:
+                JOURNAL.note("passerelle-injoignable", method, path, type(error).__name__)
                 return await self.http_error(writer, 502)
             try:
                 request = f"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{self.work_port}\r\nAccept: application/json\r\nConnection: close\r\n"
@@ -85,7 +128,15 @@ class Relay:
                     request += f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
                 upstream.write(request.encode("ascii") + b"\r\n" + body)
                 await asyncio.wait_for(upstream.drain(), 4)
-                await pipe(source, writer)
+                first = await asyncio.wait_for(source.read(64 * 1024), 300)
+                status = first[9:12].decode("ascii", "replace") if first.startswith(b"HTTP/1.") else "?"
+                if not first:
+                    JOURNAL.note("passerelle-muette", method, path)
+                else:
+                    JOURNAL.note("ok" if status.startswith("2") else f"passerelle-{status}", method, path)
+                    writer.write(first)
+                    await asyncio.wait_for(writer.drain(), 5)
+                    await pipe(source, writer)
             finally:
                 await close(upstream)
 
@@ -156,12 +207,13 @@ async def main():
             prefix = await asyncio.wait_for(reader.readexactly(5), 5)
             if prefix in (b"GET /", b"POST "):
                 await active_relay().work(prefix, reader, writer)
-        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
-            pass
+        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError) as error:
+            JOURNAL.note("coupure", detail=type(error).__name__)
         finally:
             await close(writer)
     async with await asyncio.start_server(light_only, "127.0.0.1", bind_port, limit=8192) as server:
         print("PGN existing relay ready", flush=True)
+        JOURNAL.write(f"relais pret sur 127.0.0.1:{bind_port}")
         await server.serve_forever()
 
 
