@@ -132,12 +132,13 @@ class Relay:
                 status = first[9:12].decode("ascii", "replace") if first.startswith(b"HTTP/1.") else "?"
                 if not first:
                     JOURNAL.note("passerelle-muette", method, path)
-                elif status.startswith("2"):
-                    JOURNAL.note("ok", method, path)
                 else:
-                    # The gateway's own reason (its JSON error), so a refusal can be understood from the log.
-                    reason = first.partition(b"\r\n\r\n")[2][:200].decode("utf-8", "replace").replace("\n", " ")
-                    JOURNAL.note(f"passerelle-{status}", method, path, reason)
+                    if status.startswith("2"):
+                        JOURNAL.note("ok", method, path)
+                    else:
+                        # The gateway's own reason (its JSON error), so a refusal can be understood from the log.
+                        reason = first.partition(b"\r\n\r\n")[2][:200].decode("utf-8", "replace").replace("\n", " ")
+                        JOURNAL.note(f"passerelle-{status}", method, path, reason)
                     writer.write(first)
                     await asyncio.wait_for(writer.drain(), 5)
                     await pipe(source, writer)
