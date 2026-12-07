@@ -97,4 +97,19 @@ int main(int argc,char** argv){QApplication app(argc,argv);QCoreApplication::set
  access.insert("own_report_membership_quorum",true);observation.insert("status",access);pgn::ui::presentPublicMiningAccess(button,observation);check(accessLabel->text().contains("Rewards follow independent validation"));
  observation.insert("available",false);pgn::ui::presentPublicMiningAccess(button,observation);check(accessLabel->text().contains("unavailable"));
  access.insert("genesis",QString(64,'b'));observation.insert("available",true);observation.insert("status",access);pgn::ui::presentPublicMiningAccess(button,observation);check(accessLabel->text().contains("unavailable"));
- delete button;std::cout<<"PASS "<<checks<<" profile persistence/validation/access checks\n";}
+ check(button->findChild<QLabel*>("pgn-profile-public-tag"));
+ // The private code stays unreadable while hidden: the hidden picture is the same whatever the code is,
+ // so nothing in a screenshot can lead back to it.
+ const auto picture=[](QWidget* widget){QImage image(widget->size(),QImage::Format_ARGB32_Premultiplied);image.fill(Qt::black);widget->render(&image);return image;};
+ pgn::ui::PrivateCodeField secret(nullptr);secret.setDecoyForTest("PGN-PROFILE-1-"+QString(96,'x'));
+ check(secret.concealed());const QImage hidden=picture(&secret);
+ secret.reveal("PGN-PROFILE-1-"+QString(96,'A'));check(!secret.concealed());const QImage shownA=picture(&secret);check(shownA!=hidden);
+ secret.conceal();check(secret.concealed()&&picture(&secret)==hidden);
+ secret.reveal("PGN-PROFILE-1-"+QString(96,'B'));check(picture(&secret)!=shownA);
+ secret.conceal();check(picture(&secret)==hidden);
+ // A click, Space or Enter asks to show or hide the code.
+ int requests=0;secret.activated=[&]{++requests;};
+ QMouseEvent press(QEvent::MouseButtonPress,QPointF(5,5),QPointF(5,5),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(&secret,&press);check(requests==1);
+ QKeyEvent space(QEvent::KeyPress,Qt::Key_Space,Qt::NoModifier);QApplication::sendEvent(&secret,&space);check(requests==2);
+ QKeyEvent letter(QEvent::KeyPress,Qt::Key_A,Qt::NoModifier,"a");QApplication::sendEvent(&secret,&letter);check(requests==2);
+ delete button;std::cout<<"PASS "<<checks<<" profile persistence/validation/access/concealment checks\n";}

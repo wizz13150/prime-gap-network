@@ -841,10 +841,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  }
  auto* portableProfile=goldOnlyTestnet?new pgn::app::PortableSocialProfile(
      installedGenesis,applicationDirectory,pgn::app::mutableDataRoot(root),&window):nullptr;
- auto* toolsButton=pgn::ui::createPublicProfileButton(top,portableProfile);auto* toolsMenu=toolsButton->menu();topBox->addWidget(toolsButton);
+ auto* toolsButton=pgn::ui::createPublicProfileButton(top,portableProfile);topBox->addWidget(toolsButton);
  const auto addTool=[&](const QString& title,QWidget* contents){auto* dialog=new QDialog(&window);dialog->setWindowTitle(title);dialog->resize(1180,820);
   auto* layout=new QVBoxLayout(dialog);layout->setContentsMargins(0,0,0,0);layout->addWidget(contents);
-  QObject::connect(toolsMenu->addAction(title),&QAction::triggered,dialog,[dialog]{dialog->show();dialog->raise();dialog->activateWindow();});};
+  pgn::ui::addProfileTool(toolsButton,title,[dialog]{dialog->show();dialog->raise();dialog->activateWindow();});};
  auto* engineConfiguration=pgn::ui::createEngineConfigurationView(root);addTool("Engine configuration",engineConfiguration);
  inspectEngineConfiguration=engineConfiguration;
  addTool("Scientific archive · exact source records",lensArchive);
