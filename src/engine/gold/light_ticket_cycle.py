@@ -9,7 +9,7 @@ import json
 from math import log
 from random import uniform
 from subprocess import SubprocessError
-from threading import Event, Lock
+from threading import Event, Lock, Thread
 from time import monotonic, sleep, time
 
 from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET, MAX_PENDING_REPORTS
@@ -35,7 +35,10 @@ from ticket_intent import planned_report_intent
 HANDOFF_HEAD_FRESH_SECONDS = 1.0
 # How often a report that keeps failing checks that the network still gives its round the same ticket.
 ASSIGNMENT_CHECK_SECONDS = 60.0
-REPORT_SET_ASIDE = "A report could not be published. It is kept on the disk and mining continues."
+REPORT_SET_ASIDE = "A report could not be published yet. It is retried in the background and mining continues."
+REPORT_PUBLISHED_LATE = "A report set aside has been published."
+REPORT_FILED = "A report set aside reached its hour unpublished. It is filed on the disk."
+SET_ASIDE_RETRY_CEILING_SECONDS = 60.0
 # Longest wait between two asks for a ticket. At 60 s a miner sat idle up to a minute after the
 # network came back (7 December, 3 min 18 s from restart to the first ticket on WIZZ).
 RETRY_CEILING_SECONDS = 15.0
@@ -367,17 +370,52 @@ class LightTicketCycle:
                 return True
             return current.get("ticket") == work.get("ticket")
 
-        def publish(previous, number, work, root, set_aside):
+        def tell(message):
+            if self.on_publication_wait is not None:
+                self.on_publication_wait(message)
+
+        def retry_aside(number, work, root, hour_ends):
+            """Keep offering a report set aside, without holding the queue, until its hour E.
+
+            Its own daemon thread: it outlives this plan's stream (a new plan does not end it), only the
+            miner's stop or the hour E does. The report stays on the disk in every case.
+            """
+            delay = 1.0
+            while not stopping():
+                pause = delay * uniform(0.85, 1.15)
+                for _ in range(max(1, round(pause / 0.25))):
+                    if stopping():
+                        return
+                    sleep(min(pause, 0.25))
+                try:
+                    publish_report(anchor, number, work, root, announce=False)
+                except (WorkPlanInactive, WorkPlanChanged):
+                    tell(REPORT_FILED)  # its ticket can no longer count
+                    return
+                except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError):
+                    if monotonic() >= hour_ends:
+                        tell(REPORT_FILED)
+                        return
+                    delay = min(delay * 2, SET_ASIDE_RETRY_CEILING_SECONDS)
+                else:
+                    tell(REPORT_PUBLISHED_LATE)
+                    return
+
+        def publish(previous, number, work, root, set_aside, hour_ends=None):
             if previous is not None and not previous.result():
                 return False
             delay = 0.5
             first_attempt = last_check = monotonic()
+            # Hour E as the issuer fixed it (issue + 1 h); an older issuer sends none: one hour from now.
+            if hour_ends is None:
+                hour_ends = first_attempt + 3600.0
             while True:
                 if set_aside.is_set():
-                    # The GPU needs this place in the queue. The report stays on the disk
-                    # and its round is left once, like a report refused for an hour.
-                    if self.on_publication_wait is not None:
-                        self.on_publication_wait(REPORT_SET_ASIDE)
+                    # The GPU needs this place in the queue. A report can hold a Gold: it is never
+                    # dropped before its hour E. It is retried in the background, and the queue goes on.
+                    tell(REPORT_SET_ASIDE)
+                    Thread(target=retry_aside, args=(number, work, root, hour_ends), daemon=True,
+                           name=f"report-set-aside-{number}").start()
                     finish_round(number)
                     return True
                 try:
@@ -391,8 +429,8 @@ class LightTicketCycle:
                 except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError):
                     if not follow_gold_plan:
                         raise
-                    if monotonic() - first_attempt >= 3600.0:
-                        # One hour on, the network has given this ticket to another miner by now.
+                    if monotonic() >= hour_ends:
+                        # Past its hour E, the network has given this ticket to another miner by now.
                         # The report stays on the disk and mining goes on.
                         if self.on_publication_wait is not None:
                             self.on_publication_wait("A report could not be delivered. Mining continues with the next ticket.")
@@ -606,7 +644,8 @@ class LightTicketCycle:
                     work, root = self.compute_planned(assignment, run_job, start_closing_check)
                 previous = pending[-1] if pending else None
                 set_aside = Event()
-                future = publisher.submit(publish, previous, round_index, work, root, set_aside)
+                future = publisher.submit(publish, previous, round_index, work, root, set_aside,
+                                          assignment.get(TICKET_HOUR_ENDS))
                 asides[future] = set_aside
                 pending.append(future)
                 round_index += 1
