@@ -1,5 +1,7 @@
 #include "diagnostics/node_probe.h"
 
+#include "diagnostics/gateway_identity.h"
+
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -36,6 +38,27 @@ QString nodeError(const QByteArray& body)
     static const QRegularExpression code("\\A[a-z][a-z0-9_]{0,63}\\z");
     const auto error = QJsonDocument::fromJson(body).object().value("error").toString();
     return code.match(error).hasMatch() ? error : QString{};
+}
+
+// Is the server the configured node? Its pinned key, or for a public name a renewed key that a
+// public authority vouches for. errorsIgnored: the handshake skipped trust errors for a pinned key.
+GatewayIdentity probedIdentity(const QNetworkReply& reply, const Node& node, bool errorsIgnored)
+{
+    const auto session = reply.sslConfiguration();
+    auto chain = session.peerCertificateChain();
+    if (chain.isEmpty() && !session.peerCertificate().isNull()) chain = {session.peerCertificate()};
+    return gatewayIdentity(chain, node.origin, node.pin, !errorsIgnored && node.authorities.isEmpty());
+}
+
+// A node's own self-signed certificate is recognised by its pinned key: its trust errors, and only
+// those, are skipped. Anything else (expired, other host, other key) still fails.
+void acceptPinnedSelfSigned(QNetworkReply* reply, const Node& node, const std::shared_ptr<bool>& ignored)
+{
+    QObject::connect(reply, &QNetworkReply::sslErrors, reply, [reply, pin = node.pin, ignored](const QList<QSslError>& errors) {
+        if (!pinnedSelfSignedErrors(errors, reply->sslConfiguration().peerCertificate(), pin)) return;
+        *ignored = true;
+        reply->ignoreSslErrors(errors);
+    });
 }
 
 } // namespace
@@ -190,18 +213,25 @@ void NodeProbe::status(const std::shared_ptr<Run>& run, qsizetype index)
     QElapsedTimer elapsed;
     elapsed.start();
     auto* reply = network_->get(request);
+    const auto ignored = std::make_shared<bool>(false);
     connect(reply, &QNetworkReply::sslErrors, reply, [run, index, reply](const QList<QSslError>& errors) {
         QJsonArray reasons;
         for (const auto& error : errors.first(qMin<qsizetype>(errors.size(), 4))) reasons.append(error.errorString());
         run->results[index].insert("certificate_errors", reasons);
         run->results[index].insert("certificate", certificateOf(reply->sslConfiguration().peerCertificate()));
     });
-    connect(reply, &QNetworkReply::encrypted, reply, [run, index, reply, node] {
+    acceptPinnedSelfSigned(reply, node, ignored);
+    connect(reply, &QNetworkReply::encrypted, reply, [run, index, reply, node, ignored] {
         const auto certificate = reply->sslConfiguration().peerCertificate();
         run->results[index].insert("certificate", certificateOf(certificate));
         if (node.pin.isEmpty()) return;
-        const bool same = QCryptographicHash::hash(certificate.publicKey().toDer(), QCryptographicHash::Sha256).toHex() == node.pin;
+        const auto identity = probedIdentity(*reply, node, *ignored);
+        const bool same = identity == GatewayIdentity::Pinned || identity == GatewayIdentity::PublicAuthority;
         run->results[index].insert("identity_matches", same);
+        if (identity == GatewayIdentity::PublicAuthority) {
+            run->results[index].insert("identity", "renewed key, public authority");
+            noteGatewayKeyChanged(node.origin);
+        }
         // Nothing is sent to a server that is not the configured node.
         if (!same) reply->abort();
     });
@@ -265,9 +295,12 @@ void NodeProbe::reports(const std::shared_ptr<Run>& run, qsizetype index, const 
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
     const QJsonObject page{{"head_hash", head}, {"kind", "tickets"}, {"offset", 0}, {"limit", 100}};
     auto* reply = network_->post(request, QJsonDocument(page).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::encrypted, reply, [reply, node] {
-        const auto key = reply->sslConfiguration().peerCertificate().publicKey().toDer();
-        if (!node.pin.isEmpty() && QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex() != node.pin) reply->abort();
+    const auto ignored = std::make_shared<bool>(false);
+    acceptPinnedSelfSigned(reply, node, ignored);
+    connect(reply, &QNetworkReply::encrypted, reply, [reply, node, ignored] {
+        if (node.pin.isEmpty()) return;
+        const auto identity = probedIdentity(*reply, node, *ignored);
+        if (identity != GatewayIdentity::Pinned && identity != GatewayIdentity::PublicAuthority) reply->abort();
     });
     connect(reply, &QNetworkReply::downloadProgress, reply, [reply](qint64 received, qint64) {
         if (received > answerLimit) reply->abort();

@@ -981,11 +981,11 @@ void nodeTests()
     });
     CHECK(server.listen(QHostAddress::LocalHost));
     const auto pin = QCryptographicHash::hash(certificate.publicKey().toDer(), QCryptographicHash::Sha256).toHex();
-    const auto ask = [&](const QList<Node>& nodes) {
+    const auto ask = [&](const QList<Node>& nodes, const MinerIdentity& miner = {}) {
         NodeProbe probe;
         QJsonArray result;
         bool done = false;
-        probe.probe(nodes, "genesis", {}, [&](const QJsonArray& value) {
+        probe.probe(nodes, "genesis", miner, [&](const QJsonArray& value) {
             result = value;
             done = true;
         }, 4000);
@@ -1022,7 +1022,23 @@ void nodeTests()
     closed.origin.setPort(unused.serverPort());
     unused.close();
     CHECK(ask({stranger}).at(0).toObject().value("error").toString().contains("not the configured node"));
-    CHECK(!ask({unknown}).at(0).toObject().value("certificate_errors").toArray().isEmpty());
+    // A stranger's self-signed certificate is still refused when no authority is given.
+    auto unknownStranger = unknown;
+    unknownStranger.pin = QByteArray(64, 'a');
+    result = ask({unknownStranger}).at(0).toObject();
+    CHECK(!result.value("ok").toBool() && !result.value("certificate_errors").toArray().isEmpty());
+    CHECK(asked.isEmpty());
+    // The node's own self-signed certificate, without its authority (CO review, 7 Dec: "this computer"
+    // failed 44 times out of 46): its pinned key recognises it, and its trust errors stay recorded.
+    // The same holds for the reports read after the status.
+    statusLine = "200 OK";
+    body = QJsonDocument(status).toJson();
+    result = ask({unknown}, MinerIdentity{{}, "0014aa"}).at(0).toObject();
+    CHECK(!result.value("certificate_errors").toArray().isEmpty());
+    CHECK(result.value("ok").toBool() && result.value("identity_matches").toBool() && !result.contains("identity"));
+    CHECK(result.contains("own_reports") && !result.contains("own_reports_error"));
+    CHECK(asked == (QStringList{"GET /v1/status HTTP/1.1", "POST /v1/work-view HTTP/1.1"}));
+    asked.clear();
     const auto both = ask({closed, stranger});
     CHECK(both.size() == 2 && !both.at(0).toObject().value("ok").toBool() && both.at(0).toObject().contains("error"));
     CHECK(asked.isEmpty());

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app/horizon_light_configuration.h"
+#include "diagnostics/gateway_identity.h"
 #include "ui/gateway_exchange_window.h"
 #include "wallet/ticket_atlas_snapshot.h"
 #include "wallet/network_metrics_snapshot.h"
@@ -61,6 +62,7 @@ public:
         tls.setSslOption(QSsl::SslOptionDisableSessionSharing, true);
         // Preserve the system trust store when no extra CA certificates are configured.
         if (!extraAuthorities.isEmpty()) tls.addCaCertificates(extraAuthorities);
+        m_privateAuthorities = !extraAuthorities.isEmpty();
         m_request.setSslConfiguration(tls);
         m_issue.clear();
         if (!monitorHead) return;
@@ -524,10 +526,12 @@ private:
         waited.start();
         auto* reply = body.isEmpty() ? m_network.get(request) : m_network.post(request, body);
         const auto handshakePin = std::make_shared<std::optional<bool>>();
-        connect(reply, &QNetworkReply::encrypted, this, [reply, pin = endpoint.pin, handshakePin] {
+        connect(reply, &QNetworkReply::encrypted, this, [reply, endpoint, handshakePin,
+                                                         publicHandshake = !m_privateAuthorities] {
             // Preserve the verified peer identity while the TLS connection is
             // live. A backend may release the certificate before finished().
-            *handshakePin = checkPin(*reply, pin);
+            // Here the handshake has passed VerifyPeer with no error ignored.
+            *handshakePin = checkPin(*reply, endpoint, publicHandshake);
             if (handshakePin->has_value() && !**handshakePin) reply->abort();
         });
         reply->setReadBufferSize(limit + 1);
@@ -536,9 +540,10 @@ private:
             if (reply->bytesAvailable() > limit) reply->abort();
         });
         connect(reply, &QNetworkReply::finished, this, [this, reply, index, limit, request, handshakePin,
-                pin = endpoint.pin, consume = std::move(consume), body = std::move(body), order, attempt,
+                endpoint, consume = std::move(consume), body = std::move(body), order, attempt,
                 exactWorkPeerUnavailable, waited, host = endpoint.origin.host()]() mutable {
-            const bool pinned = handshakePin->has_value() ? **handshakePin : checkPin(*reply, pin).value_or(false);
+            // Without the handshake signal, a changed key needs its own public verification.
+            const bool pinned = handshakePin->has_value() ? **handshakePin : checkPin(*reply, endpoint, false).value_or(false);
             const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             // No HTTP answer (cut, timed out, unreachable) or "busy, try later" counts as refused.
             if (onExchange)
@@ -651,11 +656,19 @@ private:
                reply.bytesAvailable() <= limit;
     }
 
-    static std::optional<bool> checkPin(const QNetworkReply& reply, const QByteArray& expected)
+    struct Endpoint { QUrl origin; QByteArray pin; };
+
+    // The pinned key, or at a public DNS name a renewed key that a public authority vouches for.
+    static std::optional<bool> checkPin(const QNetworkReply& reply, const Endpoint& endpoint, bool handshakeVerifiedPublicly)
     {
-        const auto key = reply.sslConfiguration().peerCertificate().publicKey();
-        if (key.isNull()) return std::nullopt;
-        return QCryptographicHash::hash(key.toDer(), QCryptographicHash::Sha256).toHex() == expected;
+        const auto session = reply.sslConfiguration();
+        auto chain = session.peerCertificateChain();
+        if (chain.isEmpty() && !session.peerCertificate().isNull()) chain = {session.peerCertificate()};
+        using diagnostics::GatewayIdentity;
+        const auto identity = diagnostics::gatewayIdentity(chain, endpoint.origin, endpoint.pin, handshakeVerifiedPublicly);
+        if (identity == GatewayIdentity::Unknown) return std::nullopt;
+        if (identity == GatewayIdentity::PublicAuthority) diagnostics::noteGatewayKeyChanged(endpoint.origin);
+        return identity != GatewayIdentity::Differs;
     }
 
     struct HeadStatus { qint64 height; QString hash; bool ready; bool auditBacklog; };
@@ -698,8 +711,9 @@ private:
     QNetworkAccessManager m_network;
     QNetworkRequest m_request;
     QString m_genesis;
-    struct Endpoint { QUrl origin; QByteArray pin; };
     QList<Endpoint> m_endpoints;
+    // Private authorities were added to the system's: a handshake alone is no public verification.
+    bool m_privateAuthorities{false};
     qsizetype m_preferred = 0;
     qint64 m_height{-1};
     QString m_tip;
