@@ -82,6 +82,18 @@ class WorkConfirmedReportMismatch(WorkConnectionError):
     """The relay returned a confirmation that failed the local report checks."""
 
 
+class WorkConfirmedForAnotherMiner(WorkConfirmedReportMismatch):
+    """The chain settled this request for another miner, with a well-formed confirmation.
+
+    A ticket whose hour has passed goes back to the pool under the same request. When its next
+    holder finishes it, nothing can confirm the first holder's report on this branch any more.
+    """
+
+    def __init__(self, message, *, confirmed=None, head_height=None):
+        super().__init__(message)
+        self.confirmed, self.head_height = confirmed, head_height
+
+
 class WorkAuditPoolUnavailable(WorkConnectionError):
     pass
 
@@ -1029,6 +1041,18 @@ class LightWorkClient:
     @staticmethod
     def _verify_confirmed_report(confirmed, head_height, owner, *,
                                  report_root=None, details_root=None, early_anchor=None):
+        holder = confirmed.get("miner_script") if type(confirmed) is dict else None
+        if type(holder) is str and holder != owner:
+            # Checked by its own anchors, like the miner's own report: only a well-formed
+            # confirmation proves that the ticket was settled for its next holder.
+            try:
+                _script(holder)
+            except (TypeError, ValueError):
+                raise WorkConfirmedReportMismatch("Confirmed Gold report has an invalid owner") from None
+            LightWorkClient._verify_confirmed_report(confirmed, head_height, holder,
+                                                     early_anchor=confirmed.get("challenge_anchor"))
+            raise WorkConfirmedForAnotherMiner("The Gold ticket was settled for another miner",
+                                               confirmed=dict(confirmed), head_height=head_height)
         try:
             if (confirmed["miner_script"] != owner
                     or report_root is not None and confirmed["report_root"] != report_root
