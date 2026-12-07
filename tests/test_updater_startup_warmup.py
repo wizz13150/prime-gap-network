@@ -34,6 +34,7 @@ class StartupWarmupTest(unittest.TestCase):
             }
         state = SimpleNamespace(
             ui_relative="PGN-Horizon.exe", explicit_root=False, minimized=False, data=data, had_core=True,
+            base=Path("fixture/original-code"),
             store=SimpleNamespace(context={"network": "testnet", "genesis_hash": "a" * 64}),
             launch_environment=dict, launch_options=dict,
             ipc=inspect, own_process=lambda *args: owner, record=events.append,

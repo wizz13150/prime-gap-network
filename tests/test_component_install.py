@@ -347,7 +347,7 @@ class LifecycleObservationTests(unittest.TestCase):
   owner=SimpleNamespace(pid=17,executable=Path('cohort/PGN-Horizon.exe'),exited=lambda:False,close=lambda:None)
   life=native.NativeCohortLifecycle.__new__(native.NativeCohortLifecycle)
   life.store=SimpleNamespace(context=dict(network='testnet',genesis_hash='b'*64))
-  life.ui_relative='PGN-Horizon.exe';life.explicit_root=False;life.minimized=False
+  life.ui_relative='PGN-Horizon.exe';life.explicit_root=False;life.minimized=False;life.base=Path('original-code')
   life.data=Path('data');life.had_core=True;life.launch_environment=lambda:{};life.launch_options=lambda:{}
   life.own_process=lambda *args:owner;life.ipc=lifecycle.owned_ipc;events=[];life.record=events.append
   healthy=dict(pgn_update_genesis='b'*64,pgn_update_data_root='data',pgn_core_link_state='ready')

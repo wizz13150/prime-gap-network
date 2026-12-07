@@ -106,7 +106,8 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
             lifecycle=recovery_factory(store)
             return lifecycle(previous,failed)
         try:
-            current=store.recover_previous(restore)
+            native=getattr(recovery_factory,'lifecycle_class',None)
+            current=store.recover_previous(restore,lifecycle_journal=getattr(native,'journal_name',None))
             return dict(schema='PGN_UPDATE_RECOVERY_RESULT_V1',recovery_performed=True,
                 previous_inventory_verified=True,installation_committed=False,current=current)
         finally:

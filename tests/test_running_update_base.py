@@ -81,7 +81,7 @@ class RunningBaseTests(unittest.TestCase):
  def test_component_downgrade_is_rejected_before_ownership_or_mutation(self):
   v=json.loads((self.fresh/'components.json').read_bytes());next(c for c in v['components']if c['id']=='core')['version']='0.9.0';install._write(self.fresh/'components.json',v)
   next(c for c in self.context['installed']if c['id']=='core')['version']='0.9.0';self.refresh_context();before=self.store.current()
-  with self.assertRaisesRegex(ValueError,'downgrade'):self.prepare(lambda p:self.fail('must not adopt downgrade'))
+  with self.assertRaisesRegex(ValueError,'Open your current Horizon installation before applying this update'):self.prepare(lambda p:self.fail('must not adopt downgrade'))
   self.assertEqual(self.store.current(),before)
  def test_inventory_tampering_is_rejected(self):
   (self.fresh/PRIMARY['core']).write_bytes(b'CORRUPT')
@@ -156,7 +156,7 @@ class RunningBaseTests(unittest.TestCase):
   next(c for c in self.context['installed']if c['id']=='core')['version']='1.0.0';self.refresh_context()
   path=self.base/PRIMARY['gpu'];raw=path.read_bytes();path.unlink()
   try:
-   with self.assertRaisesRegex(ValueError,'strictly newer'):
+   with self.assertRaisesRegex(ValueError,'Open a complete newer Horizon package before applying this update'):
     install.CohortStore(self.store.root,self.context,self.context_sha,running_base=self.fresh)
   finally:path.write_bytes(raw)
 
