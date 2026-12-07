@@ -33,10 +33,50 @@ from report_commitment import (MAX_REPORT_BYTES, canonical_bytes, hash_text, sea
 from ticket_intent import planned_report_intent
 
 HANDOFF_HEAD_FRESH_SECONDS = 1.0
+# Local key, never sent: the monotonic moment the issuer gives this ticket back to the pool.
+TICKET_HOUR_ENDS = "_ticket_hour_ends"
 
 
 class WorkerInterrupted(Exception):
     pass
+
+
+class TicketHourOver(WorkServiceUnavailable):
+    """The issuer gave this ticket back to the pool: the next request draws a new one."""
+
+
+def with_ticket_hour(planned):
+    """Turn the issuer's remaining seconds into a local deadline; an older issuer sends none."""
+    left = planned.get("ticket_hour_left") if type(planned) is dict else None
+    if type(left) is not int or not 0 <= left <= 24 * 60 * 60:
+        return planned
+    return {**planned, TICKET_HOUR_ENDS: monotonic() + left}
+
+
+def ticket_hour_over(planned):
+    ends = planned.get(TICKET_HOUR_ENDS)
+    return ends is not None and monotonic() >= ends
+
+
+class _OnDemand:
+    """Ask for the next ticket only when it is needed, so that its hour starts as late as possible."""
+
+    def __init__(self, function, *args):
+        self._function, self._args = function, args
+        self._lock = Lock()
+        self._outcome = None
+
+    def result(self):
+        with self._lock:
+            if self._outcome is None:
+                try:
+                    self._outcome = self._function(*self._args), None
+                except Exception as error:
+                    self._outcome = None, error
+            value, error = self._outcome
+        if error is not None:
+            raise error
+        return value
 
 
 def _wait_to_retry(seconds, stopping):
@@ -64,6 +104,7 @@ class LightTicketCycle:
         self.count_proof_helper, self.verify = count_proof_helper, verify
         self._report_state_lock = Lock()
         self._completed_computations = 0
+        self.ticket_hour_ends = None
 
     def note_completed_computation(self):
         self._completed_computations += 1
@@ -117,7 +158,12 @@ class LightTicketCycle:
             sealed, body = self._retained_report(ticket)
         else:
             self._announce("computing", display_work)
-            computed = run_job(job)
+            # The owned engine runner reads this to stop when the issuer gives the ticket back.
+            self.ticket_hour_ends = assignment.get(TICKET_HOUR_ENDS)
+            try:
+                computed = run_job(job)
+            finally:
+                self.ticket_hour_ends = None
             if on_native_finished is not None:
                 on_native_finished()
             sealed = seal_report(computed, work)
@@ -296,8 +342,9 @@ class LightTicketCycle:
             plan_requirement["route_root"] = self._work_route_root
 
         def observe(number, **observation):
-            return self.client.observe_planned_work(anchor, self.script, number, include_head=True,
-                                                    engine_contract=True, **plan_requirement, **observation)
+            head, planned = self.client.observe_planned_work(anchor, self.script, number, include_head=True,
+                                                             engine_contract=True, **plan_requirement, **observation)
+            return head, with_ticket_hour(planned)
 
         def finish_round(number):
             atomic_bytes(cursor, canonical_bytes({**identity, "round": number + 1}) + b"\n")
@@ -396,7 +443,8 @@ class LightTicketCycle:
                         or epoch_lease_reference(proof) is None):
                     raise WorkServiceUnavailable("Invalid native Work clock for the signed ticket")
                 now = time() if accepted_time is None else accepted_time
-                return len(encoded) <= 8 or int.from_bytes(encoded[:8], "little") <= now
+                return (len(encoded) <= 8 or int.from_bytes(encoded[:8], "little") <= now
+                        or ticket_hour_over(planned))
 
             def run_audits(prepared):
                 for audit in prepared:
@@ -458,7 +506,9 @@ class LightTicketCycle:
                         prepared_audit = prefetch_audits()
                 if stopping():
                     break
-                following = (network.submit(observe, next_round)
+                # The next ticket's hour starts when it is issued: ask for it near the end of this
+                # calculation (prepare_during_search), or after it, not while it starts.
+                following = (_OnDemand(observe, next_round)
                              if round_limit is None or next_round < round_limit else None)
                 if (follow_gold_plan and not self._planned_report_path(assignment["ticket"]).is_file()
                         and expired_lease(assignment)):

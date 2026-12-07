@@ -11,12 +11,12 @@ import sqlite3
 import subprocess
 import sys
 import threading
-from time import sleep
+from time import monotonic, sleep
 from traceback import extract_tb
 
 from compact_audit_worker import CompactAuditHandoff
 from gold_plan_signer import GoldPlanSigner
-from light_ticket_cycle import LightTicketCycle, WorkerInterrupted
+from light_ticket_cycle import LightTicketCycle, TicketHourOver, WorkerInterrupted
 from light_owned_progress import OwnedTicketProgress
 from horizon_gold_proof import proof_builder_for
 from horizon_gold_candidates import retain_gold_candidates
@@ -31,6 +31,35 @@ from ticket_intent import early_ticket_challenge
 
 def program(path):
     return path.with_suffix(".exe") if os.name == "nt" else path
+
+
+def stop_engine(engine):
+    """Stop the engine in the middle of a ticket; the next job starts a fresh one."""
+    try:
+        engine.stdin.close()
+    except OSError:
+        pass
+    engine.terminate()
+    try:
+        engine.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        engine.kill()
+        engine.wait(timeout=5)
+
+
+def wait_for_engine_result(result, engine, command, stopping, hour_ends=None, clock=monotonic):
+    """Wait for a ticket's report. Once the issuer has given the ticket back, the work is lost: stop."""
+    # The engine publishes this file atomically after closing the completed native checkpoint.
+    while not result.is_file():
+        code = engine.poll()
+        if code is not None:
+            if stopping.is_set():
+                raise WorkerInterrupted
+            raise subprocess.CalledProcessError(code, command)
+        if hour_ends is not None and clock() >= hour_ends:
+            stop_engine(engine)
+            raise TicketHourOver("The ticket went back to the pool after its hour. Asking for a new ticket")
+        sleep(0.05)
 
 
 def status(message, **packet):
@@ -254,7 +283,7 @@ def main():
         # The front end already reads live progress from the owned ticket status.
         engine_environment = dict(os.environ, PGN_ENGINE_QUIET_PROGRESS="1")
 
-        def run_jobs(jobs, message, *, ticket=False):
+        def run_jobs(jobs, message, *, ticket=False, hour_ends=None):
             nonlocal engine_pipe
             if not ticket:
                 status(message)
@@ -280,15 +309,12 @@ def main():
                         command_line = json.dumps(job, separators=(",", ":")) + "\n"
                         engine_pipe.stdin.write(command_line.encode("utf-8"))
                         engine_pipe.stdin.flush()
-                        # The engine publishes this file atomically after closing
-                        # the completed native checkpoint.
-                        while not result.is_file():
-                            code = engine_pipe.poll()
-                            if code is not None:
-                                if stopping.is_set():
-                                    raise WorkerInterrupted
-                                raise subprocess.CalledProcessError(code, command)
-                            sleep(0.05)
+                        try:
+                            wait_for_engine_result(result, engine_pipe, command, stopping,
+                                                   hour_ends=hour_ends if ticket else None)
+                        except TicketHourOver:
+                            engine_pipe = None
+                            raise
                 else:
                     with (state / "native-worker.log").open("ab") as output:
                         subprocess.run(command, input=work,
@@ -339,7 +365,8 @@ def main():
                                          on_publication_wait=status,
                                          on_unassigned=lambda reason: status(f"Waiting for a Gold ticket · {reason}"))
                 def compute(job):
-                    return run_jobs((job,), "Light Miner calculating the planned ticket", ticket=True)[0]
+                    return run_jobs((job,), "Light Miner calculating the planned ticket", ticket=True,
+                                    hour_ends=cycle.ticket_hour_ends)[0]
 
                 network = wait_for_work_network(client, stopping) if continuous else client.status()
                 block_only = network.get("archive_free_gold") is True
