@@ -55,6 +55,7 @@ QJsonObject coreOwnershipBinding(const CoreProfile& p,qint64 pid,const QString& 
  if(p.chain!="main"||p.frontend!="qt"||!p.walletName.isEmpty()){owned.insert("schema","pgn-core-owned-2");owned.insert("chain",p.chain);owned.insert("frontend",p.frontend);owned.insert("wallet",p.walletName);}
  if(p.userSelectedDirectory){owned.insert("schema","pgn-core-owned-3");owned.insert("approved_data_directory",QDir::cleanPath(p.approvedDataDirectory));}
  if(p.explicitWalletMode)owned.insert("wallet_disabled",p.walletDisabled);
+ if(!p.walletDirectory.isEmpty())owned.insert("wallet_directory",QDir::cleanPath(p.walletDirectory));
  if(p.p2pLoopbackOnly)owned.insert("p2p_loopback_only",true);
  return owned;
 }
@@ -93,6 +94,9 @@ CoreProfile CoreProfile::fromJson(const QJsonObject& json){
  if(json.contains("wallet_disabled")&&
     (json.value("schema")!="pgn-core-deployment-3"||!json.value("wallet_disabled").isBool()||
      json.value("data_directory_origin")!="user_setup"||json.value("create_wallet")!=false))return p;
+ if(json.contains("wallet_directory")&&
+    (json.value("schema")!="pgn-core-deployment-3"||!json.value("wallet_directory").isString()||
+     !QFileInfo(json.value("wallet_directory").toString()).isAbsolute()))return p;
  if(json.contains("p2p_loopback_only")&&
     (json.value("schema")!="pgn-core-deployment-3"||!json.value("p2p_loopback_only").isBool()))return p;
  const auto walletDisabled=json.value("wallet_disabled").toBool();
@@ -116,6 +120,7 @@ CoreProfile CoreProfile::fromJson(const QJsonObject& json){
   p.walletDisabled=walletDisabled;
   p.explicitWalletMode=json.contains("wallet_disabled");
   p.p2pLoopbackOnly=json.value("p2p_loopback_only").toBool();
+  p.walletDirectory=json.value("wallet_directory").toString();
  }
  for(const auto peer:json.value("peers").toArray())p.peers.append(peer.toString());
  return p;
@@ -156,6 +161,15 @@ QString CoreProfile::validate(const QString& productRoot) const {
  if(canonicalRoot.isEmpty()||ancestor.canonicalFilePath().compare(expectedAncestor,Qt::CaseInsensitive)!=0)
   return "Wallet data ancestor resolves outside this PGN product";
  if(QFileInfo(target).exists()&&!QFileInfo(target).isDir())return "Wallet data target is not a directory";
+ }
+ if(!walletDirectory.isEmpty()){
+  if(!QFileInfo(walletDirectory).isAbsolute())return "The wallet folder must be an absolute path";
+  const auto wallets=QDir::cleanPath(QFileInfo(walletDirectory).absoluteFilePath()),data=QDir::cleanPath(QFileInfo(dataDirectory).absoluteFilePath());
+  const auto inside=[](const QString& a,const QString& b){return a.compare(b,Qt::CaseInsensitive)==0||a.startsWith(b+"/",Qt::CaseInsensitive);};
+  if(inside(wallets,data)||inside(data,wallets))return "The wallet folder must be beside the chain folder, not inside it";
+  const auto application=QFileInfo(productRoot).canonicalFilePath();
+  if(!application.isEmpty()&&inside(wallets,application))return "Keep wallet data outside the Horizon application folder.";
+  if(QFileInfo(wallets).exists()&&!QFileInfo(wallets).isDir())return "The wallet folder is not a directory";
  }
  if(peers.size()>64)return "Explicit peer list exceeds its deployment bound";
  for(const auto& peer:peers)

@@ -33,6 +33,8 @@ public:
  QString serviceWallet()const{return service_;}
  QString dataDirectory()const{return dataDirectory_;}
  QString walletDirectory()const;
+ // Task 82: a profile with its own wallet folder (Core -walletdir).
+ void setWalletDirectory(const QString& directory){walletDirectoryOverride_=directory;}
  QString network()const{return chain_;}
  QJsonArray wallets()const{return wallets_;}
  bool ready()const{return ready_;}
@@ -48,7 +50,7 @@ private:
  void selectVerified(const QString& name,bool save);
  bool begin();
  QString persistDisplay(const QString& name);
- WalletTransport transport_;QString genesis_,chain_,dataDirectory_,service_,display_,stateFile_,message_;
+ WalletTransport transport_;QString genesis_,chain_,dataDirectory_,service_,display_,stateFile_,message_,walletDirectoryOverride_;
  QJsonArray wallets_;bool ready_{},busy_{},selecting_{},displayOperation_{};quint64 epoch_{},displayGeneration_{};std::optional<QString> restore_;
 };
 }
