@@ -19,6 +19,9 @@ export function matchesAtlasActivityAnchor(atlas,activity){
     &&anchor.height===atlas.height;
 }
 
+const STAGES = new Set(['assigned', 'pending_audits', 'audits_assigned', 'audits_passed', 'audit_failed']);
+// Stages are never derived here: Horizon computes each report's stage with the
+// mapping its ticket table uses (ticketStageForReport) and sends it as report_stages.
 export function liveAuditMarkers(atlas, activity) {
  if (!matchesAtlasActivityAnchor(atlas, activity)) return [];
  const represented = new Set((atlas.details ?? []).map(row => row.request));
@@ -30,16 +33,25 @@ export function liveAuditMarkers(atlas, activity) {
   if (!HASH.test(row.request_id) || represented.has(row.request_id) || typeof row.audited !== 'boolean'
       || !position(row.start) || !position(row.end) || BigInt(row.start) >= BigInt(row.end)
       || !Array.isArray(row.jobs)) continue;
-  const assigned = row.jobs.some(job =>
-   (job.state === 'assigned' || job.state === 'committed') && job.expired !== true);
-  const passed = row.audited && row.jobs.length === 2 &&
-   row.jobs.every(job => job.state === 'passed' && job.expired === false);
-  if (row.audited && !passed) continue;
-  markers.push({request:row.request_id, start:row.start, end:row.end,
-   stage:passed ? 'audits_passed' : assigned ? 'audits_assigned' : 'pending_audits'});
+  const stage = atlas.report_stages?.[row.request_id];
+  if (!STAGES.has(stage)) continue;
+  markers.push({request:row.request_id, start:row.start, end:row.end, stage});
   represented.add(row.request_id);
  }
  return markers;
+}
+
+// The ticket table's own stage for each ticket on its page. It is the last word
+// for those tickets, so the rail and the table can never show two stages.
+function applyTableStages(atlas, markers) {
+ for (const row of atlas?.ticket_stages ?? []) {
+  if (!HASH.test(row?.request) || !STAGES.has(row.stage)) continue;
+  const native = markers.get(row.request);
+  if (native) markers.set(row.request, {...native, stage:row.stage});
+  else if (typeof row.start === 'string' && typeof row.end === 'string')
+   markers.set(row.request, {request:row.request, start:row.start, end:row.end, stage:row.stage});
+ }
+ return [...markers.values()];
 }
 
 // Merge presentation leases into the matching native ticket, once per request.
@@ -47,7 +59,7 @@ export function liveAuditMarkers(atlas, activity) {
 // it cannot replace a native verdict or promote that marker to passed.
 export function auditRailMarkers(atlas, activity) {
  const markers = new Map((atlas?.details ?? []).map(row => [row.request, row]));
- if (!matchesAtlasActivityAnchor(atlas, activity)) return [...markers.values()];
+ if (!matchesAtlasActivityAnchor(atlas, activity)) return applyTableStages(atlas, markers);
  for (const live of liveAuditMarkers({...atlas, details:[]}, activity)) {
   const native = markers.get(live.request);
   if (!native) { markers.set(live.request, live); continue; }
@@ -58,7 +70,7 @@ export function auditRailMarkers(atlas, activity) {
  }
  for (const marker of verifiedLandingMarkers(atlas, activity))
   if (!markers.has(marker.request)) markers.set(marker.request, marker);
- return [...markers.values()];
+ return applyTableStages(atlas, markers);
 }
 
 export function verifiedLandingMarkers(atlas,activity){

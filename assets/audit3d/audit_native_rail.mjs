@@ -3,8 +3,8 @@ import {auditRailMarkers,matchesAtlasActivityAnchor} from './audit_activity_mode
 // shares its coordinate space with the articulated scene; no mock table/data.
 const rail=document.querySelector('#atlas-rail'),actor=document.querySelector('#actor'),NS='http://www.w3.org/2000/svg';
 const states=['assigned','pending_audits','audits_assigned','audits_passed','audit_failed'];
-const colors=['#70badb','#e6bd64','#ba9aee','#63dfb3','#f37b7e'];
-const titles=['Assigned','Awaiting audits','Audits assigned','Audits passed','Failed'];
+// Colours come from Horizon's ticket-stage presentation, the one the ticket table uses.
+const stageColor=stage=>atlas?.stage_palette?.find(entry=>entry.stage===stage)?.color??'#99aeb8';
 let atlas=null,jobs=[],previewGeneration=0;
 let verifiedActivity=null,markers=[];
 let movingLayer=null,axisLayer=null,renderedViewport=null,pressed=null,panFrame=0,panSequence=0,pendingMoves=[];
@@ -110,7 +110,7 @@ function redraw(view=atlas&&visualViewport()){
  }
  const radius=clamp(gap*.42,1,3.2);
  const draw=(x,stage,data,attributes)=>{
-  const node=make('ellipse',{cx:x,cy:y(stage),rx:radius,ry:Math.max(radius,2.6),fill:colors[states.indexOf(stage)]??colors[0],...attributes,...data},movingLayer);
+  const node=make('ellipse',{cx:x,cy:y(stage),rx:radius,ry:Math.max(radius,2.6),fill:stageColor(stage),...attributes,...data},movingLayer);
   node.style.cursor='pointer';
  };
  for(const {x,stage,data} of marks.values())draw(x,stage,data,{});

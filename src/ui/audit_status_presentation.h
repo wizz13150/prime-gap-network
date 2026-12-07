@@ -42,29 +42,55 @@ inline QString ticketStageLegendText(){
     return entries.join(" &nbsp; ");
 }
 
-inline AuditStatusPresentation auditReportPresentation(const QJsonObject& report){
-    bool assigned=false,committed=false,unknown=false;
+// THE mapping from an audit report to its ticket stage. The ticket table and
+// the ticket atlas rail (Qt and embedded renderers) both colour a ticket from
+// this key, so the two can never disagree. Empty means "unknown state".
+// Match the native atlas: a passed slot keeps an unqualified report in Checking,
+// while expired assignments return to Pending.
+inline QString ticketStageForReport(const QJsonObject& report){
+    bool assigned=false,unknown=false;
     for(const auto& entry:report.value("jobs").toArray()){
-        const auto state=entry.toObject().value("state").toString();
-        if(state=="failed")return auditStatusPresentation("failed");
-        // Match the native atlas: a passed slot keeps an unqualified report in Checking, while expired assignments return to Pending.
-        assigned|=state=="passed"||(state=="assigned"&&!entry.toObject().value("expired").toBool());committed|=state=="committed";
+        const auto job=entry.toObject();const auto state=job.value("state").toString();
+        if(state=="failed")return "audit_failed";
+        assigned|=state=="passed"||state=="committed"||(state=="assigned"&&!job.value("expired").toBool());
         unknown|=state!="assigned"&&state!="committed"&&state!="passed";
     }
-    if(unknown)return auditStatusPresentation("unknown");
-    if(report.value("audited")==true){auto result=auditStatusPresentation("passed");result.text="Assigned audits passed";return result;}
-    if(committed)return auditStatusPresentation("committed");
-    if(assigned){auto result=auditStatusPresentation("assigned");result.text="Audits assigned";return result;}
-    auto result=auditStatusPresentation("awaiting");result.text="Awaiting audits";return result;
+    if(unknown)return {};
+    if(report.value("audited")==true)return "audits_passed";
+    return assigned?"audits_assigned":"pending_audits";
+}
+// The stage a table row shows. Empty: no stage can be stated (status unavailable).
+inline QString ticketStageForTicket(const QString& summary,const QJsonObject& audit,bool audited,bool submitted){
+    if(!summary.isEmpty()&&summary!="audits_passed")return summary;
+    if(!audit.isEmpty())return ticketStageForReport(audit);
+    if(audited||summary=="audits_passed")return "audits_passed";
+    if(submitted)return {};
+    return "assigned";
+}
+
+inline AuditStatusPresentation auditReportPresentation(const QJsonObject& report){
+    const auto stage=ticketStageForReport(report);
+    bool committed=false;
+    for(const auto& entry:report.value("jobs").toArray())committed|=entry.toObject().value("state")=="committed";
+    AuditStatusPresentation result;
+    if(stage.isEmpty())return auditStatusPresentation("unknown");
+    if(stage=="audit_failed")result=auditStatusPresentation("failed");
+    else if(stage=="audits_passed"){result=auditStatusPresentation("passed");result.text="Assigned audits passed";}
+    else if(committed)result=auditStatusPresentation("committed");
+    else if(stage=="audits_assigned"){result=auditStatusPresentation("assigned");result.text="Audits assigned";}
+    else{result=auditStatusPresentation("awaiting");result.text="Awaiting audits";}
+    result.color=ticketStagePresentation(stage).color;
+    return result;
 }
 
 inline AuditStatusPresentation ticketAuditPresentation(const QString& summary, const QJsonObject& audit,
                                                        bool audited, bool submitted){
-    if(!summary.isEmpty()&&summary!="audits_passed")return ticketStagePresentation(summary);
+    const auto stage=ticketStageForTicket(summary,audit,audited,submitted);
+    if(!summary.isEmpty()&&summary!="audits_passed")return ticketStagePresentation(stage);
     if(!audit.isEmpty())return auditReportPresentation(audit);
-    if(audited||summary=="audits_passed")return auditReportPresentation(QJsonObject{{"audited",true}});
-    if(submitted)return {"Status unavailable","Audit state has not been loaded; no waiting verdict is inferred",QColor("#9aacb4")};
-    return ticketStagePresentation("assigned");
+    if(stage=="audits_passed")return auditReportPresentation(QJsonObject{{"audited",true}});
+    if(stage.isEmpty())return {"Status unavailable","Audit state has not been loaded; no waiting verdict is inferred",QColor("#9aacb4")};
+    return ticketStagePresentation(stage);
 }
 
 inline QIcon auditStatusIcon(const QColor& color){

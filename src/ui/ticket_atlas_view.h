@@ -15,6 +15,9 @@
 #include <QLabel>
 #include <QMenu>
 #include <QCursor>
+#include <QHash>
+#include <QSet>
+#include <algorithm>
 #include <cmath>
 #include <functional>
 
@@ -29,6 +32,14 @@ inline QString ticketAtlasCoordinateLabel(const pgn::wallet::AtlasInteger& posit
     if(position>0&&(position&(position-1))==0)return "2"+atlasSuperscript(boost::multiprecision::msb(position));
     const int significant=std::clamp(int(digits.size()-QString::fromStdString(span.str()).size()+3),5,16);
     return "≈ "+digits.left(1)+"."+digits.mid(1,significant-1)+" × 10"+atlasSuperscript(digits.size()-1);
+}
+// Stage colours and titles for the embedded rail, from the same presentation as
+// the ticket table. The rail carries no palette of its own.
+inline QJsonArray ticketStagePalette(){
+    QJsonArray palette;
+    for(const auto* state:pgn::wallet::AtlasStates){const auto status=ticketStagePresentation(state);
+        palette.append(QJsonObject{{"stage",state},{"color",status.color.name()},{"title",status.text}});}
+    return palette;
 }
 inline QString ticketAtlasNumberLabel(const pgn::wallet::AtlasInteger& coordinate,
         const pgn::wallet::AtlasInteger& origin,const pgn::wallet::AtlasInteger& width){
@@ -52,10 +63,19 @@ private:
     bool startupWarm_{},followActive_{true};
     std::optional<std::pair<Int,Int>> activityBounds_;
     int embeddedPanSequence_{};
+    // The stage each ticket of the current table page shows, by request. The
+    // rail draws these tickets with that stage, whatever its other sources say.
+    QJsonArray tableStages_;QString tableStagesGenesis_;QHash<QString,QString> tableStageOf_;
+    bool tableStagesApply()const{return !tableStages_.isEmpty()&&tableStagesGenesis_==snapshot_.value("genesis").toString();}
+    static size_t stageIndex(const QString& stage){size_t s{};while(s<5&&stage!=pgn::wallet::AtlasStates[s])++s;return s;}
+    QString stageOf(const QJsonObject& item)const{
+        if(tableStagesApply()){const auto found=tableStageOf_.constFind(item.value("request").toString());if(found!=tableStageOf_.cend())return *found;}
+        return item.value("stage").toString();
+    }
     bool readable()const{return startupWarm_||isVisible()||(embedded_&&parentWidget()&&parentWidget()->isVisible());}
     static QColor color(size_t s){return ticketStagePresentation(pgn::wallet::AtlasStates[s]).color;}
     static QString stageTitle(size_t s){return ticketStagePresentation(pgn::wallet::AtlasStates[s]).text;}
-    QVector<size_t> visibleStages()const{QVector<size_t> result;const auto totals=snapshot_.value("totals").toObject();for(size_t s=0;s<5;++s)if(totals.value(pgn::wallet::AtlasStates[s]).toObject().value("tickets").toInteger()>0)result.append(s);if(result.isEmpty())result.append(0);return result;}
+    QVector<size_t> visibleStages()const{QVector<size_t> result;const auto totals=snapshot_.value("totals").toObject();const bool table=tableStagesApply();for(size_t s=0;s<5;++s)if(totals.value(pgn::wallet::AtlasStates[s]).toObject().value("tickets").toInteger()>0||(table&&std::find(tableStageOf_.cbegin(),tableStageOf_.cend(),QString(pgn::wallet::AtlasStates[s]))!=tableStageOf_.cend()))result.append(s);if(result.isEmpty())result.append(0);return result;}
     QRectF plot()const{return {14,4,qreal(std::max(1,width()-28)),qreal(std::max(50,height()-(bitScale_?232:134)))};}
     Int first()const{return first_.isEmpty()?Int(0):Int(first_.toStdString());}
     Int last()const{return last_.isEmpty()?Int(1):Int(last_.toStdString());}
@@ -222,9 +242,10 @@ protected:
             }
             // The first100 details are a bounded response, not a representative
             // sample. Draw whole-schedule bins until all visible details fit.
+            QSet<QString> drawn;
             if(!snapshot_.value("details_truncated").toBool())for(const auto& entry:snapshot_.value("details").toArray()){
                 const auto item=entry.toObject();const Int a=pgn::wallet::atlasInteger(item.value("start")),b=pgn::wallet::atlasInteger(item.value("end"));if(a>=finish||b<=begin)continue;
-                size_t s{};while(s<5&&item.value("stage")!=pgn::wallet::AtlasStates[s])++s;if(s==5)continue;
+                const size_t s=stageIndex(stageOf(item));if(s==5)continue;drawn.insert(item.value("request").toString());
                 const double x1=pixel(std::max(a,begin)),x2=pixel(std::min(b,finish));
                 if(lane[s]<0)continue;
                 if(x2-x1<14||row<26){
@@ -236,6 +257,17 @@ protected:
                 const auto owner=checked&&!checked->isEmpty()?*checked:QString("Unnamed miner");
                 const auto label=box.width()<54?QString{}:"#"+item.value("ticket_number").toString()+(box.width()>150?" · "+owner:QString{});
                 drawRangeTile(p,box,color(s),label,{},std::nullopt,item.value("request")==selected_);hits_.append({box,item});
+            }
+            // Table tickets the native details do not list still show, in the table's stage.
+            if(tableStagesApply())for(const auto& entry:tableStages_){
+                const auto item=entry.toObject();if(drawn.contains(item.value("request").toString()))continue;
+                const Int a=pgn::wallet::atlasInteger(item.value("start")),b=pgn::wallet::atlasInteger(item.value("end"));if(b<=a||a>=finish||b<=begin)continue;
+                const size_t s=stageIndex(item.value("stage").toString());if(s==5||lane[s]<0)continue;
+                const double x1=pixel(std::max(a,begin)),x2=pixel(std::min(b,finish));
+                const QPointF center((x1+x2)/2,area.top()+(lane[s]+.5)*row);const bool chosen=item.value("request")==selected_;
+                p.setPen(QPen(chosen?QColor("#ffffff"):color(s),chosen?2:1));p.setBrush(color(s));const qreal side=std::clamp(x2-x1-1,2.,8.);
+                p.drawRoundedRect(QRectF(center.x()-side/2,center.y()-4,side,8),std::min(2.,side/2),2);
+                hits_.append({QRectF(center.x()-6,area.top()+lane[s]*row,12,row-2),item});
             }
         }
         p.restore();p.setPen(QPen(QColor("#27515d"),1));
@@ -333,6 +365,20 @@ public:
         }
         if(followActive_)fitActiveArea(false);
     }
+    // rows: {request,start,end,ticket_number,stage} of the table page, stage from ticketStageForTicket.
+    void setTableStages(const QJsonArray& rows,const QString& genesis){
+        if(rows==tableStages_&&genesis==tableStagesGenesis_)return;
+        tableStages_=rows;tableStagesGenesis_=genesis;tableStageOf_.clear();
+        for(const auto& entry:rows){const auto row=entry.toObject();tableStageOf_.insert(row.value("request").toString(),row.value("stage").toString());}
+        setProperty("pgn_ticket_atlas_table_stages",rows);update();
+        if(embedded_&&onViewportChanged)onViewportChanged();
+    }
+    // The colour the rail gives this ticket; invalid when the rail does not draw it.
+    QColor ticketColor(const QString& request)const{
+        if(tableStagesApply()){const auto found=tableStageOf_.constFind(request);if(found!=tableStageOf_.cend()){const auto s=stageIndex(*found);return s<5?color(s):QColor{};}}
+        for(const auto& entry:snapshot_.value("details").toArray())if(entry.toObject().value("request")==request){const auto s=stageIndex(entry.toObject().value("stage").toString());return s<5?color(s):QColor{};}
+        return {};
+    }
     void setSelected(QString id,const QJsonObject& ticket={}){selected_=std::move(id);if(!ticket.isEmpty())selectedTicket_=ticket;setProperty("pgn_ticket_atlas_selected",selected_);update();if(embedded_&&onViewportChanged)onViewportChanged();}
     void embed(){embedded_=true;hide();QTimer::singleShot(0,this,[this]{fetch();});}
     void embeddedCommand(const QJsonObject& command){
@@ -371,6 +417,13 @@ public:
         if(startupWarm_&&(!autoFocused_||readFirst_!=first_||readLast_!=last_))return result;
         if(embedded_){auto map=snapshot_;map.insert("start",first_);map.insert("end",last_);map.insert("bit_scale",bitScale_);map.insert("pan_sequence",embeddedPanSequence_);map.insert("selected",selected_);
             if(!selected_.isEmpty()&&selectedTicket_.value("request")==selected_)map.insert("selected_ticket",QJsonObject{{"request",selected_},{"start",selectedTicket_.value("start")},{"end",selectedTicket_.value("end")}});
+            // One stage mapping and one palette for the rail and the table.
+            map.insert("stage_palette",ticketStagePalette());
+            if(tableStagesApply())map.insert("ticket_stages",tableStages_);
+            QJsonObject reportStages;
+            for(const auto& entry:audits){const auto row=entry.toObject();const auto id=row.value("request_id").toString();
+                if(!id.isEmpty()&&row.value("jobs").isArray())reportStages.insert(id,ticketStageForReport(row));}
+            map.insert("report_stages",reportStages);
             result.insert("__atlas",map);}
         auto rows=audits;if(rows.isEmpty()){const auto details=snapshot_.value("details").toArray();for(int i=0;i<4&&!details.isEmpty();++i){auto row=details[std::min(details.size()-1,qsizetype(i)*details.size()/4)].toObject();row.insert("request_id",row.value("request"));rows.append(row);}}
         for(const auto& entry:rows){const auto row=entry.toObject();if(!row.value("start").isString()||!row.value("end").isString())continue;
