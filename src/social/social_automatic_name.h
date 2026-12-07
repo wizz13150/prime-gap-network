@@ -9,10 +9,53 @@ namespace pgn::social {
 class AutomaticPublicName final:public QObject {
  PublicDisplayRpc rpc_;Identity identity_;NameLinkFlow flow_;NameLinkPacketStore store_;
  QElapsedTimer clock_;QString address_,native_,settled_,publicProfileName_;QByteArray saved_;
- bool busy_{},queued_{},nameRequired_{};qint64 nextAttempt_{};quint64 attempt_{};
+ bool busy_{},queued_{},nameRequired_{};qint64 nextAttempt_{},settledUntil_{};quint64 attempt_{};
  void finish(QString state,QString detail={}){
   busy_=false;nextAttempt_=clock_.elapsed()+60000;
   if(changed)changed(std::move(state),std::move(detail));
+ }
+ // A settled association is read again later: a rebuilt chain or a reset
+ // display store forgets it, and the saved name must then be sent again.
+ void settle(QString state){
+  settled_=address_;settledUntil_=clock_.elapsed()+recheckAfterMs;
+  finish(std::move(state));
+ }
+ // The saved consent is reused only while its anchor block is still on the
+ // active chain. After a chain reset Core can never admit it again.
+ void reuseOrReplace(quint64 attempt,QByteArray saved,QJsonObject opening,qint64 tipHeight){
+  NameLinkPacket packet;decodeNameLinkPacket(saved,identity_.genesis,packet);
+  const auto anchor=packet.statement["anchor_hash"].toString();
+  const auto height=packet.statement["anchor_height"].toInteger(-1);
+  const QPointer<AutomaticPublicName> weak(this);
+  // Here the saved name equals the confirmed one: sign it again on the active
+  // chain, after reading once more that the network holds no first certificate.
+  const auto replace=[weak,attempt]{
+   weak->rpc_("getsocialdisplaylinks",{QJsonValue(QJsonArray{weak->identity_.subject})},[weak,attempt](QJsonValue value,QString error){
+    if(!weak||!weak->busy_||weak->attempt_!=attempt)return;
+    const auto root=value.toObject();const auto rows=root["results"].toArray();
+    const auto row=rows.isEmpty()?QJsonObject{}:rows[0].toObject();
+    if(!error.isEmpty()||root["schema"]!="PGN_SOCIAL_CURRENT_DISPLAY_1"||root["genesis"]!=weak->identity_.genesis||rows.size()!=1||
+       row["social_script"]!=weak->identity_.subject||row["complete"]!=true||row["state"]!="unlinked"){
+     weak->finish("unavailable","The saved name consent belongs to a replaced chain; the network state is not settled yet.");return;
+    }
+    weak->saved_.clear();
+    weak->flow_.setIntent({weak->identity_,weak->identity_.subject,weak->native_,"bind",QString(64,'0'),
+                           weak->publicProfileName_.isEmpty()?QJsonObject{}:newNameOpening(weak->publicProfileName_)});
+    weak->flow_.prepare();
+   });
+  };
+  if(height<0||(tipHeight>=0&&height>tipHeight)){replace();return;}
+  rpc_("getblockhash",{height},[weak,attempt,saved,opening,anchor,replace](QJsonValue value,QString error){
+   if(!weak||!weak->busy_||weak->attempt_!=attempt)return;
+   const auto current=value.toString();
+   if(!error.isEmpty()||!QRegularExpression("^[0-9a-f]{64}$").match(current).hasMatch()){
+    weak->finish("unavailable","The network could not check the saved name consent.");return;
+   }
+   if(current!=anchor){replace();return;}
+   weak->saved_=saved;
+   weak->flow_.setIntent({weak->identity_,weak->identity_.subject,weak->native_,"bind",QString(64,'0'),opening});
+   weak->flow_.importPacket(saved);
+  });
  }
  void drive(){
   if(!busy_)return;
@@ -32,7 +75,7 @@ class AutomaticPublicName final:public QObject {
     }
     break;
    case NameLinkPhase::VerifiedLocal:case NameLinkPhase::Included:
-    settled_=address_;finish("active");break;
+    settle("active");break;
    case NameLinkPhase::Blocked:case NameLinkPhase::Uncertain:
     finish("unavailable",flow_.reason());break;
    case NameLinkPhase::Pending:
@@ -59,7 +102,7 @@ class AutomaticPublicName final:public QObject {
    const auto row=rows[0].toObject();
    if(row["social_script"]!=weak->identity_.subject||row["complete"]!=true){weak->finish("unavailable","The current name association is incomplete.");return;}
    if(row["state"]=="linked"||row["state"]=="withdrawn"){
-    weak->settled_=weak->address_;weak->finish(row["state"]=="linked"?QString("existing"):QString("withdrawn"));return;
+    weak->settle(row["state"]=="linked"?QString("existing"):QString("withdrawn"));return;
    }
    if(row["state"]!="unlinked"){weak->finish("unavailable","The existing association is preserved.");return;}
    if(weak->nameRequired_&&weak->publicProfileName_.isEmpty()){
@@ -85,6 +128,7 @@ class AutomaticPublicName final:public QObject {
    }else if(!weak->publicProfileName_.isEmpty()){
     opening=newNameOpening(weak->publicProfileName_);
    }
+   if(!saved.isEmpty()){weak->reuseOrReplace(attempt,saved,opening,root["height"].toInteger(-1));return;}
    weak->saved_=saved;
    weak->flow_.setIntent({weak->identity_,weak->identity_.subject,weak->native_,"bind",QString(64,'0'),std::move(opening)});
    if(saved.isEmpty())weak->flow_.prepare();else weak->flow_.importPacket(saved);
@@ -93,6 +137,8 @@ class AutomaticPublicName final:public QObject {
 public:
  std::function<void(QString,QString)> changed;
  qint64 replaceAfterMs{60000};
+ // How long a name the network shows is trusted before it is read again.
+ qint64 recheckAfterMs{600000};
  AutomaticPublicName(PublicDisplayRpc rpc,NameLinkServices services,Identity identity,QString recovery,QObject* parent=nullptr):
   QObject(parent),rpc_(std::move(rpc)),identity_(std::move(identity)),flow_(std::move(services)),store_(std::move(recovery),identity_){
   clock_.start();flow_.changed=[this]{flowChanged();};
@@ -106,7 +152,8 @@ public:
   flow_.setIntent({});
  }
  void ensure(const QString& configuredAddress){
-  if(configuredAddress.isEmpty()||configuredAddress.size()>160||!identity_.valid()||busy_||settled_==configuredAddress||clock_.elapsed()<nextAttempt_)return;
+  if(configuredAddress.isEmpty()||configuredAddress.size()>160||!identity_.valid()||busy_||
+     clock_.elapsed()<(settled_==configuredAddress?settledUntil_:nextAttempt_))return;
   address_=configuredAddress;busy_=true;const auto attempt=++attempt_;const QPointer<AutomaticPublicName> weak(this);
   if(changed)changed("checking",{});
   rpc_("validateaddress",{address_},[weak,attempt](QJsonValue value,QString error){

@@ -4,6 +4,7 @@
 #include "app/horizon_light_status.h"
 #include "app/horizon_portable_social.h"
 #include "app/horizon_profile_activity.h"
+#include "app/horizon_public_name_log.h"
 #include "social/social_core_service.h"
 #include "social/social_display_resolver.h"
 #include "social/social_leaderboard.h"
@@ -135,6 +136,9 @@ inline void bindLightSocial(ui::SocialView* view, HorizonLightStatus* gateway,
                             done(value.toObject()["signature"].toString(),std::move(error));
                         });
                     },service);
+                binding->diagnostic = [](QString state, QString detail) {
+                    recordPublicNameStatus(QStringLiteral("profile_binding"), state, detail);
+                };
                 const QPointer<ProfileActivityBinding> weak(binding);
                 auto* refresh = new QTimer(binding);
                 refresh->setInterval(5000);
@@ -165,6 +169,7 @@ inline void bindLightSocial(ui::SocialView* view, HorizonLightStatus* gateway,
             auto* publicName = new LightPublicName(names,wallet,std::move(signProfile),service->identity(),
                 QDir(storage).filePath("social/" + genesis + '/' + script + "/public-consent.json.automatic"),service);
             publicName->changed = [owned](QString state,QString error) {
+                recordPublicNameStatus(QStringLiteral("public_name"), state, error);
                 if (!owned) return;
                 owned->setProperty("pgn_social_name_state",state);
                 owned->setProperty("pgn_social_name_error",error);

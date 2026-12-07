@@ -4,6 +4,7 @@
 #include "social/social_display_resolver.h"
 #include "social/social_display_rpc_contract.h"
 
+#include <QElapsedTimer>
 #include <QPointer>
 #include <QRandomGenerator>
 #include <QSettings>
@@ -20,12 +21,19 @@ public:
     ProfileActivityBinding(PortableSocialProfile* profile, social::Identity identity,
                            social::PublicDisplayRpc rpc, SignNative signer, QObject* parent)
         : QObject(parent), profile_(profile), identity_(std::move(identity)),
-          rpc_(std::move(rpc)), signer_(std::move(signer)), slot_(profile->binding()) {}
+          rpc_(std::move(rpc)), signer_(std::move(signer)), slot_(profile->binding()) { clock_.start(); }
+
+    // Receives each new outcome once ("failed", "submitted", "linked"), never a
+    // repetition of the previous one, so a log stays readable.
+    std::function<void(QString, QString)> diagnostic;
+    // How long a binding the network shows is trusted before it is read again:
+    // a rebuilt chain forgets it, and it is then signed again.
+    qint64 recheckAfterMs{600000};
 
     void ensure(const QString& address, const QString& script)
     {
-        if (busy_ || complete_ == script || !current() || !social::displayAddress(QJsonValue(address)) ||
-            !social::displayScript(script)) return;
+        if (busy_ || (complete_ == script && clock_.elapsed() < completeUntil_) || !current() ||
+            !social::displayAddress(QJsonValue(address)) || !social::displayScript(script)) return;
         busy_ = true;
         const QPointer<ProfileActivityBinding> weak(this);
         rpc_("getpgnparticipants", {0, 1, address}, [weak, script](QJsonValue value, QString error) {
@@ -34,7 +42,7 @@ public:
             const auto participants = response["participants"].toArray();
             if (!error.isEmpty() || response["genesis"] != weak->identity_.genesis ||
                 !response["participants"].isArray() || participants.size() > 1) {
-                weak->busy_ = false;
+                weak->fail(error.isEmpty() ? QStringLiteral("The mining identity could not be read.") : error);
                 return;
             }
             const auto row = participants.isEmpty() ? QJsonObject{} : participants[0].toObject();
@@ -43,7 +51,7 @@ public:
                 : row["operator_id"].toString();
             if (!social::hexField(operatorId, 64) ||
                 (!participants.isEmpty() && row["signing_script"] != script)) {
-                weak->busy_ = false;
+                weak->fail(QStringLiteral("The mining identity belongs to another signing key."));
                 return;
             }
             weak->readBinding(script, operatorId);
@@ -55,10 +63,26 @@ private:
     social::Identity identity_;
     social::PublicDisplayRpc rpc_;
     SignNative signer_;
-    QString slot_, complete_;
+    QString slot_, complete_, reported_;
+    QElapsedTimer clock_;
+    qint64 completeUntil_{};
     bool busy_{};
 
     bool current() const { return profile_ && !slot_.isEmpty() && profile_->binding() == slot_; }
+
+    void report(const QString& state, const QString& detail)
+    {
+        const auto outcome = state + '\n' + detail;
+        if (outcome == reported_) return;
+        reported_ = outcome;
+        if (diagnostic) diagnostic(state, detail);
+    }
+
+    void fail(const QString& reason)
+    {
+        busy_ = false;
+        report(QStringLiteral("failed"), reason);
+    }
 
     void readBinding(const QString& script, const QString& operatorId)
     {
@@ -72,7 +96,7 @@ private:
                 row["genesis"] != weak->identity_.genesis || row["operator_id"] != operatorId ||
                 row["permissions_granted"] != false || !social::hexField(anchor, 64) ||
                 height < 0 || height > 2147483647 || row["height"].toDouble() != double(height)) {
-                weak->busy_ = false;
+                weak->fail(error.isEmpty() ? QStringLiteral("The network did not answer the profile binding question.") : error);
                 return;
             }
             const auto state = row["state"].toString();
@@ -84,7 +108,9 @@ private:
                 storage.remove(key);
                 storage.remove(rotation);
                 weak->complete_ = script;
+                weak->completeUntil_ = weak->clock_.elapsed() + weak->recheckAfterMs;
                 weak->busy_ = false;
+                weak->report(QStringLiteral("linked"), {});
                 return;
             }
             // A saved local profile can resume its first binding. A withdrawal
@@ -96,7 +122,7 @@ private:
                 storage.value(rotation).toBool() && social::hexField(head, 64) &&
                 row["profile_script"] != weak->identity_.subject;
             if (state != "unlinked" && !renewing) {
-                weak->busy_ = false;
+                weak->fail("The miner keeps its current association (" + state + ").");
                 return;
             }
             const auto previous = renewing ? head : QString(64, '0');
@@ -125,7 +151,7 @@ private:
                         if (!weak || !weak->current()) return;
                         const auto canonicalAnchor = current.toString();
                         if (!error.isEmpty() || !social::hexField(canonicalAnchor,64)) {
-                            weak->busy_ = false;
+                            weak->fail(error.isEmpty() ? QStringLiteral("The saved binding could not be checked.") : error);
                             return;
                         }
                         if (canonicalAnchor == savedAnchor) weak->submit(saved);
@@ -158,20 +184,29 @@ private:
         const QPointer<ProfileActivityBinding> weak(this);
         signer_(script, social::canonical(certificate), [weak, key, certificate](QString signature, QString error) {
             if (!weak || !weak->current()) return;
-            if (!error.isEmpty() || signature.isEmpty()) { weak->busy_ = false; return; }
+            if (!error.isEmpty() || signature.isEmpty()) {
+                weak->fail(error.isEmpty() ? QStringLiteral("The mining key did not sign the binding.") : error);
+                return;
+            }
             auto consent = certificate;
             consent["operator_proof"] = signature;
             weak->profile_->signBinding(weak->identity_, social::canonical(consent),
                                         [weak, key, consent](QByteArray proof, QString failure) {
                 if (!weak || !weak->current()) return;
-                if (!failure.isEmpty() || proof.isEmpty()) { weak->busy_ = false; return; }
+                if (!failure.isEmpty() || proof.isEmpty()) {
+                    weak->fail(failure.isEmpty() ? QStringLiteral("The profile did not sign the binding.") : failure);
+                    return;
+                }
                 auto finished = consent;
                 finished["social_proof"] = QString::fromLatin1(proof);
                 const auto source = social::canonical(finished);
                 QSettings storage;
                 storage.setValue(key, source);
                 storage.sync();
-                if (storage.status() != QSettings::NoError) { weak->busy_ = false; return; }
+                if (storage.status() != QSettings::NoError) {
+                    weak->fail(QStringLiteral("The signed binding could not be saved on this computer."));
+                    return;
+                }
                 weak->submit(source);
             });
         });
@@ -180,8 +215,18 @@ private:
     void submit(QByteArray source)
     {
         const QPointer<ProfileActivityBinding> weak(this);
-        rpc_("submitsocialdisplaylink", {QString::fromUtf8(source)}, [weak](QJsonValue, QString) {
-            if (weak) weak->busy_ = false;
+        // Core answers "queued" first; the next ensure() reads the binding again.
+        rpc_("submitsocialdisplaylink", {QString::fromUtf8(source)}, [weak](QJsonValue value, QString error) {
+            if (!weak) return;
+            const auto answer = value.toObject();
+            const auto state = answer["state"].toString();
+            if (!error.isEmpty()) weak->fail(error);
+            else if (state == "rejected" || state == "uncertain" || state == "conflict")
+                weak->fail("The network refused the binding (" + state + "): " + answer["reason"].toString());
+            else {
+                weak->busy_ = false;
+                weak->report(QStringLiteral("submitted"), state);
+            }
         });
     }
 };

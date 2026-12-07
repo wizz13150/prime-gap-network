@@ -25,6 +25,8 @@ public:
           identity_(std::move(identity)), recovery_(std::move(recovery)), resolver_(rpc_, identity_, this) {}
 
     std::function<void(QString, QString)> changed;
+    // How long a name the network shows is trusted before it is read again.
+    qint64 recheckAfterMs{600000};
 
     void ensure(const QString& name)
     {
@@ -42,7 +44,12 @@ public:
             const auto native = value.toObject();
             const auto address = native["address"].toString(), script = native["script"].toString();
             if (!error.isEmpty() || !social::displayAddress(QJsonValue(address)) || !social::displayScript(script) ||
-                (!weak->profile_ && script != weak->identity_.subject)) return;
+                (!weak->profile_ && script != weak->identity_.subject)) {
+                if (weak->changed)
+                    weak->changed(QStringLiteral("unavailable"), error.isEmpty()
+                        ? QStringLiteral("The protected mining identity does not match this Social profile.") : error);
+                return;
+            }
             weak->start(address, script);
             weak->ensure(name);
         });
@@ -99,6 +106,7 @@ private:
             });
         };
         automatic_ = new social::AutomaticPublicName(rpc, std::move(services), identity_, recovery_, this);
+        automatic_->recheckAfterMs = recheckAfterMs;
         automatic_->changed = [weak](QString state, QString detail) {
             if (weak && weak->changed) weak->changed(std::move(state), std::move(detail));
         };
