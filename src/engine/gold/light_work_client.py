@@ -132,6 +132,15 @@ class WorkReceiptRejected(WorkConnectionError):
     pass
 
 
+class WorkAuditAnswerRefused(WorkConnectionError):
+    """The relay that leased an audit will never take this answer for it.
+
+    It answered "invalid scope" to the signed answer: it no longer holds the lease (past its
+    hour, or given to another worker), the slot holds another answer, or the report and its
+    seed left the chain. Sending the same answer again cannot change that.
+    """
+
+
 def audit_batch_anchor(job, auditor):
     if "batch_anchor" not in job:
         if job.get("owner") == auditor:
@@ -368,11 +377,13 @@ class LightWorkClient:
                 scope_denied = reply.status == 403 and route in (
                     "/v1/planned-work", "/v1/planned-report", "/v1/owned-work-reserve")
                 receipt_rejected = reply.status == 400 and route == "/v1/compact-receipts-stage"
+                answer_refused = (reply.status == 400 and route == "/v1/compact-audit-reply"
+                                  and "local" not in (payload or {}))
                 if reply.status == 400 and ((route == "/v1/compact-audit-take" and "limit" in (payload or {})
                                               and "worker" not in payload) or
                         (route == "/v1/compact-audit-offer" and (payload or {}).get("job",{}).get("open") is True)):
                     raise WorkAuditPoolUnavailable("Gateway declined the signed compact audit pool request")
-                if reply.status != 200 and not (scope_denied or receipt_rejected):
+                if reply.status != 200 and not (scope_denied or receipt_rejected or answer_refused):
                     raise WorkConnectionError(f"Work service returned HTTP {reply.status}")
                 if (reply.getheader("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
                     raise WorkConnectionError("Unexpected work-service response type")
@@ -394,6 +405,10 @@ class LightWorkClient:
                 if receipt_rejected:
                     if response == {"schema": "PGN_LIGHT_ERROR_V1", "error": "invalid_scope"}:
                         raise WorkReceiptRejected("The gateway declined the compact receipt at this head")
+                    raise WorkConnectionError("Work service returned HTTP 400")
+                if answer_refused:
+                    if response == {"schema": "PGN_LIGHT_ERROR_V1", "error": "invalid_scope"}:
+                        raise WorkAuditAnswerRefused("The relay no longer takes this audit answer")
                     raise WorkConnectionError("Work service returned HTTP 400")
                 if scope_denied:
                     if response == {"schema": "PGN_LIGHT_ERROR_V1", "error": "actor_or_round_not_assigned"}:

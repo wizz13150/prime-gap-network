@@ -17,9 +17,9 @@ from early_gold_count_proof import EarlyGoldCountProof
 from gold_audit_proof import (CountCommitment, EarlyGoldAudit, GoldAudit, GoldReport, MAX_GOLD_SCRIPT_BYTES,
                               receipt_batch, rosette_batch, rosette_claim)
 from horizon_gold_proof import build
-from light_work_client import (LightWorkClient, WorkAuditPoolUnavailable, WorkConfirmedForAnotherMiner,
-                               WorkConfirmedReportMismatch, WorkConnectionError, WorkPlanInactive,
-                               WorkReceiptRejected, WorkServiceUnavailable)
+from light_work_client import (LightWorkClient, WorkAuditAnswerRefused, WorkAuditPoolUnavailable,
+                               WorkConfirmedForAnotherMiner, WorkConfirmedReportMismatch, WorkConnectionError,
+                               WorkPlanInactive, WorkReceiptRejected, WorkServiceUnavailable)
 from merit_policy import minimum_gap_ratio
 from native_audit_partitions import native_audit_counts, prepare_native_audit
 from pgn_session import atomic_bytes
@@ -34,6 +34,14 @@ SUPERSEDED_ARCHIVE_DEPTH = 6
 # A confirmation that fails the local checks is retried after 2 s, then twice as late at each
 # failure on the same head, up to this bound. A new head is always checked at once.
 CONFIRMATION_RETRY_LIMIT = 300.0
+# An audit answer its relay did not take is tried again about 2 s later, then twice as late at
+# each failure, up to one minute, each wait shortened by up to a quarter at random so that
+# retained answers do not all retry together. A new lease is a new file and starts at 2 s.
+ANSWER_RETRY_FIRST = 2.0
+ANSWER_RETRY_LIMIT = 60.0
+ANSWER_WAITING = "Gold audit answer retained. Waiting to retry delivery."
+ANSWER_EXPIRED = "Gold audit answer expired before delivery. Answer set aside."
+ANSWER_REFUSED = "Gold audit answer no longer taken by its relay. Answer set aside."
 
 
 def compact_report_path(root, request):
@@ -99,6 +107,7 @@ class CompactAuditHandoff:
         self._settled_conflicts = (None, set())
         self._confirmation_retries = OrderedDict()
         self._set_aside_announced = OrderedDict()
+        self._answer_retries = {}  # retained answer file -> (failures, monotonic time of the next try)
         self._served_local_slots = deque(maxlen=2 * MAX_PENDING_REPORTS)
         # Requests from the ticket loop for a relay lookup now (request_lookup).
         self._lookup_lock = Lock()
@@ -1003,25 +1012,60 @@ class CompactAuditHandoff:
         if submit is None:
             self._deliver_remote(path, retained)
         else:
-            submit(lambda: self._deliver_remote(path, retained))
+            submit(lambda: self._retry_remote(path, retained))
 
     def replay_pending_replies(self, stopping):
+        """Try again each retained answer whose wait is over (called every 2 s by the ticket loop)."""
         for path in (self.cycle.outbox.root / "compact-audit-answers").glob("*-*.json"):
             if stopping():
                 return
-            try:
-                retained = read_state(path)
-                self._deliver_remote(path, retained)
-            except FileNotFoundError:
+            with self._files:
+                retry = self._answer_retries.get(path)
+            if retry is not None and monotonic() < retry[1]:
                 continue
-            except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError):
-                self.status("Gold audit answer retained. Waiting to retry delivery.")
+            self._retry_remote(path)
+        with self._files:
+            for path in [path for path in self._answer_retries if not path.exists()]:
+                del self._answer_retries[path]
+
+    def _retry_remote(self, path, retained=None):
+        """Deliver one retained answer; after a failure, wait longer before the next try.
+
+        The relay that leased the audit is the only one that can take its answer: each relay
+        keeps its own lease database, and another relay refuses a lease it never gave.
+        """
+        try:
+            self._deliver_remote(path, read_state(path) if retained is None else retained)
+        except FileNotFoundError:
+            return
+        except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError):
+            with self._files:
+                failures = self._answer_retries.get(path, (0, 0.0))[0] + 1
+                delay = min(ANSWER_RETRY_LIMIT, ANSWER_RETRY_FIRST * 2 ** min(failures - 1, 16))
+                self._answer_retries[path] = (failures, monotonic() + delay * uniform(0.75, 1.0))
+            if failures == 1:
+                self.status(ANSWER_WAITING)  # once per answer, not at every try
+
+    def _set_answer_aside(self, path, retained, reason):
+        """Move an answer that no relay will take out of the delivery folder, never deleting it.
+
+        Like a report settled for another miner, the file only changes name: ".<reason>" after
+        ".json", so the miner and its inventory (audits_to_deliver) no longer count it.
+        """
+        archived = path.with_name(f"{path.name}.{reason}")
+        with self._files:
+            if not path.is_file() or read_state(path) != retained:
+                return
+            try:
+                atomic_bytes(archived, canonical_bytes(retained) + b"\n", replace=False)
+            except FileExistsError:
+                if read_state(archived) != retained:
+                    raise OSError("Another answer was already set aside under this name")
+            path.unlink()  # A busy file keeps its wait and is set aside at its next try.
+            self._answer_retries.pop(path, None)
+        self.status(ANSWER_EXPIRED if reason.startswith("expired") else ANSWER_REFUSED)
 
     def _deliver_remote(self, path, retained):
-        if (retained["genesis"], retained["actor"]) != (self.client.genesis, self.cycle.script):
-            return
-        if time() >= retained["expires_at"]:
-            return
         payload = retained["payload"]
         identity, lease = hash_text(payload["id"]), hash_text(payload["lease"])
         if path.name != f"{identity}-{lease}.json":
@@ -1031,28 +1075,46 @@ class CompactAuditHandoff:
             if path in self._reply_in_flight or not path.is_file() or read_state(path) != retained:
                 return
             self._reply_in_flight.add(path)
+        aside = None
         try:
-            if "signature" not in payload:
-                signature = self.cycle.sign(dialogue_challenge(self.client.genesis, retained["seed"],
-                                                              self.cycle.script, "reply", payload))
-                payload = dict(payload, signature=signature)
-                retained = dict(retained, payload=payload)
-                with self._files:
-                    atomic_bytes(path, canonical_bytes(retained) + b"\n")
-            status = self.client.status(gateway=gateway)
-            if not status["ready"]:
-                raise WorkServiceUnavailable("The issuing audit gateway is not ready")
             if time() >= retained["expires_at"]:
+                # Past its lease no relay takes it, whichever miner or testnet it was for.
+                aside = f"expired-{retained['expires_at']}"
+            elif (retained["genesis"], retained["actor"]) != (self.client.genesis, self.cycle.script):
                 return
-            observed = self.client.exchange_compact_audit(status["head_hash"], "reply", payload, gateway=gateway)
-            if observed.get("id") != identity or observed.get("staged") is not True:
-                raise WorkConnectionError("Compact audit answer acknowledgement differs")
-            with self._files:
-                if path.is_file() and read_state(path) == retained:
-                    path.unlink()
+            else:
+                if "signature" not in payload:
+                    signature = self.cycle.sign(dialogue_challenge(self.client.genesis, retained["seed"],
+                                                                  self.cycle.script, "reply", payload))
+                    payload = dict(payload, signature=signature)
+                    retained = dict(retained, payload=payload)
+                    with self._files:
+                        atomic_bytes(path, canonical_bytes(retained) + b"\n")
+                status = self.client.status(gateway=gateway)
+                if not status["ready"]:
+                    raise WorkServiceUnavailable("The issuing audit gateway is not ready")
+                if time() >= retained["expires_at"]:
+                    aside = f"expired-{retained['expires_at']}"
+                else:
+                    try:
+                        observed = self.client.exchange_compact_audit(status["head_hash"], "reply", payload,
+                                                                      gateway=gateway)
+                    except WorkAuditAnswerRefused:
+                        # The height, not the hash: the file name is already 133 characters long.
+                        aside = f"refused-{int(status['head_height'])}"
+                    else:
+                        if observed.get("id") != identity or observed.get("staged") is not True:
+                            raise WorkConnectionError("Compact audit answer acknowledgement differs")
+                        with self._files:
+                            self._answer_retries.pop(path, None)
+                            if path.is_file() and read_state(path) == retained:
+                                path.unlink()
         finally:
             with self._files:
                 self._reply_in_flight.remove(path)
+        if aside is not None:
+            self._set_answer_aside(path, retained, aside)
+            return
         self.status("Gold audit answer delivered")
 
     def _share(self,head,request,entry):
