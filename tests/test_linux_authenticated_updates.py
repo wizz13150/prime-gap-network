@@ -2,7 +2,7 @@
 from pathlib import Path
 import json,sys,unittest
 P=Path(__file__).resolve().parents[1]
-sys.path[:0]=[str(P/'tools'),str(P/'src/update')]
+sys.path[:0]=[str(P/'tools'),str(P/'src/update'),str(P/'tests')]
 import test_authenticated_updates as signed
 import stage_component_bundle as stage
 from tuf.api.exceptions import LengthOrHashMismatchError,DownloadLengthMismatchError

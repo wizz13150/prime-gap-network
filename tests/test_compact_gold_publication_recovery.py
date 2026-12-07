@@ -21,11 +21,13 @@ from light_work_client import LightWorkClient, WorkConnectionError, WorkHeadChan
 from report_commitment import canonical_bytes, digest, seal_report
 
 
+def ticket_cycle(root, client):
+    """Build the cycle through its real constructor, so that it has every attribute today's class needs."""
+    return LightTicketCycle(client, actor="owner", actor_script="owner", sign=None, state=root)
+
+
 def write_planned_report(outbox, work, computed, barrier, results):
-    worker = LightTicketCycle.__new__(LightTicketCycle)
-    worker.outbox = SimpleNamespace(root=outbox)
-    worker.client = SimpleNamespace(genesis=work["genesis"])
-    worker.observe = None
+    worker = ticket_cycle(outbox, SimpleNamespace(genesis=work["genesis"]))
     body = computed["body"]
     job = dict(start=body["start"], end=body["end"],
                threshold_policy={"sha256": body["policy_sha256"]})
@@ -62,12 +64,8 @@ class CompactGoldRecovery(unittest.TestCase):
                            request_id=work["request_id"], ticket=work["ticket"],
                            report_root=self.signed["report_root"], commitment="bb" * 32,
                            proof="cc", height=42)
-        self.cycle = LightTicketCycle.__new__(LightTicketCycle)
-        self.cycle.outbox = SimpleNamespace(root=outbox)
-        self.cycle.script = "owner"
-        self.cycle.observe = None
         self.submit = Mock(return_value={"accepted": True})
-        self.cycle.client = SimpleNamespace(genesis=work["genesis"], submit_planned_gold=self.submit)
+        self.cycle = ticket_cycle(outbox, SimpleNamespace(genesis=work["genesis"], submit_planned_gold=self.submit))
 
     def test_resume_uses_signed_snapshot_and_preserves_other_report(self):
         self.pending.write_bytes(canonical_bytes(dict(self.intent, sealed_report=self.signed)))
@@ -239,9 +237,13 @@ class CompactGoldRecovery(unittest.TestCase):
         self.cycle.compute_planned = Mock(side_effect=[
             (first, self.replacement["report_root"]), (second, sealed["report_root"]),
         ])
+        # The owned compact report exists on disk, as _owned_compact_report leaves it: staging
+        # records its parent there under the report state lock.
+        owned_state = self.current.with_name("audit.json")
+        owned_state.write_bytes(canonical_bytes({}) + b"\n")
         self.cycle._owned_compact_report = Mock(side_effect=[
             (SimpleNamespace(challenge=Mock(), request=work["request_id"], owner=self.cycle.script),
-             self.current.with_name("audit.json"), {})
+             owned_state, {})
             for work in (first, second)
         ])
         self.cycle.client.stage_compact_report = Mock(side_effect=[
@@ -254,6 +256,7 @@ class CompactGoldRecovery(unittest.TestCase):
         cursor = self.cycle.outbox.root / "planned-work-cursor.json"
         self.assertEqual(json.loads(cursor.read_bytes())["round"], 25)
         self.assertEqual(self.cycle.compute_planned.call_args_list[-1].args[0]["request_id"], next_request)
+        self.assertEqual(json.loads(owned_state.read_bytes())["staged_parent"], parent)
         self.submit.assert_not_called()
 
 

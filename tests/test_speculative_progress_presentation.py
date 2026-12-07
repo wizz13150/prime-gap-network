@@ -2,11 +2,15 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import sys
 import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "src/engine/runtime_host"), str(ROOT / "src/protocol")]
 
 from horizon_engine_host import ticket_configuration
 from horizon_gpu_queue import GpuJob

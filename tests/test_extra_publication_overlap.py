@@ -248,7 +248,9 @@ class OverlapTests(unittest.TestCase):
             event_order=dict(gpu_start_ns=h.times['gpu_start'],blocked_observation_ns=observed,publication_confirmed_ns=h.times['publication_confirmed'],promoted_observation_ns=time.monotonic_ns()),
             while_blocked=dict(cycle_stage='prepared',report_sends=0,preseal_entries=0,outbox_entries=0,cpu_execute_calls=0,cpu_grant=None,native_receipt_unchanged=True,source_compaction_refused=True),
             after_confirmation=dict(cycle_stage=h.flow.cycles.snapshot(h.w['request_id'])['stage'],compute_calls=h.compute_calls,preseal_entries=len(h.flow.preseal.entries())))
-        (HERE/'TEMPORAL-WITNESS.json').write_text(json.dumps(receipt,indent=2)+'\n',encoding='utf8')
+        # The witness file is written on request only, so that ctest never writes into the source tree.
+        witness=os.environ.get('PGN_OVERLAP_WITNESS')
+        if witness:Path(witness).write_text(json.dumps(receipt,indent=2)+'\n',encoding='utf8')
     def test_rejection_retains_same_seal_and_retry_promotes_without_recompute(self):
         h=Harness(self);h.publish(reject=True);h.start();wait_for(h.computed.is_set);h.release_publish.set();h.publisher.join(2)
         self.assertTrue(h.publish_errors);h.assert_blocked();seal=h.lane.answers.recover_seal(f'{REQUEST}-0-0',h.audit,require_durable=True)

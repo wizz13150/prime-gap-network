@@ -40,6 +40,10 @@ ASSIGNMENT_CHECK_SECONDS = 60.0
 RETRY_CEILING_SECONDS = 15.0
 # Local key, never sent: the monotonic moment the issuer gives this ticket back to the pool.
 TICKET_HOUR_ENDS = "_ticket_hour_ends"
+# Before a ticket starts, the relays are asked for audits (see run_prepared_audits). At most one
+# such request every 5 s, and a ticket never waits more than 20 s after the request for the answer.
+AUDIT_LOOKUP_INTERVAL_SECONDS = 5.0
+AUDIT_LOOKUP_WAIT_SECONDS = 20.0
 
 
 class WorkerInterrupted(Exception):
@@ -415,6 +419,8 @@ class LightTicketCycle:
             lifetime.callback(audit_cancelled.set)
             pending = deque()
             prepared_audit = None
+            # Relay lookup asked for by the progress thread near the end of the current search.
+            early_lookup = None
             if stopping():
                 return
             observation = {}
@@ -475,25 +481,30 @@ class LightTicketCycle:
                     else:
                         audit_handoff.compute(audit, submit=submit_audit)
 
+            def lookup_for_this_ticket():
+                """The relay lookup this ticket must hear back from before it starts, or None."""
+                nonlocal early_lookup
+                request, early_lookup = early_lookup, None
+                if request is not None and monotonic() - request.asked_at <= AUDIT_LOOKUP_WAIT_SECONDS:
+                    # Asked near the end of the previous search: usually answered already.
+                    return request
+                return audit_handoff.request_lookup(min_interval=AUDIT_LOOKUP_INTERVAL_SECONDS)
+
             def run_prepared_audits():
                 nonlocal prepared_audit
                 if follow_gold_plan and not stopping():
-                    # A ticket never starts on a guess: ask the relays for its audits now, even just after
-                    # a restart, instead of relying on a background lookup that may be asleep.
-                    from time import monotonic, sleep
-                    cells = dict(zip(prefetch_audits.__code__.co_freevars, prefetch_audits.__closure__))
-                    lookup = vars(cells["audit_handoff"].cell_contents)
-                    asked = monotonic()
-                    if asked - lookup.get("_audit_asked", asked - 60.0) >= 5.0:
-                        lookup["_audit_asked"] = asked
+                    # A ticket never starts on a guess: the background lookup backs off up to a
+                    # minute, so the relays are asked again before each ticket, even just after a
+                    # restart. An audit they hold then runs before this ticket, not after it.
+                    request = lookup_for_this_ticket()
+                    if request is not None:
                         if prepared_audit is None:
                             prepared_audit = prefetch_audits()
-                        if not prepared_audit.done():
-                            empty = lookup.get("_audit_empty_looks", 0)
-                            lookup["_audit_wanted"] = True
-                            while not (prepared_audit.done() or lookup.get("_audit_empty_looks", 0) > empty
-                                       or stopping() or monotonic() - asked > 20.0):
-                                sleep(0.05)
+                        # A lookup that finds audits completes the future instead of `finished`.
+                        prepared_audit.add_done_callback(lambda _: request.finished.set())
+                        deadline = request.asked_at + AUDIT_LOOKUP_WAIT_SECONDS
+                        while not request.finished.wait(0.05) and not stopping() and monotonic() < deadline:
+                            pass
                 if prepared_audit is None or not prepared_audit.done():
                     return
                 prepared = prepared_audit.result()
@@ -539,6 +550,7 @@ class LightTicketCycle:
                 final_validation = []
 
                 def schedule_next():
+                    nonlocal early_lookup
                     if next_preparation or stopping():
                         return
 
@@ -547,6 +559,9 @@ class LightTicketCycle:
                         return refresh_assignment(head, planned, number)
 
                     next_preparation.append(network.submit(prepare_next, following, next_round))
+                    # Ask the relays for the next ticket's audits now too, while the GPU still
+                    # searches, so that the answer is in when the next ticket is ready.
+                    early_lookup = audit_handoff.request_lookup()
 
                 def start_closing_check(*, early=False):
                     if not next_preparation or final_validation or stopping():

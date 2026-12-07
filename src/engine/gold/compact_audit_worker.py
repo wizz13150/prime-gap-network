@@ -9,7 +9,8 @@ import json
 from random import uniform
 from secrets import token_hex
 from subprocess import SubprocessError
-from time import monotonic, sleep, time
+from threading import Event, Lock
+from time import monotonic, time
 
 from compact_audit_dialogue import MAX_PENDING_REPORTS, audit_draw_key, dialogue_challenge, job_id
 from early_gold_count_proof import EarlyGoldCountProof
@@ -67,6 +68,18 @@ class LocalCompactAudit:
     lease_scope: tuple | None = None
 
 
+class AuditLookupRequest:
+    """One request, from the ticket loop, that the relays be asked for audits now.
+
+    `finished` is set when a relay lookup that ends after `asked_at` has found no audit.
+    A lookup that finds audits ends `prepare_audits` instead: the caller sees its future complete.
+    """
+
+    def __init__(self, asked_at):
+        self.asked_at = asked_at
+        self.finished = Event()
+
+
 class CompactAuditHandoff:
     def __init__(self, cycle, run_jobs, verify, status, observe=None, *, auditors=(), rosette_builder=None,
                  worker_device=""):
@@ -87,6 +100,43 @@ class CompactAuditHandoff:
         self._confirmation_retries = OrderedDict()
         self._set_aside_announced = OrderedDict()
         self._served_local_slots = deque(maxlen=2 * MAX_PENDING_REPORTS)
+        # Requests from the ticket loop for a relay lookup now (request_lookup).
+        self._lookup_lock = Lock()
+        self._lookup_wake = Event()
+        self._lookup_waiting = []
+        self._lookup_asked_at = None
+
+    def request_lookup(self, *, min_interval=0.0):
+        """Ask the background relay lookup (prepare_audits) to look again now, out of its back-off.
+
+        Returns an AuditLookupRequest, or None when the previous request is less than
+        `min_interval` seconds old, so that a waiting loop does not ask the relays continuously.
+        Thread-safe: the ticket loop calls it from its own thread and from the progress thread.
+        """
+        with self._lookup_lock:
+            now = monotonic()
+            if self._lookup_asked_at is not None and now - self._lookup_asked_at < min_interval:
+                return None
+            self._lookup_asked_at = now
+            request = AuditLookupRequest(now)
+            self._lookup_waiting.append(request)
+            self._lookup_wake.set()
+            return request
+
+    def _lookup_found_nothing(self):
+        with self._lookup_lock:
+            waiting, self._lookup_waiting = self._lookup_waiting, []
+        for request in waiting:
+            request.finished.set()
+
+    def _sleep_until_requested(self, seconds, cancelled):
+        """Back off between two empty lookups; a request_lookup ends the wait at once."""
+        while seconds > 0 and not cancelled():
+            interval = min(0.25, seconds)
+            if self._lookup_wake.wait(interval):
+                self._lookup_wake.clear()
+                return
+            seconds -= interval
 
     def _active(self):
         for path in sorted((self.cycle.outbox.root / "compact-audits").glob("*.json")):
@@ -429,15 +479,12 @@ class CompactAuditHandoff:
                     available[key] = replace(local[key], lease_scope=scope)
                     offered.append(slot)
                 # A retry on the same relay returns the same worker's leases.
-                client._pending_audit_gateway = gateway
-                batch = self._take_many(head, limit - len(grants), available, slots=offered)
+                batch = self._take_many(head, limit - len(grants), available, slots=offered, gateway=gateway)
             except WorkServiceUnavailable:
                 continue
             except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError):
                 attention = True
                 continue
-            finally:
-                client._pending_audit_gateway = None
             fresh = [(grant.audit.report if isinstance(grant, RemoteCompactAudit) else grant.report[2], grant)
                      for grant in batch]
             grants.extend(grant for report, grant in fresh if report.request not in reserved)
@@ -472,15 +519,10 @@ class CompactAuditHandoff:
                     warned = True
             if prepared:
                 return tuple(prepared)
-            lookup = vars(self)
-            lookup["_audit_empty_looks"] = lookup.get("_audit_empty_looks", 0) + 1
+            self._lookup_found_nothing()
             remaining = idle * uniform(0.85,1.15)
             idle = min(60.0,idle*2)
-            # The next ticket is about to start: look again at once.
-            while remaining > 0 and not cancelled() and not lookup.pop("_audit_wanted", False):
-                interval = min(0.25,remaining)
-                sleep(interval)
-                remaining -= interval
+            self._sleep_until_requested(remaining, cancelled)
         return ()
 
     def compute(self, planned, *, submit=None):
@@ -858,13 +900,14 @@ class CompactAuditHandoff:
                                        start=computed["start"], end=computed["end"], early=early)
             yield dict(scopes[request],slot=slot)
 
-    def _take_many(self,head,limit,local,*,slots=None):
+    def _take_many(self,head,limit,local,*,slots=None,gateway=None):
+        """Take up to `limit` audits from one relay: `gateway`, or the preferred one when None."""
         actor,chain = self.cycle.script,self.client.genesis
         if slots is None:
             slots = list(self._retained_slots(local))
         lookup = {"actor":actor,"limit":limit,"local":slots,"worker":self._lease_worker()}
-        gateway, paired = self.client.compact_audit_take_target()
-        head = self.client.compact_audit_retry_head(head)
+        gateway, paired = self.client.compact_audit_take_target(gateway)
+        head = self.client.compact_audit_retry_head(head, gateway)
         if paired:
             lookup["paired"] = True
         signature = self.cycle.sign(dialogue_challenge(chain,head,actor,"take",lookup))
@@ -905,7 +948,6 @@ class CompactAuditHandoff:
             if any(key != scope and key[0] == scope[0] for key in groups):
                 raise WorkConnectionError("The catch-up audit must cover another report")
             grants = tuple(sorted(pair,key=lambda grant:grant.slot)) + catchup
-        self.client.confirm_compact_audit_take()
         return grants
 
     def _decode_audit_assignment(self, assignment, gateway):

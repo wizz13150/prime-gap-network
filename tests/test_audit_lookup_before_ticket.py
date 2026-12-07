@@ -1,0 +1,188 @@
+"""Before a ticket search, the miner asks the relays for audits; the GPU does not sit idle for it.
+
+A ticket never starts on a stale "no audit": the background audit lookup backs off up to a minute,
+so the ticket loop asks the relays again before each ticket. That relay round trip used to run
+while the GPU waited (up to 20 s). The lookup is now asked for near the end of the previous search,
+together with the next ticket, so its answer is in when the ticket is ready.
+
+Run against another copy of the engine: PGN_GOLD_SOURCE=<folder> python test_audit_lookup_before_ticket.py
+"""
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import sys
+import tempfile
+from threading import Event, Lock, Thread, Timer
+from time import monotonic, sleep
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+SOURCE = Path(os.environ.get("PGN_GOLD_SOURCE") or Path(__file__).resolve().parents[1] / "src/engine/gold")
+sys.path[:0] = [str(SOURCE), str(SOURCE.parents[1] / "protocol"), str(SOURCE.parent / "runtime_host")]
+
+import compact_audit_worker  # noqa: E402
+from compact_audit_worker import CompactAuditHandoff  # noqa: E402
+import light_ticket_cycle as cycle  # noqa: E402
+import light_work_client as client  # noqa: E402
+
+GENESIS = client.PRIVATE_FRESH_GOLD_GENESIS
+ANCHOR, HEAD = GENESIS, "a" * 64
+ACTOR = "5120" + "1" * 64
+# One relay lookup. Production relays answer in 0.1 s to 20 s.
+LOOK = 1.0
+# Longer than the 5 s between two forced lookups, so that the throttle does not hide the wait.
+SEARCH = 5.5
+# The progress hook prepares the next ticket this long before the search ends (12 s in production).
+LEAD = 2.0
+
+
+class Miner:
+    """Two tickets on a real ticket loop and a real audit handoff; only the network and the GPU are fakes."""
+
+    def __init__(self, folder, *, audit_from=None, progress=True):
+        self.events, self.looks, self.lock = [], [], Lock()
+        self.audit_from, self.audit_given = audit_from, False
+        self.done = Event()
+        work = mock.Mock(genesis=GENESIS)
+        work.observe_planned_work = lambda anchor, script, number, **ignored: (
+            HEAD, {"ticket": f"{number}" * 64, "number": number})
+        work.status = lambda *args, **kwargs: {"ready": True, "ticket_plan": {"anchor": ANCHOR}, "head_hash": HEAD}
+        work.confirm_work_head = lambda head: True
+        self.miner = cycle.LightTicketCycle(work, actor="actor", actor_script=ACTOR, sign=None, state=Path(folder))
+        self.miner._ready_head = lambda: HEAD
+        self.miner._planned_report_path = lambda ticket: mock.Mock(is_file=lambda: True)
+        self.miner.compute_planned = self.search
+        self.handoff = CompactAuditHandoff(self.miner, None, None, lambda message: None)
+        self.handoff.prepare_gold_candidates = self.look
+        self.handoff.take_gold_batch = self.take
+        self.handoff.replay_pending_replies = lambda stopping: None
+        self.handoff.compute = lambda audit, submit=None: self.note("audit")
+        self.progress = self.prepare_before_end if progress else None
+
+    def note(self, what):
+        with self.lock:
+            self.events.append((what, monotonic()))
+
+    def at(self, what):
+        return next(moment for name, moment in self.events if name == what)
+
+    def order(self, what):
+        # The Windows clock ticks every 15.6 ms: compare the order of events, not their times.
+        return next(index for index, (name, _) in enumerate(self.events) if name == what)
+
+    def look(self, cancelled, *, expected_head=None):
+        started = monotonic()
+        sleep(LOOK)
+        self.looks.append((started, monotonic()))
+        return None
+
+    def take(self, cancelled, limit, prepared, *, expected_head=None):
+        started = self.looks[-1][0]
+        if self.audit_from is not None and not self.audit_given and started >= self.audit_from():
+            self.audit_given = True
+            return (SimpleNamespace(expires_at=None),)
+        return ()
+
+    def search(self, assignment, run_job, on_native_finished=None):
+        self.note(f"search {assignment['number']}")
+        sleep(SEARCH)
+        self.note(f"ready {assignment['number'] + 1}")
+        return assignment, "root"
+
+    @contextmanager
+    def prepare_before_end(self, prepare, check):
+        timer = Timer(SEARCH - LEAD, prepare)
+        timer.start()
+        try:
+            yield
+        finally:
+            timer.cancel()
+
+    def publish(self, anchor, number, work, root, announce=True):
+        if number == 1:
+            self.done.set()
+
+    def run(self):
+        self.miner.stream_planned(ANCHOR, 0, None, self.done.is_set, audit_handoff=self.handoff,
+                                  publish_report=self.publish, follow_gold_plan=True, round_limit=2,
+                                  prepare_during_search=self.progress)
+        return self
+
+
+class TicketStartsAtOnce(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as folder:
+            cls.miner = Miner(folder).run()
+
+    def test_no_audit_pending_search_starts_when_the_ticket_is_ready(self):
+        # Measured on 7 December with a 1 s relay lookup: 1.27 s before this change, under 0.02 s after.
+        idle = self.miner.at("search 1") - self.miner.at("ready 1")
+        print(f"\nGPU idle between ticket ready and search start, no audit pending: {idle:.3f} s")
+        self.assertLess(idle, 0.3, "the GPU waited for a relay lookup that could run during the search")
+
+    def test_first_ticket_still_waits_for_a_fresh_lookup(self):
+        # Nothing could be asked during an earlier search: the first ticket waits for one look.
+        self.assertGreaterEqual(self.miner.at("search 0"), self.miner.looks[0][1])
+
+    def test_second_ticket_had_a_lookup_during_its_wait(self):
+        # The look asked for near the end of the first search ended before the second search started.
+        asked = self.miner.at("ready 1") - LEAD - 0.1
+        self.assertTrue(any(asked <= end <= self.miner.at("search 1") for _, end in self.miner.looks))
+
+
+class AuditBeforeTicket(unittest.TestCase):
+
+    def test_lookup_without_progress_hook_is_still_waited_for(self):
+        # Without a progress hook nothing can be asked before the ticket is ready: keep the old guarantee.
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Miner(folder, progress=False).run()
+        ready = miner.at("ready 1")
+        self.assertTrue(any(ready <= end <= miner.at("search 1") for _, end in miner.looks),
+                        "the second ticket started without a relay lookup")
+
+    def test_audit_offered_during_the_search_runs_before_the_next_ticket(self):
+        with tempfile.TemporaryDirectory() as folder:
+            box = {}
+            miner = Miner(folder, audit_from=lambda: box["from"])
+            box["from"] = float("inf")
+            original = miner.search
+
+            def search(assignment, run_job, on_native_finished=None):
+                if assignment["number"] == 0:
+                    # An audit appears at the relays after the background lookup went back to sleep.
+                    box["from"] = monotonic() + 3.0
+                return original(assignment, run_job, on_native_finished)
+
+            miner.miner.compute_planned = search
+            miner.run()
+        self.assertLess(miner.order("audit"), miner.order("search 1"), "the audit waited behind the next ticket")
+        self.assertGreater(miner.order("audit"), miner.order("ready 1"))
+
+
+class LookupRequest(unittest.TestCase):
+    def test_request_wakes_the_sleeping_lookup(self):
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Miner(folder)
+            stop = Event()
+            with mock.patch.object(compact_audit_worker, "uniform", lambda low, high: 30.0):
+                looking = Thread(target=miner.handoff.prepare_audits, args=(stop.is_set, 3))
+                looking.start()
+                try:
+                    while not miner.looks:
+                        sleep(0.01)
+                    sleep(0.3)  # now asleep for 30 s
+                    request = miner.handoff.request_lookup()
+                    self.assertTrue(request.finished.wait(LOOK + 1.0), "the request did not wake the lookup")
+                    self.assertEqual(len(miner.looks), 2)
+                    self.assertGreaterEqual(miner.looks[1][0], request.asked_at)
+                    self.assertIsNone(miner.handoff.request_lookup(min_interval=5.0))
+                    self.assertIsNotNone(miner.handoff.request_lookup())
+                finally:
+                    stop.set()
+                    looking.join()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
