@@ -16,6 +16,7 @@
 #include <QTextBlock>
 #include <QInputDialog>
 #include <QMessageBox>
+#include <QDialogButtonBox>
 #include <QRegularExpressionValidator>
 #include <QApplication>
 #include <QFrame>
@@ -334,6 +335,27 @@ private:
     QImage blurred_;
 };
 
+// The profile's questions use Horizon's colours and large buttons, the one that acts standing out.
+inline void styleProfileDialog(QDialog* dialog) {
+    for (auto* box : dialog->findChildren<QDialogButtonBox*>())
+        for (auto* button : box->buttons()) {
+            button->setProperty("pgnRole", box->buttonRole(button) == QDialogButtonBox::AcceptRole ? "act" : "other");
+            button->setCursor(Qt::PointingHandCursor);
+        }
+    dialog->setStyleSheet(QStringLiteral(R"QSS(
+QDialog {background:#0b1d24;}
+QLabel {color:#d8f1ee;font:13px "Segoe UI";background:transparent;}
+QLineEdit {background:#091b23;color:#dff5f2;border:1px solid #2f5560;border-radius:7px;padding:6px 8px;font:13px "Segoe UI";}
+QPushButton {min-width:150px;min-height:36px;padding:0 18px;border:1px solid #3e6973;border-radius:8px;
+             background:#102a31;color:#d8f1ee;font:600 13px "Segoe UI";}
+QPushButton:hover {background:#17383f;border-color:#5f9aa3;}
+QPushButton:pressed {background:#0d2329;}
+QPushButton:focus {border-color:#69efc5;}
+QPushButton[pgnRole="act"] {background:#14443d;border-color:#2f7f69;color:#69efc5;}
+QPushButton[pgnRole="act"]:hover {background:#1b5a50;border-color:#69efc5;}
+)QSS"));
+}
+
 inline void addPortableProfileControls(QMenu* menu,QWidget* panel,QVBoxLayout* layout,app::PortableSocialProfile* profile) {
     if(!profile||!profile->available())return;
     layout->addSpacing(6);
@@ -388,12 +410,14 @@ inline void addPortableProfileControls(QMenu* menu,QWidget* panel,QVBoxLayout* l
                 if(owner&&!error.isEmpty()){
                     auto* message=new QMessageBox(QMessageBox::Information,"Private profile",error,QMessageBox::Ok,owner);
                     message->setAttribute(Qt::WA_DeleteOnClose);
+                    styleProfileDialog(message);
                     message->open();
                 }
             });
             code.fill('\0');
         });
         menu->hide();
+        styleProfileDialog(dialog);
         dialog->open();
     });
     // The old code may be in someone else's hands, so the question says what
@@ -409,6 +433,7 @@ inline void addPortableProfileControls(QMenu* menu,QWidget* panel,QVBoxLayout* l
         question->setAttribute(Qt::WA_DeleteOnClose);
         auto* create=question->addButton("Create new code",QMessageBox::AcceptRole);
         question->setDefaultButton(QMessageBox::Cancel);
+        styleProfileDialog(question);
         QObject::connect(question,&QMessageBox::buttonClicked,question,
             [profile,create,label=QPointer<QLabel>(status),owner=QPointer<QWidget>(menu->parentWidget())](QAbstractButton* clicked){
             if(clicked!=create)return;
@@ -417,6 +442,7 @@ inline void addPortableProfileControls(QMenu* menu,QWidget* panel,QVBoxLayout* l
                 if(owner&&!error.isEmpty()){
                     auto* message=new QMessageBox(QMessageBox::Information,"Private profile",error,QMessageBox::Ok,owner);
                     message->setAttribute(Qt::WA_DeleteOnClose);
+                    styleProfileDialog(message);
                     message->open();
                 }
             });
@@ -455,6 +481,7 @@ inline void askToPublishName(QWidget* button,const QString& name,std::function<v
                                  "and it can be neither changed nor removed.");
     auto* publish=question->addButton("Publish",QMessageBox::AcceptRole);
     question->setDefaultButton(QMessageBox::Cancel);
+    styleProfileDialog(question);
     QObject::connect(question,&QMessageBox::finished,button,[question,publish,answered=std::move(answered)](int){
         answered(question->clickedButton()==publish);
     });
