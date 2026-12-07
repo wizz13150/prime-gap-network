@@ -301,6 +301,40 @@ int main(int argc,char** argv){
  auto* choices=recovery.findChild<QTableWidget*>("pgn-components-table");choices->item(0,0)->setCheckState(Qt::Unchecked);check(retry->isEnabled()&&retry->text()=="Retry update");
  check(journal.remove());recovery.presentLocal({{"manifest_state","valid"},{"components",installed}});check(retry->isVisible()&&retry->text()=="Download selected");
  QDir().rmdir(store);QDir().rmdir(QFileInfo(store).absolutePath());
+ // Restore previous version: offered for the version the updater kept.
+ const auto restoreGenesis=QString(64,'7');
+ const auto restoreStore=pgn::update::updateStateDirectory(restoreGenesis)+"/installation";
+ const auto runningCohort=restoreStore+"/cohorts/"+QString(20,'b'),keptCohort=restoreStore+"/cohorts/"+QString(20,'a');
+ check(QDir().mkpath(runningCohort)&&QDir().mkpath(keptCohort));
+ const auto writeJson=[&](const QString& path,const QJsonObject& value){
+  QFile file(path);check(file.open(QIODevice::WriteOnly|QIODevice::Truncate));
+  const auto bytes=QJsonDocument(value).toJson();check(file.write(bytes)==bytes.size());
+ };
+ writeJson(keptCohort+"/components.json",{{"schema","PGN_COMPONENT_MANIFEST_V1"},{"release_version","1.4.0"}});
+ writeJson(restoreStore+"/current.json",{{"schema","PGN_ACTIVE_COHORT_V1"},{"network","testnet"},{"genesis_hash",restoreGenesis},
+   {"cohort",runningCohort},{"inventory_sha256",QString(64,'b')},{"sequence",5},
+   {"previous",QJsonObject{{"schema","PGN_ACTIVE_COHORT_V1"},{"network","testnet"},{"genesis_hash",restoreGenesis},
+    {"cohort",keptCohort},{"inventory_sha256",QString(64,'a')},{"sequence",4}}}});
+ auto restoreContext=context;restoreContext.genesisHash=restoreGenesis;restoreContext.manifestPath=runningCohort+"/components.json";
+ pgn::ui::ComponentVersionsDialog restoring(restoreContext);restoring.show();
+ {QEventLoop wait;QTimer::singleShot(300,&wait,&QEventLoop::quit);wait.exec();}
+ restoring.presentLocal({{"manifest_state","valid"},{"components",installed}});
+ auto* restoreButton=restoring.findChild<QPushButton*>("pgn-components-restore");
+ check(restoreButton&&restoreButton->isVisible()&&restoreButton->isEnabled()&&restoreButton->toolTip().contains("version 1.4.0"));
+ check(!dialog.findChild<QPushButton*>("pgn-components-restore")->isVisible());
+ QString question;
+ restoring.confirmRestore=[&](const QString& text){question=text;return false;};
+ restoreButton->click();
+ check(question.startsWith("Restore version 1.4.0?")&&question.contains("Wallets and results are not changed."));
+ QTimer* restorePoll=nullptr;
+ for(auto* timer:restoring.findChildren<QTimer*>())if(timer->interval()==500)restorePoll=timer;
+ check(restorePoll&&!restorePoll->isActive());
+ const QJsonObject rollbackStopped{{"schema","PGN_UPDATE_ROLLBACK_RESULT_V1"},{"rollback_performed",false},
+   {"installation_performed",false},{"installation_committed",false},{"process_control_performed",true}};
+ deliver(restoring,rollbackStopped);
+ const auto* restoreStatus=restoring.findChild<QLabel*>("pgn-components-status");
+ check(restoreStatus->text()=="The previous version did not start. Horizon kept the current version.");
+ check(restoreButton->isVisible()&&restoreButton->isEnabled());
  auto completeSuccess=completeFailure;
  completeSuccess["installation_performed"]=true;
  completeSuccess["installation_committed"]=true;
@@ -314,5 +348,11 @@ int main(int argc,char** argv){
  check(!reopened.findChild<QPushButton*>("pgn-components-check")->isEnabled());
  check(!reopened.findChild<QPushButton*>("pgn-components-recover")&&
        reopened.findChild<QPushButton*>("pgn-components-prepare")->text()=="Download selected");
+ auto rollbackDone=rollbackStopped;
+ for(const auto* key:{"rollback_performed","installation_performed","installation_committed"})rollbackDone[key]=true;
+ deliver(restoring,rollbackDone);
+ check(restoreStatus->text()=="Previous version restored. Reopen Horizon to use it.");
+ check(QFile::remove(keptCohort+"/components.json")&&QFile::remove(restoreStore+"/current.json"));
+ QDir().rmdir(keptCohort);QDir().rmdir(runningCohort);QDir().rmdir(restoreStore+"/cohorts");QDir().rmdir(restoreStore);
  std::cout<<"PASS "<<checks<<" optional component selection/layout checks; no download or process control\n";
 }

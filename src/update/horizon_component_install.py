@@ -862,6 +862,41 @@ class CohortStore:
             progress.report('prepare',completed=len(ordered),total=len(ordered),force=True)
             return prepared
 
+    def previous_candidate(self,base_cohort,*,writer_wait=0):
+        """The kept previous version, as a candidate for the same safe switch.
+
+        Offline and read-only. Only a cohort this updater installed in its own
+        store qualifies, and its complete inventory must still match the digest
+        recorded when it was committed. The selector sequence never goes down:
+        the anti-rollback floor of later installations is unchanged.
+        """
+        with locked_cache(self.root,wait_seconds=writer_wait):
+            current,snapshot=self._current_with_inventory()
+            self.require_resolved_transaction(current)
+            stage.require(snapshot is not None and stage._plain_chain(base_cohort)==Path(current['cohort']),
+                'Restore the previous version from the Horizon version that is currently selected.')
+            previous=current.get('previous')
+            stage.require(type(previous)is dict and type(previous.get('cohort'))is str and Path(previous['cohort']).is_absolute()
+                and type(previous.get('inventory_sha256'))is str,'No previous version is kept.')
+            stage.require(previous.get('network')==self.context['network'] and previous.get('genesis_hash')==self.context['genesis_hash'],
+                'The previous version belongs to another network.')
+            path=stage._plain_chain(previous['cohort'])
+            stage.require(path.parent==self.root/'cohorts' and re.fullmatch(r'[0-9a-f]{20}',path.name) is not None and path.is_dir(),
+                'The previous version was not installed by the updater, so it cannot be restored here.')
+            changed='The previous version changed on disk, so it cannot be restored.'
+            try:
+                value,_,digest,_=inventory(path)
+            except (OSError,stage.StageError) as error:
+                raise stage.StageError(changed) from error
+            stage.require(digest==previous['inventory_sha256'],changed)
+            stage.require(value['network']==self.context['network'] and value.get('platform','windows-x86_64')==self.context['platform'],
+                'The previous version belongs to another network or platform.')
+            now={c['id']:c['version']for c in snapshot[0]['components']}
+            changed=sorted(c['id']for c in value['components']if now.get(c['id'])!=c['version'])
+            return dict(schema='PGN_PREPARED_COHORT_V1',cohort=str(path),inventory_sha256=digest,
+                expected_current=current,base_cohort=current['cohort'],sequence=current['sequence'],
+                selected=changed,rollback=True)
+
     def activate(self,candidate,drain_owned,start_and_verify,restore_previous,*,writer_wait=0):
         """Publish only after exact owned shutdown and verified candidate startup.
 

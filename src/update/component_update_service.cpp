@@ -55,6 +55,10 @@ bool terminalInstallResult(const QJsonObject& value)
             &&value.value("publisher_authenticated")==QJsonValue(true)
             &&value.value("process_control_performed")==QJsonValue(true);
     }
+    if(schema=="PGN_UPDATE_ROLLBACK_RESULT_V1"){
+        return committed.isBool()&&performed==committed&&value.value("rollback_performed")==committed
+            &&value.value("process_control_performed")==QJsonValue(true);
+    }
     if(schema=="PGN_UPDATE_RECOVERY_RESULT_V1"){
         return committed==QJsonValue(false)&&value.value("recovery_performed")==QJsonValue(true)
             &&value.value("previous_inventory_verified")==QJsonValue(true);
@@ -257,6 +261,7 @@ QJsonObject componentUpdateRequest(const ComponentUpdateDeployment& deployment,c
     QJsonObject request{{"schema","PGN_UPDATE_REQUEST_V1"},{"action",action},{"context",context},{"selected",selection},{"cache",state+"/cache"}};
     if(action=="prepare_install"||action=="install"){request.insert("base_cohort",applicationDirectory);request.insert("installation_store",state+"/installation");}
     if(action=="recover"){request.remove("selected");request.insert("installation_store",state+"/installation");}
+    if(action=="rollback"){request.remove("selected");request.insert("base_cohort",applicationDirectory);request.insert("installation_store",state+"/installation");}
     if(action=="retire_installations")request.insert("base_cohort",applicationDirectory);
     return request;
 }
@@ -300,6 +305,39 @@ QString componentUpdateRollbackFingerprint(const QString& genesis){
     if(!QStringList{"shutdown_failed","shutdown_refused","startup_failed","activation_failed","recovered_previous"}
         .contains(value.value("state").toString()))return {};
     return QString::fromLatin1(QCryptographicHash::hash(raw,QCryptographicHash::Sha256).toHex());
+}
+
+std::optional<QString> componentUpdatePreviousVersion(const QString& genesis,const QString& runningDirectory){
+    const auto state=updateStateDirectory(genesis);
+    if(state.isEmpty()||runningDirectory.isEmpty()||componentUpdateNeedsRecovery(genesis))return std::nullopt;
+    const auto store=state+"/installation";
+    QFile file(store+"/current.json");
+    if(!file.open(QIODevice::ReadOnly)||file.size()>256*1024)return std::nullopt;
+    const auto selector=QJsonDocument::fromJson(file.readAll()).object();
+    const auto previous=selector.value("previous").toObject();
+    if(selector.value("schema")!="PGN_ACTIVE_COHORT_V1"||!selector.value("cohort").isString()
+       ||!previous.value("cohort").isString())return std::nullopt;
+    const auto same=[](const QString& left,const QString& right){
+#ifdef Q_OS_WIN
+        const auto sensitivity=Qt::CaseInsensitive;
+#else
+        const auto sensitivity=Qt::CaseSensitive;
+#endif
+        return QDir::cleanPath(QDir::fromNativeSeparators(left))
+            .compare(QDir::cleanPath(QDir::fromNativeSeparators(right)),sensitivity)==0;
+    };
+    // Only the running version may ask, and only for a version the updater
+    // installed in its own store (an unpacked folder may have been edited).
+    if(!same(selector.value("cohort").toString(),runningDirectory))return std::nullopt;
+    const QFileInfo kept(QDir::fromNativeSeparators(previous.value("cohort").toString()));
+    static const QRegularExpression cohortName("^[0-9a-f]{20}$");
+    if(!kept.isAbsolute()||!cohortName.match(kept.fileName()).hasMatch()||!same(kept.absolutePath(),store+"/cohorts")
+       ||kept.isSymLink()||!kept.isDir())return std::nullopt;
+    QFile manifest(kept.absoluteFilePath()+"/components.json");
+    if(!manifest.open(QIODevice::ReadOnly)||manifest.size()>2*1024*1024)return std::nullopt;
+    const auto value=QJsonDocument::fromJson(manifest.readAll()).object();
+    if(value.value("schema")!="PGN_COMPONENT_MANIFEST_V1")return std::nullopt;
+    return value.value("release_version").toString();
 }
 
 QJsonObject currentUpdateActivation(const QString& applicationRoot,const QString& mutableDataRoot){
@@ -411,7 +449,8 @@ bool DetachedComponentInstall::hasExited() const
 }
 
 DetachedComponentInstall startDetachedComponentInstall(const ComponentUpdateDeployment& deployment,const QJsonObject& request){
-    require(request.value("schema")=="PGN_UPDATE_REQUEST_V1"&&(request.value("action")=="install"||request.value("action")=="recover"),"Explicit installation or recovery request required");
+    const auto action=request.value("action").toString();
+    require(request.value("schema")=="PGN_UPDATE_REQUEST_V1"&&(action=="install"||action=="recover"||action=="rollback"),"Explicit installation or recovery request required");
     require(deployment.context.value("owned_update_protocol").toInt()==1,"Installed client has no ordered update protocol");
     const auto encoded=QJsonDocument(request).toJson(QJsonDocument::Compact);
     require(encoded.size()<=MessageLimit,"Installation request exceeds its bound");

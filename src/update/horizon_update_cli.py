@@ -133,13 +133,13 @@ def _activate(store,candidate,request,lifecycle_factory,writer_wait):
 def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,recovery_factory=None):
     stage.require(type(request)is dict,'JSON request object required')
     action=request.get('action')
-    stage.require(action in ('check','prepare','prepare_install','install','recover','inspect_storage','clean_storage','retire_installations'),'Unknown update operation')
+    stage.require(action in ('check','prepare','prepare_install','install','rollback','recover','inspect_storage','clean_storage','retire_installations'),'Unknown update operation')
     fields='schema action context cache'
-    if action!='recover':fields+=' selected'
+    if action not in ('recover','rollback'):fields+=' selected'
     if action=='recover':fields+=' installation_store'
-    if action in ('prepare_install','install'):fields+=' base_cohort installation_store'
+    if action in ('prepare_install','install','rollback'):fields+=' base_cohort installation_store'
     if action=='retire_installations':fields+=' base_cohort'
-    if action=='install':fields+=' activation'
+    if action in ('install','rollback'):fields+=' activation'
     # Optional: the exact download the user saw before "Restart and install".
     if action=='install' and 'prepared' in request:fields+=' prepared'
     stage._keys(request,fields)
@@ -171,6 +171,17 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
                 previous_inventory_verified=True,installation_committed=False,current=current)
         finally:
             if lifecycle is not None:lifecycle.close()
+    if action=='rollback':
+        # Offline: the previous version was authenticated when it was installed
+        # and is kept unchanged; its complete inventory is verified again.
+        stage.require(all(type(request[k])is str and Path(request[k]).is_absolute()for k in ('base_cohort','installation_store','cache')),'Absolute code/store paths required')
+        _native_lifecycle(context)
+        store=CohortStore(Path(request['installation_store']),context,context_sha,running_base=Path(request['base_cohort']))
+        candidate=store.previous_candidate(Path(request['base_cohort']),writer_wait=90)
+        committed=_activate(store,candidate,request,lifecycle_factory,90)
+        return dict(schema='PGN_UPDATE_ROLLBACK_RESULT_V1',rollback_performed=committed,
+            installation_performed=committed,installation_committed=committed,
+            process_control_performed=True,current=store.current(),warning=store.commit_warning)
     selected=request['selected']
     stage.require(type(selected)is list and 1<=len(selected)<=4 and all(type(x)is str and x in stage.IDS for x in selected)and len(set(selected))==len(selected),'Choose one to four unique component IDs')
     stage.require(type(request['cache'])is str and Path(request['cache']).is_absolute(),'Absolute owned update-cache path required')
@@ -293,7 +304,7 @@ def main():
             if args.request_file:
                 path=stage._plain_chain(args.request_file)
                 raw=stage._read_plain(path,stage.MAX_MANIFEST);request=stage._json(raw)
-                stage.require(request.get('action')in ('install','recover'),'Detached request must be an installation or recovery')
+                stage.require(request.get('action')in ('install','recover','rollback'),'Detached request must be an installation or recovery')
                 cache=stage._plain_chain(request['cache'])
                 stage.require(path.name=='request.json' and path.parent.parent==cache/'sessions' and
                     len(path.parent.name)==32 and all(c in '0123456789abcdef'for c in path.parent.name),'Invalid owned update session path')

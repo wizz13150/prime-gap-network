@@ -5,7 +5,7 @@ Horizon drains its owned workers and Core. Code is installed in immutable
 cohorts; wallets, chain databases and scientific results keep their folders.
 
 An unresolved transaction blocks another installation. The Software updates
-window offers **Restore previous version**. Recovery verifies both complete
+window then offers **Retry update**. Recovery verifies both complete
 code inventories, the original network/genesis and the exact owned process
 identities. It restores only the recorded bounded application profiles, never
 wallet or chain files. A reused process ID is not ownership.
@@ -29,3 +29,39 @@ admitted independent copy. Complete inventories are verified either way.
 The store charges shared file identities once, up to 1 GiB of unique file
 content and 16,384 directory entries. It retains previous versions; reaching
 the budget refuses further allocation without deleting active or old code.
+
+## Restart and install uses the download the user saw
+
+The preparation keeps the signed timestamp, snapshot and targets metadata and
+the signed catalogue it was verified with (`prepared/<context>.release.json`).
+**Restart and install** checks them again offline (signatures, root chain,
+expiry, catalogue length and hash) and installs that exact cohort, without the
+network. A newer release published meanwhile is never installed instead; the
+next check offers it. If the kept files are gone or expired, the helper checks
+online and stops with "A newer update was published after your download" when
+the published release differs from the one shown.
+
+## Downloads continue where they stopped
+
+An interrupted package download stays as `.partial-<sha256>` and continues on
+the next attempt, also after a restart. Nothing is used before the complete
+file matches its signed length and SHA-256; a damaged kept beginning is fetched
+again once. Selected files received by range stay as `.member-<sha256>` until
+the preparation succeeds. Kept bytes are pinned only while they belong to the
+current release. Range downloads have no total time limit: a request that
+receives nothing for 30 seconds is retried, and the helper stops after ten
+minutes without progress. Closing the window during a download asks whether
+to keep downloading in the background or to stop.
+
+## Restore previous version
+
+After an update committed, the window offers **Restore previous version** while
+the kept previous cohort is inside the installation store. It uses the same
+drain, start-and-verify and restore path as an installation, offline. The kept
+cohort's complete inventory must match the digest recorded at commit. The
+anti-rollback sequence floor is not lowered, and the newer cohort becomes the
+kept one, so the user can switch back.
+
+Not covered: the first update from an unpacked folder (that folder is not
+owned by the updater, so it is not offered), and the startup health check does
+not yet prove that a GPU engine can mine; it proves that the UI and Core start.
