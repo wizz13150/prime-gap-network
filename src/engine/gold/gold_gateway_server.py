@@ -540,7 +540,14 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
         if not allowed:
             raise InvalidScope("Unsupported Gold Social operation or arguments")
         head = self._ready_head(payload["head_hash"], "Gold Social")
-        result = self._call(method, args)
+        try:
+            result = self._call(method, args)
+        except CoreObservationError as error:
+            # An older Core without the profile leaderboard: answer "unsupported here" (invalid_scope), the
+            # documented signal on which Horizon falls back to the plain leaderboard, not "Core unavailable".
+            if method == "getpgnprofileleaderboard" and str(error) == f"Core read {method} is unavailable":
+                raise InvalidScope("Gold profile leaderboard is unavailable on this peer") from None
+            raise
         matching = (_hash(result) if method == "getblockhash" else type(result) is dict and result.get("genesis") == self.genesis)
         if matching and method == "getpgnparticipants":
             matching = result.get("bestblockhash") == head["head_hash"]
