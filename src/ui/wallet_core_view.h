@@ -23,6 +23,7 @@ QMap<QString,QString> walletStorageDirectories(QWidget*);
 void stopWalletCoreForUpdate(QWidget*,std::function<void(QString)>);
 void stopWalletCoreForClose(QWidget*,std::function<void(QString)>);
 void readWalletTicketPage(QWidget*,int,std::function<void(QJsonObject,QString)>);
+void readWalletPublicTicketView(QWidget*,int,std::function<void(QJsonObject,QString)>);
 void readWalletTicketDetails(QWidget*,const QString&,std::function<void(QJsonObject,QString)>);
 void readWalletTicketNumber(QWidget*,const QString&,std::function<void(QJsonObject,QString)>,std::function<void(QJsonObject)>);
 void readWalletTicketAtlas(QWidget*,const QString&,const QString&,int,std::function<void(QJsonObject,QString)>);
