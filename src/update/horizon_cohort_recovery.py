@@ -30,7 +30,10 @@ class NativeRecovery:
         self.runtime=self.data/('testnet/ui-runtime'if store.context['network']=='testnet'else 'ui-runtime')
         self.core_runtime=stage._plain_chain(frame.get('core_runtime_directory',str(self.runtime)))
         code=Path(self.transaction['before']['cohort'])
-        stage.require(self.core_runtime.is_absolute() and not self.core_runtime.is_relative_to(code),'Core recovery configuration must be separate from code')
+        self.lifecycle_class.validate_data_scope(store,code,self.root,self.data)
+        stage.require(self.core_runtime.is_absolute() and (self.core_runtime.is_relative_to(self.data)
+                      or not self.core_runtime.is_relative_to(code)),
+                      'Core recovery configuration must be separate from code')
         allowed={self.core_runtime/name for name in ('wallet-core.json','wallet-owned.json')}|{self.runtime/name for name in ('worker-stream.json','cpu-controllers.json')}
         self.profiles={}
         rows=frame.get('profiles');stage.require(type(rows)is list and len(rows)<=4,'Invalid recovery profile set')
@@ -52,7 +55,7 @@ class NativeRecovery:
         self.handles.append(process);return process
 
     def __call__(self,previous,failed):
-        frame=self.frame;old=inventory(previous)[1];new=inventory(failed)[1]
+        frame=self.frame;old=self.store.source_inventory(previous)[1];new=inventory(failed)[1]
         # A retry after the restored GUI became healthy must not stop it again.
         # Only a separate, matching recovery receipt can identify that GUI.
         recovery_journal=self.store.root/('recovery-'+self.lifecycle_class.journal_name)

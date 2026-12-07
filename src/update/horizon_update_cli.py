@@ -91,7 +91,8 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
     if action=='recover':
         stage.require(context['platform'] in ('windows-x86_64','linux-x86_64'),'Native recovery platform is unsupported')
         stage.require(type(request['installation_store'])is str and Path(request['installation_store']).is_absolute(),'Absolute installation store required')
-        store=CohortStore(Path(request['installation_store']),context,context_sha)
+        store=CohortStore(Path(request['installation_store']),context,context_sha,
+                          running_base=Path(context['protected_roots'][0]))
         if recovery_factory is None:
             if context['platform']=='windows-x86_64':
                 from horizon_windows_recovery import WindowsRecovery
@@ -105,8 +106,7 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
             lifecycle=recovery_factory(store)
             return lifecycle(previous,failed)
         try:
-            native=getattr(recovery_factory,'lifecycle_class',None)
-            current=store.recover_previous(restore,lifecycle_journal=getattr(native,'journal_name',None))
+            current=store.recover_previous(restore)
             return dict(schema='PGN_UPDATE_RECOVERY_RESULT_V1',recovery_performed=True,
                 previous_inventory_verified=True,installation_committed=False,current=current)
         finally:
@@ -147,7 +147,8 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
     store=(CohortStore(store_path,context,context_sha,running_base=Path(request['base_cohort']),
                        before_preparation=action=='prepare_install' and context['platform']=='windows-x86_64')
            if store_path.exists()
-           else CohortStore.initialize(store_path,Path(request['base_cohort']),context,context_sha))
+           else CohortStore.initialize(store_path,Path(request['base_cohort']),context,context_sha,
+                                       running_base=Path(request['base_cohort'])))
     verify_running_base=None
     if action=='install':
         stage.require(context['platform'] in ('windows-x86_64','linux-x86_64'),'Native installation platform is unsupported')

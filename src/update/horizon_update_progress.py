@@ -16,6 +16,7 @@ from urllib3.util import Retry
 from tuf.api.exceptions import DownloadError, DownloadHTTPError
 from tuf.ngclient.fetcher import FetcherInterface
 from tuf.ngclient.urllib3_fetcher import Urllib3Fetcher
+from horizon_update_transport import UpdaterProxyEnvironment
 
 _sink=None
 _last={}
@@ -55,6 +56,10 @@ def _public_file(url):
 
 class ResumableTargetFetcher(Urllib3Fetcher):
     """Use the existing TUF transport's proxy and TLS settings for byte ranges."""
+
+    def __init__(self, socket_timeout=30, chunk_size=400000, app_user_agent=None):
+        super().__init__(socket_timeout, chunk_size, app_user_agent)
+        self._proxy_env = UpdaterProxyEnvironment(self._proxy_env)
 
     def fetch_target(self, url, offset, length):
         # Keep redirect handling, but own connection/read retries so the

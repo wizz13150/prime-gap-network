@@ -14,6 +14,14 @@ from horizon_component_install import inventory, _write
 from horizon_lifecycle import ProcessAbsentError
 
 class NativeCohortLifecycle:
+    @staticmethod
+    def validate_data_scope(store, base, root, data):
+        legacy = root == base and data == base/'data' and store._legacy_portable(
+            store.root, store.context, base, base)
+        stage.require(data not in (base,store.root) and (legacy or not data.is_relative_to(base)),
+                      'User data must be separate from code or in the protected legacy data directory')
+        stage.require(not data.is_relative_to(store.root), 'User data is inside the installation store')
+
     @classmethod
     def verify_running_base(cls,store,base,activation):
         """Read-only proof for adopting the UI the user actually launched."""
@@ -22,8 +30,8 @@ class NativeCohortLifecycle:
         stage.require(cls.valid_birth(activation['ui_birth']),'Exact UI creation time required')
         stage.require(all(type(activation[k])is str and len(activation[k])<=32768 and Path(activation[k]).is_absolute()for k in ('application_root','data_root')),'Absolute application/data paths required')
         base=stage._plain_chain(base);root=stage._plain_chain(activation['application_root']);data=stage._plain_chain(activation['data_root'])
-        stage.require(data not in (base,store.root) and not data.is_relative_to(base),'User data must be separate from code')
-        _,files,_,_=inventory(base)
+        cls.validate_data_scope(store,base,root,data)
+        _,files,_,_=store.source_inventory(base)
         with cls.own_process(activation['ui_pid'],base/cls.ui_relative,files[cls.ui_relative.casefold()]['sha256'],activation['ui_birth'])as ui:
             state=cls.ipc(ui,'--inspect-owned')
             stage.require(not ui.exited(),'Running UI exited during baseline verification')
@@ -42,7 +50,7 @@ class NativeCohortLifecycle:
         self.current,self.base_files=store.verified_running_base(self.base)
         self.root=stage._plain_chain(activation['application_root'])
         self.data=stage._plain_chain(activation['data_root'])
-        stage.require(self.data not in (self.base,self.store.root) and not self.data.is_relative_to(self.base), 'User data must be separate from code')
+        self.validate_data_scope(self.store,self.base,self.root,self.data)
         self.runtime=self.data/('testnet/ui-runtime' if store.context['network']=='testnet' else 'ui-runtime')
         self.ui=self.own_process(activation['ui_pid'],self.base/self.ui_relative,self.base_files[self.ui_relative.casefold()]['sha256'],activation['ui_birth'])
         self.core=None
@@ -61,7 +69,9 @@ class NativeCohortLifecycle:
         # for Core. Worker profiles remain in the separate mutable data root.
         configured=self.state.get('pgn_update_core_runtime_directory')
         self.core_runtime=stage._plain_chain(configured) if configured else self.runtime
-        stage.require(self.core_runtime.is_absolute() and not self.core_runtime.is_relative_to(self.base),'Core configuration must be separate from installed code')
+        stage.require(self.core_runtime.is_absolute() and (self.core_runtime.is_relative_to(self.data)
+                      or not self.core_runtime.is_relative_to(self.base)),
+                      'Core configuration must be separate from installed code')
         self.had_core=(self.core_runtime/'wallet-core.json').exists()
         self.owner_path=self.core_runtime/'wallet-owned.json'
         owner=self.owner_path
@@ -116,6 +126,12 @@ class NativeCohortLifecycle:
                 stage.require(value.get('genesis_hash')==self.store.context['genesis_hash'],'Core profile genesis differs')
                 program=stage._plain_chain(value['executable'])
                 with program.open('rb')as stream:old_sha=hashlib.file_digest(stream,'sha256').hexdigest()
+                if program != self.base / self.core_relative:
+                    # Preserve a configured external Core only if its existing
+                    # profile pins these exact bytes for this genesis.
+                    stage.require(not program.is_relative_to(self.base) and value.get('executable_sha256')==old_sha,
+                                  'Core profile uses an unrelated installation')
+                    continue
                 stage.require(old_sha==self.base_files[self.core_relative.casefold()]['sha256'],'Core profile uses an unrelated installation')
                 stage.require(core_hash is not None,'Candidate does not contain the declared Core executable')
                 value['executable']=str(candidate/self.core_relative)
@@ -127,6 +143,7 @@ class NativeCohortLifecycle:
                     if isinstance(item,str):
                         p=Path(item)
                         if p.is_absolute():
+                            if p.is_relative_to(self.data):return item
                             try:relative=p.relative_to(self.base)
                             except ValueError:return item
                             # All old cohort files are code-only. External
@@ -154,16 +171,18 @@ class NativeCohortLifecycle:
         for path,value in changes:_write(path,value)
 
     def launch(self, candidate, *, expected_inventory_sha256=None):
-        _,files,digest,_=inventory(candidate)
+        inventory_for_launch = self.store.source_inventory if candidate==self.base else inventory
+        _,files,digest,_=inventory_for_launch(candidate)
         if expected_inventory_sha256 is not None:
             stage.require(digest==expected_inventory_sha256,'Prepared candidate inventory changed')
         exe=candidate/self.ui_relative
         args=[str(exe)]
-        if self.explicit_root:args.append(str(self.root))
+        if self.explicit_root:
+            args.append(str(self.data.parent if self.data.name=='data' else self.root))
         args+=['--testnet' if self.store.context['network']=='testnet' else '--mainnet','--update-healthcheck']
         if self.minimized:args.append('--start-minimized')
         environment=self.launch_environment()
-        process=subprocess.Popen(args,cwd=candidate,env=environment,stdin=subprocess.DEVNULL,
+        process=subprocess.Popen(args,executable=exe,cwd=candidate,env=environment,stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,**self.launch_options())
         self.new_ui=self.own_process(process.pid,exe,files[self.ui_relative.casefold()]['sha256'])
         self.started=True;self.record('verifying_startup')
@@ -181,8 +200,12 @@ class NativeCohortLifecycle:
                 last_error=str(error);time.sleep(.25);continue
             if state.get('pgn_core_link_state')=='rejected':
                 raise RuntimeError('Updated Core identity was refused: '+str(state.get('pgn_core_link_detail',''))[:300])
+            same_scope = (state.get('pgn_update_genesis')==self.store.context['genesis_hash']
+                          and state.get('pgn_update_data_root')==self.data.as_posix())
+            if same_scope and candidate!=self.base and self.explicit_root and state.get('pgn_update_application_root')!=candidate.as_posix():
+                raise RuntimeError('Updated interface did not separate the legacy data from its code')
             try:
-                if state.get('pgn_update_genesis')==self.store.context['genesis_hash'] and state.get('pgn_update_data_root')==str(self.data).replace('\\','/'):
+                if same_scope:
                     link=state.get('pgn_core_link_state')
                     if not self.had_core or link=='ready':
                         self.record('healthy');return True

@@ -178,8 +178,8 @@ def _write(path, value):
         temporary.unlink(missing_ok=True)
 
 
-def inventory(root, *, missing=None):
-    """Verify the complete code-only cohort, including unselected components."""
+def inventory(root, *, legacy_portable=False, missing=None):
+    """Verify every declared code file in a managed or legacy portable cohort."""
     root=stage._plain_chain(root)
     raw=stage._read_plain(root/'components.json',stage.MAX_MANIFEST)
     value=stage._json(raw)
@@ -192,28 +192,30 @@ def inventory(root, *, missing=None):
         identity=component['id'];stage.require(identity in COMPONENT_PREFIX and identity not in seen,'Duplicate/unknown cohort component');seen.add(identity);stage._version(component['version'])
         rows=component['files'];stage.require(type(rows)is list and 1<=len(rows)<=stage.MAX_ENTRIES,'Unbounded cohort inventory')
         for row in rows:
-            prefix=COMPONENT_PREFIX[identity]
-            declared=row['path']
-            relative=declared if declared.startswith(prefix) else prefix+declared
-            stage._code_path('payload/'+identity+'/'+relative,identity)
+            relative=COMPONENT_PREFIX[identity]+row['path'];stage._code_path('payload/'+identity+'/'+relative,identity)
             stage.require(type(row['bytes'])is int and 0<=row['bytes']<=stage.MAX_FILE and type(row['sha256'])is str and stage.DIGEST.fullmatch(row['sha256']),'Invalid cohort file identity')
             stage.require(relative.casefold()not in names,'Overlapping cohort path')
             path=stage._plain_chain(root/relative)
-            if not path.exists():
-                message=f'Cohort code file missing: {identity}: {relative}. Launch a complete verified package to repair this installation; user data must be retained.'
-                if missing is None:raise MissingCohortFile(message)
-                missing.append(relative.casefold())
-            else:
+            if path.exists():
                 stage.require(path.is_relative_to(root)and path.is_file()and path.stat().st_size==row['bytes']<=stage.MAX_FILE,f'Cohort file size/path differs: {identity}: {relative}')
                 stage.require(_digest(path)==row['sha256'],f'Cohort file fingerprint differs: {identity}: {relative}')
+            else:
+                if missing is None:
+                    raise MissingCohortFile(f'Cohort code file missing: {identity}: {relative}. Install a complete verified Horizon package.')
+                missing.append(relative.casefold())
             names[relative.casefold()]=dict(relative=relative,file=path,component=identity,bytes=row['bytes'],sha256=row['sha256'])
-            row['path']=relative[len(prefix):]
             total+=row['bytes'];stage.require(total<=stage.MAX_CACHE,'Cohort byte budget exceeded')
         stage.require(primary[identity].casefold()in names,'Cohort primary is absent')
-        if value.get('platform')=='linux-x86_64' and primary[identity].casefold()not in (missing or ()):
+        if value.get('platform')=='linux-x86_64' and primary[identity].casefold() not in (missing or ()):
             stage.require(names[primary[identity].casefold()]['file'].stat().st_mode&0o100,'Linux primary is not executable')
     actual=set()
     for base,dirs,files in os.walk(root,followlinks=False):
+        if legacy_portable and Path(base)==root:
+            if 'data' in dirs:
+                stage.require(not stage._linked(root/'data'),'Linked legacy data directory')
+                dirs.remove('data')
+            # These old UI backups were never a source of runtime code.
+            files=[name for name in files if not re.fullmatch(r'PGN-Horizon\.before-[a-z0-9-]+\.exe',name,re.I)]
         for name in dirs+files:stage.require(not stage._linked(Path(base)/name),'Linked cohort entry')
         for name in files:actual.add((Path(base)/name).relative_to(root).as_posix().casefold())
     stage.require(actual==(set(names)-set(missing or ()))|{'components.json'},'Undeclared cohort files')
@@ -224,7 +226,6 @@ class CohortStore:
     def __init__(self,root,context,context_sha256,*,running_base=None,before_preparation=False):
         self.root=stage._plain_chain(root);self.context=context;self.context_sha256=context_sha256
         self.running_base=stage._plain_chain(running_base)if running_base is not None else None
-        self.repairable_selected=None
         self.commit_warning=''
         self.before_preparation=before_preparation
         self.retention=dict(removed=0,in_use=0)
@@ -248,9 +249,10 @@ class CohortStore:
             else:stage._cache_path(self.root,dict(protected_roots=[str(protected)]))
 
     @classmethod
-    def initialize(cls,root,base,context,context_sha256):
+    def initialize(cls,root,base,context,context_sha256,*,running_base=None):
         root=stage._cache_path(root,context);base=stage._plain_chain(base)
-        value,_,digest,_=inventory(base)
+        portable=cls._legacy_portable(root,context,base,running_base)
+        value,_,digest,_=inventory(base,legacy_portable=True) if portable else inventory(base)
         stage.require(value['network']==context['network'] and value.get('platform','windows-x86_64')==context['platform'],'Base cohort network or platform differs')
         stage.require(not root.exists(),'Installation store already exists')
         root.mkdir(mode=0o700)
@@ -258,7 +260,18 @@ class CohortStore:
         _write(root/'current.json',dict(schema='PGN_ACTIVE_COHORT_V1',network=context['network'],
             genesis_hash=context['genesis_hash'],cohort=str(base),inventory_sha256=digest,
             sequence=context['minimum_sequence'],previous=None))
-        return cls(root,context,context_sha256)
+        return cls(root,context,context_sha256,running_base=running_base)
+
+    @staticmethod
+    def _legacy_portable(store,context,base,running_base):
+        if (context['platform']!='windows-x86_64' or running_base is None
+                or base!=stage._plain_chain(running_base) or base.is_relative_to(store)):
+            return False
+        return {base,base/'data'}.issubset(map(stage._plain_chain,context['protected_roots']))
+
+    def source_inventory(self,base):
+        portable=self._legacy_portable(self.root,self.context,base,self.running_base)
+        return inventory(base,legacy_portable=True) if portable else inventory(base)
 
     def _quota(self,additional=0):
         # A store spans years of updates. Retention is based on live references,
@@ -460,7 +473,6 @@ class CohortStore:
         return result
 
     def _read_selection(self):
-        self.repairable_selected=None
         value=stage._json(stage._read_plain(self.root/'current.json',stage.MAX_MANIFEST))
         stage.require(value.get('schema')=='PGN_ACTIVE_COHORT_V1'and value.get('network')==self.context['network']and value.get('genesis_hash')==self.context['genesis_hash'],'Selector context differs')
         stage.require(type(value.get('cohort'))is str and Path(value['cohort']).is_absolute()and
@@ -472,7 +484,7 @@ class CohortStore:
         """Bind the exact selected base and the file identities from one scan."""
         value,selected=self._read_selection()
         stage.require(selected==base,'Running code is not the selected cohort')
-        _,files,digest,_=inventory(selected)
+        _,files,digest,_=self.source_inventory(selected)
         stage.require(digest==value['inventory_sha256'],'Selected cohort changed')
         return value,files
 
@@ -481,40 +493,41 @@ class CohortStore:
 
     def _current_with_inventory(self):
         value,selected=self._read_selection()
-        selected_inventory=None
-        if self.running_base is not None and self.running_base!=selected and not stage._plain_chain(selected/'components.json').exists():
-            # A manual replacement may outlive its deleted former code folder.
-            # This is a preparation view only: verify the complete actual base
-            # and installed version context; never execute the missing selector.
-            # activate() still requires explicit native ownership adoption first.
-            actual,_,_,_=inventory(self.running_base)
-            stage.require(actual['network']==self.context['network']and actual.get('platform','windows-x86_64')==self.context['platform'],'Running base network or platform differs')
-            versions={c['id']:c['version']for c in actual['components']}
-            stage.require(versions=={c['id']:c['version']for c in self.context['installed']},'Running base differs from installed component context')
+        alternate=self.running_base is not None and self.running_base!=selected
+        if alternate and not stage._plain_chain(selected/'components.json').exists():
+            self._running_package_versions()
             return value,None
         try:
-            selected_inventory=inventory(selected)
-            digest=selected_inventory[2]
+            selected_inventory=self.source_inventory(selected)
         except MissingCohortFile:
-            # A complete independently launched package can replace missing
-            # selected code. Never use the incomplete cohort as a copy source,
-            # execute it, or forgive changed bytes/metadata. Adoption still
-            # requires native ownership and a resolved activation transaction.
-            if self.running_base is None or self.running_base==selected:raise
-            actual,_,_,_=inventory(self.running_base)
-            stage.require(actual['network']==self.context['network']and actual.get('platform','windows-x86_64')==self.context['platform'],'Running base network or platform differs')
-            versions={c['id']:c['version']for c in actual['components']}
-            stage.require(versions=={c['id']:c['version']for c in self.context['installed']},'Running base differs from installed component context')
-            missing=[];former,_,digest,_=inventory(selected,missing=missing)
-            stage.require(former['network']==self.context['network']and former.get('platform','windows-x86_64')==self.context['platform'],'Selected cohort network or platform differs')
-            for component in former['components']:
-                version=versions.get(component['id'])
-                stage.require(version is not None and not stage._older(version,component['version']),'Running base would downgrade a selected component')
-            stage.require(any(stage._older(c['version'],versions[c['id']])for c in former['components']),
-                'Missing selected code requires a complete strictly newer running package')
-            self.repairable_selected=selected
-        stage.require(digest==value['inventory_sha256'],'Selected cohort changed')
+            if not alternate:
+                raise
+            # Reuse the alpha preparation path for a complete newer package.
+            # The incomplete selector is metadata only until native adoption.
+            self._verify_former_package(value,self._running_package_versions(),allow_missing=True)
+            return value,None
+        stage.require(selected_inventory[2]==value['inventory_sha256'],'Selected cohort changed')
         return value,selected_inventory
+
+    def _running_package_versions(self):
+        actual,_,_,_=self.source_inventory(self.running_base)
+        stage.require(actual['network']==self.context['network']and actual.get('platform','windows-x86_64')==self.context['platform'],'Running base network or platform differs')
+        versions={c['id']:c['version']for c in actual['components']}
+        stage.require(versions=={c['id']:c['version']for c in self.context['installed']},'Running base differs from installed component context')
+        return versions
+
+    def _verify_former_package(self,selector,versions,*,allow_missing=False):
+        missing=[] if allow_missing else None
+        former,_,digest,_=inventory(Path(selector['cohort']),missing=missing)
+        stage.require(digest==selector['inventory_sha256'],'Selected cohort changed')
+        stage.require(former['network']==self.context['network']and former.get('platform','windows-x86_64')==self.context['platform'],'Selected cohort network or platform differs')
+        for component in former['components']:
+            version=versions.get(component['id'])
+            stage.require(version is not None and not stage._older(version,component['version']),
+                          'Open your current Horizon installation before applying this update.')
+        if missing:
+            stage.require(any(stage._older(c['version'],versions[c['id']])for c in former['components']),
+                          'Open a complete newer Horizon package before applying this update.')
 
     def require_resolved_transaction(self,current=None):
         """Never overwrite the only recovery frame after an interrupted helper."""
@@ -649,7 +662,7 @@ class CohortStore:
             if selected_inventory is not None and base==Path(before['cohort']):
                 old,old_files,base_digest,_=selected_inventory
             else:
-                old,old_files,base_digest,_=inventory(base)
+                old,old_files,base_digest,_=self.source_inventory(base)
             stage.require(old['network']==self.context['network'] and old.get('platform','windows-x86_64')==self.context['platform'],'Running base network or platform differs')
             actual_versions={c['id']:c['version']for c in old['components']}
             for installed in self.context['installed']:
@@ -657,11 +670,10 @@ class CohortStore:
             if range_payload is not None and (selected_inventory is None or base!=Path(before['cohort']) or base.parent!=self.root/'cohorts'):
                 raise RangeUnavailable("No verified immutable managed Windows base")
             if base!=Path(before['cohort']):
+                if selected_inventory is None:
+                    stage.require(self.running_base==base,'Incomplete former installation requires the declared running base')
                 if stage._plain_chain(Path(before['cohort'])/'components.json').exists():
-                    selected_inventory=inventory(Path(before['cohort']),missing=[] if self.repairable_selected==Path(before['cohort']) else None)[0]
-                    for component in selected_inventory['components']:
-                        version=actual_versions.get(component['id'])
-                        stage.require(version is not None and not stage._older(version,component['version']),'Running base would downgrade a selected component')
+                    self._verify_former_package(before,actual_versions,allow_missing=selected_inventory is None)
                 else:
                     stage.require(self.running_base==base,'Missing former installation requires the declared running base')
                 if verify_running_base is not None:
@@ -704,7 +716,7 @@ class CohortStore:
                     range_changes[relative]=(downloaded[path],specs[path]['bytes'])
                 else:
                     row=old_files.get(relative.casefold())
-                    if row is None or (row['bytes'],row['sha256'])!=hint.get(path):
+                    if row is None or not row['file'].is_file() or (row['bytes'],row['sha256'])!=hint.get(path):
                         raise RangeUnavailable("A reused component file changed during download")
                     files[relative]=row['file']
             reusable={}
@@ -712,7 +724,8 @@ class CohortStore:
                 for component in merged['components']:
                     for row in component['files']:
                         relative=COMPONENT_PREFIX[component['id']]+row['path'];old_row=old_files.get(relative.casefold())
-                        if old_row and old_row['sha256']==row['sha256']:reusable[relative]=old_row['file']
+                        if old_row and old_row['sha256']==row['sha256'] and old_row['file'].is_file():
+                            reusable[relative]=old_row['file']
             ordered=list(files.items())
             def size(name,file):
                 return range_changes[name][1] if file is None else file.stat().st_size
@@ -824,19 +837,7 @@ class CohortStore:
             self._prune_retired(selected)
             return True
 
-    def _lifecycle_never_recorded(self,lifecycle_journal,before):
-        """True when the native lifecycle frame of this attempt was never written.
-
-        The platform lifecycle records its frame before it stops anything.
-        A missing frame, or one left by an earlier installation, proves that
-        no process was stopped and no profile was changed.
-        """
-        if lifecycle_journal is None:return False
-        path=self.root/lifecycle_journal
-        if not path.exists():return True
-        return stage._json(stage._read_plain(path,stage.MAX_MANIFEST)).get('before')!=before
-
-    def recover_previous(self,restore_and_verify,*,lifecycle_journal=None):
+    def recover_previous(self,restore_and_verify):
         """Recover an interrupted transaction without losing its original frame.
 
         The platform adapter owns graceful process handling and exact profile
@@ -856,8 +857,9 @@ class CohortStore:
                 before.get('network')==self.context['network'],'Recovery network binding differs')
             previous=stage._plain_chain(before['cohort']);failed=stage._plain_chain(candidate['cohort'])
             stage.require(failed.parent==self.root/'cohorts','Recovery candidate escaped installation store')
-            for path,expected in ((previous,before['inventory_sha256']),(failed,candidate['inventory_sha256'])):
-                stage.require(inventory(path)[2]==expected,'Recovery code fingerprint differs')
+            stage.require(self.source_inventory(previous)[2]==before['inventory_sha256']
+                          and inventory(failed)[2]==candidate['inventory_sha256'],
+                          'Recovery code fingerprint differs')
             current=self.current()
             stage.require(candidate.get('expected_current')==before and all(type(n)is int and 0<=n<2**63
                 for n in (before.get('sequence'),candidate.get('sequence'),current.get('sequence'))),
@@ -865,32 +867,20 @@ class CohortStore:
             stage.require((current['cohort'],current['inventory_sha256'])in
                 ((str(previous),before['inventory_sha256']),(str(failed),candidate['inventory_sha256'])),
                 'Installation changed outside the interrupted transaction')
-            if self._selector_commits_transaction(transaction,current):
-                # The update completed; only its final receipt is missing.
-                # Write it, so that no one is offered a repair again.
-                try:_write(journal,dict(transaction,state='committed'))
-                except OSError:pass
-                return current
+            if self._selector_commits_transaction(transaction,current):return current
             if transaction['state']=='recovered_previous'and transaction.get('restoration_completed')is True:
                 stage.require(current['cohort']==str(previous)and current['inventory_sha256']==before['inventory_sha256'],
                     'Recovered selector no longer matches previous code')
                 return current
-            # Interrupted between the transaction and the lifecycle frame: the
-            # running programs were never touched, so there is nothing to
-            # restore. Close the transaction instead of asking the platform
-            # for a frame that does not exist.
-            untouched=(transaction['state']=='prepared'and current['cohort']==str(previous)and
-                current['inventory_sha256']==before['inventory_sha256']and
-                self._lifecycle_never_recorded(lifecycle_journal,before))
             recovery_path=self.root/'recovery.json';identity=stage.sha(raw)
             recovery=None
-            if not untouched and recovery_path.exists():
+            if recovery_path.exists():
                 old=stage._json(stage._read_plain(recovery_path,stage.MAX_MANIFEST))
                 if old.get('transaction_sha256')==identity:recovery=old
-            if recovery is None and not untouched:
+            if recovery is None:
                 recovery=dict(schema='PGN_COHORT_RECOVERY_V1',state='restoring_runtime',transaction_sha256=identity)
                 _write(recovery_path,recovery)
-            if not untouched and recovery.get('state')!='runtime_verified':
+            if recovery.get('state')!='runtime_verified':
                 stage.require(restore_and_verify(previous,failed)is True,
                     'Previous runtime recovery was not confirmed; original backups retained')
                 recovery['state']='runtime_verified';_write(recovery_path,recovery)
@@ -900,5 +890,5 @@ class CohortStore:
             _write(self.root/'current.json',restored)
             transaction.update(state='recovered_previous',restoration_completed=True)
             _write(journal,transaction)
-            if not untouched:recovery['state']='completed';_write(recovery_path,recovery)
+            recovery['state']='completed';_write(recovery_path,recovery)
             return restored

@@ -10,9 +10,10 @@ from http.client import HTTPException
 from time import monotonic
 import zlib
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import Request
 import zipfile
 
+from horizon_update_transport import open_range_request as urlopen
 from stage_component_bundle import (
     MAX_MANIFEST, StageError, _json, _manifest, _zip_index, _zip_preflight,
     require,
