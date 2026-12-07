@@ -14,12 +14,25 @@
 namespace pgn::ui {
 inline void bindResultExport(QPushButton* button,QLabel* status,const QString& root){
  QObject::connect(button,&QPushButton::clicked,button,[button,status,root]{
-  QFile file(pgn::app::mutableDataRoot(root)+"/testnet/ui-runtime/worker-stream.json");
-  if(!file.open(QIODevice::ReadOnly)||file.size()>65536){status->setText("No local mining profile is available for export");return;}
-  const auto profile=QJsonDocument::fromJson(file.readAll()).object();QStringList arguments;
+  const auto data=pgn::app::mutableDataRoot(root);
+  const auto read=[](const QString& path){QFile file(path);
+   return file.size()<=65536&&file.open(QIODevice::ReadOnly)?QJsonDocument::fromJson(file.readAll()).object():QJsonObject{};};
+  const auto profile=read(data+"/testnet/ui-runtime/worker-stream.json");QStringList arguments,command;auto program=profile.value("program").toString();
   for(const auto& value:profile.value("network_arguments").toArray())arguments.append(value.toString());
   const int mode=arguments.indexOf("--network"),state=arguments.indexOf("--state-root"),genesis=arguments.indexOf("--genesis");
-  if(mode<0||state<0||genesis<0||state+1>=arguments.size()||genesis+1>=arguments.size()){status->setText("The selected mining profile has no exportable result location");return;}
+  if(mode>=0&&state>=0&&genesis>=0&&state+1<arguments.size()&&genesis+1<arguments.size()){
+   command=arguments.mid(0,mode);command.append(QStringList{"--export-results","--state-root",arguments.at(state+1),"--genesis",arguments.at(genesis+1)});
+  }else{
+   // Gold miners have no stream profile: their local Core names the chain.
+   const auto core=data+"/testnet/ui-runtime/wallet-core.json";const auto chain=read(core).value("genesis_hash").toString();
+   if(chain.isEmpty()){status->setText("No local mining profile is available for export");return;}
+   program=QCoreApplication::applicationDirPath()+"/EngineRuntime/network/horizon-engine-host"
+#ifdef _WIN32
+    ".exe"
+#endif
+    ;
+   command=QStringList{"--export-results","--state-root",data+"/light-worker","--genesis",chain,"--profile",core};
+  }
   const auto destination=QFileDialog::getSaveFileName(button,"Export retained search results",{},"Results and CSV tables (*.zip)");if(destination.isEmpty())return;
   auto output=std::make_shared<QSaveFile>(destination);if(!output->open(QIODevice::WriteOnly)){status->setText("Cannot open the selected export destination");return;}
   auto* process=new QProcess(button);auto* timer=new QTimer(process);timer->setSingleShot(true);
@@ -34,9 +47,8 @@ inline void bindResultExport(QPushButton* button,QLabel* status,const QString& r
    if(!*failed&&code==0&&exit==QProcess::NormalExit&&prefix->startsWith("PK")&&output->commit())status->setText("Results exported · exact endpoints, gap sizes and CSV tables · "+destination);
    else{output->cancelWriting();status->setText("Export was not saved; source results remain unchanged. "+error);}process->deleteLater();
   });
-  QStringList command=arguments.mid(0,mode);command.append(QStringList{"--export-results","--state-root",arguments.at(state+1),"--genesis",arguments.at(genesis+1)});
   button->setEnabled(false);status->setText("Exporting retained search results · active work and private audit partitions are excluded…");
-  process->setProgram(profile.value("program").toString());process->setArguments(command);timer->start(120000);process->start();
+  process->setProgram(program);process->setArguments(command);timer->start(600000);process->start();
  });
 }
 }
