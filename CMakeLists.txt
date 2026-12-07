@@ -1997,6 +1997,7 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(audit-lookup-before-ticket PROPERTIES TIMEOUT 120)
     add_test(NAME audit-gateway-routing COMMAND "${Python3_EXECUTABLE}" -B -I -X utf8 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_audit_gateway_routing.py")
     set_tests_properties(audit-gateway-routing PROPERTIES TIMEOUT 60)
+    add_test(NAME gpu-oom-marker COMMAND "${Python3_EXECUTABLE}" -B -I -X utf8 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gpu_oom_marker.py")
     set_tests_properties(controlled-lab-audit-actors audit-partition-prefetch PROPERTIES TIMEOUT 30 LABELS "audits;recovery;scheduling;synthetic;no-gpu" ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 endif()
 

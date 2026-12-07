@@ -83,6 +83,20 @@ def close_durable_output(store, job, *args, **kwargs):
     return job.acknowledge_output()
 
 
+# The worker's CHECK macro prints "PGN CUDA <cudaGetErrorString> line<N>" and exits with 2.
+# Only this prefix is matched: the line number belongs to search_worker.cu, not to the protocol.
+GPU_OUT_OF_MEMORY = b"PGN CUDA out of memory"
+
+
+def reports_gpu_out_of_memory(output):
+    """True when the last line of the worker output reports a CUDA out-of-memory error."""
+    lines = output.split(b"\n")
+    if len(lines) < 2:
+        return False
+    last = lines[-2].removesuffix(b"\r")
+    return last == GPU_OUT_OF_MEMORY or last.startswith(GPU_OUT_OF_MEMORY + b" ")
+
+
 def verified_bitmap_oom(job):
     """A failed, closed Windows dispatch, never a work-completion receipt."""
     if not job.committed or not job.resumed or not job.stream_finished.is_set() or job.output_closed.is_set():
@@ -126,8 +140,10 @@ def verified_bitmap_oom(job):
             output.extend(data[max(0, start - segment['start']):])
         if len(output) != end - start or not output.endswith(b"\n"):
             return False
-        # This line is pinned to the currently qualified original direct PE.
-        return output.split(b"\n")[-2].removesuffix(b"\r") == b"PGN CUDA out of memory line1178"
+        # Before any search progress (checked by the caller), an out-of-memory report comes from the
+        # worker's setup allocations, where the bitmaps, sized by profile K, are by far the largest.
+        # The caller retries with a lower profile and fails as before when none is left.
+        return reports_gpu_out_of_memory(bytes(output))
     except (OSError, ValueError, TypeError, KeyError, SpoolError):
         return False
 
