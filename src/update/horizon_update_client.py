@@ -19,12 +19,18 @@ from urllib.parse import urlsplit
 
 from tuf.ngclient import Updater
 from tuf.ngclient.config import UpdaterConfig
-from tuf.api.exceptions import LengthOrHashMismatchError
+from tuf.ngclient.fetcher import FetcherInterface
+from tuf.api.exceptions import (DownloadError, DownloadLengthMismatchError,
+                                LengthOrHashMismatchError)
 import stage_component_bundle as stage
 import horizon_update_progress as progress
 from horizon_update_bootstrap import REPOSITORIES
 
 MAX_CATALOG = 128 * 1024
+# Signed metadata of the release a preparation used. TUF's own bounds apply to
+# each part; the whole record stays far below this file bound.
+MAX_EVIDENCE = 2 * 1024 * 1024
+EVIDENCE_SCHEMA = 'PGN_RELEASE_EVIDENCE_V1'
 # Retention target for disposable artifacts, not a lifetime or admission quota.
 # Signed single-download/extraction bounds and actual disk-space admission are
 # enforced separately. One in-flight update may need more than this target.
@@ -57,6 +63,12 @@ class WindowsCacheUpdater(Updater):
         self._persist_metadata('root', root)
 
 
+class _NoNetwork(FetcherInterface):
+    """Transport for checks that must never contact a server."""
+    def _fetch(self, url):
+        raise DownloadError('This check works offline and requested no download.')
+
+
 class AuthenticatedUpdates:
     def __init__(self, cache, bootstrap, bootstrap_sha256, metadata_url,
                  target_url, context, context_sha256, *, fetcher=None, cache_wait_seconds=0):
@@ -74,6 +86,8 @@ class AuthenticatedUpdates:
         self.cache_wait_seconds = cache_wait_seconds
         self.cache_repairs = []
         self.cache_cleanup_warning = ''
+        # Signed metadata and catalogue verified by the last online refresh.
+        self.release_evidence = None
         self._pins = set()
         self.cache = stage._cache_path(cache, context)
         self._initialize_cache()
@@ -228,7 +242,10 @@ class AuthenticatedUpdates:
             if not targets.is_dir():
                 continue
             for path in targets.iterdir():
+                # Partial archives and verified selected files are kept for
+                # the next attempt while they belong to the current release.
                 if path.is_file() and (re.fullmatch(r'[0-9a-f]{64}-[A-Za-z0-9][A-Za-z0-9._-]{0,180}', path.name)
+                                      or re.fullmatch(r'\.(?:partial|member)-[0-9a-f]{64}', path.name)
                                       or re.fullmatch(r'\.pending-download-[0-9a-f]{32}', path.name)):
                     candidates.append((1, path.stat().st_mtime_ns, path, 'target'))
         return sorted(candidates)
@@ -275,11 +292,11 @@ class AuthenticatedUpdates:
             self.cache_cleanup_warning = ('Temporary update files could not be cleaned; '
                 'the verified installation is retained. Cleanup will retry on a later update.')
 
-    def _updater(self):
+    def _updater(self, fetcher=None):
         progress.report('metadata',force=True)
         updater = WindowsCacheUpdater if os.name == 'nt' else Updater
         return updater(str(self.metadata), self.metadata_url, str(self.targets),
-                       self.target_url, fetcher=self.fetcher, bootstrap=self.bootstrap,
+                       self.target_url, fetcher=fetcher or self.fetcher, bootstrap=self.bootstrap,
                        config=UpdaterConfig(max_root_rotations=32, max_delegations=1,
                            root_max_length=262144, timestamp_max_length=16384,
                            snapshot_max_length=262144, targets_max_length=1048576,
@@ -294,13 +311,92 @@ class AuthenticatedUpdates:
                       'Signed target length/SHA256 unavailable or outside bounds')
         return target
 
+    def partial_path(self, archive_sha256):
+        """Where an interrupted package download waits for the next attempt."""
+        stage.require(stage.DIGEST.fullmatch(archive_sha256), 'Invalid archive identity')
+        return stage._plain_chain(self.targets / ('.partial-' + archive_sha256))
+
+    def member_path(self, file_sha256):
+        """A selected file received by range, named after its signed SHA-256."""
+        stage.require(stage.DIGEST.fullmatch(file_sha256), 'Invalid file identity')
+        return stage._plain_chain(self.targets / ('.member-' + file_sha256))
+
+    def _target_url(self, updater, target):
+        # Same address as python-tuf's download_target().
+        path = target.path
+        if updater._trusted_set.root.consistent_snapshot and updater.config.prefix_targets_with_hash:
+            directory, separator, base = path.rpartition('/')
+            path = f'{directory}{separator}{next(iter(target.hashes.values()))}.{base}'
+        return self.target_url + path
+
+    def _download_resumable(self, updater, target, destination, partial):
+        """Fetch a package into a kept partial file, resuming where it stopped.
+
+        Nothing is trusted before the complete file matches the signed length
+        and SHA-256. A damaged resumed prefix is discarded and fetched once again.
+        """
+        url = self._target_url(updater, target)
+        length = target.length
+        for attempt in range(2):
+            stage._plain_chain(partial)
+            offset = partial.stat().st_size if partial.is_file() else 0
+            if offset > length or (offset and not self.fetcher.can_resume):
+                offset = 0
+            stage.require(shutil.disk_usage(self.targets).free >= length - offset + SPACE_RESERVE,
+                          'Insufficient download disk space; free space and retry')
+            progress.report('download', completed=offset, total=length, force=True)
+            self.fetcher.target_length = length
+            try:
+                with partial.open('r+b' if partial.exists() else 'xb') as stream:
+                    stream.seek(offset)
+                    stream.truncate()
+                    for chunk in self.fetcher.fetch_range(url, offset, length):
+                        if stream.tell() + len(chunk) > length:
+                            raise DownloadLengthMismatchError(
+                                f'Downloaded {stream.tell() + len(chunk)} bytes exceeding the signed length {length}')
+                        stream.write(chunk)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            except DownloadLengthMismatchError:
+                # The server sent more than was signed: nothing here is reusable.
+                partial.unlink(missing_ok=True)
+                raise
+            except OSError as error:
+                # Bytes already received stay for the next attempt.
+                if error.errno in (errno.ENOSPC, getattr(errno, 'EDQUOT', -1)) or getattr(error, 'winerror', None) in (39,112):
+                    raise stage.StageError('Insufficient download disk space; free space and retry') from error
+                raise stage.StageError('Update download could not be written; check free space and folder access') from error
+            finally:
+                self.fetcher.target_length = 0
+            if partial.stat().st_size < length:
+                raise DownloadError('The connection closed before the whole update arrived. '
+                                    'Try downloading again; it continues where it stopped.')
+            try:
+                with partial.open('rb') as stream:
+                    target.verify_length_and_hashes(stream)
+            except LengthOrHashMismatchError:
+                partial.unlink()
+                if offset and attempt == 0:
+                    self.cache_repairs.append(target.path)
+                    continue
+                raise
+            stage._publish_pending(partial, destination, lambda: False)
+            return
+
     def _download(self, updater, name, maximum, *, reclaim=True, staged_bytes=0):
         target = self._signed_target(updater, name, maximum)
         destination = self.targets / (target.hashes['sha256'] + '-' + name)
         stage._plain_chain(destination)
         self._pins.add(destination)
+        resumable = name.endswith('.zip')
+        partial = self.partial_path(target.hashes['sha256']) if resumable else None
+        received = 0
+        if partial is not None:
+            self._pins.add(partial)
+            if partial.is_file():
+                received = min(partial.stat().st_size, target.length)
         if reclaim:
-            self._quota(0 if destination.exists() else target.length)
+            self._quota(0 if destination.exists() else target.length - received)
         if destination.exists():
             try:
                 with destination.open('rb') as stream:
@@ -318,10 +414,12 @@ class AuthenticatedUpdates:
             # Use the signed payload size before any archive transfer. Stage
             # materialization rechecks actual free space and counts its metadata.
             archive_on_staging_volume = not cached and self.cache.stat().st_dev == self.targets.stat().st_dev
-            required = staged_bytes + (target.length if archive_on_staging_volume else 0)
+            required = staged_bytes + (target.length - received if archive_on_staging_volume else 0)
             stage.require(shutil.disk_usage(self.cache).free >= required + SPACE_RESERVE,
                           'Insufficient staging disk space; free space and retry')
-        if not cached:
+        if not cached and resumable:
+            self._download_resumable(updater, target, destination, partial)
+        elif not cached:
             # TUF first downloads into its temporary volume, verifies that
             # file, then copies it into the cache. Two folders on one volume
             # therefore consume two target lengths at the peak, not one.
@@ -334,8 +432,7 @@ class AuthenticatedUpdates:
             for required, free in volumes.values():
                 stage.require(free >= required + SPACE_RESERVE,
                               'Insufficient download disk space; free space and retry')
-            if name.endswith('.zip'):progress.report('download',completed=0,total=target.length,force=True)
-            self.fetcher.target_length=target.length if name.endswith('.zip')else 0
+            self.fetcher.target_length = 0
             pending = self.targets / ('.pending-download-' + uuid.uuid4().hex)
             stage._plain_chain(pending)
             try:
@@ -361,11 +458,11 @@ class AuthenticatedUpdates:
         if name.endswith('.zip'):progress.report('download',completed=target.length,total=target.length,force=True)
         return destination, target
 
-    def _catalog(self, updater, selected):
-        updater.refresh()
-        name='components.json' if self.context['platform']=='windows-x86_64' else 'components-linux-x86_64.json'
-        file, target = self._download(updater, name, MAX_CATALOG, reclaim=False)
-        catalog = stage._json(stage._read_plain(file, MAX_CATALOG))
+    def _catalog_name(self):
+        return 'components.json' if self.context['platform']=='windows-x86_64' else 'components-linux-x86_64.json'
+
+    def _parse_catalog(self, raw, selected):
+        catalog = stage._json(raw)
         stage._keys(catalog, 'schema bundle_target manifest')
         stage.require(catalog['schema'] == 'PGN_AUTHENTICATED_UPDATE_CATALOG_V1'
                       and type(catalog['bundle_target']) is str
@@ -373,8 +470,74 @@ class AuthenticatedUpdates:
                       and catalog['bundle_target'].endswith('.zip'), 'Invalid authenticated catalogue')
         raw = json.dumps(catalog['manifest'], separators=(',', ':')).encode()
         manifest, components, _, chosen = stage._manifest(raw, self.context, selected)
+        return catalog, manifest, components, chosen
+
+    def _catalog(self, updater, selected):
+        updater.refresh()
+        name=self._catalog_name()
+        file, target = self._download(updater, name, MAX_CATALOG, reclaim=False)
+        raw_catalog = stage._read_plain(file, MAX_CATALOG)
+        catalog, manifest, components, chosen = self._parse_catalog(raw_catalog, selected)
         self._pin_current_preparation(updater, catalog['bundle_target'], components)
+        self.release_evidence = self._capture_evidence(updater, name, raw_catalog)
         return catalog, manifest, components, chosen, target
+
+    def _capture_evidence(self, updater, name, raw_catalog):
+        """Keep the exact signed files this refresh trusted, for an offline install.
+
+        python-tuf persists the metadata it verified. Bind each file to the
+        version held in memory, so a mismatch only disables the offline path.
+        """
+        from tuf.api.metadata import Metadata
+        trusted = updater._trusted_set
+        limits = dict(timestamp=updater.config.timestamp_max_length,
+                      snapshot=updater.config.snapshot_max_length,
+                      targets=updater.config.targets_max_length)
+        try:
+            evidence = dict(schema=EVIDENCE_SCHEMA, catalog_name=name, catalog=raw_catalog.decode('utf-8'))
+            for role, limit in limits.items():
+                raw = stage._read_plain(self.metadata / (role + '.json'), limit)
+                if Metadata.from_bytes(raw).signed.version != trusted[role].version:
+                    return None
+                evidence[role] = raw.decode('utf-8')
+        except Exception:
+            # Evidence is optional: without it, installation re-checks online.
+            return None
+        return evidence
+
+    def verify_release_evidence(self, evidence, selected):
+        """Authenticate a kept release offline: signatures, versions and expiry.
+
+        The root chain comes from this cache's verified history, starting at
+        the build-pinned root. Timestamp, snapshot and targets are verified by
+        python-tuf exactly as at download time, including their expiry dates.
+        No download is possible here. Returns (manifest, chosen components).
+        """
+        stage.require(type(evidence) is dict and set(evidence) == {
+            'schema', 'catalog_name', 'catalog', 'timestamp', 'snapshot', 'targets'}
+            and evidence['schema'] == EVIDENCE_SCHEMA
+            and all(type(evidence[key]) is str for key in evidence), 'Invalid release evidence')
+        name = self._catalog_name()
+        stage.require(evidence['catalog_name'] == name, 'Release evidence belongs to another platform')
+        with locked_cache(self.cache, wait_seconds=self.cache_wait_seconds):
+            self._cache_size()
+            updater = self._updater(fetcher=_NoNetwork())
+            trusted = updater._trusted_set
+            history = Path(updater._dir) / 'root_history'
+            lower = trusted.root.version + 1
+            for version in range(lower, lower + updater.config.max_root_rotations):
+                path = history / f'{version}.root.json'
+                if not path.is_file():
+                    break
+                trusted.update_root(stage._read_plain(path, updater.config.root_max_length))
+            trusted.update_timestamp(evidence['timestamp'].encode('utf-8'))
+            trusted.update_snapshot(evidence['snapshot'].encode('utf-8'))
+            trusted.update_delegated_targets(evidence['targets'].encode('utf-8'), 'targets', 'root')
+            raw_catalog = evidence['catalog'].encode('utf-8')
+            self._signed_target(updater, name, MAX_CATALOG).verify_length_and_hashes(raw_catalog)
+            catalog, manifest, _, chosen = self._parse_catalog(raw_catalog, selected)
+            self._signed_target(updater, catalog['bundle_target'], MAX_TARGET)
+            return manifest, chosen
 
     def _prepared_key(self, archive_sha256, selection):
         return digest(json.dumps([self.context_sha256, archive_sha256, selection]).encode())
@@ -388,6 +551,11 @@ class AuthenticatedUpdates:
         # Preserve the authenticated download and only the most recent
         # prepared selection for this bundle and installation context.
         self._pins.add(self.targets / (archive_sha256 + '-' + bundle))
+        # Interrupted downloads of this release continue on the next attempt.
+        self._pins.add(self.targets / ('.partial-' + archive_sha256))
+        for component in components.values():
+            for row in component['files']:
+                self._pins.add(self.targets / ('.member-' + row['sha256']))
         prepared = []
         ordered = sorted(components)
         for count in range(1, len(ordered) + 1):

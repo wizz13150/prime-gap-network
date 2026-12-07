@@ -21,6 +21,10 @@ QJsonObject componentUpdateRequest(const ComponentUpdateDeployment&,const QJsonO
 std::optional<int> componentVersionComparison(QString installed,QString available);
 bool componentUpdateNeedsRecovery(const QString& genesis);
 QString componentUpdateRollbackFingerprint(const QString& genesis);
+// The kept previous version that "Restore previous version" can switch back to:
+// its release version (possibly empty), or nothing when no restore is possible.
+// The updater verifies the complete kept inventory again before anything stops.
+std::optional<QString> componentUpdatePreviousVersion(const QString& genesis,const QString& runningDirectory);
 bool validComponentUpdateProgress(const QJsonObject&);
 QString componentUpdateFailureMessage(const QString& detail);
 QJsonArray componentUpdateDiagnosticHistory(const QString& genesis={});

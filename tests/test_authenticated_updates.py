@@ -144,36 +144,39 @@ class UpdateTests(unittest.TestCase):
    with self.assertRaisesRegex(stage.StageError,'Insufficient download disk space'):client.prepare(['cpu'])
   self.assertEqual(self.sentinel.read_bytes(),b'PRIVATE SENTINEL NOT READ BY UPDATER')
   self.assertFalse(any(client.targets.glob('*-components.zip')))
- def test_same_volume_download_admits_both_copies_before_fetch(self):
+ def test_download_admits_its_remaining_bytes_before_fetch(self):
+  # The package is written once, into a kept partial file (no second copy).
   from types import SimpleNamespace
   from unittest.mock import patch
   client=self.client();updater=client._updater();updater.refresh();target=updater.get_targetinfo('components.zip')
-  free=16*1024*1024+target.length+target.length//2
-  with patch('shutil.disk_usage',return_value=SimpleNamespace(free=free)):
-   with self.assertRaisesRegex(stage.StageError,'Insufficient download disk space'):
-    client._download(updater,'components.zip',32*1024*1024)
+  free=16*1024*1024+target.length-1
+  with patch.object(self.transport,'_fetch',side_effect=AssertionError('Fetched before admission')):
+   with patch('shutil.disk_usage',return_value=SimpleNamespace(free=free)):
+    with self.assertRaisesRegex(stage.StageError,'Insufficient download disk space'):
+     client._download(updater,'components.zip',32*1024*1024)
   self.assertFalse(any(client.targets.glob('*-components.zip')))
- def test_failed_copy_never_publishes_a_partial_cache_target(self):
-  from unittest.mock import patch
+ def interrupted_transfer(self,error):
+  archive=self.target+'components.zip';original=self.transport._fetch
+  def cut(url):
+   if url==archive:
+    yield self.transport.files[archive][:100]
+    raise error
+   yield from original(url)
+  return cut
+ def test_failed_write_never_publishes_a_partial_cache_target(self):
   import errno
   client=self.client();updater=client._updater();updater.refresh()
-  def interrupted(target,filepath):
-   Path(filepath).write_bytes(b'INTERRUPTED TRANSFER')
-   raise OSError(errno.ENOSPC,'Injected destination-full failure')
-  with patch.object(updater,'download_target',side_effect=interrupted):
+  with patch.object(self.transport,'_fetch',side_effect=self.interrupted_transfer(OSError(errno.ENOSPC,'Injected destination-full failure'))):
    with self.assertRaisesRegex(stage.StageError,'Insufficient download disk space'):
     client._download(updater,'components.zip',32*1024*1024)
   self.assertFalse(any(client.targets.glob('*-components.zip')))
-  self.assertFalse(any(client.targets.glob('.pending-*')))
+  partial,=client.targets.glob('.partial-*');self.assertEqual(partial.stat().st_size,100)
   result=client.prepare(['cpu']);self.assertTrue(result['publisher_authenticated'])
- def test_permission_failure_retains_no_partial_download(self):
-  from unittest.mock import patch
+  self.assertFalse(partial.exists())
+ def test_permission_failure_publishes_no_partial_download(self):
   import errno
   client=self.client();updater=client._updater();updater.refresh()
-  def refused(target,filepath):
-   Path(filepath).write_bytes(b'PARTIAL')
-   raise PermissionError(errno.EACCES,'Injected permission failure')
-  with patch.object(updater,'download_target',side_effect=refused):
+  with patch.object(self.transport,'_fetch',side_effect=self.interrupted_transfer(PermissionError(errno.EACCES,'Injected permission failure'))):
    with self.assertRaisesRegex(stage.StageError,'could not be written'):
     client._download(updater,'components.zip',32*1024*1024)
   self.assertFalse(any(client.targets.glob('*-components.zip')))

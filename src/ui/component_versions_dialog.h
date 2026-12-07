@@ -7,6 +7,7 @@
 #include <QMap>
 #include <QPointer>
 #include <functional>
+#include <optional>
 class QCloseEvent;class QResizeEvent;class QScrollArea;class QLabel;class QPushButton;class QTableWidget;class QTimer;class QProgressBar;
 namespace pgn::ui {
 struct ComponentVersionsContext {
@@ -36,6 +37,9 @@ public:
  std::function<void(const QJsonObject&)> onLocalSnapshot;
  std::function<void(const QJsonObject&)> onPublishedCatalog;
  std::function<void(const QString&)> onPublishedFailure;
+ // Questions to the user; tests replace them. Empty: a message box asks.
+ std::function<bool(const QString&)> confirmRestore;
+ std::function<bool()> confirmKeepDownloading;
 protected:
  void closeEvent(QCloseEvent*)override;
  void resizeEvent(QResizeEvent*)override;
@@ -49,7 +53,11 @@ private:
  QStringList selected()const;QJsonObject request(const QString&,const QStringList&)const;bool ensureService();
  ComponentVersionsContext context_;QLabel* localSummary_{};QLabel* status_{};QScrollArea* statusViewport_{};QTableWidget* components_{};
  QProgressBar* progress_{};
- QPushButton *refresh_{},*selectAll_{},*prepare_{},*install_{},*cancel_{};
+ QPushButton *refresh_{},*selectAll_{},*prepare_{},*install_{},*cancel_{},*restore_{};
+ std::optional<QString> previousVersion_;
+ bool downloading_{};
+ bool keepDownloadInBackground();
+ void restorePrevious();
  QPointer<QFutureWatcher<QJsonObject>> localWatcher_;
  pgn::update::ComponentUpdateService* service_{};pgn::update::ComponentUpdateDeployment deployment_;
  QJsonObject localSnapshot_,published_,preparedRequest_;QTimer* resultPoll_{};

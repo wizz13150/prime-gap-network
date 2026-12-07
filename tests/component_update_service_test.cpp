@@ -157,6 +157,12 @@ int main(int argc,char** argv){
   seed(secondaryPath,R"({"schema":"PGN_UPDATE_HELPER_ERROR_V1",)");
   require(pgn::update::readDetachedComponentInstallResult(primaryPath).value("stage")=="startup",
       "Partial stdout hid the last valid progress");
+  seed(primaryPath,R"({"schema":"PGN_UPDATE_ROLLBACK_RESULT_V1","rollback_performed":true,"installation_performed":true,"installation_committed":true,"process_control_performed":true})");
+  require(pgn::update::readDetachedComponentInstallResult(primaryPath).value("rollback_performed")==QJsonValue(true),
+      "A completed restore of the previous version was not read");
+  seed(primaryPath,R"({"schema":"PGN_UPDATE_ROLLBACK_RESULT_V1","rollback_performed":false,"installation_performed":true,"installation_committed":true,"process_control_performed":true})");
+  require(pgn::update::readDetachedComponentInstallResult(primaryPath).isEmpty(),
+      "An inconsistent restore result was accepted");
 #ifdef Q_OS_WIN
   QElapsedTimer exitClock;exitClock.start();
   while(exitClock.elapsed()<2500&&!detached.hasExited())QThread::msleep(10);
@@ -207,6 +213,10 @@ int main(int argc,char** argv){
   const auto recovery=pgn::update::componentUpdateRequest(resolved,{},temp.path(),temp.path()+"/user-data","recover",{});
   require(!recovery.contains("selected")&&!recovery.contains("activation")&&!recovery.contains("base_cohort"),"Recovery invented a new update selection/activation");
   require(recovery.value("installation_store").toString().endsWith("/installation"),"Recovery store is absent");
+  const auto restore=pgn::update::componentUpdateRequest(resolved,{},temp.path(),temp.path()+"/user-data","rollback",{"ui"});
+  require(!restore.contains("selected")&&!restore.contains("activation")&&restore.value("base_cohort")==temp.path()&&
+          restore.value("installation_store").toString().endsWith("/installation")&&restore.value("action")=="rollback",
+          "Restore previous version must name only the running version and its store");
   pgn::update::ComponentUpdateService service(resolved);int results=0,errors=0;QString lastError;service.onResult=[&](const QJsonObject&){++results;};service.onError=[&](const QString& error){++errors;lastError=error;};
   const auto wait=[&]{QElapsedTimer clock;clock.start();while(service.busy()&&clock.elapsed()<10000){app.processEvents();QThread::msleep(5);}require(!service.busy(),"Helper did not settle");};
   const auto request=[](const QString& fixture=QString{}){return QJsonObject{{"action","check"},{"fixture",fixture}};};
@@ -327,6 +337,32 @@ int main(int argc,char** argv){
    auto later=restored;later.insert("state","startup_failed");
    require(write("transaction.json",later)&&pgn::update::componentUpdateRollbackFingerprint(testGenesis)!=rollback,
            "Each rollback must have its own fingerprint");
+   {
+    // Restore previous version: offered only for a kept version inside the store.
+    const auto running=store+"/cohorts/"+QString(20,'b'),kept=store+"/cohorts/"+QString(20,'a');
+    const auto outside=QFileInfo(store).absolutePath()+"/"+QString(20,'c');
+    require(QDir().mkpath(running)&&QDir().mkpath(kept)&&QDir().mkpath(outside),"Could not create the kept-version fixture");
+    QFile manifest(kept+"/components.json");
+    require(manifest.open(QIODevice::WriteOnly)&&manifest.write(R"({"schema":"PGN_COMPONENT_MANIFEST_V1","release_version":"1.4.0"})")>0,
+            "Could not write the kept-version manifest");
+    manifest.close();
+    const auto selection=[&](const QString& previous){
+     return QJsonObject{{"schema","PGN_ACTIVE_COHORT_V1"},{"network","testnet"},{"genesis_hash",testGenesis},
+      {"cohort",QDir::toNativeSeparators(running)},{"inventory_sha256",QString(64,'b')},{"sequence",5},
+      {"previous",QJsonObject{{"schema","PGN_ACTIVE_COHORT_V1"},{"network","testnet"},{"genesis_hash",testGenesis},
+       {"cohort",QDir::toNativeSeparators(previous)},{"inventory_sha256",QString(64,'a')},{"sequence",4}}}};};
+    require(write("current.json",selection(kept))&&
+            pgn::update::componentUpdatePreviousVersion(testGenesis,running)==std::optional<QString>("1.4.0"),
+            "The kept previous version was not offered");
+    require(!pgn::update::componentUpdatePreviousVersion(testGenesis,kept),"A version that is not running offered a restore");
+    require(!pgn::update::componentUpdatePreviousVersion(testGenesis,{}),"An unknown running folder offered a restore");
+    require(write("current.json",selection(outside))&&!pgn::update::componentUpdatePreviousVersion(testGenesis,running),
+            "A version outside the updater's store was offered");
+    require(write("current.json",selection(kept))&&write("transaction.json",transaction("prepared"))&&
+            !pgn::update::componentUpdatePreviousVersion(testGenesis,running),"A restore was offered during an interrupted update");
+    require(QFile::remove(kept+"/components.json")&&QDir().rmdir(kept)&&QDir().rmdir(running)&&QDir().rmdir(outside)
+            &&QDir().rmdir(store+"/cohorts"),"Could not remove the kept-version fixture");
+   }
    require(QFile::remove(store+"/transaction.json")&&QFile::remove(store+"/current.json"),"Could not remove the installation-state fixture");
   }
   std::cout<<"PASS "<<checks<<" updater transport/lifecycle checks; inert helper only, no network/GPU/wallet/installed code touched\n";return 0;

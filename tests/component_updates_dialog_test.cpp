@@ -19,8 +19,10 @@
 #include <QUuid>
 #include "update/update_paths.h"
 #include "wallet/installed_core_binding.h"
+#include <chrono>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 #ifdef Q_OS_WIN
 namespace pgn::ui {
 struct ComponentVersionsDialogTest {
@@ -28,10 +30,21 @@ struct ComponentVersionsDialogTest {
   dialog.deployment_=std::move(deployment);
   dialog.followDetachedInstall(std::move(install),false);
  }
+ // A preparation that keeps running, as a slow download does.
+ static bool download(ComponentVersionsDialog& dialog,const update::ComponentUpdateDeployment& deployment){
+  dialog.deployment_=deployment;
+  dialog.service_=new update::ComponentUpdateService(deployment,&dialog);
+  dialog.setBusy(true);
+  dialog.downloading_=dialog.service_->start(QJsonObject{{"action","prepare_install"}});
+  return dialog.downloading_;
+ }
+ static bool downloading(const ComponentVersionsDialog& dialog){return dialog.service_&&dialog.service_->busy();}
 };
 }
 #endif
 int main(int argc,char** argv){
+ // The slow helper of the background-download check: no output, no result.
+ if(qEnvironmentVariableIsSet("PGN_DIALOG_TEST_SLOW_HELPER")){std::this_thread::sleep_for(std::chrono::seconds(20));return 1;}
  QApplication app(argc,argv);
 #ifdef Q_OS_WIN
  if(app.arguments().size()==5&&app.arguments().at(1)=="--request-file"&&app.arguments().at(3)=="--result-file")return 9;
@@ -213,6 +226,37 @@ int main(int argc,char** argv){
  attached->close();
  check(!attached->isVisible()&&attachedPoll->isActive());
  check(owner.close());
+#ifdef Q_OS_WIN
+ {
+  // Closing during a download asks first: keep it in the background, or stop it.
+  qputenv("PGN_DIALOG_TEST_SLOW_HELPER","1");
+  auto* background=new pgn::ui::ComponentVersionsDialog(context);
+  background->setAttribute(Qt::WA_DeleteOnClose);
+  const QPointer<pgn::ui::ComponentVersionsDialog> downloading(background);
+  background->show();
+  int asked=0;
+  background->confirmKeepDownloading=[&]{++asked;return true;};
+  const pgn::update::ComponentUpdateDeployment slow{app.applicationFilePath(),{{"genesis_hash",QString(64,'8')}}};
+  check(pgn::ui::ComponentVersionsDialogTest::download(*background,slow));
+  QElapsedTimer started;started.start();
+  while(started.elapsed()<400){QEventLoop step;QTimer::singleShot(20,&step,&QEventLoop::quit);step.exec();}
+  qunsetenv("PGN_DIALOG_TEST_SLOW_HELPER");
+  check(pgn::ui::ComponentVersionsDialogTest::downloading(*background));
+  background->close();
+  app.processEvents();
+  check(asked==1&&downloading&&!downloading->isVisible()&&pgn::ui::ComponentVersionsDialogTest::downloading(*downloading));
+  downloading->show();
+  downloading->reject();
+  app.processEvents();
+  check(asked==2&&downloading&&!downloading->isVisible()&&pgn::ui::ComponentVersionsDialogTest::downloading(*downloading));
+  downloading->show();
+  downloading->confirmKeepDownloading=[&]{++asked;return false;};
+  downloading->close();
+  app.processEvents();
+  app.sendPostedEvents(nullptr,QEvent::DeferredDelete);
+  check(asked==3&&!downloading);
+ }
+#endif
 
  // An interrupted installation stays visible even when no update catalogue
  // can be fetched. The fixture uses a unique test-mode application directory.
@@ -257,6 +301,40 @@ int main(int argc,char** argv){
  auto* choices=recovery.findChild<QTableWidget*>("pgn-components-table");choices->item(0,0)->setCheckState(Qt::Unchecked);check(retry->isEnabled()&&retry->text()=="Retry update");
  check(journal.remove());recovery.presentLocal({{"manifest_state","valid"},{"components",installed}});check(retry->isVisible()&&retry->text()=="Download selected");
  QDir().rmdir(store);QDir().rmdir(QFileInfo(store).absolutePath());
+ // Restore previous version: offered for the version the updater kept.
+ const auto restoreGenesis=QString(64,'7');
+ const auto restoreStore=pgn::update::updateStateDirectory(restoreGenesis)+"/installation";
+ const auto runningCohort=restoreStore+"/cohorts/"+QString(20,'b'),keptCohort=restoreStore+"/cohorts/"+QString(20,'a');
+ check(QDir().mkpath(runningCohort)&&QDir().mkpath(keptCohort));
+ const auto writeJson=[&](const QString& path,const QJsonObject& value){
+  QFile file(path);check(file.open(QIODevice::WriteOnly|QIODevice::Truncate));
+  const auto bytes=QJsonDocument(value).toJson();check(file.write(bytes)==bytes.size());
+ };
+ writeJson(keptCohort+"/components.json",{{"schema","PGN_COMPONENT_MANIFEST_V1"},{"release_version","1.4.0"}});
+ writeJson(restoreStore+"/current.json",{{"schema","PGN_ACTIVE_COHORT_V1"},{"network","testnet"},{"genesis_hash",restoreGenesis},
+   {"cohort",runningCohort},{"inventory_sha256",QString(64,'b')},{"sequence",5},
+   {"previous",QJsonObject{{"schema","PGN_ACTIVE_COHORT_V1"},{"network","testnet"},{"genesis_hash",restoreGenesis},
+    {"cohort",keptCohort},{"inventory_sha256",QString(64,'a')},{"sequence",4}}}});
+ auto restoreContext=context;restoreContext.genesisHash=restoreGenesis;restoreContext.manifestPath=runningCohort+"/components.json";
+ pgn::ui::ComponentVersionsDialog restoring(restoreContext);restoring.show();
+ {QEventLoop wait;QTimer::singleShot(300,&wait,&QEventLoop::quit);wait.exec();}
+ restoring.presentLocal({{"manifest_state","valid"},{"components",installed}});
+ auto* restoreButton=restoring.findChild<QPushButton*>("pgn-components-restore");
+ check(restoreButton&&restoreButton->isVisible()&&restoreButton->isEnabled()&&restoreButton->toolTip().contains("version 1.4.0"));
+ check(!dialog.findChild<QPushButton*>("pgn-components-restore")->isVisible());
+ QString question;
+ restoring.confirmRestore=[&](const QString& text){question=text;return false;};
+ restoreButton->click();
+ check(question.startsWith("Restore version 1.4.0?")&&question.contains("Wallets and results are not changed."));
+ QTimer* restorePoll=nullptr;
+ for(auto* timer:restoring.findChildren<QTimer*>())if(timer->interval()==500)restorePoll=timer;
+ check(restorePoll&&!restorePoll->isActive());
+ const QJsonObject rollbackStopped{{"schema","PGN_UPDATE_ROLLBACK_RESULT_V1"},{"rollback_performed",false},
+   {"installation_performed",false},{"installation_committed",false},{"process_control_performed",true}};
+ deliver(restoring,rollbackStopped);
+ const auto* restoreStatus=restoring.findChild<QLabel*>("pgn-components-status");
+ check(restoreStatus->text()=="The previous version did not start. Horizon kept the current version.");
+ check(restoreButton->isVisible()&&restoreButton->isEnabled());
  auto completeSuccess=completeFailure;
  completeSuccess["installation_performed"]=true;
  completeSuccess["installation_committed"]=true;
@@ -270,5 +348,11 @@ int main(int argc,char** argv){
  check(!reopened.findChild<QPushButton*>("pgn-components-check")->isEnabled());
  check(!reopened.findChild<QPushButton*>("pgn-components-recover")&&
        reopened.findChild<QPushButton*>("pgn-components-prepare")->text()=="Download selected");
+ auto rollbackDone=rollbackStopped;
+ for(const auto* key:{"rollback_performed","installation_performed","installation_committed"})rollbackDone[key]=true;
+ deliver(restoring,rollbackDone);
+ check(restoreStatus->text()=="Previous version restored. Reopen Horizon to use it.");
+ check(QFile::remove(keptCohort+"/components.json")&&QFile::remove(restoreStore+"/current.json"));
+ QDir().rmdir(keptCohort);QDir().rmdir(runningCohort);QDir().rmdir(restoreStore+"/cohorts");QDir().rmdir(restoreStore);
  std::cout<<"PASS "<<checks<<" optional component selection/layout checks; no download or process control\n";
 }

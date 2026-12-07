@@ -21,6 +21,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QMessageBox>
 #include <QColor>
 #include <QPushButton>
 #include <QProgressBar>
@@ -177,7 +178,9 @@ ComponentVersionsDialog::ComponentVersionsDialog(ComponentVersionsContext contex
  statusViewport_->viewport()->setStyleSheet("background:#061219;");status_->setStyleSheet("background:#061219;color:#dcefeb;");
  box->addWidget(statusViewport_);updateStatusExtent();
  progress_=new QProgressBar;progress_->setObjectName("pgn-components-progress");progress_->setMinimumHeight(22);progress_->hide();box->addWidget(progress_);
- auto* controls=new QHBoxLayout;auto* close=new QPushButton("Close");close->setObjectName("pgn-components-close");controls->addWidget(close);controls->addStretch();cancel_=new QPushButton("Cancel download");cancel_->hide();controls->addWidget(cancel_);
+ auto* controls=new QHBoxLayout;auto* close=new QPushButton("Close");close->setObjectName("pgn-components-close");controls->addWidget(close);
+ restore_=new QPushButton("Restore previous version");restore_->setObjectName("pgn-components-restore");restore_->hide();controls->addWidget(restore_);
+ connect(restore_,&QPushButton::clicked,this,[this]{restorePrevious();});controls->addStretch();cancel_=new QPushButton("Cancel download");cancel_->hide();controls->addWidget(cancel_);
  prepare_=new QPushButton("Download selected");prepare_->setObjectName("pgn-components-prepare");prepare_->setEnabled(false);controls->addWidget(prepare_);install_=new QPushButton("Restart and install");install_->setObjectName("pgn-components-install");install_->hide();controls->addWidget(install_);box->addLayout(controls);
  connect(close,&QPushButton::clicked,this,&QDialog::close);connect(refresh_,&QPushButton::clicked,this,[this]{refreshLocal();});
  connect(selectAll_,&QPushButton::clicked,this,[this]{for(int row=0;row<components_->rowCount();++row){auto* item=components_->item(row,0);if(item&&(item->flags()&Qt::ItemIsUserCheckable))item->setCheckState(Qt::Checked);}});
@@ -200,14 +203,18 @@ ComponentVersionsDialog::ComponentVersionsDialog(ComponentVersionsContext contex
       &&value.value("installation_committed")==QJsonValue(false)
       &&value.value("installation_performed")==QJsonValue(false)
       &&value.value("process_control_performed")==QJsonValue(true);
-  const bool installed=schema=="PGN_UPDATE_INSTALL_RESULT_V1"&&value.value("installation_committed")==QJsonValue(true);
+  const bool rollback=schema=="PGN_UPDATE_ROLLBACK_RESULT_V1"&&value.value("process_control_performed")==QJsonValue(true);
+  const bool rolledBack=rollback&&value.value("installation_committed")==QJsonValue(true);
+  const bool rollbackStopped=rollback&&value.value("installation_committed")==QJsonValue(false);
+  const bool installed=(schema=="PGN_UPDATE_INSTALL_RESULT_V1"&&value.value("installation_committed")==QJsonValue(true))||rolledBack;
   const bool restored=schema=="PGN_UPDATE_RECOVERY_RESULT_V1"&&value.value("recovery_performed")==QJsonValue(true);
-  if(schema=="PGN_UPDATE_HELPER_ERROR_V1"||stopped||missingResult){
+  if(schema=="PGN_UPDATE_HELPER_ERROR_V1"||stopped||rollbackStopped||missingResult){
    resultPoll_->stop();detachedInstall_={};installStarted_=false;setBusy(false);preparedRequest_={};
    install_->hide();prepare_->show();updateRecovery();
    if(schema=="PGN_UPDATE_HELPER_ERROR_V1")setStatus(value.value("error").toString("Installation could not finish. The previous version is retained."));
-   else if(!recoveryNeeded_)setStatus(stopped?"Installation did not complete. Check for updates again."
-                                                     :"The installer closed and its result is unavailable. Check for updates again.");
+   else if(!recoveryNeeded_)setStatus(rollbackStopped?"The previous version did not start. Horizon kept the current version."
+                                     :stopped?"Installation did not complete. Check for updates again."
+                                     :"The installer closed and its result is unavailable. Check for updates again.");
    if(!recoveryNeeded_){
     if(isHidden()&&testAttribute(Qt::WA_DeleteOnClose))deleteLater();
     else if(inventoryProfileIdentity_!=componentProfileIdentity(context_))refreshLocal();
@@ -219,7 +226,8 @@ ComponentVersionsDialog::ComponentVersionsDialog(ComponentVersionsContext contex
    if(isHidden()&&testAttribute(Qt::WA_DeleteOnClose))deleteLater();
    else if(restored)refreshLocal();
    setStatus(restored?"Horizon is ready to check for updates again."
-                            :RestartRequiredMessage);
+             :rolledBack?"Previous version restored. Reopen Horizon to use it."
+             :RestartRequiredMessage);
   }
  });
  QTimer::singleShot(0,this,[this]{refreshLocal();});
@@ -258,8 +266,27 @@ void ComponentVersionsDialog::updateStatusExtent(){
  statusViewport_->setFixedHeight(qBound(line,preferred,maximum));
  fitContentHeight();
 }
+bool ComponentVersionsDialog::keepDownloadInBackground(){
+ // Closing never silently ends a download: the user chooses.
+ if(!downloading_||!service_||!service_->busy())return false;
+ bool keep=true;
+ if(confirmKeepDownloading)keep=confirmKeepDownloading();
+ else{
+  QMessageBox box(QMessageBox::Question,"Download in progress",
+   "The update is still downloading. Keep downloading in the background? Open Software updates again to see it.",
+   QMessageBox::NoButton,this);
+  auto* stay=box.addButton("Keep downloading",QMessageBox::AcceptRole);
+  auto* stop=box.addButton("Stop download",QMessageBox::DestructiveRole);
+  box.setDefaultButton(stay);box.exec();
+  keep=box.clickedButton()!=stop;
+ }
+ if(keep)return true;
+ downloading_=false;
+ service_->cancel();
+ return false;
+}
 void ComponentVersionsDialog::closeEvent(QCloseEvent* event){
- if(resultPoll_->isActive()){
+ if(resultPoll_->isActive()||keepDownloadInBackground()){
   hide();
   event->ignore();
   return;
@@ -267,7 +294,7 @@ void ComponentVersionsDialog::closeEvent(QCloseEvent* event){
  QDialog::closeEvent(event);
 }
 void ComponentVersionsDialog::reject(){
- if(resultPoll_->isActive()){
+ if(resultPoll_->isActive()||keepDownloadInBackground()){
   hide();
   return;
  }
@@ -278,6 +305,7 @@ QStringList ComponentVersionsDialog::selected()const{
 }
 void ComponentVersionsDialog::setBusy(bool busy){
  busy_=busy;
+ if(!busy)downloading_=false;
  components_->setColumnCount(4);
  setProperty("pgn_update_progress",QVariant{});
  progress_->setToolTip({});
@@ -288,6 +316,7 @@ void ComponentVersionsDialog::setBusy(bool busy){
  const bool actionsEnabled=!busy&&!updateRestartRequired();
  refresh_->setEnabled(actionsEnabled);components_->setEnabled(actionsEnabled);selectAll_->setEnabled(actionsEnabled);
  prepare_->setEnabled(actionsEnabled&&(recoveryNeeded_||!selected().isEmpty()));install_->setEnabled(actionsEnabled&&!preparedRequest_.isEmpty());
+ restore_->setEnabled(actionsEnabled&&!localBusy_);
  cancel_->setVisible(busy&&!installStarted_);
  fitContentHeight();
 }
@@ -317,6 +346,32 @@ void ComponentVersionsDialog::updateRecovery(){
   prepare_->show();install_->hide();
   setStatus("The last update was interrupted. Retry to restart Horizon before installing the update.");
  }
+ previousVersion_=recoveryNeeded_||updateRestartRequired()||genesis.isEmpty()?std::nullopt
+  :pgn::update::componentUpdatePreviousVersion(genesis,QFileInfo(context_.manifestPath).absolutePath());
+ restore_->setVisible(previousVersion_.has_value());
+ restore_->setEnabled(!busy_&&!installStarted_&&!localBusy_);
+ restore_->setToolTip(previousVersion_?QString("Go back to %1. Horizon restarts; wallets and results are not changed.")
+  .arg(previousVersion_->isEmpty()?QString("the previous version"):"version "+*previousVersion_):QString{});
+}
+void ComponentVersionsDialog::restorePrevious(){
+ if(busy_||localBusy_||installStarted_||updateRestartRequired()||!previousVersion_)return;
+ const auto version=previousVersion_->isEmpty()?QString("the previous version"):"version "+*previousVersion_;
+ const auto question=QString("Restore %1? Horizon saves mining checkpoints, then restarts with %1. Wallets and results are not changed.").arg(version);
+ bool confirmed=false;
+ if(confirmRestore)confirmed=confirmRestore(question);
+ else{
+  QMessageBox box(QMessageBox::Question,"Restore previous version",question,QMessageBox::NoButton,this);
+  auto* restore=box.addButton("Restore and restart",QMessageBox::AcceptRole);
+  box.addButton(QMessageBox::Cancel);box.setDefaultButton(QMessageBox::Cancel);box.exec();
+  confirmed=box.clickedButton()==restore;
+ }
+ if(!confirmed||!ensureService())return;
+ try{
+  preparedRequest_=request("rollback",{});
+  preparedRequest_.insert("activation",pgn::update::currentUpdateActivation(context_.applicationRoot,context_.mutableDataRoot));
+ }catch(const std::exception& error){preparedRequest_={};setStatus(QString::fromUtf8(error.what()));return;}
+ install_->hide();prepare_->show();
+ installPrepared();
 }
 void ComponentVersionsDialog::refreshLocal(){
  if(localBusy_||busy_||installStarted_||closing_)return;
@@ -367,11 +422,19 @@ bool ComponentVersionsDialog::ensureService(){
   if(!context_.genesisHash.isEmpty()&&context_.genesisHash!=deployment_.context.value("genesis_hash").toString())throw std::runtime_error("Update repository belongs to another Core epoch.");
   service_=new pgn::update::ComponentUpdateService(deployment_,this);service_->onStatus=[this](const QString& text){setStatus(text);};
   service_->onProgress=[this](const QJsonObject& value){presentProgress(value);};
-  service_->onError=[this](const QString& error){presentUpdateFailure(error);};
+  // A download kept in the background shows its outcome when it ends.
+  service_->onError=[this](const QString& error){const bool reopen=downloading_&&isHidden();presentUpdateFailure(error);if(reopen)show();};
   service_->onResult=[this](const QJsonObject& value){
    if(value.value("schema")=="PGN_AUTHENTICATED_COMPONENT_VIEW_V1"){presentPublished(value);return;}
+   const bool reopen=downloading_&&isHidden();
+   if(reopen)QTimer::singleShot(0,this,[this]{show();});
    setBusy(false);if(value.value("schema")=="PGN_UPDATE_INSTALL_PREPARATION_V1"){
-   try{preparedRequest_=request("install",selected());preparedRequest_.insert("activation",pgn::update::currentUpdateActivation(context_.applicationRoot,context_.mutableDataRoot));prepare_->hide();install_->show();install_->setEnabled(true);setStatus("Download verified. Restart when you are ready; mining will pause during installation. Wallets and results keep their current folders.");}
+   try{preparedRequest_=request("install",selected());preparedRequest_.insert("activation",pgn::update::currentUpdateActivation(context_.applicationRoot,context_.mutableDataRoot));
+    // Install exactly this verified download, never a release published later.
+    const auto candidate=value.value("candidate").toObject();
+    if(candidate.value("cohort").isString()&&candidate.value("inventory_sha256").isString()&&candidate.value("sequence").isDouble())
+     preparedRequest_.insert("prepared",QJsonObject{{"cohort",candidate.value("cohort")},{"inventory_sha256",candidate.value("inventory_sha256")},{"sequence",candidate.value("sequence")}});
+    prepare_->hide();install_->show();install_->setEnabled(true);setStatus("Download verified. Restart when you are ready; mining will pause during installation. Wallets and results keep their current folders.");}
    catch(const std::exception& error){preparedRequest_={};setStatus(QString::fromUtf8(error.what()));}
   }};return true;
  }catch(const std::exception& error){presentUpdateFailure(QString::fromUtf8(error.what()));return false;}
@@ -433,6 +496,7 @@ void ComponentVersionsDialog::startPreparation(const QStringList& wanted){
  preparedProfileIdentity_=inventoryProfileIdentity_;
  setStatus("Preparing the selected update…");
  if(!service_->start(request("prepare_install",wanted)))setBusy(false);
+ else downloading_=true;
 }
 void ComponentVersionsDialog::invalidatePreparedUpdate(){
  preparedRequest_={};
@@ -447,7 +511,9 @@ void ComponentVersionsDialog::followDetachedInstall(pgn::update::DetachedCompone
  setProperty("pgn_update_result_file",detachedInstall_.resultPath);
  installStarted_=true;
  setBusy(true);
- setStatus(recovering?"Completing the interrupted update, then restarting Horizon…":"Verifying the installation, then restarting Horizon…");
+ setStatus(recovering?"Completing the interrupted update, then restarting Horizon…"
+           :preparedRequest_.value("action")=="rollback"?"Restoring the previous version, then restarting Horizon…"
+           :"Verifying the installation, then restarting Horizon…");
  resultPoll_->start();
 }
 void ComponentVersionsDialog::installPrepared(){

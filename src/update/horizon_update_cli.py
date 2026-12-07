@@ -16,7 +16,7 @@ if not getattr(sys,'frozen',False):
 import stage_component_bundle as stage
 from horizon_update_bootstrap import REPOSITORIES
 from horizon_update_client import AuthenticatedUpdates
-from horizon_component_install import CohortStore, _write, MARKER as INSTALL_MARKER
+from horizon_component_install import CohortStore, _write, MARKER as INSTALL_MARKER, NEWER_RELEASE
 import horizon_update_progress as progress
 
 VERSION='2026.11.22.44'
@@ -73,16 +73,75 @@ def maintain_installation(cache,context,context_sha,result,*,running_base=None):
     return result
 
 
+def _expected_preparation(value):
+    """The download the user saw: its cohort, inventory and release sequence."""
+    stage._keys(value,'cohort inventory_sha256 sequence')
+    stage.require(type(value['cohort'])is str and Path(value['cohort']).is_absolute()
+        and type(value['inventory_sha256'])is str and stage.DIGEST.fullmatch(value['inventory_sha256'])
+        and type(value['sequence'])is int and 0<=value['sequence']<2**63,'Invalid prepared update identity')
+    return value
+
+
+def _same_preparation(candidate,expected):
+    return (expected is None or (candidate['cohort'],candidate['inventory_sha256'],candidate['sequence'])
+            ==(expected['cohort'],expected['inventory_sha256'],expected['sequence']))
+
+
+def _native_lifecycle(context):
+    stage.require(context['platform'] in ('windows-x86_64','linux-x86_64'),'Native installation platform is unsupported')
+    if context['platform']=='windows-x86_64':
+        from horizon_windows_install import WindowsCohortLifecycle
+        return WindowsCohortLifecycle
+    from horizon_linux_install import LinuxCohortLifecycle
+    return LinuxCohortLifecycle
+
+
+def _activate(store,candidate,request,lifecycle_factory,writer_wait):
+    """Drain, start and verify the candidate, then commit; or restore the previous one."""
+    native_install=lifecycle_factory is None
+    if native_install:
+        from horizon_runtime_preflight import candidate_runtime_preflight
+        candidate_runtime_preflight(Path(candidate['cohort']),
+            expected_inventory_sha256=candidate['inventory_sha256'])
+        lifecycle_factory=_native_lifecycle(store.context)
+    # The factory writes its lifecycle journal. Construct it only after
+    # activate() owns the store lock and has preserved/refused old recovery.
+    lifecycle=None
+    def drain():
+        nonlocal lifecycle
+        progress.report('drain',force=True)
+        lifecycle=lifecycle_factory(store,Path(request['base_cohort']),request['activation'])
+        return lifecycle.drain()
+    def start(path):
+        progress.report('startup',force=True)
+        if native_install:
+            return lifecycle.start_and_verify(path,expected_inventory_sha256=candidate['inventory_sha256'])
+        return lifecycle.start_and_verify(path)
+    def restore(*args):
+        if lifecycle is not None:return lifecycle.restore_previous(*args)
+    try:
+        committed=store.activate(candidate,drain,start,restore,writer_wait=writer_wait)
+        if committed:
+            try:progress.report('committed',completed=1,total=1,force=True)
+            except OSError:
+                store.commit_warning='Update installed; its final status could not be saved. Free disk space or check folder permissions.'
+        return committed
+    finally:
+        if lifecycle is not None:lifecycle.close()
+
+
 def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,recovery_factory=None):
     stage.require(type(request)is dict,'JSON request object required')
     action=request.get('action')
-    stage.require(action in ('check','prepare','prepare_install','install','recover','inspect_storage','clean_storage','retire_installations'),'Unknown update operation')
+    stage.require(action in ('check','prepare','prepare_install','install','rollback','recover','inspect_storage','clean_storage','retire_installations'),'Unknown update operation')
     fields='schema action context cache'
-    if action!='recover':fields+=' selected'
+    if action not in ('recover','rollback'):fields+=' selected'
     if action=='recover':fields+=' installation_store'
-    if action in ('prepare_install','install'):fields+=' base_cohort installation_store'
+    if action in ('prepare_install','install','rollback'):fields+=' base_cohort installation_store'
     if action=='retire_installations':fields+=' base_cohort'
-    if action=='install':fields+=' activation'
+    if action in ('install','rollback'):fields+=' activation'
+    # Optional: the exact download the user saw before "Restart and install".
+    if action=='install' and 'prepared' in request:fields+=' prepared'
     stage._keys(request,fields)
     stage.require(request['schema']=='PGN_UPDATE_REQUEST_V1','Wrong update request schema')
     context,context_sha=stage.context_from_bytes(json.dumps(request['context'],sort_keys=True,separators=(',',':')).encode())
@@ -112,6 +171,17 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
                 previous_inventory_verified=True,installation_committed=False,current=current)
         finally:
             if lifecycle is not None:lifecycle.close()
+    if action=='rollback':
+        # Offline: the previous version was authenticated when it was installed
+        # and is kept unchanged; its complete inventory is verified again.
+        stage.require(all(type(request[k])is str and Path(request[k]).is_absolute()for k in ('base_cohort','installation_store','cache')),'Absolute code/store paths required')
+        _native_lifecycle(context)
+        store=CohortStore(Path(request['installation_store']),context,context_sha,running_base=Path(request['base_cohort']))
+        candidate=store.previous_candidate(Path(request['base_cohort']),writer_wait=90)
+        committed=_activate(store,candidate,request,lifecycle_factory,90)
+        return dict(schema='PGN_UPDATE_ROLLBACK_RESULT_V1',rollback_performed=committed,
+            installation_performed=committed,installation_committed=committed,
+            process_control_performed=True,current=store.current(),warning=store.commit_warning)
     selected=request['selected']
     stage.require(type(selected)is list and 1<=len(selected)<=4 and all(type(x)is str and x in stage.IDS for x in selected)and len(set(selected))==len(selected),'Choose one to four unique component IDs')
     stage.require(type(request['cache'])is str and Path(request['cache']).is_absolute(),'Absolute owned update-cache path required')
@@ -151,70 +221,38 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
            else CohortStore.initialize(store_path,Path(request['base_cohort']),context,context_sha,
                                        running_base=Path(request['base_cohort'])))
     verify_running_base=None
+    expected=None
     if action=='install':
-        stage.require(context['platform'] in ('windows-x86_64','linux-x86_64'),'Native installation platform is unsupported')
-        if context['platform']=='windows-x86_64':
-            from horizon_windows_install import WindowsCohortLifecycle
-            native_lifecycle=WindowsCohortLifecycle
-        else:
-            from horizon_linux_install import LinuxCohortLifecycle
-            native_lifecycle=LinuxCohortLifecycle
+        native_lifecycle=_native_lifecycle(context)
         verify_running_base=lambda base:native_lifecycle.verify_running_base(store,base,request['activation'])
+        if 'prepared' in request:expected=_expected_preparation(request['prepared'])
     candidate=None
     reused_preparation=False
     if action=='install' and context['platform']=='windows-x86_64':
         progress.report('prepare',completed=0,total=0,force=True)
         candidate=store.reuse_prepared_install(client,selected,Path(request['base_cohort']),writer_wait=writer_wait)
+        if candidate is not None and not _same_preparation(candidate,expected):candidate=None
     if candidate is None:
+        if expected is not None:
+            # The verified download is gone. Never fetch and install a
+            # release the user has not seen: check the published one first.
+            stage.require(client.refresh(selected)['sequence']==expected['sequence'],NEWER_RELEASE)
         candidate=store.prepare(client,selected,base_cohort=Path(request['base_cohort']),
                                 verify_running_base=verify_running_base,
                                 retain_download=action=='prepare_install',writer_wait=writer_wait)
+        stage.require(_same_preparation(candidate,expected),NEWER_RELEASE)
     else:
         reused_preparation=True
     if action=='install':
-        stage.require(context['platform'] in ('windows-x86_64','linux-x86_64'),'Native installation platform is unsupported')
-        native_install=lifecycle_factory is None
-        if native_install:
-            from horizon_runtime_preflight import candidate_runtime_preflight
-            candidate_runtime_preflight(Path(candidate['cohort']),
-                expected_inventory_sha256=candidate['inventory_sha256'])
-            if context['platform']=='windows-x86_64':
-                from horizon_windows_install import WindowsCohortLifecycle
-                lifecycle_factory=WindowsCohortLifecycle
-            else:
-                from horizon_linux_install import LinuxCohortLifecycle
-                lifecycle_factory=LinuxCohortLifecycle
-        # The factory writes its lifecycle journal. Construct it only after
-        # activate() owns the store lock and has preserved/refused old recovery.
-        lifecycle=None
-        def drain():
-            nonlocal lifecycle
-            progress.report('drain',force=True)
-            lifecycle=lifecycle_factory(store,Path(request['base_cohort']),request['activation'])
-            return lifecycle.drain()
-        def start(path):
-            progress.report('startup',force=True)
-            if native_install:
-                return lifecycle.start_and_verify(path,expected_inventory_sha256=candidate['inventory_sha256'])
-            return lifecycle.start_and_verify(path)
-        def restore(*args):
-            if lifecycle is not None:return lifecycle.restore_previous(*args)
-        try:
-            committed=store.activate(candidate,drain,start,restore,writer_wait=writer_wait)
-            if committed:
-                if reused_preparation:
-                    try:client.release_prepared_downloads()
-                    except (OSError,stage.StageError):
-                        client.cache_cleanup_warning='Update installed; temporary downloads could not be cleaned.'
-                try:progress.report('committed',completed=1,total=1,force=True)
-                except OSError:
-                    store.commit_warning='Update installed; its final status could not be saved. Free disk space or check folder permissions.'
-            return dict(schema='PGN_UPDATE_INSTALL_RESULT_V1',publisher_authenticated=True,
-                installation_performed=committed,installation_committed=committed,
-                selected=candidate['selected'],current=store.current(),process_control_performed=True,
-                warning=' '.join(filter(None,[store.commit_warning,client.cache_cleanup_warning])))
-        finally:
-            if lifecycle is not None:lifecycle.close()
+        committed=_activate(store,candidate,request,lifecycle_factory,writer_wait)
+        if committed and reused_preparation:
+            try:client.release_prepared_downloads()
+            except (OSError,stage.StageError):
+                client.cache_cleanup_warning='Update installed; temporary downloads could not be cleaned.'
+        return dict(schema='PGN_UPDATE_INSTALL_RESULT_V1',publisher_authenticated=True,
+            installation_performed=committed,installation_committed=committed,
+            selected=candidate['selected'],current=store.current(),process_control_performed=True,
+            warning=' '.join(filter(None,[store.commit_warning,client.cache_cleanup_warning])))
     return dict(schema='PGN_UPDATE_INSTALL_PREPARATION_V1',publisher_authenticated=True,
         candidate=candidate,installation_performed=False,process_control_performed=False,
         warning=client.cache_cleanup_warning)
@@ -266,7 +304,7 @@ def main():
             if args.request_file:
                 path=stage._plain_chain(args.request_file)
                 raw=stage._read_plain(path,stage.MAX_MANIFEST);request=stage._json(raw)
-                stage.require(request.get('action')in ('install','recover'),'Detached request must be an installation or recovery')
+                stage.require(request.get('action')in ('install','recover','rollback'),'Detached request must be an installation or recovery')
                 cache=stage._plain_chain(request['cache'])
                 stage.require(path.name=='request.json' and path.parent.parent==cache/'sessions' and
                     len(path.parent.name)==32 and all(c in '0123456789abcdef'for c in path.parent.name),'Invalid owned update session path')
