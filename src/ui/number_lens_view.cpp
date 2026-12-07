@@ -3,6 +3,7 @@
 #include <QWidget>
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
 #include "ui/number_lens_bridge.h"
+#include "wallet/disclosed_reports.h"
 
 #include <QDesktopServices>
 #include <QDir>
@@ -20,7 +21,7 @@ namespace {
 // Everything the page asks of Horizon, whichever embedded browser shows it.
 class LensHost : public QWidget {
 public:
-    LensHost(NumberLensRead read, QWidget* parent) : QWidget(parent), read_(std::move(read)) {
+    LensHost(NumberLensSources sources, QWidget* parent) : QWidget(parent), sources_(std::move(sources)) {
         setObjectName("pgn-number-lens-views");
     }
 
@@ -30,15 +31,21 @@ protected:
 
     void pageReady() {
         ready_ = true;
-        if (isVisible()) refresh();
+        present({{"channel", "host"}, {"role", sources_.fullNode ? "full_node" : "light_miner"}});
+        if (isVisible()) {
+            refresh();
+            refreshDisclosures();
+        }
     }
     void shownAgain() {
         if (ready_ && (!attempted_.isValid() || attempted_.hasExpired(20000))) refresh();
+        if (ready_ && (!disclosed_.isValid() || disclosed_.hasExpired(60000))) refreshDisclosures();
     }
 
     void handle(const QJsonObject& message) {
         const auto event = message.value("event").toString();
         if (event == "refresh-atlas" || event == "viewport-atlas") refresh();
+        else if (event == "refresh-disclosures") refreshDisclosures();
         else if (event == "export") saveExport(message.value("key").toString());
         else if (event == "open-link") openLink(message.value("url").toString());
     }
@@ -49,7 +56,7 @@ protected:
         busy_ = true;
         present({{"status", "loading"}});
         const QPointer<LensHost> owner(this);
-        read_([owner](QJsonObject view, QString error) {
+        sources_.atlas([owner](QJsonObject view, QString error) {
             if (!owner) return;
             owner->busy_ = false;
             if (!error.isEmpty() || view.value("schema") != "PGN_TICKET_ATLAS_V1") {
@@ -64,6 +71,32 @@ protected:
         });
     }
 
+    // Revealed reports of the current chain, sent in bounded pages.
+    void refreshDisclosures() {
+        if (!ready_ || readingDisclosures_ || (disclosed_.isValid() && !disclosed_.hasExpired(5000))) return;
+        disclosed_.start();
+        if (!sources_.disclosures) {
+            present({{"channel", "disclosures"}, {"status", "unavailable"},
+                     {"error", "Revealed reports need a full node or the network gateway."}});
+            return;
+        }
+        readingDisclosures_ = true;
+        present({{"channel", "disclosures"}, {"status", "loading"}});
+        const QPointer<LensHost> owner(this);
+        sources_.disclosures([owner](QJsonObject snapshot, QString error) {
+            if (!owner) return;
+            owner->readingDisclosures_ = false;
+            if (!error.isEmpty() || snapshot.value("schema") != "PGN_NUMBER_LENS_DISCLOSURES_V1") {
+                if (error.isEmpty()) error = QStringLiteral("The revealed reports could not be verified");
+                owner->present({{"channel", "disclosures"}, {"status", "unavailable"}, {"error", error.left(300)}});
+                return;
+            }
+            owner->snapshot_ = snapshot;
+            const int generation = ++owner->generation_;
+            for (const auto& packet : wallet::disclosurePackets(snapshot, generation)) owner->present(packet);
+        });
+    }
+
 private:
     const QJsonObject& data() {
         if (data_.isEmpty()) data_ = number_lens::pageData(pageBytes());
@@ -71,6 +104,19 @@ private:
     }
 
     void saveExport(const QString& key) {
+        if (key == "disclosures-csv" || key == "disclosures-json") {
+            if (snapshot_.isEmpty()) {
+                present({{"channel", "export"}, {"key", key}, {"status", "failed"},
+                         {"error", "no revealed reports are loaded yet"}});
+                return;
+            }
+            const auto height = QString::number(snapshot_.value("height").toInteger());
+            const bool csv = key == "disclosures-csv";
+            writeFile(key, {QStringLiteral("pgn-revealed-reports-h%1.%2").arg(height, csv ? "csv" : "json"),
+                            csv ? "text/csv" : "application/json",
+                            csv ? wallet::disclosuresCsv(snapshot_) : QJsonDocument(snapshot_).toJson(QJsonDocument::Indented)});
+            return;
+        }
         const auto file = number_lens::pageExport(data(), key);
         if (!file) {
             present({{"channel", "export"}, {"key", key}, {"status", "failed"}, {"error", "this export is not available"}});
@@ -100,10 +146,11 @@ private:
         if (const auto url = number_lens::pageLink(pageBytes(), text)) QDesktopServices::openUrl(*url);
     }
 
-    NumberLensRead read_;
-    QJsonObject data_;
-    QElapsedTimer attempted_;
-    bool ready_{}, busy_{};
+    NumberLensSources sources_;
+    QJsonObject data_, snapshot_;
+    QElapsedTimer attempted_, disclosed_;
+    int generation_{};
+    bool ready_{}, busy_{}, readingDisclosures_{};
 };
 }
 }
@@ -118,8 +165,8 @@ namespace pgn::ui {
 namespace {
 class NumberLensView final : public LensHost {
 public:
-    NumberLensView(NumberLensRead read, QString assets, QWidget* parent)
-        : LensHost(std::move(read), parent), assets_(std::move(assets)) {
+    NumberLensView(NumberLensSources sources, QString assets, QWidget* parent)
+        : LensHost(std::move(sources), parent), assets_(std::move(assets)) {
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
         surface_ = new audit3d::Surface(this);
@@ -152,11 +199,11 @@ private:
 };
 }
 
-QWidget* createNumberLensViews(NumberLensRead read, QWidget* parent) {
+QWidget* createNumberLensViews(NumberLensSources sources, QWidget* parent) {
     const QDir program(QCoreApplication::applicationDirPath());
     const auto assets = program.filePath("assets/number-lens.rcc");
-    if (!QFileInfo(assets).isFile() || !read) return nullptr;
-    return new NumberLensView(std::move(read), assets, parent);
+    if (!QFileInfo(assets).isFile() || !sources.atlas) return nullptr;
+    return new NumberLensView(std::move(sources), assets, parent);
 }
 }
 #elif defined(PGN_LINUX_NUMBER_LENS)
@@ -210,7 +257,7 @@ protected:
 
 class LinuxNumberLensView final : public LensHost {
 public:
-    explicit LinuxNumberLensView(NumberLensRead read, QWidget* parent) : LensHost(std::move(read), parent) {
+    explicit LinuxNumberLensView(NumberLensSources sources, QWidget* parent) : LensHost(std::move(sources), parent) {
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
         view_ = new QWebEngineView(this);
@@ -271,13 +318,13 @@ private:
 };
 }
 
-QWidget* createNumberLensViews(NumberLensRead read, QWidget* parent) {
-    if (!read) return nullptr;
-    return new LinuxNumberLensView(std::move(read), parent);
+QWidget* createNumberLensViews(NumberLensSources sources, QWidget* parent) {
+    if (!sources.atlas) return nullptr;
+    return new LinuxNumberLensView(std::move(sources), parent);
 }
 }
 #else
 namespace pgn::ui {
-QWidget* createNumberLensViews(NumberLensRead, QWidget*) { return nullptr; }
+QWidget* createNumberLensViews(NumberLensSources, QWidget*) { return nullptr; }
 }
 #endif

@@ -67,6 +67,7 @@
 #include "ui/wallet_core_view.h"
 #include "ui/network_footer_storage.h"
 #include "wallet/core_link_state.h"
+#include "wallet/disclosed_reports.h"
 #include "wallet/runtime_paths.h"
 #include "ui/component_status_strip.h"
 #include "ui/community_view.h"
@@ -818,10 +819,22 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  inspectArchive=lensArchive->findChild<QWidget*>("pgn-native-archive-view");
  auto* lens=new QWidget;
  auto* lensBox=new QVBoxLayout(lens);lensBox->setContentsMargins(0,0,0,0);lensBox->setSpacing(0);
- auto* lensViews=pgn::ui::createNumberLensViews([lightStatus,&inspectWallet](auto consume){
+ pgn::ui::NumberLensSources lensSources;
+ lensSources.atlas=[lightStatus,&inspectWallet](auto consume){
   if(lightStatus)lightStatus->readTicketAtlas(std::move(consume));
   else pgn::ui::readWalletTicketAtlas(inspectWallet,{},{},256,std::move(consume));
- });
+ };
+ // Revealed reports of the current chain: Full Node reads its own Core, Light Miner the gateway.
+ lensSources.fullNode=useLocalCore;
+ lensSources.disclosures=[lightStatus,&inspectWallet,useLocalCore,installedGenesis](pgn::ui::NumberLensReply consume){
+  if(!useLocalCore&&!lightStatus){consume({},QStringLiteral("Revealed reports need a full node or the network gateway."));return;}
+  pgn::wallet::readDisclosedReports(installedGenesis,useLocalCore?QStringLiteral("full_node"):QStringLiteral("light_gateway"),
+   [lightStatus,&inspectWallet,useLocalCore](int offset,pgn::wallet::DisclosedPageReply reply){
+    if(useLocalCore)pgn::ui::readWalletPublicTicketView(inspectWallet,offset,std::move(reply));
+    else lightStatus->readWorkView(QStringLiteral("tickets"),offset,100,{},std::move(reply));
+   },std::move(consume));
+ };
+ auto* lensViews=pgn::ui::createNumberLensViews(std::move(lensSources));
  if(lensViews){lensBox->addWidget(lensViews);lensGraph->setParent(lens);lensGraph->hide();}
  else lensBox->addWidget(lensGraph);
  tabs->addTab(lens,"Number lens");
