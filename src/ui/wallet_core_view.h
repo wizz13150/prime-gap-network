@@ -7,7 +7,10 @@
 #include <functional>
 class QWidget;
 namespace pgn::social {enum class NameLinkSide;}
+namespace pgn::wallet {class CoreRuntime;}
 namespace pgn::ui {
+// The local Core behind a wallet view, or nullptr (Number Lens reads its blocks).
+pgn::wallet::CoreRuntime* walletNetworkRuntime(QWidget*);
 class NetworkMetricsHub;
 using WalletAccountRequest=std::function<void(const QString&,const QJsonArray&,std::function<void(QJsonValue,QString)>)>;
 using WalletObservationSink=std::function<void(const std::optional<pgn::wallet::ChainObservation>&)>;

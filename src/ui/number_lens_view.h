@@ -1,5 +1,7 @@
 #pragma once
 
+#include "science/published_gaps.h"
+
 #include <QJsonObject>
 #include <QString>
 
@@ -19,6 +21,11 @@ struct NumberLensSources {
     // Optional corpus, Full Node only: built from the node's own work-view pages.
     QString genesis, corpusFolder;
     std::function<void(int offset, NumberLensReply)> ownPage;
+    // Extremes per ticket. blocks: the node's own blocks (Full Node only), for the
+    // gaps published in coinbases. minerState: this machine's miner folder, whose
+    // tickets/<id>/network-report.json are its own reports (shown locally only).
+    science::ChainBlockSource blocks;
+    QString minerState;
 };
 
 QWidget* createNumberLensViews(NumberLensSources sources, QWidget* parent = nullptr);

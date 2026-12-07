@@ -41,4 +41,20 @@ inline science::ChainBlockSource coreBlockSource(CoreRuntime* core)
     return source;
 }
 
+// The same, for a Core found only at read time (it may start after the reader is made).
+inline science::ChainBlockSource lazyCoreBlockSource(std::function<CoreRuntime*()> find)
+{
+    science::ChainBlockSource source;
+    source.tip = [find](std::function<void(int, QString, QString)> reply) {
+        coreBlockSource(find ? find() : nullptr).tip(std::move(reply));
+    };
+    source.hashAt = [find](int height, std::function<void(QString, QString)> reply) {
+        coreBlockSource(find ? find() : nullptr).hashAt(height, std::move(reply));
+    };
+    source.blockAt = [find](int height, std::function<void(science::ChainBlock, QString)> reply) {
+        coreBlockSource(find ? find() : nullptr).blockAt(height, std::move(reply));
+    };
+    return source;
+}
+
 }  // namespace pgn::wallet
