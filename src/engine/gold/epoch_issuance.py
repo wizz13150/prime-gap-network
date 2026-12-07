@@ -310,6 +310,13 @@ class EpochIssuance:
                         else:
                             eligible = [candidate for candidate in window if candidate not in head_blocked]
                             if not eligible:
+                                # Operator lever for draining an issuer (route retirement, see
+                                # tools/horizon-work-recovery/route-retirement.py). Set on that issuer only:
+                                #   PGN_WORK_DRAINED_ISSUER = its own issuer script
+                                #   PGN_WORK_DRAINED_HEAD   = the exact head on which it has nothing left to give
+                                # A new round from another miner that finds no range on that head is then retired
+                                # for good (work_retired_client_rounds) instead of asking again forever.
+                                # Unset, or on any other head, nothing changes.
                                 from os import environ
                                 if (previous is None and owner != self.issuer
                                         and self.issuer == environ.get("PGN_WORK_DRAINED_ISSUER")
