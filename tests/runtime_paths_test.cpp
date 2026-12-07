@@ -55,6 +55,7 @@ int main(int argc,char**argv){
  if(!installedCoreGenesis(a,true).isEmpty()||installedCoreGenesis(a,false)!=second)return 26;
  if(normalEngineStateDirectory(a,first)==legacyEngine)return 27;
  // Once the first-launch move wrote the new profile, it wins; the old one is kept as it was.
+ saved.close(); // Windows refuses to delete a file that is still open.
  if(!json(a+"/Core/core-template.json",declaration(first))||!QFile::remove(legacy+"/wallet-core.json"))return 29;
  QFile oldFamily(family+"/wallet-core.json");if(!oldFamily.open(QIODevice::ReadOnly))return 30;const auto oldBytes=oldFamily.readAll();oldFamily.close();
  if(coreRuntimeDirectory(a,true)!=family||legacyCoreRuntimeDirectory(a,true)!=family)return 31;
