@@ -89,7 +89,8 @@ def publish(directory,bundle,build_receipt,output,version,now=None,*,previous_ta
         return _publish(directory,bundle,build_receipt,output,version,now,previous_targets=previous_targets)
 
 
-def publish_in_memory(directory,archive,build_receipt,output,version,now=None,*,previous_targets=None):
+def publish_in_memory(directory,archive,build_receipt,output,version,now=None,*,
+                      previous_targets=None,live_targets_version=None):
     """Verify bounded archive bytes and prepare metadata without a disk copy.
 
     The caller must upload the exact archive as a separate immutable target
@@ -98,7 +99,8 @@ def publish_in_memory(directory,archive,build_receipt,output,version,now=None,*,
     stage.require(type(archive)is bytes and 0<len(archive)<=stage.MAX_ARCHIVE,
                   'Bounded immutable archive bytes required')
     with stage.owned_lock(stage._plain_chain(directory)):
-        return _publish(directory,None,build_receipt,output,version,now,memory=archive,previous_targets=previous_targets)
+        return _publish(directory,None,build_receipt,output,version,now,memory=archive,
+                        previous_targets=previous_targets,live_targets_version=live_targets_version)
 
 
 class _MemoryArchive:
@@ -132,7 +134,8 @@ def retained_platform_targets(root,raw,previous_version,platform):
     return retained
 
 
-def _publish(directory,bundle,build_receipt,output,version,now=None,*,memory=None,previous_targets=None):
+def _publish(directory,bundle,build_receipt,output,version,now=None,*,
+             memory=None,previous_targets=None,live_targets_version=None):
     directory=stage._plain_chain(directory);bundle=stage._plain_chain(bundle)if memory is None else _MemoryArchive(memory);output=stage._plain_chain(output)
     stage.require(not output.exists()and output.parent.is_dir(),'New publication output required')
     stage.require(not output.is_relative_to(directory)and not directory.is_relative_to(output),'Public output overlaps private key store')
@@ -158,8 +161,16 @@ def _publish(directory,bundle,build_receipt,output,version,now=None,*,memory=Non
         stage.require(manifest['sequence']!=prior['bundle_sequence']or actual==prior['bundle_sha256'],'An immutable bundle sequence cannot describe different bytes')
     if previous_targets is not None:
         stage.require(prior is not None,'Previous publication state is required')
-        retained=retained_platform_targets(root,stage._read_plain(Path(previous_targets),stage.MAX_MANIFEST),prior['metadata_version'],platform)
+        # Local signing reserves sequence numbers before upload. A publisher
+        # holding a newer unpublished build can explicitly preserve the
+        # authenticated other-platform targets fetched from the live channel.
+        previous_version=prior['metadata_version'] if live_targets_version is None else live_targets_version
+        stage.require(type(previous_version) is int and 1<=previous_version<=prior['metadata_version'],
+                      'Live targets version exceeds the publisher state')
+        retained=retained_platform_targets(root,stage._read_plain(Path(previous_targets),stage.MAX_MANIFEST),
+                                           previous_version,platform)
     elif prior is not None:
+        stage.require(live_targets_version is None,'Live targets version requires signed targets')
         stage.require(prior.get('catalogues',['components.json'])==[catalogue],'Current signed targets are required to preserve the other platform')
     reservation=dict(schema='PGN_PUBLISHER_SEQUENCE_V1',state='reserved',metadata_version=version,bundle_sequence=manifest['sequence'],bundle_sha256=actual,catalogues=sorted([catalogue]+[name for name in retained if name.endswith('.json')]))
     _publication_state(counter,reservation)
