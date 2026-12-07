@@ -9,6 +9,7 @@ import re
 import ssl
 import struct
 from threading import Lock
+from time import perf_counter
 from urllib.parse import urlsplit
 
 from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET
@@ -215,7 +216,7 @@ class LightWorkClient:
             return None
 
     def __init__(self, origin, genesis, public_key_pin, *, timeout=5, fallbacks=(), owned_work=False,
-                 ca_file=None, verified_bootstrap=None, observe_work_retry=None):
+                 ca_file=None, verified_bootstrap=None, observe_work_retry=None, observe_exchange=None):
         if not SHA256_HEX.fullmatch(genesis):
             raise ValueError("Expected a canonical genesis")
         primary = self._endpoint(origin, public_key_pin)
@@ -240,6 +241,8 @@ class LightWorkClient:
         self.genesis, self.public_key_pin = genesis, public_key_pin
         self.timeout = timeout
         self._observe_work_retry = observe_work_retry
+        # Told of every exchange with a gateway: (host, port, seconds, refused).
+        self._observe_exchange = observe_exchange
         self._tls_context = ssl.create_default_context(cafile=ca_file) if ca_file else None
         self._tls_lock = Lock()
         self._work_route_lock = Lock()
@@ -310,6 +313,8 @@ class LightWorkClient:
             context = self._peer_tls.get(endpoint, self._tls_context)
         connection = HTTPSConnection(host, port, timeout=self.timeout, context=context)
         http_status = None
+        started = perf_counter()
+        cut = False
 
         def annotate(error):
             error.at(endpoint, route, http_status)
@@ -370,6 +375,7 @@ class LightWorkClient:
                     raise WorkConnectionError("Work-service response exceeded its limit")
                 data = reply.read(response_limit + 1)
                 if length is not None and len(data) < length:
+                    cut = True
                     raise WorkServiceUnavailable("Work-service connection ended during the response")
                 if len(data) > response_limit:
                     raise WorkConnectionError("Work-service response exceeded its limit")
@@ -385,6 +391,7 @@ class LightWorkClient:
                         raise WorkPlanInactive("The ticket plan is unavailable at the requested head")
                     raise WorkConnectionError("Work service returned HTTP 403")
         except (OSError, IncompleteRead) as error:
+            cut = True
             raise annotate(WorkServiceUnavailable("Work-service connection failed")) from error
         except ValueError as error:
             raise annotate(WorkConnectionError("Malformed work-service response")) from error
@@ -393,6 +400,7 @@ class LightWorkClient:
             raise
         finally:
             connection.close()
+            self._report_exchange(host, port, perf_counter() - started, http_status, cut)
         if (not isinstance(response, dict) or response.get("schema") != schema
                 or response.get("genesis") != self.genesis
                 or not SHA256_HEX.fullmatch(str(response.get("head_hash", "")))
@@ -400,6 +408,19 @@ class LightWorkClient:
                 or type(response.get("ready")) is not bool):
             raise annotate(WorkConnectionError("Unexpected work-service observation"))
         return response
+
+    def _report_exchange(self, host, port, seconds, http_status, cut):
+        """Time one exchange where the miner waited for it.
+
+        Without an HTTP answer, cut off, or answered "busy, try later", it counts as refused.
+        """
+        if self._observe_exchange is None:
+            return
+        refused = cut or http_status is None or http_status in (429, 502, 503, 504)
+        try:
+            self._observe_exchange(host, port, max(0.0, seconds), refused)
+        except Exception:  # A measure never stops an exchange.
+            pass
 
     def _owned_work_status(self, *, prefer_native_work=True):
         owned = self._owned_work
