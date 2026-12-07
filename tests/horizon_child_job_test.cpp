@@ -50,6 +50,10 @@ int main(int argc,char** argv){
   const auto error=pgn::app::bindChildrenToHorizon();
   QCoreApplication app(argc,argv);
   if(!error.isEmpty()){std::cerr<<error.toStdString()<<"\n";return 20;}
+#ifdef Q_OS_WIN
+  // The GPU worker controller reads this to stay inside the job (task 82, point 6).
+  if(qgetenv(pgn::app::HorizonJobVariable)!="1"){std::cerr<<"PGN_HORIZON_JOB not set\n";return 27;}
+#endif
   const auto self=QCoreApplication::applicationFilePath();
   qint64 inside=0,outside=0;
   QProcess child;child.setProgram(self);child.setArguments({"--sleeper"});

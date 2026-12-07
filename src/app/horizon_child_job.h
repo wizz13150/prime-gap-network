@@ -47,6 +47,7 @@
 namespace pgn::app {
 
 inline constexpr auto HorizonOwnerVariable="PGN_HORIZON_OWNER";
+inline constexpr auto HorizonJobVariable="PGN_HORIZON_JOB";
 
 #ifdef Q_OS_WIN
 inline HANDLE& horizonChildJob(){static HANDLE job=nullptr;return job;}
@@ -57,9 +58,9 @@ inline QString bindChildrenToHorizon(){
  if(!job)return QString("Cannot create the Horizon job (Windows error %1)").arg(GetLastError());
  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
  // BREAKAWAY_OK lets the updater and a restart leave the job on purpose.
- // The GPU worker controller (pgn_detached_worker.py) also breaks away on
- // purpose: when its parent engine host dies with this job, it asks the
- // worker to stop at a safe checkpoint and ends it after at most 90 s.
+ // HorizonJobVariable tells the GPU worker controller (pgn_detached_worker.py)
+ // to stay inside, so the GPU stops at once when Horizon closes or crashes.
+ qunsetenv(HorizonJobVariable);
  limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE|JOB_OBJECT_LIMIT_BREAKAWAY_OK;
  if(!SetInformationJobObject(job,JobObjectExtendedLimitInformation,&limits,sizeof(limits))){
   const auto error=GetLastError();CloseHandle(job);return QString("Cannot configure the Horizon job (Windows error %1)").arg(error);
@@ -69,6 +70,7 @@ inline QString bindChildrenToHorizon(){
   const auto error=GetLastError();CloseHandle(job);return QString("Cannot join the Horizon job (Windows error %1)").arg(error);
  }
  horizonChildJob()=job; // never closed: the handle dies with this process
+ qputenv(HorizonJobVariable,"1"); // inherited by everything started from now on
  return {};
 }
 inline bool processInHorizonJob(HANDLE process){
