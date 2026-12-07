@@ -25,5 +25,27 @@ int main(int argc,char** argv){
  const auto error=pgn::wallet::validateWalletSetup({wallet,"Rob",true},root);if(!error.contains("wallet folder")||!error.contains("unchanged"))return 10;
  if(pgn::wallet::validateWalletSetup({wallet,"Rob",false},root).isEmpty())return 11;
  key.open(QIODevice::ReadOnly);if(key.readAll()!="PRESERVE")return 12;
- std::cout<<"PASS unconfigured bundled Core inventory; network mismatch, invalid explicit profile, missing executable fail closed; wallet-subfolder diagnosis preserves keys\n";
+ {
+  // Light Miner mode (no wallet profile): naming the installed Core for the
+  // versions view runs on the UI thread at startup and after each use of the
+  // updates dialog, so it must not read the Core files. Starting Core still
+  // requires every fingerprint, and a tampered file is still refused there.
+  const auto light=t.filePath("light");QDir().mkpath(light+"/Core");const auto lightProfile=t.filePath("light-config/wallet-core.json");
+  QByteArray large(48*1024*1024,'\x11');large.replace(0,23,"INERT CORE NOT EXECUTED");
+  QFile core(light+"/Core/pgn-core.exe");if(!core.open(QIODevice::WriteOnly)||core.write(large)!=large.size())return 15;core.close();
+  core.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner);
+  const auto largeHash=QString::fromLatin1(QCryptographicHash::hash(large,QCryptographicHash::Sha256).toHex());
+  auto lightDeployment=deployment;lightDeployment.insert("executable_sha256",largeHash);
+  QFile lightManifest(light+"/Core/core-template.json");if(!lightManifest.open(QIODevice::WriteOnly))return 16;
+  lightManifest.write(QJsonDocument(QJsonObject{{"schema","PGN_CORE_BUNDLE_V1"},{"deployment",lightDeployment},{"files",QJsonArray{QJsonObject{{"path","pgn-core.exe"},{"bytes",large.size()},{"sha256",largeHash}}}}}).toJson());lightManifest.close();
+  auto& statistics=pgn::update::codeFileDigestStatistics();const auto hashed=statistics.hashedBytes.load();
+  const auto binding=pgn::wallet::installedCoreBinding(light,lightProfile,true);
+  if(binding.program.isEmpty()||binding.genesis!=QString(64,'a')||statistics.hashedBytes.load()!=hashed)return 17;
+  if(!pgn::wallet::readCoreBundle(light,"test").error.isEmpty()||statistics.hashedBytes.load()-hashed<large.size())return 18;
+  if(!core.open(QIODevice::ReadWrite)||!core.seek(large.size()/2)||core.write("X",1)!=1)return 19;core.close();
+  if(pgn::wallet::readCoreBundle(light,"test").error.isEmpty())return 20;          // Launch path refuses tampering.
+  if(!core.open(QIODevice::Append)||core.write("X",1)!=1)return 21;core.close();
+  if(!pgn::wallet::installedCoreBinding(light,lightProfile,true).program.isEmpty())return 22; // Size change is visible without hashing.
+ }
+ std::cout<<"PASS unconfigured bundled Core inventory without reading Core files; network mismatch, invalid explicit profile, missing executable fail closed; tampered Core refused before launch; wallet-subfolder diagnosis preserves keys\n";
 }

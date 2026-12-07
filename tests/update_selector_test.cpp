@@ -1,6 +1,9 @@
 #include "app/horizon_update_selector.h"
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QTemporaryDir>
+#include <QTimer>
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 int main(int argc,char** argv){
@@ -74,5 +77,38 @@ int main(int argc,char** argv){
  raw=QJsonDocument(manifest).toJson(QJsonDocument::Compact);write(candidate+"/components.json",raw);pointer.insert("inventory_sha256",sha(raw));publish();
  check(!select().executable.isEmpty());QFile::remove(candidate+"/"+helper);
  check(select().executable.isEmpty()&&select().error.contains(helper));
+ // A large selected update (192 MiB here, up to 1 GiB in the field) is hashed
+ // while the startup window is shown. The caller's event loop must keep
+ // running (no "Not responding"), no byte may be hashed on that thread, and a
+ // tampered file must still be refused.
+ {
+  constexpr qint64 chunk=64LL*1024*1024;constexpr int count=3;QJsonObject large=component;QJsonArray files{file};
+  QByteArray block(1024*1024,'\0');
+  for(int index=0;index<count;++index){
+   const auto relative=QString("large-%1.bin").arg(index);QFile output(candidate+"/"+relative);check(output.open(QIODevice::WriteOnly));
+   QCryptographicHash hash(QCryptographicHash::Sha256);
+   for(qint64 written=0;written<chunk;written+=block.size()){block[0]=char(index);block[1]=char(written>>20);check(output.write(block)==block.size());hash.addData(block);}
+   output.close();files.append(QJsonObject{{"path",relative},{"bytes",chunk},{"sha256",QString::fromLatin1(hash.result().toHex())}});
+  }
+  large.insert("files",files);manifest.insert("components",QJsonArray{large,selectedCore});
+  raw=QJsonDocument(manifest).toJson(QJsonDocument::Compact);write(candidate+"/components.json",raw);pointer.insert("inventory_sha256",sha(raw));publish();
+  auto& statistics=pgn::update::codeFileDigestStatistics();
+  const auto measured=[&](const char* label){
+   QElapsedTimer clock;qint64 last=0,worst=0;QTimer tick;tick.setTimerType(Qt::PreciseTimer);tick.setInterval(5);
+   QObject::connect(&tick,&QTimer::timeout,[&]{const auto now=clock.elapsed();worst=std::max(worst,now-last);last=now;});
+   const auto hashed=statistics.hashedBytes.load(),onUi=statistics.uiThreadBytes.load();
+   clock.start();tick.start();const auto result=select();tick.stop();const auto took=clock.elapsed();worst=std::max(worst,took-last);
+   std::cout<<label<<": "<<took<<" ms, longest event-loop pause "<<worst<<" ms, "<<(statistics.hashedBytes.load()-hashed)/(1024*1024)<<" MiB hashed\n";
+   check(statistics.uiThreadBytes.load()==onUi);   // Nothing hashed on the calling (UI) thread.
+   check(statistics.hashedBytes.load()-hashed>=(result.error.isEmpty()?count*chunk:chunk));
+   check(worst<150);                                // The window keeps repainting.
+   return result;
+  };
+  check(measured("verified large update").executable==candidate+"/"+primary);
+  QFile tampered(candidate+"/large-1.bin");check(tampered.open(QIODevice::ReadWrite)&&tampered.seek(chunk/2));
+  const auto original=tampered.read(1);check(original.size()==1&&tampered.seek(chunk/2)&&tampered.write(QByteArray(1,char(original[0]^0x5a)))==1);tampered.close();
+  const auto refused=measured("tampered large update");
+  check(refused.executable.isEmpty()&&refused.error.contains("large-1.bin"));
+ }
  std::cout<<"PASS "<<checks<<" update shortcut/selection integrity checks; inert files only\n";
 }

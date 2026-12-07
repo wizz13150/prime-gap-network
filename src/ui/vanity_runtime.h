@@ -1,5 +1,5 @@
 #pragma once
-#include <QCryptographicHash>
+#include "update/code_file_digest.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -9,8 +9,17 @@
 #include <stdexcept>
 
 namespace pgn::ui {
+enum class VanityRuntimeCheck {
+ // Hash the generator and its GPU module now: before a search or a key operation.
+ Full,
+ // Accept an earlier verification of the same unchanged files (same path,
+ // digest, size and times); hash again when anything differs.
+ ReuseVerified,
+};
 // Deployment resolution only. No key access, process launch or mutable state.
-inline QJsonObject loadVanityRuntime(const QString& codeRoot,const QString& dataRoot,const QString& applicationDir){
+// Reads up to 192 MiB: call it on a worker thread, never on the UI thread.
+inline QJsonObject loadVanityRuntime(const QString& codeRoot,const QString& dataRoot,const QString& applicationDir,
+        VanityRuntimeCheck check=VanityRuntimeCheck::Full){
  const auto fail=[](const char* text)->void{throw std::runtime_error(text);};
  const QString name=
 #ifdef Q_OS_WIN
@@ -29,8 +38,10 @@ inline QJsonObject loadVanityRuntime(const QString& codeRoot,const QString& data
  if(profile.value("schema")!="pgn-vanity-runtime-1")fail("Generator deployment schema is invalid.");
  const auto resolve=[&](const QString& input){return QFileInfo(QDir::isAbsolutePath(input)?input:QDir(base).filePath(input)).canonicalFilePath();};
  const auto checkedHash=[&](const QString& path,const QString& expected,qint64 limit){
-  QFile file(path);if(!QRegularExpression("^[0-9a-f]{64}$").match(expected).hasMatch()||!file.open(QIODevice::ReadOnly)||file.size()<=0||file.size()>limit)fail("Native generator fingerprint is unavailable or mismatched.");
-  QCryptographicHash digest(QCryptographicHash::Sha256);if(!digest.addData(&file)||QString::fromLatin1(digest.result().toHex())!=expected)fail("Native generator fingerprint is unavailable or mismatched.");
+  static const QRegularExpression lowercaseDigest("\\A[0-9a-f]{64}\\z");
+  const auto reuse=check==VanityRuntimeCheck::ReuseVerified?pgn::update::CodeFileCheck::ReuseVerified:pgn::update::CodeFileCheck::Full;
+  if(!lowercaseDigest.match(expected).hasMatch()||QFileInfo(path).size()<=0||!pgn::update::codeFileMatches(path,expected,limit,-1,reuse))
+   fail("Native generator fingerprint is unavailable or mismatched.");
  };
  const auto helper=resolve(profile.value("executable").toString());bool permitted=false;
  for(const auto& folder:{codeRoot+"/wallet/native-runtime",codeRoot+"/EngineRuntime/vanity",base+"/EngineRuntime/vanity"}){
