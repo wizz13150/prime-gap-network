@@ -1,7 +1,9 @@
 #pragma once
 
 #include "app/horizon_startup_role.h"
+#include "ui/gateway_exchange_window.h"
 #include <QCheckBox>
+#include <QElapsedTimer>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -9,29 +11,15 @@
 #include <QPainter>
 #include <QPointer>
 #include <QPushButton>
-#include <QStringList>
+#include <QTimer>
 #include <QToolButton>
 #include <QToolTip>
 #include <QVariantAnimation>
-#include <array>
-#include <cmath>
 #include <functional>
-#include <optional>
-#include <utility>
 
 namespace pgn::ui {
-struct CoordinationRate {
-    double operationsPerSecond;
-    double capacityPerSecond;
-};
-
-struct CoordinationCapacity {
-    std::optional<CoordinationRate> service;
-    std::optional<CoordinationRate> validation;
-    std::optional<CoordinationRate> settlement;
-};
-
-class HorizonCapacityLabel final : public QLabel {
+// Shows how the full node answered: measured by this Horizon, never a capacity.
+class HorizonGatewayLabel final : public QLabel {
 public:
     using QLabel::QLabel;
     QSize minimumSizeHint() const override { return {0, QLabel::minimumSizeHint().height()}; }
@@ -114,10 +102,17 @@ public:
         auto* row = new QHBoxLayout(this);
         row->setContentsMargins(0, 0, 0, 0);
         row->setSpacing(4);
-        capacity_ = new HorizonCapacityLabel(this);
-        capacity_->setObjectName("pgn-startup-coordination-capacity");
-        row->addWidget(capacity_, 0, Qt::AlignVCenter);
-        setCoordinationCapacity({});
+        exchanges_ = new HorizonGatewayLabel(this);
+        exchanges_->setObjectName("pgn-startup-gateway-exchanges");
+        row->addWidget(exchanges_, 0, Qt::AlignVCenter);
+        clock_.start();
+        // Exchanges older than 10 minutes leave the label even when no new one arrives.
+        auto* refresh = new QTimer(this);
+        refresh->setInterval(15000);
+        refresh->setTimerType(Qt::CoarseTimer);
+        connect(refresh, &QTimer::timeout, this, [this] { presentExchanges(); });
+        refresh->start();
+        presentExchanges();
         auto* mode = new HorizonRoleSwitch(active_, this);
         const auto target = active_ == app::HorizonRole::FullNode ? app::HorizonRole::LightMiner : app::HorizonRole::FullNode;
         const bool available = target != app::HorizonRole::LightMiner || lightUnavailable.isEmpty();
@@ -126,7 +121,7 @@ public:
         mode->setEnabled(available);
         mode->setToolTip(hint);
         mode->setAccessibleDescription(hint);
-        addCapacityHint(row);
+        addExchangeHint(row);
         row->addWidget(mode);
         presentNotice(notice, startup.warning);
 
@@ -154,64 +149,29 @@ public:
         });
     }
 
-    void setCoordinationCapacity(const CoordinationCapacity& capacity) {
-        const std::array entries{
-            std::pair{QStringLiteral("Work service"), capacity.service},
-            std::pair{QStringLiteral("Common validation"), capacity.validation},
-            std::pair{QStringLiteral("Settlement"), capacity.settlement},
-        };
-        const std::pair<QString, std::optional<CoordinationRate>>* limiting = nullptr;
-        double pressure = 0;
-        QStringList details;
-        int known = 0;
-        for (const auto& entry : entries) {
-            const auto& [label, sample] = entry;
-            if (!sample || !std::isfinite(sample->operationsPerSecond) ||
-                !std::isfinite(sample->capacityPerSecond) || sample->operationsPerSecond < 0 ||
-                sample->capacityPerSecond <= 0) {
-                details.append(QStringLiteral("%1 · Not measured").arg(label));
-                continue;
-            }
-            const auto load = sample->operationsPerSecond / sample->capacityPerSecond;
-            if (!std::isfinite(load * 100)) {
-                details.append(QStringLiteral("%1 · Not measured").arg(label));
-                continue;
-            }
-            ++known;
-            details.append(QStringLiteral("%1 · %2 / %3 ops/s").arg(label)
-                .arg(sample->operationsPerSecond, 0, 'f', 1).arg(sample->capacityPerSecond, 0, 'f', 1));
-            if (!limiting || load > pressure) {
-                pressure = load;
-                limiting = &entry;
-            }
-        }
-
-        QString text = QStringLiteral("Coordination · Not measured");
-        const char* color = "#81aeb7";
-        if (limiting) {
-            const auto& rate = *limiting->second;
-            const auto label = known == static_cast<int>(entries.size()) ? QStringLiteral("Coordination")
-                : QStringLiteral("Coordination estimate");
-            text = QStringLiteral("%1 · %2% · %3 / %4 ops/s").arg(label)
-                .arg(100 * pressure, 0, 'f', 0).arg(rate.operationsPerSecond, 0, 'f', 1)
-                .arg(rate.capacityPerSecond, 0, 'f', 1);
-            color = pressure > 1.0 ? "#ff9d77" : pressure >= 0.80 ? "#e8bf72" : "#8bd7ce";
-            if (pressure > 1.0 && limiting == &entries.front()) {
-                details.append(QStringLiteral("Work service is overloaded. Serving light miners from another full node can help."));
-            }
-        }
-        capacity_->setStyleSheet(QStringLiteral("QLabel{color:%1;font-size:11px;}").arg(QString::fromLatin1(color)));
-        capacity_->setText(text);
-        capacity_->setAccessibleName(text);
-        capacity_->setToolTip(details.join(u'\n'));
+    // One exchange with a full node, measured where the miner or Horizon waited for it.
+    void recordGatewayExchange(const GatewayExchange& exchange) {
+        if (window_.record(exchange, clock_.elapsed())) presentExchanges();
     }
 
 private:
-    void addCapacityHint(QHBoxLayout* row) {
-        const auto summary = QStringLiteral("Work arriving slowly? The network may need more full nodes.");
-        const auto detail = QStringLiteral("Running Full Node and serving light miners can help when public nodes are busy.");
+    void presentExchanges() {
+        const auto text = gatewayExchangeText(window_.nodes(clock_.elapsed()), window_.measured());
+        exchanges_->setStyleSheet(QStringLiteral("QLabel{color:%1;font-size:11px;}")
+                                      .arg(text.refusals ? QStringLiteral("#e8bf72") : QStringLiteral("#81aeb7")));
+        exchanges_->setText(text.label);
+        exchanges_->setAccessibleName(text.label);
+        exchanges_->setToolTip(text.tooltip);
+    }
+
+    void addExchangeHint(QHBoxLayout* row) {
+        const auto summary = QStringLiteral("How quickly the full node answers this miner.");
+        const auto detail = QStringLiteral(
+            "Horizon times each exchange with a full node and keeps the last 10 minutes. "
+            "A slow answer can come from the internet connection or from a busy full node; "
+            "this measure cannot tell which.");
         auto* hint = new QToolButton(this);
-        hint->setObjectName("pgn-startup-role-capacity-hint");
+        hint->setObjectName("pgn-startup-gateway-exchanges-hint");
         hint->setText("?");
         hint->setFixedSize(24, 24);
         hint->setFocusPolicy(Qt::StrongFocus);
@@ -235,6 +195,8 @@ private:
 
     const app::HorizonRole active_;
     QPointer<QMessageBox> confirmation_;
-    QLabel* capacity_{};
+    QLabel* exchanges_{};
+    GatewayExchangeWindow window_;
+    QElapsedTimer clock_;
 };
 }

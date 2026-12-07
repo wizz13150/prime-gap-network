@@ -62,12 +62,22 @@ def wait_for_engine_result(result, engine, command, stopping, hour_ends=None, cl
         sleep(0.05)
 
 
+_output = threading.Lock()
+
+
 def status(message, **packet):
     try:
-        print(json.dumps({"schema": "PGN_LIGHT_WORKER_V1", "message": message, **packet}), flush=True)
+        # Threads report too: one whole line at a time.
+        with _output:
+            print(json.dumps({"schema": "PGN_LIGHT_WORKER_V1", "message": message, **packet}), flush=True)
     except OSError:
         # The lifecycle channel still owns cancellation when the UI disappears.
         pass
+
+
+def report_gateway_exchange(host, port, seconds, refused):
+    """Tell Horizon how long one exchange with a full node took, or that it was refused."""
+    status("", gateway_exchange={"host": host, "port": port, "seconds": round(seconds, 3), "refused": refused})
 
 
 def store_worker_failure(state, error, *, retrying=False):
@@ -219,7 +229,8 @@ def main():
                                  fallbacks=LightWorkClient.configured_fallbacks(settings.get("gateway_fallbacks", ())),
                                  owned_work=os.environ.get("PGN_HORIZON_OWNED_WORK_DISCOVERY") == "1",
                                  ca_file=ca_file, verified_bootstrap=bootstrap,
-                                 observe_work_retry=observe_work_retry)
+                                 observe_work_retry=observe_work_retry,
+                                 observe_exchange=report_gateway_exchange)
         if ca_file:
             os.environ["SSL_CERT_FILE"] = ca_file
         engine = program(args.bundle / "network" / "horizon-engine-host")

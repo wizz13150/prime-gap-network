@@ -53,6 +53,8 @@ static int worker()
         if (mode == "brief-run") QThread::msleep(400);
         if (mode == "brief-run") return 1;
     }
+    if (mode == "exchange")
+        say("", R"(,"gateway_exchange":{"host":"node.example","port":8443,"seconds":0.25,"refused":false})");
     say("Computing", R"(,"phase":"computing")");
     if (mode == "clean") return 0;
     std::string command;
@@ -244,6 +246,24 @@ int main(int argc, char** argv)
         check(wait([&] { return run->computing == 1; }), "lasting run: mining did not resume");
         check(run->delays == std::vector<int>({60, 60, 60}), "lasting run: the wait did not start over");
         stop(*run, "lasting run");
+    }
+    {
+        // The miner times each exchange with its full node; Horizon takes it as a measure, not a step.
+        auto run = prepare("exchange", 0);
+        QList<pgn::ui::GatewayExchange> exchanges;
+        int observed = 0;
+        run->worker->onGatewayExchange = [&](const pgn::ui::GatewayExchange& exchange) { exchanges.append(exchange); };
+        run->worker->onObservation = [&, it = run.get()](const QJsonObject& packet) {
+            ++observed;
+            it->computing += packet.value("phase") == "computing";
+        };
+        run->worker->start();
+        check(wait([&] { return run->computing == 1; }), "exchange: did not start");
+        check(exchanges.size() == 1 && exchanges.value(0).host == "node.example" &&
+                  qFuzzyCompare(exchanges.value(0).seconds, 0.25) && !exchanges.value(0).refused,
+              "exchange: the timed exchange did not reach Horizon");
+        check(observed == 1 && run->status.text() == "Computing", "exchange: the measure was taken for a step of the miner");
+        stop(*run, "exchange");
     }
     {
         auto run = prepare("stop-fails", 0);
