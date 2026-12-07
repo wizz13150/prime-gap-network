@@ -36,6 +36,8 @@ public:
  std::function<void(const QJsonObject&)> onLocalSnapshot;
  std::function<void(const QJsonObject&)> onPublishedCatalog;
  std::function<void(const QString&)> onPublishedFailure;
+ // Question to the user; tests replace it. Empty: a message box asks.
+ std::function<bool()> confirmKeepDownloading;
 protected:
  void closeEvent(QCloseEvent*)override;
  void resizeEvent(QResizeEvent*)override;
@@ -50,6 +52,8 @@ private:
  ComponentVersionsContext context_;QLabel* localSummary_{};QLabel* status_{};QScrollArea* statusViewport_{};QTableWidget* components_{};
  QProgressBar* progress_{};
  QPushButton *refresh_{},*selectAll_{},*prepare_{},*install_{},*cancel_{};
+ bool downloading_{};
+ bool keepDownloadInBackground();
  QPointer<QFutureWatcher<QJsonObject>> localWatcher_;
  pgn::update::ComponentUpdateService* service_{};pgn::update::ComponentUpdateDeployment deployment_;
  QJsonObject localSnapshot_,published_,preparedRequest_;QTimer* resultPoll_{};

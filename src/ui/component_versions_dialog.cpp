@@ -21,6 +21,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QMessageBox>
 #include <QColor>
 #include <QPushButton>
 #include <QProgressBar>
@@ -258,8 +259,27 @@ void ComponentVersionsDialog::updateStatusExtent(){
  statusViewport_->setFixedHeight(qBound(line,preferred,maximum));
  fitContentHeight();
 }
+bool ComponentVersionsDialog::keepDownloadInBackground(){
+ // Closing never silently ends a download: the user chooses.
+ if(!downloading_||!service_||!service_->busy())return false;
+ bool keep=true;
+ if(confirmKeepDownloading)keep=confirmKeepDownloading();
+ else{
+  QMessageBox box(QMessageBox::Question,"Download in progress",
+   "The update is still downloading. Keep downloading in the background? Open Software updates again to see it.",
+   QMessageBox::NoButton,this);
+  auto* stay=box.addButton("Keep downloading",QMessageBox::AcceptRole);
+  auto* stop=box.addButton("Stop download",QMessageBox::DestructiveRole);
+  box.setDefaultButton(stay);box.exec();
+  keep=box.clickedButton()!=stop;
+ }
+ if(keep)return true;
+ downloading_=false;
+ service_->cancel();
+ return false;
+}
 void ComponentVersionsDialog::closeEvent(QCloseEvent* event){
- if(resultPoll_->isActive()){
+ if(resultPoll_->isActive()||keepDownloadInBackground()){
   hide();
   event->ignore();
   return;
@@ -267,7 +287,7 @@ void ComponentVersionsDialog::closeEvent(QCloseEvent* event){
  QDialog::closeEvent(event);
 }
 void ComponentVersionsDialog::reject(){
- if(resultPoll_->isActive()){
+ if(resultPoll_->isActive()||keepDownloadInBackground()){
   hide();
   return;
  }
@@ -278,6 +298,7 @@ QStringList ComponentVersionsDialog::selected()const{
 }
 void ComponentVersionsDialog::setBusy(bool busy){
  busy_=busy;
+ if(!busy)downloading_=false;
  components_->setColumnCount(4);
  setProperty("pgn_update_progress",QVariant{});
  progress_->setToolTip({});
@@ -367,11 +388,19 @@ bool ComponentVersionsDialog::ensureService(){
   if(!context_.genesisHash.isEmpty()&&context_.genesisHash!=deployment_.context.value("genesis_hash").toString())throw std::runtime_error("Update repository belongs to another Core epoch.");
   service_=new pgn::update::ComponentUpdateService(deployment_,this);service_->onStatus=[this](const QString& text){setStatus(text);};
   service_->onProgress=[this](const QJsonObject& value){presentProgress(value);};
-  service_->onError=[this](const QString& error){presentUpdateFailure(error);};
+  // A download kept in the background shows its outcome when it ends.
+  service_->onError=[this](const QString& error){const bool reopen=downloading_&&isHidden();presentUpdateFailure(error);if(reopen)show();};
   service_->onResult=[this](const QJsonObject& value){
    if(value.value("schema")=="PGN_AUTHENTICATED_COMPONENT_VIEW_V1"){presentPublished(value);return;}
+   const bool reopen=downloading_&&isHidden();
+   if(reopen)QTimer::singleShot(0,this,[this]{show();});
    setBusy(false);if(value.value("schema")=="PGN_UPDATE_INSTALL_PREPARATION_V1"){
-   try{preparedRequest_=request("install",selected());preparedRequest_.insert("activation",pgn::update::currentUpdateActivation(context_.applicationRoot,context_.mutableDataRoot));prepare_->hide();install_->show();install_->setEnabled(true);setStatus("Download verified. Restart when you are ready; mining will pause during installation. Wallets and results keep their current folders.");}
+   try{preparedRequest_=request("install",selected());preparedRequest_.insert("activation",pgn::update::currentUpdateActivation(context_.applicationRoot,context_.mutableDataRoot));
+    // Install exactly this verified download, never a release published later.
+    const auto candidate=value.value("candidate").toObject();
+    if(candidate.value("cohort").isString()&&candidate.value("inventory_sha256").isString()&&candidate.value("sequence").isDouble())
+     preparedRequest_.insert("prepared",QJsonObject{{"cohort",candidate.value("cohort")},{"inventory_sha256",candidate.value("inventory_sha256")},{"sequence",candidate.value("sequence")}});
+    prepare_->hide();install_->show();install_->setEnabled(true);setStatus("Download verified. Restart when you are ready; mining will pause during installation. Wallets and results keep their current folders.");}
    catch(const std::exception& error){preparedRequest_={};setStatus(QString::fromUtf8(error.what()));}
   }};return true;
  }catch(const std::exception& error){presentUpdateFailure(QString::fromUtf8(error.what()));return false;}
@@ -433,6 +462,7 @@ void ComponentVersionsDialog::startPreparation(const QStringList& wanted){
  preparedProfileIdentity_=inventoryProfileIdentity_;
  setStatus("Preparing the selected update…");
  if(!service_->start(request("prepare_install",wanted)))setBusy(false);
+ else downloading_=true;
 }
 void ComponentVersionsDialog::invalidatePreparedUpdate(){
  preparedRequest_={};

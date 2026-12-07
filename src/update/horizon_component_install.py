@@ -17,9 +17,11 @@ import sys
 import uuid
 import stage_component_bundle as stage
 from build_component_bundle import COMPONENT_PREFIX, PRIMARY, primary_programs
-from horizon_update_client import locked_cache
+from horizon_update_client import locked_cache, MAX_EVIDENCE
 
 MARKER = b'PGN_COMPONENT_INSTALL_STORE_V1\n'
+NEWER_RELEASE = ('A newer update was published after your download. '
+                 'Check for updates again. Installed components are unchanged.')
 
 def cohort_in_use(root, files, *, original=None):
     """Native file users; an unavailable observation defers reclamation."""
@@ -156,10 +158,10 @@ def _digest(path):
         return hashlib.file_digest(stream,'sha256').hexdigest()
 
 
-def _write(path, value):
+def _write(path, value, maximum=stage.MAX_MANIFEST):
     stage._plain_chain(path)
     raw=(json.dumps(value,sort_keys=True,separators=(',',':'))+'\n').encode()
-    stage.require(len(raw)<=stage.MAX_MANIFEST,'Installation receipt exceeds bound')
+    stage.require(len(raw)<=maximum,'Installation receipt exceeds bound')
     temporary=path.with_name('.'+path.name+'.'+uuid.uuid4().hex+'.pending')
     try:
         with temporary.open('xb') as stream:
@@ -288,10 +290,57 @@ class CohortStore:
             self._prune_retired(current)
             stage.require(shutil.disk_usage(self.root).free>=minimum,'Insufficient installation disk space')
 
-    def _remember_prepared(self,candidate):
+    def _evidence_path(self):
+        return stage._plain_chain(self.root/'prepared'/(self.context_sha256+'.release.json'))
+
+    def _remember_prepared(self,candidate,evidence=None):
         root=self.root/'prepared';root.mkdir(exist_ok=True)
+        # The signed release files go first: a reference never names
+        # evidence of another release. Without evidence, install checks online.
+        if evidence is not None:
+            _write(self._evidence_path(),evidence,MAX_EVIDENCE)
+        else:
+            self._evidence_path().unlink(missing_ok=True)
         _write(root/(self.context_sha256+'.json'),dict(schema='PGN_PREPARED_REFERENCE_V1',candidate=candidate))
         return candidate
+
+    def _prepared_evidence(self):
+        path=self._evidence_path()
+        if not path.is_file():return None
+        raw=stage._read_plain(path,MAX_EVIDENCE)
+        try:return json.loads(raw,object_pairs_hook=stage._pairs)
+        except (UnicodeError,ValueError,RecursionError):return None
+
+    def _bind_prepared(self,reference,manifest,chosen,base_cohort,writer_wait):
+        """The saved preparation, if it is exactly this authenticated release."""
+        with locked_cache(self.root,wait_seconds=writer_wait):
+            if not reference.is_file():return None
+            before,snapshot=self._current_with_inventory()
+            self.require_resolved_transaction(before)
+            base=stage._plain_chain(base_cohort)
+            if snapshot is None or base!=Path(before['cohort']):return None
+            old,_,_,_=snapshot
+            stage.require(old['network']==self.context['network']and
+                old.get('platform','windows-x86_64')==self.context['platform'],'Running base network or platform differs')
+            versions={item['id']:item['version']for item in old['components']}
+            stage.require(all(versions.get(item['id'])==item['version'] for item in self.context['installed']),
+                'Installed versions changed since the update request')
+            value=stage._json(stage._read_plain(reference,stage.MAX_MANIFEST))
+            stage.require(type(value)is dict and value.get('schema')=='PGN_PREPARED_REFERENCE_V1',
+                'Unknown prepared reference retained')
+            saved=value.get('candidate')
+            if type(saved)is not dict:return None
+            key=saved.get('cohort_key_sha256')
+            if type(key)is not str or not stage.DIGEST.fullmatch(key):return None
+            destination=self.root/'cohorts'/key[:20]
+            _,_,expected_digest=self._merged_preparation(old,manifest,set(chosen))
+            candidate=dict(schema='PGN_PREPARED_COHORT_V1',cohort=str(destination),
+                inventory_sha256=expected_digest,expected_current=before,base_cohort=str(base),
+                sequence=manifest['sequence'],selected=sorted(chosen),cohort_key_sha256=key)
+            if saved!=candidate or not destination.is_dir():return None
+            # Only return the authenticated declaration. The native preflight
+            # verifies the files against its digest before any loader runs.
+            return candidate
 
     def _merged_preparation(self,old,manifest,chosen):
         rows={component['id']:component for component in old['components'] if component['id'] not in chosen}
@@ -319,53 +368,52 @@ class CohortStore:
         stage.require(client.context==self.context and client.context_sha256==self.context_sha256,'Authentication client context differs')
         reference=stage._plain_chain(self.root/'prepared'/(self.context_sha256+'.json'))
         if not reference.is_file():return None
-        # Lock in the same order as prepare(): cache, then installation store.
+        # Install exactly the release that was downloaded and shown. Its own
+        # signed metadata, kept with the preparation, is verified again here
+        # (signatures, versions, expiry) without the network. A newer release
+        # published meanwhile is not installed by this path.
+        evidence=self._prepared_evidence()
+        if evidence is not None and hasattr(client,'verify_release_evidence'):
+            from tuf.api.exceptions import RepositoryError,DownloadError
+            from tuf.api.serialization import DeserializationError
+            try:
+                manifest,chosen=client.verify_release_evidence(evidence,selected)
+            except (RepositoryError,DownloadError,DeserializationError,stage.StageError):
+                manifest=None
+            if manifest is not None:
+                progress.report('verify',completed=0,total=0,force=True)
+                candidate=self._bind_prepared(reference,manifest,chosen,base_cohort,writer_wait)
+                if candidate is not None:return candidate
+        # Older preparations, or expired evidence: authenticate online. Lock
+        # in the same order as prepare(): cache, then installation store.
         with client.authenticated_manifest(selected) as (manifest,chosen):
             progress.report('verify',completed=0,total=0,force=True)
-            with locked_cache(self.root,wait_seconds=writer_wait):
-                if not reference.is_file():return None
-                before,snapshot=self._current_with_inventory()
-                self.require_resolved_transaction(before)
-                base=stage._plain_chain(base_cohort)
-                if snapshot is None or base!=Path(before['cohort']):return None
-                old,_,_,_=snapshot
-                stage.require(old['network']==self.context['network']and
-                    old.get('platform','windows-x86_64')==self.context['platform'],'Running base network or platform differs')
-                versions={item['id']:item['version']for item in old['components']}
-                stage.require(all(versions.get(item['id'])==item['version'] for item in self.context['installed']),
-                    'Installed versions changed since the update request')
-                value=stage._json(stage._read_plain(reference,stage.MAX_MANIFEST))
-                stage.require(type(value)is dict and value.get('schema')=='PGN_PREPARED_REFERENCE_V1',
-                    'Unknown prepared reference retained')
-                saved=value.get('candidate')
-                if type(saved)is not dict:return None
-                key=saved.get('cohort_key_sha256')
-                if type(key)is not str or not stage.DIGEST.fullmatch(key):return None
-                destination=self.root/'cohorts'/key[:20]
-                _,_,expected_digest=self._merged_preparation(old,manifest,set(chosen))
-                candidate=dict(schema='PGN_PREPARED_COHORT_V1',cohort=str(destination),
-                    inventory_sha256=expected_digest,expected_current=before,base_cohort=str(base),
-                    sequence=manifest['sequence'],selected=sorted(chosen),cohort_key_sha256=key)
-                if saved!=candidate or not destination.is_dir():return None
-                # Only return the authenticated declaration. The native preflight
-                # verifies the files against its digest before any loader runs.
-                return candidate
+            return self._bind_prepared(reference,manifest,chosen,base_cohort,writer_wait)
 
     def _retention_roots(self,current):
         roots={stage._plain_chain(current['cohort'])}
         if current.get('previous'):roots.add(stage._plain_chain(current['previous']['cohort']))
         folder=self.root/'prepared'
         if folder.exists():
-            for path in folder.iterdir():
+            for path in list(folder.iterdir()):
+                if re.fullmatch(r'\.[0-9a-f]{64}(?:\.release)?\.json\.[0-9a-f]{32}\.pending',path.name):
+                    # Scratch file of an interrupted atomic write.
+                    stage.require(stage._plain_chain(path).is_file(),'Unknown prepared reference retained')
+                    path.unlink();continue
+                if re.fullmatch(r'[0-9a-f]{64}\.release\.json',path.name):
+                    # Signed release files; kept only with their reference.
+                    if not (folder/path.name.replace('.release.json','.json')).exists():path.unlink(missing_ok=True)
+                    continue
                 stage.require(re.fullmatch(r'[0-9a-f]{64}\.json',path.name),'Unknown prepared reference retained')
                 value=stage._json(stage._read_plain(path,stage.MAX_MANIFEST))
                 stage.require(value.get('schema')=='PGN_PREPARED_REFERENCE_V1','Unknown prepared reference retained')
                 candidate=value['candidate']
+                evidence=folder/path.name.replace('.json','.release.json')
                 if candidate['expected_current']!=current:
-                    path.unlink();continue
+                    path.unlink();evidence.unlink(missing_ok=True);continue
                 target=stage._plain_chain(candidate['cohort'])
                 stage.require(target.parent==self.root/'cohorts'and re.fullmatch(r'[0-9a-f]{20}',target.name),'Prepared reference escaped installation store')
-                if not target.exists():path.unlink();continue
+                if not target.exists():path.unlink();evidence.unlink(missing_ok=True);continue
                 stage.require(inventory(target)[2]==candidate['inventory_sha256'],'Prepared reference changed')
                 roots.add(target)
         return roots
@@ -583,18 +631,29 @@ class CohortStore:
             else:
                 self.require_resolved_transaction()
         if (self.before_preparation and self.context['platform']=='windows-x86_64' and
-            list(selected) in (['ui'], ['cpu']) and getattr(client,'github_ranges',False)):
+            getattr(client,'github_ranges',False)):
             from horizon_update_ranges import RangeUnavailable
             try:
                 return self._prepare_ranged_components(client,selected,base_cohort,writer_wait)
             except RangeUnavailable:
                 # Old clients, mirrors without Range support and files we
-                # cannot reuse keep the full authenticated ZIP path.
+                # cannot reuse keep the full authenticated ZIP path. Files
+                # already received by range stay in the cache for later.
                 pass
         # Hold the download-cache lock through every stage read/copy. A second
         # helper must not reclaim our authenticated source after prepare returns.
         with client.prepared(selected,discard_after=not retain_download) as receipt:
-            return self._prepare_authenticated_receipt(receipt,base_cohort=base_cohort,verify_running_base=verify_running_base,writer_wait=writer_wait)
+            return self._prepare_authenticated_receipt(receipt,base_cohort=base_cohort,verify_running_base=verify_running_base,writer_wait=writer_wait,
+                evidence=getattr(client,'release_evidence',None))
+
+    @staticmethod
+    def _kept_member(path,spec):
+        """A selected file kept from an earlier attempt, re-verified in full."""
+        try:
+            if not(path.is_file()and path.stat().st_size==spec['bytes']):return False
+            return _digest(path)==spec['sha256']
+        except OSError:
+            return False
 
     def _prepare_ranged_components(self,client,selected,base_cohort,writer_wait):
         import horizon_update_progress as progress
@@ -616,30 +675,62 @@ class CohortStore:
         local=stage._json(raw)
         hint={f"payload/{component['id']}/{COMPONENT_PREFIX[component['id']]}{row['path']}":(row['bytes'],row['sha256'])
               for component in local['components'] for row in component['files']}
+        kept={}
         with client.selected_windows_components(selected) as (receipt,manifest,source), ExitStack() as download:
+            evidence=getattr(client,'release_evidence',None)
+            # This base and release were already prepared: download nothing.
+            key=stage.sha(json.dumps([selector['inventory_sha256'],receipt['manifest_sha256'],
+                sorted(receipt['selection'])],separators=(',',':')).encode())
+            if (self.root/'cohorts'/key[:20]).is_dir():
+                return self._prepare_authenticated_receipt(receipt,base_cohort=base,writer_wait=writer_wait,
+                    range_payload=(manifest,selector,{},hint),evidence=evidence)
             progress.report('download',completed=0,total=0,force=True)
             prepared={}
             with authenticated_component_changes(source,manifest,self.context,selected,hint) as (archive,changed):
-                size=sum(spec['bytes'] for spec in changed.values())
+                kept={name:client.member_path(spec['sha256']) for name,spec in changed.items()}
+                missing={name:spec for name,spec in changed.items() if not self._kept_member(kept[name],spec)}
+                size=sum(spec['bytes'] for spec in missing.values())
                 if size>source.MEMBER_BUDGET or size+16*1024*1024>shutil.disk_usage(client.cache).free:
                     raise RangeUnavailable("Selected download exceeds the staging budget")
+                partial=client.partial_path(receipt['archive_sha256'])
+                if partial.is_file() and source.length-partial.stat().st_size<=size:
+                    # Continuing the interrupted full package is shorter.
+                    raise RangeUnavailable("An interrupted full download is closer to completion")
                 totals={}
                 completed={}
                 for name,spec in changed.items():
                     component=name.split('/')[1]
                     totals[component]=totals.get(component,0)+spec['bytes']
+                    if name not in missing:completed[component]=completed.get(component,0)+spec['bytes']
                 for name,spec in changed.items():
                     component=name.split('/')[1]
-                    file=download.enter_context(TemporaryFile(dir=client.cache))
-                    copy_changed_member(archive,name,spec,file)
-                    prepared[name]=file
-                    completed[component]=completed.get(component,0)+spec['bytes']
-                    progress.report('download',component=component,completed=completed[component],
+                    if name in missing:
+                        def received(count,component=component):
+                            completed[component]=completed.get(component,0)+count
+                            progress.report('download',component=component,completed=completed[component],
+                                            total=totals[component])
+                        pending=client.targets/('.pending-download-'+uuid.uuid4().hex)
+                        try:
+                            with pending.open('xb') as output:
+                                copy_changed_member(archive,name,spec,output,received)
+                                output.flush();os.fsync(output.fileno())
+                            # Verified against its signed length and hash; kept
+                            # under that hash so a later attempt need not fetch it.
+                            os.replace(pending,kept[name])
+                        finally:
+                            pending.unlink(missing_ok=True)
+                    prepared[name]=download.enter_context(kept[name].open('rb'))
+                    progress.report('download',component=component,completed=completed.get(component,0),
                                     total=totals[component],force=True)
-            return self._prepare_authenticated_receipt(receipt,base_cohort=base,writer_wait=writer_wait,
-                range_payload=(manifest,selector,prepared,hint))
+            result=self._prepare_authenticated_receipt(receipt,base_cohort=base,writer_wait=writer_wait,
+                range_payload=(manifest,selector,prepared,hint),evidence=evidence)
+        # The prepared cohort now holds these bytes.
+        for path in kept.values():
+            try:path.unlink(missing_ok=True)
+            except OSError:pass
+        return result
 
-    def _prepare_authenticated_receipt(self,receipt,*,base_cohort=None,verify_running_base=None,writer_wait=0,range_payload=None):
+    def _prepare_authenticated_receipt(self,receipt,*,base_cohort=None,verify_running_base=None,writer_wait=0,range_payload=None,evidence=None):
         import horizon_update_progress as progress
         stage.require(receipt['publisher_authenticated']and receipt['context_sha256']==self.context_sha256,'Authenticated preparation required')
         progress.report('prepare',completed=0,total=0,force=True)
@@ -699,7 +790,7 @@ class CohortStore:
                     for component in chosen:
                         stage._primary_format(destination/primary_programs(self.context['platform'])[component],self.context['platform'])
                 return self._remember_prepared(dict(schema='PGN_PREPARED_COHORT_V1',cohort=str(destination),inventory_sha256=digest,
-                    expected_current=before,base_cohort=str(base),sequence=manifest['sequence'],selected=sorted(chosen),cohort_key_sha256=key))
+                    expected_current=before,base_cohort=str(base),sequence=manifest['sequence'],selected=sorted(chosen),cohort_key_sha256=key),evidence)
             # Reuse code only from a verified immutable cohort in this store.
             # A user's unpacked installation or staging cache may be edited;
             # neither is allowed to share backing storage with installed code.
@@ -767,7 +858,7 @@ class CohortStore:
             finally:
                 if pending.exists():stage._remove_pending(pending,cohorts)
             prepared=self._remember_prepared(dict(schema='PGN_PREPARED_COHORT_V1',cohort=str(destination),inventory_sha256=digest,
-                expected_current=before,base_cohort=str(base),sequence=manifest['sequence'],selected=sorted(chosen),cohort_key_sha256=key))
+                expected_current=before,base_cohort=str(base),sequence=manifest['sequence'],selected=sorted(chosen),cohort_key_sha256=key),evidence)
             progress.report('prepare',completed=len(ordered),total=len(ordered),force=True)
             return prepared
 

@@ -19,8 +19,10 @@
 #include <QUuid>
 #include "update/update_paths.h"
 #include "wallet/installed_core_binding.h"
+#include <chrono>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 #ifdef Q_OS_WIN
 namespace pgn::ui {
 struct ComponentVersionsDialogTest {
@@ -28,10 +30,21 @@ struct ComponentVersionsDialogTest {
   dialog.deployment_=std::move(deployment);
   dialog.followDetachedInstall(std::move(install),false);
  }
+ // A preparation that keeps running, as a slow download does.
+ static bool download(ComponentVersionsDialog& dialog,const update::ComponentUpdateDeployment& deployment){
+  dialog.deployment_=deployment;
+  dialog.service_=new update::ComponentUpdateService(deployment,&dialog);
+  dialog.setBusy(true);
+  dialog.downloading_=dialog.service_->start(QJsonObject{{"action","prepare_install"}});
+  return dialog.downloading_;
+ }
+ static bool downloading(const ComponentVersionsDialog& dialog){return dialog.service_&&dialog.service_->busy();}
 };
 }
 #endif
 int main(int argc,char** argv){
+ // The slow helper of the background-download check: no output, no result.
+ if(qEnvironmentVariableIsSet("PGN_DIALOG_TEST_SLOW_HELPER")){std::this_thread::sleep_for(std::chrono::seconds(20));return 1;}
  QApplication app(argc,argv);
 #ifdef Q_OS_WIN
  if(app.arguments().size()==5&&app.arguments().at(1)=="--request-file"&&app.arguments().at(3)=="--result-file")return 9;
@@ -213,6 +226,37 @@ int main(int argc,char** argv){
  attached->close();
  check(!attached->isVisible()&&attachedPoll->isActive());
  check(owner.close());
+#ifdef Q_OS_WIN
+ {
+  // Closing during a download asks first: keep it in the background, or stop it.
+  qputenv("PGN_DIALOG_TEST_SLOW_HELPER","1");
+  auto* background=new pgn::ui::ComponentVersionsDialog(context);
+  background->setAttribute(Qt::WA_DeleteOnClose);
+  const QPointer<pgn::ui::ComponentVersionsDialog> downloading(background);
+  background->show();
+  int asked=0;
+  background->confirmKeepDownloading=[&]{++asked;return true;};
+  const pgn::update::ComponentUpdateDeployment slow{app.applicationFilePath(),{{"genesis_hash",QString(64,'8')}}};
+  check(pgn::ui::ComponentVersionsDialogTest::download(*background,slow));
+  QElapsedTimer started;started.start();
+  while(started.elapsed()<400){QEventLoop step;QTimer::singleShot(20,&step,&QEventLoop::quit);step.exec();}
+  qunsetenv("PGN_DIALOG_TEST_SLOW_HELPER");
+  check(pgn::ui::ComponentVersionsDialogTest::downloading(*background));
+  background->close();
+  app.processEvents();
+  check(asked==1&&downloading&&!downloading->isVisible()&&pgn::ui::ComponentVersionsDialogTest::downloading(*downloading));
+  downloading->show();
+  downloading->reject();
+  app.processEvents();
+  check(asked==2&&downloading&&!downloading->isVisible()&&pgn::ui::ComponentVersionsDialogTest::downloading(*downloading));
+  downloading->show();
+  downloading->confirmKeepDownloading=[&]{++asked;return false;};
+  downloading->close();
+  app.processEvents();
+  app.sendPostedEvents(nullptr,QEvent::DeferredDelete);
+  check(asked==3&&!downloading);
+ }
+#endif
 
  // An interrupted installation stays visible even when no update catalogue
  // can be fetched. The fixture uses a unique test-mode application directory.

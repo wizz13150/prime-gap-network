@@ -7,8 +7,9 @@ catalogue and a verified inventory of reusable files for the chosen base.
 from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 from http.client import HTTPException
-from time import monotonic
+from time import sleep
 import zlib
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request
 import zipfile
@@ -49,11 +50,23 @@ class RangeUnavailable(Exception):
     """An optional GitHub range download was not safe or available."""
 
 
+class RangeInterrupted(Exception):
+    """Ranges worked here, then the connection failed beyond the retries.
+
+    The full package would meet the same network, so this is reported to the
+    user instead. Selected files already verified stay for the next attempt.
+    """
+
+
 class GitHubRangeSource:
     WINDOW_BYTES=2*1024*1024
     MAX_RANGE=8*1024*1024
-    MAX_REQUESTS=64
-    ATTEMPT_SECONDS=25
+    # Bounds the work, not the time: a slow connection may take as long as it
+    # needs while bytes keep arriving. MEMBER_BUDGET bounds the bytes.
+    MAX_REQUESTS=512
+    # A request that delivers nothing for this long is retried.
+    STALL_SECONDS=30
+    RETRY_DELAYS=(0.5,2,8)
     MEMBER_BUDGET=128*1024*1024
 
     def __init__(self,url,length):
@@ -61,10 +74,10 @@ class GitHubRangeSource:
         self.length=length
         self.position=0
         self.requests=0
+        self.answered=0
         self.downloaded=0
         self.window_start=0
         self.window=b""
-        self.deadline=monotonic()+self.ATTEMPT_SECONDS
 
     def tell(self):
         return self.position
@@ -88,40 +101,58 @@ class GitHubRangeSource:
             self.position=end
             return self.window[start-self.window_start:end-self.window_start]
         last=min(self.length,max(end,start+self.WINDOW_BYTES))
-        if (last-start>self.MAX_RANGE or self.requests>=self.MAX_REQUESTS or
-            self.downloaded+last-start>=self.length):
+        if (last-start>self.MAX_RANGE or self.downloaded+last-start>=self.length):
             raise RangeUnavailable("Selected download exceeds its bounded request budget")
-        headers={"User-Agent":"PGN-Horizon-Updater",
-                 "Accept-Encoding":"identity","Range":f"bytes={start}-{last-1}"}
-        remaining=self.deadline-monotonic()
-        if remaining<=0:
-            raise RangeUnavailable("The selected download exceeded its time budget")
-        try:
-            with urlopen(Request(self.url,headers=headers),timeout=min(6,remaining)) as reply:
-                final=urlsplit(reply.geturl())
-                if final.scheme!="https" or final.hostname not in ("github.com","release-assets.githubusercontent.com","objects.githubusercontent.com"):
-                    raise RangeUnavailable("Unexpected GitHub artifact host")
-                expected=f"bytes {start}-{last-1}/{self.length}"
-                if reply.status!=206 or reply.headers.get("Content-Range")!=expected:
-                    raise RangeUnavailable("GitHub did not return the requested range")
-                if reply.headers.get("Content-Encoding") not in (None,"identity"):
-                    raise RangeUnavailable("GitHub returned a differently encoded range")
-                data=bytearray()
-                while len(data)<last-start:
-                    if monotonic()>=self.deadline:
-                        raise RangeUnavailable("GitHub exceeded the selected download deadline")
-                    chunk=reply.read1(min(128*1024,last-start-len(data)))
-                    if not chunk:
-                        raise RangeUnavailable("GitHub returned an incomplete range")
-                    data.extend(chunk)
-        except (OSError,ValueError,HTTPException) as error:
-            raise RangeUnavailable("The optional GitHub range request failed") from error
-        self.requests+=1
+        data=bytearray()
+        failure=None
+        for delay in (*self.RETRY_DELAYS,None):
+            try:
+                self._receive(start,last,data)
+                break
+            except (OSError,ValueError,HTTPException) as error:
+                failure=error
+            if delay is None:
+                if self.answered:
+                    raise RangeInterrupted(f"The connection to {urlsplit(self.url).hostname} was interrupted "
+                        "while downloading the update. Try downloading again; files already received are kept.") from failure
+                raise RangeUnavailable("The optional GitHub range request failed") from failure
+            sleep(delay)
         self.downloaded+=len(data)
         self.window_start=start
         self.window=bytes(data)
         self.position=end
         return self.window[:end-start]
+
+    def _receive(self,start,last,data):
+        """One request for the bytes still missing in [start,last)."""
+        if self.requests>=self.MAX_REQUESTS:
+            raise RangeUnavailable("Selected download exceeds its bounded request budget")
+        self.requests+=1
+        begin=start+len(data)
+        headers={"User-Agent":"PGN-Horizon-Updater",
+                 "Accept-Encoding":"identity","Range":f"bytes={begin}-{last-1}"}
+        try:
+            reply_context=urlopen(Request(self.url,headers=headers),timeout=self.STALL_SECONDS)
+        except HTTPError as error:
+            # A server answer, not a network failure: only overload is retried.
+            if error.code in (408,429) or error.code>=500:raise
+            raise RangeUnavailable("GitHub refused the range request") from error
+        with reply_context as reply:
+            final=urlsplit(reply.geturl())
+            if final.scheme!="https" or final.hostname not in ("github.com","release-assets.githubusercontent.com","objects.githubusercontent.com"):
+                raise RangeUnavailable("Unexpected GitHub artifact host")
+            expected=f"bytes {begin}-{last-1}/{self.length}"
+            if reply.status!=206 or reply.headers.get("Content-Range")!=expected:
+                raise RangeUnavailable("GitHub did not return the requested range")
+            if reply.headers.get("Content-Encoding") not in (None,"identity"):
+                raise RangeUnavailable("GitHub returned a differently encoded range")
+            self.answered+=1
+            while len(data)<last-start:
+                # Each read waits at most STALL_SECONDS (socket timeout).
+                chunk=reply.read1(min(128*1024,last-start-len(data)))
+                if not chunk:
+                    raise ConnectionError("GitHub closed the connection before the whole range arrived")
+                data.extend(chunk)
 
 
 @contextmanager
@@ -134,7 +165,7 @@ def authenticated_component_changes(source,manifest,context,selected,verified_ba
         yield opened
 
 
-def copy_changed_member(archive,name,spec,output):
+def copy_changed_member(archive,name,spec,output,received=None):
     digest=sha256()
     count=0
     try:
@@ -145,6 +176,7 @@ def copy_changed_member(archive,name,spec,output):
                     raise RangeUnavailable("Member bytes exceed the signed catalogue")
                 digest.update(chunk)
                 output.write(chunk)
+                if received:received(len(chunk))
     except (zipfile.BadZipFile,EOFError,zlib.error,UnicodeDecodeError) as error:
         raise RangeUnavailable("A selected ZIP member could not be read") from error
     if count!=spec["bytes"] or digest.hexdigest()!=spec["sha256"]:

@@ -108,10 +108,31 @@ class ProgressFetcher(FetcherInterface):
         self.inner = inner
         self.target_length = 0
 
-    def _fetch_target(self, url, fetch, length):
+    @property
+    def can_resume(self):
+        """True when the transport can start a target at a byte offset."""
+        return getattr(self.inner, 'fetch_target', None) is not None
+
+    def fetch_range(self, url, offset, length):
+        """Yield bytes offset..length-1 of a target, with bounded retries.
+
+        The bytes are untrusted until the caller checks the complete file
+        against its signed length and SHA-256, exactly as for a fresh download.
+        """
+        if not 0 <= offset <= length:
+            raise ValueError('Invalid resume offset')
+        target_fetch = getattr(self.inner, 'fetch_target', None)
+        if target_fetch is not None:
+            yield from self._fetch_target(url, target_fetch, length, start=offset)
+            return
+        if offset:
+            raise ValueError('This transport cannot resume a download')
+        yield from self._fetch(url)
+
+    def _fetch_target(self, url, fetch, length, start=0):
         host, name = _public_file(url)
         current = url
-        received = 0
+        received = start
         for delay in (*_RETRY_DELAYS, None):
             try:
                 for chunk in fetch(current, received, length):
@@ -144,7 +165,8 @@ class ProgressFetcher(FetcherInterface):
                 return
             if delay is None:
                 raise DownloadError(
-                    f'The connection to {host} was interrupted while downloading {name}. Try downloading again.'
+                    f'The connection to {host} was interrupted while downloading {name}. '
+                    'Try downloading again; it continues where it stopped.'
                 ) from failure
             time.sleep(delay)
             current = _fresh_url(url)
