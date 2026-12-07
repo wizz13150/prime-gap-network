@@ -4786,6 +4786,7 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
         // PGN neighbourhood rule: a node with few peers asks again every ~10 minutes
         // (MaybeRepeatGetAddr), so answer again, but at most once per 5 minutes.
         const auto getaddr_time{GetTime<std::chrono::microseconds>()};
+        const bool repeated_getaddr{peer.m_getaddr_recvd};
         if (peer.m_getaddr_recvd &&
             (!PgnNeighbourhoodRules() || getaddr_time < peer.m_last_getaddr_answer + PGN_GETADDR_ANSWER_MIN_INTERVAL)) {
             LogDebug(BCLog::NET, "Ignoring repeated \"getaddr\". peer=%d\n", pfrom.GetId());
@@ -4800,7 +4801,10 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
         const size_t max_pct{PgnNeighbourhoodRules() ? 0 : MAX_PCT_ADDR_TO_SEND};
         peer.m_addrs_to_send.clear();
         std::vector<CAddress> vAddr;
-        if (pfrom.HasPermission(NetPermissionFlags::Addr)) {
+        // PGN: a repeated getaddr is answered from the address book itself, not from the
+        // shared answer cache, which may still hold the very answer the asker already got
+        // (measured on the bench: an empty answer served again 11 minutes later).
+        if (pfrom.HasPermission(NetPermissionFlags::Addr) || repeated_getaddr) {
             vAddr = m_connman.GetAddressesUnsafe(MAX_ADDR_TO_SEND, max_pct, /*network=*/std::nullopt);
         } else {
             vAddr = m_connman.GetAddresses(pfrom, MAX_ADDR_TO_SEND, max_pct);
