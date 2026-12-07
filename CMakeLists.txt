@@ -1995,6 +1995,8 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME unreported-ticket-hour COMMAND "${Python3_EXECUTABLE}" -B -I -X utf8 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_unreported_ticket_hour.py")
     add_test(NAME audit-lookup-before-ticket COMMAND "${Python3_EXECUTABLE}" -B -I -X utf8 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_audit_lookup_before_ticket.py")
     set_tests_properties(audit-lookup-before-ticket PROPERTIES TIMEOUT 120)
+    add_test(NAME audit-gateway-routing COMMAND "${Python3_EXECUTABLE}" -B -I -X utf8 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_audit_gateway_routing.py")
+    set_tests_properties(audit-gateway-routing PROPERTIES TIMEOUT 60)
     set_tests_properties(controlled-lab-audit-actors audit-partition-prefetch PROPERTIES TIMEOUT 30 LABELS "audits;recovery;scheduling;synthetic;no-gpu" ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 endif()
 

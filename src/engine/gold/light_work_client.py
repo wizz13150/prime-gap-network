@@ -248,7 +248,6 @@ class LightWorkClient:
             self._peer_tls.update(dict.fromkeys(self._verified_bootstrap, trust))
         self._gateways = tuple(dict.fromkeys([primary, *(self._endpoint(*endpoint) for endpoint in fallbacks)]))
         self._preferred = primary
-        self._pending_audit_gateway = None
         self.host, self.port, _ = primary
         self.genesis, self.public_key_pin = genesis, public_key_pin
         self.timeout = timeout
@@ -808,14 +807,16 @@ class LightWorkClient:
         if gateway not in self._gateways and gateway not in self._peer_tls:
             raise WorkConnectionError("The issuing audit gateway is not configured")
 
-    def compact_audit_take_target(self):
-        endpoint = self._pending_audit_gateway or self._preferred
+    def compact_audit_take_target(self, gateway=None):
+        """The relay an audit take goes to (the given one, else the preferred one) and its paired support."""
+        endpoint = gateway or self._preferred
         return endpoint, self._audit_paired_batches.get(endpoint) is True
 
-    def compact_audit_retry_head(self, head):
-        if self._pending_audit_gateway is None or self._pending_audit_gateway == self._preferred:
+    def compact_audit_retry_head(self, head, gateway=None):
+        """The head to sign a take for: another relay's take is signed at that relay's own head."""
+        if gateway is None or gateway == self._preferred:
             return head
-        status = self.status(gateway=self._pending_audit_gateway)
+        status = self.status(gateway=gateway)
         if not status["ready"]:
             raise WorkAuditPoolUnavailable("The audit relay is reconnecting")
         return status["head_hash"]
@@ -838,17 +839,15 @@ class LightWorkClient:
                 return None
             result = self._exchange_at(endpoint, "POST", route, "PGN_LIGHT_COMPACT_AUDIT_V1", body)
         elif action == "take" and "worker" in payload:
-            endpoint = self._pending_audit_gateway or gateway or self._preferred
-            if gateway is not None and gateway != endpoint:
-                raise WorkConnectionError("The issuing audit gateway changed before the reservation")
+            # The caller chose the relay (compact_audit_take_target) and passes it here:
+            # the choice travels with the request, never through state shared by threads.
+            endpoint = gateway or self._preferred
             if (payload.get("paired") is True and self._audit_paired_batches.get(endpoint) is not True):
                 raise WorkAuditPoolUnavailable("Gateway does not advertise paired compact audit assignments")
             if self._audit_worker_leases.get(endpoint) is not True:
                 raise WorkAuditPoolUnavailable("Gateway does not advertise worker-scoped compact audit assignments")
-            # An allocation is a mutation. Do not send the same attempt to a
-            # second relay with an independently maintained lease database,
-            # even after returning to the ticket retry and refreshing status.
-            self._pending_audit_gateway = endpoint
+            # An allocation is a mutation. Send it to this relay only, never on to a
+            # second relay with an independently maintained lease database.
             result = self._exchange_at(endpoint, "POST", route, "PGN_LIGHT_COMPACT_AUDIT_V1", body)
             if (not result["ready"] or result["head_hash"] != head_hash
                     or result.get("worker") != payload["worker"]):
@@ -858,9 +857,6 @@ class LightWorkClient:
         if not result["ready"] or result["head_hash"] != head_hash:
             raise WorkConnectionError("Compact audit reply differs from its requested head")
         return (result, endpoint) if include_gateway else result
-
-    def confirm_compact_audit_take(self):
-        self._pending_audit_gateway = None
 
     def mirror_early_audit(self, scope, nonce, pledge=None, *, report=None, owner_signature=None, attestation=None,
                            ticket=None, deadline=None):
