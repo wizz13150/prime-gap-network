@@ -13,8 +13,10 @@ int main(int argc,char** argv){
  QFile manifest(root+"/Core/core-template.json");if(!manifest.open(QIODevice::WriteOnly))return 3;manifest.write(QJsonDocument(QJsonObject{{"schema","PGN_CORE_BUNDLE_V1"},{"deployment",deployment},{"files",QJsonArray{QJsonObject{{"path","pgn-core.exe"},{"bytes",bytes.size()},{"sha256",hash}}}}}).toJson());manifest.close();
  if(pgn::wallet::installedCoreBinding(root,profile,true).program.isEmpty()||QFileInfo::exists(profile))return 4;
  const auto oldDefault=pgn::wallet::defaultCoreDataDirectory();const auto fresh=pgn::wallet::defaultCoreDataDirectory(QString(64,'a'));
- if(fresh==oldDefault||!fresh.endsWith("networks/aaaaaaaaaaaaaaaa")||QFileInfo::exists(fresh))return 13;
+ if(fresh==oldDefault||!fresh.endsWith("chain/aaaaaaaaaaaaaaaa")||QFileInfo::exists(fresh))return 13;
  if(pgn::wallet::defaultCoreDataDirectory("invalid")!=oldDefault)return 14;
+ // The folder Beta 69 suggested is still known, read-only, to find an old wallet.
+ if(!pgn::wallet::legacyCoreDataDirectory(QString(64,'a')).endsWith("networks/aaaaaaaaaaaaaaaa"))return 15;
  if(!pgn::wallet::installedCoreBinding(root,profile,false).program.isEmpty())return 5;
  QFile explicitProfile(profile);if(!explicitProfile.open(QIODevice::WriteOnly))return 6;explicitProfile.write("{bad json");explicitProfile.close();
  if(!pgn::wallet::installedCoreBinding(root,profile,true).program.isEmpty())return 7;

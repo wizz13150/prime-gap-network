@@ -18,6 +18,18 @@ import hashlib
 import threading
 
 
+def horizon_home():
+    """The Horizon home of task 82 (src/app/horizon_home.h): %LOCALAPPDATA%\\PGN
+    on Windows, $XDG_DATA_HOME/PGN (~/.local/share/PGN) on Linux, or the
+    absolute PGN_HORIZON_HOME override. Nothing of Horizon lives elsewhere."""
+    forced = os.environ.get("PGN_HORIZON_HOME", "")
+    if forced and os.path.isabs(forced):
+        return Path(forced)
+    if os.name == "nt":
+        return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "PGN"
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "PGN"
+
+
 def _atomic(path, value):
     temporary = path.with_suffix(".pending")
     with temporary.open("w", encoding="utf-8") as s:
@@ -101,15 +113,7 @@ class GpuLease:
         self.handle = None
         self.fd = None
         self.record = None
-        root = (
-            Path(registry_root)
-            if registry_root
-            else (
-                Path(os.environ.get("LOCALAPPDATA", Path.home())) / "PGN" / "leases"
-                if os.name == "nt"
-                else Path.home() / ".local/state/pgn68/leases"
-            )
-        )
+        root = Path(registry_root) if registry_root else horizon_home() / "leases"
         root.mkdir(parents=True, exist_ok=True)
         self.registry = root / (uuid + ".json")
         self.lock_path = root / (uuid + ".lock")

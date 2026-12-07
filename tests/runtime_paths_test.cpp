@@ -35,7 +35,10 @@ int main(int argc,char**argv){
  if(!saved.open(QIODevice::ReadOnly)||saved.readAll()!=original)return 14;
  if(!normalEngineStateDirectory(a,"../../unsafe").isEmpty()||!normalEngineStateDirectory(a,QString(64,'0')).isEmpty())return 15;
 
- const auto family=QFileInfo(wallet).absolutePath();
+ // Task 82: a fresh profile goes to the Horizon home; a matching profile left
+ // by Beta 69 or earlier in the old family folder stays in use until moved.
+ if(wallet!=pgn::app::horizonCoreProfileDirectory(first,true)||!wallet.startsWith(pgn::app::horizonStateRoot()+"/node/testnet/"))return 28;
+ const auto family=legacyCoreProfileFamily(true);
  if(!json(family+"/wallet-core.json",profile))return 16;
  auto foreign=profile;foreign["chain"]="main";foreign["genesis_hash"]=second;
  if(!json(legacy+"/wallet-core.json",foreign))return 17;
@@ -51,5 +54,12 @@ int main(int argc,char**argv){
  if(!json(a+"/Core/core-template.json",declaration(second,"main")))return 25;
  if(!installedCoreGenesis(a,true).isEmpty()||installedCoreGenesis(a,false)!=second)return 26;
  if(normalEngineStateDirectory(a,first)==legacyEngine)return 27;
- std::cout<<"PASS: install relocation retains user state; genesis/mainnet/testnet isolate; matching legacy profiles retained; old files untouched; lookup creates no state\n";
+ // Once the first-launch move wrote the new profile, it wins; the old one is kept as it was.
+ if(!json(a+"/Core/core-template.json",declaration(first))||!QFile::remove(legacy+"/wallet-core.json"))return 29;
+ QFile oldFamily(family+"/wallet-core.json");if(!oldFamily.open(QIODevice::ReadOnly))return 30;const auto oldBytes=oldFamily.readAll();oldFamily.close();
+ if(coreRuntimeDirectory(a,true)!=family||legacyCoreRuntimeDirectory(a,true)!=family)return 31;
+ if(!json(wallet+"/wallet-core.json",profile))return 32;
+ if(coreRuntimeDirectory(a,true)!=wallet||legacyCoreRuntimeDirectory(a,true)!=family)return 33;
+ if(!oldFamily.open(QIODevice::ReadOnly)||oldFamily.readAll()!=oldBytes)return 34;
+ std::cout<<"PASS: install relocation retains user state; genesis/mainnet/testnet isolate; matching legacy profiles retained until moved; new home profile wins; old files untouched; lookup creates no state\n";
 }

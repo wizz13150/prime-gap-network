@@ -23,7 +23,8 @@ int main(int argc,char** argv){
  {
   // ZM: the suggested folder already holds this node's chain but no wallet. Creating there needs no choice.
   const auto roaming=temp.filePath("roaming");qputenv("APPDATA",roaming.toLocal8Bit());qputenv("XDG_DATA_HOME",roaming.toLocal8Bit());
-  const auto suggested=pgn::wallet::defaultCoreDataDirectory(QString(64,'b'));require(suggested.contains("networks/bbbbbbbbbbbbbbbb"));
+  qputenv("PGN_HORIZON_HOME",roaming.toLocal8Bit()); // task 82: the suggested node folder is in the Horizon home
+  const auto suggested=pgn::wallet::defaultCoreDataDirectory(QString(64,'b'));require(suggested.contains("chain/bbbbbbbbbbbbbbbb")&&suggested.startsWith(QDir::cleanPath(roaming)));
   QDir().mkpath(suggested+"/testnet/blocks");QDir().mkpath(suggested+"/testnet/chainstate");QDir().mkpath(suggested+"/testnet/wallets");
   auto created=pgn::wallet::selectedWalletDeployment(bundle,{suggested,"PGN",false},root);require(created.error.isEmpty()&&created.profile.value("create_wallet")==true);
   require(!QFileInfo::exists(suggested+"/testnet/wallets/PGN"));

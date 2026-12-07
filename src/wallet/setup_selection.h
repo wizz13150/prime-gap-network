@@ -1,4 +1,5 @@
 #pragma once
+#include "app/horizon_home.h"
 #include <QString>
 #include <QDir>
 #include <QFileInfo>
@@ -16,7 +17,14 @@ struct ExistingCoreNetworkSelection {
     QStringList peers;
     bool p2pLoopbackOnly{};
 };
+// Task 82: a new node keeps its chain in the Horizon home and its wallet beside
+// it (horizonWalletDirectory), never in %APPDATA% any more.
 inline QString defaultCoreDataDirectory(const QString& genesis={}){
+    return pgn::app::horizonChainDirectory(genesis);
+}
+// Where Beta 69 and earlier suggested the node folder. Read only, to find an
+// existing wallet; the first-launch move copies it into the home.
+inline QString legacyCoreDataDirectory(const QString& genesis={}){
     QString base;
 #ifdef Q_OS_WIN
     const auto roaming=qEnvironmentVariable("APPDATA");
