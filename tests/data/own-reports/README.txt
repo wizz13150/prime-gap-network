@@ -1,0 +1,7 @@
+Synthetic own report (made-up pairs, not primes). report_root is sha256 of the body
+serialised by Python with sorted keys and no spaces.
+genesis d9d05ad972661178f35b0d2ca110c695b6c3da6a60ead13f13165db14dad5a2b
+request 4f4f1582f99032e7e4523d56850c6ae11e3dbd37a4f0d27f5a34b7aa70f97222
+ticket 12a08ec7c02d637efd9d368a5161d9b0b5182414278575c682ce221d36da9216
+report_root 484c37f6cde60b7c983557edf20971856c6e5268dbf00c55d0464233a4115252
+count_total 1195
