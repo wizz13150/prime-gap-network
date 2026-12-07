@@ -37,6 +37,14 @@ def owned_ipc(ui, command):
     return value
 
 
+class DrainDeadlineError(LifecycleError):
+    """The UI accepted the ordered close and was still closing at the deadline.
+
+    It cannot cancel that close: it will exit once its miner and Core have
+    stopped. The caller must not treat it as a UI that stays open.
+    """
+
+
 def graceful_update_drain(ui, core=None, timeout=75, *, ipc=owned_ipc):
     """Return only after both exact process handles confirm actual process exit.
 
@@ -66,4 +74,4 @@ def graceful_update_drain(ui, core=None, timeout=75, *, ipc=owned_ipc):
             if error:
                 raise LifecycleError(str(error)[:512])
         time.sleep(.25)
-    raise LifecycleError('Graceful shutdown deadline exceeded; no process was killed')
+    raise DrainDeadlineError('Graceful shutdown deadline exceeded; no process was killed')

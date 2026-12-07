@@ -15,7 +15,7 @@ import stage_component_bundle as stage
 from build_component_bundle import COMPONENT_PREFIX,LINUX_PRIMARY
 from horizon_component_install import CohortStore,inventory,_write
 from horizon_linux_install import LinuxCohortLifecycle
-from horizon_linux_lifecycle import OwnedLinuxProcess,owned_ipc
+from horizon_linux_lifecycle import OwnedLinuxProcess,owned_ipc,graceful_update_drain
 from horizon_linux_recovery import LinuxRecovery,ui_scope_lease
 
 
@@ -225,6 +225,24 @@ class LinuxInstallTests(unittest.TestCase):
         finally:os.environ.pop('PGN_TEST_UPDATE_FAIL_IMAGE',None)
         self.assertEqual(self.store.current()['cohort'],str(self.base));self.assertEqual(self.profile.read_bytes(),self.profile_bytes)
         self.assertFalse(life.new_ui.exited());self.assertEqual(life.new_ui.executable,self.base/LINUX_PRIMARY['ui'])
+
+    def test_close_slower_than_the_drain_deadline_still_ends_with_the_previous_program_running(self):
+        # The UI accepted the update close but needs longer than the drain
+        # deadline (a long mining round). It cannot cancel that close, so it
+        # exits after the helper gave up. Nothing is killed, and the previous
+        # program must be running again afterwards.
+        delay=self.control/'close-delay';delay.write_text('3000')
+        life=self.lifecycle();closing_pid=life.ui.pid
+        life.graceful_drain=lambda ui,core:graceful_update_drain(ui,core,1)
+        try:
+            with self.assertRaisesRegex(RuntimeError,'deadline exceeded'):
+                self.store.activate(self.candidate,life.drain,life.start_and_verify,life.restore_previous)
+        finally:delay.unlink()
+        self.assertTrue(life.ui.exited())
+        self.assertEqual(self.store.current()['cohort'],str(self.base));self.assertEqual(self.profile.read_bytes(),self.profile_bytes)
+        self.assertFalse(life.new_ui.exited());self.assertEqual(life.new_ui.executable,self.base/LINUX_PRIMARY['ui'])
+        self.assertNotEqual(life.new_ui.pid,closing_pid)
+        self.store.require_resolved_transaction()
 
     def test_interrupted_rebind_recovers_once_without_restarting_healthy_recovery(self):
         life=self.lifecycle();before=self.store.current();life.drain();life.rebind_profiles(self.new)

@@ -11,7 +11,7 @@ import subprocess
 import time
 import stage_component_bundle as stage
 from horizon_component_install import inventory, _write
-from horizon_lifecycle import ProcessAbsentError
+from horizon_lifecycle import DrainDeadlineError, ProcessAbsentError
 
 class NativeCohortLifecycle:
     @staticmethod
@@ -58,6 +58,7 @@ class NativeCohortLifecycle:
         self.profiles={}
         self.started=False
         self.restored=False
+        self.still_closing=False
         self.owner_original=None
         self.state=self.ipc(self.ui,'--inspect-owned')
         stage.require(self.state.get('pgn_update_application_root')==str(self.root).replace('\\','/') and
@@ -99,9 +100,36 @@ class NativeCohortLifecycle:
 
     def drain(self):
         self.record('draining')
-        self.graceful_drain(self.ui,self.core)
+        try:self.graceful_drain(self.ui,self.core)
+        except DrainDeadlineError:
+            # The UI accepted the ordered close and cannot cancel it: it exits
+            # once its miner and Core have stopped. restore_previous() waits
+            # for that exit, otherwise nobody would start Horizon again.
+            self.still_closing=True
+            raise
         self.record('drained')
         return True
+
+    # A mining round or a Core stop can outlast the drain deadline. The saved
+    # mining choices expire after 900 s, so waiting longer restores nothing more.
+    closing_wait=900
+    still_closing=False
+
+    def await_accepted_close(self):
+        """Wait for the real exit of a UI that accepted the update close.
+
+        Nothing is killed. True once the exact process has exited. False when
+        the UI reports that it abandoned its close and stays open, or when it
+        is still closing at the bound.
+        """
+        deadline=time.monotonic()+self.closing_wait
+        while time.monotonic()<deadline:
+            if self.ui.exited():return True
+            try:state=self.ipc(self.ui,'--inspect-owned')
+            except (RuntimeError,OSError,ValueError):state={}
+            if state.get('pgn_update_shutdown_error'):return False
+            time.sleep(.5)
+        return self.ui.exited()
 
     def rebind_profiles(self, candidate, *, expected_inventory_sha256=None):
         # The old paths came from the verified running base. For managed
@@ -241,6 +269,7 @@ class NativeCohortLifecycle:
             finally:
                 if owned_core:owned_core.close()
         self.restore_profiles()
+        if self.still_closing and not self.ui.exited():self.await_accepted_close()
         if self.ui.exited():self.launch(previous)
         elif self.core is not None and self.core.exited():
             raise RuntimeError('Core stopped while previous UI is still closing; no duplicate process was launched')

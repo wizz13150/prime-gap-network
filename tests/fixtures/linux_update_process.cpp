@@ -34,6 +34,9 @@ int main(int argc,char** argv){
         {"pgn_update_data_root",data},{"pgn_update_genesis",genesis},{"pgn_update_explicit_root",false},
         {"window_minimized",false},{"pgn_core_link_state","ready"}};
     if(!save(control+"/state."+pid,QJsonDocument(state).toJson(QJsonDocument::Compact)))return 5;
-    for(int n=0;n<12000;++n){if(QFile::exists(control+"/stop."+pid))return 0;QThread::msleep(10);}
+    for(int n=0;n<12000;++n){if(QFile::exists(control+"/stop."+pid)){
+        // A long mining round: the close was accepted but takes this long.
+        QFile delay(control+"/close-delay");if(delay.open(QIODevice::ReadOnly))QThread::msleep(delay.readAll().trimmed().toULong());
+        return 0;}QThread::msleep(10);}
     return 6;
 }
