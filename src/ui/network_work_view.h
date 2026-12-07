@@ -374,7 +374,7 @@ private:
                         field("End · scientific / binary",coordinates.end.decimal+" · "+coordinates.end.binary);
                     }else field("Owned interval","Unavailable");
                     field(lease.contains("issued_time")?"Issued (local)":"Issued at ledger record",computeLeaseIssuedText(lease));
-                    field(computeLeaseDeadlineHeading(lease),computeLeaseDeadlineText(lease));
+                    field(computeLeaseDeadlineHeading(lease),ticketDeadlineDetailText(lease));
                     if(const auto reported=lease.value("reported_time").toInteger();reported>0)
                         field("Report received (local)",QDateTime::fromSecsSinceEpoch(reported,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm:ss"));
                     if(const auto deadline=lease.value("audit_deadline_time").toInteger();deadline>0){
@@ -382,6 +382,7 @@ private:
                         for(const auto& check:value.value("audits").toArray())if(check.toObject().value("request_id")==lease.value("request")&&check.toObject().value("audited").toBool())audited=true;
                         field("Report expires (local)",lease.contains("settlement_height")?QStringLiteral("Settled")
                             :audited?QStringLiteral("Waiting for block · both audits passed, the next Gold block settles it")
+                            :lease.value("ticket_in_block").toBool()?QStringLiteral("In a block · its other Golds settle when their audits pass")
                             :QDateTime::fromSecsSinceEpoch(deadline,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm")+" · the ticket then returns to the pool");
                     }
                     field("Owner signing script",lease.value("miner_script").toString());

@@ -22,6 +22,16 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  leases[0]=timed;page.insert("leases",leases);refresh->click();app.processEvents();
  need(table->item(0,5)->text()==pgn::ui::computeLeaseIssuedText(timed),"submitted row shows original issue time");
  need(table->item(0,6)->text()==QDateTime::fromSecsSinceEpoch(reportedAt+3600).toString("yyyy-MM-dd HH:mm"),"submitted row shows its one-hour report expiry");
+ {// One deadline per ticket: one hour after its issue. The report does not move it; past it, a ticket
+  // already in a block shows a text instead of a time, in the column and in the details.
+  auto ticket=timed;ticket.insert("report_root",QString(64,'d'));ticket.insert("compute_deadline_source","issuer_hour");
+  ticket.insert("audit_deadline_time",expiresAt);ticket.insert("report_deadline_time",expiresAt);
+  leases[0]=ticket;page.insert("leases",leases);refresh->click();app.processEvents();
+  need(table->item(0,6)->text()==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm"),"the report moved the ticket's hour");
+  need(pgn::ui::ticketDeadlineDetailText(ticket)==table->item(0,6)->text(),"details and column show different deadlines");
+  ticket.insert("ticket_in_block",true);leases[0]=ticket;page.insert("leases",leases);refresh->click();app.processEvents();
+  need(table->item(0,6)->text()=="In a block"&&pgn::ui::ticketDeadlineDetailText(ticket)=="In a block","a ticket in a block shows a time past its hour");
+  leases[0]=timed;page.insert("leases",leases);refresh->click();app.processEvents();}
  need(table->item(1,5)->text()=="Ledger record 2","historical issue height is labelled");
  need(table->item(1,6)->text()=="Unavailable","absent expiry is explicit");
  auto* header=table->horizontalHeader();

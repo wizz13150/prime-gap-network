@@ -24,6 +24,26 @@ int main(int argc,char** argv){
     reported.insert("settlement_height",89);require(ticketExpiryText(reported,QTimeZone(3600))=="Settled");
     require(ticketExpiryText(reported,QTimeZone(3600),true)=="Settled");
     require(computeLeaseDeadlineText({{"deadline_clock",QJsonValue{}},{"deadline",432}})=="Unavailable");
+    // One deadline E per ticket, one hour after its issue on the issuer's clock, with or without a report.
+    const QJsonObject hour{{"deadline_clock","issuer_time"},{"compute_deadline_source","issuer_hour"},
+                           {"issued_time",1793520000-3600},{"deadline_time",1793520000}};
+    require(computeLeaseDeadlineHeading(hour)=="Ticket expires at (local)");
+    require(computeLeaseDeadlineText(hour,QTimeZone(3600))=="2026-11-01 09:00");
+    require(ticketExpiryText(hour,QTimeZone(3600))=="2026-11-01 09:00");
+    require(computeLeaseDeadlineHeading({{"deadline_clock","issuer_time"},{"compute_deadline_source","chain_signed"}})=="Compute lease ends at (local)");
+    // The report arrives: the column and the details show the same E.
+    auto reportedHour=hour;reportedHour.insert("report_root","retained");reportedHour.insert("audit_deadline_time",1793520000);
+    require(computeLeaseDeadlineHeading(reportedHour)=="Ticket expires at (local)");
+    require(computeLeaseDeadlineText(reportedHour,QTimeZone(3600))==ticketExpiryText(hour,QTimeZone(3600)));
+    require(ticketExpiryText(reportedHour,QTimeZone(3600))==ticketExpiryText(hour,QTimeZone(3600)));
+    require(ticketExpiryText(reportedHour,QTimeZone(3600),true)=="Waiting for block");
+    // Past E, a ticket already in a block keeps auditing its other Golds: a text, not a time.
+    auto inBlock=reportedHour;inBlock.insert("ticket_in_block",true);
+    require(ticketExpiryText(inBlock,QTimeZone(3600))=="In a block");
+    require(ticketDeadlineDetailText(inBlock,QTimeZone(3600))=="In a block");
+    require(ticketDeadlineDetailText(reportedHour,QTimeZone(3600))==ticketExpiryText(reportedHour,QTimeZone(3600)));
+    require(ticketExpiryText(inBlock,QTimeZone(3600),true)=="Waiting for block");
+    inBlock.insert("settlement_height",90);require(ticketExpiryText(inBlock,QTimeZone(3600))=="Settled");
     for(const auto& invalid:QJsonArray{QJsonValue{},QJsonValue(true),QJsonValue("432"),QJsonValue(-1),QJsonValue(0),QJsonValue(1.5)})require(computeLeaseDeadlineText({{"deadline",invalid}})=="Unavailable");
     std::cout<<"PASS "<<checks<<" legacy/time deadline display checks: explicit clocks, local offsets, historical retention, absent/unknown/invalid fields never become zero or another clock\n";
 }
