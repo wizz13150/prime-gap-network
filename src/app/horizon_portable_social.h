@@ -11,6 +11,14 @@
 
 namespace pgn::app {
 
+// Renew records that the new profile it created may take over this miner's
+// activity from the profile the chain names now. The wallet still signs that
+// step; the record only stands for the person's click.
+inline QString activityRotationKey(const QString& genesis, const QString& subject)
+{
+    return "social/activity-rotation/" + genesis + '/' + subject;
+}
+
 class PortableSocialProfile final : public QObject {
 public:
     using Reply = std::function<void(QByteArray, QString)>;
@@ -122,6 +130,22 @@ public:
                 if(changed)changed();
                 done(std::move(script),{});
             });
+    }
+
+    // A new code for the same person: a fresh profile that this miner's wallet
+    // links in place of the old one, so the old code no longer speaks for it.
+    void renew(Reply done)
+    {
+        createOrImport({}, [genesis=genesis_,done](QByteArray script,QString error) {
+            if (error.isEmpty()) {
+                QSettings settings;
+                settings.setValue(activityRotationKey(genesis,QString::fromLatin1(script)),true);
+                settings.sync();
+                if (settings.status()!=QSettings::NoError)
+                    error = QStringLiteral("The new code was created, but Horizon could not record it for your miner.");
+            }
+            done(std::move(script),std::move(error));
+        }, true);
     }
 
     void copyCode(Reply done, bool share=false)

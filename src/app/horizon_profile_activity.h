@@ -76,22 +76,30 @@ private:
                 return;
             }
             const auto state = row["state"].toString();
-            const auto previous = QString(64, '0');
             const auto key = "social/activity-consents/" + weak->identity_.genesis +
                              '/' + weak->identity_.subject + '/' + operatorId;
+            const auto rotation = activityRotationKey(weak->identity_.genesis, weak->identity_.subject);
             QSettings storage;
             if (state == "linked" && row["profile_script"] == weak->identity_.subject) {
                 storage.remove(key);
+                storage.remove(rotation);
                 weak->complete_ = script;
                 weak->busy_ = false;
                 return;
             }
             // A saved local profile can resume its first binding. A withdrawal
-            // or an association to another profile needs fresh consent.
-            if (state != "unlinked") {
+            // or an association to another profile needs fresh consent: Renew
+            // gives it, once, to the profile it created. The new link then
+            // follows the miner's current head, so nothing before it is undone.
+            const auto head = row["certificate_id"].toString();
+            const bool renewing = (state == "linked" || state == "withdrawn") &&
+                storage.value(rotation).toBool() && social::hexField(head, 64) &&
+                row["profile_script"] != weak->identity_.subject;
+            if (state != "unlinked" && !renewing) {
                 weak->busy_ = false;
                 return;
             }
+            const auto previous = renewing ? head : QString(64, '0');
             const auto saved = storage.value(key).toByteArray();
             social::NameLinkPacket packet;
             if (!saved.isEmpty() && social::decodeNameLinkPacket(saved, weak->identity_.genesis, packet,

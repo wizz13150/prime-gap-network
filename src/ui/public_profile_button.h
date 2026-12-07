@@ -348,11 +348,14 @@ inline void addPortableProfileControls(QMenu* menu,QWidget* panel,QVBoxLayout* l
     auto* status=new QLabel(panel);status->setObjectName("pgn-private-profile-status");status->setWordWrap(true);
     auto* copy=new QPushButton("Copy",panel);copy->setObjectName("pgn-private-profile-copy");copy->setFixedWidth(profileSideButtonWidth);
     auto* importButton=new QPushButton("Import",panel);importButton->setObjectName("pgn-private-profile-import");importButton->setFixedWidth(profileSideButtonWidth);
-    actions->addWidget(status,1);actions->addWidget(copy);actions->addWidget(importButton);
+    auto* renew=new QPushButton("Renew",panel);renew->setObjectName("pgn-private-profile-renew");renew->setFixedWidth(profileSideButtonWidth);
+    renew->setToolTip("Replace this code with a new one, for example if someone else may have seen it.");
+    actions->addWidget(status,1);actions->addWidget(copy);actions->addWidget(importButton);actions->addWidget(renew);
     layout->addLayout(actions);
-    const auto prepare=[profile,display,copy,status]{
+    const auto prepare=[profile,display,copy,renew,status]{
         display->conceal();
         copy->setEnabled(profile->configured());
+        renew->setEnabled(profile->configured());
         status->setText(profile->configured()?QString():QString("Preparing your private code…"));
     };
     display->activated=[profile,display,menu]{
@@ -393,6 +396,34 @@ inline void addPortableProfileControls(QMenu* menu,QWidget* panel,QVBoxLayout* l
         menu->hide();
         dialog->open();
     });
+    // The old code may be in someone else's hands, so the question says what
+    // changes and what the person must do next before anything is created.
+    QObject::connect(renew,&QPushButton::clicked,panel,[profile,menu,status]{
+        auto* question=new QMessageBox(QMessageBox::Question,"New private code",
+            "Horizon will create a new private code for your profile. Your miner's wallet links "
+            "your activity to it, so the old code no longer speaks for this miner.\n\n"
+            "Afterwards, copy the new code and keep it somewhere safe. Your other Horizon "
+            "clients need the new code too.",
+            QMessageBox::Cancel,menu->parentWidget());
+        question->setObjectName("pgn-private-profile-renew-confirm");
+        question->setAttribute(Qt::WA_DeleteOnClose);
+        auto* create=question->addButton("Create new code",QMessageBox::AcceptRole);
+        question->setDefaultButton(QMessageBox::Cancel);
+        QObject::connect(question,&QMessageBox::buttonClicked,question,
+            [profile,create,label=QPointer<QLabel>(status),owner=QPointer<QWidget>(menu->parentWidget())](QAbstractButton* clicked){
+            if(clicked!=create)return;
+            profile->renew([label,owner](QByteArray,QString error){
+                if(label)label->setText(error.isEmpty()?QString("New code ready. Copy it and keep it safe."):error);
+                if(owner&&!error.isEmpty()){
+                    auto* message=new QMessageBox(QMessageBox::Information,"Private profile",error,QMessageBox::Ok,owner);
+                    message->setAttribute(Qt::WA_DeleteOnClose);
+                    message->open();
+                }
+            });
+        });
+        menu->hide();
+        question->open();
+    });
     QObject::connect(copy,&QPushButton::clicked,panel,[profile,status]{
         const QPointer<QLabel> label(status);
         profile->copyCode([label](QByteArray code,QString error){
@@ -405,6 +436,7 @@ inline void addPortableProfileControls(QMenu* menu,QWidget* panel,QVBoxLayout* l
         },true);
     });
     copy->setEnabled(false);
+    renew->setEnabled(false);
 }
 
 // Publishing cannot be undone, so it needs an answer to this question.

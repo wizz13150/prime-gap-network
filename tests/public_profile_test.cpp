@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QTemporaryDir>
 #include <QFile>
+#include <QJsonDocument>
 #include <iostream>
 #include <stdexcept>
 
@@ -30,28 +31,43 @@ static bool preservesExistingBinding(const QString& storage, const QString& addr
     const QString script = "0014" + QString(40, 'a');
     pgn::app::PortableSocialProfile profile(genesis, storage, storage, nullptr);
     if (profile.binding() != slot) return false;
-    for (const QString state : {"withdrawn", "linked", "unlinked"}) {
-        int signatures = 0, publications = 0;
-        pgn::social::PublicDisplayRpc rpc = [&](QString method, QJsonArray args, auto reply) {
-            if (method == "getpgnparticipants") {
-                reply(QJsonObject{{"genesis", genesis}, {"participants", QJsonArray{}}}, {});
-            } else if (method == "getpgnprofilebinding") {
-                reply(QJsonObject{{"schema", "PGN_SOCIAL_PROFILE_BINDING_1"}, {"genesis", genesis},
-                    {"operator_id", args.first()}, {"state", state}, {"certificate_id", QString(64, 'c')},
-                    {"bestblockhash", QString(64, 'd')}, {"height", 80}, {"permissions_granted", false},
-                    {"profile_script", "0014" + QString(40, 'e')}}, {});
-            } else {
-                ++publications;
-                reply({}, "Unexpected publication");
-            }
-        };
-        pgn::app::ProfileActivityBinding binding(&profile, identity, rpc, [&](QString, QByteArray, auto done) {
-            ++signatures;
-            done({}, "Stop at the signing boundary");
-        }, nullptr);
-        binding.ensure(address, script);
-        if (signatures != (state == "unlinked" ? 1 : 0) || publications != 0) return false;
+    // Without Renew, only a first binding is signed. After Renew, the new
+    // profile follows the miner's current head once, whoever it names; a
+    // head that already names it ends the renewal.
+    const auto rotation = pgn::app::activityRotationKey(genesis, identity.subject);
+    for (const bool renewed : {false, true}) {
+        for (const QString state : {"withdrawn", "linked", "unlinked", "self"}) {
+            if (renewed) QSettings().setValue(rotation, true);
+            else QSettings().remove(rotation);
+            int signatures = 0, publications = 0;
+            QString previous;
+            pgn::social::PublicDisplayRpc rpc = [&](QString method, QJsonArray args, auto reply) {
+                if (method == "getpgnparticipants") {
+                    reply(QJsonObject{{"genesis", genesis}, {"participants", QJsonArray{}}}, {});
+                } else if (method == "getpgnprofilebinding") {
+                    reply(QJsonObject{{"schema", "PGN_SOCIAL_PROFILE_BINDING_1"}, {"genesis", genesis},
+                        {"operator_id", args.first()}, {"state", state == "self" ? "linked" : state},
+                        {"certificate_id", QString(64, 'c')},
+                        {"bestblockhash", QString(64, 'd')}, {"height", 80}, {"permissions_granted", false},
+                        {"profile_script", state == "self" ? identity.subject : "0014" + QString(40, 'e')}}, {});
+                } else {
+                    ++publications;
+                    reply({}, "Unexpected publication");
+                }
+            };
+            pgn::app::ProfileActivityBinding binding(&profile, identity, rpc, [&](QString, QByteArray consent, auto done) {
+                ++signatures;
+                previous = QJsonDocument::fromJson(consent).object()["statement"].toObject()["previous_link"].toString();
+                done({}, "Stop at the signing boundary");
+            }, nullptr);
+            binding.ensure(address, script);
+            const bool signs = state == "unlinked" || (renewed && state != "self");
+            const auto expected = state == "unlinked" ? QString(64, '0') : QString(64, 'c');
+            if (signatures != (signs ? 1 : 0) || publications != 0 || (signs && previous != expected)) return false;
+            if (state == "self" && QSettings().contains(rotation)) return false;
+        }
     }
+    QSettings().remove(rotation);
     return true;
 }
 
