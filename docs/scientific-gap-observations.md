@@ -84,3 +84,24 @@ scientific file names are copied; wallets, cookies, RPC credentials and arbitrar
 work-folder files are excluded. Limits are 64 tickets, two million observations,
 128 MiB compressed, 512 MiB expanded and 65,536 histogram keys. A refusal leaves
 the source files intact and publishes no partial ZIP.
+
+## Range and award files
+
+`Export results (CSV)` also writes `ranges_NNNN.sqlite` (gap counts of each range
+validated by two audits) and `awards_YYYY.sqlite` (every Gold and paid rosette).
+The local Core supplies ranges, owners, colours and payments; the recomputed
+payments must match each coinbase or the export stops.
+
+Counts per gap length are not on the chain, so a range mined elsewhere needs the
+`range-reports.jsonl` of its miner's own export, placed in the mining folder's
+`range-reports` directory. Until then `summary.json` lists it under
+`ranges_without_counts`; it is never stored as a range without gaps.
+
+```text
+python src/engine/runtime_host/horizon_range_awards.py --profile <wallet-core.json> --state-root <mining-folder> --output <empty-folder>
+```
+
+Two limits differ from the published format because real rows exceed them: a
+prime may have up to 29 digits (21 today) and an award up to 9999.9999999999
+coins (a Quadrigantium pays 1171). Without a chosen 12-character nickname, a miner
+is named by the first 12 characters of the identity shown in the leaderboard.

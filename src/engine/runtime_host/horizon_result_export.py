@@ -49,12 +49,30 @@ def _legacy_summary(archive, tickets, unavailable, scratch):
         shutil.copyfileobj(incoming, target, 64 * 1024)
 
 
-def export(root,genesis,output):
+def _range_awards(archive, root, genesis, profile, scratch):
+    from horizon_range_awards import export as write_files, open_rpc, read_received
+
+    folder = scratch / "range-awards"
+    folder.mkdir()
+    rpc = open_rpc(profile)
+    try:
+        if rpc.genesis != genesis:
+            raise ValueError("The Core profile belongs to a different chain")
+        # Reports received from other miners complete the ranges mined elsewhere.
+        received = read_received(sorted((root / "range-reports").glob("*.jsonl")))
+        files, _ = write_files(rpc, root, folder, received)
+    finally:
+        rpc.cancel_all()
+    for file in files:
+        archive.write(file, "range-awards/" + file.name)
+
+
+def export(root,genesis,output,profile=None):
     from export_gap_observations import create
     root=state_path(root).resolve(strict=True);folders=[];unavailable=[]
     tickets=root/'tickets'
-    if not tickets.is_dir():raise ValueError('No retained search tickets are available')
-    for index,folder in enumerate(tickets.iterdir()):
+    if not tickets.is_dir()and profile is None:raise ValueError('No retained search tickets are available')
+    for index,folder in enumerate(tickets.iterdir()if tickets.is_dir()else()):
         if index>=MAX_TICKETS:raise ValueError('Export exceeds16384tickets; select a smaller retained data set')
         if folder.is_dir()and not folder.is_symlink()and len(folder.name)==64 and all(c in '0123456789abcdef'for c in folder.name):
             # Assigned audit partitions have no owner search report. Never
@@ -62,7 +80,7 @@ def export(root,genesis,output):
             if(folder/'network-report.json').is_file():
                 if(folder/'scientific-gaps.jsonl.gz').is_file():folders.append(folder)
                 else:unavailable.append(folder.name)
-    if not folders:raise ValueError('No completed search result archive is available yet; active tickets are not exported')
+    if not folders and profile is None:raise ValueError('No completed search result archive is available yet; active tickets are not exported')
     folders.sort(key=lambda p:p.name)
     pages=[]
     output = Path(output)
@@ -85,16 +103,18 @@ def export(root,genesis,output):
                 part.unlink()
             if unavailable:
                 _legacy_summary(archive, tickets, unavailable, scratch)
-            archive.writestr('README.txt','PGN Horizon local search results\nEach batch contains observations.csv with exact integer endpoints and gap sizes, gap-sizes.csv, merit-bands.csv and provenance. The collection cutoff is recorded in each manifest. Legacy-summary retains the available best results and centile counts of older tickets whose full population was not conserved; those rows are explicitly partial. Missing observations are never reconstructed. These are local search observations, not a claim that every row has independent network acceptance. Keep unpublished local results private until their audits are committed. No wallet keys, cookies, or assigned private audit partitions are exported.\n')
+            if profile is not None:
+                _range_awards(archive, root, genesis, profile, scratch)
+            archive.writestr('README.txt','PGN Horizon local search results\nEach batch contains observations.csv with exact integer endpoints and gap sizes, gap-sizes.csv, merit-bands.csv and provenance. The collection cutoff is recorded in each manifest. Legacy-summary retains the available best results and centile counts of older tickets whose full population was not conserved; those rows are explicitly partial. Missing observations are never reconstructed. Range-awards holds the gap counts of each validated range and every paid award in SQLite form; its summary lists validated ranges whose counts are not on this computer. These are local search observations, not a claim that every row has independent network acceptance. Keep unpublished local results private until their audits are committed. No wallet keys, cookies, or assigned private audit partitions are exported.\n')
             archive.writestr('manifest.json',json.dumps(dict(schema='PGN_MANUAL_SEARCH_RESULTS_V1',genesis=genesis,tickets=len(folders),batches=pages,unavailable_ticket_ids=unavailable,private_keys_included=False,network_acceptance_proven=False),indent=2))
         os.replace(staged, output)
     return dict(PASS=True,tickets=len(folders),batches=len(pages),bytes=output.stat().st_size)
 
 def main(argv=None):
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--state-root',required=True,type=Path);parser.add_argument('--genesis',required=True)
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--state-root',required=True,type=Path);parser.add_argument('--genesis',required=True);parser.add_argument('--profile',type=Path)
     args=parser.parse_args(argv)
     with tempfile.TemporaryDirectory(prefix='pgn-result-download-')as tmp:
-        output=Path(tmp)/'results.zip';export(args.state_root,args.genesis,output)
+        output=Path(tmp)/'results.zip';export(args.state_root,args.genesis,output,args.profile)
         with output.open('rb')as source:shutil.copyfileobj(source,sys.stdout.buffer,64*1024)
         sys.stdout.buffer.flush()
     return 0
