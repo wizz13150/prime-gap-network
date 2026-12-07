@@ -50,6 +50,18 @@ ANSWER_REFUSED = "Gold audit answer no longer taken by its relay. Answer set asi
 OFFER_RETRY_FIRST_SECONDS = 5.0
 OFFER_RETRY_CEILING_SECONDS = 600.0
 OFFER_REFUSED = "Audit offer refused by its issuer at this block. It is not sent again before the next block."
+# A refused offer of a retained report is judged once, from what the miner already holds, and the
+# outcome is written into its compact-audits state (the file is never removed for it):
+# - "settled": the chain confirms this very report for this miner; it is never offered again.
+# - "hour": an early report (not in a block) whose ticket hour E passed; never offered again.
+# - "anchor": only this anchor (report block, seed block) is closed; the offer is rebuilt on the
+#   anchor the current head gives (a report block's canonical seed, or a renewed early challenge).
+OFFER_SETTLED = "Audit offer refused: its Gold is already settled on the chain. It is not offered again."
+OFFER_HOUR_OVER = "Audit offer refused after the hour of its ticket. It is not offered again; the report stays on the disk."
+OFFER_REANCHORED = "Audit offer refused at its anchor. The next block rebuilds it on the anchor of its head."
+OFFER_CHALLENGE_FIXED = ("Audit offer refused at the anchor of its early challenge. It is not offered again "
+                         "unless its issuer renews the challenge; the report stays on the disk.")
+OFFER_FINAL_OUTCOMES = ("settled", "hour")
 
 
 def compact_report_path(root, request):
@@ -250,6 +262,9 @@ class CompactAuditHandoff:
                         continue
                 elif not self.auditors:
                     saved = self._retained_inclusion(path,report)
+                    if saved is not None and self._refused_scope(state) == list(self._scope(saved["inclusion"])):
+                        # Its issuer refused this anchor: stage the report again on this head instead.
+                        saved = None
                     if saved is not None:
                         if saved["head"] == head:
                             inclusion = saved["inclusion"]
@@ -446,6 +461,8 @@ class CompactAuditHandoff:
                 return ()
             answers = self._local_answers(path, inclusion)
             offer = self._offer
+        if self._offer_closed(state):
+            return ()  # settled, or past its hour: decided once, kept on the disk, never offered again
         key = self._offer_key(planned)
         backoff = self.__dict__.setdefault("_offer_backoff", {})
         due, delay = backoff.get(key, (0.0, 0.0))
@@ -475,25 +492,96 @@ class CompactAuditHandoff:
         _, state, report, _ = planned
         return report.request, state.get("report_root")
 
-    def _send_offer(self, head, job, send):
+    def _send_offer(self, head, job, send, retained=None):
         """Send one signed audit offer, unless its issuer already refused this exact request.
 
         The request is the signed job at this head. "invalid scope" is final for it: one line in the
         journal, and it is never sent again. The next block makes a new request (the offer is
         rebuilt on that head), sent once. The report and its state are kept: a Gold is never lost.
+
+        `retained` is (path, report) of the compact-audits state the offer comes from. The refusal is
+        then judged once (see _judge_refusal) and its outcome kept in that state: a settled report or
+        one past its hour is never offered again, and a refused anchor is never sent again.
         """
         refused = self.__dict__.setdefault("_refused_offer_requests", {})
         key = job_id(job), head
         if key in refused:
             raise WorkAuditOfferRejected("This exact audit offer was already refused at this head")
+        if retained is not None and self._offer_blocked(retained[0], job):
+            raise WorkAuditOfferRejected("The retained state already closed this audit offer")
         try:
             return send()
         except WorkAuditOfferRejected:
             if len(refused) >= 4096:
                 refused.clear()
             refused[key] = True
-            self.status(OFFER_REFUSED)
+            if retained is None:
+                self.status(OFFER_REFUSED)
+            else:
+                self._judge_refusal(head, job, *retained)
             raise
+
+    @staticmethod
+    def _refusal(state):
+        """The refusal outcome kept in this state, if it belongs to this very report."""
+        refusal = state.get("offer_refusal") if type(state) is dict else None
+        if type(refusal) is not dict or refusal.get("report_root") != state.get("report_root"):
+            return None
+        return refusal
+
+    @classmethod
+    def _offer_closed(cls, state):
+        refusal = cls._refusal(state)
+        return refusal is not None and refusal.get("outcome") in OFFER_FINAL_OUTCOMES
+
+    @classmethod
+    def _refused_scope(cls, state):
+        refusal = cls._refusal(state)
+        return refusal.get("scope") if refusal is not None and refusal.get("outcome") == "anchor" else None
+
+    def _offer_blocked(self, path, job):
+        with self._files:
+            try:
+                current = read_state(path)
+            except (FileNotFoundError, ValueError):
+                return False  # nothing decided on the disk: behave as before
+        return self._offer_closed(current) or self._refused_scope(current) == [job["report_block"], job["seed_block"]]
+
+    def _judge_refusal(self, head, job, path, report):
+        """Decide, once per refused anchor, what a refused offer means for its retained report.
+
+        Settled only when the chain, through the client's own checks, confirms this very report
+        (same owner, report root and details root). Anything less, or any failure to ask, is not
+        settled: the report is kept and offered again on another anchor. A Gold is never lost.
+        """
+        scope = [job["report_block"], job["seed_block"]]
+        outcome, extra = "anchor", {}
+        try:
+            confirmed = self.client.settled_compact_report(head, report.request, report.owner)
+        except (WorkConnectionError, KeyError, TypeError, ValueError):
+            confirmed = None
+        if (type(confirmed) is dict and confirmed.get("miner_script") == report.owner
+                and confirmed.get("report_root") == report.identity[::-1].hex()
+                and confirmed.get("details_root") == report.scientific_root):
+            outcome, extra = "settled", dict(block=confirmed["block"], height=confirmed["height"])
+        with self._files:
+            try:
+                current = read_state(path)
+            except (FileNotFoundError, ValueError):
+                self.status(OFFER_REFUSED)
+                return
+            hour = current.get("ticket_hour_ends")
+            if outcome == "anchor" and job.get("early") is True and type(hour) is int and time() >= hour:
+                # An early report is audited before any block holds it: past its hour E the
+                # ticket belongs to its next holder. A report already in a block keeps its audits.
+                outcome = "hour"
+            refusal = dict(outcome=outcome, scope=scope, head=head, report_root=current.get("report_root"), **extra)
+            if self._refusal(current) == refusal:
+                return
+            current["offer_refusal"] = refusal
+            atomic_bytes(path, canonical_bytes(current) + b"\n")
+        self.status({"settled": OFFER_SETTLED, "hour": OFFER_HOUR_OVER}.get(
+            outcome, OFFER_CHALLENGE_FIXED if job.get("early") is True else OFFER_REANCHORED))
 
     def prepare_gold_candidates(self, cancelled, *, expected_head=None):
         try:
@@ -895,12 +983,12 @@ class CompactAuditHandoff:
             signature = self.cycle.sign(dialogue_challenge(report.chain, job["seed_block"], report.owner, "offer", job))
             if gateway is None:
                 result = self._send_offer(head, job, lambda: client.exchange_compact_audit(
-                    head, "offer", dict(job=job, signature=signature)))
+                    head, "offer", dict(job=job, signature=signature)), (path, report))
             else:
                 try:
                     result = self._send_offer(head, job, lambda: client._exchange_at(
                         gateway, "POST", "/v1/compact-audit-offer", "PGN_LIGHT_COMPACT_AUDIT_V1",
-                        dict(job=job, signature=signature, head_hash=head)))
+                        dict(job=job, signature=signature, head_hash=head)), (path, report))
                 except WorkServiceUnavailable:
                     routes.pop(issuer, None)
                     raise
@@ -926,7 +1014,7 @@ class CompactAuditHandoff:
                 job["open"] = True
             signature = self.cycle.sign(dialogue_challenge(report.chain,audit.seed_block,report.owner,"offer",job))
             response = self._send_offer(head, job, lambda: self.client.exchange_compact_audit(
-                head, "offer", dict(job=job, signature=signature)))
+                head, "offer", dict(job=job, signature=signature)), (path, report))
             if response.get("id") != job_id(job):
                 raise WorkConnectionError("Compact audit offer was replaced in transit")
             if open_pool:

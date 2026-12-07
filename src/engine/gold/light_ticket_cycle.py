@@ -406,6 +406,17 @@ class LightTicketCycle:
                 return False
             delay = 0.5
             first_attempt = last_check = monotonic()
+            # Only an hour the issuer fixed is kept in the retained report (for its audit offers).
+            hour_kept = hour_ends is None
+
+            def keep_hour():
+                nonlocal hour_kept
+                if not hour_kept:
+                    try:
+                        hour_kept = self._remember_ticket_hour(work["request_id"], hour_ends)
+                    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+                        pass  # the publication never waits for it; tried again at the next attempt
+
             # Hour E as the issuer fixed it (issue + 1 h); an older issuer sends none: one hour from now.
             if hour_ends is None:
                 hour_ends = first_attempt + 3600.0
@@ -429,6 +440,7 @@ class LightTicketCycle:
                 except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError):
                     if not follow_gold_plan:
                         raise
+                    keep_hour()
                     if monotonic() >= hour_ends:
                         # Past its hour E, the network has given this ticket to another miner by now.
                         # The report stays on the disk and mining goes on.
@@ -453,6 +465,7 @@ class LightTicketCycle:
                         return False
                     delay = min(delay * 2, 8.0)
                 else:
+                    keep_hour()
                     finish_round(number)
                     return True
 
@@ -897,6 +910,24 @@ class LightTicketCycle:
             raise ValueError("Gold catalogue differs from the staged scientific commitment")
         return (GoldReport(self.client.genesis, request, int(work["range"]), round_index, self.script,
                            state["count_root"], state["scientific_root"], scope.get("assigned_ticket")),path,state)
+
+    def _remember_ticket_hour(self, request, hour_ends):
+        """Keep the ticket's hour E, as its issuer fixed it, in its retained compact report.
+
+        `hour_ends` is on the monotonic clock; the state keeps wall-clock seconds, rounded up, so
+        that a later audit worker (or a restarted miner) can tell when the hour has passed.
+        Returns True once the state holds an hour (written now or before).
+        """
+        path = compact_report_path(self.outbox.root, hash_text(request))
+        with self._report_state_lock:
+            try:
+                current = read_state(path)
+            except FileNotFoundError:
+                return False
+            if "ticket_hour_ends" not in current:
+                current["ticket_hour_ends"] = int(time() + (hour_ends - monotonic())) + 1
+                atomic_bytes(path, canonical_bytes(current) + b"\n")
+        return True
 
     def _merge_compact_report(self, path, expected, **publication):
         identity = ("genesis", "owner", "request", "ticket", "report_root", "count_root", "scientific_root",

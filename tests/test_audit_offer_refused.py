@@ -9,7 +9,9 @@ import json
 import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from threading import Lock
+from time import monotonic, time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -19,6 +21,7 @@ sys.path[:0] = [str(SOURCE), str(SOURCE.parents[1] / "protocol"), str(SOURCE.par
                 str(SOURCE.parent / "cpu_auditor/shared_service")]
 
 import compact_audit_worker as worker  # noqa: E402
+import light_ticket_cycle as cycle  # noqa: E402
 import light_work_client as client  # noqa: E402
 
 HEAD, NEXT = "a1" * 32, "b2" * 32
@@ -149,6 +152,180 @@ class Backoff(unittest.TestCase):
         audit, tries = self.run_offers(client.WorkAuditOfferRejected("invalid scope"), 3, 5.0)
         self.assertEqual(audit.messages, [])  # the line is written by _send_offer, once
         self.assertEqual(len(tries), 3)  # the network is spared by _send_offer, not by a pause
+
+
+# RI-3: a refused offer is judged once, from what the miner already holds, and kept in its state.
+OWNER = "0014" + "7a" * 20
+IDENTITY = bytes(range(32))
+REPORT = SimpleNamespace(chain="ab" * 32, request="c" * 64, owner=OWNER, identity=IDENTITY,
+                         scientific_root="5" * 64)
+BLOCKS = ["%02x" % n * 32 for n in range(0x10, 0x15)]  # successive heads
+OPENING = dict(anchor="e" * 64, challenger="0014" + "11" * 20, nonce="9" * 64, report=IDENTITY[::-1].hex())
+CONFIRMED = dict(miner_script=OWNER, report_root=IDENTITY[::-1].hex(), details_root=REPORT.scientific_root,
+                 block="6" * 64, height=194, commitment_block="6" * 64, commitment_height=194)
+
+
+class RetainedOffers:
+    """A handoff with one retained report on the disk and an issuer that refuses chosen anchors."""
+
+    def __init__(self, folder, *, early=True, settled=None, **extra):
+        self.offers, self.refused_seeds, self.settled = [], set(), settled
+        self.path = Path(folder) / "compact-audits" / "report.json"
+        self.path.parent.mkdir()
+        state = dict(genesis=REPORT.chain, request=REPORT.request, owner=OWNER, ticket="b" * 64, report_root="4" * 64,
+                     **extra)
+        if early:
+            state.update(early_pledge=dict(anchor=OPENING["anchor"]), early_opening=OPENING)
+        self.write(state)
+        audit = self.audit = handoff()
+        audit.cycle = SimpleNamespace(script=OWNER, sign=lambda message: "signed",
+                                      _retained_report=lambda ticket, root: (None, dict(computed=dict(start="1", end="2"))))
+        audit.client = SimpleNamespace(exchange_compact_audit=self.exchange,
+                                       _assigned_work_gateway=self.no_gateway,
+                                       settled_compact_report=self.settled_report)
+        # The classic audit is built from the report's inclusion exactly as _audit does (stubbed math).
+        audit._local_audit = lambda planned: (
+            SimpleNamespace(report_block=planned[3]["block"], seed_block=planned[3]["seed"]["block"],
+                            partitions=[[0, 1, 2, 3, 4], [5, 6, 7, 8, 9]]),
+            SimpleNamespace(salts=["3" * 64] * 10), dict(start="1", end="2"))
+
+    def write(self, state):
+        self.path.write_bytes(json.dumps(state).encode())
+
+    def state(self):
+        return json.loads(self.path.read_bytes())
+
+    @staticmethod
+    def no_gateway(head, report):
+        raise client.WorkServiceUnavailable("no assigned gateway")
+
+    def settled_report(self, head, request, owner):
+        if isinstance(self.settled, Exception):
+            raise self.settled
+        return self.settled
+
+    def exchange(self, head, action, payload):
+        job = payload["job"]
+        self.offers.append((head, job["report_block"], job["seed_block"]))
+        if job["seed_block"] in self.refused_seeds:
+            raise client.WorkAuditOfferRejected("invalid scope")
+        return dict(id=worker.job_id(job), auditor=OWNER, answer=None)
+
+    def block(self, head, seed=None):
+        """One pass of the audit loop at a new head, with the state as the disk holds it."""
+        state = self.state()
+        if "early_pledge" in state:
+            planned = self.path, state, REPORT, state["early_opening"]
+        else:
+            planned = self.path, state, REPORT, dict(block="7" * 64, seed=dict(block=seed, material="8" * 64))
+        self.audit._missing_local_slots(planned, head)
+
+
+class RefusedOfferOutcome(unittest.TestCase):
+    def test_settled_report_is_never_offered_again(self):
+        with TemporaryDirectory() as folder:
+            run = RetainedOffers(folder, settled=dict(CONFIRMED))
+            run.refused_seeds.add(OPENING["anchor"])
+            run.block(BLOCKS[0])
+            self.assertEqual(len(run.offers), 1)
+            for head in BLOCKS[1:4]:  # three new blocks
+                run.block(head)
+            self.assertEqual(len(run.offers), 1, "a settled Gold was offered again")
+            self.assertEqual(run.audit.messages, [worker.OFFER_SETTLED])
+            refusal = run.state()["offer_refusal"]
+            self.assertEqual((refusal["outcome"], refusal["height"]), ("settled", 194))
+            self.assertTrue(run.path.is_file(), "the report file must stay on the disk")
+            self.assertEqual(run.state()["early_opening"], OPENING)
+
+    def test_unsure_settlement_never_drops_the_report(self):
+        for answer in (None, client.WorkConnectionError("down"), client.WorkConfirmedForAnotherMiner("other"),
+                       dict(CONFIRMED, report_root="1" * 64), dict(CONFIRMED, details_root="1" * 64)):
+            with TemporaryDirectory() as folder:
+                run = RetainedOffers(folder, early=False, settled=answer)
+                run.refused_seeds.add("e" * 64)
+                run.block(BLOCKS[0], "e" * 64)
+                self.assertEqual(run.state()["offer_refusal"]["outcome"], "anchor", answer)
+                run.block(BLOCKS[1], "f" * 64)
+                self.assertEqual(run.offers[-1][2], "f" * 64, answer)
+
+    def test_unsettled_offer_is_rebuilt_on_the_anchor_of_the_next_head(self):
+        with TemporaryDirectory() as folder:
+            run = RetainedOffers(folder, early=False)
+            run.refused_seeds.add("e" * 64)
+            run.block(BLOCKS[0], "e" * 64)
+            self.assertEqual(run.offers, [(BLOCKS[0], "7" * 64, "e" * 64)])
+            self.assertEqual(run.audit.messages, [worker.OFFER_REANCHORED])
+            self.assertEqual(run.state()["offer_refusal"]["scope"], ["7" * 64, "e" * 64])
+            run.block(BLOCKS[1], "e" * 64)  # the old anchor is never sent again
+            self.assertEqual(len(run.offers), 1)
+            run.block(BLOCKS[2], "f" * 64)  # the anchor of this head
+            self.assertEqual(run.offers[1:], [(BLOCKS[2], "7" * 64, "f" * 64)] * 2)  # both slots, once each
+            run.block(BLOCKS[3], "f" * 64)
+            self.assertEqual(len(run.offers), 5, "an accepted anchor is offered as before")
+            self.assertEqual(run.audit.messages, [worker.OFFER_REANCHORED])
+
+    def test_early_challenge_anchor_is_kept_until_its_issuer_renews_it(self):
+        with TemporaryDirectory() as folder:
+            run = RetainedOffers(folder)
+            run.refused_seeds.add(OPENING["anchor"])
+            for head in BLOCKS[:3]:
+                run.block(head)
+            self.assertEqual(len(run.offers), 1)
+            self.assertEqual(run.audit.messages, [worker.OFFER_CHALLENGE_FIXED])
+            state = run.state()
+            state["early_opening"] = dict(OPENING, anchor="d" * 64)  # a renewed challenge
+            run.write(state)
+            run.block(BLOCKS[3])
+            self.assertEqual(run.offers[-1], (BLOCKS[3], IDENTITY[::-1].hex(), "d" * 64))
+
+    def test_hour_over_stops_the_early_offers(self):
+        with TemporaryDirectory() as folder:
+            run = RetainedOffers(folder, ticket_hour_ends=int(time()) - 10)
+            run.refused_seeds.add(OPENING["anchor"])
+            run.block(BLOCKS[0])
+            state = run.state()
+            self.assertEqual(state["offer_refusal"]["outcome"], "hour")
+            state["early_opening"] = dict(OPENING, anchor="d" * 64)  # even a new anchor is not offered
+            run.write(state)
+            for head in BLOCKS[1:4]:
+                run.block(head)
+            self.assertEqual(len(run.offers), 1)
+            self.assertEqual(run.audit.messages, [worker.OFFER_HOUR_OVER])
+            self.assertTrue(run.path.is_file())
+
+    def test_a_report_in_a_block_keeps_its_audits_after_the_hour(self):
+        with TemporaryDirectory() as folder:
+            run = RetainedOffers(folder, early=False, ticket_hour_ends=int(time()) - 10)
+            run.refused_seeds.add("e" * 64)
+            run.block(BLOCKS[0], "e" * 64)
+            self.assertEqual(run.state()["offer_refusal"]["outcome"], "anchor")
+            run.block(BLOCKS[1], "f" * 64)
+            self.assertEqual(run.offers[-1][2], "f" * 64)
+
+    def test_refused_retained_inclusion_is_not_used_again(self):
+        state = dict(report_root="4" * 64, offer_refusal=dict(outcome="anchor", scope=["7" * 64, "e" * 64],
+                                                             report_root="4" * 64))
+        self.assertEqual(worker.CompactAuditHandoff._refused_scope(state), ["7" * 64, "e" * 64])
+        # A marker of an earlier commitment (another report root) is not this report's.
+        self.assertIsNone(worker.CompactAuditHandoff._refused_scope(dict(state, report_root="2" * 64)))
+        self.assertFalse(worker.CompactAuditHandoff._offer_closed(dict(state, report_root="2" * 64)))
+
+
+class TicketHourKept(unittest.TestCase):
+    def test_hour_is_written_once_in_wall_clock_seconds(self):
+        with TemporaryDirectory() as folder:
+            ticket = object.__new__(cycle.LightTicketCycle)
+            ticket.outbox = SimpleNamespace(root=Path(folder))
+            ticket._report_state_lock = Lock()
+            self.assertFalse(ticket._remember_ticket_hour("a" * 64, monotonic() + 100))  # nothing to write into
+            path = worker.compact_report_path(Path(folder), "a" * 64)
+            path.parent.mkdir()
+            path.write_bytes(b'{"request": "x"}\n')
+            self.assertTrue(ticket._remember_ticket_hour("a" * 64, monotonic() + 100))
+            hour = worker.read_state(path)["ticket_hour_ends"]
+            self.assertTrue(time() + 99 <= hour <= time() + 102)
+            self.assertTrue(ticket._remember_ticket_hour("a" * 64, monotonic() + 5000))
+            self.assertEqual(worker.read_state(path)["ticket_hour_ends"], hour, "hour E is never moved")
 
 
 if __name__ == "__main__":
