@@ -163,10 +163,11 @@ int main(int argc,char** argv){
   seed(primaryPath,R"({"schema":"PGN_UPDATE_ROLLBACK_RESULT_V1","rollback_performed":false,"installation_performed":true,"installation_committed":true,"process_control_performed":true})");
   require(pgn::update::readDetachedComponentInstallResult(primaryPath).isEmpty(),
       "An inconsistent restore result was accepted");
-#ifdef Q_OS_WIN
+  require(!pgn::update::DetachedComponentInstall{}.hasExited(),"An installation that never started was reported as ended");
   QElapsedTimer exitClock;exitClock.start();
   while(exitClock.elapsed()<2500&&!detached.hasExited())QThread::msleep(10);
-  require(detached.hasExited(),"The Windows helper's exit was not observed");
+  require(detached.hasExited(),"The helper's exit was not observed");
+#ifdef Q_OS_WIN
   const auto outputPath=QDir::toNativeSeparators(QFileInfo(detached.resultPath).absolutePath()+"/result-stdout.json").toStdWString();
   const auto blocked=CreateFileW(outputPath.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,0,nullptr);
   require(blocked!=INVALID_HANDLE_VALUE,"Cannot simulate a temporarily unreadable verdict");
@@ -175,7 +176,11 @@ int main(int argc,char** argv){
   require(temporarilyUnreadable.value("stage")=="startup","The progress receipt was lost while stdout was locked");
   require(pgn::update::readDetachedComponentInstallResult(detached.resultPath).value("schema")=="PGN_UPDATE_HELPER_ERROR_V1",
       "The terminal verdict was not readable after releasing the lock");
-
+#endif
+  {
+  // A helper that runs without a result, then ends: it is reported as running
+  // while it waits, and as ended afterwards (Windows by its process handle,
+  // Linux by its PID and start time).
   const auto segment=QString("cache with spaces ")+QChar(0x00e9)+QString(72,'x');
   const auto longCache=temp.path()+"/"+segment+"/"+segment+"/"+segment;
   const auto silent=pgn::update::startDetachedComponentInstall(launcher,{{"schema","PGN_UPDATE_REQUEST_V1"},
@@ -185,15 +190,15 @@ int main(int argc,char** argv){
   QElapsedTimer silentClock;silentClock.start();
   while(silentClock.elapsed()<2500&&!QFile::exists(silentSession+"/ready"))QThread::msleep(10);
   require(QFile::exists(silentSession+"/ready")&&!silent.hasExited(),
-      "The exact Windows helper was reported as ended while waiting");
+      "The exact helper was reported as ended while waiting");
   QFile finish(silentSession+"/finish");
   require(finish.open(QIODevice::WriteOnly),"Cannot complete the silent helper fixture");
   finish.close();
   silentClock.restart();
   while(silentClock.elapsed()<2500&&!silent.hasExited())QThread::msleep(10);
   require(silent.hasExited()&&pgn::update::readDetachedComponentInstallResult(silent.resultPath).isEmpty(),
-      "The exact Windows helper exited without a receipt, but no exit was observed");
-#endif
+      "The exact helper exited without a receipt, but no exit was observed");
+  }
   const auto activation=pgn::update::currentUpdateActivation(temp.path(),temp.path()+"/user-data");
   require(activation.value("ui_pid").toInteger()==app.applicationPid(),"Activation process identity differs");
   require(activation.value("application_root")==temp.path()&&activation.value("data_root")==temp.path()+"/user-data","Activation changed the application/data scope");

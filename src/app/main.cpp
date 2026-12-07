@@ -14,6 +14,7 @@
 #include "app/horizon_error_boxes.h"
 #include "app/horizon_light_worker.h"
 #include "app/horizon_diagnostics.h"
+#include "app/paired_report_retry.h"
 #include "ui/horizon_role_selector.h"
 #include "ui/horizon_light_mining_view.h"
 #include "ui/number_lens_view.h"
@@ -2070,41 +2071,39 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto ticket=Presentation::nativeTicketId(data.value("ticket_id").toString());
    if(ticket.isEmpty()||!Presentation::retainedReport(state,installedGenesis,data).isEmpty())return;
    // Each worker observation reaches this point while the report is not stored yet, and each
-   // fetch starts a remote process on the paired computer. One fetch per ticket at a time, and
-   // after a failure the next one waits 2 s, then 4 s, 8 s... up to one minute.
-   struct PairedReportAttempt{qint64 next=0;qint64 delay=0;bool inFlight=false;};
-   static QHash<QString,PairedReportAttempt> pairedReportAttempts;
-   if(pairedReportAttempts.size()>64)pairedReportAttempts.clear();
-   auto& attempt=pairedReportAttempts[ticket];
-   if(attempt.inFlight||attempt.next>QDateTime::currentMSecsSinceEpoch())return;
+   // fetch starts a remote process on the paired computer. One fetch per ticket at a time;
+   // after a failure the next one waits 1 s, then 2 s, 4 s... up to one minute, with jitter.
+   // Retries stop once the worker shows another ticket (pgn::app::PairedReportRetry).
+   static pgn::app::PairedReportRetry pairedReportRetry;
+   if(!pairedReportRetry.mayFetch(ticket,QDateTime::currentMSecsSinceEpoch()))return;
    const auto reportCommand=paired->report(ticket);
    if(!reportCommand)return;
+   // Keeps the fetched report; false when it is not valid for this ticket or cannot be saved.
    const auto retain=[state,ticket,lightMining,installedGenesis,data](QJsonObject report,QString error){
-     if(!error.isEmpty()||Presentation::reportScope(report,installedGenesis,data).isEmpty())return;
+     if(!error.isEmpty()||Presentation::reportScope(report,installedGenesis,data).isEmpty())return false;
      const auto tickets=QDir(state).filePath("tickets");
-     if(QFileInfo(tickets).isSymLink()||QFileInfo(tickets).isJunction())return;
+     if(QFileInfo(tickets).isSymLink()||QFileInfo(tickets).isJunction())return false;
      const auto directory=QDir(state).filePath("tickets/"+ticket);
-     if(!QDir().mkpath(directory)||QFileInfo(directory).isSymLink()||QFileInfo(directory).isJunction())return;
+     if(!QDir().mkpath(directory)||QFileInfo(directory).isSymLink()||QFileInfo(directory).isJunction())return false;
      const auto payload=QJsonDocument(report).toJson(QJsonDocument::Compact);
-     if(payload.size()>65537)return;
+     if(payload.size()>65537)return false;
      QSaveFile file(QDir(directory).filePath("network-report.json"));
-     if(!file.open(QIODevice::WriteOnly)||file.write(payload)!=payload.size()||!file.commit())return;
+     if(!file.open(QIODevice::WriteOnly)||file.write(payload)!=payload.size()||!file.commit())return false;
      const auto current=lightMining->observation();
      if(current.value("ticket_id")==data.value("ticket_id")&&
         current.value("request_id")==data.value("request_id")&&
         current.value("report_root")==data.value("report_root")&&lightMining->changed)
       lightMining->changed();
+     return true;
     };
    const auto fetch=[lightWorker,command=*reportCommand](auto consume){
     pgn::engine::localRuntimeQuery(lightWorker,command.program,command.arguments,{},consume);
    };
-   attempt.inFlight=true;
-   fetch([ticket,retain](QJsonObject report,QString error){
-    auto& done=pairedReportAttempts[ticket];
-    done.inFlight=false;
-    if(error.isEmpty()){pairedReportAttempts.remove(ticket);retain(report,error);return;}
-    done.delay=qBound(qint64(2000),done.delay*2,qint64(60000));
-    done.next=QDateTime::currentMSecsSinceEpoch()+done.delay;
+   pairedReportRetry.started(ticket);
+   fetch([ticket,retain,lightMining,data](QJsonObject report,QString error){
+    const bool stored=retain(report,error);
+    const bool stillCurrent=lightMining->observation().value("ticket_id")==data.value("ticket_id");
+    pairedReportRetry.finished(ticket,stored,stillCurrent,QDateTime::currentMSecsSinceEpoch());
    });
   };
   if(lightWorker->configured()){

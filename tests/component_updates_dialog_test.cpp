@@ -14,22 +14,27 @@
 #include <QJsonArray>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QStandardPaths>
 #include <QUuid>
+#include <QSysInfo>
+#include "update/code_file_digest.h"
 #include "update/update_paths.h"
 #include "wallet/installed_core_binding.h"
 #include <chrono>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
+#include <string>
 #include <thread>
-#ifdef Q_OS_WIN
 namespace pgn::ui {
 struct ComponentVersionsDialogTest {
  static void follow(ComponentVersionsDialog& dialog,update::DetachedComponentInstall install,update::ComponentUpdateDeployment deployment){
   dialog.deployment_=std::move(deployment);
   dialog.followDetachedInstall(std::move(install),false);
  }
+ static void shortenInstallerDeadline(ComponentVersionsDialog& dialog,qint64 milliseconds){dialog.installerResultDeadlineMs_=milliseconds;}
  // A preparation that keeps running, as a slow download does.
  static bool download(ComponentVersionsDialog& dialog,const update::ComponentUpdateDeployment& deployment){
   dialog.deployment_=deployment;
@@ -41,14 +46,26 @@ struct ComponentVersionsDialogTest {
  static bool downloading(const ComponentVersionsDialog& dialog){return dialog.service_&&dialog.service_->busy();}
 };
 }
-#endif
 int main(int argc,char** argv){
+ // A copy of this program named horizon-updater answers the signed version check.
+ if(argc==1&&QFileInfo(QString::fromLocal8Bit(argv[0])).completeBaseName()=="horizon-updater"){
+  const std::string request{std::istreambuf_iterator<char>(std::cin),std::istreambuf_iterator<char>()};
+  std::cout<<R"({"schema":"PGN_AUTHENTICATED_COMPONENT_VIEW_V1","publisher_authenticated":true,"components":[{"id":"ui","version":"9.9"}]})"<<std::flush;
+  return request.find("\"check\"")==std::string::npos?2:0;
+ }
  // The slow helper of the background-download check: no output, no result.
  if(qEnvironmentVariableIsSet("PGN_DIALOG_TEST_SLOW_HELPER")){std::this_thread::sleep_for(std::chrono::seconds(20));return 1;}
+ // This program also plays the detached installer. It ends without writing a
+ // result, at once or, when asked, after staying silent until the test lets it go.
+ if(argc==5&&std::string(argv[1])=="--request-file"&&std::string(argv[3])=="--result-file"){
+  if(qEnvironmentVariableIsSet("PGN_DIALOG_TEST_QUIET_INSTALLER")){
+   const auto release=QFileInfo(QString::fromLocal8Bit(argv[4])).absolutePath()+"/finish";
+   QElapsedTimer wait;wait.start();
+   while(wait.elapsed()<10000&&!QFileInfo::exists(release))std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return 9;
+ }
  QApplication app(argc,argv);
-#ifdef Q_OS_WIN
- if(app.arguments().size()==5&&app.arguments().at(1)=="--request-file"&&app.arguments().at(3)=="--result-file")return 9;
-#endif
  int checks=0;const auto check=[&](bool ok){++checks;if(!ok)throw std::runtime_error("Update dialog check "+std::to_string(checks));};
  QStandardPaths::setTestModeEnabled(true);app.setApplicationName("PGN-Recovery-QA-"+QUuid::createUuid().toString(QUuid::Id128));
  {
@@ -226,6 +243,102 @@ int main(int argc,char** argv){
  attached->close();
  check(!attached->isVisible()&&attachedPoll->isActive());
  check(owner.close());
+ {
+  // The installer closes without writing any result (it crashed, or was
+  // killed). On every system the dialog notices, stops waiting and lets the
+  // user check again; a dialog closed meanwhile is destroyed, so the footer
+  // strip resumes its own update checks.
+  const pgn::update::ComponentUpdateDeployment launcher{app.applicationFilePath(),
+      {{"owned_update_protocol",1},{"genesis_hash",QString(64,'3')}}};
+  const auto launch=[&](const QString& cache){
+   return pgn::update::startDetachedComponentInstall(launcher,{{"schema","PGN_UPDATE_REQUEST_V1"},
+       {"action","install"},{"cache",receipts.filePath(cache)}});
+  };
+  const auto pollOf=[&](pgn::ui::ComponentVersionsDialog& target){
+   QTimer* poll=nullptr;
+   for(auto* timer:target.findChildren<QTimer*>())if(timer->interval()==500)poll=timer;
+   check(poll);return poll;
+  };
+  const auto waitUntil=[](const std::function<bool()>& done,int milliseconds){
+   QElapsedTimer clock;clock.start();
+   while(!done()&&clock.elapsed()<milliseconds){QEventLoop step;QTimer::singleShot(30,&step,&QEventLoop::quit);step.exec();}
+   return done();
+  };
+  const QString closedMessage="The installer closed and its result is unavailable. Check for updates again.";
+
+  pgn::ui::ComponentVersionsDialog crashed(context);crashed.show();
+  auto* crashedPoll=pollOf(crashed);
+  auto* crashedStatus=crashed.findChild<QLabel*>("pgn-components-status");
+  pgn::ui::ComponentVersionsDialogTest::follow(crashed,launch("closed-cache"),launcher);
+  check(crashedPoll->isActive()&&!crashed.findChild<QPushButton*>("pgn-components-check")->isEnabled());
+  check(waitUntil([&]{return crashedStatus->text()==closedMessage;},8000));
+  check(!crashedPoll->isActive()&&crashed.findChild<QPushButton*>("pgn-components-check")->isEnabled());
+
+  auto* hidden=new pgn::ui::ComponentVersionsDialog(context);
+  hidden->setAttribute(Qt::WA_DeleteOnClose);
+  const QPointer<pgn::ui::ComponentVersionsDialog> closedEarly(hidden);
+  hidden->show();
+  pgn::ui::ComponentVersionsDialogTest::follow(*hidden,launch("hidden-cache"),launcher);
+  hidden->close();
+  check(closedEarly&&!closedEarly->isVisible());
+  check(waitUntil([&]{app.sendPostedEvents(nullptr,QEvent::DeferredDelete);return closedEarly.isNull();},8000));
+
+  // An installer that stays alive but never reports: the deadline ends the wait.
+  qputenv("PGN_DIALOG_TEST_QUIET_INSTALLER","1");
+  auto quiet=launch("quiet-cache");
+  qunsetenv("PGN_DIALOG_TEST_QUIET_INSTALLER");
+  const auto quietSession=QFileInfo(quiet.resultPath).absolutePath();
+  pgn::ui::ComponentVersionsDialog waiting(context);waiting.show();
+  auto* waitingPoll=pollOf(waiting);
+  auto* waitingStatus=waiting.findChild<QLabel*>("pgn-components-status");
+  pgn::ui::ComponentVersionsDialogTest::shortenInstallerDeadline(waiting,1200);
+  pgn::ui::ComponentVersionsDialogTest::follow(waiting,std::move(quiet),launcher);
+  QElapsedTimer quietClock;quietClock.start();
+  check(waitUntil([&]{return !waitingPoll->isActive();},6000));
+  check(quietClock.elapsed()>=1200&&waitingStatus->text().startsWith("The installer did not report a result in time."));
+  QFile release(quietSession+"/finish");check(release.open(QIODevice::WriteOnly));release.close();
+ }
+ {
+  // The first version check verifies the update helper on a worker thread:
+  // the dialog answers at once, and no helper byte is hashed on the UI thread.
+  QTemporaryDir package;check(package.isValid());
+  check(QDir().mkpath(package.filePath("UpdateRuntime")));
+  const QString helperName=QSysInfo::kernelType()=="winnt"?"horizon-updater.exe":"horizon-updater";
+  const auto helper=package.filePath("UpdateRuntime/"+helperName);
+  check(QFile::copy(app.applicationFilePath(),helper));
+  QFile helperFile(helper);check(helperFile.open(QIODevice::ReadOnly));
+  const auto helperSha=QString::fromLatin1(QCryptographicHash::hash(helperFile.readAll(),QCryptographicHash::Sha256).toHex());
+  helperFile.close();
+  QFile descriptor(package.filePath("UpdateRuntime/deployment.json"));check(descriptor.open(QIODevice::WriteOnly));
+  check(descriptor.write(QJsonDocument(QJsonObject{{"schema","PGN_UPDATE_DEPLOYMENT_V1"},{"network","testnet"},
+      {"genesis_hash",QString(64,'4')},{"helper","UpdateRuntime/"+helperName},{"sha256",helperSha}}).toJson())>0);
+  descriptor.close();
+  auto online=context;online.manifestPath=package.filePath("components.json");
+  pgn::ui::ComponentVersionsDialog checking(online);checking.show();
+  QJsonObject catalogue;checking.onPublishedCatalog=[&](const QJsonObject& value){catalogue=value;};
+  auto& digests=pgn::update::codeFileDigestStatistics();
+  const auto uiBytesBefore=digests.uiThreadBytes.load(),hashedBefore=digests.hashedBytes.load();
+  checking.refreshPublished();
+  auto* checkingStatus=checking.findChild<QLabel*>("pgn-components-status");
+  check(catalogue.isEmpty()&&checkingStatus->text()=="Checking the update helper…");
+  check(!checking.findChild<QPushButton*>("pgn-components-check")->isEnabled());
+  QElapsedTimer waitClock;waitClock.start();
+  while(catalogue.isEmpty()&&waitClock.elapsed()<20000){QEventLoop step;QTimer::singleShot(30,&step,&QEventLoop::quit);step.exec();}
+  check(catalogue.value("publisher_authenticated").toBool()&&catalogue.value("schema")=="PGN_AUTHENTICATED_COMPONENT_VIEW_V1");
+  check(digests.hashedBytes.load()-hashedBefore>=QFileInfo(helper).size());
+  check(digests.uiThreadBytes.load()==uiBytesBefore);
+  // A changed helper is refused, as before; only the thread doing the work moved.
+  auto tampered=online;
+  QFile changed(helper);check(changed.open(QIODevice::Append));check(changed.write("x",1)==1);changed.close();
+  pgn::ui::ComponentVersionsDialog refused(tampered);refused.show();
+  QJsonObject refusedCatalogue;refused.onPublishedCatalog=[&](const QJsonObject& value){refusedCatalogue=value;};
+  QString failure;refused.onPublishedFailure=[&](const QString& error){failure=error;};
+  refused.refreshPublished();
+  waitClock.restart();
+  while(failure.isEmpty()&&waitClock.elapsed()<20000){QEventLoop step;QTimer::singleShot(30,&step,&QEventLoop::quit);step.exec();}
+  check(failure=="Update helper fingerprint differs"&&refusedCatalogue.isEmpty());
+  check(refused.findChild<QPushButton*>("pgn-components-check")->isEnabled());
+ }
 #ifdef Q_OS_WIN
  {
   // Closing during a download asks first: keep it in the background, or stop it.

@@ -8,6 +8,7 @@
 #include <QPointer>
 #include <functional>
 #include <optional>
+#include <vector>
 class QCloseEvent;class QResizeEvent;class QScrollArea;class QLabel;class QPushButton;class QTableWidget;class QTimer;class QProgressBar;
 namespace pgn::ui {
 struct ComponentVersionsContext {
@@ -50,7 +51,15 @@ private:
  void fitContentHeight();
  void followDetachedInstall(pgn::update::DetachedComponentInstall,bool recovering);
  void updateRows();void prepareSelected();void installPrepared();void setBusy(bool);void updateRecovery();
- QStringList selected()const;QJsonObject request(const QString&,const QStringList&)const;bool ensureService();
+ QStringList selected()const;QJsonObject request(const QString&,const QStringList&)const;
+ // Runs next once the update service exists. The first time, the update
+ // helper (up to 64 MiB) is verified on a worker thread while the dialog
+ // stays responsive; next is not run if that verification fails.
+ void withUpdateService(std::function<void()> next);
+ void createService(pgn::update::ComponentUpdateDeployment);
+ struct PreparedDeployment {pgn::update::ComponentUpdateDeployment deployment;QString error;};
+ QPointer<QFutureWatcher<PreparedDeployment>> serviceWatcher_;
+ std::vector<std::function<void()>> serviceWaiters_;
  ComponentVersionsContext context_;QLabel* localSummary_{};QLabel* status_{};QScrollArea* statusViewport_{};QTableWidget* components_{};
  QProgressBar* progress_{};
  QPushButton *refresh_{},*selectAll_{},*prepare_{},*install_{},*cancel_{},*restore_{};
@@ -64,6 +73,11 @@ private:
  QByteArray inventoryProfileIdentity_,preparedProfileIdentity_;
  pgn::update::DetachedComponentInstall detachedInstall_;
  QElapsedTimer installerExitObserved_;
+ // Backstop for an installer whose exit cannot be observed: after this long
+ // without a final result the dialog stops waiting. An installation restarts
+ // Horizon well before it; tests shorten it.
+ QElapsedTimer installerStarted_;
+ qint64 installerResultDeadlineMs_{2*60*60*1000};
  bool localBusy_{},busy_{},closing_{},installStarted_{},publishedFresh_{},recoveryNeeded_{};
  QPointer<QFutureWatcher<QJsonObject>> preparationInventory_;
  void startPreparation(const QStringList& selected);

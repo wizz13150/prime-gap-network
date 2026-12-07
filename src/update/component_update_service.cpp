@@ -1,4 +1,5 @@
 #include "update/component_update_service.h"
+#include "update/code_file_digest.h"
 #include "update/update_paths.h"
 #include <QCryptographicHash>
 #include <QCoreApplication>
@@ -23,6 +24,10 @@
 #include <utility>
 #ifdef Q_OS_WIN
 #include <windows.h>
+#elif defined(Q_OS_UNIX)
+#include <cerrno>
+#include <signal.h>
+#include <sys/types.h>
 #endif
 
 namespace pgn::update {
@@ -197,10 +202,12 @@ ComponentUpdateDeployment componentUpdateDeployment(const QString& applicationDi
     require(config.value("helper")==helperName,"Unexpected update helper path");
     const auto helper=QFileInfo(root+"/"+config.value("helper").toString()).canonicalFilePath();
     require(helper.startsWith(root+"/",Qt::CaseInsensitive),"Update helper is outside its deployment");
-    QFile file(helper);
-    require(file.open(QIODevice::ReadOnly)&&file.size()>0&&file.size()<=64*1024*1024,"Update helper is unavailable");
-    QCryptographicHash digest(QCryptographicHash::Sha256);
-    require(digest.addData(&file)&&QString::fromLatin1(digest.result().toHex())==config.value("sha256").toString(),"Update helper fingerprint differs");
+    // Reads up to 64 MiB: callers run this on a worker thread.
+    constexpr qint64 HelperLimit=64*1024*1024;
+    const QFileInfo helperFile(helper);
+    require(helperFile.isFile()&&helperFile.isReadable()&&helperFile.size()>0&&helperFile.size()<=HelperLimit,"Update helper is unavailable");
+    const auto digest=codeFileSha256(helper,HelperLimit);
+    require(digest&&QString::fromLatin1(digest->toHex())==config.value("sha256").toString(),"Update helper fingerprint differs");
     return {helper,config};
 }
 
@@ -411,12 +418,38 @@ static HANDLE startWindowsInstall(const QString& program,const QString& requestP
 }
 #endif
 
+#ifdef Q_OS_LINUX
+namespace {
+// What /proc/<pid>/stat says about a process: its state letter and its start
+// time in clock ticks after boot (field 22). Empty when the process is gone.
+struct LinuxProcessStatus {
+    char state{};
+    QByteArray startTime;
+};
+std::optional<LinuxProcessStatus> linuxProcessStatus(qint64 pid)
+{
+    QFile stat(QStringLiteral("/proc/%1/stat").arg(pid));
+    if(!stat.open(QIODevice::ReadOnly))return std::nullopt;
+    const auto raw=stat.read(4096);
+    // The command name (field 2) may contain spaces and parentheses: the
+    // fields that follow start after its last closing parenthesis.
+    const auto end=raw.lastIndexOf(") ");
+    if(end<0)return std::nullopt;
+    const auto fields=raw.mid(end+2).simplified().split(' ');
+    if(fields.size()<=19||fields.at(0).size()!=1)return std::nullopt;
+    return LinuxProcessStatus{fields.at(0).at(0),fields.at(19)};
+}
+}
+#endif
+
 void DetachedComponentInstall::closeProcess() noexcept
 {
 #ifdef Q_OS_WIN
     if(process_)CloseHandle(process_);
 #endif
     process_=nullptr;
+    processId_=0;
+    processStartTime_.clear();
 }
 
 DetachedComponentInstall::~DetachedComponentInstall()
@@ -425,7 +458,8 @@ DetachedComponentInstall::~DetachedComponentInstall()
 }
 
 DetachedComponentInstall::DetachedComponentInstall(DetachedComponentInstall&& other) noexcept
-    :resultPath(std::move(other.resultPath)),process_(std::exchange(other.process_,nullptr))
+    :resultPath(std::move(other.resultPath)),process_(std::exchange(other.process_,nullptr)),
+     processId_(std::exchange(other.processId_,0)),processStartTime_(std::exchange(other.processStartTime_,{}))
 {
 }
 
@@ -435,6 +469,8 @@ DetachedComponentInstall& DetachedComponentInstall::operator=(DetachedComponentI
         closeProcess();
         resultPath=std::move(other.resultPath);
         process_=std::exchange(other.process_,nullptr);
+        processId_=std::exchange(other.processId_,0);
+        processStartTime_=std::exchange(other.processStartTime_,{});
     }
     return *this;
 }
@@ -443,6 +479,19 @@ bool DetachedComponentInstall::hasExited() const
 {
 #ifdef Q_OS_WIN
     return process_&&WaitForSingleObject(process_,0)==WAIT_OBJECT_0;
+#elif defined(Q_OS_UNIX)
+    if(processId_<=0)return false;
+    // No process with this PID any more: the helper has ended. EPERM means a
+    // process exists but belongs to someone else, which the start time settles.
+    if(::kill(pid_t(processId_),0)!=0&&errno==ESRCH)return true;
+#ifdef Q_OS_LINUX
+    const auto status=linuxProcessStatus(processId_);
+    if(!status)return ::kill(pid_t(processId_),0)!=0&&errno==ESRCH;
+    // A zombie has ended; another start time means the PID was given to a new process.
+    if(status->state=='Z'||status->state=='X')return true;
+    if(!processStartTime_.isEmpty()&&status->startTime!=processStartTime_)return true;
+#endif
+    return false;
 #else
     return false;
 #endif
@@ -470,7 +519,15 @@ DetachedComponentInstall startDetachedComponentInstall(const ComponentUpdateDepl
     helper.setStandardInputFile(QProcess::nullDevice());
     helper.setStandardOutputFile(detachedResultOutputPath(install.resultPath));
     helper.setStandardErrorFile(QProcess::nullDevice());
-    require(helper.startDetached(),"The installation helper could not start; installed components are unchanged");
+    qint64 pid=0;
+    require(helper.startDetached(&pid),"The installation helper could not start; installed components are unchanged");
+    // Keep the helper's identity so that the dialog can tell when it ends
+    // without leaving a result. If it already ended, no start time is read and
+    // the PID check alone reports the exit.
+    install.processId_=pid;
+#ifdef Q_OS_LINUX
+    if(const auto status=linuxProcessStatus(pid))install.processStartTime_=status->startTime;
+#endif
 #endif
     return install;
 }
