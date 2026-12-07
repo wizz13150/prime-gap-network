@@ -120,6 +120,24 @@ class EpochIssuance:
         if self._read_owned_replica(db, key) != (*offer, report, nonce, replica):
             raise ValueError("The local Work lease already contains a different audit replica")
 
+    @staticmethod
+    def _never_reissued(db):
+        """SQL kept out of every reissue: an expired lease (alias t) whose request id is already known.
+
+        The request id hashes only (genesis, anchor, range), and a chain rebuilt on the same genesis keeps
+        the same lease epoch, so the same range gives the same id again. On 7 December WIZZ reissued
+        be2b01bc..., reported at 09:42 and published before the rebuild: its old publication and batch
+        records stayed under that id and the new report was never published. An id that reached a Gold
+        publication or batch, on any branch, or still has a stored report, stays retired. A ticket given
+        back at its hour without any of these (report without audit, no report) still goes back to the pool.
+        """
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        known = []
+        for table in ("genesis_gold_publications", "compact_gold_batch_members", "compact_gold_reports"):
+            if table in tables:
+                known.append(f"SELECT 1 FROM {table} k WHERE k.genesis=t.genesis AND k.request_id=t.request_id")
+        return "".join(f"\n                    AND NOT EXISTS ({query})" for query in known)
+
     def _draw(self, db, head_blocked=()):
         epoch = self.epoch
         key = epoch.identity, self.issuer
@@ -202,17 +220,18 @@ class EpochIssuance:
             blocked_expired = False
             pooled = previous is None and window is not None and reuse_at is not None
             tirage = None
+            retired_ids = self._never_reissued(db)
             if pooled:
                 # Returned ranges and never issued ranges share one equal draw over the active window.
                 leased = {unpack("<Q", row[0])[0] for row in db.execute(
                     "SELECT ordinal FROM work_epoch_leases WHERE epoch=?", (epoch.identity,))}
                 pool = {ordinal: None for ordinal in window if ordinal not in leased}
-                for row in db.execute("""SELECT t.ordinal,t.request_id,t.proof,t.owner,t.expires FROM work_epoch_leases t
+                for row in db.execute(f"""SELECT t.ordinal,t.request_id,t.proof,t.owner,t.expires FROM work_epoch_leases t
                     WHERE t.epoch=? AND t.issuer=? AND t.expires<=? AND t.submitted=0
                     AND NOT EXISTS (SELECT 1 FROM work_epoch_verified_ranges v
                                     WHERE v.epoch=t.epoch AND v.ordinal=t.ordinal)
                     AND NOT EXISTS (SELECT 1 FROM challenges c WHERE c.chain=t.genesis AND c.request=t.request_id
-                                    AND c.owner=t.owner AND c.report IS NOT NULL)""",
+                                    AND c.owner=t.owner AND c.report IS NOT NULL){retired_ids}""",
                         (epoch.identity, self.issuer, reuse_at)).fetchall():
                     ordinal = unpack("<Q", row[0])[0]
                     if ordinal in window and active.deadline(row[2]) <= reuse_at:
@@ -246,7 +265,7 @@ class EpochIssuance:
                     AND NOT EXISTS (SELECT 1 FROM work_epoch_verified_ranges v
                                     WHERE v.epoch=t.epoch AND v.ordinal=t.ordinal)
                     AND NOT EXISTS (SELECT 1 FROM challenges c WHERE c.chain=t.genesis AND c.request=t.request_id
-                                    AND c.owner=t.owner AND c.report IS NOT NULL){after}
+                                    AND c.owner=t.owner AND c.report IS NOT NULL){retired_ids}{after}
                     ORDER BY expires,ordinal LIMIT 1""", (*scope, *scanned)).fetchone()
                 if expired is None:
                     break

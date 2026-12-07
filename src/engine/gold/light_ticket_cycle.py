@@ -35,6 +35,7 @@ from ticket_intent import planned_report_intent
 HANDOFF_HEAD_FRESH_SECONDS = 1.0
 # How often a report that keeps failing checks that the network still gives its round the same ticket.
 ASSIGNMENT_CHECK_SECONDS = 60.0
+REPORT_SET_ASIDE = "A report could not be published. It is kept on the disk and mining continues."
 # Longest wait between two asks for a ticket. At 60 s a miner sat idle up to a minute after the
 # network came back (7 December, 3 min 18 s from restart to the first ticket on WIZZ).
 RETRY_CEILING_SECONDS = 15.0
@@ -366,12 +367,19 @@ class LightTicketCycle:
                 return True
             return current.get("ticket") == work.get("ticket")
 
-        def publish(previous, number, work, root):
+        def publish(previous, number, work, root, set_aside):
             if previous is not None and not previous.result():
                 return False
             delay = 0.5
             first_attempt = last_check = monotonic()
             while True:
+                if set_aside.is_set():
+                    # The GPU needs this place in the queue. The report stays on the disk
+                    # and its round is left once, like a report refused for an hour.
+                    if self.on_publication_wait is not None:
+                        self.on_publication_wait(REPORT_SET_ASIDE)
+                    finish_round(number)
+                    return True
                 try:
                     publish_report(anchor, number, work, root, announce=False)
                 except WorkPlanInactive as error:
@@ -399,7 +407,11 @@ class LightTicketCycle:
                             raise WorkPlanChanged("The ticket of this round was given out again")
                     if delay == 0.5 and self.on_publication_wait is not None:
                         self.on_publication_wait("Gold report retained. Waiting to retry publication.")
-                    if stopping() or audit_cancelled.wait(delay * uniform(0.85, 1.15)) or stopping():
+                    pause = delay * uniform(0.85, 1.15)
+                    for _ in range(max(1, round(pause / 0.05))):
+                        if set_aside.wait(min(pause, 0.05)) or audit_cancelled.is_set():
+                            break
+                    if stopping() or audit_cancelled.is_set():
                         return False
                     delay = min(delay * 2, 8.0)
                 else:
@@ -418,6 +430,7 @@ class LightTicketCycle:
             audit_cancelled = Event()
             lifetime.callback(audit_cancelled.set)
             pending = deque()
+            asides = {}
             prepared_audit = None
             # Relay lookup asked for by the progress thread near the end of the current search.
             early_lookup = None
@@ -520,10 +533,16 @@ class LightTicketCycle:
                 while pending and (flush or pending[0].done() or len(pending) >= MAX_PENDING_REPORTS):
                     oldest = pending[0]
                     if oldest.done() or not follow_gold_plan:
+                        asides.pop(oldest, None)
                         pending.popleft().result()
                         continue
                     if stopping():
                         return
+                    if not flush:
+                        # 7 December: one report that could not be published held four in the queue
+                        # and stopped the GPU for 24 minutes. A report never stops the GPU: the oldest
+                        # one is set aside on the disk (logged once) and the next ones go on.
+                        asides[oldest].set()
                     if audit_handoff is not None:
                         run_prepared_audits()
                     audit_cancelled.wait(0.05)
@@ -586,7 +605,10 @@ class LightTicketCycle:
                 with prefetch:
                     work, root = self.compute_planned(assignment, run_job, start_closing_check)
                 previous = pending[-1] if pending else None
-                pending.append(publisher.submit(publish, previous, round_index, work, root))
+                set_aside = Event()
+                future = publisher.submit(publish, previous, round_index, work, root, set_aside)
+                asides[future] = set_aside
+                pending.append(future)
                 round_index += 1
                 if stopping():
                     break
