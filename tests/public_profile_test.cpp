@@ -112,4 +112,10 @@ int main(int argc,char** argv){QApplication app(argc,argv);QCoreApplication::set
  QMouseEvent press(QEvent::MouseButtonPress,QPointF(5,5),QPointF(5,5),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(&secret,&press);check(requests==1);
  QKeyEvent space(QEvent::KeyPress,Qt::Key_Space,Qt::NoModifier);QApplication::sendEvent(&secret,&space);check(requests==2);
  QKeyEvent letter(QEvent::KeyPress,Qt::Key_A,Qt::NoModifier,"a");QApplication::sendEvent(&secret,&letter);check(requests==2);
+ // The application's tools: a window opener and an on/off switch, both inside the TOOLS section.
+ {bool opened=false;pgn::ui::addProfileTool(button,"Retry held local proof worker",[&opened]{opened=true;});
+  auto* toggle=pgn::ui::addProfileToggle(button,"Independent CPU audit",false);check(toggle&&toggle->isCheckable()&&!toggle->isChecked());
+  bool seen=false;QObject::connect(toggle,&QAbstractButton::toggled,[&seen](bool on){seen=on;});toggle->click();check(toggle->isChecked()&&seen);
+  QPushButton* opener=nullptr;for(auto* tool:button->findChildren<QPushButton*>("pgn-profile-tool"))if(tool->text()=="Retry held local proof worker")opener=tool;
+  check(opener!=nullptr);if(opener)opener->click();check(opened);}
  delete button;std::cout<<"PASS "<<checks<<" profile persistence/validation/access/concealment checks\n";}

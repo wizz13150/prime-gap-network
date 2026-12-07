@@ -1744,9 +1744,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      {"worker_observed_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},{"network_credit",false},{"range_coverage",false}};
     pgn::ui::presentLocalSourceProofStatus(proofCanvas,pgn::ui::projectLocalSourceProofStatus(*proofDisplayRun,value,proofCanvas->property("pgn_local_source_proof").value<QJsonObject>()));
    };
-   QObject::connect(toolsMenu->addAction("Retry held local proof worker"),&QAction::triggered,&window,[&proofRuntime]{if(proofRuntime)proofRuntime->retry();});
-   auto* cpuAudit=toolsMenu->addAction("Independent CPU audit");cpuAudit->setCheckable(true);cpuAudit->setChecked(false);
-   QObject::connect(cpuAudit,&QAction::toggled,&window,[&proofRuntime,canvas](bool enabled){if(proofRuntime)proofRuntime->setEnabled(enabled);canvas->setProperty("pgn_cpu_audit_enabled",enabled);canvas->update();});
+   pgn::ui::addProfileTool(toolsButton,"Retry held local proof worker",[&proofRuntime]{if(proofRuntime)proofRuntime->retry();});
+   if(auto* cpuAudit=pgn::ui::addProfileToggle(toolsButton,"Independent CPU audit",false))QObject::connect(cpuAudit,&QAbstractButton::toggled,&window,[&proofRuntime,canvas](bool enabled){if(proofRuntime)proofRuntime->setEnabled(enabled);canvas->setProperty("pgn_cpu_audit_enabled",enabled);canvas->update();});
    if(timingAudit){
     struct AuditBudget {qsizetype bytes{};int events{},dropped{};};
     const auto budget=std::make_shared<AuditBudget>();

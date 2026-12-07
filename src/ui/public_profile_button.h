@@ -447,8 +447,18 @@ protected:
         p.setBrush(QColor(isDown() ? "#0d2329" : hot ? "#17383f" : "#102a31"));
         p.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 7, 7);
         p.setPen(QColor("#d8f1ee"));
-        p.drawText(rect().adjusted(12, 0, -28, 0), Qt::AlignVCenter | Qt::AlignLeft,
-                   fontMetrics().elidedText(text(), Qt::ElideRight, width() - 40));
+        const int side = isCheckable() ? 52 : 28;
+        p.drawText(rect().adjusted(12, 0, -side, 0), Qt::AlignVCenter | Qt::AlignLeft,
+                   fontMetrics().elidedText(text(), Qt::ElideRight, width() - side - 12));
+        if (isCheckable()) {  // A switch: its state on the right instead of the arrow.
+            const QRectF pill(width() - 46, height() / 2. - 9, 36, 18);
+            p.setPen(QPen(QColor(isChecked() ? "#69efc5" : "#3e6973"), 1));
+            p.setBrush(QColor(isChecked() ? "#14443d" : "#0c1f25"));
+            p.drawRoundedRect(pill, 9, 9);
+            p.setPen(QColor(isChecked() ? "#69efc5" : "#7f9ea2"));
+            p.drawText(pill, Qt::AlignCenter, isChecked() ? "On" : "Off");
+            return;
+        }
         const qreal x = width() - 16, y = height() / 2.;
         p.setPen(QPen(QColor("#95c9c7"), 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         p.drawPolyline(QPolygonF{QPointF(x - 2.5, y - 4.5), QPointF(x + 2, y), QPointF(x - 2.5, y + 4.5)});
@@ -518,6 +528,19 @@ inline void addProfileTool(QPushButton* profileButton, const QString& title, std
         if (menu) menu->hide();
         open();
     });
+}
+
+// Adds an on/off switch to the bottom of the profile window. The window stays open when it is used.
+inline QPushButton* addProfileToggle(QPushButton* profileButton, const QString& title, bool checked) {
+    auto* tools = profileButton->findChild<QWidget*>("pgn-profile-tools");
+    if (!tools) return nullptr;
+    auto* button = new ProfileToolButton(title, tools);
+    button->setObjectName("pgn-profile-toggle");
+    button->setCheckable(true); button->setChecked(checked);
+    button->setAccessibleName(title);
+    tools->layout()->addWidget(button);
+    tools->show();
+    return button;
 }
 
 inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocialProfile* profile=nullptr) {
