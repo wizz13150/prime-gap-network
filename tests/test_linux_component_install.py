@@ -21,7 +21,10 @@ from horizon_linux_recovery import LinuxRecovery,ui_scope_lease
 
 class LinuxInventoryPathTests(unittest.TestCase):
     @unittest.skipIf(os.name=='nt','Windows files have no executable bit')
-    def test_gpu_and_cpu_inventory_accepts_both_root_layouts(self):
+    def test_gpu_and_cpu_inventory_reads_paths_below_their_component_root(self):
+        # Published manifests declare each file below its component root
+        # (EngineRuntime/ for the GPU program). The shipped helper reads
+        # them as written; a path that repeats the root names another file.
         with tempfile.TemporaryDirectory(prefix="pgn-linux-inventory-") as temporary:
             root=Path(temporary)
             data=b"installed executable"
@@ -33,7 +36,7 @@ class LinuxInventoryPathTests(unittest.TestCase):
                 path.write_bytes(data)
                 path.chmod(0o755)
                 components.append(dict(id=identity,version="1.0.0",files=[
-                    dict(path=relative,bytes=len(data),sha256=stage.sha(data))]))
+                    dict(path=relative[len(COMPONENT_PREFIX[identity]):],bytes=len(data),sha256=stage.sha(data))]))
             manifest=dict(schema="PGN_COMPONENT_MANIFEST_V1",release_version="1.0.0",
                           platform="linux-x86_64",network="testnet",published=True,components=components)
             _write(root/"components.json",manifest)
@@ -46,9 +49,13 @@ class LinuxInventoryPathTests(unittest.TestCase):
             self.assertEqual(inventory(root)[0],normalized)
 
             gpu=normalized["components"][0]
-            gpu["files"].append(dict(gpu["files"][0],path=LINUX_PRIMARY["gpu"]))
+            gpu["files"].append(dict(gpu["files"][0]))
             _write(root/"components.json",normalized)
             with self.assertRaisesRegex(ValueError,"Overlapping cohort path"):
+                inventory(root)
+            gpu["files"][1]["path"]=LINUX_PRIMARY["gpu"]
+            _write(root/"components.json",normalized)
+            with self.assertRaisesRegex(ValueError,"Cohort code file missing: gpu: EngineRuntime/EngineRuntime/"):
                 inventory(root)
 
 
@@ -74,7 +81,7 @@ class LinuxInstallTests(unittest.TestCase):
         image=self.image.read_bytes();components=[]
         for identity,name in LINUX_PRIMARY.items():
             path=self.base/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(image);path.chmod(0o755)
-            declared=name if identity in ('gpu','cpu') else name[len(COMPONENT_PREFIX[identity]):]
+            declared=name[len(COMPONENT_PREFIX[identity]):]
             components.append(dict(id=identity,version='1.0.0',files=[dict(path=declared,bytes=len(image),sha256=stage.sha(image))]))
         launcher=self.base/'launch-horizon.sh';launcher.write_bytes(b'#!/bin/sh\nexit 0\n');launcher.chmod(0o755)
         next(c for c in components if c['id']=='ui')['files'].append(dict(path=launcher.name,bytes=launcher.stat().st_size,sha256=stage.sha(launcher.read_bytes())))
