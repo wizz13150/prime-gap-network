@@ -20,6 +20,7 @@ QJsonObject componentUpdateRequest(const ComponentUpdateDeployment&,const QJsonO
     const QString& applicationDirectory,const QString& mutableDataRoot,const QString& action,const QStringList& selected);
 std::optional<int> componentVersionComparison(QString installed,QString available);
 bool componentUpdateNeedsRecovery(const QString& genesis);
+QString componentUpdateRollbackFingerprint(const QString& genesis);
 bool validComponentUpdateProgress(const QJsonObject&);
 QString componentUpdateFailureMessage(const QString& detail);
 QJsonArray componentUpdateDiagnosticHistory(const QString& genesis={});

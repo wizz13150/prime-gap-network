@@ -315,6 +315,18 @@ int main(int argc,char** argv){
            pgn::update::componentUpdateNeedsRecovery(testGenesis),"Only the starting state may be completed by the selection");
    require(write("transaction.json",transaction("committed"))&&!pgn::update::componentUpdateNeedsRecovery(testGenesis),
            "A committed installation was reported as needing repair");
+   require(pgn::update::componentUpdateRollbackFingerprint(testGenesis).isEmpty(),"A committed installation was reported as rolled back");
+   auto restored=transaction("recovered_previous");restored.insert("restoration_completed",true);
+   require(write("transaction.json",restored),"Could not write the rollback fixture");
+   const auto rollback=pgn::update::componentUpdateRollbackFingerprint(testGenesis);
+   require(rollback.size()==64&&!pgn::update::componentUpdateNeedsRecovery(testGenesis),
+           "A completed rollback must be reported once, without asking for repair");
+   auto unfinished=restored;unfinished.insert("restoration_completed",false);
+   require(write("transaction.json",unfinished)&&pgn::update::componentUpdateRollbackFingerprint(testGenesis).isEmpty(),
+           "An unfinished rollback must not be reported as the previous version being back");
+   auto later=restored;later.insert("state","startup_failed");
+   require(write("transaction.json",later)&&pgn::update::componentUpdateRollbackFingerprint(testGenesis)!=rollback,
+           "Each rollback must have its own fingerprint");
    require(QFile::remove(store+"/transaction.json")&&QFile::remove(store+"/current.json"),"Could not remove the installation-state fixture");
   }
   std::cout<<"PASS "<<checks<<" updater transport/lifecycle checks; inert helper only, no network/GPU/wallet/installed code touched\n";return 0;

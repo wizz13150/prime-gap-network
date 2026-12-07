@@ -20,6 +20,7 @@
 #include "app/horizon_update_selector.h"
 #include "app/horizon_ui_lease.h"
 #include "update/update_paths.h"
+#include "update/component_update_service.h"
 #include "update/mining_update_resume.h"
 #include "mining/cpu_normal_resources.h"
 #include "ui/mining_frame_selection.h"
@@ -2725,6 +2726,22 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    if(networkWork)networkWork->prepareStartupMap();
    if(auditAnimation)auditAnimation->prepareForStartup([]{});
   });
+ });
+ // After a failed update the updater puts the previous version back and starts it
+ // again. Say so once, without blocking, so the user knows why nothing changed.
+ QTimer::singleShot(2000,&window,[&window,updateState,installedGenesis]{
+  const auto print=pgn::update::componentUpdateRollbackFingerprint(installedGenesis).toLatin1();
+  if(print.isEmpty()||updateState.isEmpty())return;
+  QFile shown(updateState+"/rollback-notice");
+  if(shown.open(QIODevice::ReadOnly)&&shown.read(64)==print)return;
+  shown.close();
+  QSaveFile mark(updateState+"/rollback-notice");
+  if(mark.open(QIODevice::WriteOnly)){mark.write(print);mark.commit();}
+  auto* box=new QMessageBox(QMessageBox::Information,QStringLiteral("Update not installed"),
+   QStringLiteral("The last update could not finish, so Horizon put the previous version back.\n"
+                  "Your wallet, chain data and mining were kept.\n\n"
+                  "You can try again with the Updates button at the bottom of the window."),QMessageBox::Ok,&window);
+  box->setObjectName("pgn-update-rollback-notice");box->setAttribute(Qt::WA_DeleteOnClose);box->setModal(false);box->show();
  });
  return app.exec();
 }

@@ -289,6 +289,19 @@ bool componentUpdateNeedsRecovery(const QString& genesis){
         QStringList{"shutdown_failed","shutdown_refused","startup_failed","activation_failed","recovered_previous"}.contains(status));
 }
 
+QString componentUpdateRollbackFingerprint(const QString& genesis){
+    // A failed update whose previous version was fully put back. The fingerprint of
+    // the journal names this one rollback, so Horizon can mention it exactly once.
+    const auto state=updateStateDirectory(genesis);if(state.isEmpty())return {};
+    QFile file(state+"/installation/transaction.json");
+    if(!file.open(QIODevice::ReadOnly)||file.size()>256*1024)return {};
+    const auto raw=file.readAll();const auto value=QJsonDocument::fromJson(raw).object();
+    if(value.value("schema")!="PGN_COHORT_ACTIVATION_V1"||!value.value("restoration_completed").toBool())return {};
+    if(!QStringList{"shutdown_failed","shutdown_refused","startup_failed","activation_failed","recovered_previous"}
+        .contains(value.value("state").toString()))return {};
+    return QString::fromLatin1(QCryptographicHash::hash(raw,QCryptographicHash::Sha256).toHex());
+}
+
 QJsonObject currentUpdateActivation(const QString& applicationRoot,const QString& mutableDataRoot){
 #ifdef Q_OS_WIN
     FILETIME created{},exited{},kernel{},user{};
