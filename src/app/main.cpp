@@ -22,6 +22,9 @@
 #include "app/horizon_home.h"
 #include "app/horizon_migration.h"
 #include "app/horizon_child_job.h"
+#include "app/horizon_reset_request.h"
+#include <QDialogButtonBox>
+#include <QFrame>
 #include <cstdlib>
 #include <string_view>
 #include "update/update_paths.h"
@@ -387,7 +390,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      receipt.insert("pgn_update_shutdown_error",inspectCanvas->window()->property("pgn_update_shutdown_error").toString());
      for(const auto* name:{"pgn_native_small_icon","pgn_native_large_icon","pgn_update_resume_error"})receipt.insert(name,QJsonValue::fromVariant(inspectCanvas->window()->property(name)));
      receipt.insert("pgn_update_resume_pending",QJsonValue::fromVariant(inspectCanvas->property("pgn_update_resume_pending")));
-     for(const auto* name:{"pgn_update_application_root","pgn_update_data_root","pgn_update_core_runtime_directory","pgn_update_genesis","pgn_update_explicit_root","pgn_horizon_home","pgn_migration_state","pgn_migration_message","pgn_child_job"})receipt.insert(name,QJsonValue::fromVariant(inspectCanvas->window()->property(name)));
+     for(const auto* name:{"pgn_update_application_root","pgn_update_data_root","pgn_update_core_runtime_directory","pgn_update_genesis","pgn_update_explicit_root","pgn_horizon_home","pgn_migration_state","pgn_migration_message","pgn_child_job","pgn_reset_state","pgn_reset_message"})receipt.insert(name,QJsonValue::fromVariant(inspectCanvas->window()->property(name)));
     for(const auto* name:{"pgn_wallet_connected","pgn_wallet_height","pgn_wallet_genesis","pgn_wallet_observed_utc"})
      receipt.insert(QString::fromLatin1(name),QJsonValue::fromVariant(inspectCanvas->property(name)));
     if(inspectWallet)for(const auto* name:{"pgn_core_link_state","pgn_core_link_detail","pgn_core_link_transitions","pgn_wallet_frontend_loaded","pgn_wallet_frontend_error","pgn_wallet_genuine_page_count","pgn_wallet_embedded","pgn_wallet_embedded_pid","pgn_network_block_rows","pgn_network_leases","pgn_network_height","pgn_network_selected_transactions","pgn_network_ticket_width"})
@@ -495,6 +498,15 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // that still names it opens the copy in the Horizon home instead.
   if(explicitLegacyArgument&&pgn::app::migratedFromDataRoot(journal,installedGenesis,legacyData)){explicitLegacyRoot=false;separateLegacyData=false;}
  }
+ // Task 82: a "Reset Horizon data" requested in the previous session runs
+ // here, before the node or any engine starts. The wallet folder is kept.
+ std::optional<pgn::app::HorizonResetRun> resetRun;
+ if(!updateHealthcheck&&pgn::app::horizonResetPending(installedGenesis)){
+  markStartup(2,"Resetting Horizon data (your wallet is kept)");
+  app.processEvents(QEventLoop::ExcludeUserInputEvents);
+  resetRun=pgn::app::runPendingHorizonReset(installedGenesis,pgn::wallet::coreRuntimeDirectory(root,testnetMode),pgn::app::extraCorpusDirectory());
+  if(!resetRun->message.isEmpty())std::cerr<<resetRun->message.toStdString()<<"\n";
+ }
  if(!pgn::app::bindMutableDataRoot(root,installedGenesis,explicitLegacyRoot,testnetMode,
                                   separateLegacyData?startupArguments[1]:QString{})){std::cerr<<"User-data path binding unavailable\n";return 7;}
  // The instance identity follows the user's data/network, not the replaceable
@@ -554,6 +566,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  if(migration){
   window.setProperty("pgn_migration_state",pgn::app::migrationStateName(migration->state));
   window.setProperty("pgn_migration_message",migration->message);
+ }
+ if(resetRun){
+  static const char* const resetStates[]{"none","done","deferred","failed"};
+  window.setProperty("pgn_reset_state",QString::fromLatin1(resetStates[static_cast<int>(resetRun->state)]));
+  window.setProperty("pgn_reset_message",resetRun->message);
  }
  window.setProperty("pgn_child_job",
 #ifdef Q_OS_WIN
@@ -1498,6 +1515,41 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     return prepared;
    }));
   });
+  // Task 82: "Reset Horizon data". Records the request, then closes and
+  // restarts Horizon normally (mining and the node stop first); the reset
+  // itself runs at the next start, before anything is launched.
+  if(auto* frame=diagnostics->findChild<QFrame*>("pgn-diagnostics-storage"))if(auto* box=qobject_cast<QVBoxLayout*>(frame->layout())){
+   auto* resetRow=new QHBoxLayout;
+   auto* resetButton=new QPushButton("Reset Horizon data",frame);resetButton->setObjectName("pgn-diagnostics-reset-horizon");resetButton->setMinimumHeight(34);
+   resetRow->addWidget(resetButton);resetRow->addStretch();
+   auto* resetStatus=new QLabel(frame);resetStatus->setObjectName("pgn-diagnostics-reset-status");resetStatus->setTextFormat(Qt::PlainText);resetStatus->setWordWrap(true);
+   resetStatus->setText(window.property("pgn_reset_message").toString());resetStatus->setVisible(!resetStatus->text().isEmpty());
+   box->insertLayout(qMax(0,box->indexOf(frame->findChild<QLabel*>("pgn-diagnostics-storage-status"))+1),resetRow);
+   box->insertWidget(qMax(0,box->indexOf(frame->findChild<QLabel*>("pgn-diagnostics-storage-status"))+2),resetStatus);
+   QObject::connect(resetButton,&QPushButton::clicked,frame,[&window,&restart,frame,resetStatus,installedGenesis]{
+    QDialog confirm(frame);confirm.setWindowTitle("Reset Horizon data");confirm.setObjectName("pgn-reset-horizon-dialog");
+    auto* layout=new QVBoxLayout(&confirm);
+    auto* text=new QLabel("Horizon will close, then start again and delete its local chain, mining engine and cache data. "
+                          "The node downloads the chain again afterwards.\n\nYour wallet folder is never deleted.",&confirm);
+    text->setWordWrap(true);layout->addWidget(text);
+    auto* corpus=new QCheckBox("Also wipe extra corpus",&confirm);corpus->setObjectName("pgn-reset-horizon-extra-corpus");corpus->setChecked(false);layout->addWidget(corpus);
+    auto* buttons=new QDialogButtonBox(&confirm);
+    auto* accept=buttons->addButton("Reset and restart Horizon",QDialogButtonBox::DestructiveRole);
+    buttons->addButton(QDialogButtonBox::Cancel);buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
+    QObject::connect(accept,&QPushButton::clicked,&confirm,&QDialog::accept);
+    QObject::connect(buttons,&QDialogButtonBox::rejected,&confirm,&QDialog::reject);
+    layout->addWidget(buttons);
+    if(confirm.exec()!=QDialog::Accepted)return;
+    if(!pgn::app::requestHorizonReset(installedGenesis,corpus->isChecked())){
+     resetStatus->setText("The reset could not be recorded; nothing was changed.");resetStatus->show();return;
+    }
+    resetStatus->setText("Reset recorded. Horizon is closing and will start again.");resetStatus->show();
+    auto args=QCoreApplication::arguments().mid(1);
+    for(const auto& flag:{"--start-hidden","--start-minimized","--update-healthcheck","--resume-mining"})args.removeAll(QString::fromLatin1(flag));
+    restart=HorizonRestart{QCoreApplication::applicationFilePath(),std::move(args),QDir::currentPath()};
+    QTimer::singleShot(0,&window,[&window]{window.close();});
+   });
+  }
   tabs->addTab(diagnostics,"Diagnostics");
  }
  // Build the shared navigation after every page is present. The temporary

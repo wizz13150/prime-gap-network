@@ -684,7 +684,7 @@ target_link_libraries(pgn-horizon-user-paths-test PRIVATE Qt6::Core)
 target_compile_features(pgn-horizon-user-paths-test PRIVATE cxx_std_20)
 add_test(NAME horizon-user-paths COMMAND pgn-horizon-user-paths-test)
 # Task 82 "Un seul Horizon": one home folder, first-launch move, children bound to Horizon.
-foreach(pgn_task82_test IN ITEMS horizon_home horizon_migration horizon_child_job)
+foreach(pgn_task82_test IN ITEMS horizon_home horizon_migration horizon_child_job horizon_reset_request)
   string(REPLACE "_" "-" pgn_task82_name "${pgn_task82_test}")
   add_executable(pgn-${pgn_task82_name}-test tests/${pgn_task82_test}_test.cpp)
   target_include_directories(pgn-${pgn_task82_name}-test PRIVATE src)
