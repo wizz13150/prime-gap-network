@@ -135,6 +135,7 @@ public:
             if (settled < 0 && bothPassed) settled = passed;
             if (registered < 0 || registered > m_height || settled > m_height || (settled >= 0 && settled < registered))
                 return QStringLiteral("A disclosed report has impossible block heights");
+            if (record) record(QJsonObject{{"lease", lease}, {"report", report}, {"audit", audit}});
             if (m_rows.size() >= MaxRows) { m_truncated = true; continue; }
             QJsonObject row{{"request", id}, {"start", lease.value("start")}, {"end", lease.value("end")},
                             {"registered", registered}, {"settled", settled >= 0 ? QJsonValue(settled) : QJsonValue()},
@@ -162,6 +163,8 @@ public:
     QString tip() const { return m_tip; }
     qint64 height() const { return m_height; }
 
+    // Optional: receives every disclosed row exactly as published (lease, report, audit).
+    std::function<void(const QJsonObject&)> record;
 
     // PGN_NUMBER_LENS_DISCLOSURES_V1, rows in number-line order.
     QJsonObject snapshot(const QString& source) const

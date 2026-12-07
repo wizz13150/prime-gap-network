@@ -834,6 +834,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     else lightStatus->readWorkView(QStringLiteral("tickets"),offset,100,{},std::move(reply));
    },std::move(consume));
  };
+ if(useLocalCore){
+  lensSources.genesis=installedGenesis;
+  lensSources.corpusFolder=pgn::app::mutableDataRoot(root)+"/runtime/number-lens-corpus";
+  lensSources.ownPage=[&inspectWallet](int offset,pgn::ui::NumberLensReply reply){pgn::ui::readWalletPublicTicketView(inspectWallet,offset,std::move(reply));};
+ }
  auto* lensViews=pgn::ui::createNumberLensViews(std::move(lensSources));
  if(lensViews){lensBox->addWidget(lensViews);lensGraph->setParent(lens);lensGraph->hide();}
  else lensBox->addWidget(lensGraph);

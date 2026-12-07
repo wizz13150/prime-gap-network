@@ -4,6 +4,7 @@
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
 #include "ui/number_lens_bridge.h"
 #include "wallet/disclosed_reports.h"
+#include "wallet/revealed_corpus.h"
 
 #include <QDesktopServices>
 #include <QDir>
@@ -13,6 +14,7 @@
 #include <QPointer>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <utility>
 
@@ -32,6 +34,7 @@ protected:
     void pageReady() {
         ready_ = true;
         present({{"channel", "host"}, {"role", sources_.fullNode ? "full_node" : "light_miner"}});
+        presentCorpus();
         if (isVisible()) {
             refresh();
             refreshDisclosures();
@@ -48,6 +51,10 @@ protected:
         else if (event == "refresh-disclosures") refreshDisclosures();
         else if (event == "export") saveExport(message.value("key").toString());
         else if (event == "open-link") openLink(message.value("url").toString());
+        else if (event == "corpus-build") buildCorpus();
+        else if (event == "corpus-cancel") { if (corpus_) corpus_->cancel(); }
+        else if (event == "corpus-delete") deleteCorpus();
+        else if (event == "corpus-folder" && corpusAvailable()) QDesktopServices::openUrl(QUrl::fromLocalFile(sources_.corpusFolder));
     }
 
     void refresh() {
@@ -95,6 +102,46 @@ protected:
             const int generation = ++owner->generation_;
             for (const auto& packet : wallet::disclosurePackets(snapshot, generation)) owner->present(packet);
         });
+    }
+
+    // The optional corpus is built by a full node from its own chain only.
+    bool corpusAvailable() const { return sources_.fullNode && !sources_.corpusFolder.isEmpty() && sources_.ownPage; }
+
+    void presentCorpus() {
+        if (!corpusAvailable()) {
+            present({{"channel", "corpus"}, {"status", "unsupported"}});
+            return;
+        }
+        if (corpus_ && corpus_->running()) return;
+        auto manifest = wallet::readRevealedCorpus(sources_.corpusFolder, sources_.genesis);
+        if (manifest.isEmpty()) present({{"channel", "corpus"}, {"status", "absent"}});
+        else present({{"channel", "corpus"}, {"status", "ready"}, {"manifest", manifest}});
+    }
+
+    void buildCorpus() {
+        if (!corpusAvailable()) { presentCorpus(); return; }
+        if (corpus_ && corpus_->running()) return;
+        present({{"channel", "corpus"}, {"status", "building"}, {"read", 0}, {"total", 0}});
+        const QPointer<LensHost> owner(this);
+        auto read = sources_.ownPage;
+        corpus_ = wallet::RevealedCorpusBuild::start(sources_.corpusFolder, sources_.genesis,
+            [read](int offset, wallet::DisclosedPageReply reply) { read(offset, std::move(reply)); },
+            [owner](qint64 done, qint64 total) {
+                if (owner) owner->present({{"channel", "corpus"}, {"status", "building"}, {"read", done}, {"total", total}});
+            },
+            [owner](QJsonObject, QString error) {
+                if (!owner) return;
+                if (!error.isEmpty() && error != "cancelled")
+                    owner->present({{"channel", "corpus"}, {"status", "failed"}, {"error", error.left(300)}});
+                else owner->presentCorpus();
+            });
+    }
+
+    void deleteCorpus() {
+        if (!corpusAvailable() || (corpus_ && corpus_->running())) return;
+        if (!wallet::removeRevealedCorpus(sources_.corpusFolder))
+            present({{"channel", "corpus"}, {"status", "failed"}, {"error", "The corpus files could not be removed"}});
+        else presentCorpus();
     }
 
 private:
@@ -150,6 +197,7 @@ private:
     QJsonObject data_, snapshot_;
     QElapsedTimer attempted_, disclosed_;
     int generation_{};
+    std::shared_ptr<wallet::RevealedCorpusBuild> corpus_;
     bool ready_{}, busy_{}, readingDisclosures_{};
 };
 }
