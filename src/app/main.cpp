@@ -68,6 +68,7 @@
 #include "ui/archive_browser.h"
 #include "ui/wallet_core_view.h"
 #include "ui/network_footer_storage.h"
+#include "wallet/core_block_source.h"
 #include "wallet/core_link_state.h"
 #include "wallet/disclosed_reports.h"
 #include "wallet/runtime_paths.h"
@@ -836,10 +837,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     else lightStatus->readWorkView(QStringLiteral("tickets"),offset,100,{},std::move(reply));
    },std::move(consume));
  };
+ // Extremes per ticket: this machine's own reports in both modes; the gaps published in blocks on a full node.
+ lensSources.genesis=installedGenesis;
+ lensSources.minerState=QDir(pgn::app::mutableDataRoot(root)).filePath("light-worker");
  if(useLocalCore){
-  lensSources.genesis=installedGenesis;
   lensSources.corpusFolder=pgn::app::mutableDataRoot(root)+"/runtime/number-lens-corpus";
   lensSources.ownPage=[&inspectWallet](int offset,pgn::ui::NumberLensReply reply){pgn::ui::readWalletPublicTicketView(inspectWallet,offset,std::move(reply));};
+  lensSources.blocks=pgn::wallet::lazyCoreBlockSource([&inspectWallet]{return pgn::ui::walletNetworkRuntime(inspectWallet);});
  }
  auto* lensViews=pgn::ui::createNumberLensViews(std::move(lensSources));
  if(lensViews){lensBox->addWidget(lensViews);lensGraph->setParent(lens);lensGraph->hide();}

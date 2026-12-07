@@ -537,6 +537,7 @@ bool showProtectedWalletReceive(QWidget* widget){
 }
 void bindWalletUpdates(QWidget* widget,std::function<void()> open){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->setOpenUpdates(std::move(open));}
 void readWalletTicketPage(QWidget* widget,int offset,std::function<void(QJsonObject,QString)> consume){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->networkRuntime()->readTicketPage(offset,std::move(consume));else consume({},"Wallet network view unavailable");}
+pgn::wallet::CoreRuntime* walletNetworkRuntime(QWidget* widget){auto* view=dynamic_cast<WalletCoreView*>(widget);return view?view->networkRuntime():nullptr;}
 void readWalletPublicTicketView(QWidget* widget,int offset,std::function<void(QJsonObject,QString)> consume){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->networkRuntime()->readPublicTicketView(offset,std::move(consume));else consume({},"Wallet network view unavailable");}
 void readWalletTicketDetails(QWidget* widget,const QString& id,std::function<void(QJsonObject,QString)> consume){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->networkRuntime()->readTicketDetails(id,std::move(consume));else consume({},"Wallet network view unavailable");}
 void readWalletTicketNumber(QWidget* widget,const QString& id,std::function<void(QJsonObject,QString)> consume,

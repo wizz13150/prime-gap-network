@@ -2,6 +2,8 @@
 
 #include <QWidget>
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
+#include "science/gap_extremes_json.h"
+#include "science/own_reports.h"
 #include "ui/number_lens_bridge.h"
 #include "wallet/disclosed_reports.h"
 #include "wallet/revealed_corpus.h"
@@ -11,7 +13,9 @@
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QPointer>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QUrl>
@@ -55,6 +59,81 @@ protected:
         else if (event == "corpus-cancel") { if (corpus_) corpus_->cancel(); }
         else if (event == "corpus-delete") deleteCorpus();
         else if (event == "corpus-folder" && corpusAvailable()) QDesktopServices::openUrl(QUrl::fromLocalFile(sources_.corpusFolder));
+        else if (event == "refresh-extremes") refreshExtremes(message.value("force").toBool());
+    }
+
+    // Extremes per ticket: read both sources, analyse each on a worker thread.
+    void refreshExtremes(bool force) {
+        if (!ready_ || (!force && extremesAsked_.isValid() && !extremesAsked_.hasExpired(60000))) return;
+        extremesAsked_.start();
+        readOwnExtremes();
+        readChainExtremes();
+    }
+
+    void presentExtremes(const QString& source, const QString& status, const QString& error = {}, QJsonObject extra = {}) {
+        extra.insert("channel", "extremes");
+        extra.insert("source", source);
+        extra.insert("status", status);
+        if (!error.isEmpty()) extra.insert("error", error.left(300));
+        present(extra);
+    }
+
+    void analyseExtremes(const QString& source, science::ExtremeInput input) {
+        auto* watcher = new QFutureWatcher<QJsonObject>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+            present(watcher->result());
+            watcher->deleteLater();
+        });
+        watcher->setFuture(QtConcurrent::run([source, input = std::move(input)] { return science::extremesFor(source, input); }));
+    }
+
+    void readOwnExtremes() {
+        if (sources_.minerState.isEmpty() || sources_.genesis.isEmpty()) {
+            presentExtremes("own", "unavailable", "This computer has no miner folder for the current chain.");
+            return;
+        }
+        if (ownRead_ && ownRead_->running()) return;
+        presentExtremes("own", "loading");
+        const QPointer<LensHost> owner(this);
+        // No lookup: the report bodies are read here and never leave this machine.
+        ownRead_ = science::OwnReportRead::start(sources_.minerState, sources_.genesis, {}, {}, {},
+            [owner](science::OwnReportScan scan, QString error) {
+                if (!owner) return;
+                if (!error.isEmpty()) owner->presentExtremes("own", "unavailable", error);
+                else owner->analyseExtremes("own", science::ownExtremeInput(scan));
+            });
+    }
+
+    void readChainExtremes() {
+        if (!sources_.fullNode || !sources_.blocks.tip) {
+            presentExtremes("chain", "unavailable", "Published gaps are read from the blocks of your own full node.");
+            return;
+        }
+        if (snapshot_.isEmpty()) {  // the ticket grid comes with the revealed reports
+            chainWaiting_ = true;
+            presentExtremes("chain", "loading");
+            refreshDisclosures();
+            return;
+        }
+        if (!gapIndex_) gapIndex_ = science::PublishedGapIndex::create(sources_.genesis, sources_.blocks);
+        if (gapIndex_->running()) return;
+        presentExtremes("chain", "loading");
+        const QPointer<LensHost> owner(this);
+        gapIndex_->refresh(
+            [owner](int read, int total) {
+                if (owner) owner->presentExtremes("chain", "loading", {}, {{"read", read}, {"total", total}});
+            },
+            [owner](science::PublishedGapSnapshot snapshot, QString error) {
+                if (!owner) return;
+                if (!error.isEmpty()) {
+                    owner->presentExtremes("chain", "unavailable", error);
+                    return;
+                }
+                QStringList starts;
+                for (const auto& row : owner->snapshot_.value("rows").toArray()) starts.append(row.toObject().value("start").toString());
+                owner->analyseExtremes("chain", science::chainExtremeInput(snapshot, owner->snapshot_.value("range_origin").toString(),
+                                                                           owner->snapshot_.value("ticket_width").toString(), starts));
+            });
     }
 
     void refresh() {
@@ -96,11 +175,14 @@ protected:
             if (!error.isEmpty() || snapshot.value("schema") != "PGN_NUMBER_LENS_DISCLOSURES_V1") {
                 if (error.isEmpty()) error = QStringLiteral("The revealed reports could not be verified");
                 owner->present({{"channel", "disclosures"}, {"status", "unavailable"}, {"error", error.left(300)}});
+                if (std::exchange(owner->chainWaiting_, false))
+                    owner->presentExtremes("chain", "unavailable", QStringLiteral("The ticket grid is unknown: ") + error);
                 return;
             }
             owner->snapshot_ = snapshot;
             const int generation = ++owner->generation_;
             for (const auto& packet : wallet::disclosurePackets(snapshot, generation)) owner->present(packet);
+            if (std::exchange(owner->chainWaiting_, false)) owner->readChainExtremes();
         });
     }
 
@@ -198,7 +280,10 @@ private:
     QElapsedTimer attempted_, disclosed_;
     int generation_{};
     std::shared_ptr<wallet::RevealedCorpusBuild> corpus_;
-    bool ready_{}, busy_{}, readingDisclosures_{};
+    std::shared_ptr<science::PublishedGapIndex> gapIndex_;  // cached blocks: later reads start at the last one
+    std::shared_ptr<science::OwnReportRead> ownRead_;
+    QElapsedTimer extremesAsked_;
+    bool ready_{}, busy_{}, readingDisclosures_{}, chainWaiting_{};
 };
 }
 }
