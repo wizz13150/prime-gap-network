@@ -116,7 +116,8 @@ int main(int argc,char** argv){
  if(updates->property("state")!="current")return 15;
  auto newer=installed;auto newerUI=newer[0].toObject();newerUI.insert("version","2026.11.6.26");newer[0]=newerUI;
  status->presentLocal({{"components",newer}});
- if(updates->text()!="Updates · partially verified"||!updates->toolTip().contains("UI · 2026.11.6.26"))return 16;
+ // b5fedb6: a verified local build ahead of the published one is no longer counted as unverified.
+ if(updates->text()!="Updates · newer installed"||updates->property("state")!="current"||!updates->toolTip().contains("UI · 2026.11.6.26"))return 16;
  status->presentLocal({{"components",installed}});status->presentPublished(signedCatalog);
  for(int width:{800,1280,1920}){
   window.resize(width,60);window.show();app.processEvents();

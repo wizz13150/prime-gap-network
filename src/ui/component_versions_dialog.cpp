@@ -246,6 +246,9 @@ void ComponentVersionsDialog::updateStatusExtent(){
  const int width=qMax(1,this->width()-margins.left()-margins.right());
  const int line=status_->fontMetrics().lineSpacing();
  const int maximum=5*line;
+ // QLabel::heightForWidth never returns less than the label's minimum height:
+ // clear the one set for the previous message, or the area can never shrink back.
+ status_->setMinimumHeight(0);
  int preferred=status_->heightForWidth(width);
  if(preferred>maximum){
   const int scrollbarWidth=statusViewport_->verticalScrollBar()->sizeHint().width();

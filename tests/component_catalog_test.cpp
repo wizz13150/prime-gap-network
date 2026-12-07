@@ -51,8 +51,18 @@ int main(int argc,char** argv){
         QJsonObject installed{{"id",id},{"version","1.0.0"}};
         for(const auto& entry:{local,rooted}){
             installed.insert("files",QJsonArray{entry});
-            if(pgn::update::inspectComponent(root,installed,engine.fileName()).value("state")!="matched_local_manifest")return 22;
+            const auto state=pgn::update::inspectComponent(root,installed,engine.fileName()).value("state").toString();
+#ifdef Q_OS_WIN
+            // 067a607: on Windows a declared path is read as written, under the root the caller gives.
+            if(state!=(entry==local?"matched_local_manifest":"unidentified"))return 22;
+#else
+            if(state!="matched_local_manifest")return 22;
+#endif
         }
+#ifdef Q_OS_WIN
+        // The package-relative form is resolved from the package folder, as the Software updates window does.
+        if(pgn::update::inspectComponent(temporary.path(),installed,engine.fileName()).value("state")!="matched_local_manifest")return 24;
+#endif
         installed.insert("files",QJsonArray{local,rooted});
         if(pgn::update::inspectComponent(root,installed,engine.fileName()).value("state")!="unidentified")return 23;
     }

@@ -48,8 +48,9 @@ int main(int argc,char** argv){
   const QMap<QString,QString> directories{{"ui",""},{"core","Core/"},{"gpu","EngineRuntime/"},{"cpu","EngineRuntime/cpu/"}};
   for(const QString id:{"ui","core","gpu","cpu"}){
    const auto prefix=directories.value(id);
-   const auto root=installation.filePath(prefix);
-   check(QDir().mkpath(root));
+   check(QDir().mkpath(installation.filePath(prefix)));
+   // 067a607: like walletComponentVersionsContext, a code root is the canonical folder (no trailing separator).
+   const auto root=QFileInfo(installation.filePath(prefix)).canonicalFilePath();
    const auto program=root+"/"+id+".bin";
    QFile file(program);check(file.open(QIODevice::WriteOnly));check(file.write(image)==image.size());file.close();
    packaged.codeRoots.insert(id,root);packaged.primaryPrograms.insert(id,program);
@@ -88,7 +89,7 @@ int main(int argc,char** argv){
  dialog.resize(850,440);app.processEvents();check(table->viewport()->width()>700&&table->viewport()->height()==table->rowCount()*table->rowHeight(0));
  QJsonArray newerLocal,olderPublic;for(const auto* id:{"ui","core","gpu","cpu"}){newerLocal.append(QJsonObject{{"id",id},{"state","matched_local_manifest"},{"version","3.0"}});olderPublic.append(QJsonObject{{"id",id},{"version","2.0"}});}
  dialog.presentLocal({{"manifest_state","valid"},{"components",newerLocal}});dialog.presentPublished({{"schema","PGN_AUTHENTICATED_COMPONENT_VIEW_V1"},{"publisher_authenticated",true},{"components",olderPublic}});
- check(!download->isEnabled()&&table->item(0,3)->text()=="Newer local build");check(dialog.findChild<QLabel*>("pgn-components-status")->text().contains("newer than the published"));
+ check(!download->isEnabled()&&table->item(0,3)->text()=="Newer local build");check(dialog.findChild<QLabel*>("pgn-components-status")->text()=="No newer update is available for this installation.");
  dialog.presentPublished({{"schema","PGN_AUTHENTICATED_COMPONENT_VIEW_V1"},{"publisher_authenticated",true},{"components",newerLocal}});check(dialog.findChild<QLabel*>("pgn-components-status")->text()=="All components are up to date.");
  auto* messageArea=dialog.findChild<QScrollArea*>("pgn-components-status-viewport");
  check(messageArea&&messageArea->height()<=dialog.fontMetrics().lineSpacing()+1);
@@ -123,7 +124,8 @@ int main(int argc,char** argv){
  dialog.presentUpdateFailure("Cannot reach the update server. "+QString("The download could not begin. ").repeated(25));
  app.processEvents();
  check(messageArea->verticalScrollBar()->maximum()>0);
- check(messageArea->height()<=dialog.fontMetrics().lineSpacing()*3+1);
+ // 81a4a63: the message area now grows to five lines before it scrolls.
+ check(messageArea->height()<=dialog.fontMetrics().lineSpacing()*5+1);
  auto* status=dialog.findChild<QLabel*>("pgn-components-status");
  check(status&&status->parentWidget()->mapTo(&dialog,QPoint{}).y()<
        download->mapTo(&dialog,QPoint{}).y());
@@ -217,38 +219,43 @@ int main(int argc,char** argv){
  context.genesisHash=QString(64,'5');const auto store=pgn::update::updateStateDirectory(context.genesisHash)+"/installation";check(QDir().mkpath(store));
  QFile journal(store+"/transaction.json");check(journal.open(QIODevice::WriteOnly));journal.write(QJsonDocument(QJsonObject{{"schema","PGN_COHORT_ACTIVATION_V1"},{"state","starting_candidate"},{"restoration_completed",false}}).toJson());journal.close();
  pgn::ui::ComponentVersionsDialog recovery(context);recovery.show();recovery.presentLocal({{"manifest_state","valid"},{"components",installed}});recovery.presentPublished({{"schema","PGN_AUTHENTICATED_COMPONENT_VIEW_V1"},{"publisher_authenticated",true},{"components",available}});app.processEvents();
- auto* restore=recovery.findChild<QPushButton*>("pgn-components-recover");auto* blockedDownload=recovery.findChild<QPushButton*>("pgn-components-prepare");check(restore&&restore->isVisible()&&restore->isEnabled());check(!blockedDownload->isEnabled());
- deliver(recovery,completeFailure);
+ // 81a4a63: no separate "Restore previous version" button any more; the main button becomes "Retry update".
+ const QString interrupted="The last update was interrupted. Retry to restart Horizon before installing the update.";
+ auto* retry=recovery.findChild<QPushButton*>("pgn-components-prepare");check(!recovery.findChild<QPushButton*>("pgn-components-recover"));
+ check(retry&&retry->isVisible()&&retry->isEnabled()&&retry->text()=="Retry update");
+ check(!recovery.findChild<QPushButton*>("pgn-components-install")->isVisible());
  const auto* recoveryStatus=recovery.findChild<QLabel*>("pgn-components-status");
- check(recoveryStatus&&recoveryStatus->text().contains("Restore the previous version before installing another update."));
- check(restore->isVisible()&&restore->isEnabled()&&!blockedDownload->isEnabled());
+ check(recoveryStatus&&recoveryStatus->text()==interrupted);
+ deliver(recovery,completeFailure);
+ check(recoveryStatus->text()==interrupted);
+ check(retry->isVisible()&&retry->isEnabled()&&retry->text()=="Retry update");
 #ifdef Q_OS_WIN
  auto noProfile=context;
  noProfile.genesisHash.clear();
  pgn::ui::ComponentVersionsDialog recoveryWithoutProfile(noProfile);
  recoveryWithoutProfile.show();
- auto* restoreWithoutProfile=recoveryWithoutProfile.findChild<QPushButton*>("pgn-components-recover");
  auto* prepareWithoutProfile=recoveryWithoutProfile.findChild<QPushButton*>("pgn-components-prepare");
  auto* statusWithoutProfile=recoveryWithoutProfile.findChild<QLabel*>("pgn-components-status");
- check(restoreWithoutProfile&&prepareWithoutProfile&&statusWithoutProfile);
+ check(prepareWithoutProfile&&statusWithoutProfile&&prepareWithoutProfile->text()=="Download selected");
  const pgn::update::ComponentUpdateDeployment launcher{app.applicationFilePath(),
      {{"owned_update_protocol",1},{"genesis_hash",context.genesisHash}}};
  auto silent=pgn::update::startDetachedComponentInstall(launcher,{{"schema","PGN_UPDATE_REQUEST_V1"},
       {"action","install"},{"cache",receipts.filePath("silent-cache")}});
  QElapsedTimer silence;silence.start();
  pgn::ui::ComponentVersionsDialogTest::follow(recoveryWithoutProfile,std::move(silent),launcher);
- check(!restoreWithoutProfile->isEnabled()&&!prepareWithoutProfile->isEnabled());
- while(!restoreWithoutProfile->isEnabled()&&silence.elapsed()<4200){
+ check(!prepareWithoutProfile->isEnabled());
+ while(!prepareWithoutProfile->isEnabled()&&silence.elapsed()<4200){
   QEventLoop step;
   QTimer::singleShot(30,&step,&QEventLoop::quit);
   step.exec();
  }
  check(silence.elapsed()>=1500);
- check(restoreWithoutProfile->isEnabled()&&restoreWithoutProfile->isVisible()&&!prepareWithoutProfile->isEnabled());
- check(statusWithoutProfile->text().contains("Restore the previous version before installing another update."));
+ check(prepareWithoutProfile->isEnabled()&&prepareWithoutProfile->isVisible()&&prepareWithoutProfile->text()=="Retry update");
+ check(statusWithoutProfile->text()==interrupted);
 #endif
- auto* choices=recovery.findChild<QTableWidget*>("pgn-components-table");choices->item(0,0)->setCheckState(Qt::Unchecked);check(!blockedDownload->isEnabled());
- check(journal.remove());recovery.presentLocal({{"manifest_state","valid"},{"components",installed}});check(!restore->isVisible());
+ // The retry does not depend on the selection; once the journal is gone the button downloads again.
+ auto* choices=recovery.findChild<QTableWidget*>("pgn-components-table");choices->item(0,0)->setCheckState(Qt::Unchecked);check(retry->isEnabled()&&retry->text()=="Retry update");
+ check(journal.remove());recovery.presentLocal({{"manifest_state","valid"},{"components",installed}});check(retry->isVisible()&&retry->text()=="Download selected");
  QDir().rmdir(store);QDir().rmdir(QFileInfo(store).absolutePath());
  auto completeSuccess=completeFailure;
  completeSuccess["installation_performed"]=true;
@@ -261,6 +268,7 @@ int main(int argc,char** argv){
  reopened.refreshLocal();
  check(!reopened.findChild<QPushButton*>("pgn-components-prepare")->isEnabled());
  check(!reopened.findChild<QPushButton*>("pgn-components-check")->isEnabled());
- check(!reopened.findChild<QPushButton*>("pgn-components-recover")->isVisible());
+ check(!reopened.findChild<QPushButton*>("pgn-components-recover")&&
+       reopened.findChild<QPushButton*>("pgn-components-prepare")->text()=="Download selected");
  std::cout<<"PASS "<<checks<<" optional component selection/layout checks; no download or process control\n";
 }
