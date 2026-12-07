@@ -1,0 +1,44 @@
+#pragma once
+
+// The node's own blocks as a science::ChainBlockSource, for the published-gap
+// index. Full Node mode only: the network gateway serves no block contents.
+//
+//   auto index = science::PublishedGapIndex::create(genesis, wallet::coreBlockSource(core));
+//   index->refresh(progress, [](science::PublishedGapSnapshot snapshot, QString error) { ... });
+
+#include "science/published_gaps.h"
+#include "wallet/core_runtime.h"
+
+#include <QPointer>
+
+namespace pgn::wallet {
+
+inline science::ChainBlockSource coreBlockSource(CoreRuntime* core)
+{
+    const QPointer<CoreRuntime> runtime(core);
+    const auto gone = QStringLiteral("The local Core is not running");
+    science::ChainBlockSource source;
+    source.tip = [runtime, gone](std::function<void(int, QString, QString)> reply) {
+        if (!runtime) return reply(-1, {}, gone);
+        runtime->readChainTip(std::move(reply));
+    };
+    source.hashAt = [runtime, gone](int height, std::function<void(QString, QString)> reply) {
+        if (!runtime) return reply({}, gone);
+        runtime->readBlockHash(height, std::move(reply));
+    };
+    source.blockAt = [runtime, gone](int height, std::function<void(science::ChainBlock, QString)> reply) {
+        if (!runtime) return reply({}, gone);
+        runtime->readCoinbase(height, [reply = std::move(reply)](QJsonObject value, QString error) {
+            if (!error.isEmpty()) return reply({}, error);
+            science::ChainBlock block;
+            block.height = value.value("height").toInt(-1);
+            block.hash = value.value("hash").toString();
+            block.previous = value.value("previousblockhash").toString();
+            block.coinbaseHex = value.value("coinbase_hex").toString();
+            reply(block, {});
+        });
+    };
+    return source;
+}
+
+}  // namespace pgn::wallet
