@@ -76,7 +76,8 @@ int main(int argc, char** argv)
         require(!std::isfinite(cramer(0.5, 10).location), "A prediction was made for an impossible height");
 
         // Sigma scale: a 95 % interval of half-width 1.96 is one standard error.
-        require(near(deviationSigmas({10, 8.04, 11.96}, 7), 3, 1e-9), "Observed minus expected in sigmas is wrong");
+        require(near(deviationSigmas({10, 10 - 1.959963984540054, 10 + 1.959963984540054}, 7), 3, 1e-9),
+                "Observed minus expected in sigmas is wrong");
         require(!std::isfinite(deviationSigmas({10, NaN, NaN}, 7)), "A sigma was given without an interval");
 
         // Gumbel, r = 1: 2000 maxima of Gumbel(1250, 42).
