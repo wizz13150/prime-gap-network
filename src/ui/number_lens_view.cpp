@@ -1,33 +1,131 @@
 #include "ui/number_lens_view.h"
 
 #include <QWidget>
-#ifdef Q_OS_WIN
-#include "ui/audit3d/audit_native_surface.h"
+#if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
+#include "ui/number_lens_bridge.h"
 
-#include <QCoreApplication>
+#include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QPointer>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QVBoxLayout>
 #include <utility>
 
 namespace pgn::ui {
 namespace {
-class NumberLensView final : public QWidget {
+// Everything the page asks of Horizon, whichever embedded browser shows it.
+class LensHost : public QWidget {
+public:
+    LensHost(NumberLensRead read, QWidget* parent) : QWidget(parent), read_(std::move(read)) {
+        setObjectName("pgn-number-lens-views");
+    }
+
+protected:
+    virtual void present(const QJsonObject& packet) = 0;
+    virtual QByteArray pageBytes() const = 0;
+
+    void pageReady() {
+        ready_ = true;
+        if (isVisible()) refresh();
+    }
+    void shownAgain() {
+        if (ready_ && (!attempted_.isValid() || attempted_.hasExpired(20000))) refresh();
+    }
+
+    void handle(const QJsonObject& message) {
+        const auto event = message.value("event").toString();
+        if (event == "refresh-atlas" || event == "viewport-atlas") refresh();
+        else if (event == "export") saveExport(message.value("key").toString());
+        else if (event == "open-link") openLink(message.value("url").toString());
+    }
+
+    void refresh() {
+        if (!ready_ || busy_ || (attempted_.isValid() && !attempted_.hasExpired(1500))) return;
+        attempted_.start();
+        busy_ = true;
+        present({{"status", "loading"}});
+        const QPointer<LensHost> owner(this);
+        read_([owner](QJsonObject view, QString error) {
+            if (!owner) return;
+            owner->busy_ = false;
+            if (!error.isEmpty() || view.value("schema") != "PGN_TICKET_ATLAS_V1") {
+                if (error.isEmpty()) error = QStringLiteral("Verified ticket registry unavailable");
+                owner->present({{"status", "unavailable"}, {"error", error.left(300)}});
+                return;
+            }
+            // The WebView needs aggregate occupancy only. CoreRuntime validated
+            // the exact decimal bounds and anchor before delivering this view.
+            view.remove("details");
+            owner->present({{"status", "ready"}, {"atlas", view}});
+        });
+    }
+
+private:
+    const QJsonObject& data() {
+        if (data_.isEmpty()) data_ = number_lens::pageData(pageBytes());
+        return data_;
+    }
+
+    void saveExport(const QString& key) {
+        const auto file = number_lens::pageExport(data(), key);
+        if (!file) {
+            present({{"channel", "export"}, {"key", key}, {"status", "failed"}, {"error", "this export is not available"}});
+            return;
+        }
+        writeFile(key, *file);
+    }
+
+    void writeFile(const QString& key, const number_lens::ExportFile& file) {
+        const QDir folder(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
+        const auto filter = file.fileName.endsWith(".csv") ? QStringLiteral("CSV (*.csv)") : QStringLiteral("JSON (*.json)");
+        const auto path = QFileDialog::getSaveFileName(window(), QStringLiteral("Save %1").arg(file.fileName),
+                                                       folder.filePath(file.fileName), filter);
+        if (path.isEmpty()) {
+            present({{"channel", "export"}, {"key", key}, {"status", "cancelled"}});
+            return;
+        }
+        QSaveFile out(path);
+        const bool saved = out.open(QIODevice::WriteOnly) && out.write(file.bytes) == file.bytes.size() && out.commit();
+        QJsonObject reply{{"channel", "export"}, {"key", key}, {"status", saved ? "saved" : "failed"},
+                          {"file", QFileInfo(path).fileName()}};
+        if (!saved) reply.insert("error", out.errorString().left(200));
+        present(reply);
+    }
+
+    void openLink(const QString& text) {
+        if (const auto url = number_lens::pageLink(pageBytes(), text)) QDesktopServices::openUrl(*url);
+    }
+
+    NumberLensRead read_;
+    QJsonObject data_;
+    QElapsedTimer attempted_;
+    bool ready_{}, busy_{};
+};
+}
+}
+#endif
+
+#ifdef Q_OS_WIN
+#include "ui/audit3d/audit_native_surface.h"
+
+#include <QCoreApplication>
+
+namespace pgn::ui {
+namespace {
+class NumberLensView final : public LensHost {
 public:
     NumberLensView(NumberLensRead read, QString assets, QWidget* parent)
-        : QWidget(parent), read_(std::move(read)), assets_(std::move(assets)) {
-        setObjectName("pgn-number-lens-views");
+        : LensHost(std::move(read), parent), assets_(std::move(assets)) {
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
         surface_ = new audit3d::Surface(this);
-        surface_->onReady = [this] {
-            ready_ = true;
-            if (isVisible()) refresh();
-        };
+        surface_->onReady = [this] { pageReady(); };
         surface_->onLensRefresh = [this] { refresh(); };
+        surface_->onLensEvent = [this](const QJsonObject& message) { handle(message); };
         layout->addWidget(surface_);
     }
 
@@ -40,38 +138,17 @@ protected:
                 .filePath("number-lens-v1");
             const auto program = QDir(QCoreApplication::applicationDirPath());
             surface_->start(assets_, profile, program.filePath("WebView2Loader.dll"), "number-lens.html");
-        } else if (ready_ && (!attempted_.isValid() || attempted_.hasExpired(20000))) {
-            refresh();
+        } else {
+            shownAgain();
         }
     }
+    void present(const QJsonObject& packet) override { surface_->presentNumberLens(packet); }
+    QByteArray pageBytes() const override { return surface_->entryBytes(); }
 
 private:
-    void refresh() {
-        if (!ready_ || busy_ || (attempted_.isValid() && !attempted_.hasExpired(1500))) return;
-        attempted_.start();
-        busy_ = true;
-        surface_->presentNumberLens({{"status", "loading"}});
-        const QPointer<NumberLensView> owner(this);
-        read_([owner](QJsonObject view, QString error) {
-            if (!owner) return;
-            owner->busy_ = false;
-            if (!error.isEmpty() || view.value("schema") != "PGN_TICKET_ATLAS_V1") {
-                if (error.isEmpty()) error = QStringLiteral("Verified ticket registry unavailable");
-                owner->surface_->presentNumberLens({{"status", "unavailable"}, {"error", error.left(300)}});
-                return;
-            }
-            // The WebView needs aggregate occupancy only. CoreRuntime validated
-            // the exact decimal bounds and anchor before delivering this view.
-            view.remove("details");
-            owner->surface_->presentNumberLens({{"status", "ready"}, {"atlas", view}});
-        });
-    }
-
-    NumberLensRead read_;
     QString assets_;
-    QElapsedTimer attempted_;
     audit3d::Surface* surface_{};
-    bool started_{}, ready_{}, busy_{};
+    bool started_{};
 };
 }
 
@@ -83,10 +160,8 @@ QWidget* createNumberLensViews(NumberLensRead read, QWidget* parent) {
 }
 }
 #elif defined(PGN_LINUX_NUMBER_LENS)
-#include <QElapsedTimer>
+#include <QFile>
 #include <QJsonDocument>
-#include <QPointer>
-#include <QVBoxLayout>
 #include <QWebEnginePage>
 #include <QWebEngineProfile>
 #include <QWebEngineScript>
@@ -95,11 +170,11 @@ QWidget* createNumberLensViews(NumberLensRead read, QWidget* parent) {
 #include <QWebEngineUrlRequestInfo>
 #include <QWebEngineUrlRequestInterceptor>
 #include <QWebEngineView>
-#include <utility>
 
 namespace pgn::ui {
 namespace {
 const QUrl lensUrl(QStringLiteral("qrc:/number-lens.html"));
+const QString lensMessage(QStringLiteral("pgn-number-lens:message:"));
 
 class LensRequests final : public QWebEngineUrlRequestInterceptor {
 public:
@@ -116,26 +191,26 @@ public:
 class LensPage final : public QWebEnginePage {
 public:
     using QWebEnginePage::QWebEnginePage;
-    std::function<void()> refresh;
+    std::function<void(QJsonObject)> message;
 
 protected:
     bool acceptNavigationRequest(const QUrl& url, NavigationType, bool mainFrame) override {
         return !mainFrame || url.adjusted(QUrl::RemoveFragment) == lensUrl;
     }
 
-    void javaScriptConsoleMessage(JavaScriptConsoleMessageLevel, const QString& message,
+    void javaScriptConsoleMessage(JavaScriptConsoleMessageLevel, const QString& text,
                                   int, const QString& source) override {
-        if (QUrl(source).adjusted(QUrl::RemoveFragment) == lensUrl &&
-            message == QStringLiteral("pgn-number-lens:refresh-atlas") && refresh)
-            refresh();
+        if (QUrl(source).adjusted(QUrl::RemoveFragment) != lensUrl || !text.startsWith(lensMessage) ||
+            text.size() > lensMessage.size() + 32768 || !message)
+            return;
+        const auto json = QJsonDocument::fromJson(text.mid(lensMessage.size()).toUtf8()).object();
+        if (!json.isEmpty()) message(json);
     }
 };
 
-class LinuxNumberLensView final : public QWidget {
+class LinuxNumberLensView final : public LensHost {
 public:
-    explicit LinuxNumberLensView(NumberLensRead read, QWidget* parent)
-        : QWidget(parent), read_(std::move(read)) {
-        setObjectName("pgn-number-lens-views");
+    explicit LinuxNumberLensView(NumberLensRead read, QWidget* parent) : LensHost(std::move(read), parent) {
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
         view_ = new QWebEngineView(this);
@@ -152,18 +227,17 @@ public:
         bridge.setSourceCode(QStringLiteral(R"JS(
             window.chrome = window.chrome || {};
             window.chrome.webview = {postMessage(message) {
-                let event;
-                try { event = JSON.parse(message).event; } catch { return; }
-                if (event === 'refresh-atlas' || event === 'viewport-atlas')
-                    console.info('pgn-number-lens:refresh-atlas');
+                if (typeof message === 'string' && message.length <= 32768)
+                    console.info('pgn-number-lens:message:' + message);
             }};
             //# sourceURL=qrc:/number-lens.html
         )JS"));
         page_->scripts().insert(bridge);
-        page_->refresh = [this] { refresh(); };
+        page_->message = [this](const QJsonObject& message) {
+            if (message.value("event") != "ready" && isVisible()) handle(message);
+        };
         connect(page_, &QWebEnginePage::loadFinished, this, [this](bool loaded) {
-            ready_ = loaded;
-            if (isVisible()) refresh();
+            if (loaded) pageReady();
         });
         view_->setPage(page_);
         layout->addWidget(view_);
@@ -177,41 +251,23 @@ protected:
         if (!started_) {
             started_ = true;
             view_->setUrl(lensUrl);
-        } else if (!attempted_.isValid() || attempted_.hasExpired(20000)) {
-            refresh();
+        } else {
+            shownAgain();
         }
     }
-
-private:
-    void present(QJsonObject packet) {
+    void present(const QJsonObject& packet) override {
         const auto json = QString::fromUtf8(QJsonDocument(packet).toJson(QJsonDocument::Compact));
         page_->runJavaScript(QStringLiteral("window.pgnNumberLensApply?.(%1)").arg(json));
     }
-
-    void refresh() {
-        if (!ready_ || busy_ || (attempted_.isValid() && !attempted_.hasExpired(1500))) return;
-        attempted_.start();
-        busy_ = true;
-        present({{"status", "loading"}});
-        const QPointer<LinuxNumberLensView> owner(this);
-        read_([owner](QJsonObject view, QString error) {
-            if (!owner) return;
-            owner->busy_ = false;
-            if (!error.isEmpty() || view.value("schema") != "PGN_TICKET_ATLAS_V1") {
-                if (error.isEmpty()) error = QStringLiteral("Verified ticket registry unavailable");
-                owner->present({{"status", "unavailable"}, {"error", error.left(300)}});
-                return;
-            }
-            view.remove("details");
-            owner->present({{"status", "ready"}, {"atlas", view}});
-        });
+    QByteArray pageBytes() const override {
+        QFile page(QStringLiteral(":/number-lens.html"));
+        return page.open(QIODevice::ReadOnly) ? page.readAll() : QByteArray{};
     }
 
-    NumberLensRead read_;
-    QElapsedTimer attempted_;
+private:
     QWebEngineView* view_{};
     LensPage* page_{};
-    bool started_{}, ready_{}, busy_{};
+    bool started_{};
 };
 }
 
