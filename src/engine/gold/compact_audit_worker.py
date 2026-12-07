@@ -16,13 +16,23 @@ from early_gold_count_proof import EarlyGoldCountProof
 from gold_audit_proof import (CountCommitment, EarlyGoldAudit, GoldAudit, GoldReport, MAX_GOLD_SCRIPT_BYTES,
                               receipt_batch, rosette_batch, rosette_claim)
 from horizon_gold_proof import build
-from light_work_client import (LightWorkClient, WorkAuditPoolUnavailable, WorkConfirmedReportMismatch,
-                               WorkConnectionError, WorkPlanInactive, WorkReceiptRejected, WorkServiceUnavailable)
+from light_work_client import (LightWorkClient, WorkAuditPoolUnavailable, WorkConfirmedForAnotherMiner,
+                               WorkConfirmedReportMismatch, WorkConnectionError, WorkPlanInactive,
+                               WorkReceiptRejected, WorkServiceUnavailable)
 from merit_policy import minimum_gap_ratio
 from native_audit_partitions import native_audit_counts, prepare_native_audit
 from pgn_session import atomic_bytes
 from report_commitment import canonical_bytes, hash_text
 from ticket_intent import _script
+
+
+# A report whose request the chain settled for another miner is set aside from the active
+# folder once that confirmation is this many blocks deep. Until then it is only rechecked
+# once per new block, in case a reorganization drops the other confirmation.
+SUPERSEDED_ARCHIVE_DEPTH = 6
+# A confirmation that fails the local checks is retried after 2 s, then twice as late at each
+# failure on the same head, up to this bound. A new head is always checked at once.
+CONFIRMATION_RETRY_LIMIT = 300.0
 
 
 def compact_report_path(root, request):
@@ -75,6 +85,7 @@ class CompactAuditHandoff:
         self._announced = {}
         self._settled_conflicts = (None, set())
         self._confirmation_retries = OrderedDict()
+        self._set_aside_announced = OrderedDict()
         self._served_local_slots = deque(maxlen=2 * MAX_PENDING_REPORTS)
 
     def _active(self):
@@ -101,10 +112,9 @@ class CompactAuditHandoff:
                 return
             if not state.get("staged_parent") or report.request in settled_conflicts:
                 continue
-            observation_key = (head, report.request)
             with self._files:
-                retry_at = self._confirmation_retries.get(observation_key, 0)
-            if monotonic() < retry_at:
+                retry = self._confirmation_retries.get(report.request)
+            if retry is not None and retry[0] == head and monotonic() < retry[2]:
                 continue
             pledge = state.get("early_pledge")
             try:
@@ -120,17 +130,26 @@ class CompactAuditHandoff:
             except WorkConnectionError as observation_error:
                 try:
                     confirmed = self.client.settled_compact_report(head, report.request, report.owner)
+                except WorkConfirmedForAnotherMiner as elsewhere:
+                    # The hour of this ticket passed and its next holder finished the same
+                    # request. Look again at the next block only, then set the copy aside.
+                    settled_conflicts.add(report.request)
+                    self._set_aside(path, state, report, elsewhere)
+                    continue
                 except WorkConfirmedReportMismatch:
-                    self._defer_confirmation(observation_key)
+                    self._defer_confirmation(report.request, head)
                     continue
                 if confirmed is None:
                     if not isinstance(observation_error, WorkConfirmedReportMismatch):
                         raise
-                    self._defer_confirmation(observation_key)
+                    self._defer_confirmation(report.request, head)
                 else:
                     # Preserve a superseded local report and recheck after a reorg.
                     settled_conflicts.add(report.request)
                 continue
+            if retry is not None:
+                with self._files:
+                    self._confirmation_retries.pop(report.request, None)
             if pledge is not None:
                 if observation.get("confirmed_report") is None:
                     opening = state["early_opening"]
@@ -1019,15 +1038,50 @@ class CompactAuditHandoff:
         if receipt_waiting:
             self.status("Gold audit receipt waiting for retry")
 
-    def _defer_confirmation(self, key):
-        # A conflicting receipt cannot retire the report or enter a Gold batch.
-        # Retry the same head after a short cooldown and a new head immediately.
+    def _defer_confirmation(self, request, head):
+        # A conflicting receipt cannot retire the report or enter a Gold batch. Retry the
+        # same head after a cooldown that doubles at each failure, and a new head at once.
         with self._files:
-            self._confirmation_retries[key] = monotonic() + 2.0
-            self._confirmation_retries.move_to_end(key)
-            if len(self._confirmation_retries) > 16:
+            previous = self._confirmation_retries.pop(request, None)
+            attempts = 0 if previous is None else min(previous[1] + 1, 16)
+            delay = min(CONFIRMATION_RETRY_LIMIT, 2.0 * 2 ** attempts)
+            self._confirmation_retries[request] = (head, attempts, monotonic() + delay)
+            while len(self._confirmation_retries) > 256:
                 self._confirmation_retries.popitem(last=False)
         self.status("Gold audit confirmation differs. Retained report waiting for retry.")
+
+    def _set_aside(self, path, state, report, elsewhere):
+        """Stop working on a report whose request the chain settled for another miner.
+
+        The report is never deleted: once the other confirmation is deep enough, the file
+        only leaves the active folder under a ".superseded-<block>" name, like an expired lease.
+        """
+        confirmed, head_height = elsewhere.confirmed, elsewhere.head_height
+        with self._files:
+            self._confirmation_retries.pop(report.request, None)
+            announce = report.request not in self._set_aside_announced
+            self._set_aside_announced[report.request] = True
+            while len(self._set_aside_announced) > 256:
+                self._set_aside_announced.popitem(last=False)
+        if announce:
+            self.status("Gold ticket settled for its next holder. Local report set aside.")
+        if (type(confirmed) is not dict or type(head_height) is not int or type(confirmed.get("height")) is not int
+                or head_height - confirmed["height"] < SUPERSEDED_ARCHIVE_DEPTH):
+            return
+        archived = path.with_name(f"{path.name}.superseded-{hash_text(confirmed['block'])}")
+        with self._files:
+            if not path.is_file() or read_state(path) != state:
+                return
+            try:
+                atomic_bytes(archived, canonical_bytes(state) + b"\n", replace=False)
+            except FileExistsError:
+                if read_state(archived) != state:
+                    return  # Keep the active copy rather than lose either record.
+            try:
+                path.unlink()
+            except OSError:
+                return  # A busy file is set aside again at the next block.
+            self._announced.pop(report.request, None)
 
     def _prepare_batch_receipt(self, planned, head):
         path, state, report, inclusion = planned
