@@ -10,12 +10,14 @@ Le hasard reste celui du systeme (secrets.randbelow), que ni le mineur ni person
 Chaque ticket distribue par le tirage du pool ajoute une ligne a work-draw.log, a cote de la base :
 c'est la matiere des mesures de l'experience (mesures.py). Le journal ne peut jamais bloquer un tirage."""
 import json
+import sys
 from pathlib import Path
 from time import time
 
 MODES = ("actuel", "parts", "pouce")
 FICHIER = "work-draw.json"
 JOURNAL = "work-draw.log"
+JOURNAL_MAX = 20 * 1024 * 1024  # environ 60 000 tirages ; l'experience en fait quelques centaines par jour
 
 
 def mode_tirage(database):
@@ -42,11 +44,16 @@ def choisir(candidats, plages, mode, randbelow):
 
 
 def noter(database, mode, candidats, plages, choisi, mineur):
-    """Une ligne JSON par ticket distribue : heure, mode, mineur, plage tiree et pool trie au moment du tirage."""
+    """Une ligne JSON par ticket distribue : heure, mode, mineur, plage tiree et pool trie au moment du tirage.
+    Appelee apres le commit du tirage. Au-dela de JOURNAL_MAX octets, le journal passe en .1 (un seul ancien garde)."""
     try:
         ligne = json.dumps({"t": int(time()), "mode": mode, "mineur": str(mineur), "plage": int(plages[choisi]),
                             "pool": sorted(int(plages[ordinal]) for ordinal in candidats)}, separators=(",", ":"))
-        with open(Path(database).parent / JOURNAL, "a", encoding="utf-8") as journal:
+        chemin = Path(database).parent / JOURNAL
+        if chemin.exists() and chemin.stat().st_size > JOURNAL_MAX:
+            chemin.replace(chemin.with_name(JOURNAL + ".1"))
+        with open(chemin, "a", encoding="utf-8") as journal:
             journal.write(ligne + "\n")
-    except Exception:
-        pass
+    except (OSError, ValueError, TypeError, KeyError) as erreur:
+        # Le journal ne doit jamais bloquer un tirage, mais une ligne perdue se voit dans les journaux de l'emetteur.
+        print(f"work-draw.log : ligne non ecrite ({type(erreur).__name__}: {erreur})", file=sys.stderr, flush=True)

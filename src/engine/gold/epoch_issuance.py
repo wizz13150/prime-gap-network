@@ -349,9 +349,13 @@ class EpochIssuance:
                 db.execute("""UPDATE expired_gold_reports SET replacement_proof=?
                               WHERE genesis=? AND request_id=? AND lease_proof=?""",
                            (proof, epoch.genesis, request, prior_proof))
-            if tirage is not None:
-                noter(self.path, *tirage, window, ordinal, owner)
-            return ordinal, proof
+            draw_note = (*tirage, window, ordinal, owner) if tirage is not None else None
+            result = ordinal, proof
+        # The draw journal is written only once the transaction is committed, so a draw
+        # that was rolled back never reaches the measurements of the draw experiment.
+        if draw_note is not None:
+            noter(self.path, *draw_note)
+        return result
 
     def issue_native(self, core, head, owner, client_round, authorization, deadline, sign, *, reuse_at=None, active=None):
         """Quote and verify through the same active Core before committing the signed lease."""
