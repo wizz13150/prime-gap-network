@@ -1,0 +1,104 @@
+--- a/C:/Users/toto/Documents/Codex/2026-10-16/dema/tmp/pgn-gold-release-source/tools/publish_update_metadata.py
++++ b/C:/Users/toto/Documents/Codex/2026-10-16/dema/tmp/pgn-gold-release-source/tools/publish_update_metadata.py
+@@ -82,15 +82,45 @@
+     return signer,store
+ 
+ 
+-def publish(directory,bundle,build_receipt,output,version,now=None,*,previous_targets=None):
++def live_role_versions(root,metadata):
++    """Authenticated timestamp/snapshot versions currently served to clients.
++
++    Daily freshness renewals (refresh_update_freshness.py) re-sign timestamp
++    (and sometimes snapshot) between releases, so their live versions can be
++    above the release sequence. Expired live metadata is accepted here: a
++    release is precisely what repairs an expired channel.
++    """
++    metadata=stage._plain_chain(metadata);trusted=Metadata.from_bytes(root).signed;found={}
++    for role,kind in (('timestamp',Timestamp),('snapshot',Snapshot)):
++        document=Metadata.from_bytes(stage._read_plain(metadata/(role+'.json'),262144))
++        stage.require(isinstance(document.signed,kind),'Live '+role+' metadata has the wrong type')
++        trusted.verify_delegate(role,document.signed_bytes,document.signatures)
++        found[role]=document
++    return dict(timestamp=found['timestamp'].signed.version,
++                snapshot=max(found['snapshot'].signed.version,found['timestamp'].signed.snapshot_meta.version))
++
++
++def release_role_versions(version,live=None):
++    """Targets keep the release sequence; timestamp and snapshot never go back.
++
++    python-tuf keeps an equal timestamp version and rejects a lower one, so a
++    release after N freshness renewals must sign above the live versions.
++    """
++    stage.require(type(version)is int and 1<=version<=2**31-1,'Bounded positive metadata version required')
++    if live is None:return dict(targets=version,snapshot=version,timestamp=version)
++    return dict(targets=version,snapshot=max(version,live['snapshot']+1),timestamp=max(version,live['timestamp']+1))
++
++
++def publish(directory,bundle,build_receipt,output,version,now=None,*,previous_targets=None,live_metadata=None):
+     # Serialize reservations, including failed signing attempts. A later build
+     # must not reuse the same signed metadata version for different contents.
+     with stage.owned_lock(stage._plain_chain(directory)):
+-        return _publish(directory,bundle,build_receipt,output,version,now,previous_targets=previous_targets)
++        return _publish(directory,bundle,build_receipt,output,version,now,previous_targets=previous_targets,
++                        live_metadata=live_metadata)
+ 
+ 
+ def publish_in_memory(directory,archive,build_receipt,output,version,now=None,*,
+-                      previous_targets=None,live_targets_version=None):
++                      previous_targets=None,live_targets_version=None,live_metadata=None):
+     """Verify bounded archive bytes and prepare metadata without a disk copy.
+ 
+     The caller must upload the exact archive as a separate immutable target
+@@ -100,7 +130,8 @@
+                   'Bounded immutable archive bytes required')
+     with stage.owned_lock(stage._plain_chain(directory)):
+         return _publish(directory,None,build_receipt,output,version,now,memory=archive,
+-                        previous_targets=previous_targets,live_targets_version=live_targets_version)
++                        previous_targets=previous_targets,live_targets_version=live_targets_version,
++                        live_metadata=live_metadata)
+ 
+ 
+ class _MemoryArchive:
+@@ -135,13 +166,17 @@
+ 
+ 
+ def _publish(directory,bundle,build_receipt,output,version,now=None,*,
+-             memory=None,previous_targets=None,live_targets_version=None):
++             memory=None,previous_targets=None,live_targets_version=None,live_metadata=None):
+     directory=stage._plain_chain(directory);bundle=stage._plain_chain(bundle)if memory is None else _MemoryArchive(memory);output=stage._plain_chain(output)
+     stage.require(not output.exists()and output.parent.is_dir(),'New publication output required')
+     stage.require(not output.is_relative_to(directory)and not directory.is_relative_to(output),'Public output overlaps private key store')
+     stage.require(type(version)is int and 1<=version<=2**31-1,'Bounded positive metadata version required')
+     _,store=_signer(directory,'root');root=stage._read_plain(directory/'root.json',262144)
+     stage.require(stage.sha(root)==store['root_sha256'],'Publisher root differs')
++    # live_metadata: the channel's current metadata directory (after pulling
++    # main). Freshness renewals may have raised timestamp/snapshot above the
++    # release sequence; verified before any reservation is written.
++    roles=release_role_versions(version,None if live_metadata is None else live_role_versions(root,live_metadata))
+     manifest=build_receipt['manifest']
+     stage.require(manifest['network']==store['network']and manifest['genesis_hash']==store['genesis_hash'],'Publisher chain differs from bundle')
+     stage.require(bundle.stat().st_size==build_receipt['bytes'],'Publication bundle size differs')
+@@ -183,12 +218,12 @@
+     targets.signed.targets[catalogue]=TargetFile.from_data(catalogue,catalog,['sha256'])
+     targets.signed.targets[bundle_name]=TargetFile(length=bundle.stat().st_size,hashes={'sha256':actual},path=bundle_name)
+     targets.sign(_signer(directory,'targets')[0]);traw=targets.to_bytes(JSONSerializer(compact=True))
+-    snapshot=Metadata(Snapshot(version=version,expires=now+timedelta(days=30)));snapshot.signed.meta['targets.json']=MetaFile.from_data(version,traw,['sha256']);snapshot.sign(_signer(directory,'snapshot')[0]);sraw=snapshot.to_bytes(JSONSerializer(compact=True))
+-    timestamp=Metadata(Timestamp(version=version,expires=now+timedelta(days=14)));timestamp.signed.snapshot_meta=MetaFile.from_data(version,sraw,['sha256']);timestamp.sign(_signer(directory,'timestamp')[0]);tsraw=timestamp.to_bytes(JSONSerializer(compact=True))
++    snapshot=Metadata(Snapshot(version=roles['snapshot'],expires=now+timedelta(days=30)));snapshot.signed.meta['targets.json']=MetaFile.from_data(version,traw,['sha256']);snapshot.sign(_signer(directory,'snapshot')[0]);sraw=snapshot.to_bytes(JSONSerializer(compact=True))
++    timestamp=Metadata(Timestamp(version=roles['timestamp'],expires=now+timedelta(days=14)));timestamp.signed.snapshot_meta=MetaFile.from_data(roles['snapshot'],sraw,['sha256']);timestamp.sign(_signer(directory,'timestamp')[0]);tsraw=timestamp.to_bytes(JSONSerializer(compact=True))
+     pending=output.parent/('.pending-'+uuid.uuid4().hex);pending.mkdir()
+     try:
+         metadata=pending/'metadata';assets=pending/'targets';metadata.mkdir();assets.mkdir()
+-        for name,raw in [('1.root.json',root),('root.json',root),('targets.json',traw),(str(version)+'.targets.json',traw),('snapshot.json',sraw),(str(version)+'.snapshot.json',sraw),('timestamp.json',tsraw)]:
++        for name,raw in [('1.root.json',root),('root.json',root),('targets.json',traw),(str(version)+'.targets.json',traw),('snapshot.json',sraw),(str(roles['snapshot'])+'.snapshot.json',sraw),('timestamp.json',tsraw)]:
+             (metadata/name).write_bytes(raw)
+         (assets/(stage.sha(catalog)+'.'+catalogue)).write_bytes(catalog)
+         if memory is None:shutil.copyfile(bundle,assets/(actual+'.'+bundle_name))
+@@ -196,6 +231,6 @@
+     finally:
+         if pending.exists():stage._remove_pending(pending,output.parent)
+     _publication_state(counter,dict(reservation,state='prepared'))
+-    return dict(schema='PGN_SIGNED_PUBLICATION_RECEIPT_V1',root_sha256=store['root_sha256'],metadata_version=version,
++    return dict(schema='PGN_SIGNED_PUBLICATION_RECEIPT_V1',root_sha256=store['root_sha256'],metadata_version=version,role_versions=roles,
+         bundle_sha256=actual,files=9 if memory is None else 8,archive_included=memory is None,
+         private_key_files_exported=False,uploaded=False,catalogue=catalogue,retained_targets=sorted(retained))

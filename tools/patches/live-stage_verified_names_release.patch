@@ -1,0 +1,56 @@
+--- a/C:/Users/toto/Documents/Codex/2026-11-30/hey/work/pgn-reprise/genesis-7fb1c946a860bba3/stage_verified_names_release.py
++++ b/C:/Users/toto/Documents/Codex/2026-11-30/hey/work/pgn-reprise/genesis-7fb1c946a860bba3/stage_verified_names_release.py
+@@ -20,6 +20,7 @@
+ GENESIS = "7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b"
+ SEQUENCE, RELEASE = 70, "1.0.52"
+ ROOT_HASH = "e02d7d1315d18492a85f667d6956f86b93cd9d3a22b9dcfe5ca78935ac87d5a3"
++LIVE_METADATA = Path("C:/PGN/atelier/prime-gap-network/updates/gold-testnet-7fb1c946a860bba3/metadata")  # git pull first
+ COMPONENT_VERSIONS = {"core": "1.0.11", "cpu": "1.0.0", "gpu": "1.0.28", "ui": "1.0.33"}
+ 
+ sys.path.insert(0, str(WORK / "updater-signer/qualification-win-deps"))
+@@ -47,7 +48,12 @@
+     signed = {role: Metadata.from_bytes(value) for role, value in payloads.items()}
+     for role, document in signed.items():
+         root.verify_delegate(role, document)
+-        assert document.signed.version == SEQUENCE - 1 and not document.signed.is_expired()
++        # Freshness renewals: timestamp/snapshot may be above the sequence, and
++        # this local copy of the previous release may be past their 14/30 days.
++        if role == "targets":
++            assert document.signed.version == SEQUENCE - 1 and not document.signed.is_expired()
++        else:
++            assert document.signed.version >= SEQUENCE - 1
+     signed["timestamp"].signed.snapshot_meta.verify_length_and_hashes(payloads["snapshot"])
+     signed["snapshot"].signed.meta["targets.json"].verify_length_and_hashes(payloads["targets"])
+     return root_bytes, root, signed["targets"].signed.targets
+@@ -108,10 +114,13 @@
+ def sign(root_bytes, root, files):
+     tools = Path(r"C:/Users/toto/Documents/Codex/2026-10-16/dema/tmp/pgn-gold-release-source/tools")
+     sys.path.insert(0, str(tools))
+-    from publish_update_metadata import _signer, stage
++    from publish_update_metadata import _signer, live_role_versions, release_role_versions, stage
+ 
+     keys = stage._plain_chain(Path(os.environ["LOCALAPPDATA"]) / "PGN-Horizon-Gold-Updater-Keys")
+     assert (keys / "root.json").read_bytes() == root_bytes
++    # Daily freshness renewals raise timestamp/snapshot above the sequence:
++    # sign above the live versions (LIVE_METADATA = freshly pulled main).
++    versions = release_role_versions(SEQUENCE, live_role_versions(root_bytes, LIVE_METADATA))
+     metadata = OUTPUT / "metadata"
+     metadata.mkdir()
+     now = datetime.now(timezone.utc)
+@@ -125,12 +134,12 @@
+             return document.to_bytes(JSONSerializer(compact=True))
+ 
+         t = signed("targets", Targets(version=SEQUENCE, expires=now + timedelta(days=90), targets=targets))
+-        s = signed("snapshot", Snapshot(version=SEQUENCE, expires=now + timedelta(days=30), meta={"targets.json": MetaFile.from_data(SEQUENCE, t, ["sha256"])}))
+-        ts = signed("timestamp", Timestamp(version=SEQUENCE, expires=now + timedelta(days=14), snapshot_meta=MetaFile.from_data(SEQUENCE, s, ["sha256"])))
++        s = signed("snapshot", Snapshot(version=versions["snapshot"], expires=now + timedelta(days=30), meta={"targets.json": MetaFile.from_data(SEQUENCE, t, ["sha256"])}))
++        ts = signed("timestamp", Timestamp(version=versions["timestamp"], expires=now + timedelta(days=14), snapshot_meta=MetaFile.from_data(versions["snapshot"], s, ["sha256"])))
+     for name, value in {"root.json": root_bytes, "1.root.json": root_bytes, "targets.json": t, f"{SEQUENCE}.targets.json": t,
+-                        "snapshot.json": s, f"{SEQUENCE}.snapshot.json": s, "timestamp.json": ts}.items():
++                        "snapshot.json": s, f"{versions['snapshot']}.snapshot.json": s, "timestamp.json": ts}.items():
+         (metadata / name).write_bytes(value)
+-    print(f"Verified signatures for {len(files)} targets at sequence {SEQUENCE}", flush=True)
++    print(f"Verified signatures for {len(files)} targets at sequence {SEQUENCE}, versions {versions}", flush=True)
+ 
+ 
+ def prepared_targets():

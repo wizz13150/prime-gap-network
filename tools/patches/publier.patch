@@ -1,0 +1,20 @@
+--- a/C:/PGN/atelier/publication/publier.py
++++ b/C:/PGN/atelier/publication/publier.py
+@@ -48,7 +48,7 @@
+     doc = {r: Metadata.from_file(str(meta / f"{r}.json")) for r in ("root", "targets", "snapshot", "timestamp")}
+     for role in ("targets", "snapshot", "timestamp"):
+         doc["root"].verify_delegate(role, doc[role])
+-        assert doc[role].signed.version == SEQUENCE and not doc[role].signed.is_expired(), role
++        assert (doc[role].signed.version == SEQUENCE if role == "targets" else doc[role].signed.version >= SEQUENCE) and not doc[role].signed.is_expired(), role
+     doc["timestamp"].signed.snapshot_meta.verify_length_and_hashes((meta / "snapshot.json").read_bytes())
+     doc["snapshot"].signed.meta["targets.json"].verify_length_and_hashes((meta / "targets.json").read_bytes())
+     liste = {}
+@@ -82,7 +82,7 @@
+     with tempfile.TemporaryDirectory(prefix="pgn-index-") as dossier:
+         env = dict(os.environ, GIT_INDEX_FILE=str(Path(dossier) / "index"))
+         git("read-tree", source, env=env)
+-        for nom in (f"{SEQUENCE}.snapshot.json", f"{SEQUENCE}.targets.json", "snapshot.json", "targets.json", "timestamp.json"):
++        for nom in (f"{Metadata.from_file(str(SORTIE / 'metadata' / 'snapshot.json')).signed.version}.snapshot.json", f"{SEQUENCE}.targets.json", "snapshot.json", "targets.json", "timestamp.json"):
+             objet = git("hash-object", "-w", "--stdin", env=env, entree=(SORTIE / "metadata" / nom).read_bytes())
+             git("update-index", "--add", "--cacheinfo", f"100644,{objet},{FLUX}/{nom}", env=env)
+         arbre = git("write-tree", env=env)
