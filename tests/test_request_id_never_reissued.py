@@ -64,51 +64,105 @@ class KnownRequestId(hour.IssuerBase):
 
 
 class ReportSetAside(unittest.TestCase):
-    def test_unpublishable_report_never_stops_the_gpu(self):
-        limit = cycle.MAX_PENDING_REPORTS + 2
+    LIMIT = cycle.MAX_PENDING_REPORTS + 2
+    HOUR_E = 1000.0 + 3600  # keeps.Clock starts at 1000; the issuer gives the ticket its whole hour
+
+    def mine(self, first_report, finished):
+        """Mine LIMIT rounds; round 0's report meets first_report. Returns rounds, messages, cursor, stopped."""
         with tempfile.TemporaryDirectory() as folder:
+            clock = keeps.Clock()
             work = mock.Mock(genesis=keeps.GENESIS)
             miner = keeps.MiningLoop.prepare(None, folder, work)
-            rounds, attempts, done, stop = [], [], Event(), Event()
+            rounds, published, stop = [], set(), Event()
 
             def publish(anchor, number, assignment, root, announce):
-                attempts.append(number)
-                if number == 0:  # refused for ever, and no time passes: only setting it aside frees the GPU
-                    raise client.WorkConnectionError("Work service returned HTTP 400")
-                if number == limit - 1:
-                    done.set()
+                if number == 0:
+                    first_report(miner.messages, clock, assignment)
+                published.add(number)
 
             def compute(assignment, run_job, *ignored):
                 rounds.append(assignment["number"])
                 return assignment, "root"
 
             work.observe_planned_work = lambda anchor, script, number, **ignored: (
-                keeps.HEAD, {"ticket": f"{number:x}" * 64, "number": number})
+                keeps.HEAD, {"ticket": f"{number:x}" * 64, "number": number, "gold": number == 0,
+                             "ticket_hour_left": 3600})
             work.status = lambda: {"ready": True, "ticket_plan": {"anchor": keeps.ANCHOR}, "head_hash": keeps.HEAD}
             miner.compute_planned = compute
             miner._planned_report_path = lambda ticket: mock.Mock(is_file=lambda: True)
             failures = []
 
+            def stopping():
+                return stop.is_set() or (self.LIMIT - 1 in published and finished(miner.messages, published))
+
             def run():
                 try:
-                    miner.stream_planned(keeps.ANCHOR, 0, None, lambda: done.is_set() or stop.is_set(),
-                                         publish_report=publish, follow_gold_plan=True, round_limit=limit)
+                    miner.stream_planned(keeps.ANCHOR, 0, None, stopping, publish_report=publish,
+                                         follow_gold_plan=True, round_limit=self.LIMIT)
                 except Exception as caught:  # noqa: BLE001
                     failures.append(caught)
 
-            with mock.patch.object(cycle, "monotonic", keeps.Clock()), mock.patch.object(cycle, "uniform", lambda a, b: 0.01):
+            with mock.patch.object(cycle, "monotonic", clock), mock.patch.object(cycle, "uniform", lambda a, b: 0.01):
                 miner_thread = Thread(target=run, daemon=True)
                 miner_thread.start()
-                miner_thread.join(20)
+                miner_thread.join(30)
                 stopped = miner_thread.is_alive()
+                # A report set aside outlives the stream of its plan: give it time to reach its state.
+                for _ in range(200):
+                    if finished(miner.messages, published):
+                        break
+                    Event().wait(0.05)
                 stop.set()
-                miner_thread.join(20)
-            self.assertFalse(stopped, f"the GPU stopped after rounds {rounds}")
+                miner_thread.join(30)
             self.assertEqual(failures, [])
-            self.assertEqual(rounds, list(range(limit)))
-            self.assertEqual(miner.messages.count(cycle.REPORT_SET_ASIDE), 1, miner.messages)
-            cursor = json.loads((Path(miner.outbox.root) / "planned-work-cursor.json").read_bytes())
-            self.assertEqual(cursor["round"], limit)
+            cursor = json.loads((Path(miner.outbox.root) / "planned-work-cursor.json").read_bytes())["round"]
+            return rounds, list(miner.messages), cursor, stopped, published
+
+    def test_unpublishable_report_never_stops_the_gpu(self):
+        def refused(messages, clock, work):  # refused for ever, and no time passes
+            raise client.WorkConnectionError("Work service returned HTTP 400")
+
+        rounds, messages, cursor, stopped, _ = self.mine(refused, lambda messages, published: True)
+        self.assertFalse(stopped, f"the GPU stopped after rounds {rounds}")
+        self.assertEqual((rounds, cursor), (list(range(self.LIMIT)), self.LIMIT))
+        self.assertEqual(messages.count(cycle.REPORT_SET_ASIDE), 1, messages)
+        self.assertNotIn(cycle.REPORT_FILED, messages, "a report was filed before its hour E")
+
+    def test_gold_report_set_aside_is_published_before_its_hour(self):
+        published_at = []
+
+        def late(messages, clock, work):
+            self.assertTrue(work["gold"])
+            if cycle.REPORT_SET_ASIDE not in messages:
+                raise client.WorkServiceUnavailable("issuer stopped")
+            clock.forward(1800)  # half an hour after the report: still before E
+            published_at.append(clock.now)
+
+        rounds, messages, cursor, stopped, published = self.mine(
+            late, lambda messages, published: 0 in published)
+        self.assertFalse(stopped, messages)
+        self.assertEqual((rounds, cursor), (list(range(self.LIMIT)), self.LIMIT))
+        self.assertEqual(published, set(range(self.LIMIT)), "the Gold report was lost")
+        self.assertEqual(len(published_at), 1)
+        self.assertLess(published_at[0], self.HOUR_E)
+        self.assertEqual([m for m in messages if m in (cycle.REPORT_SET_ASIDE, cycle.REPORT_PUBLISHED_LATE,
+                                                      cycle.REPORT_FILED)],
+                         [cycle.REPORT_SET_ASIDE, cycle.REPORT_PUBLISHED_LATE], "one line per change of state")
+
+    def test_report_set_aside_is_filed_only_after_its_hour(self):
+        def refused(messages, clock, work):
+            if cycle.REPORT_SET_ASIDE in messages:
+                self.assertNotIn(cycle.REPORT_FILED, messages)
+                clock.forward(1200)  # retried in the background until E, then filed
+            raise client.WorkServiceUnavailable("issuer stopped")
+
+        rounds, messages, cursor, stopped, published = self.mine(
+            refused, lambda messages, published: cycle.REPORT_FILED in messages)
+        self.assertFalse(stopped, messages)
+        self.assertEqual(messages.count(cycle.REPORT_SET_ASIDE), 1, messages)
+        self.assertEqual(messages.count(cycle.REPORT_FILED), 1, messages)
+        self.assertNotIn(cycle.REPORT_PUBLISHED_LATE, messages)
+        self.assertEqual(cursor, self.LIMIT)
 
     def test_slow_report_is_not_set_aside(self):
         failure, rounds, attempts, cursor, messages = keeps.MiningLoop.publish(
