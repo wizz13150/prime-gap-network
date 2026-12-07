@@ -474,7 +474,8 @@ class LightWorkClient:
                                   and "local" not in (payload or {}))
                 offer_refused = reply.status == 400 and route == "/v1/compact-audit-offer"
                 open_offer = (payload or {}).get("job", {}).get("open") is True
-                if reply.status == 400 and route == "/v1/compact-audit-take" and "limit" in (payload or {})                         and "worker" not in payload:
+                if (reply.status == 400 and route == "/v1/compact-audit-take" and "limit" in (payload or {})
+                        and "worker" not in payload):
                     raise WorkAuditPoolUnavailable("Gateway declined the signed compact audit pool request")
                 if reply.status != 200 and not (scope_denied or receipt_rejected or answer_refused or offer_refused):
                     raise WorkConnectionError(f"Work service returned HTTP {reply.status}")
