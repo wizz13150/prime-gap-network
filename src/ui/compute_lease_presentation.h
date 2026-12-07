@@ -24,13 +24,21 @@ inline QString computeLeaseDeadlineText(const QJsonObject& lease,const QTimeZone
 // The signed 24-hour lease stays unchanged. At E, a report whose two audits passed no longer
 // expires: it only waits for the next Gold block to settle it. A ticket already in a block keeps
 // auditing its other Golds after E: it shows "In a block" instead of a time.
+// The seconds of a reported ticket's deadline. E, when the issuer gave it, wins over any other value:
+// a node that did not issue the ticket may still hold a deadline counted from the report's arrival.
+inline qint64 reportedTicketDeadline(const QJsonObject& lease){
+    if(lease.value("compute_deadline_source")=="issuer_hour"&&lease.value("deadline_clock")=="issuer_time")
+        if(const auto hour=lease.value("deadline_time").toInteger();hour>0)return hour;
+    auto seconds=lease.value("audit_deadline_time").toInteger();
+    if(seconds<=0)seconds=lease.value("report_deadline_time").toInteger();
+    return seconds;
+}
 inline QString ticketExpiryText(const QJsonObject& lease,const QTimeZone& zone=QTimeZone::systemTimeZone(),bool audited=false){
     if(!lease.contains("report_root"))return computeLeaseDeadlineText(lease,zone);
     if(lease.contains("settlement_height"))return "Settled";
     if(audited)return "Waiting for block";
     if(lease.value("ticket_in_block").toBool())return "In a block";
-    auto seconds=lease.value("audit_deadline_time").toInteger();
-    if(seconds<=0)seconds=lease.value("report_deadline_time").toInteger();
+    const auto seconds=reportedTicketDeadline(lease);
     if(seconds<=0)return "Unavailable";
     return QDateTime::fromSecsSinceEpoch(seconds,zone).toString("yyyy-MM-dd HH:mm");
 }

@@ -377,7 +377,7 @@ private:
                     field(computeLeaseDeadlineHeading(lease),ticketDeadlineDetailText(lease));
                     if(const auto reported=lease.value("reported_time").toInteger();reported>0)
                         field("Report received (local)",QDateTime::fromSecsSinceEpoch(reported,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm:ss"));
-                    if(const auto deadline=lease.value("audit_deadline_time").toInteger();deadline>0){
+                    if(const auto deadline=lease.contains("report_root")?reportedTicketDeadline(lease):0;deadline>0){
                         bool audited=lease.value("audited").toBool();
                         for(const auto& check:value.value("audits").toArray())if(check.toObject().value("request_id")==lease.value("request")&&check.toObject().value("audited").toBool())audited=true;
                         field("Report expires (local)",lease.contains("settlement_height")?QStringLiteral("Settled")

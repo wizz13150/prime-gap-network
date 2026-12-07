@@ -43,6 +43,13 @@ int main(int argc,char** argv){
     require(ticketDeadlineDetailText(inBlock,QTimeZone(3600))=="In a block");
     require(ticketDeadlineDetailText(reportedHour,QTimeZone(3600))==ticketExpiryText(reportedHour,QTimeZone(3600)));
     require(ticketExpiryText(inBlock,QTimeZone(3600),true)=="Waiting for block");
+    // A node that did not issue the ticket may still count an hour from the report's arrival (ticket 381:
+    // issued 03:34, reported 03:43, shown 04:43). The issuer's E wins over it.
+    auto lateRow=reportedHour;lateRow.insert("audit_deadline_time",1793520000+540);lateRow.insert("report_deadline_time",1793520000+540);
+    require(ticketExpiryText(lateRow,QTimeZone(3600))=="2026-11-01 09:00");
+    require(reportedTicketDeadline(lateRow)==1793520000);
+    auto noHour=lateRow;noHour.remove("compute_deadline_source");
+    require(ticketExpiryText(noHour,QTimeZone(3600))=="2026-11-01 09:09");
     inBlock.insert("settlement_height",90);require(ticketExpiryText(inBlock,QTimeZone(3600))=="Settled");
     for(const auto& invalid:QJsonArray{QJsonValue{},QJsonValue(true),QJsonValue("432"),QJsonValue(-1),QJsonValue(0),QJsonValue(1.5)})require(computeLeaseDeadlineText({{"deadline",invalid}})=="Unavailable");
     std::cout<<"PASS "<<checks<<" legacy/time deadline display checks: explicit clocks, local offsets, historical retention, absent/unknown/invalid fields never become zero or another clock\n";
