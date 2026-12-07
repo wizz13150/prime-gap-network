@@ -70,9 +70,9 @@ class ProgressCoalescingTests(unittest.TestCase):
         self.clock += 0.1
         self.assertFalse(self.store.accepted_progress(30, 3))
         before = len(self.events())
-        self.assertTrue(self.store.record_gap(self.first+1, self.first+1+self.store.original_floor, 'Native_verified'))
+        self.store.recovery_rewind(30, 3)
         tail = self.events()[before:]
-        self.assertEqual([event['type'] for event in tail], ['progress', 'gap'])
+        self.assertEqual([event['type'] for event in tail], ['progress', 'rewind'])
         self.assertEqual((tail[0]['positions'], tail[0]['tests']), (30, 3))
         self.assertEqual([event['sequence'] for event in self.events()], list(range(1, len(self.events())+1)))
 
@@ -117,6 +117,114 @@ class ProgressCoalescingTests(unittest.TestCase):
             self.assertGreaterEqual(forced.call_count, 1)
         self.assertEqual(target.read_bytes(), b'{"a":2}\n')
         self.assertEqual([p.name for p in self.folder.iterdir() if '.pending-' in p.name], [])
+
+    def gap(self, k):
+        lower = self.first+1+7*k
+        return lower, lower+self.store.original_floor
+
+    @classmethod
+    def without_sequences(cls, value):
+        """The projection names each find by its journal sequence; fewer progress events shift those numbers only."""
+        if isinstance(value, dict):
+            return {key: cls.without_sequences(item) for key, item in value.items()}
+        if isinstance(value, list):
+            if len(value) == 3 and isinstance(value[1], str) and isinstance(value[2], int):
+                return value[:2]
+            return [cls.without_sequences(item) for item in value]
+        return value
+
+    def minute_of_search(self, store):
+        """Twelve worker lines a second for a minute, one find a second; returns the index transactions used."""
+        transactions = []
+        many, one = store.gaps.apply_many, store.gaps.apply
+        store.gaps.apply_many = lambda records: (transactions.append(len(tuple(records))), many(records))[1]
+        for n in range(1, 12*60+1):
+            self.clock += 1/12
+            if n % 12 == 0:
+                self.assertTrue(store.record_gap(*self.gap(n//12), 'Native_verified'))
+            store.accepted_progress(n*10, n)
+        store.closed('PAUSED', 60.0, 0.0)
+        store.gaps.apply_many, store.gaps.apply = many, one
+        return transactions
+
+    def test_finds_are_committed_with_the_progress_point(self):
+        self.store.progress_coalesce_seconds = 5.0
+        before = len(self.events())
+        transactions = self.minute_of_search(self.store)
+        tail = self.events()[before:]
+        self.assertEqual(sum(event['type'] == 'gap' for event in tail), 60)
+        self.assertLessEqual(len(transactions), 2*13+2)  # each flush, then its metadata save
+        self.assertEqual([event['sequence'] for event in self.events()], list(range(1, len(self.events())+1)))
+        # A find is never behind a later progress point of another batch: within a batch, finds come first.
+        kinds = ''.join('g' if event['type'] == 'gap' else 'p' if event['type'] == 'progress' else '.' for event in tail)
+        self.assertNotIn('pg' * 2, kinds)
+        reopened = self.reopen()
+        self.assertEqual(len(reopened.gaps), 60)
+        self.assertEqual(reopened.gaps[self.gap(60)[0]], self.gap(60)[1])
+        self.assertEqual(reopened.meta['positions'], 7200)
+
+    def test_grouped_writing_gives_the_same_ticket_as_writing_every_line(self):
+        other = Path(self.tmp.name)/'reference'
+        reference = session.SessionStore.create(other, self.config, {'uuid': 'NO-DEVICE-QA'})
+        self.addCleanup(lambda: reference.close())
+        self.minute_of_search(reference)
+        self.clock = 1000.0
+        self.store.progress_coalesce_seconds = 5.0
+        self.minute_of_search(self.store)
+        self.assertLess(len(self.events()), 100)
+        self.assertEqual(dict(self.store.gaps.items()), dict(reference.gaps.items()))
+        self.assertEqual(self.without_sequences(self.store.gaps.projection.value),
+                         self.without_sequences(reference.gaps.projection.value))
+        self.assertEqual({k: self.store.meta[k] for k in ('positions', 'tests', 'state')},
+                         {k: reference.meta[k] for k in ('positions', 'tests', 'state')})
+        grouped = self.reopen()
+        self.assertEqual(dict(grouped.gaps.items()), dict(reference.gaps.items()))
+        self.assertEqual(self.without_sequences(grouped.gaps.projection.value),
+                         self.without_sequences(reference.gaps.projection.value))
+
+    def test_a_held_find_is_known_before_it_is_written(self):
+        self.store.progress_coalesce_seconds = 5.0
+        self.store.accepted_progress(10, 1)
+        self.clock += 0.1
+        before = len(self.events())
+        lower, upper = self.gap(1)
+        self.assertTrue(self.store.record_gap(lower, upper, 'Native_verified'))
+        self.assertEqual(len(self.events()), before)  # held, not written yet
+        self.assertFalse(self.store.record_gap(lower, upper, 'Native_verified'))
+        with self.assertRaises(ValueError):
+            self.store.record_gap(lower, upper+2, 'Native_verified')
+        self.store.closed('PAUSED', 1.0, 0.0)
+        self.assertEqual(self.kinds()[before:], ['gap', 'state'])
+        self.assertEqual(self.reopen().gaps[lower], upper)
+
+    def test_crash_loses_held_finds_and_their_progress_together(self):
+        self.store.progress_coalesce_seconds = 5.0
+        self.store.accepted_progress(10, 1)
+        self.clock += 0.1
+        self.assertTrue(self.store.record_gap(*self.gap(1), 'Native_verified'))
+        self.assertFalse(self.store.accepted_progress(20, 2))
+        # The process dies here: nothing flushes what is held.
+        self.store._pending_progress, self.store._held_gaps = None, {}
+        reopened = self.reopen()
+        self.assertEqual((reopened.meta['positions'], len(reopened.gaps)), (10, 0))
+        reopened.progress_coalesce_seconds = 5.0
+        self.assertTrue(reopened.record_gap(*self.gap(1), 'Native_verified'))  # found again on the way
+        reopened.accepted_progress(20, 2)
+        reopened.closed('PAUSED', 1.0, 0.0)
+        self.assertEqual((self.reopen().meta['positions'], len(self.store.gaps)), (20, 1))
+
+    def test_a_refused_write_keeps_what_is_held_for_the_next_one(self):
+        self.store.progress_coalesce_seconds = 5.0
+        self.store.accepted_progress(10, 1)
+        self.clock += 0.1
+        self.assertTrue(self.store.record_gap(*self.gap(1), 'Native_verified'))
+        self.assertFalse(self.store.accepted_progress(20, 2))
+        with patch.object(self.store.gaps, 'reserve_write', side_effect=RuntimeError('index busy')):
+            with self.assertRaises(RuntimeError):
+                self.store.flush_progress()
+        self.assertTrue(self.store.flush_progress())
+        self.assertEqual(self.kinds()[-2:], ['gap', 'progress'])
+        self.assertEqual((self.reopen().meta['positions'], len(self.store.gaps)), (20, 1))
 
 
 if __name__ == '__main__':

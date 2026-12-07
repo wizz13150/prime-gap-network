@@ -260,117 +260,131 @@ class GapIndex(MutableMapping):
         )
 
     def apply(self, event, offset):
+        self.apply_many(((event, offset),))
+
+    def apply_many(self, records):
+        # Consecutive journal records in one transaction: the session store
+        # commits the finds and the progress point it held together.
         self._assert_writer()
+        committed = self.projection.value
+        try:
+            with self.write_transaction():
+                for event, offset in records:
+                    self.projection.value = self._apply_in_transaction(event, offset)
+        except BaseException:
+            self.projection.value = committed
+            raise
+
+    def _apply_in_transaction(self, event, offset):
         kind = event["type"]
         next_projection = self.projection.value
-        with self.write_transaction():
-            if kind == "gap":
-                next_projection = self._insert_gap(
-                    int(event["lower"]), int(event["upper"]), event["sequence"]
-                )
-            elif kind == "exact_prefix":
-                from types import SimpleNamespace
-                from pgn_exact_prefix import validate_structure
-                from pgn_threshold_policy import at_position
+        if kind == "gap":
+            next_projection = self._insert_gap(
+                int(event["lower"]), int(event["upper"]), event["sequence"]
+            )
+        elif kind == "exact_prefix":
+            from types import SimpleNamespace
+            from pgn_exact_prefix import validate_structure
+            from pgn_threshold_policy import at_position
 
-                proof = event["certificate"]
-                pin = self.configuration["threshold_policy"]
-                start, end = int(proof["start"]), int(proof["end"])
-                if (
-                    self.meta("active_chunk") is not None
-                    or start != int(self.projection.value["prefix"])
-                    or end > self.projection.end
-                ):
-                    raise ValueError(
-                        "Exact prefix does not continue the committed frontier"
-                    )
-                segment = at_position(pin, start)
-                if end > int(segment["end"]):
-                    raise ValueError("Exact prefix crosses its pinned threshold")
-                piece = SimpleNamespace(
-                    start=start,
-                    end=end,
-                    minimum_gap=segment["effective_gap_min"],
-                    kind="exact_short_prefix",
-                    policy_sha256=pin["sha256"],
+            proof = event["certificate"]
+            pin = self.configuration["threshold_policy"]
+            start, end = int(proof["start"]), int(proof["end"])
+            if (
+                self.meta("active_chunk") is not None
+                or start != int(self.projection.value["prefix"])
+                or end > self.projection.end
+            ):
+                raise ValueError(
+                    "Exact prefix does not continue the committed frontier"
                 )
-                validate_structure(proof, piece)
-                if proof["owned_gap"]:
-                    low, high = map(int, proof["owned_gap"])
-                    self._insert_gap(low, high, event["sequence"])
-                next_projection = self.projection.move(end)
-                prior = self.meta("progress", {"positions": 0, "tests": 0})
-                self.put_meta(
-                    "progress",
-                    {"positions": end - self.projection.start, "tests": prior["tests"]},
-                )
-                self.put_meta("last_exact_prefix", proof)
-            elif kind in ("progress", "rewind"):
-                next_projection = self.projection.move(
-                    self.projection.start + event["positions"]
-                )
-                self.put_meta(
-                    "progress",
-                    {"positions": event["positions"], "tests": event["tests"]},
-                )
-            elif kind == "chunk_bind":
-                self.put_meta(
-                    "active_chunk",
-                    {
-                        "index": event["index"],
-                        "identity": event["identity"],
-                        "trusted_checkpoint": None,
-                        "instance": None,
-                    },
-                )
-            elif kind in ("instance_started", "checkpoint_trusted"):
-                current = self.meta("active_chunk")
-                if current is None:
-                    raise ValueError("Journal chunk transition has no bound chunk")
-                if kind == "instance_started":
-                    current["instance"] = event["instance"]
-                    self.put_meta("state", "RUNNING")
-                else:
-                    current["trusted_checkpoint"] = event["checkpoint"]
+            segment = at_position(pin, start)
+            if end > int(segment["end"]):
+                raise ValueError("Exact prefix crosses its pinned threshold")
+            piece = SimpleNamespace(
+                start=start,
+                end=end,
+                minimum_gap=segment["effective_gap_min"],
+                kind="exact_short_prefix",
+                policy_sha256=pin["sha256"],
+            )
+            validate_structure(proof, piece)
+            if proof["owned_gap"]:
+                low, high = map(int, proof["owned_gap"])
+                self._insert_gap(low, high, event["sequence"])
+            next_projection = self.projection.move(end)
+            prior = self.meta("progress", {"positions": 0, "tests": 0})
+            self.put_meta(
+                "progress",
+                {"positions": end - self.projection.start, "tests": prior["tests"]},
+            )
+            self.put_meta("last_exact_prefix", proof)
+        elif kind in ("progress", "rewind"):
+            next_projection = self.projection.move(
+                self.projection.start + event["positions"]
+            )
+            self.put_meta(
+                "progress",
+                {"positions": event["positions"], "tests": event["tests"]},
+            )
+        elif kind == "chunk_bind":
+            self.put_meta(
+                "active_chunk",
+                {
+                    "index": event["index"],
+                    "identity": event["identity"],
+                    "trusted_checkpoint": None,
+                    "instance": None,
+                },
+            )
+        elif kind in ("instance_started", "checkpoint_trusted"):
+            current = self.meta("active_chunk")
+            if current is None:
+                raise ValueError("Journal chunk transition has no bound chunk")
+            if kind == "instance_started":
+                current["instance"] = event["instance"]
+                self.put_meta("state", "RUNNING")
+            else:
+                current["trusted_checkpoint"] = event["checkpoint"]
+            self.put_meta("active_chunk", current)
+        elif kind == "worker_relocated":
+            current = self.meta("active_chunk")
+            current["identity"]["worker"] = event["worker"]
+            self.put_meta("active_chunk", current)
+        elif kind == "next_range":
+            self.put_meta("next_range", event["entry"])
+        elif kind == "prepared_replacement":
+            self.put_meta("prepared_replacement", event["plan"])
+        elif kind == "state":
+            self.put_meta("state", event["state"])
+            timing = {
+                "active_seconds": event["active_seconds"],
+                "paused_seconds": event["paused_seconds"],
+            }
+            if "timing_complete" in event:
+                timing["timing_complete"] = event["timing_complete"]
+            if event.get("rate_scope") is not None:
+                timing["rate_scope"] = event["rate_scope"]
+            self.put_meta("timing", timing)
+            current = self.meta("active_chunk")
+            if event.get("instance_closed") and current and current.get("instance"):
+                current["instance"]["closed"] = True
                 self.put_meta("active_chunk", current)
-            elif kind == "worker_relocated":
-                current = self.meta("active_chunk")
-                current["identity"]["worker"] = event["worker"]
+            if event.get("work_closed") and current and current.get("instance"):
+                current["instance"]["work_closed"] = True
                 self.put_meta("active_chunk", current)
-            elif kind == "next_range":
-                self.put_meta("next_range", event["entry"])
-            elif kind == "prepared_replacement":
-                self.put_meta("prepared_replacement", event["plan"])
-            elif kind == "state":
-                self.put_meta("state", event["state"])
-                timing = {
-                    "active_seconds": event["active_seconds"],
-                    "paused_seconds": event["paused_seconds"],
-                }
-                if "timing_complete" in event:
-                    timing["timing_complete"] = event["timing_complete"]
-                if event.get("rate_scope") is not None:
-                    timing["rate_scope"] = event["rate_scope"]
-                self.put_meta("timing", timing)
-                current = self.meta("active_chunk")
-                if event.get("instance_closed") and current and current.get("instance"):
-                    current["instance"]["closed"] = True
-                    self.put_meta("active_chunk", current)
-                if event.get("work_closed") and current and current.get("instance"):
-                    current["instance"]["work_closed"] = True
-                    self.put_meta("active_chunk", current)
-            elif kind == "chunk_closed":
-                chunk = event["chunk"]
-                self.db.execute(
-                    "INSERT OR REPLACE INTO chunks VALUES(?,?)",
-                    (chunk["index"], json.dumps(chunk)),
-                )
-                self.put_meta("active_chunk", None)
-                self.put_meta("completed_chunk_count", chunk["index"] + 1)
-            self.put_meta("journal_sequence", event["sequence"])
-            self.put_meta("journal_offset", offset)
-            self.put_meta("projection", next_projection)
-        self.projection.value = next_projection
+        elif kind == "chunk_closed":
+            chunk = event["chunk"]
+            self.db.execute(
+                "INSERT OR REPLACE INTO chunks VALUES(?,?)",
+                (chunk["index"], json.dumps(chunk)),
+            )
+            self.put_meta("active_chunk", None)
+            self.put_meta("completed_chunk_count", chunk["index"] + 1)
+        self.put_meta("journal_sequence", event["sequence"])
+        self.put_meta("journal_offset", offset)
+        self.put_meta("projection", next_projection)
+        return next_projection
 
     def __getitem__(self, key):
         row = self.db.execute("SELECT hi FROM gaps WHERE lo=?", (blob(key),)).fetchone()

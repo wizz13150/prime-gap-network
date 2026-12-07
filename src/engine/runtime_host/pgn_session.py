@@ -228,6 +228,7 @@ class SessionStore:
         self.cache_error = None
         self._index_recovery_required = False
         self._pending_progress = None
+        self._held_gaps = {}
         self._progress_persisted_at = float("-inf")
         self._writer_key = os.path.normcase(str(self.folder))
         self._configuration_hash = self.configuration_hash()
@@ -426,12 +427,27 @@ class SessionStore:
         if "sequence" in values or "type" in values:
             raise ValueError("Session journal identity is assigned by its writer")
         if kind != "progress":
-            # A held progress point always reaches the journal before any later event.
+            # Held finds and the held progress point always reach the journal before any later event.
             self.flush_progress()
-        event = {"sequence": self.sequence + 1, "type": kind, **values}
-        data = (json.dumps(event, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
-        if len(data) > MAX_JOURNAL_EVENT_BYTES:
-            raise ValueError("Oversized session journal record")
+        self._append_records(((kind, values),))
+
+    def _append_records(self, records):
+        # Consecutive events: one journal write, one forced flush, one index transaction.
+        if self._index_recovery_required:
+            raise SessionIndexRecoveryRequired(
+                "Session write/index interrupted; close and reopen for journal recovery"
+            )
+        events, lines = [], []
+        for kind, values in records:
+            if "sequence" in values or "type" in values:
+                raise ValueError("Session journal identity is assigned by its writer")
+            event = {"sequence": self.sequence + 1 + len(events), "type": kind, **values}
+            line = (json.dumps(event, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+            if len(line) > MAX_JOURNAL_EVENT_BYTES:
+                raise ValueError("Oversized session journal record")
+            events.append(event)
+            lines.append(line)
+        data = b"".join(lines)
         attempted_write = False
         try:
             self.gaps.reserve_write()
@@ -445,8 +461,15 @@ class SessionStore:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-                offset = stream.tell()
-            self.gaps.apply(event, offset)
+                offset = stream.tell() - len(data)
+            if len(events) == 1:
+                self.gaps.apply(events[0], offset + len(data))
+            else:
+                ends = []
+                for line in lines:
+                    offset += len(line)
+                    ends.append(offset)
+                self.gaps.apply_many(tuple(zip(events, ends)))
         except BaseException:
             # A complete record may already exist even when fsync or SQLite
             # failed. Reusing the old sequence could corrupt the journal.
@@ -454,7 +477,7 @@ class SessionStore:
             if attempted_write:
                 self._index_recovery_required = True
             raise
-        self.sequence += 1
+        self.sequence += len(events)
 
     @coordinator_only
     def record_gap(self, lower, upper, source):
@@ -463,12 +486,24 @@ class SessionStore:
         if not start <= lower < end or upper <= lower:
             raise ValueError("Journal gap lies outside lower-prime ownership")
         prior = self.gaps.get(lower)
+        if prior is None and lower in self._held_gaps:
+            prior = self._held_gaps[lower][0]
         if prior is not None:
             if prior != upper:
                 raise ValueError("Conflicting pair for a durable lower prime")
             return False
         if upper - lower < self.original_floor:
             return False
+        coalesce_seconds = self.progress_coalesce_seconds
+        if coalesce_seconds > 0:
+            # A find costs about ten index pages when written alone, and a ticket
+            # yields about one a second. It is held with the progress point and
+            # both are committed together (flush_progress), never one without
+            # the other: the durable progress is never ahead of a held find.
+            self._held_gaps[lower] = (upper, source)
+            if time.monotonic() - self._progress_persisted_at >= coalesce_seconds:
+                self.flush_progress()
+            return True
         self.append(
             "gap",
             lower=str(lower),
@@ -663,10 +698,13 @@ class SessionStore:
         if positions < self.meta["positions"] or tests < self.meta["tests"]:
             raise ValueError("Accepted session progress cannot retreat")
         coalesce_seconds = self.progress_coalesce_seconds
-        if coalesce_seconds > 0 and time.monotonic() - self._progress_persisted_at < coalesce_seconds:
+        if coalesce_seconds > 0:
             self.meta.update(positions=positions, tests=tests)
             self._pending_progress = (positions, tests)
-            return False
+            if time.monotonic() - self._progress_persisted_at < coalesce_seconds:
+                return False
+            self.save()
+            return True
         self._pending_progress = None
         self.append("progress", positions=positions, tests=tests)
         self.meta.update(positions=positions, tests=tests)
@@ -676,10 +714,28 @@ class SessionStore:
 
     @coordinator_only
     def flush_progress(self):
+        # Held finds first, then the held progress point, in one journal write
+        # and one index transaction. Returns whether anything was written.
+        gaps, self._held_gaps = self._held_gaps, {}
         pending, self._pending_progress = self._pending_progress, None
-        if pending is None:
+        records = [
+            ("gap", dict(lower=str(lower), upper=str(upper), source=source,
+                         emit_min_gap=self.original_floor))
+            for lower, (upper, source) in gaps.items()
+        ]
+        if pending is not None:
+            records.append(("progress", dict(positions=pending[0], tests=pending[1])))
+        if not records:
             return False
-        self.append("progress", positions=pending[0], tests=pending[1])
+        try:
+            self._append_records(records)
+        except BaseException:
+            if not self._index_recovery_required:
+                # Nothing reached the journal: keep holding, a later flush retries.
+                self._held_gaps = {**gaps, **self._held_gaps}
+                if self._pending_progress is None:
+                    self._pending_progress = pending
+            raise
         self._progress_persisted_at = time.monotonic()
         return True
 
