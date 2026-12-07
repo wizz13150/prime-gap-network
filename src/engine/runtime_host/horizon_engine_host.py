@@ -38,6 +38,10 @@ from horizon_engine_capabilities import NATIVE_SOURCE, IMAGES, qualified_workers
 ENGINE_HOST_VERSION = "2026.11.24.114"
 
 GAP = re.compile(r"\bGAP merit=([0-9.eE+\-]+) gap=(\d+) lower=(\d+) upper=(\d+)")
+# Durable search progress at most once per interval; any other journal event
+# or save writes the held point first. The display snapshot follows its own pace.
+PROGRESS_PERSIST_SECONDS = 5.0
+STATUS_FILE_SECONDS = 1.0
 COUNTERS = re.compile(r"\[pgn-counters\].*?\bpositions=(\d+)\b.*?\btests=(\d+)\b")
 
 
@@ -423,8 +427,18 @@ class EngineService:
                                              int(config["end"]) - int(config["start"]))
             if timing is not None:
                 payload["completed_search_timing"] = timing
+        # engine-status.json is a derived display snapshot. While searching it is
+        # refreshed once a second, without forcing the device; a phase change is
+        # written at once. The observer still receives every frame.
+        status_key = (str(store.folder), phase)
+        now = time.monotonic()
+        if phase == "SEARCHING" and status_key == getattr(self, "_status_key", None) and now - getattr(self, "_status_at", 0.0) < STATUS_FILE_SECONDS:
+            self.observer(payload)
+            return
         try:
-            atomic_bytes(store.folder / "engine-status.json", (json.dumps(payload) + "\n").encode())
+            atomic_bytes(store.folder / "engine-status.json", (json.dumps(payload) + "\n").encode(), durable=False)
+            # Only a written snapshot starts the pause: a refused one is retried at the next frame.
+            self._status_key, self._status_at = status_key, now
         except OSError as error:
             # Readers can briefly hold the previous Windows snapshot open.
             # The next frame refreshes this derived file. Checkpoints and
@@ -592,6 +606,9 @@ class EngineService:
                              native_pid=job.pid, search_seconds=active)
                 events = PublicationQueue(maxsize=64)
                 reader_stop = threading.Event()
+                # About twelve counter lines a second: keep the latest in memory and
+                # make one durable every few seconds (SSD wear, Dejan 7 Dec).
+                store.progress_coalesce_seconds = PROGRESS_PERSIST_SECONDS
 
                 def enqueue(value):
                     while not reader_stop.is_set():

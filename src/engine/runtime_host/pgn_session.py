@@ -115,7 +115,9 @@ def coordinator_only(method):
     return checked
 
 
-def atomic_bytes(path, data, *, replace=True):
+def atomic_bytes(path, data, *, replace=True, durable=True):
+    # durable=False is for derived display snapshots only: the rename still
+    # swaps a complete file, but nothing is forced to the device.
     path = state_path(path)
     with folder_lock(path.parent):
         temporary = path.with_name(
@@ -131,7 +133,8 @@ def atomic_bytes(path, data, *, replace=True):
             with temporary.open("xb") as stream:
                 stream.write(data)
                 stream.flush()
-                os.fsync(stream.fileno())
+                if durable:
+                    os.fsync(stream.fileno())
             for attempt in range(5):
                 try:
                     if replace:
@@ -146,7 +149,7 @@ def atomic_bytes(path, data, *, replace=True):
                     ):
                         raise
                     time.sleep(0.005 * (2**attempt))
-            if os.name != "nt":
+            if durable and os.name != "nt":
                 fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
                 try:
                     os.fsync(fd)
@@ -211,6 +214,9 @@ def file_hash(path):
 
 class SessionStore:
     SCHEMA = "PGN68_DURABLE_SESSION_V1"
+    # 0: every accepted progress point is durable at once. The search loop of
+    # the engine host raises it for its own store; see accepted_progress.
+    progress_coalesce_seconds = 0
 
     def __init__(self, folder, metadata):
         self.folder = state_path(folder)
@@ -221,6 +227,8 @@ class SessionStore:
         self._writer_thread = threading.get_ident()
         self.cache_error = None
         self._index_recovery_required = False
+        self._pending_progress = None
+        self._progress_persisted_at = float("-inf")
         self._writer_key = os.path.normcase(str(self.folder))
         self._configuration_hash = self.configuration_hash()
         config = metadata["configuration"]
@@ -322,6 +330,7 @@ class SessionStore:
             raise ValueError(
                 "Current session configuration is immutable; change Settings for a new session"
             )
+        self.flush_progress()
         self.meta["journal_sequence"] = self.sequence
         data = (json.dumps(self.meta, indent=2) + "\n").encode("utf-8")
         with folder_lock(self.folder):
@@ -416,6 +425,9 @@ class SessionStore:
             )
         if "sequence" in values or "type" in values:
             raise ValueError("Session journal identity is assigned by its writer")
+        if kind != "progress":
+            # A held progress point always reaches the journal before any later event.
+            self.flush_progress()
         event = {"sequence": self.sequence + 1, "type": kind, **values}
         data = (json.dumps(event, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
         if len(data) > MAX_JOURNAL_EVENT_BYTES:
@@ -641,11 +653,35 @@ class SessionStore:
 
     @coordinator_only
     def accepted_progress(self, positions, tests):
+        # progress_coalesce_seconds > 0: the native worker reports about twelve times a
+        # second and each durable point costs five forced writes (Dejan, 7 Dec:
+        # about 250 GB a day on an SSD). The latest point is then held in memory
+        # and written at most once per interval, and always before any other
+        # journal event or save. A crash loses at most that interval of search,
+        # exactly as if the worker had reported less often. Returns whether the
+        # point is durable now.
         if positions < self.meta["positions"] or tests < self.meta["tests"]:
             raise ValueError("Accepted session progress cannot retreat")
+        coalesce_seconds = self.progress_coalesce_seconds
+        if coalesce_seconds > 0 and time.monotonic() - self._progress_persisted_at < coalesce_seconds:
+            self.meta.update(positions=positions, tests=tests)
+            self._pending_progress = (positions, tests)
+            return False
+        self._pending_progress = None
         self.append("progress", positions=positions, tests=tests)
         self.meta.update(positions=positions, tests=tests)
         self.save()
+        self._progress_persisted_at = time.monotonic()
+        return True
+
+    @coordinator_only
+    def flush_progress(self):
+        pending, self._pending_progress = self._pending_progress, None
+        if pending is None:
+            return False
+        self.append("progress", positions=pending[0], tests=pending[1])
+        self._progress_persisted_at = time.monotonic()
+        return True
 
     @coordinator_only
     def recovery_rewind(self, positions, tests, unknown_wall=True):

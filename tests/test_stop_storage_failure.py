@@ -27,6 +27,7 @@ class StopStorageTests(unittest.TestCase):
                 engine.publish(store, "SEARCHING")
                 snapshot = json.loads((store.folder / "engine-status.json").read_bytes())
                 self.assertEqual(snapshot["positions"], "12")
+                engine._status_key = None  # the next due refresh of the display snapshot
                 with patch('horizon_engine_host.atomic_bytes', side_effect=OSError(errno.ENOSPC, 'full disk')):
                     with self.assertRaises(OSError):
                         engine.publish(store, "SEARCHING")
