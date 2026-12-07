@@ -3,6 +3,7 @@
 #include "app/horizon_c3_executor.h"
 #include "mining/network_controller_recovery.h"
 #include "mining/worker_control_arguments.h"
+#include "ui/gateway_exchange_window.h"
 #include "ui/mining_attention_status.h"
 #include <QDateTime>
 #include <QDir>
@@ -101,6 +102,12 @@ public:
                 }
                 const auto packet = QJsonDocument::fromJson(line).object();
                 if (packet.value(QStringLiteral("schema")) != QStringLiteral("PGN_LIGHT_WORKER_V1")) continue;
+                // A timed exchange with a full node is a measure, not a step of the miner.
+                if (packet.contains(QStringLiteral("gateway_exchange"))) {
+                    const auto exchange = pgn::ui::gatewayExchangeFrom(packet.value(QStringLiteral("gateway_exchange")).toObject());
+                    if (exchange && onGatewayExchange) onGatewayExchange(*exchange);
+                    continue;
+                }
                 if (m_recovery && packet.value(QStringLiteral("phase")) == QStringLiteral("computing"))
                     m_recovery->phase(QStringLiteral("Searching"), true);
                 if (onDiagnostic) onDiagnostic(QStringLiteral("packet"), packet);
@@ -232,6 +239,8 @@ public:
     std::function<void()> onMessage; // The summary changed without a packet.
     std::function<bool()> canReconnect;
     std::function<void(const QJsonObject&)> onObservation;
+    // Each exchange of the miner with a full node, timed where the miner waited for it.
+    std::function<void(const pgn::ui::GatewayExchange&)> onGatewayExchange;
     // Process events and packets for the history of the Diagnostics page.
     std::function<void(const QString&, const QJsonObject&)> onDiagnostic;
 

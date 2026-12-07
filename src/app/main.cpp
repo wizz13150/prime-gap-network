@@ -828,11 +828,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  auto* benchmark=pgn::ui::createBenchmarkView(root);tabs->addTab(benchmark,"Benchmark");
  // Removed inherited navigation does not erase the underlying PGN tools.
  // Persistent nonmodal dialogs preserve selections/history across closing.
+ QPointer<pgn::ui::HorizonRoleSelector> roleSelector;
  if(goldOnlyTestnet){
   roleNotice=new QLabel(shell);roleNotice->setTextFormat(Qt::PlainText);roleNotice->setWordWrap(true);
   roleNotice->setObjectName("pgn-startup-role-notice");
   roleNotice->setStyleSheet("QLabel{background:#101c21;color:#ffbd69;padding:6px 14px;}");
-  topBox->addWidget(new pgn::ui::HorizonRoleSelector(startupRole,
+  topBox->addWidget(roleSelector=new pgn::ui::HorizonRoleSelector(startupRole,
       [&window,roleTransition,closeOwned,&captureMiningUpdate,pendingUpdateResume](pgn::app::HorizonRole role){
        if(window.property("pgn_closing").toBool()||window.property("pgn_update_shutdown").toBool())return false;
        const auto epoch=window.property("pgn_worker_close_epoch").toULongLong();
@@ -844,6 +845,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        QTimer::singleShot(0,&window,closeOwned);
        return true;
       },roleNotice,top));
+  // A Light Miner's full node is the one Horizon reads; its waits are measured like the miner's own.
+  if(lightStatus)lightStatus->onExchange=[roleSelector](const pgn::ui::GatewayExchange& exchange){
+   if(roleSelector)roleSelector->recordGatewayExchange(exchange);
+  };
  }
  auto* portableProfile=goldOnlyTestnet?new pgn::app::PortableSocialProfile(
      installedGenesis,applicationDirectory,pgn::app::mutableDataRoot(root),&window):nullptr;
@@ -1887,6 +1892,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   const auto remoteMining=paired?paired->mining(installedGenesis):std::nullopt;
   auto* lightWorker=new pgn::app::HorizonLightWorker(&window,root,state,installedGenesis,miningToggle,testnetSummary,lightEnvironment,remoteMining);
   lightWorker->onDiagnostic=flightRecorder.minerHook(canvas);
+  lightWorker->onGatewayExchange=[roleSelector](const pgn::ui::GatewayExchange& exchange){
+   if(roleSelector)roleSelector->recordGatewayExchange(exchange);
+  };
   if(useLocalCore&&!paired){
    const auto directory=QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/gold-gateway");
    lightWorker->beforeLaunch=[&window,installedGenesis,directory](QProcessEnvironment& environment){

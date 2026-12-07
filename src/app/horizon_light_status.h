@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app/horizon_light_configuration.h"
+#include "ui/gateway_exchange_window.h"
 #include "wallet/ticket_atlas_snapshot.h"
 #include "wallet/network_metrics_snapshot.h"
 #include "wallet/public_work_merge.h"
@@ -84,6 +85,8 @@ public:
     }
     std::function<void(qint64,const QString&)> onHead;
     std::function<void(const QJsonObject&)> onMetrics;
+    // Every exchange with a node: the wait until its answer, or that it was refused or cut off.
+    std::function<void(const ui::GatewayExchange&)> onExchange;
 
     void readAuditBacklog(qint64 height, const QString& head, std::function<void(QJsonObject)> consume)
     {
@@ -517,6 +520,8 @@ private:
         url.setHost(endpoint.origin.host());
         url.setPort(endpoint.origin.port());
         request.setUrl(url);
+        QElapsedTimer waited;
+        waited.start();
         auto* reply = body.isEmpty() ? m_network.get(request) : m_network.post(request, body);
         const auto handshakePin = std::make_shared<std::optional<bool>>();
         connect(reply, &QNetworkReply::encrypted, this, [reply, pin = endpoint.pin, handshakePin] {
@@ -532,9 +537,13 @@ private:
         });
         connect(reply, &QNetworkReply::finished, this, [this, reply, index, limit, request, handshakePin,
                 pin = endpoint.pin, consume = std::move(consume), body = std::move(body), order, attempt,
-                exactWorkPeerUnavailable]() mutable {
+                exactWorkPeerUnavailable, waited, host = endpoint.origin.host()]() mutable {
             const bool pinned = handshakePin->has_value() ? **handshakePin : checkPin(*reply, pin).value_or(false);
             const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            // No HTTP answer (cut, timed out, unreachable) or "busy, try later" counts as refused.
+            if (onExchange)
+                onExchange({host, waited.elapsed() / 1000.0,
+                            status == 0 || status == 429 || status == 502 || status == 503 || status == 504});
             const bool healthy = pinned && validResponse(*reply, limit);
             const bool observesHead = reply->url().path() == "/v1/status";
             const auto observed = healthy && observesHead ? parseStatus(reply->peek(limit + 1)) : std::nullopt;

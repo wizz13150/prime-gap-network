@@ -1,5 +1,6 @@
 // Settings that Beta 61 to 63 no longer applied: Full Node peering, an existing
 // Core without a wallet, the startup mode switch and expired audit assignments.
+// Also the measured answers of the full node shown beside the mode switch.
 #include "app/horizon_gold_host_config.h"
 #include "ui/audit_slot_presentation.h"
 #include "ui/horizon_role_selector.h"
@@ -109,6 +110,27 @@ static void roleSwitch() {
     check(requests == 1, "confirming restarts in the other mode");
 }
 
+// Beside the switch: how the full node answered, measured here. Never an invented capacity.
+static void fullNodeAnswers() {
+    QWidget window;
+    QLabel notice;
+    pgn::ui::HorizonRoleSelector selector({pgn::app::HorizonRole::FullNode, {}},
+        [](pgn::app::HorizonRole) { return true; }, &notice, &window);
+    auto* label = selector.findChild<QLabel*>("pgn-startup-gateway-exchanges");
+    check(label && !selector.findChild<QLabel*>("pgn-startup-coordination-capacity"), "the coordination estimate is gone");
+    if (!label) return;
+    check(label->text() == "Full node · Not measured yet", "nothing is shown before an exchange");
+    check(!label->text().contains("Coordination"), "no coordination capacity");
+    selector.recordGatewayExchange({"node.example", 0.31, false});
+    check(label->text() == "Full node · answers in 0.3 s · 0 refused in 10 min", "a measured answer is shown");
+    check(label->toolTip().contains("node.example"), "the tooltip names the node");
+    selector.recordGatewayExchange({"node.example", 3.0, true});
+    check(label->text() == "Full node · answers in 0.3 s · 1 refused in 10 min", "a refusal is counted");
+    auto* hint = selector.findChild<QToolButton*>("pgn-startup-gateway-exchanges-hint");
+    check(hint && !hint->toolTip().contains("more full nodes") && !hint->toolTip().contains("can help"),
+          "the help no longer promises that another full node helps");
+}
+
 int main(int argc, char** argv) {
     QApplication application(argc, argv);
     QTemporaryDir folder;
@@ -116,6 +138,7 @@ int main(int argc, char** argv) {
     profile(QDir(folder.path()));
     auditSlot();
     roleSwitch();
+    fullNodeAnswers();
     std::cout << (failures ? "FAILED " : "PASS ") << failures << '\n';
     return failures != 0;
 }
