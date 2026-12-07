@@ -18,10 +18,13 @@
 #include <QJsonDocument>
 #include <QStandardPaths>
 #include <QUuid>
+#include <QSysInfo>
+#include "update/code_file_digest.h"
 #include "update/update_paths.h"
 #include "wallet/installed_core_binding.h"
 #include <chrono>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -44,6 +47,12 @@ struct ComponentVersionsDialogTest {
 };
 }
 int main(int argc,char** argv){
+ // A copy of this program named horizon-updater answers the signed version check.
+ if(argc==1&&QFileInfo(QString::fromLocal8Bit(argv[0])).completeBaseName()=="horizon-updater"){
+  const std::string request{std::istreambuf_iterator<char>(std::cin),std::istreambuf_iterator<char>()};
+  std::cout<<R"({"schema":"PGN_AUTHENTICATED_COMPONENT_VIEW_V1","publisher_authenticated":true,"components":[{"id":"ui","version":"9.9"}]})"<<std::flush;
+  return request.find("\"check\"")==std::string::npos?2:0;
+ }
  // The slow helper of the background-download check: no output, no result.
  if(qEnvironmentVariableIsSet("PGN_DIALOG_TEST_SLOW_HELPER")){std::this_thread::sleep_for(std::chrono::seconds(20));return 1;}
  // This program also plays the detached installer. It ends without writing a
@@ -288,6 +297,47 @@ int main(int argc,char** argv){
   check(waitUntil([&]{return !waitingPoll->isActive();},6000));
   check(quietClock.elapsed()>=1200&&waitingStatus->text().startsWith("The installer did not report a result in time."));
   QFile release(quietSession+"/finish");check(release.open(QIODevice::WriteOnly));release.close();
+ }
+ {
+  // The first version check verifies the update helper on a worker thread:
+  // the dialog answers at once, and no helper byte is hashed on the UI thread.
+  QTemporaryDir package;check(package.isValid());
+  check(QDir().mkpath(package.filePath("UpdateRuntime")));
+  const QString helperName=QSysInfo::kernelType()=="winnt"?"horizon-updater.exe":"horizon-updater";
+  const auto helper=package.filePath("UpdateRuntime/"+helperName);
+  check(QFile::copy(app.applicationFilePath(),helper));
+  QFile helperFile(helper);check(helperFile.open(QIODevice::ReadOnly));
+  const auto helperSha=QString::fromLatin1(QCryptographicHash::hash(helperFile.readAll(),QCryptographicHash::Sha256).toHex());
+  helperFile.close();
+  QFile descriptor(package.filePath("UpdateRuntime/deployment.json"));check(descriptor.open(QIODevice::WriteOnly));
+  check(descriptor.write(QJsonDocument(QJsonObject{{"schema","PGN_UPDATE_DEPLOYMENT_V1"},{"network","testnet"},
+      {"genesis_hash",QString(64,'4')},{"helper","UpdateRuntime/"+helperName},{"sha256",helperSha}}).toJson())>0);
+  descriptor.close();
+  auto online=context;online.manifestPath=package.filePath("components.json");
+  pgn::ui::ComponentVersionsDialog checking(online);checking.show();
+  QJsonObject catalogue;checking.onPublishedCatalog=[&](const QJsonObject& value){catalogue=value;};
+  auto& digests=pgn::update::codeFileDigestStatistics();
+  const auto uiBytesBefore=digests.uiThreadBytes.load(),hashedBefore=digests.hashedBytes.load();
+  checking.refreshPublished();
+  auto* checkingStatus=checking.findChild<QLabel*>("pgn-components-status");
+  check(catalogue.isEmpty()&&checkingStatus->text()=="Checking the update helper…");
+  check(!checking.findChild<QPushButton*>("pgn-components-check")->isEnabled());
+  QElapsedTimer waitClock;waitClock.start();
+  while(catalogue.isEmpty()&&waitClock.elapsed()<20000){QEventLoop step;QTimer::singleShot(30,&step,&QEventLoop::quit);step.exec();}
+  check(catalogue.value("publisher_authenticated").toBool()&&catalogue.value("schema")=="PGN_AUTHENTICATED_COMPONENT_VIEW_V1");
+  check(digests.hashedBytes.load()-hashedBefore>=QFileInfo(helper).size());
+  check(digests.uiThreadBytes.load()==uiBytesBefore);
+  // A changed helper is refused, as before; only the thread doing the work moved.
+  auto tampered=online;
+  QFile changed(helper);check(changed.open(QIODevice::Append));check(changed.write("x",1)==1);changed.close();
+  pgn::ui::ComponentVersionsDialog refused(tampered);refused.show();
+  QJsonObject refusedCatalogue;refused.onPublishedCatalog=[&](const QJsonObject& value){refusedCatalogue=value;};
+  QString failure;refused.onPublishedFailure=[&](const QString& error){failure=error;};
+  refused.refreshPublished();
+  waitClock.restart();
+  while(failure.isEmpty()&&waitClock.elapsed()<20000){QEventLoop step;QTimer::singleShot(30,&step,&QEventLoop::quit);step.exec();}
+  check(failure=="Update helper fingerprint differs"&&refusedCatalogue.isEmpty());
+  check(refused.findChild<QPushButton*>("pgn-components-check")->isEnabled());
  }
 #ifdef Q_OS_WIN
  {

@@ -1,4 +1,5 @@
 #include "update/component_update_service.h"
+#include "update/code_file_digest.h"
 #include "update/update_paths.h"
 #include <QCryptographicHash>
 #include <QCoreApplication>
@@ -201,10 +202,12 @@ ComponentUpdateDeployment componentUpdateDeployment(const QString& applicationDi
     require(config.value("helper")==helperName,"Unexpected update helper path");
     const auto helper=QFileInfo(root+"/"+config.value("helper").toString()).canonicalFilePath();
     require(helper.startsWith(root+"/",Qt::CaseInsensitive),"Update helper is outside its deployment");
-    QFile file(helper);
-    require(file.open(QIODevice::ReadOnly)&&file.size()>0&&file.size()<=64*1024*1024,"Update helper is unavailable");
-    QCryptographicHash digest(QCryptographicHash::Sha256);
-    require(digest.addData(&file)&&QString::fromLatin1(digest.result().toHex())==config.value("sha256").toString(),"Update helper fingerprint differs");
+    // Reads up to 64 MiB: callers run this on a worker thread.
+    constexpr qint64 HelperLimit=64*1024*1024;
+    const QFileInfo helperFile(helper);
+    require(helperFile.isFile()&&helperFile.isReadable()&&helperFile.size()>0&&helperFile.size()<=HelperLimit,"Update helper is unavailable");
+    const auto digest=codeFileSha256(helper,HelperLimit);
+    require(digest&&QString::fromLatin1(digest->toHex())==config.value("sha256").toString(),"Update helper fingerprint differs");
     return {helper,config};
 }
 

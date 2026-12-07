@@ -369,13 +369,16 @@ void ComponentVersionsDialog::restorePrevious(){
   box.addButton(QMessageBox::Cancel);box.setDefaultButton(QMessageBox::Cancel);box.exec();
   confirmed=box.clickedButton()==restore;
  }
- if(!confirmed||!ensureService())return;
- try{
-  preparedRequest_=request("rollback",{});
-  preparedRequest_.insert("activation",pgn::update::currentUpdateActivation(context_.applicationRoot,context_.mutableDataRoot));
- }catch(const std::exception& error){preparedRequest_={};setStatus(QString::fromUtf8(error.what()));return;}
- install_->hide();prepare_->show();
- installPrepared();
+ if(!confirmed)return;
+ withUpdateService([this]{
+  if(busy_||localBusy_||installStarted_||updateRestartRequired()||!previousVersion_)return;
+  try{
+   preparedRequest_=request("rollback",{});
+   preparedRequest_.insert("activation",pgn::update::currentUpdateActivation(context_.applicationRoot,context_.mutableDataRoot));
+  }catch(const std::exception& error){preparedRequest_={};setStatus(QString::fromUtf8(error.what()));return;}
+  install_->hide();prepare_->show();
+  installPrepared();
+ });
 }
 void ComponentVersionsDialog::refreshLocal(){
  if(localBusy_||busy_||installStarted_||closing_)return;
@@ -419,11 +422,37 @@ void ComponentVersionsDialog::updateRows(){
  prepare_->setEnabled(!busy_&&!updateRestartRequired()&&!selected().isEmpty());
 }
 QJsonObject ComponentVersionsDialog::request(const QString& action,const QStringList& selected)const{return pgn::update::componentUpdateRequest(deployment_,localSnapshot_,QFileInfo(context_.manifestPath).absolutePath(),context_.mutableDataRoot,action,selected);}
-bool ComponentVersionsDialog::ensureService(){
- if(service_)return true;
- try{
-  deployment_=pgn::update::componentUpdateDeployment(QFileInfo(context_.manifestPath).absolutePath(),context_.testnet);
-  if(!context_.genesisHash.isEmpty()&&context_.genesisHash!=deployment_.context.value("genesis_hash").toString())throw std::runtime_error("Update repository belongs to another Core epoch.");
+void ComponentVersionsDialog::withUpdateService(std::function<void()> next){
+ if(service_){next();return;}
+ serviceWaiters_.push_back(std::move(next));
+ if(serviceWatcher_)return; // A verification is already running; it serves this request too.
+ // The same preparation as the footer strip's background check: the update
+ // deployment is read and its helper hashed on a worker thread.
+ const auto previousStatus=status_->text();
+ setBusy(true);cancel_->hide();setStatus("Checking the update helper…");
+ auto* watcher=new QFutureWatcher<PreparedDeployment>(this);serviceWatcher_=watcher;
+ connect(watcher,&QFutureWatcher<PreparedDeployment>::finished,this,[this,watcher,previousStatus]{
+  auto prepared=watcher->result();watcher->deleteLater();serviceWatcher_=nullptr;
+  auto waiters=std::move(serviceWaiters_);serviceWaiters_.clear();
+  if(closing_)return;
+  // The wallet profile may have changed meanwhile: compare with the current Core epoch.
+  if(prepared.error.isEmpty()&&!context_.genesisHash.isEmpty()&&context_.genesisHash!=prepared.deployment.context.value("genesis_hash").toString())
+   prepared.error="Update repository belongs to another Core epoch.";
+  if(!prepared.error.isEmpty()){presentUpdateFailure(prepared.error);return;}
+  setBusy(false);setStatus(previousStatus);
+  if(!service_)createService(std::move(prepared.deployment));
+  const QPointer<ComponentVersionsDialog> alive(this);
+  for(auto& next:waiters){if(!alive||closing_)return;next();}
+ });
+ watcher->setFuture(QtConcurrent::run([root=QFileInfo(context_.manifestPath).absolutePath(),testnet=context_.testnet]{
+  PreparedDeployment prepared;
+  try{prepared.deployment=pgn::update::componentUpdateDeployment(root,testnet);}
+  catch(const std::exception& error){prepared.error=QString::fromUtf8(error.what());}
+  return prepared;
+ }));
+}
+void ComponentVersionsDialog::createService(pgn::update::ComponentUpdateDeployment deployment){
+  deployment_=std::move(deployment);
   service_=new pgn::update::ComponentUpdateService(deployment_,this);service_->onStatus=[this](const QString& text){setStatus(text);};
   service_->onProgress=[this](const QJsonObject& value){presentProgress(value);};
   // A download kept in the background shows its outcome when it ends.
@@ -440,8 +469,7 @@ bool ComponentVersionsDialog::ensureService(){
      preparedRequest_.insert("prepared",QJsonObject{{"cohort",candidate.value("cohort")},{"inventory_sha256",candidate.value("inventory_sha256")},{"sequence",candidate.value("sequence")}});
     prepare_->hide();install_->show();install_->setEnabled(true);setStatus("Download verified. Restart when you are ready; mining will pause during installation. Wallets and results keep their current folders.");}
    catch(const std::exception& error){preparedRequest_={};setStatus(QString::fromUtf8(error.what()));}
-  }};return true;
- }catch(const std::exception& error){presentUpdateFailure(QString::fromUtf8(error.what()));return false;}
+  }};
 }
 void ComponentVersionsDialog::presentUpdateFailure(const QString& detail){
  publishedFresh_=false;setBusy(false);updateRows();
@@ -451,7 +479,7 @@ void ComponentVersionsDialog::presentUpdateFailure(const QString& detail){
  status_->setToolTip(message);
  if(onPublishedFailure)onPublishedFailure(message);updateRecovery();
 }
-void ComponentVersionsDialog::refreshPublished(){if(localBusy_||busy_||installStarted_||updateRestartRequired()||!ensureService())return;publishedFresh_=false;preparedRequest_={};install_->hide();prepare_->show();setBusy(true);updateRows();if(!service_->start(request("check",ids)))setBusy(false);}
+void ComponentVersionsDialog::refreshPublished(){if(localBusy_||busy_||installStarted_||updateRestartRequired())return;if(!service_){withUpdateService([this]{refreshPublished();});return;}publishedFresh_=false;preparedRequest_={};install_->hide();prepare_->show();setBusy(true);updateRows();if(!service_->start(request("check",ids)))setBusy(false);}
 void ComponentVersionsDialog::presentPublished(const QJsonObject& value,const QString& status){
  if(value.value("schema")!="PGN_AUTHENTICATED_COMPONENT_VIEW_V1"||!value.value("publisher_authenticated").toBool()){presentUpdateFailure("Available component versions could not be authenticated.");return;}
  setBusy(false);published_=value;publishedFresh_=true;if(!published_.contains("checked_at_utc"))published_.insert("checked_at_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODate));if(onPublishedCatalog)onPublishedCatalog(published_);updateRows();
@@ -468,13 +496,14 @@ void ComponentVersionsDialog::presentPublished(const QJsonObject& value,const QS
 }
 void ComponentVersionsDialog::prepareSelected(){
  if(busy_||installStarted_||updateRestartRequired())return;
+ if(!recoveryNeeded_&&(localBusy_||!publishedFresh_||selected().isEmpty()))return;
+ // The first time, verify the update helper off the UI thread, then check everything again.
+ if(!service_){withUpdateService([this]{prepareSelected();});return;}
  if(recoveryNeeded_){
-  if(!ensureService())return;
   preparedRequest_=request("recover",{});
   installPrepared();
   return;
  }
- if(localBusy_||!publishedFresh_||selected().isEmpty()||!ensureService())return;
  const auto set=selected();
 #ifdef Q_OS_WIN
  setBusy(true);startPreparation(set);return;
