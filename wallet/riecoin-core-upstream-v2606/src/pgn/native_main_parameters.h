@@ -4,6 +4,7 @@
 #include <pgn/approved_currency.h>
 #include <pgn/candidate_block_bootstrap.h>
 #include <pgn/chain_monetary_policy.h>
+#include <pgn/first_contact_seeds.h>
 #include <pgn/native_retarget_policy.h>
 #include <array>
 #include <set>
@@ -93,6 +94,8 @@ inline std::unique_ptr<const CChainParams> CreateNativeParameters(const NativeMa
             pchMessageStart=d.magic;nDefaultPort=d.peer_port;nPruneAfterHeight=100000;
             m_assumed_blockchain_size=0;m_assumed_chain_state_size=0;
             vSeeds.clear();vFixedSeeds.clear();m_assumeutxo_data.clear();
+            // First-contact addresses tried when the address book is empty (pgn/first_contact_seeds.h).
+            if(chain_type==ChainType::TESTNET)vFixedSeeds=PgnTestnetFirstContactSeeds();
             base58Prefixes[EXT_PUBLIC_KEY]=d.hd_versions[0];base58Prefixes[EXT_SECRET_KEY]=d.hd_versions[1];
             bech32_hrp=d.addresses.hrp;fDefaultConsistencyChecks=false;m_is_mockable_chain=false;
             checkpointData={{},{},0};chainTxData={genesis.nTime,1,0.0};

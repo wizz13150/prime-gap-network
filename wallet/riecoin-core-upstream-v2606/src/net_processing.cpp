@@ -157,6 +157,17 @@ static const unsigned int NODE_NETWORK_LIMITED_MIN_BLOCKS = 288;
 static const unsigned int NODE_NETWORK_LIMITED_ALLOW_CONN_BLOCKS = 144;
 /** Average delay between local address broadcasts */
 static constexpr auto AVG_LOCAL_ADDRESS_BROADCAST_INTERVAL{24h};
+/** PGN neighbourhood rules. They are the same for every PGN node and never touch
+ *  consensus: they only help a young network of a few dozen nodes find itself.
+ *  Average delay between local address broadcasts on a PGN network. */
+static constexpr auto PGN_AVG_LOCAL_ADDRESS_BROADCAST_INTERVAL{1h};
+/** A PGN node with fewer outbound address-relaying peers than this keeps asking them for addresses. */
+static constexpr int PGN_GETADDR_REPEAT_BELOW_OUTBOUND{4};
+/** It asks each of them again every 8 to 12 minutes (10 minutes with jitter). */
+static constexpr auto PGN_GETADDR_REPEAT_MIN{8min};
+static constexpr auto PGN_GETADDR_REPEAT_JITTER{4min};
+/** A PGN node answers a repeated getaddr on the same connection at most once per 5 minutes. */
+static constexpr auto PGN_GETADDR_ANSWER_MIN_INTERVAL{5min};
 /** Average delay between peer address broadcasts */
 static constexpr auto AVG_ADDRESS_BROADCAST_INTERVAL{30s};
 /** Delay between rotating the peers we relay a particular address to */
@@ -393,6 +404,10 @@ struct Peer {
     std::atomic_bool m_wants_addrv2{false};
     /** Whether this peer has already sent us a getaddr message. */
     bool m_getaddr_recvd GUARDED_BY(NetEventsInterface::g_msgproc_mutex){false};
+    /** PGN: when we last answered a getaddr from this peer. */
+    std::chrono::microseconds m_last_getaddr_answer GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0};
+    /** PGN: when to consider asking this outbound peer for addresses again (0 = not planned yet). */
+    std::chrono::microseconds m_next_getaddr_repeat GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0};
     /** Number of addresses that can be processed from this peer. Start at 1 to
      *  permit self-announcement. */
     double m_addr_token_bucket GUARDED_BY(NetEventsInterface::g_msgproc_mutex){1.0};
@@ -737,6 +752,12 @@ private:
 
     /** Send `addr` messages on a regular schedule. */
     void MaybeSendAddr(CNode& node, Peer& peer, std::chrono::microseconds current_time) EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
+
+    /** PGN: true on a PGN network, where the neighbourhood rules above apply. */
+    bool PgnNeighbourhoodRules() const { return m_chainparams.GetConsensus().pgn_native_proof.has_value(); }
+
+    /** PGN: ask an outbound peer for addresses again while we have few outbound peers. */
+    void MaybeRepeatGetAddr(CNode& node, Peer& peer, std::chrono::microseconds current_time) EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
 
     /** Send a single `sendheaders` message, after we have completed headers sync with a peer. */
     void MaybeSendSendHeaders(CNode& node, Peer& peer) EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
@@ -4762,18 +4783,27 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
 
         // Only send one GetAddr response per connection to reduce resource waste
         // and discourage addr stamping of INV announcements.
-        if (peer.m_getaddr_recvd) {
+        // PGN neighbourhood rule: a node with few peers asks again every ~10 minutes
+        // (MaybeRepeatGetAddr), so answer again, but at most once per 5 minutes.
+        const auto getaddr_time{GetTime<std::chrono::microseconds>()};
+        if (peer.m_getaddr_recvd &&
+            (!PgnNeighbourhoodRules() || getaddr_time < peer.m_last_getaddr_answer + PGN_GETADDR_ANSWER_MIN_INTERVAL)) {
             LogDebug(BCLog::NET, "Ignoring repeated \"getaddr\". peer=%d\n", pfrom.GetId());
             return;
         }
         peer.m_getaddr_recvd = true;
+        peer.m_last_getaddr_answer = getaddr_time;
 
+        // PGN neighbourhood rule: a PGN address book holds a few dozen nodes, and 23% of
+        // 4 addresses rounds down to none: the bench of plan 81 (section 11) measured an
+        // empty answer. Send the whole book instead (still at most MAX_ADDR_TO_SEND).
+        const size_t max_pct{PgnNeighbourhoodRules() ? 0 : MAX_PCT_ADDR_TO_SEND};
         peer.m_addrs_to_send.clear();
         std::vector<CAddress> vAddr;
         if (pfrom.HasPermission(NetPermissionFlags::Addr)) {
-            vAddr = m_connman.GetAddressesUnsafe(MAX_ADDR_TO_SEND, MAX_PCT_ADDR_TO_SEND, /*network=*/std::nullopt);
+            vAddr = m_connman.GetAddressesUnsafe(MAX_ADDR_TO_SEND, max_pct, /*network=*/std::nullopt);
         } else {
-            vAddr = m_connman.GetAddresses(pfrom, MAX_ADDR_TO_SEND, MAX_PCT_ADDR_TO_SEND);
+            vAddr = m_connman.GetAddresses(pfrom, MAX_ADDR_TO_SEND, max_pct);
         }
         for (const CAddress &addr : vAddr) {
             PushAddress(peer, addr);
@@ -5349,7 +5379,9 @@ void PeerManagerImpl::MaybeSendAddr(CNode& node, Peer& peer, std::chrono::micros
                 PushAddress(peer, local_addr);
             }
         }
-        peer.m_next_local_addr_send = current_time + m_rng.rand_exp_duration(AVG_LOCAL_ADDRESS_BROADCAST_INTERVAL);
+        // PGN neighbourhood rule: on a young network, announce ourselves about once an hour, not once a day.
+        peer.m_next_local_addr_send = current_time + m_rng.rand_exp_duration(
+            PgnNeighbourhoodRules() ? PGN_AVG_LOCAL_ADDRESS_BROADCAST_INTERVAL : AVG_LOCAL_ADDRESS_BROADCAST_INTERVAL);
     }
 
     // We sent an `addr` message to this peer recently. Nothing more to do.
@@ -5387,6 +5419,37 @@ void PeerManagerImpl::MaybeSendAddr(CNode& node, Peer& peer, std::chrono::micros
     if (peer.m_addrs_to_send.capacity() > 40) {
         peer.m_addrs_to_send.shrink_to_fit();
     }
+}
+
+void PeerManagerImpl::MaybeRepeatGetAddr(CNode& node, Peer& peer, std::chrono::microseconds current_time)
+{
+    // PGN neighbourhood rule. Upstream asks each outbound peer for addresses once, right
+    // after connecting. A node behind a closed box (nobody can connect to it) then never
+    // learns the nodes that its first contact did not know yet, and stays with that one
+    // peer forever (measured on the bench of plan 81, section 11). So, while we have fewer
+    // than 4 outbound peers that relay addresses, ask each of them again every ~10 minutes.
+    if (!PgnNeighbourhoodRules() || !node.IsManualOrFullOutboundConn() || !peer.m_addr_relay_enabled) return;
+    const auto next_repeat{current_time + PGN_GETADDR_REPEAT_MIN +
+                           m_rng.randrange<std::chrono::microseconds>(PGN_GETADDR_REPEAT_JITTER)};
+    if (peer.m_next_getaddr_repeat == 0us) { // The first getaddr went out with the handshake.
+        peer.m_next_getaddr_repeat = next_repeat;
+        return;
+    }
+    if (current_time < peer.m_next_getaddr_repeat) return;
+    peer.m_next_getaddr_repeat = next_repeat;
+
+    int outbound_relay_peers{0};
+    m_connman.ForEachNode([&outbound_relay_peers](const CNode* other) {
+        if (other->IsManualOrFullOutboundConn()) ++outbound_relay_peers;
+    });
+    if (outbound_relay_peers >= PGN_GETADDR_REPEAT_BELOW_OUTBOUND) return; // We know enough of the network.
+
+    LogDebug(BCLog::NET, "Asking again for addresses (%d outbound peers), peer=%d\n", outbound_relay_peers, node.GetId());
+    MakeAndPushMessage(node, NetMsgType::GETADDR);
+    peer.m_getaddr_sent = true;
+    // Room to process the answer, as for the first getaddr, without piling up credit
+    // when a peer does not answer.
+    peer.m_addr_token_bucket = std::max<double>(peer.m_addr_token_bucket, MAX_ADDR_TO_SEND);
 }
 
 void PeerManagerImpl::MaybeSendSendHeaders(CNode& node, Peer& peer)
@@ -5705,6 +5768,8 @@ bool PeerManagerImpl::SendMessages(CNode& node)
     if (node.fDisconnect) return true;
 
     MaybeSendAddr(node, peer, current_time);
+
+    MaybeRepeatGetAddr(node, peer, current_time);
 
     MaybeSendSendHeaders(node, peer);
 
