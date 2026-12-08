@@ -227,6 +227,41 @@ class SelfReservationTest(unittest.TestCase):
             SelfReservation.from_wire(dict(held.wire(), range="-1"))
         self.assertEqual(SelfReservation.from_wire(held.wire()), held)
 
+    def test_concurrent_receptions_judge_in_the_write_transaction(self):
+        # Two pieces of one owner on two ranges, received at once (two relay threads, or two processes on the
+        # same file): each is valid alone, only one may be kept. Both pass the signature check together, then
+        # race to judge and write.
+        from threading import Barrier, Thread
+        for shared_file in (True, False):
+            first = self.store()
+            second = first if shared_file else SelfReservations(first.path, CHAIN, fake_verify,
+                                                                rules=SELF_RESERVATION_RULES, clock=lambda: NOW)
+            together = Barrier(2)
+
+            def verify(actor, signature, challenge):
+                together.wait(timeout=10)
+                return fake_verify(actor, signature, challenge)
+
+            first.verify = second.verify = verify
+            pieces = [piece(OWNER_ONE, 3000, NOW + HOUR, "0a" * 16), piece(OWNER_ONE, 3001, NOW + HOUR, "0b" * 16)]
+            verdicts = [None, None]
+
+            def receive(index, store):
+                verdicts[index] = store.receive(pieces[index], NOW)
+
+            threads = [Thread(target=receive, args=(0, first)), Thread(target=receive, args=(1, second))]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=30)
+            self.assertEqual(sorted(verdicts, key=repr), [False, True], f"one kept, one refused ({shared_file=})")
+            import sqlite3
+            from contextlib import closing
+            with closing(sqlite3.connect(first.path)) as db:
+                kept = [p for p in first._rows(db, NOW) if p.owner == OWNER_ONE]
+            self.assertEqual(len(kept), 1, "only one piece of the owner is stored")
+            self.assertEqual(kept[0], pieces[verdicts.index(True)])
+
     def test_draw_is_equal_chance_and_skips_others(self):
         store = self.store(rng=random.Random(81))
         window = list(range(2000, 2400))

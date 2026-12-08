@@ -170,6 +170,14 @@ class SelfReservations:
         open_ranges: the chain window at the head. A known piece whose range left it was spent by a
         Gold claim, so it no longer holds its owner's one live range."""
         now = self._now(now)
+        verdict = self._judge_piece(piece, now)
+        if verdict is not True:
+            return verdict
+        with closing(sqlite3.connect(self.path)) as db:
+            return self._judge_known(piece, self._rows(db, now), now, open_ranges)
+
+    def _judge_piece(self, piece, now):
+        """The checks that need no stored piece (the signature is a Core call: kept out of any transaction)."""
         if type(piece) is not SelfReservation or piece.genesis != self.genesis:
             return False
         if piece.deadline <= now:
@@ -178,8 +186,10 @@ class SelfReservations:
             return False
         if not self.verify(piece.owner, piece.signature, piece.challenge()):
             return False
-        with closing(sqlite3.connect(self.path)) as db:
-            known = self._rows(db, now)
+        return True
+
+    def _judge_known(self, piece, known, now, open_ranges):
+        """The verdict against the stored live pieces (read in the caller's transaction)."""
         if any(other == piece for other in known):
             return STALE
         if open_ranges is not None:
@@ -200,21 +210,35 @@ class SelfReservations:
     def receive(self, piece, now=None, *, open_ranges=None):
         """Keep a received piece when judge says True; returns the verdict."""
         now = self._now(now)
-        verdict = self.judge(piece, now, open_ranges=open_ranges)
-        if verdict is True:
-            with closing(sqlite3.connect(self.path)) as db, db:
-                if open_ranges is not None:
-                    # The owner's spent tickets (their range left the window) give way to this one.
-                    for number, in db.execute("SELECT DISTINCT range FROM self_reservations WHERE genesis=? AND owner=?",
-                                              (self.genesis, piece.owner)).fetchall():
-                        if int(number) not in open_ranges:
-                            db.execute("DELETE FROM self_reservations WHERE genesis=? AND owner=? AND range=?",
-                                       (self.genesis, piece.owner, number))
-                db.execute("""INSERT OR IGNORE INTO self_reservations
-                    (genesis,owner,range,request,deadline,generation,signature,received,local)
-                    VALUES (?,?,?,?,?,?,?,?,0)""", (piece.genesis, piece.owner, str(piece.range), piece.request,
-                                                     piece.deadline, piece.generation, piece.signature, now))
+        verdict = self._judge_piece(piece, now)
+        if verdict is not True:
+            return verdict
+        # Judgement and write in one write transaction (BEGIN IMMEDIATE): two concurrent receptions, in this
+        # process or another, never both judge against the same stored pieces before either writes.
+        with closing(sqlite3.connect(self.path, timeout=30, isolation_level=None)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                verdict = self._judge_known(piece, self._rows(db, now), now, open_ranges)
+                if verdict is True:
+                    self._keep(db, piece, now, open_ranges)
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
         return verdict
+
+    def _keep(self, db, piece, now, open_ranges):
+        """Keep a judged piece; the owner's spent tickets (their range left the window) give way to it."""
+        if open_ranges is not None:
+            for number, in db.execute("SELECT DISTINCT range FROM self_reservations WHERE genesis=? AND owner=?",
+                                      (self.genesis, piece.owner)).fetchall():
+                if int(number) not in open_ranges:
+                    db.execute("DELETE FROM self_reservations WHERE genesis=? AND owner=? AND range=?",
+                               (self.genesis, piece.owner, number))
+        db.execute("""INSERT OR IGNORE INTO self_reservations
+            (genesis,owner,range,request,deadline,generation,signature,received,local)
+            VALUES (?,?,?,?,?,?,?,?,0)""", (piece.genesis, piece.owner, str(piece.range), piece.request,
+                                             piece.deadline, piece.generation, piece.signature, now))
 
     def draw(self, window, now=None, *, owner=None):
         """Equal-chance range among the 100 lowest free ones, minus the live reservations of others."""
