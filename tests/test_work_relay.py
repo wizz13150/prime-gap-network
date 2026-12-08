@@ -568,6 +568,37 @@ class WorkRelayTests(unittest.TestCase):
         self.assertTrue(all(h in relay._pending for h, _ in own))
         self.assertEqual(relay._pending_bytes, sum(len(entry[1]) for entry in relay._pending.values()))
 
+    def test_a_neighbour_that_announces_without_delivering_is_asked_last(self):
+        """Hostile-peer audit I3: no strike, but its announces no longer delay the honest copy."""
+        relay = WorkRelay(Net(Clock()).core(1), verify)
+        liar, honest = relay._peer(2), relay._peer(3)
+        h = hashlib.sha256(b"wanted").digest()
+        for state in (liar, honest):
+            state.known.add(h)
+            relay._want(state, h, 100)
+        for _ in range(work_relay.MISS_LIMIT):
+            liar.misses.append(0.0)
+        self.assertIsNone(relay._build_get(2, liar, 1.0), "the honest neighbour is asked first")
+        kind, items, _ = relay._build_get(3, honest, 1.0)
+        self.assertEqual([x for x, _ in items], [h])
+        self.assertIn(h, liar.wanted, "still a fallback")
+        self.assertFalse(liar.strikes, "never a strike")
+        # Alone with the hash, it is still asked: nothing is lost.
+        relay._in_flight.clear()
+        honest.known.discard(h)
+        kind, items, _ = relay._build_get(2, liar, 1.0)
+        self.assertEqual([x for x, _ in items], [h])
+        # Misses are forgotten after the window.
+        self.assertFalse(relay._unreliable(liar, work_relay.STRIKE_WINDOW + 1.0))
+
+    def test_an_empty_answer_counts_a_miss_but_a_deferral_does_not(self):
+        relay = WorkRelay(Net(Clock()).core(1), verify)
+        state = relay._peer(2)
+        a, b, c = (hashlib.sha256(x).digest() for x in (b"a", b"b", b"c"))
+        relay._settle(2, {a: 10, b: 10, c: 10}, [], {b}, {c}, 0.0)
+        self.assertEqual(len(state.misses), 1)
+        self.assertFalse(state.strikes)
+
     def test_a_piece_held_twice_counts_its_bytes_once(self):
         relay = WorkRelay(Net(Clock()).core(1), verify)
         h = hashlib.sha256(b"twice").digest()

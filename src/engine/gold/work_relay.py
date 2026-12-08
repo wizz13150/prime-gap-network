@@ -82,6 +82,7 @@ FULL_BACKOFF = 0.05            # seconds before trying a refusing neighbour agai
 PEER_REFRESH = 1.0             # seconds between peer list reads
 INVALID_LIMIT = 8              # strikes within STRIKE_WINDOW after which a neighbour's announces are ignored
 STRIKE_WINDOW = 3600.0         # seconds a strike is remembered
+MISS_LIMIT = 32                # announced hashes not delivered within STRIKE_WINDOW after which a neighbour is asked last
 RESEND_LIMIT = 3               # sends of one piece to one neighbour, at least one lifetime apart
 RETRY_DELAYS = (1, 2, 4, 8, 16, 32)  # seconds before checking again a piece verify could not judge
 STALE = "stale"               # verify answer: valid once, now out of time; refused without a strike
@@ -155,7 +156,8 @@ class _Lru:
 
 
 class _Peer:
-    __slots__ = ("known", "sent", "invq", "wanted", "outstanding", "blocked_until", "strikes", "silent", "quiet_until")
+    __slots__ = ("known", "sent", "invq", "wanted", "outstanding", "blocked_until", "strikes", "silent", "quiet_until",
+                 "misses")
 
     def __init__(self, cap):
         self.known = _Lru(cap)       # hashes this neighbour has or was told about
@@ -167,6 +169,7 @@ class _Peer:
         self.silent = 0              # own offers unanswered in a row (an old engine never answers)
         self.quiet_until = 0.0       # backed off until then: one probe offer at a time, then wait again
         self.strikes = deque(maxlen=4 * INVALID_LIMIT)  # times of invalid pieces from it
+        self.misses = deque(maxlen=4 * MISS_LIMIT)      # times it was asked for a hash it announced and sent nothing
 
 
 class WorkRelay:
@@ -204,7 +207,7 @@ class WorkRelay:
         self.stats = dict.fromkeys((
             "published", "received", "invalid", "duplicate", "unrequested", "bad_frame",
             "inv_frames", "inv_hashes", "get_frames", "get_hashes", "data_frames", "data_pieces",
-            "resent", "resend_refused", "not_yet", "stale", "dropped_pending", "verify_error",
+            "resent", "resend_refused", "not_yet", "stale", "dropped_pending", "verify_error", "missed", "asked_last",
             "full", "send_error", "expired", "silent_backoff", "dropped", "stray_reply", "peer_lost", "errors"), 0)
 
     # ---------------------------------------------------------------- queries
@@ -450,6 +453,8 @@ class WorkRelay:
                     self._undo(peer, state, kind, items)
                     if kind == "get":
                         for h, size in items:
+                            state.misses.append(now)
+                            self.stats["missed"] += 1
                             self._requeue(h, size, exclude=peer)
         self._recheck_pending(now)
 
@@ -517,7 +522,19 @@ class WorkRelay:
                     self.stats[kind + "_frames"] += 1
                     self.stats[kind + "_hashes"] += len(items)
 
+    @staticmethod
+    def _unreliable(state, now):
+        while state.misses and state.misses[0] <= now - STRIKE_WINDOW:
+            state.misses.popleft()
+        return len(state.misses) >= MISS_LIMIT
+
     def _build_get(self, peer, state, now):
+        # A neighbour that keeps announcing hashes it never delivers (hostile-peer audit, I3) is asked
+        # last: a hash a reliable neighbour also knows goes to that one. It is no strike, an honest
+        # neighbour may have dropped a piece since it announced it, and the hash stays wanted here
+        # as a fallback, so nothing is lost when no one else has it.
+        others = ([s for p, s in self._peers.items() if p != peer and not self._unreliable(s, now)]
+                  if self._unreliable(state, now) else None)
         items, budget, scanned = [], MAX_FRAME - _FRAME_SLACK, 0
         for h, (size, not_before) in list(state.wanted.items()):
             scanned += 1
@@ -528,6 +545,9 @@ class WorkRelay:
                 continue
             if h in self._in_flight or h in self._pending or not_before > now:
                 continue  # asked elsewhere, waiting for a verdict, or not yet: kept as a fallback
+            if others and any(h in other.known for other in others):
+                self.stats["asked_last"] += 1
+                continue
             cost = 32 + 8 + _b64_len(size)
             if items and cost > budget:
                 break
@@ -701,6 +721,9 @@ class WorkRelay:
                     continue
                 if h in later and state is not None:
                     self._want(state, h, size, not_before=now + EXCHANGE_LIFETIME)
+                elif state is not None:
+                    state.misses.append(now)  # announced, asked for, nothing sent and no reason given
+                    self.stats["missed"] += 1
                 self._requeue(h, size, exclude=peer)
         return delivered
 
