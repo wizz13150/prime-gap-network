@@ -95,6 +95,7 @@ struct Entry {
     std::optional<QString> replyCount;QDateTime lastActivity;QString state,nextReplyCursor;
     std::optional<QVector<Reaction>> reactions;bool bbcode{};
     std::optional<QVector<Contributor>> contributors;QString lastContributor;bool pinned{};
+    QStringList parents; // chat: the messages this one answers (first = the one replied to)
 };
 struct Provenance { QString genesis, source; QDateTime observedUtc; bool authenticated{}; };
 struct Counter { std::optional<QString> value; Provenance provenance; };
@@ -136,7 +137,7 @@ struct ReadRequest { Section section; Identity identity; Window window{Window::A
     QMap<QString,qint64> readMarks; };
 struct SendAvailability {bool allowed{};QString reason;};
 struct ConnectionSummary {QString networkLabel;int connectedPeers{};};
-struct SendRequest {Identity identity;QString channel,requestId,bbcode;};
+struct SendRequest {Identity identity;QString channel,requestId,bbcode;QStringList parents;};
 enum class SendOutcome {Accepted,Posted,Rejected,Uncertain};
 struct SendResult {Identity identity;QString channel,requestId;SendOutcome outcome{SendOutcome::Uncertain};QString messageId,reason;};
 struct LeaderboardPeriod {

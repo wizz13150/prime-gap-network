@@ -5,6 +5,7 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QResizeEvent>
 #include <QScopedValueRollback>
 #include <QScrollBar>
@@ -59,13 +60,34 @@ class SocialChatList final:public QListWidget {
             QTimer::singleShot(0,this,[this,token]{if(token!=revision_||!isVisible())return;apply();pending_=false;desired_=capture();if(desired_.bottom)unseen(false);});
         });
     }
+    SocialMessageDelegate* messages_{};QPoint pressed_;
+    QStyleOptionViewItem optionAt(const QModelIndex& index)const{QStyleOptionViewItem option;option.rect=visualRect(index);return option;}
+    QString linkAt(const QPoint& point)const{const auto index=indexAt(point);return messages_&&index.isValid()?messages_->linkAt(optionAt(index),index,point):QString{};}
+    QString replyAt(const QPoint& point)const{const auto index=indexAt(point);return messages_&&index.isValid()&&messages_->replyRect(optionAt(index),index).contains(point)?SocialMessageDelegate::row(index).replyTo:QString{};}
 protected:
+    void mouseMoveEvent(QMouseEvent* event)override{QListWidget::mouseMoveEvent(event);
+        const bool hand=!linkAt(event->pos()).isEmpty()||!replyAt(event->pos()).isEmpty();
+        if(hand!=(viewport()->cursor().shape()==Qt::PointingHandCursor))viewport()->setCursor(hand?Qt::PointingHandCursor:Qt::ArrowCursor);}
+    void mousePressEvent(QMouseEvent* event)override{pressed_=event->pos();QListWidget::mousePressEvent(event);}
+    void mouseReleaseEvent(QMouseEvent* event)override{QListWidget::mouseReleaseEvent(event);
+        if(event->button()!=Qt::LeftButton||(event->pos()-pressed_).manhattanLength()>4)return;
+        if(const auto url=linkAt(event->pos());!url.isEmpty()){if(linkActivated)linkActivated(url);return;}
+        if(const auto id=replyAt(event->pos());!id.isEmpty())showMessage(id);}
     void resizeEvent(QResizeEvent* event)override{QListWidget::resizeEvent(event);placePill();settle();}
     void showEvent(QShowEvent* event)override{QListWidget::showEvent(event);settle();}
     void wheelEvent(QWheelEvent* event)override{++revision_;pending_=false;QListWidget::wheelEvent(event);remember();}
     void keyPressEvent(QKeyEvent* event)override{++revision_;pending_=false;QListWidget::keyPressEvent(event);remember();}
 public:
     std::function<void(bool)> unseenChanged;
+    std::function<void(QString)> linkActivated;   // a web address was clicked; the owner asks before opening it
+    // The delegate that draws messages also answers "what is under this point".
+    void setMessageDelegate(SocialMessageDelegate* delegate){messages_=delegate;setItemDelegate(delegate);}
+    // Bring a loaded message into view and select it. False when it is not loaded.
+    bool showMessage(const QString& id){
+        for(int row=0;row<count();++row){auto* entry=item(row);if(entry->isHidden()||entry->data(Qt::UserRole).toString()!=id)continue;
+            ++revision_;pending_=false;setCurrentItem(entry);scrollToItem(entry,QAbstractItemView::PositionAtCenter);remember();return true;}
+        return false;
+    }
     explicit SocialChatList(QWidget* parent=nullptr):QListWidget(parent){
         setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         // A track that is always there keeps the text width stable: no second layout when history outgrows the view.

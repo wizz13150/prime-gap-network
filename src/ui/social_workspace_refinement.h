@@ -25,5 +25,10 @@ QWidget#pgn-social-ranking-toolbar QPushButton#pgn-social-me:pressed {background
 QWidget#pgn-social-ranking-toolbar QPushButton#pgn-social-refresh-3:focus,
 QWidget#pgn-social-ranking-toolbar QPushButton#pgn-social-me:focus {border:2px solid @Accent;padding:0;}
 QWidget#pgn-social-ranking-toolbar QPushButton#pgn-social-refresh-3:disabled {background:@Base;border-color:@Border;color:@TextFaint;}
+QWidget#pgn-social-reply-bar {background:@Surface;border:1px solid @Border;border-radius:6px;}
+QWidget#pgn-social-reply-bar QLabel {background:transparent;color:@TextMuted;border:0;font:12px "Segoe UI";}
+QWidget#pgn-social-reply-bar QPushButton {background:transparent;border:0;color:@TextMuted;min-width:0;min-height:0;padding:0;font:12px "Segoe UI";}
+QWidget#pgn-social-reply-bar QPushButton:hover {color:@Text;}
+QWidget#pgn-social-reply-bar QPushButton:focus {border:1px solid @Accent;padding:0;}
 )QSS"));}
 }

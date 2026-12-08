@@ -1,6 +1,8 @@
 #pragma once
 #include "social/social_data.h"
 #include <QHash>
+#include <QRegularExpression>
+#include <QHash>
 #include <QTimeZone>
 #include <algorithm>
 namespace pgn::social {
@@ -77,11 +79,38 @@ inline QString timelineStamp(const QDateTime& time,const QDateTime& now,const QT
     const auto local=time.toTimeZone(zone);
     return timelineDayLabel(local.date(),now.toTimeZone(zone).date())+" at "+local.toString("HH:mm");
 }
+// A message as one short line of plain words, for the line above a reply.
+inline QString timelineExcerpt(const QString& body,int limit=90){
+    static const QRegularExpression tag(R"(\[/?(b|i|u|s|quote|code|url)(=[^\]]*)?\])",QRegularExpression::CaseInsensitiveOption);
+    auto text=QString(body).remove(tag).simplified();
+    return text.size()>limit?text.left(limit-1)+QChar(0x2026):text;
+}
+// "@Name" written as a word of its own, for any of the reader's names.
+inline bool timelineMentions(const QString& body,const QStringList& names){
+    for(const auto& name:names){
+        if(name.trimmed().size()<2)continue;
+        const QRegularExpression mention("(?<![\\w@/])@"+QRegularExpression::escape(name.trimmed())+"(?!\\w)",
+            QRegularExpression::CaseInsensitiveOption|QRegularExpression::UseUnicodePropertiesOption);
+        if(mention.match(body).hasMatch())return true;
+    }
+    return false;
+}
 inline QVector<TimelineRow> timeline(const TimelineInput& in){
+    QHash<QString,const Entry*> known;known.reserve(in.entries.size());for(const auto& e:in.entries)known.insert(e.id,&e);
+    // The line above a reply: who is answered and the first words, or the plain fact that the original is not loaded.
+    const auto answer=[&](TimelineRow& row,const QStringList& parents){
+        if(parents.isEmpty())return;
+        row.replyTo=parents.first();const auto* original=known.value(row.replyTo,nullptr);
+        if(!original){row.replyMissing=true;return;}
+        row.replyAuthor=original->author.isEmpty()?"Miner "+original->authorId.left(6):original->author;
+        row.replyExcerpt=timelineExcerpt(original->body);
+        if(!row.own&&!in.self.isEmpty()&&original->authorId==in.self)row.mentionsMe=true;
+    };
     QVector<TimelineRow> rows;rows.reserve(in.entries.size()+in.pending.size()+in.cards.size());
     for(const auto& e:in.entries){
         TimelineRow row;row.id=e.id;row.authorId=e.authorId;row.author=e.author;row.body=e.body;row.time=e.createdUtc;
-        row.bbcode=e.bbcode;row.pinned=e.pinned;row.own=!in.self.isEmpty()&&e.authorId==in.self;rows.append(row);
+        row.bbcode=e.bbcode;row.pinned=e.pinned;row.own=!in.self.isEmpty()&&e.authorId==in.self;
+        answer(row,e.parents);if(!row.own&&timelineMentions(e.body,in.selfNames))row.mentionsMe=true;rows.append(row);
     }
     for(const auto& card:in.cards){
         TimelineRow row;row.kind=TimelineRow::Kind::Card;row.id=card.id;row.authorId=card.minerId;row.author=card.minerName;
@@ -93,7 +122,7 @@ inline QVector<TimelineRow> timeline(const TimelineInput& in){
     std::stable_sort(waiting.begin(),waiting.end(),[](const PendingMessage& a,const PendingMessage& b){return a.createdUtc<b.createdUtc;});
     for(const auto& p:waiting){
         TimelineRow row;row.id="pending:"+p.requestId;row.authorId=in.self;row.author=in.selfNames.value(0);row.body=p.bbcode;row.time=p.createdUtc;
-        row.own=true;row.delivery=p.delivery;row.deliveryNote=p.note;rows.append(row);
+        row.own=true;row.delivery=p.delivery;row.deliveryNote=p.note;answer(row,p.parents);rows.append(row);
     }
     const TimelineRow* previous=nullptr;
     for(auto& row:rows){

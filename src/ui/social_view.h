@@ -1,6 +1,7 @@
 #pragma once
 #include "social/social_data.h"
 #include "social/social_drafts.h"
+#include <QUrl>
 #include "social/social_timeline.h"
 #include "social/social_leaderboard_names.h"
 #include <QWidget>
@@ -83,11 +84,17 @@ private:
     void markRead(const QString& channel,qint64 ms);
     void renderChannels(const social::Snapshot&);
 public:
+    // Answer a loaded chat message: the next message sent names it as its parent. Empty cancels.
+    void replyToMessage(const QString& id);
+    // Opens a web address once the reader agreed. Tests replace it; the default is the system browser.
+    std::function<void(const QUrl&)> openLink;
     // Messages waiting in channels other than the one being read.
     int unreadTotal()const;
     std::function<void(int)> unreadTotalChanged;
 private:
     int unreadTotal_{};
+    QWidget* replyBar_{};QLabel* replyLabel_{};QString chatReplyId_;
+    void confirmLink(const QString& url);
     QString firstNewId_; // first message that arrived while the reader was in the history
     QString channel_;QVector<social::Channel> channelData_;std::optional<social::AccessSnapshot> access_;
     QPointer<QDialog> accessDialog_;

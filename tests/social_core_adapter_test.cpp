@@ -127,6 +127,13 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir tem
   ask.readMarks={{"global",1},{"mining",1}};reader.services().read(ask,[&](Snapshot s,QString){mining=s;});
   assert((*mining.channels)[0].unread==1&&(*mining.channels)[1].unread==0);
   ask.readMarks={{"global",QDateTime::currentMSecsSinceEpoch()+1000}};reader.services().read(ask,[&](Snapshot s,QString){mining=s;});assert((*mining.channels)[0].unread==0);
+  // A reply names the message it answers; the name travels inside the signed message.
+  const auto origin=general.entries[0].id;SendRequest answer{context.identity,"global","55555555-5555-4555-8555-555555555555","Welcome",{origin}};int answered=0;
+  reader.services().sendChat(answer,[&](SendResult r){if(r.outcome==SendOutcome::Posted)++answered;});assert(answered==1);
+  assert(waitFor([&]{reader.services().read({Section::Chat,context.identity},[&](Snapshot s,QString){general=s;});return general.entries.size()==2;}));
+  assert(general.entries[1].body=="Welcome"&&general.entries[1].parents==QStringList{origin}&&general.entries[0].parents.isEmpty());
+  auto wrongParent=answer;wrongParent.requestId="66666666-6666-4666-8666-666666666666";wrongParent.parents={"not-an-id"};bool parentRefused=false;
+  reader.services().sendChat(wrongParent,[&](SendResult r){parentRefused=r.outcome==SendOutcome::Rejected;});assert(parentRefused);
   reader.stop();
  }
  std::cout<<"{\"PASS\":true,\"scope\":\"Adapter protocol fixtures including native loading, definitive rejection and exact explicit retry; cryptography is separately tested, not simulated as a product proof\"}\n";

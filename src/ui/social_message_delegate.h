@@ -7,6 +7,9 @@
 #include <QCache>
 #include <QListWidget>
 #include <QPainter>
+#include <QPainterPath>
+#include <QRegularExpression>
+#include <QTextCursor>
 #include <QStyledItemDelegate>
 #include <QTextBlock>
 #include <cmath>
@@ -20,6 +23,7 @@ namespace SocialMessageMetrics {
 constexpr int AvatarLeft=16,Avatar=38,TextLeft=68,Right=28;
 constexpr int DayBand=40,NewBand=22,GroupTop=12,NameLine=22,GroupedTop=1,Bottom=2,NoteLine=18;
 constexpr int BodyPixels=15;
+constexpr int ReplyLine=20;       // "answering …" above the name of a reply
 }
 class SocialMessageDelegate final:public QStyledItemDelegate {
     struct Layout { std::unique_ptr<QTextDocument> body;int height{}; };
@@ -37,17 +41,39 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
         auto* made=new Layout;made->body=std::make_unique<social::bbcode::Document>();
         made->body->setDefaultFont(face(SocialMessageMetrics::BodyPixels));made->body->setDocumentMargin(0);
         social::bbcode::render(*made->body,row.body,social::bbcode::MaxSource,SocialDark::bbcode());
+        decorate(*made->body);
         for(auto block=made->body->begin();block.isValid();block=block.next())if(block.layout())block.layout()->setCacheEnabled(true);
         made->body->setTextWidth(key.second);made->height=int(std::ceil(made->body->size().height()));
         ++built_;cache_.insert(key,made);return *made;
     }
+    // Web addresses become links that can be clicked, and "@name" stands out.
+    // Done on the laid-out text, so the stored message is never rewritten.
+    static void decorate(QTextDocument& document){
+        static const QRegularExpression address(R"(https?://[^\s<>\[\]()"]+)");
+        static const QRegularExpression mention(R"((?<![\w@/])@[\p{L}\p{N}_.\-]{2,32})",QRegularExpression::UseUnicodePropertiesOption);
+        const QString text=document.toPlainText();
+        const auto mark=[&](int start,int length,const QTextCharFormat& format){QTextCursor cursor(&document);cursor.setPosition(start);cursor.setPosition(start+length,QTextCursor::KeepAnchor);cursor.mergeCharFormat(format);};
+        for(auto found=address.globalMatch(text);found.hasNext();){
+            const auto match=found.next();QString url=match.captured();
+            while(!url.isEmpty()&&QStringLiteral(".,;:!?'").contains(url.back()))url.chop(1);
+            if(!social::bbcode::webUrl(url))continue;
+            QTextCharFormat link;link.setAnchor(true);link.setAnchorHref(url);link.setForeground(SocialDark::color(SocialDark::Link));link.setFontUnderline(true);
+            mark(match.capturedStart(),url.size(),link);
+        }
+        for(auto found=mention.globalMatch(text);found.hasNext();){
+            const auto match=found.next();QTextCharFormat name;name.setForeground(SocialDark::color(SocialDark::Accent));name.setFontWeight(QFont::DemiBold);
+            mark(match.capturedStart(),match.capturedLength(),name);
+        }
+    }
     // Vertical offsets of one row, shared by sizeHint, paint and bodyOrigin.
-    struct Frame { int day{},fresh{},head{},body{},note{},height{}; };
+    struct Frame { int day{},fresh{},head{},reply{},name{},body{},note{},height{}; };
     Frame frame(const social::TimelineRow& row,int width)const{
         namespace M=SocialMessageMetrics;Frame f;int y=0;
         if(row.dayStart){f.day=y;y+=M::DayBand;}
         if(row.firstNew){f.fresh=y;y+=M::NewBand;}
-        f.head=y;y+=row.groupStart?M::GroupTop+M::NameLine:M::GroupedTop;
+        f.head=y;
+        if(row.groupStart){y+=M::GroupTop;if(!row.replyTo.isEmpty()){f.reply=y;y+=M::ReplyLine;}f.name=y;y+=M::NameLine;}
+        else y+=M::GroupedTop;
         f.body=y;y+=layout(row,width).height;
         if(row.delivery==social::Delivery::Failed){f.note=y;y+=M::NoteLine;}
         f.height=y+M::Bottom;return f;
@@ -63,6 +89,16 @@ public:
     // Where the body text starts inside the row, for hit-testing links.
     QPoint bodyOrigin(const QStyleOptionViewItem& option,const QModelIndex& index)const{
         return {option.rect.left()+SocialMessageMetrics::TextLeft,option.rect.top()+frame(row(index),option.rect.width()).body};
+    }
+    // The web address under a point of the row, if any.
+    QString linkAt(const QStyleOptionViewItem& option,const QModelIndex& index,const QPoint& point)const{
+        const auto message=row(index);
+        return layout(message,option.rect.width()).body->documentLayout()->anchorAt(point-bodyOrigin(option,index));
+    }
+    // The "answering …" line of a reply; clicking it shows the original.
+    QRect replyRect(const QStyleOptionViewItem& option,const QModelIndex& index)const{
+        const auto message=row(index);if(message.replyTo.isEmpty()||!message.groupStart)return {};
+        return {option.rect.left()+SocialMessageMetrics::TextLeft,option.rect.top()+frame(message,option.rect.width()).reply,bodyWidth(option.rect.width()),SocialMessageMetrics::ReplyLine};
     }
     void paint(QPainter* painter,const QStyleOptionViewItem& option,const QModelIndex& index)const override{
         namespace D=SocialDark;namespace M=SocialMessageMetrics;
@@ -92,7 +128,24 @@ public:
         }
         const auto author=SocialDisplayName(message.authorId,message.author);
         if(message.groupStart){
-            const int top=r.top()+f.head+M::GroupTop;
+            const int top=r.top()+f.name;
+            if(!message.replyTo.isEmpty()){
+                // A hook from the avatar to the words being answered.
+                const int line=r.top()+f.reply+M::ReplyLine/2,from=r.left()+M::AvatarLeft+M::Avatar/2,to=r.left()+M::TextLeft-6;
+                QPainterPath hook;hook.moveTo(from,top-2);hook.lineTo(from,line+5);hook.quadTo(from,line,from+5,line);hook.lineTo(to,line);
+                painter->setPen(QPen(D::color(D::BorderStrong),1.5));painter->setBrush(Qt::NoBrush);painter->drawPath(hook);
+                const QRect area(r.left()+M::TextLeft,r.top()+f.reply,bodyWidth(r.width()),M::ReplyLine);
+                if(message.replyMissing){
+                    QFont faint=face(12);faint.setItalic(true);painter->setFont(faint);painter->setPen(D::color(D::TextFaint));
+                    painter->drawText(area,Qt::AlignLeft|Qt::AlignVCenter,"Original message not loaded");
+                }else{
+                    painter->setFont(face(12,QFont::DemiBold));painter->setPen(D::color(D::TextSoft));
+                    const auto who=painter->fontMetrics().elidedText(message.replyAuthor,Qt::ElideRight,area.width()/3);const int used=painter->fontMetrics().horizontalAdvance(who)+8;
+                    painter->drawText(area,Qt::AlignLeft|Qt::AlignVCenter,who);
+                    painter->setFont(face(12));painter->setPen(D::color(D::TextMuted));
+                    painter->drawText(area.adjusted(used,0,0,0),Qt::AlignLeft|Qt::AlignVCenter,painter->fontMetrics().elidedText(message.replyExcerpt,Qt::ElideRight,qMax(0,area.width()-used)));
+                }
+            }
             const QRect avatar(r.left()+M::AvatarLeft,top,M::Avatar,M::Avatar);
             painter->setOpacity(waiting?.6:1);painter->setPen(Qt::NoPen);painter->setBrush(SocialAvatarColor(message.authorId));painter->drawEllipse(avatar);
             painter->setFont(face(13,QFont::DemiBold));painter->setPen(D::color(D::Text));painter->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(message.authorId,author));

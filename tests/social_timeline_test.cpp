@@ -5,6 +5,10 @@
 #include "ui/social_channel_delegate.h"
 #include <QPlainTextEdit>
 #include <QLineEdit>
+#include <QLabel>
+#include <QMessageBox>
+#include <QMouseEvent>
+#include <QAbstractButton>
 #include "social/social_timeline.h"
 #include "qt_offscreen_fixture.h"
 #include <QApplication>
@@ -52,6 +56,20 @@ static void rows(){
           &&social::timelineDayLabel(QDate(2025,12,30),QDate(2026,1,1))=="30 December 2025","Day labels are wrong");
     check(social::timelineStamp(base,base.addSecs(3600),QTimeZone(3600))=="Today at 11:00"&&social::timelineStamp(base,base.addDays(1),QTimeZone::UTC)=="Yesterday at 10:00","Message times must be local and relative");
 
+    // Replies and mentions.
+    {social::TimelineInput r;r.zone=QTimeZone::UTC;r.self="a";r.selfNames={"Ada"};
+     r.entries={entry(1,"a",0,"The [b]first[/b] words"),entry(2,"b",10,"An answer"),entry(3,"b",20,"Hello @ada, are you there?"),
+                entry(4,"b",30,"mail ada@example.org or @adam"),entry(5,"b",40,"Lost thread"),entry(6,"a",50,"mine")};
+     r.entries[1].parents={"m0001"};r.entries[4].parents={"gone"};r.entries[5].parents={"m0002"};
+     r.pending={{"r9","global","on its way",base.addSecs(60),social::Delivery::Sending,{},{"m0002"}}};
+     const auto rows=social::timeline(r);
+     check(rows[1].replyTo=="m0001"&&rows[1].replyAuthor=="Ada"&&rows[1].replyExcerpt=="The first words"&&!rows[1].replyMissing&&rows[1].groupStart,"A reply must name whom it answers and quote the first words, without markup");
+     check(rows[1].mentionsMe,"An answer to the reader's message must be highlighted for the reader");
+     check(rows[2].mentionsMe&&!rows[3].mentionsMe,"A mention is '@name' as a word of its own: not an e-mail address, not a longer name");
+     check(rows[4].replyMissing&&rows[4].replyAuthor.isEmpty()&&rows[4].groupStart,"A reply to a message that is not loaded must say so");
+     check(rows[5].replyAuthor=="Bo"&&!rows[5].mentionsMe,"The reader's own reply must not be highlighted as a mention");
+     check(rows.last().id=="pending:r9"&&rows.last().replyAuthor=="Bo","A reply on its way must already show whom it answers");
+     check(social::timelineExcerpt(QString("word ").repeated(60)).size()==90&&social::timelineExcerpt(QString("word ").repeated(60)).endsWith(QChar(0x2026)),"A long original must be cut to one short line");}
     // A waiting row leaves when the node shows its message.
     {social::PendingMessage byId{"r1","global","Hello",base.addSecs(500),social::Delivery::Published,{},{},"m0004",0};
      social::PendingMessage unknown{"r2","global","Hello",base.addSecs(500),social::Delivery::Published,{},{},"not-shown",1};
@@ -117,11 +135,43 @@ static void widget(){
     list.newMessages(false);check(pill->isVisible()&&pill->geometry().bottom()<list.height()&&pill->geometry().center().x()>list.width()/3,"The new-messages pill is not shown over the bottom of the conversation");
     list.jumpToLatest();settle();check(!pill->isVisible(),"Jumping to the latest message did not clear the pill");
 }
+static void click(QWidget* target,const QPoint& point){
+    QMouseEvent press(QEvent::MouseButtonPress,point,target->mapToGlobal(point),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(target,&press);
+    QMouseEvent release(QEvent::MouseButtonRelease,point,target->mapToGlobal(point),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(target,&release);
+}
+// Links and reply lines answer the pointer.
+static void pointer(){
+    ui::SocialChatList chat;auto* delegate=new ui::SocialMessageDelegate(&chat);chat.setMessageDelegate(delegate);chat.resize(720,400);chat.show();
+    social::TimelineInput in;in.zone=QTimeZone::UTC;in.self="a";
+    in.entries={entry(1,"a",0,"Origin of the thread"),entry(2,"b",400,"See https://example.org/page?x=1, it is good. Ask @Ada")};
+    for(int n=3;n<40;++n)in.entries.append(entry(n,"b",400+n*400));
+    auto answer=entry(40,"b",400+40*400,"Answering the origin");answer.parents={"m0001"};in.entries.append(answer);
+    chat.setRows(social::timeline(in));settle();
+    QString opened;chat.linkActivated=[&](QString url){opened=url;};
+    chat.scrollToItem(chat.item(1),QAbstractItemView::PositionAtTop);settle();
+    auto index=chat.model()->index(1,0);QStyleOptionViewItem option;option.rect=chat.visualRect(index);
+    const QPoint origin=delegate->bodyOrigin(option,index);QPoint on(-1,-1);
+    for(int x=0;x<400&&on.x()<0;x+=3)if(!delegate->linkAt(option,index,origin+QPoint(x,8)).isEmpty())on=origin+QPoint(x+6,8);
+    check(on.x()>origin.x()+10,"A web address in a message is not a link, or the whole line is one");
+    check(delegate->linkAt(option,index,on)=="https://example.org/page?x=1","The link must be the address itself, without the comma that follows it");
+    check(delegate->linkAt(option,index,origin+QPoint(2,8)).isEmpty(),"Plain words must not be a link");
+    click(chat.viewport(),origin+QPoint(2,8));check(opened.isEmpty(),"A click on plain words opened a link");
+    click(chat.viewport(),on);check(opened=="https://example.org/page?x=1","A click on a link did not ask to open it");
+    chat.scrollToBottom();settle();
+    index=chat.model()->index(chat.count()-1,0);option.rect=chat.visualRect(index);
+    const QRect line=delegate->replyRect(option,index);
+    check(line.isValid()&&line.height()==ui::SocialMessageMetrics::ReplyLine&&chat.viewport()->rect().contains(line.center()),"A reply has no line naming what it answers");
+    check(option.rect.height()==chat.visualRect(chat.model()->index(chat.count()-2,0)).height()+ui::SocialMessageMetrics::ReplyLine||!ui::SocialMessageDelegate::row(chat.model()->index(chat.count()-2,0)).groupStart,
+          "The reply line must add exactly its own height");
+    click(chat.viewport(),QPoint(line.left()+20,line.center().y()));settle();
+    check(chat.currentItem()==chat.item(0)&&chat.viewport()->rect().intersects(chat.visualItemRect(chat.item(0))),"A click on the reply line did not show the original message");
+    check(delegate->replyRect(option,chat.model()->index(5,0)).isNull(),"A message that answers nothing has a reply line");
+}
 static void view(const QString& path){
     const social::Identity me{QString(64,'a'),"a"};
     QVector<social::Entry> records;for(int n=0;n<60;++n)records.append(entry(n,n%2?"a":"b",n*400));
-    int reads=0;
-    social::Services services;
+    int reads=0;QVector<social::SendRequest> sent;
+    social::Services services;services.sendChat=[&](social::SendRequest request,auto){sent.append(request);};
     services.read=[&](social::ReadRequest request,social::Services::Reply reply){
         social::Snapshot s;s.identity=request.identity;s.section=request.section;s.window=request.window;s.authenticated=true;s.source="SYNTHETIC TEST FIXTURE";
         s.observedUtc=QDateTime::currentDateTimeUtc();
@@ -157,6 +207,27 @@ static void view(const QString& path){
     int visible=0;for(int row=0;row<list->count();++row)if(!list->item(row)->isHidden())++visible;
     check(visible==1&&!list->item(61)->isHidden(),"Search does not filter the conversation rows");
     search->clear();settle();visible=0;for(int row=0;row<list->count();++row)if(!list->item(row)->isHidden())++visible;check(visible==63,"Clearing the search did not restore the conversation");
+    // Replying: a bar above the box says whom; the message sent names the original.
+    auto* bar=social.findChild<QWidget*>("pgn-social-reply-bar");auto* target=social.findChild<QLabel*>("pgn-social-reply-target");
+    check(bar&&target&&!bar->isVisible(),"The reply bar must exist and stay hidden until a reply starts");
+    social.replyToMessage(records[10].id);
+    check(bar->isVisible()&&target->text().startsWith("Replying to ")&&target->text().contains("Synthetic message 10"),"Starting a reply did not show whom and what is answered");
+    social.findChild<QPushButton*>("pgn-social-reply-cancel")->click();check(!bar->isVisible(),"The reply could not be cancelled");
+    auto* body=social.findChild<QPlainTextEdit*>("pgn-social-draft-body-0");body->setPlainText("Not an answer");social.findChild<QPushButton*>("pgn-social-send-0")->click();
+    check(sent.size()==1&&sent[0].parents.isEmpty(),"A cancelled reply still named an original");
+    social.replyToMessage(records[10].id);body->setPlainText("An answer");social.findChild<QPushButton*>("pgn-social-send-0")->click();settle();
+    check(sent.size()==2&&sent[1].parents==QStringList{records[10].id}&&!bar->isVisible(),"A reply did not name the message it answers, or the bar stayed");
+    {const auto last=ui::SocialMessageDelegate::row(list->model()->index(list->count()-1,0));
+     check(last.replyTo==records[10].id&&!last.replyAuthor.isEmpty()&&last.delivery==social::Delivery::Sending,"The reply on its way does not show what it answers");}
+    social.replyToMessage("unknown-id");check(!bar->isVisible(),"A reply to a message that is not loaded was started");
+    // Links: never opened on a single click.
+    QUrl opened;social.openLink=[&](const QUrl& url){opened=url;};
+    list->linkActivated("javascript:alert(1)");check(!social.findChild<QMessageBox*>("pgn-social-link-confirm"),"A non-web address was offered for opening");
+    list->linkActivated("https://example.org/a?b=1");auto* box=social.findChild<QMessageBox*>("pgn-social-link-confirm");
+    check(box&&box->text().contains("https://example.org/a?b=1")&&box->text().contains("Site: example.org")&&opened.isEmpty(),"A link must first show its whole address and its site");
+    QAbstractButton* go=nullptr;for(auto* button:box->buttons())if(button->text().contains("Open"))go=button;
+    check(go&&box->defaultButton()!=go,"Opening must be a deliberate choice, not the default button");go->click();settle();
+    check(opened==QUrl("https://example.org/a?b=1"),"Agreeing did not open the link");
 }
 // Channels: each has its own conversation, and shows what waits there.
 static void channels(const QString& path){
@@ -218,7 +289,7 @@ int main(int argc,char** argv){
         if(!test::prepareOffscreen())return 2;
         QApplication app(argc,argv);app.setFont(QFont("Segoe UI",10));
         QTemporaryDir temp;check(temp.isValid(),"No temporary directory");
-        rows();widget();view(temp.path()+"/drafts.json");channels(temp.path()+"/channels/drafts.json");
+        rows();widget();pointer();view(temp.path()+"/drafts.json");channels(temp.path()+"/channels/drafts.json");
         std::cout<<"social timeline: "<<checks<<" checks passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<"FAILED: "<<e.what()<<"\n";return 1;}
 }
