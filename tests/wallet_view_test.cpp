@@ -9,6 +9,8 @@
 #include <QPushButton>
 #include <QLineEdit>
 #include <QLabel>
+#include <QFontInfo>
+#include <QTabBar>
 #include <QDialog>
 #include <QButtonGroup>
 #include <QDir>
@@ -28,6 +30,22 @@ int main(int argc,char** argv){
  auto* network=view->findChild<QTabWidget*>("pgn-wallet-network-tabs");if(!network||network->count()!=5||network->tabText(3)!="Audit reports"||network->tabText(4)!="Difficulty"||!network->findChild<QWidget*>("pgn-wallet-difficulty-history")||network->tabText(0)!="Blocks"||network->tabText(1)!="Peers"||network->tabText(2)!="Console"||!network->findChild<QTableWidget*>("pgn-wallet-peers")||!network->findChild<QLineEdit*>("pgn-console-method")||!network->findChild<QPushButton*>("pgn-console-execute"))return 12;
  bool placeholder=false;for(auto* label:account->findChildren<QLabel*>())if(label->text()==QString::fromUtf8("— PGN"))placeholder=true;
  if(!placeholder||QFileInfo::exists(empty.path()+"/data/runtime/wallet-owned.json"))return 6;
+ {
+  // Readable wallet: one large balance, one filled button on the page, nothing under 12 px, and a reason for the dashes.
+  auto* available=account->findChild<QLabel*>("pgn-wallet-balance-available");auto* hint=account->findChild<QLabel*>("pgn-wallet-balance-hint");
+  auto* send=account->findChild<QPushButton*>("pgn-wallet-go-send");auto* receive=account->findChild<QPushButton*>("pgn-wallet-go-receive");
+  if(!available||!hint||!send||!receive)return 17;
+  available->ensurePolished();
+  if(QFontInfo(available->font()).pixelSize()<48||available->text()!=QString::fromUtf8("— PGN")||!hint->text().contains("Waiting for the node"))return 18;
+  for(auto* label:account->findChildren<QLabel*>()){label->ensurePolished();if(QFontInfo(label->font()).pixelSize()<12){std::cerr<<"small label "<<label->text().toStdString()<<"\n";return 19;}}
+  int filled=0;
+  for(auto* button:account->findChildren<QPushButton*>()){
+   button->ensurePolished();if(QFontInfo(button->font()).pixelSize()<12){std::cerr<<"small button "<<button->text().toStdString()<<"\n";return 20;}
+   if(button->property("pgn_primary").toBool()&&pages->widget(0)->isAncestorOf(button))++filled;
+  }
+  if(filled!=1||!send->property("pgn_primary").toBool()||receive->property("pgn_primary").toBool())return 21;
+  for(const char* name:{"pgn-wallet-history-empty","pgn-wallet-addresses-empty","pgn-wallet-send-available"})if(!account->findChild<QLabel*>(name))return 22;
+ }
  for(auto* input:account->findChildren<QLineEdit*>())if(input->placeholderText().contains("Select an address")&&!input->isReadOnly())return 7;
  outer->setCurrentIndex(0);app.processEvents();
  auto* walletPages=view->findChild<QStackedWidget*>("pgn-wallet-pages");auto* manage=view->findChild<QPushButton*>("pgn-wallet-manage");auto* back=view->findChild<QPushButton*>("pgn-wallet-overview");auto* management=view->findChild<QWidget*>("pgn-wallet-management");
