@@ -33,21 +33,33 @@ public:
     HorizonLightStatus(QObject* parent, const QString& genesis, QUrl origin, QByteArray pin,
                        const QList<QSslCertificate>& extraAuthorities = {}, bool monitorHead = true,
                        const QJsonArray& fallbacks = {})
-        : QObject(parent), m_genesis(genesis.toLower())
+        : QObject(parent), m_genesis(genesis.toLower()), m_monitorHead(monitorHead)
     {
+        configure(std::move(origin), std::move(pin), extraAuthorities, fallbacks);
+    }
+
+    bool configured() const { return !m_request.url().isEmpty(); }
+
+    // Names the gateway once. An issuer-free full node provisions its own gateway after Horizon
+    // starts (plan 81), so its status learns the address then, never twice.
+    bool configure(QUrl origin, QByteArray pin, const QList<QSslCertificate>& extraAuthorities = {},
+                   const QJsonArray& fallbacks = {})
+    {
+        if (configured()) return false;
         const QRegularExpression hash(QStringLiteral("\\A[0-9a-f]{64}\\z"));
         if (!hash.match(m_genesis).hasMatch() || !validLightGateway(origin, QString::fromLatin1(pin)) ||
             fallbacks.size() > 3) {
-            return;
+            return false;
         }
-        m_endpoints.append({origin, std::move(pin)});
+        QList<Endpoint> endpoints{{origin, std::move(pin)}};
         for (const auto& value : fallbacks) {
             const auto descriptor = value.toObject();
             const QUrl other(descriptor.value("origin").toString(), QUrl::StrictMode);
             const auto otherPin = descriptor.value("pin").toString();
-            if (!validLightGateway(other, otherPin)) return;
-            m_endpoints.append({other, otherPin.toLatin1()});
+            if (!validLightGateway(other, otherPin)) return false;
+            endpoints.append({other, otherPin.toLatin1()});
         }
+        m_endpoints = std::move(endpoints);
         origin.setPath(QStringLiteral("/v1/status"));
         m_request = QNetworkRequest(origin);
         m_request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
@@ -65,13 +77,14 @@ public:
         m_privateAuthorities = !extraAuthorities.isEmpty();
         m_request.setSslConfiguration(tls);
         m_issue.clear();
-        if (!monitorHead) return;
+        if (!m_monitorHead) return true;
         auto* refresh = new QTimer(this);
         refresh->setInterval(20000);
         refresh->setTimerType(Qt::CoarseTimer);
         connect(refresh, &QTimer::timeout, this, [this] { refreshHead(); });
         refresh->start();
         QTimer::singleShot(0, this, [this] { refreshHead(); });
+        return true;
     }
 
     qint64 height() const { return m_height; }
@@ -711,6 +724,7 @@ private:
     QNetworkAccessManager m_network;
     QNetworkRequest m_request;
     QString m_genesis;
+    bool m_monitorHead{true};
     QList<Endpoint> m_endpoints;
     // Private authorities were added to the system's: a handshake alone is no public verification.
     bool m_privateAuthorities{false};

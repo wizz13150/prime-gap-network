@@ -266,6 +266,38 @@ int main(int argc, char** argv)
         stop(*run, "exchange");
     }
     {
+        // Plan 81: a node still preparing its own gateway is a wait, not a failure.
+        auto run = prepare("engine", 0);
+        run->worker->preparingCheckMs = 40;
+        bool ready = false;
+        int asked = 0;
+        run->worker->beforeLaunch = [&](QProcessEnvironment&) {
+            ++asked;
+            return ready ? QString{} : QStringLiteral("Preparing this node's gateway");
+        };
+        run->worker->start();
+        check(wait([&] { return asked >= 5; }), "preparing: Horizon did not look again");
+        check(run->launches() == 0 && run->worker->preparing() && run->worker->requested() && run->button.isChecked() &&
+                  run->finished == 0, "preparing: the wait was not held as an ON request");
+        check(run->delays == std::vector<int>({0}), "preparing: the wait was counted as reconnections");
+        check(run->status.text() == "Preparing this node's gateway" && !pgn::ui::miningMessageIsProblem(run->status.text()),
+              "preparing: shown as a problem, \"" + run->status.text() + '"');
+        ready = true;
+        check(wait([&] { return run->computing == 1; }), "preparing: mining did not start once the node was ready");
+        check(!run->worker->preparing() && run->launches() == 1, "preparing: still waiting after the start");
+        stop(*run, "preparing");
+    }
+    {
+        auto run = prepare("engine", 0);
+        run->worker->preparingCheckMs = 40;
+        run->worker->beforeLaunch = [](QProcessEnvironment&) { return QStringLiteral("Preparing this node's gateway"); };
+        run->worker->start();
+        check(wait([&] { return run->worker->preparing(); }), "OFF while preparing: no wait");
+        stop(*run, "OFF while preparing");
+        check(run->launches() == 0 && !run->worker->preparing() && run->status.text() == "Light Miner stopped",
+              "OFF while preparing: not a plain stop");
+    }
+    {
         auto run = prepare("stop-fails", 0);
         run->worker->start();
         check(wait([&] { return run->computing == 1; }), "OFF with an error: did not start");

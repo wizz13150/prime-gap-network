@@ -3,7 +3,9 @@
 // the reading must go on page after page until it reaches the chain head.
 #include "app/horizon_light_wallet.h"
 #include <QCoreApplication>
+#include <QDir>
 #include <QEventLoop>
+#include <QFileInfo>
 #include <QFile>
 #include <QTemporaryDir>
 #include <algorithm>
@@ -99,6 +101,11 @@ static qint64 trusted(const QJsonValue& balances) {
 int main(int argc, char** argv) {
     if (argc == 4 && QByteArray(argv[1]) == "--fake-worker")
         return fakeWorker(QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]));
+    // Launched as the wallet provider of this computer: it answers only in a prepared environment.
+    if (argc > 1 && QByteArray(argv[1]) == "--wallet") {
+        const auto prepared = qEnvironmentVariable("PGN_FAKE_WALLET_SCRIPT");
+        return prepared.isEmpty() ? 3 : fakeWorker(prepared, qEnvironmentVariable("PGN_FAKE_WALLET_COUNTER"));
+    }
     QCoreApplication app(argc, argv);
     QTemporaryDir dir;
     const auto script = dir.filePath("answers.txt"), counter = dir.filePath("calls.txt");
@@ -139,6 +146,30 @@ int main(int argc, char** argv) {
                                .value("_pgn_atomic").toObject().value("trusted");
         check(!exact.isString(), "no balance is invented before the first complete reading");
         waitIdle(wallet);
+    }
+    {
+        // Plan 81: the wallet of this computer prepares the environment of each operation, because an
+        // issuer-free full node provisions its own gateway after Horizon starts.
+        const auto program = dir.filePath(QStringLiteral("EngineRuntime/light/pgn-light-worker"
+#ifdef Q_OS_WIN
+                                                         ".exe"
+#endif
+                                                         ));
+        check(QDir().mkpath(QFileInfo(program).path()) && QFile::copy(QCoreApplication::applicationFilePath(), program),
+              "the fake wallet provider is staged");
+        QFile::remove(counter);
+        pgn::app::HorizonLightWallet wallet(nullptr, dir.path(), dir.path(), QString(64, '0'), {});
+        int prepared = 0;
+        wallet.prepareEnvironment = [&](QProcessEnvironment& environment) {
+            ++prepared;
+            environment.insert("PGN_FAKE_WALLET_SCRIPT", script);
+            environment.insert("PGN_FAKE_WALLET_COUNTER", counter);
+        };
+        write(script, {summary(10, 10, true)});
+        const auto history = ask(wallet, "listtransactions");
+        check(history.error.isEmpty() && history.value.toArray().size() == 1, "a prepared operation reads the history");
+        waitIdle(wallet);
+        check(prepared >= 1 && prepared == calls(counter), "each operation runs in a freshly prepared environment");
     }
     if (failures == 0) std::cout << "PASS light wallet reading\n";
     return failures == 0 ? 0 : 1;

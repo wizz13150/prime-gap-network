@@ -187,6 +187,7 @@ public:
     bool requested() const { return m_requested; }
     bool reconnecting() const { return m_reconnecting; }
     bool restarting() const { return m_restart.isActive(); }
+    bool preparing() const { return m_preparing; }
 
     void setNextEnvironment(const QProcessEnvironment& environment)
     {
@@ -227,6 +228,8 @@ public:
     int firstRestartMs{2000};
     int longestRestartMs{60000};
     int lastingRunMs{120000};
+    // How often a miner waiting for its own node looks again.
+    int preparingCheckMs{3000};
 
     // The name of the other computer when the miner runs there.
     QString linkName;
@@ -342,8 +345,30 @@ private:
         if (onMessage) onMessage();
     }
 
+    // This node is still preparing what its miner needs (plan 81: its own gateway). That is no failure:
+    // Horizon looks again at a fixed short interval, without counting a failure or a reconnection.
+    // The ON request stands, so OFF ends the wait like any other.
+    void waitForNode(const QString& reason)
+    {
+        const bool first = !m_preparing;
+        m_requested = true;
+        m_reconnecting = true;
+        m_preparing = true;
+        const QSignalBlocker blocked(m_toggle);
+        m_toggle->setChecked(true);
+        m_toggle->setText(QStringLiteral("Stop Light Miner"));
+        m_restart.start(preparingCheckMs);
+        if (m_summary->text() != reason) {
+            m_summary->setText(reason);
+            if (onMessage) onMessage();
+        }
+        // A zero delay tells the card the ON request stands without counting a reconnection.
+        if (first && onReconnecting) onReconnecting(0);
+    }
+
     void restartLater(const QString& problem)
     {
+        m_preparing = false;
         if (m_recovery) m_recovery->close();
         if (m_run.isValid() && m_run.elapsed() >= lastingRunMs) m_failures = 0;
         m_run.invalidate();
@@ -372,18 +397,14 @@ private:
         if (beforeLaunch) {
             const auto wait = beforeLaunch(environment);
             if (!wait.isEmpty()) {
-                m_requested = true;
-                const QSignalBlocker blocked(m_toggle);
-                m_toggle->setChecked(true);
-                m_toggle->setText(QStringLiteral("Stop Light Miner"));
-                m_summary->setText(wait);
-                restartLater(wait);
+                waitForNode(wait);
                 return true;
             }
         }
         m_process.setProcessEnvironment(environment);
         m_requested = true;
         m_reconnecting = false;
+        m_preparing = false;
         m_stderr.clear();
         discardLine_ = false;
         const QSignalBlocker blocked(m_toggle);
@@ -406,6 +427,7 @@ private:
         m_restart.stop();
         m_requested = false;
         m_reconnecting = false;
+        m_preparing = false;
         const QSignalBlocker blocked(m_toggle);
         m_toggle->setChecked(false);
         m_toggle->setEnabled(true);
@@ -431,6 +453,7 @@ private:
     bool m_stopping{false};
     bool m_requested{false};
     bool m_reconnecting{false};
+    bool m_preparing{false};
     std::unique_ptr<pgn::mining::NetworkControllerRecovery> m_recovery;
 };
 

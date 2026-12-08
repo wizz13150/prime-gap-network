@@ -656,6 +656,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   auto* networkSummary=new pgn::ui::NetworkStatusLabel("NETWORK · CONNECTING");networkSummary->setObjectName("pgn-global-network-status");networkSummary->setStyleSheet("font:9px monospace;color:#f6c566;padding:3px 12px;");
   auto networkObservation=std::make_shared<std::optional<pgn::wallet::ChainObservation>>();
   const auto lightState=QDir(pgn::app::mutableDataRoot(root)).filePath("light-worker");
+  const auto ownedGatewayDirectory=QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/gold-gateway");
   const auto pairedExecutor=goldOnlyTestnet?pgn::app::horizonC3Executor(lightState,installedGenesis):std::nullopt;
   const auto lightEnvironment=goldOnlyTestnet
       ?pgn::app::lightLaunchEnvironment(root,installedGenesis,lightState,false,applicationDirectory)
@@ -663,15 +664,34 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   pgn::app::HorizonLightStatus* gatewayStatus=nullptr;
   if(goldOnlyTestnet){
    // Plan 81: an issuer-free full node reads its own gateway, never one on another machine.
-   auto statusEnvironment=lightEnvironment;
-   if(issuerFreeChain&&useLocalCore)
-    pgn::app::preferOwnedGoldWork(statusEnvironment,QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/gold-gateway"),installedGenesis);
-   const auto ca=statusEnvironment.value("PGN_HORIZON_LIGHT_CA");
-   const auto authorities=ca.isEmpty()?QList<QSslCertificate>{}:QSslCertificate::fromPath(ca);
+   const bool ownGateway=issuerFreeChain&&useLocalCore;
+   const auto statusOf=[lightEnvironment,ownGateway,ownedGatewayDirectory,installedGenesis](){
+    auto environment=lightEnvironment;
+    if(ownGateway&&!pgn::app::preferOwnedGoldWork(environment,ownedGatewayDirectory,installedGenesis))return QProcessEnvironment{};
+    return environment;
+   };
+   const auto authoritiesOf=[](const QProcessEnvironment& environment){
+    const auto ca=environment.value("PGN_HORIZON_LIGHT_CA");
+    return ca.isEmpty()?QList<QSslCertificate>{}:QSslCertificate::fromPath(ca);
+   };
+   const auto statusEnvironment=statusOf();
    gatewayStatus=new pgn::app::HorizonLightStatus(&window,installedGenesis,
        QUrl(statusEnvironment.value("PGN_HORIZON_LIGHT_ORIGIN"),QUrl::StrictMode),
-       statusEnvironment.value("PGN_HORIZON_LIGHT_PIN").toLatin1(),authorities,!useLocalCore,
+       statusEnvironment.value("PGN_HORIZON_LIGHT_PIN").toLatin1(),authoritiesOf(statusEnvironment),!useLocalCore,
        pgn::app::lightStatusFallbacks(statusEnvironment,installedGenesis,applicationDirectory));
+   if(ownGateway&&!gatewayStatus->configured()){
+    // A new node provisions its gateway after Horizon starts: the status learns it then, in this session.
+    auto* provisioned=new QTimer(gatewayStatus);
+    provisioned->setInterval(3000);
+    QObject::connect(provisioned,&QTimer::timeout,gatewayStatus,[provisioned,status=gatewayStatus,statusOf,authoritiesOf]{
+     const auto environment=statusOf();
+     if(environment.contains("PGN_HORIZON_LIGHT_ORIGIN")
+        &&status->configure(QUrl(environment.value("PGN_HORIZON_LIGHT_ORIGIN"),QUrl::StrictMode),
+                            environment.value("PGN_HORIZON_LIGHT_PIN").toLatin1(),authoritiesOf(environment)))
+      provisioned->stop();
+    });
+    provisioned->start();
+   }
   }
   auto* lightStatus=useLocalCore?nullptr:gatewayStatus;
   const auto displayGoldTestnetHead=[networkSummary](const QString& height,const QString& state,const char* color,bool syncing){
@@ -1085,6 +1105,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   };
   if(goldOnlyTestnet){
    auto* wallet=new pgn::app::HorizonLightWallet(&window,root,lightState,installedGenesis,lightEnvironment,pairedWallet);
+   if(issuerFreeChain&&useLocalCore)
+    wallet->prepareEnvironment=[ownedGatewayDirectory,installedGenesis](QProcessEnvironment& environment){
+     (void)pgn::app::preferOwnedGoldWork(environment,ownedGatewayDirectory,installedGenesis);
+    };
    if(lightStatus){
     const auto previous=std::move(lightStatus->onHead);
     lightStatus->onHead=[previous,wallet](qint64 height,const QString& tip){
@@ -2055,13 +2079,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    if(roleSelector)roleSelector->recordGatewayExchange(exchange);
   };
   if(useLocalCore&&!paired){
-   const auto directory=QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/gold-gateway");
-   lightWorker->beforeLaunch=[&window,installedGenesis,directory,issuerFreeChain](QProcessEnvironment& environment){
-    if(window.property("pgn_owned_work_supported").toBool())
-     pgn::app::preferOwnedGoldWork(environment,directory,installedGenesis);
+   lightWorker->beforeLaunch=[&window,installedGenesis,directory=ownedGatewayDirectory,issuerFreeChain](QProcessEnvironment& environment){
     // Plan 81: on an issuer-free chain only this node serves its miner. Wait for it, never mine elsewhere.
-    if(issuerFreeChain&&environment.value("PGN_HORIZON_OWNED_WORK_DISCOVERY")!=QStringLiteral("1"))
-     return QStringLiteral("Waiting for this node's gateway");
+    if(issuerFreeChain)
+     return pgn::app::preferOwnedGoldWork(environment,directory,installedGenesis)?QString{}:QStringLiteral("Preparing this node's gateway");
+    if(window.property("pgn_owned_work_supported").toBool())
+     (void)pgn::app::preferOwnedGoldWork(environment,directory,installedGenesis);
     return QString{};
    };
   }
@@ -2094,7 +2117,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     packet.insert("local_sequence",++sequence);
     packet.insert("compute_epoch",lightMining->epoch());
     packet.insert("source_device",device->deviceId);
-    packet.insert("phase",lightWorker->stopping()?QString("Stopping"):
+    packet.insert("phase",lightWorker->stopping()?QString("Stopping"):lightWorker->preparing()?QString("Preparing this node"):
         lightWorker->restarting()?QString("Restarting"):lightWorker->reconnecting()?QString("Reconnecting"):retained?QString("Report ready"):
         active?QString("Searching"):lightMining->active()?(phase=="computing"?QString("Waiting for current telemetry"):QString("Starting")):
         message.contains("needs attention",Qt::CaseInsensitive)?QString("Needs attention"):

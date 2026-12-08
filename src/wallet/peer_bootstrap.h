@@ -29,11 +29,17 @@ inline QJsonArray bootstrapEndpoints(const QJsonObject& descriptor){
 inline bool bootstrapPublishesTunnel(const QJsonObject& descriptor){
  return descriptor.contains("tls")||descriptor.contains("fallbacks");
 }
-inline QString bootstrapDescriptorError(const QJsonObject& descriptor,const QString& genesis){
+// The network a descriptor belongs to, checked before anything else it may publish.
+inline QString bootstrapNetworkError(const QJsonObject& descriptor,const QString& genesis){
  if(descriptor.value("schema")!="PGN_TESTNET_BOOTSTRAP_V1"||descriptor.value("genesis").toString()!=genesis)return "Bootstrap belongs to another network";
  const auto checkpoint=descriptor.value("checkpoint").toObject();
  const auto height=checkpoint.value("height");
  if(!height.isDouble()||height.toInt()<1||height.toDouble()!=height.toInt()||!QRegularExpression("^[0-9a-f]{64}$").match(checkpoint.value("hash").toString()).hasMatch())return "Testnet checkpoint is invalid";
+ return {};
+}
+
+inline QString bootstrapDescriptorError(const QJsonObject& descriptor,const QString& genesis){
+ if(const auto network=bootstrapNetworkError(descriptor,genesis);!network.isEmpty())return network;
  if(!bootstrapEndpointValid(descriptor.value("tls").toObject()))return "TLS bootstrap endpoint is invalid";
  return {};
 }

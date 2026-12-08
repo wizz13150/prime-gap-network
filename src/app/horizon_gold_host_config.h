@@ -40,6 +40,9 @@ inline QStringList fullNodePeerArguments(bool gold, int relayPort, int rpcPort, 
 // of the network look for each other's gateways here (work peer discovery).
 inline constexpr int GoldGatewayOwnedPort = 30330;
 inline constexpr qint64 GoldGatewayStableRunMs = 60'000;
+// The capability probe of the engine: how long one may take, and when a failed one is tried again.
+inline constexpr int GoldGatewayProbeTimeoutMs = 20'000;
+inline constexpr int GoldGatewayProbeRetryMs = 30'000;
 
 inline qint64 goldGatewayRetryDelayMs(int quickExits)
 {

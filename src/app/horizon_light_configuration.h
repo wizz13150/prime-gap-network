@@ -134,15 +134,16 @@ inline QProcessEnvironment lightLaunchEnvironment(const QString& applicationRoot
     return environment;
 }
 
-inline void preferOwnedGoldWork(QProcessEnvironment& environment, const QString& directory,
-                                const QString& genesis)
+// True when the environment now names this node's own gateway, false when that gateway is not ready.
+[[nodiscard]] inline bool preferOwnedGoldWork(QProcessEnvironment& environment, const QString& directory,
+                                              const QString& genesis)
 {
     const auto config = readGoldHostConfig(directory, genesis);
     const auto port = config.value("port").toInt();
     const bool peerListener = config.value("peer_listener") == true;
     if ((!peerListener && config.value("local_work") != true) || !config.value("early_audit").isObject()
         || (peerListener && config.value("public_authority").toString().isEmpty())
-        || port < 1 || port > 65535 || !goldGatewayFeatureArguments(config)) return;
+        || port < 1 || port > 65535 || !goldGatewayFeatureArguments(config)) return false;
 
     const QDir root(directory);
     const QFileInfo file(root.filePath("gateway-cert.pem"));
@@ -150,14 +151,14 @@ inline void preferOwnedGoldWork(QProcessEnvironment& environment, const QString&
     const auto validPem = [](const QFileInfo& pem) {
         return pem.isFile() && !pem.isSymLink() && !pem.isJunction() && pem.size() > 0 && pem.size() <= 65536;
     };
-    if (!validPem(file) || !validPem(privateKey)) return;
+    if (!validPem(file) || !validPem(privateKey)) return false;
     const auto certificates = QSslCertificate::fromPath(file.absoluteFilePath());
-    if (certificates.isEmpty()) return;
+    if (certificates.isEmpty()) return false;
     const auto& certificate = certificates.first();
     const auto now = QDateTime::currentDateTimeUtc();
     const auto key = certificate.publicKey();
     if (key.isNull() || certificate.effectiveDate() > now || certificate.expiryDate() < now
-        || !certificate.subjectAlternativeNames().values(QSsl::IpAddressEntry).contains("127.0.0.1")) return;
+        || !certificate.subjectAlternativeNames().values(QSsl::IpAddressEntry).contains("127.0.0.1")) return false;
 
     const QUrl origin(environment.value("PGN_HORIZON_LIGHT_ORIGIN"), QUrl::StrictMode);
     const auto pin = environment.value("PGN_HORIZON_LIGHT_PIN");
@@ -172,6 +173,7 @@ inline void preferOwnedGoldWork(QProcessEnvironment& environment, const QString&
     environment.insert("PGN_HORIZON_LIGHT_CA", file.absoluteFilePath());
     environment.insert("PGN_HORIZON_OWNED_WORK_DISCOVERY", "1");
     environment.remove("PGN_HORIZON_LIGHT_FALLBACKS");
+    return true;
 }
 
 // An explicit profile may name a single node. Network views also read the nodes

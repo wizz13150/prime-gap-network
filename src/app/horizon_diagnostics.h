@@ -141,8 +141,7 @@ private:
         const auto ca = configured.value("PGN_HORIZON_LIGHT_CA");
         if (sources_.fullNode) {
             auto own = configured;
-            preferOwnedGoldWork(own, QDir(dataRoot_).filePath("runtime/gold-gateway"), sources_.genesis);
-            if (own.contains("PGN_HORIZON_OWNED_WORK_DISCOVERY"))
+            if (preferOwnedGoldWork(own, QDir(dataRoot_).filePath("runtime/gold-gateway"), sources_.genesis))
                 add("this computer", own.value("PGN_HORIZON_LIGHT_ORIGIN"), own.value("PGN_HORIZON_LIGHT_PIN"),
                     own.value("PGN_HORIZON_LIGHT_CA"));
         }

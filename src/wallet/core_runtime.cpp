@@ -1708,6 +1708,7 @@ void CoreRuntime::ensurePeerBootstrap(){
  QFile descriptor(folder+"bootstrap.json");if(!descriptor.exists())return;
  if(!descriptor.open(QIODevice::ReadOnly)||descriptor.size()>8192){report("Integrated bootstrap descriptor cannot be read safely");return;}
  const auto value=QJsonDocument::fromJson(descriptor.readAll()).object();descriptor.close();
+ if(const auto network=bootstrapNetworkError(value,profile_.genesisHash);!network.isEmpty()){report(network);return;}
  // A release found through the Core's compiled first contacts publishes no tunnel (plan 81).
  if(!bootstrapPublishesTunnel(value)){noPeerTunnel_=true;return;}
  const auto error=bootstrapDescriptorError(value,profile_.genesisHash);if(!error.isEmpty()){report(error);return;}

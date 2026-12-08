@@ -19,11 +19,14 @@ namespace pgn::app {
 class HorizonLightWallet final : public QObject {
 public:
     using Reply = std::function<void(QJsonValue, QString)>;
+    // Adjusts the environment of each operation on this computer. An issuer-free full node
+    // names its own gateway, which it provisions after Horizon starts (plan 81).
+    std::function<void(QProcessEnvironment&)> prepareEnvironment;
 
     HorizonLightWallet(QObject* parent, const QString& root, const QString& state, const QString& genesis,
                        const QProcessEnvironment& environment,
                        const std::optional<HorizonC3Command>& paired = {})
-        : QObject(parent), m_paired(paired.has_value()), m_state(state)
+        : QObject(parent), m_paired(paired.has_value()), m_state(state), m_environment(environment)
     {
         m_process.setProgram(QDir(root).filePath(QStringLiteral("EngineRuntime/light/pgn-light-worker"
 #ifdef Q_OS_WIN
@@ -145,6 +148,11 @@ private:
         m_operation = operation;
         payload.insert("operation", operation);
         m_message = QJsonDocument(payload).toJson(QJsonDocument::Compact) + '\n';
+        if (prepareEnvironment && !m_paired) {
+            auto environment = m_environment;
+            prepareEnvironment(environment);
+            m_process.setProcessEnvironment(environment);
+        }
         m_process.start();
     }
 
@@ -234,6 +242,7 @@ private:
 
     const bool m_paired;
     const QString m_state;
+    const QProcessEnvironment m_environment;
     QString m_observedHead;
     bool m_historyRefreshPending{};
     QJsonObject m_lastComplete;

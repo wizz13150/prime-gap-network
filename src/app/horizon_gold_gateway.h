@@ -79,15 +79,15 @@ public:
                 && capabilities.contains("--protected-work-state");
             window_->setProperty("pgn_owned_work_supported", ownedWorkSupported_);
             probeComplete_ = true;
+            if (!ownedWorkSupported_) probeAgainLater();
             refresh();
         });
         connect(&probe_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-            if (error == QProcess::FailedToStart) probeComplete_ = true;
+            if (error != QProcess::FailedToStart) return;
+            probeComplete_ = true;
+            probeAgainLater();
         });
-        probe_.start();
-        QTimer::singleShot(5000, &probe_, [this] {
-            if (probe_.state() != QProcess::NotRunning) probe_.kill();
-        });
+        startProbe();
         timer_.start();
         QTimer::singleShot(0, this, [this] { refresh(); });
     }
@@ -106,6 +106,23 @@ public:
     }
 
 private:
+    // A first start of the engine can be slow (unpacking, antivirus scan). A probe that fails or runs
+    // out of time is tried again, so a slow computer does not stay without its own gateway until
+    // Horizon restarts (plan 81: on an issuer-free chain the miner waits for that gateway).
+    void startProbe() {
+        const int run = ++probeRun_;
+        probe_.start();
+        QTimer::singleShot(GoldGatewayProbeTimeoutMs, &probe_, [this, run] {
+            if (run == probeRun_ && probe_.state() != QProcess::NotRunning) probe_.kill();
+        });
+    }
+
+    void probeAgainLater() {
+        QTimer::singleShot(GoldGatewayProbeRetryMs, this, [this] {
+            if (!ownedWorkSupported_ && probe_.state() == QProcess::NotRunning) startProbe();
+        });
+    }
+
     void noteQuickExit() {
         quickExits_ = std::min(quickExits_ + 1, 1000);
         retryAtMs_ = clock_.elapsed() + goldGatewayRetryDelayMs(quickExits_);
@@ -203,6 +220,7 @@ private:
     QProcess process_;
     QProcess probe_;
     bool probeComplete_ = false, ownedWorkSupported_ = false, protectedWorkSupported_ = false;
+    int probeRun_ = 0;
     bool stopRequested_ = false;
     int quickExits_ = 0;
     qint64 retryAtMs_ = 0;
