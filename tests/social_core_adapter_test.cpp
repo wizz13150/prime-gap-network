@@ -101,5 +101,15 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir tem
   for(int i=0;i<140;++i){auto r=request;r.requestId=QString("%1-1111-4111-8111-111111111111").arg(i,8,16,QChar('0'));r.bbcode=QString("Solo message %1").arg(i);service.services().sendChat(r,[&](SendResult result){if(result.outcome==SendOutcome::Posted)++count;else ++fail;});}
   assert(count==140&&fail==0&&alone.rows.size()==140);service.stop();QFile f(temp.filePath("alone.json"));assert(f.open(QIODevice::ReadOnly));assert(QJsonDocument::fromJson(f.readAll()).object().value("operations").toObject().size()==128);
  }
+ // Reading someone else's message publishes nothing: no signed receipt goes
+ // into the shared history, which is kept for the conversation itself.
+ {
+  Node theirs;CoreSocialContext writer{{theirs.genesis,other},"fixture-B",QString(32,'b'),"global","Isolated test"};
+  CoreSocialService author(writer,theirs.crypto(),theirs.rpc(),temp.filePath("author.json"));author.start();int sent=0;
+  author.services().sendChat({writer.identity,"global","22222222-2222-4222-8222-222222222222","Hello from the other miner"},[&](SendResult r){if(r.outcome==SendOutcome::Posted)++sent;});assert(sent==1&&theirs.rows.size()==1);author.stop();
+  Node mine;mine.rows=theirs.rows;CoreSocialService reader(context,mine.crypto(),mine.rpc(),temp.filePath("reader.json"));reader.start();
+  assert(waitFor([&]{bool seen=false;reader.services().read({Section::Chat,context.identity},[&](Snapshot s,QString e){seen=e.isEmpty()&&s.entries.size()==1&&s.entries[0].body=="Hello from the other miner";});return seen;}));
+  waitFor([]{return false;},400);assert(mine.signedCount==0&&mine.submitted==0&&mine.rows.size()==1);reader.stop();
+ }
  std::cout<<"{\"PASS\":true,\"scope\":\"Adapter protocol fixtures including native loading, definitive rejection and exact explicit retry; cryptography is separately tested, not simulated as a product proof\"}\n";
 }
