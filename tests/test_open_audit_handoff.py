@@ -230,6 +230,27 @@ class OpenAuditHandoffTest(unittest.TestCase):
             open_audit_route(gateway, "work", dict(other, head_hash=self.core.head,
                                                    signature=base.sign(base.OTHER, challenge)))
 
+    def test_new_gold_never_crowded_out(self):
+        _, miner, _ = self.node(OWNER, challenger=base.FakeChallenger())
+        state = dict(early_proof={"blind": "00" * 32, "count_root": base.FakeCountProof.count_root},
+                     ticket="t", report_root="r")
+        held = [base.report("%064x" % k, k) for k in range(1, 11)]
+        miner._active = lambda: iter([(Path(self.folder) / r.request, state, r) for r in held])
+        self.assertEqual(len(miner._open_audit_reports()), 8)
+        for report in held[:3]:
+            miner._mark_open(report.request, "settled")
+        for report in held[3:8]:
+            miner._mark_open(report.request, "opened")
+        chosen = list(miner._open_audit_reports())
+        self.assertEqual(chosen[:2], [held[8].request, held[9].request], "the Golds still to open come first")
+        self.assertEqual(len(chosen), 7, "a settled Gold is never sent again")
+        # The node says which retained reports are settled: the light miner stops sending them.
+        miner._open_marks.clear()
+        miner._active = lambda: iter([(Path(self.folder) / "own.json", state, base.report())])
+        self.core.mine(audited=7)
+        self.assertEqual(miner.open_audit_round(self.core.head), ())
+        self.assertEqual(miner._open_audit_reports(), {})
+
 
 class ForkTest(unittest.TestCase):
     def setUp(self):
