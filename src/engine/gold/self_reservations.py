@@ -244,12 +244,15 @@ class SelfReservations:
                                              piece.deadline, piece.generation, piece.signature, now))
 
     def draw(self, window, now=None, *, owner=None):
-        """Equal-chance range among the 100 lowest free ones, minus the live reservations of others."""
+        """A range among the 100 lowest free ones, minus the live reservations of others.
+
+        Two equal-chance draws, the older (lower) range kept: the "pouce" draw Alex chose for the
+        issuer on 7 Dec 2026 (tirage_mode.py), so old tickets keep a slightly better chance here too."""
         if not isinstance(window, (list, tuple)) or any(type(value) is not int for value in window):
             raise ValueError("Expected the chain window as range numbers")
         taken = {number for number, piece in self.live(now).items() if piece.owner != owner}
         pool = [number for number in sorted(set(window))[:POOL] if number not in taken]
-        return self.rng.choice(pool) if pool else None
+        return min(self.rng.choice(pool), self.rng.choice(pool)) if pool else None
 
     def reserve(self, signer, window, request_for, now=None):
         """The node's own live reservation; a new one only when it has none.

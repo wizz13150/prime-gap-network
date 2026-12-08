@@ -266,15 +266,20 @@ class SelfReservationTest(unittest.TestCase):
             self.assertEqual(len(kept), 1, "only one piece of the owner is stored")
             self.assertEqual(kept[0], pieces[verdicts.index(True)])
 
-    def test_draw_is_equal_chance_and_skips_others(self):
+    def test_draw_keeps_the_older_of_two_and_skips_others(self):
         store = self.store(rng=random.Random(81))
         window = list(range(2000, 2400))
         for number in (2000, 2001, 2002):
             self.assertIs(store.receive(piece("0014" + f"{number:040x}", number, NOW + HOUR), NOW), True)
         counts = Counter(store.draw(window, NOW) for _ in range(20_000))
         self.assertEqual(set(counts), set(window[3:POOL]))
-        mean = 20_000 / (POOL - 3)
-        self.assertLess(max(abs(value - mean) for value in counts.values()), 0.35 * mean)
+        # "pouce": the k-th of n free ranges (k from 0) comes out with chance (2(n-k)-1)/n^2.
+        free = window[3:POOL]
+        n = len(free)
+        for k, number in enumerate(free):
+            expected = 20_000 * (2 * (n - k) - 1) / n ** 2
+            self.assertLess(abs(counts[number] - expected), 0.35 * expected + 15, number)
+        self.assertGreater(counts[free[0]], 5 * counts[free[-1]])
         self.assertIsNone(store.draw([2000, 2001, 2002], NOW))
         # Expired reservations go back to the pool at E, not before.
         self.assertNotIn(2000, {store.draw(window[:4], NOW + HOUR - 1) for _ in range(50)})
