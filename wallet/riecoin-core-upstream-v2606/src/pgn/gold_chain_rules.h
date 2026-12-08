@@ -1,0 +1,67 @@
+// MIT. One table of Gold ticket and audit rules, keyed by genesis.
+// A genesis that is not listed keeps the genesis issuer rules, exactly as before.
+#pragma once
+
+#include <uint256.h>
+
+#include <array>
+#include <cstdint>
+#include <string_view>
+
+namespace pgn::core {
+
+enum class GoldTicketRule : uint8_t {
+    GenesisIssuers,  // A ticket is valid only when signed by an issuer of the genesis plan or lease epoch.
+    SelfReservation, // The Gold owner signs its own reservation; the chain bounds the range window.
+};
+
+enum class GoldAuditRule : uint8_t {
+    GenesisIssuers,  // An audit is opened by an issuer other than the miner.
+    DrawnRecentWork, // Reserved for the issuer-free audit rule; not active on any chain yet.
+};
+
+struct GoldChainRules {
+    GoldTicketRule tickets{GoldTicketRule::GenesisIssuers};
+    // Under SelfReservation: the range must be among this many lowest free ranges at the parent.
+    uint32_t self_window{0};
+    GoldAuditRule audits{GoldAuditRule::GenesisIssuers};
+
+    constexpr bool SelfReservation() const
+    {
+        return tickets == GoldTicketRule::SelfReservation && self_window > 0;
+    }
+    constexpr bool operator==(const GoldChainRules&) const = default;
+};
+
+inline constexpr GoldChainRules GenesisIssuerGoldRules{};
+inline constexpr uint32_t GoldSelfReservationWindow{400};
+inline constexpr GoldChainRules SelfReservationGoldRules{
+    GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::GenesisIssuers};
+
+struct GoldChainRuleEntry {
+    std::string_view genesis;
+    GoldChainRules rules;
+};
+
+// Every genesis that ever ran keeps its issuer rules. They are listed so that a
+// test can prove it and so that the next genesis is added here, not in a new
+// hard-coded comparison elsewhere.
+inline constexpr std::array GoldChainRuleTable{
+    GoldChainRuleEntry{"0ccd1f2349ed75f9cf4d0279871a204e107683e5baa1dd6641c4e6f08a25a17d", GenesisIssuerGoldRules},
+    GoldChainRuleEntry{"7c588b74c90e113ed32fcbe2f0ad9407e3b1d90ebe67b421cce2b35c2948e21f", GenesisIssuerGoldRules},
+    GoldChainRuleEntry{"2f1be60321fada24bfbdfb47a53569c427cf96b18deac635165114ec74233b60", GenesisIssuerGoldRules},
+    GoldChainRuleEntry{"710b38654faa9f45a759ef589e818839dcc775ceebe16f7830a306ed6f8fd314", GenesisIssuerGoldRules},
+    GoldChainRuleEntry{"2a3185e952adac47d6b3859f89ebf5972bfa12ff62a5944f1d61659e2ae1d62b", GenesisIssuerGoldRules},
+    GoldChainRuleEntry{"42cb3b161536136ae224564dbbf02f760c8f79866f7bf4da5e28c7db338b0dbc", GenesisIssuerGoldRules},
+    GoldChainRuleEntry{"7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b", GenesisIssuerGoldRules},
+};
+
+inline GoldChainRules GoldChainRulesFor(const uint256& chain)
+{
+    for (const auto& entry : GoldChainRuleTable) {
+        if (uint256::FromHex(entry.genesis) == chain) return entry.rules;
+    }
+    return GenesisIssuerGoldRules;
+}
+
+} // namespace pgn::core
