@@ -84,15 +84,25 @@ class CompactGoldRosettes:
             return None
         genesis = self.gateway.genesis
         selected = []
+        keys = set()
         body = 0
         # Admission is bounded by the remaining base block bytes, after audits.
         try:
             with closing(sqlite3.connect(self.database)) as db:
                 for gap, wire in db.execute("""SELECT gap,entry FROM compact_gold_rosette_claims
                                              WHERE genesis=? ORDER BY gap""", (genesis,)):
-                    if body + len(wire) + 80 > max_bytes:
+                    if type(wire) is not bytes or body + len(wire) + 80 > max_bytes:
                         continue
-                    selected.append((gap, claim_wire_key(wire), wire))
+                    # A damaged row or a second claim for the same record must not stop the
+                    # Gold block: rosette_batch would refuse the whole set with a ValueError.
+                    try:
+                        key = claim_wire_key(wire)
+                    except ValueError:
+                        continue
+                    if key in keys:
+                        continue
+                    keys.add(key)
+                    selected.append((gap, key, wire))
                     body += len(wire)
         except sqlite3.Error as error:
             raise CoreObservationError("Gold rosette claim queue is unavailable") from error
