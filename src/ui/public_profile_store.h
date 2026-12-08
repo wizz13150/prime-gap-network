@@ -38,4 +38,24 @@ inline bool confirmSavedSocialProfile(QSettings& settings,const QString& draft) 
     settings.sync();
     return settings.status()==QSettings::NoError;
 }
+// The name the network was last seen to show for this profile. An observation, never a
+// consent: nothing is published from it. An empty or invalid label forgets it.
+inline void observePublicNameOnNetwork(QSettings& settings,const QString& label) {
+    const auto name=canonicalPublicName(label);
+    if(!name||*name==QStringLiteral("PGN")){
+        if(settings.contains("public/networkProfileName")){settings.remove("public/networkProfileName");settings.sync();}
+        return;
+    }
+    if(settings.value("public/networkProfileName").toString()==*name)return;
+    settings.setValue("public/networkProfileName",*name);
+    settings.sync();
+}
+// A chosen name that only lives on this device: nobody agreed to publish it and the
+// network was not seen showing it. PGN, the default, is never published.
+inline bool publicNameOnlySaved(const QSettings& settings) {
+    if(!settings.value("public/profileChosen",false).toBool())return false;
+    const auto name=canonicalPublicName(settings.value("public/profileName").toString());
+    if(!name||*name==QStringLiteral("PGN"))return false;
+    return confirmedSocialProfileName(settings)!=*name&&settings.value("public/networkProfileName").toString()!=*name;
+}
 }

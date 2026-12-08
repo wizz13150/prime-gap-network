@@ -26,7 +26,7 @@ struct Network {
     QString genesis = QString(64, 'a'), wallet = "0014" + QString(40, 'b'), address = "tpgn1example";
     QString state = "unlinked", certificate, shown;
     int height = 86, common = INT_MAX, submits{}, refused{}, signatures{};
-    bool unavailable{};
+    bool unavailable{}, dropSubmits{};
     QChar branch = '0';
     QByteArray submitted;
 
@@ -58,6 +58,8 @@ struct Network {
         } else if (method == "submitsocialdisplaylink") {
             ++submits;
             submitted = args.at(0).toString().toUtf8();
+            // The submission is lost on its way: nothing reaches the Core.
+            if (dropSubmits) { done({}, "Verified Gold Social connection is unavailable"); return; }
             social::NameLinkPacket packet;
             need(social::decodeNameLinkPacket(submitted, genesis, packet).isEmpty(), "a valid certificate");
             const auto at = packet.statement["anchor_height"].toInt(-1);
@@ -177,6 +179,52 @@ int main(int argc, char** argv) {
         }
         need(outcomes.count("unavailable") == 3 && n.submits == 1, "every retry meets the failure, then the name goes out");
         need(failures == 1 && logged == 2, "the repeated failure is logged once, then its recovery");
+    }
+    {
+        // No confirmed name: nothing goes out, and the log hears it once per change.
+        Network n;
+        auto name = n.publisher(root.path() + "/unnamed.json");
+        QStringList states, details;
+        name->changed = [&](QString state, QString detail) { states << state; details << detail; };
+        for (int i = 0; i < 20; ++i) { name->ensure({}); spin(5); }
+        need(states == QStringList{"unnamed"} && details.first() == "public name: none confirmed, nothing published",
+             "one line says that no name is confirmed");
+        need(n.submits == 0 && n.signatures == 0, "nothing is published without a confirmed name");
+        name->ensure("Robert"); spin(200);
+        need(n.submits == 1 && n.shown == "Robert", "a confirmed name goes out");
+        for (int i = 0; i < 20; ++i) { name->ensure({}); spin(5); }
+        need(states.count("unnamed") == 2, "the next change is told once more");
+    }
+    {
+        // A lost submission is sent again after 1, 2, 4... waits up to the cap,
+        // never in a tight loop, and the same signed consent is reused.
+        Network n; n.dropSubmits = true;
+        auto name = n.publisher(root.path() + "/lost.json");
+        name->retryAfterMs = 40; name->retryCapMs = 160;
+        QString shown;
+        name->shown = [&](QString label) { shown = label; };
+        need(name->retryDelayMs() == 40, "the first wait is the base one");
+        QElapsedTimer clock; clock.start();
+        while (clock.elapsed() < 1200) { name->ensure("Robert"); spin(5); }
+        need(n.submits >= 4 && n.submits <= 10, "retries are spaced out, not one every call");
+        need(name->failures() >= 4 && name->retryDelayMs() == 160, "the wait doubles, then stays at the cap");
+        need(n.signatures == 2, "the saved consent is sent again without signing anew");
+        n.dropSubmits = false;
+        clock.restart();
+        while (clock.elapsed() < 600 && n.shown.isEmpty()) { name->ensure("Robert"); spin(5); }
+        need(n.shown == "Robert" && shown == "Robert" && name->failures() == 0 && name->retryDelayMs() == 40,
+             "once the network takes it, the wait starts over");
+    }
+    {
+        // An association the network already shows is never published again.
+        Network n;
+        n.state = "linked"; n.certificate = QString(64, 'c'); n.shown = "Robert";
+        auto name = n.publisher(root.path() + "/present.json", 50);
+        QString shown;
+        name->shown = [&](QString label) { shown = label; };
+        QElapsedTimer clock; clock.start();
+        while (clock.elapsed() < 400) { name->ensure("Robert"); spin(5); }
+        need(n.submits == 0 && n.signatures == 0 && shown == "Robert", "a name already on the chain is left alone");
     }
     std::cout << "PASS " << checks << " public name chain reset checks\n";
 }

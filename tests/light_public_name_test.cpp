@@ -95,7 +95,7 @@ int main(int argc, char** argv) {
         auto name = g.publisher(root.path() + "/fresh.json");
         name->changed = [&](QString value, QString) { state = value; };
         name->ensure({}); spin(30);
-        need(g.submits == 0 && g.walletSignatures == 0 && state.isEmpty(), "an unsaved name publishes nothing");
+        need(g.submits == 0 && g.walletSignatures == 0 && state == "unnamed", "an unsaved name publishes nothing, and says so");
         name->ensure("Robert"); spin(150);
         social::NameLinkPacket packet;
         need(g.submits == 1 && state == "active" && g.walletSignatures == 2, "Light Miner name is published once");

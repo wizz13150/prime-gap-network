@@ -25,12 +25,27 @@ public:
           identity_(std::move(identity)), recovery_(std::move(recovery)), resolver_(rpc_, identity_, this) {}
 
     std::function<void(QString, QString)> changed;
+    // The name the network shows for this profile, empty when it shows none.
+    std::function<void(QString)> shown;
     // How long a name the network shows is trusted before it is read again.
     qint64 recheckAfterMs{600000};
+    // A failed publication is tried again after this wait, doubled each time up to the cap.
+    qint64 retryAfterMs{60000}, retryCapMs{3600000};
+    static constexpr auto noneConfirmed = "public name: none confirmed, nothing published";
+    // Failures in a row of the current publication, for the retry wait.
+    int failures() const { return automatic_ ? automatic_->failures() : 0; }
+    qint64 retryDelayMs() const { return automatic_ ? automatic_->retryDelayMs() : retryAfterMs; }
 
     void ensure(const QString& name)
     {
-        if (name.isEmpty() || reading_) return;
+        // Without a confirmed name nothing is published. Say it once, not at every call.
+        if (name.isEmpty()) {
+            if (!unnamed_ && changed) changed(QStringLiteral("unnamed"), QString::fromLatin1(noneConfirmed));
+            unnamed_ = true;
+            return;
+        }
+        unnamed_ = false;
+        if (reading_) return;
         if (automatic_) {
             automatic_->setPublicProfileName(name);
             automatic_->ensure(address_);
@@ -68,7 +83,7 @@ private:
     social::NativeDisplayResolver resolver_;
     social::AutomaticPublicName* automatic_{};
     social::NameLinkPacket current_;
-    bool reading_{};
+    bool reading_{}, unnamed_{};
 
     void start(const QString& address, const QString& script)
     {
@@ -107,8 +122,13 @@ private:
         };
         automatic_ = new social::AutomaticPublicName(rpc, std::move(services), identity_, recovery_, this);
         automatic_->recheckAfterMs = recheckAfterMs;
+        automatic_->retryAfterMs = retryAfterMs;
+        automatic_->retryCapMs = retryCapMs;
         automatic_->changed = [weak](QString state, QString detail) {
             if (weak && weak->changed) weak->changed(std::move(state), std::move(detail));
+        };
+        automatic_->shown = [weak](QString label) {
+            if (weak && weak->shown) weak->shown(std::move(label));
         };
     }
 
