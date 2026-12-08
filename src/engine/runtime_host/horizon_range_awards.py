@@ -96,9 +96,7 @@ def tagged(outputs, tag):
     for _, script in outputs:
         if script.startswith(prefix):
             reader = Reader(script[len(prefix):])
-            op = reader.take(1)[0]
-            size = op if op <= 75 else int.from_bytes(reader.take({76: 1, 77: 2, 78: 4}[op]), "little")
-            payload = reader.take(size)
+            payload = reader.pushed()
             reader.end()
             return payload
     return None
