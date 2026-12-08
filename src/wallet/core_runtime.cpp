@@ -351,8 +351,9 @@ void CoreRuntime::startPreparedCore(){
   QStringList args{"-datadir="+profile_.dataDirectory,profile_.chain=="test"?QString("-testnet=1"):QString("-chain=main"),"-server=1",
    "-rpcbind=127.0.0.1","-rpcallowip=127.0.0.1","-rpcport="+QString::number(profile_.rpcPort),
    "-port="+QString::number(profile_.peerPort),"-dnsseed=0",
-   app::fullNodeSeedArgument(profile_.chain=="test"&&app::issuerFreeGenesis(profile_.genesisHash)),"-discover=0",
+   app::fullNodeSeedArgument(profile_.chain=="test"&&app::issuerFreeGenesis(profile_.genesisHash)),
    "-listenonion=0"};
+  // -listen and -discover come once, from fullNodePeerArguments below.
   const auto gatewayRoot=QDir(app::mutableDataRoot(root_)).filePath(QStringLiteral("runtime/gold-gateway"));
   const auto hostConfig=profile_.chain=="test"?app::readGoldHostConfig(gatewayRoot,profile_.genesisHash):QJsonObject{};
   const auto seedPort=profile_.p2pLoopbackOnly?profile_.peerPort:hostConfig.value("p2p_loopback_port").toInt();

@@ -16,6 +16,7 @@
 #include "ui/block_explorer_view.h"
 #include "ui/vanity_view.h"
 #include "wallet/core_runtime.h"
+#include "wallet/chain_bootstrap_import.h"
 #include "ui/network_metrics_view.h"
 #include "ui/render/horizon_coin_navigation.h"
 #include <QWidget>
@@ -256,7 +257,8 @@ public:
     componentDialog_=new ComponentVersionsDialog(walletComponentVersionsContext(root,runtime_->runtimeDirectory(),testnet),this);
     componentDialog_->setAttribute(Qt::WA_DeleteOnClose);componentDialog_->open();
    };
-   if(testnet){
+   // The published bootstrap belongs to one old testnet chain; on any other chain the panel stays hidden.
+   if(testnet&&pgn::wallet::installedCoreGenesis(root,testnet)==pgn::wallet::ChainBootstrapGenesis){
     management_->onChainBootstrap=[this]{runtime_->applyChainBootstrap();};
     const QPointer<WalletManagementPanel> panel(management_);
     runtime_->onChainBootstrapProgress=[panel](qint64,const QString& status,bool finished){
