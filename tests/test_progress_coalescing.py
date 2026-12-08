@@ -244,5 +244,19 @@ class ProgressCoalescingTests(unittest.TestCase):
         self.store.closed('PAUSED', 1.0, 0.0)
         self.assertEqual(self.store.held_finds(), [])  # written: the index shows them now
 
+    def test_accepted_progress_and_held_finds_belong_to_the_coordinator(self):
+        import threading
+        errors = []
+        def other_thread():
+            for call in (lambda: self.store.accepted_progress(10, 1), self.store.held_finds):
+                try:
+                    call()
+                except RuntimeError as error:
+                    errors.append(str(error))
+        thread = threading.Thread(target=other_thread)
+        thread.start()
+        thread.join()
+        self.assertEqual(len(errors), 2)
+
 if __name__ == '__main__':
     unittest.main()

@@ -705,6 +705,7 @@ class SessionStore:
                 finds.append((lower, upper))
         return finds
 
+    @coordinator_only
     def accepted_progress(self, positions, tests):
         # progress_coalesce_seconds > 0: the native worker reports about twelve times a
         # second and each durable point costs five forced writes (Dejan, 7 Dec:

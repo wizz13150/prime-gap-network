@@ -161,7 +161,10 @@ def ticket_frame(folder, sequence=1, ticket_number=None):
                 frame["phase"] = "Connection lost"
             for key in ("speed_rate", "average_rate", "compute_tests_rate", "observed_active_seconds", "eta_rate"):
                 frame[key] = live.get(key) if live.get("phase") == "SEARCHING" and not frame.get("source_stale") else None
-            merge_live_progress(frame, live, cfg)
+            # Only a searching engine that is still alive: a stale snapshot may hold a
+            # point and finds the engine never wrote before it stopped.
+            if live.get("phase") == "SEARCHING" and not frame["source_stale"]:
+                merge_live_progress(frame, live, cfg)
     # Complete durable session timing survives a late UI attach and a closed
     # worker. An unknown crash interval must never become a zero-time sample.
     timing = completed_search_timing(meta, cfg["ticket_id"], positions, end-start)

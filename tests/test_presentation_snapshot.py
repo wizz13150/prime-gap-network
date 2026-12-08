@@ -100,6 +100,19 @@ class SnapshotTests(unittest.TestCase):
         self.live_status(positions='150000')
         self.assertEqual(stream.ticket_frame(self.fixture.folder, 7, 42)['positions'], '200000')
 
+    def test_a_stale_or_stopped_engine_snapshot_is_not_merged(self):
+        """A snapshot left by a stopped engine may hold a point and finds never written."""
+        start = 150_000_000_000_000_000_000
+        finds = [[str(start+210001), str(start+212001)]]
+        self.live_status(positions='250000', live_finds=finds, sample_monotonic_ns=str(time.monotonic_ns()-60_000_000_000))
+        frame = stream.ticket_frame(self.fixture.folder, 7, 42)
+        self.assertEqual(frame['positions'], '200000')
+        self.assertNotIn(str(start+210001), {row['lower_prime'] for row in frame['scopes']['ticket']['recent']})
+        self.live_status(phase='PAUSED', positions='250000', live_finds=finds)
+        frame = stream.ticket_frame(self.fixture.folder, 7, 42)
+        self.assertEqual(frame['positions'], '200000')
+        self.assertNotIn(str(start+210001), {row['lower_prime'] for row in frame['scopes']['ticket']['recent']})
+
     def test_selected_fields_equal_complete_atomic_snapshot(self):
         full = read_metadata_snapshot(self.fixture.path)
         self.assertEqual(read_presentation_snapshot(self.fixture.path),
