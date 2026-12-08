@@ -3,6 +3,7 @@
 #include "social/social_drafts.h"
 #include <QUrl>
 #include "social/social_timeline.h"
+#include "social/social_members.h"
 #include "social/social_leaderboard_names.h"
 #include <QWidget>
 #include <QTimer>
@@ -93,6 +94,8 @@ public:
     std::function<void(int)> unreadTotalChanged;
 private:
     int unreadTotal_{};
+    std::optional<QVector<social::Participant>> chatParticipants_;QVector<social::MemberRow> memberRows_;
+    void renderMembers();           // people of the channel and miners at work, from data already loaded
     QWidget* replyBar_{};QLabel* replyLabel_{};QString chatReplyId_;
     void confirmLink(const QString& url);
     QString firstNewId_; // first message that arrived while the reader was in the history

@@ -87,7 +87,8 @@ inline void run(QApplication& app,const QString& path){
     {ui::SocialView view(path+"-view",service.services());view.setIdentity(identity());
      const auto* account=view.findChild<QLabel*>("pgn-social-account");const auto* members=view.findChild<QListWidget*>("pgn-social-chat-members");
      expect(account&&account->text()==publicIdentityDisplayName(QString(64,'2'),"Wizz")&&account->textFormat()==Qt::PlainText,"Self header did not use the same plain public name as members/Leaderboard");
-     expect(members&&members->count()==2&&members->item(0)->data(Qt::UserRole)!=members->item(1)->data(Qt::UserRole),"Homonymous member names merged their canonical keys");}
+     QStringList memberIds;if(members)for(int row=0;row<members->count();++row)if(members->item(row)->flags()&Qt::ItemIsEnabled)memberIds<<members->item(row)->data(Qt::UserRole).toString();
+     expect(members&&memberIds.size()==2&&memberIds[0]!=memberIds[1],"Homonymous member names merged their canonical keys");}
     const auto longName=publicIdentityDisplayName(QString(64,'2'),QString(192,'x'));
     expect(longName.size()<=80&&longName.endsWith(QString(8,'2')+"…"+QString(6,'2')),"Long label hid canonical disambiguation suffix");
     expect(ui::SocialAvatarInitials(scriptA,publicIdentityDisplayName(QString(64,'2'),"Wizz"))=="W","Operator suffix contaminated avatar initials");

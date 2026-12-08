@@ -10,6 +10,8 @@
 #include <QMouseEvent>
 #include <QAbstractButton>
 #include "social/social_timeline.h"
+#include "social/social_members.h"
+#include "ui/social_entry_delegate.h"
 #include "qt_offscreen_fixture.h"
 #include <QApplication>
 #include <QElapsedTimer>
@@ -229,6 +231,29 @@ static void view(const QString& path){
     check(go&&box->defaultButton()!=go,"Opening must be a deliberate choice, not the default button");go->click();settle();
     check(opened==QUrl("https://example.org/a?b=1"),"Agreeing did not open the link");
 }
+// The column of people: groups, and presence read from the chain.
+static void members(){
+    using namespace social;
+    MembersInput in;in.self="a";
+    in.participants={{"a","Ada","You",{}},{"b","Bo","Last message 10:00 UTC",{}},{"c","Cy","Last message 09:00 UTC",{"mod"}}};
+    Miner ada;ada.id=QString(64,'1');ada.name="Ada rig";ada.profileScript="a";ada.lastActivityHeight.value="990";
+    Miner bo;bo.id=QString(64,'2');bo.name="Bo rig";PublicIdentity keys;keys.signingScripts={"b","b2"};bo.publicIdentity=keys;bo.lastActivityHeight.value="900";
+    Miner dee;dee.id=QString(64,'3');dee.name="Dee";dee.profileScript="d";dee.lastActivityHeight.value="1000";
+    Miner eve;eve.id=QString(64,'4');eve.name="Eve";eve.lastActivityHeight.value="10";
+    in.miners={ada,bo,dee,eve};in.tip=1000;in.roles={{"mod","Moderators",5,{},false}};
+    auto rows=memberRows(in);
+    check(rows.size()==7&&memberCount(rows)==4,"The column must list the three writers and the silent miner at work, under three titles");
+    check(rows[0].heading&&rows[0].title=="Moderators"&&rows[0].count==1&&rows[1].id=="c","A role must come first, with its people");
+    check(rows[2].heading&&rows[2].title=="Mining now"&&rows[2].count==2,"Miners with work in the last blocks must be grouped as mining now");
+    check(rows[3].id=="a"&&rows[3].self&&rows[3].mining&&rows[3].minerId==ada.id&&rows[3].status==QString::fromUtf8("mining · 10 blocks ago"),"The reader comes first in their group, with what the chain shows");
+    check(rows[4].id=="d"&&rows[4].name=="Dee"&&rows[4].mining&&rows[4].status==QString::fromUtf8("mining · this block"),"A miner at work who never wrote here must still be in the room");
+    check(rows[5].heading&&rows[5].title=="In the conversation"&&rows[5].count==1,"Writers the chain does not show at work have their own group");
+    check(rows[6].id=="b"&&!rows[6].mining&&rows[6].minerId==bo.id&&rows[6].status=="Last message 10:00 UTC","A writer known as a miner by one of their keys must be linked to that miner, without being called mining");
+    in.tip=-1;check(memberRows(in)==rows,"Without the leaderboard height, the most recent recorded work stands for the tip");
+    in.miners.clear();rows=memberRows(in);
+    check(rows.size()==5&&rows[2].title=="In the conversation"&&rows[3].id=="a"&&rows[3].status=="you"&&!rows[3].mining,"Without chain data nobody may be shown as mining");
+    in.participants.clear();in.roles.clear();check(memberRows(in).isEmpty(),"An empty room has no rows");
+}
 // Channels: each has its own conversation, and shows what waits there.
 static void channels(const QString& path){
     const social::Identity me{QString(64,'a'),"a"};
@@ -242,6 +267,7 @@ static void channels(const QString& path){
         QVector<social::Channel> directory{{"global","general","Everything"},{"mining","mining","Rigs"}};
         for(auto& channel:directory)if(request.readMarks.contains(channel.id))for(const auto& e:records[channel.id])
             if(e.authorId!="a"&&e.createdUtc.toMSecsSinceEpoch()>request.readMarks[channel.id])++channel.unread;
+        s.participants=QVector<social::Participant>{{"a","Ada","You",{}},{"b","Bo","Last message 10:00 UTC",{}}};
         s.channels=directory;s.entries=records[s.channel];reply(s,{});
     };
     services.sendChat=[&](social::SendRequest request,auto){sent.append(request);};
@@ -253,10 +279,15 @@ static void channels(const QString& path){
         auto* rail=social.findChild<QListWidget*>("pgn-social-chat-channels");auto* list=social.findChild<QListWidget*>("pgn-social-list-0");
         check(rail&&rail->count()==2&&rail->currentRow()==0,"The channel rail does not list the channels");
         check(rail->item(1)->data(ui::ChannelNameRole).toString()=="mining"&&rail->item(1)->data(ui::ChannelUnreadRole).toInt()==0,"A channel never opened must start read");
+        auto* people=social.findChild<QListWidget*>("pgn-social-chat-members");
+        check(people&&people->count()==3&&!(people->item(0)->flags()&Qt::ItemIsEnabled)&&people->item(0)->text()==QString::fromUtf8("In the conversation — 2"),"The people column has no group title with its count");
+        check(people->item(1)->data(Qt::UserRole).toString()=="a"&&people->item(1)->data(ui::MemberSelfRole).toBool()&&!people->item(1)->data(ui::MemberMiningRole).toBool()
+              &&people->item(2)->text().startsWith("Bo")&&people->item(2)->text().contains("Last message"),"The people column does not list the reader first, then the others");
+        auto* firstPerson=people->item(1);
         auto* first=rail->item(0);settle(20);
         say("mining","A new rig is hashing");say("mining","And a second one");social.refresh();settle();
         check(rail->item(1)->data(ui::ChannelUnreadRole).toInt()==2&&social.unreadTotal()==2&&announced==2,"Messages in another channel are not counted as unread");
-        check(rail->item(0)==first,"A refresh recreated the channel rail");
+        check(rail->item(0)==first&&people->item(1)==firstPerson,"A refresh recreated the channel rail or the people column");
         // The badge is painted: accent pixels on the right of the row.
         {QImage shot=rail->viewport()->grab().toImage();const QRect row=rail->visualItemRect(rail->item(1));int accent=0;
          for(int y=row.top();y<row.bottom();++y)for(int x=row.center().x();x<row.right();++x){const QColor c=shot.pixelColor(x,y);if(c.green()>200&&c.red()<140&&c.blue()>150)++accent;}
@@ -289,7 +320,7 @@ int main(int argc,char** argv){
         if(!test::prepareOffscreen())return 2;
         QApplication app(argc,argv);app.setFont(QFont("Segoe UI",10));
         QTemporaryDir temp;check(temp.isValid(),"No temporary directory");
-        rows();widget();pointer();view(temp.path()+"/drafts.json");channels(temp.path()+"/channels/drafts.json");
+        rows();members();widget();pointer();view(temp.path()+"/drafts.json");channels(temp.path()+"/channels/drafts.json");
         std::cout<<"social timeline: "<<checks<<" checks passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<"FAILED: "<<e.what()<<"\n";return 1;}
 }

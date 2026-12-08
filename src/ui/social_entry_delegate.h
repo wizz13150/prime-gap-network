@@ -1,6 +1,7 @@
 #pragma once
 #include "social/social_bbcode.h"
 #include "ui/social_presentation.h"
+#include "ui/social_dark.h"
 #include <QStyledItemDelegate>
 #include <QListWidget>
 #include <QPainter>
@@ -90,19 +91,41 @@ public:
         if(option.state&QStyle::State_HasFocus){painter->save();painter->fillRect(QRect(option.rect.left(),option.rect.top()+9,3,option.rect.height()-18),QColor("#2d7379"));painter->restore();}
     }
 };
+constexpr int MemberMiningRole=Qt::UserRole+80;
+constexpr int MemberSelfRole=Qt::UserRole+81;
+constexpr int MemberMinerRole=Qt::UserRole+82;
+// The column of people: group titles, then one row per person with an
+// avatar, a presence dot (lit while the chain shows them mining), the name
+// and one line saying what is known about them.
 class SocialMemberDelegate final:public QStyledItemDelegate {
 public:using QStyledItemDelegate::QStyledItemDelegate;
- QSize sizeHint(const QStyleOptionViewItem&,const QModelIndex& index)const override{return {190,index.flags()&Qt::ItemIsEnabled?50:30};}
+ static bool heading(const QModelIndex& index){return !(index.flags()&Qt::ItemIsEnabled);}
+ QSize sizeHint(const QStyleOptionViewItem&,const QModelIndex& index)const override{return {190,heading(index)?(index.row()?34:24):44};}
+ static QRect dotRect(const QRect& row){return {row.left()+7+22,row.top()+6+22,12,12};}
  void paint(QPainter* painter,const QStyleOptionViewItem& option,const QModelIndex& index)const override{
-  painter->save();painter->setRenderHint(QPainter::Antialiasing);const auto id=index.data(Qt::UserRole).toString();
-  QFont font("Segoe UI");font.setPixelSize(12);font.setWeight(QFont::DemiBold);painter->setFont(font);painter->setPen(SocialDark::color(SocialDark::TextMuted));
-  if(!(index.flags()&Qt::ItemIsEnabled)){painter->drawText(option.rect.adjusted(7,0,-7,0),Qt::AlignVCenter,index.data().toString());painter->restore();return;}
-  if(option.state&(QStyle::State_MouseOver|QStyle::State_Selected)){painter->setPen(Qt::NoPen);painter->setBrush(SocialDark::color(SocialDark::Raised));painter->drawRoundedRect(option.rect.adjusted(0,3,0,-3),8,8);}
-  const auto text=index.data().toString().split('\n');const auto name=text.value(0);const QRect avatar(option.rect.left()+7,option.rect.top()+9,32,32);
-  painter->setPen(Qt::NoPen);painter->setBrush(SocialAvatarColor(id));painter->drawEllipse(avatar);painter->setFont(font);painter->setPen(SocialDark::color(SocialDark::Text));painter->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(id,name));
-  font.setPixelSize(13);font.setWeight(QFont::Bold);painter->setFont(font);painter->setPen(SocialDark::color(SocialDark::TextSoft));const int x=avatar.right()+9,width=qMax(20,option.rect.right()-x-7);
-  painter->drawText(x,option.rect.top()+20,painter->fontMetrics().elidedText(name,Qt::ElideRight,width));
-  font.setPixelSize(11);font.setWeight(QFont::Normal);painter->setFont(font);painter->setPen(SocialDark::color(SocialDark::TextMuted));painter->drawText(x,option.rect.top()+36,painter->fontMetrics().elidedText(text.value(1).isEmpty()?QString("Presence unavailable"):text.value(1),Qt::ElideRight,width));painter->restore();
+  namespace D=SocialDark;
+  painter->save();painter->setRenderHint(QPainter::Antialiasing);const auto id=index.data(Qt::UserRole).toString();const auto& r=option.rect;
+  QFont font("Segoe UI");
+  if(heading(index)){font.setPixelSize(11);font.setWeight(QFont::DemiBold);font.setLetterSpacing(QFont::AbsoluteSpacing,.6);painter->setFont(font);painter->setPen(D::color(D::TextMuted));
+   painter->drawText(r.adjusted(8,0,-7,-5),Qt::AlignBottom|Qt::AlignLeft,painter->fontMetrics().elidedText(index.data().toString().toUpper(),Qt::ElideRight,r.width()-15));painter->restore();return;}
+  const bool mining=index.data(MemberMiningRole).toBool(),self=index.data(MemberSelfRole).toBool();
+  const bool lit=option.state&(QStyle::State_MouseOver|QStyle::State_Selected);
+  if(lit){painter->setPen(Qt::NoPen);painter->setBrush(D::color(D::Raised));painter->drawRoundedRect(r.adjusted(0,2,0,-2),8,8);}
+  const auto text=index.data().toString().split('\n');const auto name=text.value(0),status=text.value(1);const QRect avatar(r.left()+7,r.top()+6,32,32);
+  // People the chain does not show at work are drawn quieter.
+  painter->setOpacity(mining||self||lit?1:.62);
+  painter->setPen(Qt::NoPen);painter->setBrush(SocialAvatarColor(id));painter->drawEllipse(avatar);
+  font.setPixelSize(12);font.setWeight(QFont::DemiBold);painter->setFont(font);painter->setPen(D::color(D::Text));painter->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(id,name));
+  painter->setOpacity(1);
+  const QRect dot=dotRect(r);painter->setPen(Qt::NoPen);painter->setBrush(D::color(lit?D::Raised:D::Surface));painter->drawEllipse(dot);
+  if(mining){painter->setBrush(D::color(D::Accent));painter->drawEllipse(dot.adjusted(2,2,-2,-2));}
+  else{painter->setBrush(Qt::NoBrush);painter->setPen(QPen(D::color(D::TextFaint),1.6));painter->drawEllipse(QRectF(dot).adjusted(2.8,2.8,-2.8,-2.8));}
+  font.setPixelSize(13);font.setWeight(QFont::DemiBold);painter->setFont(font);painter->setPen(D::color(self?D::Accent:mining?D::Text:D::TextSoft));const int x=avatar.right()+10,width=qMax(20,r.right()-x-7);
+  const QRect nameRect(x,r.top()+(status.isEmpty()?0:5),width,status.isEmpty()?r.height():18);
+  painter->drawText(nameRect,Qt::AlignVCenter|Qt::AlignLeft,painter->fontMetrics().elidedText(name,Qt::ElideRight,width));
+  if(!status.isEmpty()){font.setPixelSize(11);font.setWeight(QFont::Normal);painter->setFont(font);painter->setPen(D::color(mining?D::AccentDim:D::TextMuted));
+   painter->drawText(QRect(x,r.top()+22,width,16),Qt::AlignVCenter|Qt::AlignLeft,painter->fontMetrics().elidedText(status,Qt::ElideRight,width));}
+  painter->restore();
  }
 };
 
