@@ -539,6 +539,32 @@ class OpenTicketAssignments:
             raise CoreObservationError("Ticket deadlines are temporarily unavailable") from error
         return register
 
+    def live_unreported(self, genesis, now, request=None):
+        """The tickets this issuer gave that are still held without a report, newest issue first.
+
+        Each row is (request, owner, physical range, issue time). A ticket given back at its hour, or past
+        that hour, is no longer held. The range comes from the issuer's own signed grant of that lease.
+        """
+        try:
+            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+                tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if not {"work_epoch_leases", "active_work_grants"} <= tables:
+                    return []
+                given_back = ("""AND NOT EXISTS (SELECT 1 FROM expired_gold_reports e WHERE e.genesis=t.genesis
+                                 AND e.request_id=t.request_id AND e.lease_proof=t.proof)"""
+                              if "expired_gold_reports" in tables else "")
+                exact = "AND t.request_id=?" if request is not None else ""
+                rows = db.execute(f"""SELECT t.request_id,t.owner,(SELECT json_extract(g.data,'$.physical')
+                        FROM active_work_grants g WHERE g.genesis=t.genesis AND g.proof=t.proof LIMIT 1),t.issued_time
+                    FROM work_epoch_leases t
+                    WHERE t.genesis=? AND t.submitted=0 AND t.issued_time>0 AND t.issued_time+?>? AND t.expires>?
+                    {given_back} {exact} ORDER BY t.issued_time DESC,t.request_id""",
+                                  (genesis, TICKET_HOUR_SECONDS, now, now,
+                                   *(() if request is None else (request,)))).fetchall()
+        except sqlite3.Error as error:
+            raise CoreObservationError("Issued tickets are temporarily unavailable") from error
+        return [row for row in rows if type(row[2]) is int and row[2] >= 0]
+
     @staticmethod
     def _accepted_report_roots(db, genesis, requests):
         """The report roots this issuer accepted under each of its submitted leases.

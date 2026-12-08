@@ -534,6 +534,7 @@ class PlannedWorkGateway(LightGateway):
         core_offset, core_limit = payload["offset"], payload["limit"]
         pending = []
         pending_rank = None
+        assigned, assigned_page = [], []
         if self.archive_free_gold and self.audit_queue is None:
             request_id = payload.get("request_id")
             _, pending = self.gold_settlement.batches.pending_work(
@@ -542,13 +543,28 @@ class PlannedWorkGateway(LightGateway):
                 grants = self.ticket_assignments.public_deadlines(
                     self.genesis, [report.request for _, _, report, _ in pending])
                 pending.sort(key=lambda row: grants.get((row[2].request, row[2].owner), 0), reverse=True)
+                if payload["kind"] == "tickets":
+                    # Every ticket issued here shows on the page, even before its report (Robert, 8 December).
+                    reported = {row[2].request for row in pending}
+                    assigned = [row for row in self.ticket_assignments.live_unreported(self.genesis, int(time()))
+                                if row[0] not in reported]
             if request_id is not None:
                 pending_rank = next((index for index, row in enumerate(pending)
                                      if row[2].request == request_id), None)
-                pending = [] if pending_rank is None else [pending[pending_rank]]
-            core_offset = max(0, core_offset - len(pending))
-            pending_page = pending[payload["offset"]:payload["offset"] + payload["limit"]]
-            core_limit -= len(pending_page)
+                assigned_rank = next((index for index, row in enumerate(assigned) if row[0] == request_id), None)
+                if pending_rank is not None:
+                    pending_rank += len(assigned)
+                elif assigned_rank is not None:
+                    pending_rank = assigned_rank
+                pending = [row for row in pending if row[2].request == request_id]
+                assigned = [row for row in assigned if row[0] == request_id]
+            # Live tickets first, newest first: held without a report, then reported and not yet settled.
+            first, limit = payload["offset"], payload["limit"]
+            core_offset = max(0, core_offset - len(assigned) - len(pending))
+            assigned_page = assigned[first:first + limit]
+            reported_first = max(0, first - len(assigned))
+            pending_page = pending[reported_first:reported_first + limit - len(assigned_page)]
+            core_limit -= len(assigned_page) + len(pending_page)
         else:
             pending_page = []
         view = self._call("getpgnworkview", [payload["kind"], core_offset, max(1, core_limit),
@@ -571,6 +587,7 @@ class PlannedWorkGateway(LightGateway):
                 view["reports"] = []
                 view["audits"] = []
             self._append_compact_pending_work(view, pending_page, len(pending))
+            self._prepend_assigned_work(view, assigned_page, len(assigned))
             if pending_rank is not None:
                 state["leases"][0]["work_page_offset"] = pending_rank // 100 * 100
             state["work_order"] = "live_then_confirmed"
@@ -853,6 +870,28 @@ class PlannedWorkGateway(LightGateway):
         state["leases"] = pending_leases + leases
         view["reports"] = pending_reports + view["reports"]
         view["audits"] = pending_audits + view["audits"]
+
+    def _prepend_assigned_work(self, view, rows, assigned_count):
+        """Put the tickets issued here and still held without a report at the top of the page."""
+        state = view["state"]
+        total = state.get("active_lease_count")
+        _wire(_uint(total, 1 << 31), "bounded Gold ticket page")
+        state["active_lease_count"] = total + assigned_count
+        if not rows:
+            return
+        try:
+            origin, width, limit = (int(state[key]) for key in ("range_origin", "ticket_width", "range_limit"))
+        except (KeyError, ValueError, TypeError) as error:
+            raise CoreObservationError("Native range policy unavailable") from error
+        _wire(0 <= origin < limit and width > 0, "native range policy")
+        leases = []
+        for request, owner, physical, _ in rows:
+            start = origin + physical * width
+            end = min(limit, start + width)
+            _wire(_hash(request) and start < end, "issued Gold ticket range")
+            leases.append(dict(request=request, ticket_number=str(physical + 1), start=str(start), end=str(end),
+                               miner_script=owner, state="assigned", source="gateway_pending"))
+        state["leases"] = leases + state["leases"]
 
     def _compact_public_slots(self, rows):
         early = self.early_audit_challenges is not None
