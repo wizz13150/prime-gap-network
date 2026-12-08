@@ -28,6 +28,7 @@ from gold_audit_proof import GoldReport
 from light_gateway import ActorOrRoundNotAssigned, CoreObservationError, HeadChanged, InvalidScope
 from native_work_transport import ReplyRouter
 from neighbour_relay import NeighbourRelay
+from planned_gold_settlement import PlannedGoldSettlement
 import relay_reports
 from relay_reports import (AuditKind, ReportKind, decode_audit, decode_report, encode_audit, encode_report,
                            register_report_kinds)
@@ -261,6 +262,77 @@ class EarlyAckTest(Folder):
         self.assertEqual(kind.verify(encode_report(GENESIS, good)), STALE)  # the ticket's hour is over
         broker.store.pending = None  # another node issued the ticket: checked there
         self.assertIs(kind.verify(encode_report(GENESIS, report_payload(early_ack=sign("x", challenge)))), True)
+
+
+class StoredEarlyReportTest(Folder):
+    """Gap 2: under early audit, the owner's acknowledgement is kept with the staged report, so a node
+    announces its staged reports again after a restart, byte for byte."""
+
+    ACK = sign(address_of(OWNER), "acknowledgement")
+
+    def early_gateway(self, name="a"):
+        g = self.gateway(name)
+        with closing(sqlite3.connect(g.database)) as db, db:  # the early audit store RecentGoldReports reads
+            db.execute("""CREATE TABLE IF NOT EXISTS challenges (chain TEXT, request TEXT, head TEXT, owner TEXT,
+                          report TEXT, receipt BLOB, audit_deadline INTEGER, audit_relaunch INTEGER)""")
+        acknowledged = []
+        g.early_audit_challenges = SimpleNamespace(
+            acknowledge=lambda head, claim, signature: acknowledged.append(signature) or {"report": "x"})
+        g.acknowledged = acknowledged
+        g.gold_settlement = PlannedGoldSettlement(g, g.database)
+        g.planned_report = g.gold_settlement.stage_report  # the gateway's own staging
+        return g
+
+    def rows(self, g, table):
+        with closing(sqlite3.connect(g.database)) as db:
+            return db.execute(f"SELECT * FROM {table}").fetchall()
+
+    def test_a_restarted_node_announces_its_staged_early_reports(self):
+        g = self.early_gateway()
+        payload = report_payload(early_ack=self.ACK)
+        ReportKind(g).watch(g.planned_report)(payload)  # a miner's report, staged and verified
+        self.assertEqual(g.acknowledged, [self.ACK])
+        self.assertEqual(self.rows(g, "compact_gold_report_acks"), [(GENESIS, REQUEST, self.ACK)])
+        restarted = ReportKind(g)  # nothing in memory
+        self.assertEqual(restarted.pieces(), [encode_report(GENESIS, payload)])  # the miner's exact piece
+        g.head, g.height = "a2" * 32, 11
+        g.blocks["a2" * 32] = 11
+        self.assertEqual(restarted.pieces(), [])  # signed on an older head
+
+    def test_staging_again_keeps_the_first_acknowledgement(self):
+        g = self.early_gateway()
+        g.gold_settlement.stage_report(report_payload(early_ack=self.ACK))
+        g.gold_settlement.stage_report(report_payload(early_ack=sign(address_of(OWNER), "another")))
+        self.assertEqual(self.rows(g, "compact_gold_report_acks"), [(GENESIS, REQUEST, self.ACK)])
+
+    def test_a_report_staged_before_the_table_is_announced_only_without_early_audit(self):
+        g = self.early_gateway()
+        with closing(sqlite3.connect(g.database)) as db, db:  # as an older engine left it: no acknowledgement
+            db.execute("INSERT INTO compact_gold_reports VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (GENESIS, REQUEST, ANCHOR, f"{RANGE:016x}", ROUND, OWNER, "11" * 32, "12" * 32, HEAD,
+                        report_payload()["signature"]))
+        self.assertEqual(ReportKind(g).pieces(), [])
+        g.early_audit_challenges = None
+        self.assertEqual(ReportKind(g).pieces(), [encode_report(GENESIS, report_payload())])
+
+    def test_the_migration_keeps_existing_reports_and_retires_acks_with_them(self):
+        g = self.gateway()
+        with closing(sqlite3.connect(g.database)) as db, db:  # the store before this change
+            db.execute("""CREATE TABLE compact_gold_reports (
+                genesis TEXT NOT NULL, request_id TEXT NOT NULL, plan_anchor TEXT NOT NULL,
+                range_hex TEXT NOT NULL, round INTEGER NOT NULL, actor_script TEXT NOT NULL,
+                count_root TEXT NOT NULL, scientific_root TEXT NOT NULL,
+                parent TEXT NOT NULL, signature TEXT NOT NULL, PRIMARY KEY(genesis,request_id))""")
+            db.execute("INSERT INTO compact_gold_reports VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (GENESIS, REQUEST, ANCHOR, "07", ROUND, OWNER, "11" * 32, "12" * 32, HEAD, "sig"))
+        settlement = PlannedGoldSettlement(g, g.database)
+        PlannedGoldSettlement(g, g.database)  # opening it again changes nothing
+        self.assertEqual(len(self.rows(g, "compact_gold_reports")), 1)
+        self.assertEqual(len(self.rows(g, "compact_gold_reports")[0]), 10)  # its columns are unchanged
+        with closing(sqlite3.connect(settlement.database)) as db, db:
+            db.execute("INSERT INTO compact_gold_report_acks VALUES (?,?,?)", (GENESIS, REQUEST, self.ACK))
+            db.execute("DELETE FROM compact_gold_reports WHERE request_id=?", (REQUEST,))  # e.g. archived at its hour
+        self.assertEqual(self.rows(g, "compact_gold_report_acks"), [])
 
 
 class AuditVerdictTest(Folder):

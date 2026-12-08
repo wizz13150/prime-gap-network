@@ -153,6 +153,16 @@ class PlannedGoldSettlement:
                 db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_assignments (
                     genesis TEXT NOT NULL, request_id TEXT NOT NULL, proof TEXT NOT NULL,
                     PRIMARY KEY(genesis,request_id))""")
+                # The owner's early audit acknowledgement of a staged report, as stage_report verified it,
+                # so the neighbour relay can announce the exact report again after a restart. A table of
+                # its own: compact_gold_reports keeps its columns (positional readers, archived evidence).
+                db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_report_acks (
+                    genesis TEXT NOT NULL, request_id TEXT NOT NULL, early_ack TEXT NOT NULL,
+                    PRIMARY KEY(genesis,request_id)) WITHOUT ROWID""")
+                db.execute("""CREATE TRIGGER IF NOT EXISTS compact_gold_report_ack_retired
+                    AFTER DELETE ON compact_gold_reports BEGIN
+                        DELETE FROM compact_gold_report_acks WHERE genesis=OLD.genesis AND request_id=OLD.request_id;
+                    END""")
                 if plan_approvals is not None:
                     db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_plan_round
                         ON compact_gold_reports(genesis,plan_anchor,round)""")
@@ -225,6 +235,10 @@ class PlannedGoldSettlement:
                     db.execute("""UPDATE compact_gold_reports SET parent=?,signature=?
                                   WHERE genesis=? AND request_id=? AND parent<>?""",
                                (parent,signature,*key,parent))
+                if early:
+                    # Verified just above by acknowledge; it covers the report, not the parent.
+                    db.execute("INSERT OR IGNORE INTO compact_gold_report_acks VALUES (?,?,?)",
+                               (*key,payload["early_ack"]))
                 if g.ticket_assignments is not None:
                     g.ticket_assignments.mark_submitted(db, *key)
         except sqlite3.Error as error:
