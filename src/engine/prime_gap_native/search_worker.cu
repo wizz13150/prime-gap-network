@@ -688,7 +688,8 @@ static int printDeviceInfo() {
     for (int i = 0; i < count; ++i) {
         cudaDeviceProp p{};
         CHECK(cudaGetDeviceProperties(&p, i));
-        const bool supported = (p.major == 8 && p.minor == 6) || (p.major == 12 && p.minor == 0);
+        const bool supported =
+            (p.major == 8 && (p.minor == 6 || p.minor == 9)) || (p.major == 12 && p.minor == 0);
         std::printf("%s{\"index\":%d,\"model\":%s,\"uuid\":%s,\"cc_major\":%d,\"cc_minor\":%d,"
                     "\"vram_bytes\":%llu,\"multiprocessors\":%d,\"mapped_host_memory\":%s,\"shared_"
                     "optin_bytes\":%zu,\"supported_cc\":%s}",
@@ -713,7 +714,8 @@ static int admitDevice() {
     CHECK(cudaSetDevice(0));
     cudaDeviceProp property{};
     CHECK(cudaGetDeviceProperties(&property, 0));
-    const bool supported = (property.major == 8 && property.minor == 6) ||
+    // RTX 40 (8.9) runs the sm86 image: same major version, and its compiled code is identical.
+    const bool supported = (property.major == 8 && (property.minor == 6 || property.minor == 9)) ||
                            (property.major == 12 && property.minor == 0);
     if (!supported) {
         std::fprintf(stderr,
@@ -724,7 +726,8 @@ static int admitDevice() {
     }
 #ifdef PGN_RELEASE_BUILD_ARCH
     if (PGN_RELEASE_BUILD_ARCH != 0 &&
-        property.major * 10 + property.minor != PGN_RELEASE_BUILD_ARCH) {
+        property.major * 10 + property.minor != PGN_RELEASE_BUILD_ARCH &&
+        !(PGN_RELEASE_BUILD_ARCH == 86 && property.major == 8 && property.minor == 9)) {
         std::fprintf(stderr, "Worker architecture sm%d does not match GPU sm%d%d.\n",
                      PGN_RELEASE_BUILD_ARCH, property.major, property.minor);
         return 1;
