@@ -49,6 +49,16 @@ static void rows(){
           &&social::timelineDayLabel(QDate(2025,12,30),QDate(2026,1,1))=="30 December 2025","Day labels are wrong");
     check(social::timelineStamp(base,base.addSecs(3600),QTimeZone(3600))=="Today at 11:00"&&social::timelineStamp(base,base.addDays(1),QTimeZone::UTC)=="Yesterday at 10:00","Message times must be local and relative");
 
+    // A waiting row leaves when the node shows its message.
+    {social::PendingMessage byId{"r1","global","Hello",base.addSecs(500),social::Delivery::Published,{},{},"m0004",0};
+     social::PendingMessage unknown{"r2","global","Hello",base.addSecs(500),social::Delivery::Published,{},{},"not-shown",1};
+     social::PendingMessage lost=unknown;lost.requestId="r3";lost.seenReads=2;
+     social::PendingMessage failed{"r4","global","Synthetic message 2 with a few words.",base.addSecs(100),social::Delivery::Failed,"No answer",{},{},0};
+     social::PendingMessage sameWordsLater{"r5","global","Synthetic message 2 with a few words.",base.addSecs(5000),social::Delivery::Sending,{},{},{},0};
+     social::PendingMessage others{"r6","global","Synthetic message 4 with a few words.",base,social::Delivery::Failed,{},{},{},0};
+     const auto left=social::unsettled({byId,unknown,lost,failed,sameWordsLater,others},in.entries,"a");
+     QStringList ids;for(const auto& p:left)ids<<p.requestId;
+     check(ids==QStringList{"r2","r5","r6"},"Waiting rows are settled wrongly: "+ids.join(','));}
     // Differences.
     in.pending.clear();const auto before=social::timeline(in);const auto old=keys(before);
     check(social::timelinePatch(old,before).empty(),"An unchanged refresh must change nothing");

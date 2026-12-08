@@ -1,6 +1,7 @@
 #pragma once
 #include "social/social_data.h"
 #include "social/social_drafts.h"
+#include "social/social_timeline.h"
 #include "social/social_leaderboard_names.h"
 #include <QWidget>
 #include <QTimer>
@@ -75,6 +76,9 @@ private:
     int sortColumn_{1};bool sortDescending_{true};
     QListWidget *channels_{},*members_{},*forumCategories_{};QWidget* membersPane_{};QLabel *channelTitle_{},*channelDescription_{},*memberCount_{};
     QTextBrowser* chatPreview_{};QStackedWidget* chatEditor_{};QPushButton* previewChat_{};
+    QVector<social::PendingMessage> pendingMessages_; // sent from here, not yet shown by the node
+    QString selfName_;
+    QString currentChannel()const;
     QString firstNewId_; // first message that arrived while the reader was in the history
     QString channel_;QVector<social::Channel> channelData_;std::optional<social::AccessSnapshot> access_;
     QPointer<QDialog> accessDialog_;

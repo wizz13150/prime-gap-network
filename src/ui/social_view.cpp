@@ -55,6 +55,7 @@
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QTextDocumentFragment>
+#include <QCryptographicHash>
 #include <algorithm>
 namespace pgn::ui {
 namespace {
@@ -325,7 +326,7 @@ void SocialView::draftChanged(int i){
     else if(reply){const auto value=p.draft->toPlainText();if(value.isEmpty()){drafts_.replies.remove(replyId_);drafts_.replyTargets.remove(replyId_);}else if(drafts_.replies.contains(replyId_)||drafts_.replies.size()<8){drafts_.replies.insert(replyId_,value);drafts_.replyTargets.insert(replyId_,replyPostId_.isEmpty()?replyId_:replyPostId_);}}
     else{auto& d=drafts_.sections[i];d.body=i==0?static_cast<SocialComposeEdit*>(p.draft)->wireSource():p.draft->toPlainText();if(p.title)d.title=p.title->text();if(p.reference)d.reference=p.reference->text();if(p.category)d.category=p.category->currentText();}
     dirty_=true;p.counter->setText(QString("%1 / %2").arg(i==0?static_cast<SocialComposeEdit*>(p.draft)->wireSource().size():p.draft->toPlainText().size()).arg(limit));p.saved->setText("Saving locally…");autosave_.start();
-    if(i==0){if(!p.sending)p.sendNotice.clear();updateChatSend();}
+    if(i==0){p.sendNotice.clear();updateChatSend();}
 }
 bool SocialView::saveDrafts(){
     autosave_.stop();QString error=!identity_.valid()?"Select identity and network before saving.":loadFailed_?loadError_:store_.save(identity_,drafts_);
@@ -354,7 +355,7 @@ bool SocialView::restoreLeaderboard(){
 
 void SocialView::setIdentity(social::Identity identity){
     if(identity==identity_)return;if(dirty_)saveDrafts();autosave_.stop();++sendEpoch_;identity_=std::move(identity);drafts_={};dirty_=false;loadError_.clear();loadFailed_=false;replyId_.clear();pages_[0].canSend=pages_[0].sending=false;pages_[0].sendNotice.clear();pages_[0].sendWhy.clear();
-    static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();channel_.clear();channelData_.clear();channels_->clear();members_->clear();replyPostId_.clear();memberCount_->setText("Participants unavailable");channelTitle_->setText("Conversation");channelDescription_->clear();access_.reset();if(accessDialog_)delete accessDialog_;
+    static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();pendingMessages_.clear();selfName_.clear();channel_.clear();channelData_.clear();channels_->clear();members_->clear();replyPostId_.clear();memberCount_->setText("Participants unavailable");channelTitle_->setText("Conversation");channelDescription_->clear();access_.reset();if(accessDialog_)delete accessDialog_;
     if(identity_.valid()){loadError_=store_.load(identity_,drafts_);loadFailed_=!loadError_.isEmpty();const auto key=store_.path(identity_);if(pending_.contains(key)){drafts_=pending_.value(key);dirty_=true;}else if(pending_.size()>=64){loadFailed_=true;loadError_="Recover pending drafts before editing another identity.";}}
     for(auto& p:pages_){++p.generation;++p.threadGeneration;p.threadBusy=false;if(p.thread)p.thread->clear();p.loaded=p.busy=p.replyMode=false;p.entries.clear();p.miners.clear();p.selectedId.clear();p.nextCursor.clear();p.chatHistoryGeneration.clear();p.observedUtc={};p.leaderboardPeriod.reset();if(p.windowInfo){p.windowInfo->clear();p.windowInfo->setToolTip({});}
         if(p.list){QSignalBlocker block(p.list);p.list->clear();}if(p.detail)p.detail->clear();if(p.ranking)p.ranking->setRowCount(0);if(p.journey)p.journey->setCurrentIndex(0);}
@@ -473,6 +474,8 @@ void SocialView::readThread(){
 void SocialView::renderChat(){
     auto& p=pages_[0];auto* chat=static_cast<SocialChatList*>(p.list);
     social::TimelineInput input;input.entries=p.entries;input.self=identity_.subject;input.firstNewId=firstNewId_;
+    input.selfNames={selfName_};const auto channel=currentChannel();
+    for(const auto& waiting:pendingMessages_)if(waiting.channel==channel)input.pending.append(waiting);
     if(!chat->setRows(social::timeline(input),[this]{filter(0);}))filter(0);
 }
 void SocialView::renderList(int i){
@@ -999,6 +1002,11 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
         std::stable_sort(p.entries.begin(),p.entries.end(),[i](const auto& a,const auto& b){const auto x=i==2&&a.lastActivity.isValid()?a.lastActivity:a.createdUtc,y=i==2&&b.lastActivity.isValid()?b.lastActivity:b.createdUtc;return x==y?a.id<b.id:i==0?x<y:x>y;});
         if(i==0&&p.entries.size()>LoadedLimit){p.entries.remove(0,p.entries.size()-LoadedLimit);p.nextCursor=p.entries.first().id;}
         if(i==0){const QSet<QString> removed(data.removedContent.begin(),data.removedContent.end()),pinned(data.pinnedContent.begin(),data.pinnedContent.end());p.entries.erase(std::remove_if(p.entries.begin(),p.entries.end(),[&](const auto& e){return removed.contains(e.id);}),p.entries.end());for(auto& e:p.entries)e.pinned=pinned.contains(e.id);}
+        if(i==0&&!append){
+            // A message sent from here leaves the waiting rows once the node shows it.
+            for(auto& waiting:pendingMessages_)if(!waiting.publishedId.isEmpty())++waiting.seenReads;
+            pendingMessages_=social::unsettled(pendingMessages_,p.entries,identity_.subject);
+        }
         renderList(i);if((p.detail||p.thread)&&!p.selectedId.isEmpty()){if(i==2&&!append){++p.threadGeneration;p.threadBusy=false;}showDetail(i,true);}}
     p.refresh->setEnabled(identity_.valid()&&bool(services_.read));
     const int total=i==3?p.miners.size():p.entries.size();p.more->setEnabled(!p.nextCursor.isEmpty()&&total<LoadedLimit);
@@ -1087,7 +1095,7 @@ void SocialView::formatDraft(int i,QString tag){
 
 void SocialView::chatDirectory(const social::Snapshot& data){
     QString selfName;if(data.participants)for(const auto& person:*data.participants)if(person.id==identity_.subject){selfName=person.name;break;}
-    account_->setText(SocialDisplayName(identity_.subject,selfName));
+    selfName_=selfName;account_->setText(SocialDisplayName(identity_.subject,selfName));
     channelTitle_->setProperty("channelId",data.channel);channelTitle_->setText("Conversation");channelDescription_->clear();
     QSignalBlocker guard(channels_);channels_->clear();channelData_=data.channels.value_or(QVector<social::Channel>{});
     for(const auto& channel:channelData_){auto* item=new QListWidgetItem("#  "+channel.name,channels_);item->setData(Qt::UserRole,channel.id);item->setToolTip(safeTip(channel.description));
@@ -1103,35 +1111,68 @@ void SocialView::chatDirectory(const social::Snapshot& data){
         QPixmap avatar(32,32);avatar.fill(Qt::transparent);QPainter painter(&avatar);painter.setRenderHint(QPainter::Antialiasing);painter.setPen(Qt::NoPen);painter.setBrush(SocialAvatarColor(person.id));painter.drawEllipse(avatar.rect());painter.setPen(SocialDark::color(SocialDark::Text));QFont font("Segoe UI");font.setPixelSize(12);font.setWeight(QFont::DemiBold);painter.setFont(font);painter.drawText(avatar.rect(),Qt::AlignCenter,SocialAvatarInitials(person.id,name));item->setIcon(QIcon(avatar));}
     members_->setIconSize({32,32});
 }
+QString SocialView::currentChannel()const{return channel_.isEmpty()?channelTitle_->property("channelId").toString():channel_;}
 void SocialView::updateChatSend(){
-    auto& p=pages_[0];if(!p.send)return;const auto source=static_cast<SocialComposeEdit*>(p.draft)->wireSource();const QString channel=channel_.isEmpty()?channelTitle_->property("channelId").toString():channel_;
+    auto& p=pages_[0];if(!p.send)return;auto* editor=static_cast<SocialComposeEdit*>(p.draft);const auto source=editor->wireSource();const QString channel=currentChannel();
     const bool connected=bool(services_.sendChat)&&p.canSend&&identity_.valid()&&!channel.isEmpty()&&!loadFailed_;
-    const auto error=static_cast<SocialComposeEdit*>(p.draft)->wireError();p.send->setEnabled(connected&&!p.sending&&!source.trimmed().isEmpty()&&error.isEmpty());
+    // Sending never blocks the box: the message is already in the conversation, the next one can be written.
+    const auto error=editor->wireError();p.send->setEnabled(connected&&!source.trimmed().isEmpty()&&error.isEmpty());
     QString reason="Sending unavailable · no authenticated send service connected.";
     if(services_.sendChat){reason=!p.sendWhy.isEmpty()?p.sendWhy:"Sending unavailable · authenticated availability required.";
-        if(connected){reason=p.sendNotice.isEmpty()?"Enter to send · Shift+Enter for a new line":p.sendNotice;
-            if(p.sendNotice.isEmpty()&&drafts_.chatOperations.contains(channel)&&drafts_.chatOperations[channel].sourceHash==QString::fromLatin1(QCryptographicHash::hash(source.toUtf8(),QCryptographicHash::Sha256).toHex()))reason="Pending send recovered · Send retries the same operation.";}}
-    if(p.sending)reason="Publishing signed message…";
+        if(connected)reason=p.sendNotice.isEmpty()?"Enter to send · Shift+Enter for a new line":p.sendNotice;}
     if(!error.isEmpty())reason=error;
     p.reason->setText(reason.left(256));p.reason->setToolTip(safeTip(reason));
 }
 void SocialView::sendChat(){
     auto& p=pages_[0];if(!p.send->isEnabled()||!services_.sendChat)return;
-    const QString source=static_cast<SocialComposeEdit*>(p.draft)->wireSource(),channel=channel_.isEmpty()?channelTitle_->property("channelId").toString():channel_;
+    auto* editor=static_cast<SocialComposeEdit*>(p.draft);
+    const QString source=editor->wireSource(),channel=currentChannel();
     const QString hash=QString::fromLatin1(QCryptographicHash::hash(source.toUtf8(),QCryptographicHash::Sha256).toHex());
-    if(!drafts_.chatOperations.contains(channel)&&drafts_.chatOperations.size()>=16){p.sendNotice="Pending Chat operation limit reached.";updateChatSend();return;}
-    auto& operation=drafts_.chatOperations[channel];if(operation.sourceHash!=hash||operation.requestId.isEmpty())operation={QUuid::createUuid().toString(QUuid::WithoutBraces),hash};
-    dirty_=true;if(!saveDrafts()){p.sendNotice="Send paused · pending operation could not be saved.";updateChatSend();return;}
-    const social::SendRequest request{identity_,channel,operation.requestId,source};const auto epoch=sendEpoch_;if(window()->focusWidget()==p.send)p.draft->setFocus(Qt::OtherFocusReason);p.sending=true;p.sendNotice.clear();updateChatSend();
+    // A message that failed is retried as the same operation, and so is one
+    // saved before a restart. Anything else is new, even with the same words:
+    // saying "ok" twice is two messages.
+    QString requestId;
+    for(const auto& waiting:pendingMessages_)if(waiting.channel==channel&&waiting.delivery==social::Delivery::Failed&&waiting.bbcode==source){requestId=waiting.requestId;break;}
+    if(requestId.isEmpty()){
+        const auto saved=drafts_.chatOperations.value(channel);
+        const bool shown=std::any_of(pendingMessages_.cbegin(),pendingMessages_.cend(),[&](const auto& waiting){return waiting.requestId==saved.requestId;});
+        if(saved.sourceHash==hash&&!saved.requestId.isEmpty()&&!shown)requestId=saved.requestId;
+    }
+    if(requestId.isEmpty())requestId=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if(!drafts_.chatOperations.contains(channel)&&drafts_.chatOperations.size()>=16){p.sendNotice="Too many messages are waiting. Try again in a moment.";updateChatSend();return;}
+    drafts_.chatOperations[channel]={requestId,hash};
+    dirty_=true;if(!saveDrafts()){p.sendNotice="Not sent · the message could not be saved on this computer.";updateChatSend();return;}
+    const social::SendRequest request{identity_,channel,requestId,source};const auto epoch=sendEpoch_;
+    if(window()->focusWidget()==p.send)p.draft->setFocus(Qt::OtherFocusReason);
+    // Show it at once, marked as on its way, and free the box for the next message.
+    auto row=std::find_if(pendingMessages_.begin(),pendingMessages_.end(),[&](const auto& waiting){return waiting.requestId==requestId;});
+    if(row==pendingMessages_.end()){pendingMessages_.append(social::PendingMessage{});row=pendingMessages_.end()-1;}
+    row->requestId=requestId;row->channel=channel;row->bbcode=source;row->createdUtc=QDateTime::currentDateTimeUtc();
+    row->delivery=social::Delivery::Sending;row->note.clear();row->publishedId.clear();row->seenReads=0;
+    p.draft->clear();p.sendNotice.clear();
+    static_cast<SocialChatList*>(p.list)->followPublished();renderChat();updateChatSend();
     const QPointer<SocialView> weak(this);const auto completed=std::make_shared<bool>(false);
     services_.sendChat(request,[weak,request,epoch,completed](social::SendResult result){
-        if(!weak||*completed||weak->sendEpoch_!=epoch||weak->identity_!=request.identity)return;*completed=true;auto& page=weak->pages_[0];page.sending=false;
-        if(result.identity!=request.identity||result.channel!=request.channel||result.requestId!=request.requestId){page.canSend=false;page.sendWhy="Send response scope mismatch · draft retained.";weak->updateChatSend();return;}
+        if(!weak||*completed||weak->sendEpoch_!=epoch||weak->identity_!=request.identity)return;*completed=true;auto& page=weak->pages_[0];
+        const auto waiting=[&]{return std::find_if(weak->pendingMessages_.begin(),weak->pendingMessages_.end(),[&](const auto& item){return item.requestId==request.requestId;});};
+        const auto failed=[&](const QString& note){
+            if(const auto row=waiting();row!=weak->pendingMessages_.end()){row->delivery=social::Delivery::Failed;row->note=note;}
+            // Hand the words back for a retry, unless something else is already being written.
+            auto* editor=static_cast<SocialComposeEdit*>(page.draft);
+            if(editor->isEnabled()&&editor->wireSource().isEmpty()&&weak->currentChannel()==request.channel){editor->setWireSource(request.bbcode);weak->draftChanged(0);}
+            page.sendNotice=note;weak->renderChat();
+        };
+        if(result.identity!=request.identity||result.channel!=request.channel||result.requestId!=request.requestId){
+            failed("Not sent · the answer did not match this message.");
+            page.canSend=false;page.sendWhy="Send response scope mismatch · message kept.";weak->updateChatSend();return;}
         if((result.outcome==social::SendOutcome::Accepted||result.outcome==social::SendOutcome::Posted)&&!result.messageId.isEmpty()&&result.messageId.size()<=256){
             if(weak->drafts_.chatOperations.value(request.channel).requestId==request.requestId)weak->drafts_.chatOperations.remove(request.channel);
-            const bool unchanged=static_cast<SocialComposeEdit*>(page.draft)->wireSource()==request.bbcode;if(unchanged)page.draft->clear();weak->dirty_=true;weak->saveDrafts();page.sendNotice=unchanged?(result.reason.isEmpty()?"Sent · confirmation received":result.reason.left(180)):"Previous message published · current draft kept.";
-            if(page.send->hasFocus()||page.draft->hasFocus())page.draft->setFocus();static_cast<SocialChatList*>(page.list)->followPublished();++page.generation;page.busy=false;weak->read(0);
-        }else{page.sendNotice=result.outcome==social::SendOutcome::Rejected?"Send refused · "+result.reason.left(150):"Publication not confirmed · draft kept. Retry safely. "+result.reason.left(100);
+            if(const auto row=waiting();row!=weak->pendingMessages_.end()){row->delivery=social::Delivery::Published;row->publishedId=result.messageId;row->note.clear();row->seenReads=0;}
+            weak->dirty_=true;weak->saveDrafts();page.sendNotice.clear();
+            if(page.send->hasFocus()||page.draft->hasFocus())page.draft->setFocus();
+            weak->renderChat();++page.generation;page.busy=false;weak->read(0);
+        }else{
+            failed(result.outcome==social::SendOutcome::Rejected?"Not sent · "+result.reason.left(150):"Not confirmed yet · Enter tries again. "+result.reason.left(100));
             weak->pageState(0,"error",page.sendNotice);if(result.reason.contains("401")){page.canSend=false;page.sendWhy=page.sendNotice;}}
         weak->updateChatSend();
     });

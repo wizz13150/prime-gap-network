@@ -12,6 +12,8 @@ enum class Delivery { Published, Sending, Failed };
 struct PendingMessage {
     QString requestId,channel,bbcode;QDateTime createdUtc;
     Delivery delivery{Delivery::Sending};QString note;QStringList parents;
+    QString publishedId;   // set once the node accepted it; the row stays until the node shows it
+    int seenReads{};       // reads since then: a row the node never shows is dropped, not kept forever
 };
 // A fact read from the chain and drawn locally as a card; never a network message.
 struct ChainCard {
@@ -45,6 +47,24 @@ struct TimelineInput {
     QTimeZone zone{QTimeZone::LocalTime};
 };
 constexpr int TimelineGroupSeconds=300;
+// Pending rows still worth showing. One leaves when the node shows its
+// message: by the id the node returned, or, after an answer that never came,
+// as the reader's own message with the same words sent around the same time.
+inline QVector<PendingMessage> unsettled(const QVector<PendingMessage>& pending,const QVector<Entry>& entries,const QString& self){
+    QSet<QString> ids,taken;for(const auto& e:entries)ids.insert(e.id);
+    QVector<PendingMessage> out;
+    for(const auto& p:pending){
+        if(!p.publishedId.isEmpty()){
+            if(ids.contains(p.publishedId)||p.seenReads>=2)continue;
+            out.append(p);continue;
+        }
+        bool shown=false;
+        for(const auto& e:entries)
+            if(e.authorId==self&&e.body==p.bbcode&&!taken.contains(e.id)&&e.createdUtc>=p.createdUtc.addSecs(-120)){taken.insert(e.id);shown=true;break;}
+        if(!shown)out.append(p);
+    }
+    return out;
+}
 inline QString timelineDayLabel(const QDate& day,const QDate& today){
     if(day==today)return "Today";
     if(day==today.addDays(-1))return "Yesterday";
