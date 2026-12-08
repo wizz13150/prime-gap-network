@@ -9,7 +9,7 @@ import json
 from math import log
 from random import uniform
 from subprocess import SubprocessError
-from threading import Event, Lock, Thread
+from threading import Event, Lock, Thread, local
 from time import monotonic, sleep, time
 
 from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET, MAX_PENDING_REPORTS
@@ -119,7 +119,12 @@ class LightTicketCycle:
         self.count_proof_helper, self.verify = count_proof_helper, verify
         self._report_state_lock = Lock()
         self._completed_computations = 0
-        self.ticket_hour_ends = None
+        # One deadline per computing thread: concurrent computations never overwrite each other's.
+        self._hour_ends = local()
+
+    @property
+    def ticket_hour_ends(self):
+        return getattr(self._hour_ends, "value", None)
 
     def note_completed_computation(self):
         self._completed_computations += 1
@@ -174,11 +179,11 @@ class LightTicketCycle:
         else:
             self._announce("computing", display_work)
             # The owned engine runner reads this to stop when the issuer gives the ticket back.
-            self.ticket_hour_ends = assignment.get(TICKET_HOUR_ENDS)
+            self._hour_ends.value = assignment.get(TICKET_HOUR_ENDS)
             try:
                 computed = run_job(job)
             finally:
-                self.ticket_hour_ends = None
+                self._hour_ends.value = None
             if on_native_finished is not None:
                 on_native_finished()
             sealed = seal_report(computed, work)

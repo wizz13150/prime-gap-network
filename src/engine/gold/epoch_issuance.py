@@ -60,6 +60,9 @@ class EpochIssuance:
             head TEXT NOT NULL, challenger TEXT NOT NULL, seal TEXT, pledge TEXT,
             report TEXT, nonce TEXT, replica TEXT,
             PRIMARY KEY (epoch,request,lease_hash), CHECK ((seal IS NULL) = (pledge IS NULL)))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS work_retired_client_rounds (
+            epoch TEXT NOT NULL, owner TEXT NOT NULL, client_round INTEGER NOT NULL,
+            PRIMARY KEY (epoch, owner, client_round))""")
 
     def _owned_offer_key(self, db, request, proof, now, *, unsubmitted=False, allow_expired=False):
         epoch = self.epoch
@@ -202,9 +205,6 @@ class EpochIssuance:
                 guard()
             if active is not None:
                 active.require_head()
-            db.execute("""CREATE TABLE IF NOT EXISTS work_retired_client_rounds (
-                epoch TEXT NOT NULL, owner TEXT NOT NULL, client_round INTEGER NOT NULL,
-                PRIMARY KEY (epoch, owner, client_round))""")
             if db.execute("SELECT 1 FROM work_retired_client_rounds WHERE (epoch,owner,client_round)=(?,?,?)", key).fetchone():
                 raise _NoEpochRanges("work_route_retired")
             previous = db.execute("""SELECT t.ordinal, t.proof, EXISTS (SELECT 1 FROM work_epoch_verified_ranges v
