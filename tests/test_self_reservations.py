@@ -388,5 +388,30 @@ class IssuerFreeWorkProfileTest(unittest.TestCase):
         self.assertFalse(self.profile(BETA71_GENESIS, "owned"))
 
 
+class ProtectedKeyAwaitTest(unittest.TestCase):
+    """A gateway started before the Light Miner's key restarts once the key exists, to sign with it."""
+
+    def awaited(self, genesis, state, owned=True):
+        from gold_gateway_server import protected_key_to_await
+        from types import SimpleNamespace
+        return protected_key_to_await(SimpleNamespace(genesis=genesis, owned=owned, protected_work_state=state))
+
+    def test_waits_for_the_missing_key_on_the_issuer_free_chain(self):
+        from light_wallet_worker import protected_key_path
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            self.assertEqual(self.awaited(BETA71_GENESIS, state), protected_key_path(state))
+            protected_key_path(state).write_bytes(b"placeholder")
+            self.assertIsNone(self.awaited(BETA71_GENESIS, state))
+
+    def test_nothing_to_wait_for_elsewhere(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            for genesis in OLD_GENESES:
+                self.assertIsNone(self.awaited(genesis, state))
+            self.assertIsNone(self.awaited(BETA71_GENESIS, state, owned=False))
+            self.assertIsNone(self.awaited(BETA71_GENESIS, None))
+
+
 if __name__ == "__main__":
     unittest.main()

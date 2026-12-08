@@ -848,6 +848,23 @@ def issuer_free_work_profile(config):
     return config
 
 
+def protected_key_to_await(config):
+    """The Light Miner's protected key that this gateway must wait for, or None.
+
+    On an issuer-free chain a node reserves tickets only for its own identity, and the app makes
+    that identity the Light Miner's protected key (--protected-work-state). The gateway opens that
+    key once, at start. On a fresh Horizon the key is created later, from the Wallet tab: until then
+    the node would sign for its internal wallet, and its own miner would never get a ticket. The
+    caller restarts once the key exists; the app starts its gateway again by itself.
+    """
+    from gold_chain_rules import rules_for
+    from light_wallet_worker import protected_key_path
+    if not (config.owned and config.protected_work_state is not None and rules_for(config.genesis).self_reservation):
+        return None
+    vault = protected_key_path(config.protected_work_state)
+    return None if vault.is_file() else vault
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--genesis", required=True)
@@ -1030,6 +1047,16 @@ def main(argv=None):
                     server.shutdown()
 
             Thread(target=until_owner_closes, daemon=True).start()
+        awaited = protected_key_to_await(config)
+        if awaited is not None:
+            def restart_with_protected_key():
+                pause = Event()
+                while not awaited.is_file():
+                    pause.wait(5)
+                logging.warning("The Light Miner's protected key now exists: restarting to sign this node's tickets")
+                server.shutdown()
+
+            Thread(target=restart_with_protected_key, daemon=True).start()
         if config.owned_ready_marker:
             print("PGN_OWNED_WORK_READY_V1", flush=True)
         try:
