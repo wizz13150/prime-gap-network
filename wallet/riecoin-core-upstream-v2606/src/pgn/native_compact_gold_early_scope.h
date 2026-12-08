@@ -4,8 +4,59 @@
 #include "native_compact_gold_early_wire.h"
 #include "native_compact_gold_genesis.h"
 #include "native_gold_lease_epoch.h"
+#include "native_gold_open_audit.h"
+
+#include <deque>
+#include <map>
+#include <mutex>
 
 namespace pgn::core::compact_gold_audit {
+
+// The Gold owner of each block, by block hash, for the auditor draw. A block's
+// coinbase never changes, so an entry stays true on every branch; a receipt then
+// reads at most the coinbases it has not seen yet instead of 288 of them.
+class GoldWorkOwnerCache
+{
+public:
+    static constexpr size_t Capacity{8192};
+
+    // nullopt: not cached. A cached block without a Gold claim holds an empty script.
+    std::optional<CScript> Find(const uint256& block) const
+    {
+        std::lock_guard lock{m_mutex};
+        const auto found = m_owners.find(block);
+        if (found == m_owners.end()) return std::nullopt;
+        return found->second;
+    }
+
+    void Store(const uint256& block, const CScript& owner)
+    {
+        std::lock_guard lock{m_mutex};
+        if (!m_owners.emplace(block, owner).second) return;
+        m_order.push_back(block);
+        while (m_order.size() > Capacity) {
+            m_owners.erase(m_order.front());
+            m_order.pop_front();
+        }
+    }
+
+    size_t Size() const
+    {
+        std::lock_guard lock{m_mutex};
+        return m_owners.size();
+    }
+
+private:
+    mutable std::mutex m_mutex;
+    std::map<uint256, CScript> m_owners;
+    std::deque<uint256> m_order;
+};
+
+inline GoldWorkOwnerCache& SharedGoldWorkOwners()
+{
+    static GoldWorkOwnerCache cache;
+    return cache;
+}
 
 inline bool OpenEarlyGoldAuditAnswers(const uint256& chain, const CBlockIndex& parent)
 {
@@ -27,6 +78,75 @@ inline bool EarlyGoldAnswerAllowed(const audit_opening_candidate::VerifiedTicket
     return open_answers && actor != report.owner && !actor.empty() && !actor.IsUnspendable();
 }
 
+inline bool SameGoldReport(const GoldClaim& claimed, const GoldClaim& audited)
+{
+    if (claimed.request != audited.request || claimed.range != audited.range || claimed.round != audited.round ||
+        claimed.owner != audited.owner || claimed.proof.count_root != audited.proof.count_root ||
+        claimed.proof.scientific_root != audited.proof.scientific_root ||
+        claimed.lease.has_value() != audited.lease.has_value()) return false;
+    return !claimed.lease || GoldClaimLeaseBinding(*claimed.lease) == GoldClaimLeaseBinding(*audited.lease);
+}
+
+// Issuer-free chains: the claim is already on this branch, in the block just
+// before the anchor (the beacon), with the same report; the two answers come
+// from drawn authors (native_gold_open_audit.h). Reads the coinbases of the
+// draw.work_blocks blocks before the claim, each at most once per process.
+// The claim in `claimed_at` and the auditor draw on the beacon that follows it.
+// Shared by block validation and getpgngoldauditdraw, so a node computes its own
+// draw exactly as the chain checks it.
+struct OpenGoldAudit {
+    GoldClaim claim;
+    GoldAuditDraw draw;
+};
+
+inline std::optional<OpenGoldAudit> ReadOpenGoldAudit(const CCoinsView& view, const CBlockIndex& parent,
+    const CBlockIndex& claimed_at, const uint256& beacon, const NativeRequestHistoryArchive& history,
+    const uint256& chain, RequestHistoryArchiveBudget archive, ScriptWorkBudget signatures)
+{
+    if (!claimed_at.phashBlock || parent.GetAncestor(claimed_at.nHeight) != &claimed_at) return std::nullopt;
+    const WireBudget wire{MAX_BLOCK_WEIGHT / WITNESS_SCALE_FACTOR, 1, signatures};
+    const auto carrier = history.Load(view, parent, claimed_at.nHeight, archive).block;
+    if (!carrier || !carrier->Coinbase() || carrier->Block() != claimed_at.GetBlockHash()) return std::nullopt;
+    auto claimed = ReadGoldClaim(*carrier->Coinbase(), wire);
+    if (!claimed) return std::nullopt;
+    const auto fact = view.GetPgnFact(GoldPhysicalClaimKey(chain, claimed->range));
+    if (!fact || fact->block != claimed_at.GetBlockHash()) return std::nullopt;
+    const auto rules = GoldChainRulesFor(chain).draw;
+    auto& owners = SharedGoldWorkOwners();
+    std::vector<GoldWorkEntry> entries;
+    for (int32_t height = std::max<int32_t>(1, claimed_at.nHeight - rules.work_blocks);
+         height < claimed_at.nHeight; ++height) {
+        const auto* index = claimed_at.GetAncestor(height);
+        if (!index || !index->phashBlock) return std::nullopt;
+        const auto hash = index->GetBlockHash();
+        auto owner = owners.Find(hash);
+        if (!owner) {
+            const auto block = history.Load(view, parent, height, archive).block;
+            if (!block || !block->Coinbase() || block->Block() != hash) return std::nullopt;
+            const auto gold = ReadGoldClaim(*block->Coinbase(), wire);
+            owner = gold ? gold->owner : CScript{};
+            owners.Store(hash, *owner);
+        }
+        if (!owner->empty()) entries.push_back({*owner, hash});
+    }
+    auto draw = DrawGoldAuditors(entries, beacon, claimed->owner, rules);
+    return OpenGoldAudit{std::move(*claimed), std::move(draw)};
+}
+
+inline bool OpenEarlyAuditMatchesChain(const CCoinsView& view, const CBlockIndex& parent,
+    const CBlockIndex& anchor, const NativeRequestHistoryArchive& history, const ChainRangePolicy& policy,
+    RequestHistoryArchiveBudget archive, ScriptWorkBudget signatures, const EarlyAuditReceipt& receipt)
+{
+    const auto& report = receipt.report;
+    const auto* claimed_at = anchor.pprev;
+    if (!claimed_at || parent.nHeight < anchor.nHeight) return false;
+    const auto open = ReadOpenGoldAudit(view, parent, *claimed_at, anchor.GetBlockHash(), history, policy.Chain(),
+                                        archive, signatures);
+    if (!open || open->claim.range != report.range || !SameGoldReport(open->claim, report)) return false;
+    return GoldOpenAuditorsAllowed(open->draw, receipt.auditors, receipt.challenger, report.owner,
+                                   uint32_t(parent.nHeight - anchor.nHeight));
+}
+
 inline bool EarlyAuditMatchesPlan(const CCoinsView& view, const CBlockIndex& parent,
     const CBlockIndex& anchor, const NativeRequestHistoryArchive& history,
     const ChainRangePolicy& policy, RequestHistoryArchiveBudget archive, ScriptWorkBudget signatures,
@@ -36,8 +156,13 @@ inline bool EarlyAuditMatchesPlan(const CCoinsView& view, const CBlockIndex& par
         anchor.GetBlockHash() != receipt.challenge_anchor) return false;
 
     const auto& report = receipt.report;
-    const auto reference = report.lease ? report.lease->epoch : std::nullopt;
+    // Issuer-free chains have no lease epoch: the plan is read by request, and
+    // the audit roles are drawn (OpenEarlyAuditMatchesChain) instead of enrolled.
+    const auto rules = GoldChainRulesFor(policy.Chain());
+    const bool self_reservation = rules.SelfReservation();
+    const auto reference = report.lease && !self_reservation ? report.lease->epoch : std::nullopt;
     const auto read_lease_policy = [&](const CBlockIndex& target) {
+        if (self_reservation) return GoldLeasePolicyState{true, {}};
         return reference
             ? ReadGoldLeasePolicyByIdentityAt(view, parent, target, reference->identity, history, policy, archive, signatures)
             : ReadGoldLeasePolicyAt(view, parent, target, history, policy, archive, signatures);
@@ -50,8 +175,12 @@ inline bool EarlyAuditMatchesPlan(const CCoinsView& view, const CBlockIndex& par
             signatures, report.range, report.request, plans);
     if (!plan || !active.available || !challenged.available || parent.nHeight >= plan->LastReportHeight() ||
         !VerifyAssignedGoldClaim(report,*plan,active.Policy(),signatures) ||
-        plan->RequestIdentity(report.range) != report.request ||
-        !GoldClaimChallenger(report,*plan,challenged.Policy(),receipt.challenger)) return false;
+        plan->RequestIdentity(report.range) != report.request) return false;
+    if (self_reservation) {
+        return OpenGoldAudits(rules) &&
+            OpenEarlyAuditMatchesChain(view, parent, anchor, history, policy, archive, signatures, receipt);
+    }
+    if (!GoldClaimChallenger(report,*plan,challenged.Policy(),receipt.challenger)) return false;
     return std::ranges::all_of(receipt.auditors, [&](const CScript& actor) {
         return EarlyGoldAnswerAllowed(*plan, report, actor, open_answers);
     });

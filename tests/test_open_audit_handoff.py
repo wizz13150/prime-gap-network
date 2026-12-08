@@ -1,0 +1,306 @@
+"""Plan 81, step 3, phase 7: the open audit dialogue in production, through the light miner.
+
+1. The full node's challenger key comes from its own Core wallet under a fixed label: created at the first
+   start, found again at every later start, never the Work identity, and it signs only as itself.
+2. End to end over the real HTTP routes (loopback_http handler, LightWorkClient, CompactAuditHandoff):
+   the miner's light miner opens its claimed Gold at the beacon (its acknowledgement and count opening, the
+   node's pledge); a drawn auditor's light miner takes the job, computes it on its engine (a fake GPU giving
+   native reports) and returns its signed answers; its node keeps and relays them. A request signed by
+   another key, or for another identity, is refused.
+3. A fork: an opening for another branch's claim (beacon unknown here, or off the best chain) is set aside
+   without a strike; with its beacon on this node's best chain, or with a bad signature, it is a strike.
+"""
+from contextlib import ExitStack
+from http.client import HTTPConnection
+from pathlib import Path
+from threading import Lock, Thread
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.dont_write_bytecode = True
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS))
+import test_relay_open_audits as base  # noqa: E402  (its fakes: Core, signer, reports, fake GPU)
+import compact_audit_worker  # noqa: E402
+import gold_audit_proof  # noqa: E402
+import light_work_client  # noqa: E402
+import loopback_http  # noqa: E402
+import open_gold_audits  # noqa: E402
+import relay_open_audits  # noqa: E402
+from compact_audit_worker import CompactAuditHandoff, OpenAuditJob  # noqa: E402
+from horizon_core_rpc import CoreRpcError  # noqa: E402
+from light_work_client import LightWorkClient  # noqa: E402
+from relay_open_audits import (CHALLENGER_LABEL, OpeningKind, OpenAuditService, ReceiptKind, WalletChallenger,  # noqa: E402
+                               open_audit_route, production_open_audit_options)
+from work_relay import STALE  # noqa: E402
+
+CHAIN, OWNER, AUDITOR, CHALLENGER = base.CHAIN, base.OWNER, base.AUDITOR, base.CHALLENGER
+PIN = "5e" * 32
+
+
+class FakeWallet:
+    """A Core wallet: getaddressesbylabel, getnewaddress, getaddressinfo, signmessage."""
+
+    def __init__(self):
+        self.labels, self.created = {}, 0
+
+    def call(self, method, params=None, wallet=False):
+        assert wallet is True
+        if method == "getaddressesbylabel":
+            found = {address: {"purpose": "receive"} for address, label in self.labels.items() if label == params[0]}
+            if not found:
+                raise CoreRpcError(-11, "No addresses with label " + params[0])
+            return found
+        if method == "getnewaddress":
+            self.created += 1
+            address = f"rb1qdefi{self.created}"
+            self.labels[address] = params[0]
+            return address
+        if method == "getaddressinfo":
+            return dict(ismine=params[0] in self.labels, scriptPubKey="0014" + "%040x" % len(params[0]))
+        if method == "signmessage":
+            return "sig:" + params[0] + ":" + params[1]
+        raise AssertionError(method)
+
+
+class HttpGateway:
+    """The gateway methods the loopback handler calls, over one fake Core."""
+
+    def __init__(self, core, service):
+        self.genesis, self.rpc, self.open_audits = CHAIN, core, service
+
+    def _ready_head(self, expected, operation):
+        head = dict(genesis=CHAIN, head_hash=self.rpc.head, head_height=self.rpc.height, ready=True)
+        if expected is not None and expected != head["head_hash"]:
+            raise loopback_http.HeadChanged("Expected head is no longer current")
+        return head
+
+    def open_audit_work(self, payload):
+        return open_audit_route(self, "work", payload)
+
+    def open_audit_open(self, payload):
+        return open_audit_route(self, "open", payload)
+
+    def open_audit_answer(self, payload):
+        return open_audit_route(self, "answer", payload)
+
+
+class _PinnedSocket:
+    """The TLS socket the client expects, over a plain loopback socket (the gateway TLS is not under test)."""
+
+    def __init__(self, sock):
+        self._sock = sock
+
+    def getpeercert(self, binary_form=False):
+        return b"certificate"
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
+
+
+class PlainConnection(HTTPConnection):
+    def __init__(self, host, port, *, timeout=None, context=None):
+        super().__init__(host, port, timeout=timeout)
+
+    def connect(self):
+        super().connect()
+        self.sock = _PinnedSocket(self.sock)
+
+
+class FakeCycle:
+    def __init__(self, client, core, script, root):
+        self.client, self.core, self.script = client, core, script
+        self._report_state_lock = Lock()
+        self.outbox = mock.Mock(root=Path(root))
+        self.count_proof_helper = None
+        self.computations = 0
+
+    def sign(self, message):
+        return base.sign(self.script, message)
+
+    def _ready_head(self):
+        return self.core.head
+
+    def note_completed_computation(self):
+        self.computations += 1
+
+    def _retained_report(self, ticket, root=None):
+        return None, {"computed": {"counts": [str(c) for c in base.COUNTS]}}
+
+
+def serve(gateway):
+    server = loopback_http.LoopbackHttpHarness(gateway)
+    Thread(target=server.serve_forever, kwargs=dict(poll_interval=0.05), daemon=True).start()
+    return server
+
+
+class OpenAuditHandoffTest(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        for module in (open_gold_audits, gold_audit_proof, relay_open_audits, compact_audit_worker):
+            stack.enter_context(mock.patch.object(module, "rules_for", base.self_rules))
+        stack.enter_context(mock.patch.object(light_work_client, "HTTPSConnection", PlainConnection))
+        stack.enter_context(mock.patch.object(light_work_client, "certificate_key_pin", lambda certificate: PIN))
+        stack.enter_context(mock.patch.object(compact_audit_worker.EarlyGoldCountProof, "create",
+                                              lambda helper, counts, retained=None: base.FakeCountProof()))
+        self.folder = stack.enter_context(tempfile.TemporaryDirectory())
+        self.core = base.FakeCore()
+        self.stack = stack
+
+    def node(self, identity, challenger=None):
+        gateway = base.FakeGateway(self.core, identity)
+        service = OpenAuditService(gateway, challenger=challenger, identity=identity, handoff=True)
+        self.addCleanup(service.stop)
+        http = HttpGateway(self.core, service)
+        server = serve(http)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        client = LightWorkClient(f"https://127.0.0.1:{server.server_port}", CHAIN, PIN, owned_work=True)
+        cycle = FakeCycle(client, self.core, identity, Path(self.folder) / identity[-6:])
+        handoff = CompactAuditHandoff(cycle, base.run_jobs, base.verify, lambda text: None)
+        return service, handoff, cycle
+
+    def test_challenger_key_needs_no_setting(self):
+        wallet = FakeWallet()
+        first = production_open_audit_options(wallet, AUDITOR)
+        self.assertEqual(wallet.created, 1, "the first start creates the key")
+        again = production_open_audit_options(wallet, AUDITOR)
+        self.assertEqual(wallet.created, 1, "a later start finds the same key")
+        self.assertEqual(first["challenger"].script, again["challenger"].script)
+        self.assertEqual(list(wallet.labels.values()), [CHALLENGER_LABEL])
+        self.assertEqual((first["identity"], first["handoff"]), (AUDITOR, True))
+        key = first["challenger"]
+        self.assertTrue(key.sign(key.script, "m").startswith("sig:"))
+        with self.assertRaises(Exception):
+            key.sign(AUDITOR, "m")
+        with self.assertRaises(ValueError):
+            OpenAuditService(base.FakeGateway(self.core, key.script), challenger=key, handoff=True)
+
+    def test_light_miners_open_and_answer_over_http(self):
+        miner_node, miner, _ = self.node(OWNER, challenger=base.FakeChallenger())
+        auditor_node, auditor, auditor_cycle = self.node(AUDITOR)
+        report = base.report()
+        state = dict(early_proof={"blind": "00" * 32, "count_root": report.count_root}, ticket="t", report_root="r")
+        miner._active = lambda: iter([(Path(self.folder) / "own.json", state, report)])
+        auditor._active = lambda: iter(())
+
+        self.core.mine(beacon=False)
+        self.assertEqual(miner.open_audit_round(self.core.head), ())
+        self.assertEqual(miner_node.openings, {}, "no beacon yet: nothing to open")
+        self.core.mine(beacon=True)
+        self.assertEqual(miner.open_audit_round(self.core.head), (), "the miner is never drawn for its own Gold")
+        opening, data = miner_node.openings[base.REQUEST]
+        self.assertEqual((opening.challenger, opening.report.owner, opening.beacon), (CHALLENGER, OWNER, base.BEACON))
+        self.assertEqual(opening.sampled_counts(), tuple(base.COUNTS[i] for g in opening.partitions for i in g))
+        self.assertEqual(miner.open_audit_round(self.core.head), (), "an opened Gold is not opened twice")
+        self.assertEqual(miner_node.stats["opened"], 1)
+
+        # The opening reaches the auditor's node by the relay.
+        kind = OpeningKind(auditor_node)
+        self.assertIs(kind.verify(data), True)
+        kind.deliver(data)
+        auditor_node.step()
+        self.assertEqual(auditor_node.answers, {}, "handoff: the node itself computes nothing")
+        jobs = auditor.open_audit_round(self.core.head)
+        self.assertEqual(len(jobs), 1)
+        self.assertIsInstance(jobs[0], OpenAuditJob)
+        self.assertEqual(jobs[0].work["start"], str(base.START), "the work comes from the auditor's own Core")
+        self.assertTrue(auditor.compute(jobs[0]))
+        self.assertEqual(auditor_cycle.computations, 1)
+        kept = auditor_node.answers[base.REQUEST][AUDITOR][0]
+        self.assertEqual(tuple(c for a in kept for c in a["counts"]), opening.sampled_counts(),
+                         "the light miner's engine recomputed the committed counts")
+        self.assertEqual(auditor.open_audit_round(self.core.head), (), "an answered audit is not handed again")
+
+    def test_routes_refuse_other_keys(self):
+        service, _, _ = self.node(AUDITOR)
+        gateway = HttpGateway(self.core, service)
+        body = dict(actor=AUDITOR, reports=[])
+        challenge = compact_audit_worker.dialogue_challenge(CHAIN, self.core.head, AUDITOR, "open-work", body)
+        good = dict(body, head_hash=self.core.head, signature=base.sign(AUDITOR, challenge))
+        self.assertEqual(open_audit_route(gateway, "work", good)["answer"], [])
+        with self.assertRaises(relay_open_audits.InvalidScope):
+            open_audit_route(gateway, "work", dict(good, signature=base.sign(base.OTHER, challenge)))
+        other = dict(actor=base.OTHER, reports=[])
+        challenge = compact_audit_worker.dialogue_challenge(CHAIN, self.core.head, base.OTHER, "open-work", other)
+        with self.assertRaises(relay_open_audits.InvalidScope):
+            open_audit_route(gateway, "work", dict(other, head_hash=self.core.head,
+                                                   signature=base.sign(base.OTHER, challenge)))
+
+    def test_new_gold_never_crowded_out(self):
+        _, miner, _ = self.node(OWNER, challenger=base.FakeChallenger())
+        state = dict(early_proof={"blind": "00" * 32, "count_root": base.FakeCountProof.count_root},
+                     ticket="t", report_root="r")
+        held = [base.report("%064x" % k, k) for k in range(1, 11)]
+        miner._active = lambda: iter([(Path(self.folder) / r.request, state, r) for r in held])
+        self.assertEqual(len(miner._open_audit_reports()), 8)
+        for report in held[:3]:
+            miner._mark_open(report.request, "settled")
+        for report in held[3:8]:
+            miner._mark_open(report.request, "opened")
+        chosen = list(miner._open_audit_reports())
+        self.assertEqual(chosen[:2], [held[8].request, held[9].request], "the Golds still to open come first")
+        self.assertEqual(len(chosen), 7, "a settled Gold is never sent again")
+        # The node says which retained reports are settled: the light miner stops sending them.
+        miner._open_marks.clear()
+        miner._active = lambda: iter([(Path(self.folder) / "own.json", state, base.report())])
+        self.core.mine(audited=7)
+        self.assertEqual(miner.open_audit_round(self.core.head), ())
+        self.assertEqual(miner._open_audit_reports(), {})
+
+
+class ForkTest(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        for module in (open_gold_audits, gold_audit_proof, relay_open_audits):
+            stack.enter_context(mock.patch.object(module, "rules_for", base.self_rules))
+        self.core = base.FakeCore()
+        self.headers = {}
+        call = self.core.call
+
+        def with_headers(method, params=None):
+            if method == "getblockheader":
+                if params[0] not in self.headers:
+                    raise CoreRpcError(-5, "Block not found")
+                return dict(hash=params[0], confirmations=self.headers[params[0]])
+            return call(method, params)
+
+        self.core.call = with_headers
+        service = OpenAuditService(base.FakeGateway(self.core, AUDITOR))
+        self.addCleanup(service.stop)
+        self.kind = OpeningKind(service)
+        # Another branch claimed range 7 for another report: this node's draw names REQUEST2 there.
+        self.core.ranges[7] = base.REQUEST2
+        self.opening = base.open_audit(base.report(), base.BEACON, CHALLENGER, base.sign, base.FakeCountProof(),
+                                       nonce="9a" * 32)
+        self.data = OpeningKind.encode(CHAIN, self.opening)
+
+    def test_other_branch_is_never_a_strike(self):
+        self.assertEqual(self.kind.verify(self.data), STALE, "beacon unknown here: another branch, no strike")
+        self.headers[base.BEACON] = -1
+        self.assertEqual(self.kind.verify(self.data), STALE, "beacon off the best chain: no strike")
+        self.headers[base.BEACON] = 3
+        self.assertIs(self.kind.verify(self.data), False,
+                      "beacon on this best chain: no honest branch holds that opening")
+        wire = self.opening.to_wire()
+        forged = OpeningKind.encode(CHAIN, open_gold_audits.OpenGoldAuditOpening.from_wire({**wire, "nonce": "9b" * 32}))
+        self.headers.clear()
+        self.assertIs(self.kind.verify(forged), False, "a bad signature is a strike on any branch")
+
+    def test_other_branch_receipt_is_never_a_strike(self):
+        receipt = ReceiptKind(self.kind.service)
+        data = ReceiptKind.encode(CHAIN, base.REQUEST, 7, "ab" * 300)
+        self.assertEqual(receipt.verify(data), STALE, "a receipt anchored on another branch: no strike")
+        self.headers[base.BEACON] = 2
+        self.assertIs(receipt.verify(data), False, "anchored on this best chain: a strike")
+        self.headers.clear()
+        self.core.opening_refusal = "Early audit answers are not from two drawn authors"
+        self.assertIs(receipt.verify(data), False, "a receipt Core refuses is a strike on any branch")
+
+
+if __name__ == "__main__":
+    unittest.main()

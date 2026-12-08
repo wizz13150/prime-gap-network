@@ -183,7 +183,7 @@ class PlannedGoldSettlement:
         scope = {"anchor", "actor_script", "round", "head_hash"}
         g = self.gateway
         fields = scope | {"count_root", "scientific_root", "signature"}
-        early = g.early_audit_challenges is not None
+        early = getattr(g, "early_pledges", g.early_audit_challenges is not None)
         if early:
             fields.add("early_ack")
         if (type(payload) is not dict or not fields.issubset(payload) or set(payload) - fields - {"assigned_ticket"}
@@ -461,11 +461,15 @@ class PlannedGoldSettlement:
                         if rosette_script is not None:
                             parameters = [proof, None, None, None, claim, root, audits,
                                           *(successor or (None,None)), rosette_script]
-                    if g.early_audit_challenges is not None:
+                    open_audits = getattr(g, "open_audits", None)
+                    if g.early_audit_challenges is not None or open_audits is not None:
                         other = (len(audits) // 2 if audits else 0) + (len(rosette_script) // 2 if rosette_script else 0)
                         witness_budget = 4 * (budget - other) - 9
-                        witness = (g.early_audit_challenges.collect(head, request, witness_budget)
-                                   if witness_budget > 0 else None)
+                        # Issuer-free chains (plan 81 step 3): the open audit receipts this node holds.
+                        # The early broker stays on there for ticket authorizations: open audits come first.
+                        collect = (open_audits.collect if open_audits is not None
+                                   else lambda winner, size: g.early_audit_challenges.collect(head, winner, size))
+                        witness = collect(request, witness_budget) if witness_budget > 0 else None
                         if witness is not None:
                             parameters.extend([None] * (10 - len(parameters)))
                             parameters.append(witness)

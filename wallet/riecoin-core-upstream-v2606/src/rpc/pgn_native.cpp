@@ -1090,6 +1090,104 @@ RPCMethod getpgngoldauditseed()
  }};
 }
 
+RPCMethod getpgngoldauditdraw()
+{
+ return RPCMethod{"getpgngoldauditdraw","Issuer-free chains: the audit seed and auditor draw of a claimed Gold range, as block validation computes them.",{
+  {"range",RPCArg::Type::NUM,RPCArg::Optional::NO,"Claimed Gold range"},
+  {"head_hash",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"Exact active chain tip"},
+  {"actor",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Script to test against the draw"}},
+ RPCResult{RPCResult::Type::OBJ,"","Open audit draw",{
+  {RPCResult::Type::STR_HEX,"claim_block","Block carrying the claim"},
+  {RPCResult::Type::STR_HEX,"request_id","Claimed request"},
+  {RPCResult::Type::STR_HEX,"report_id","Claimed report identity"},
+  {RPCResult::Type::STR_HEX,"owner","Gold owner, never drawn"},
+  {RPCResult::Type::STR,"start",true,"First integer of the claimed range, from this node's range policy"},
+  {RPCResult::Type::STR,"end",true,"End of the claimed range (exclusive)"},
+  {RPCResult::Type::STR,"target_numerator",true,"Merit target numerator of the audited counts"},
+  {RPCResult::Type::STR,"target_denominator",true,"Merit target denominator of the audited counts"},
+  {RPCResult::Type::BOOL,"audited","A receipt for this range is already in a block"},
+  {RPCResult::Type::STR_HEX,"beacon",true,"Block after the claim: the audit anchor"},
+  {RPCResult::Type::STR_HEX,"seed",true,"Sample seed of every receipt anchored at the beacon"},
+  {RPCResult::Type::BOOL,"bootstrap","Fewer than the bootstrap count of distinct non-miner authors"},
+  {RPCResult::Type::NUM,"window",true,"Ranks an answer in the next block may hold"},
+  {RPCResult::Type::NUM,"entries","Drawable entries"},
+  {RPCResult::Type::ARR,"ranked","Authors in rank order, up to the ceiling",{{RPCResult::Type::STR_HEX,"script","Author"}}},
+  {RPCResult::Type::BOOL,"drawn",true,"The actor may answer in the next block"}}},RPCExamples{""},
+ [](const RPCMethod&,const JSONRPCRequest& request)->UniValue{
+  using namespace compact_gold_audit;
+  auto& manager=EnsureAnyChainman(request.context);LOCK(cs_main);RequireNative(manager);
+  const auto& chain=manager.GetConsensus().hashGenesisBlock;
+  const auto& tip=Tip(manager);
+  const auto rules=GoldChainRulesFor(chain);
+  if (!NativeArchiveFreeGold(chain) || !OpenGoldAudits(rules))
+    throw JSONRPCError(RPC_MISC_ERROR,"This chain enrolls its auditors");
+  if (request.params[1].get_str()!=tip.GetBlockHash().GetHex())
+    throw JSONRPCError(RPC_VERIFY_ERROR,"The accepted tip changed");
+  const auto range=request.params[0].getInt<uint64_t>();
+  const auto& view=manager.ActiveChainstate().CoinsTip();
+  const auto fact=view.GetPgnFact(GoldPhysicalClaimKey(chain,range));
+  const auto* claimed_at=fact?manager.m_blockman.LookupBlockIndex(fact->block):nullptr;
+  if (!claimed_at || tip.GetAncestor(claimed_at->nHeight)!=claimed_at)
+    throw JSONRPCError(RPC_VERIFY_ERROR,"The range has no Gold claim on this branch");
+  const auto* beacon=claimed_at->nHeight<tip.nHeight?tip.GetAncestor(claimed_at->nHeight+1):nullptr;
+  const auto history=ReadOwnHistory(manager);
+  const auto& budget=*manager.m_options.pgn_candidate_science_budget;
+  // Before the beacon exists the ranks are unknown: the draw is read on the claim block's own hash
+  // only to report the claim and the bootstrap state.
+  const auto open=ReadOpenGoldAudit(view,tip,*claimed_at,beacon?beacon->GetBlockHash():claimed_at->GetBlockHash(),
+      history.archive,chain,budget.schedule.archive,budget.signature);
+  if (!open) throw JSONRPCError(RPC_VERIFY_ERROR,"The Gold claim or its recent work is unavailable");
+  const ReportScope scope{ToHash(chain),ToHash(open->claim.request)};
+  const uint256 report{ReportIdentity(scope,open->claim.proof.count_root,open->claim.proof.scientific_root)};
+  UniValue result{UniValue::VOBJ};
+  result.pushKV("claim_block",claimed_at->GetBlockHash().GetHex());
+  result.pushKV("request_id",open->claim.request.GetHex());
+  result.pushKV("report_id",report.GetHex());
+  result.pushKV("owner",HexStr(open->claim.owner));
+  // What a drawn auditor recomputes, read from this node's own policies, never from the miner:
+  // the claimed range's integers and the merit target of its counts.
+  const auto ranges=ReadChainRangePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy);
+  const auto science=ReadChainSciencePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy,
+      &budget.schedule,&budget.signature,ReplayCacheStorage::MemoryOnly);
+  if(ranges.policy&&science.policy){
+    const auto& pool=ranges.policy->Definition();
+    const Integer start=pool.origin+pool.width*range;
+    Integer end=start+pool.width;
+    if(pool.limit&&end>*pool.limit)end=*pool.limit;
+    if(end>start){
+      result.pushKV("start",start.convert_to<std::string>());
+      result.pushKV("end",end.convert_to<std::string>());
+      const auto& evidence=science.policy->Definition().evidence;
+      result.pushKV("target_numerator",evidence.target_numerator.convert_to<std::string>());
+      result.pushKV("target_denominator",evidence.target_denominator.convert_to<std::string>());
+    }
+  }
+  // Once a receipt for this range is in a block, its audit is over: nobody answers or carries it again.
+  result.pushKV("audited",view.GetPgnFact(EarlyGoldAuditRangeKey(chain,range)).has_value());
+  result.pushKV("bootstrap",open->draw.bootstrap);
+  result.pushKV("entries",uint64_t{open->draw.ranked.size()});
+  if (beacon) {
+    const auto blocks=uint32_t(tip.nHeight-beacon->nHeight);
+    result.pushKV("beacon",beacon->GetBlockHash().GetHex());
+    result.pushKV("seed",GoldOpenAuditSeed(chain,beacon->GetBlockHash(),open->claim.request,report).GetHex());
+    result.pushKV("window",uint64_t{GoldAuditDrawWindow(blocks,open->draw.rules)});
+    UniValue ranked{UniValue::VARR};
+    for (size_t rank=0;rank<open->draw.ranked.size()&&rank<open->draw.rules.limit;++rank)
+      ranked.push_back(HexStr(open->draw.ranked[rank]));
+    result.pushKV("ranked",ranked);
+    if (!request.params[2].isNull()) {
+      const auto bytes=ParseHex(request.params[2].get_str());
+      if (bytes.empty() || HexStr(bytes)!=request.params[2].get_str())
+        throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected an exact actor script");
+      result.pushKV("drawn",GoldAuditorDrawn(open->draw,CScript{bytes.begin(),bytes.end()},open->claim.owner,blocks));
+    }
+  } else {
+    result.pushKV("ranked",UniValue{UniValue::VARR});
+  }
+  return result;
+ }};
+}
+
 RPCMethod getpgnleaseauthorities()
 {
     return RPCMethod{
@@ -1649,6 +1747,6 @@ void RegisterPgnNativeRPCCommands(CRPCTable& table){
  static const CRPCCommand verify_epoch_lease{"hidden", &pgnverifyepochlease};
  table.appendCommand(lease_authorities.name, &lease_authorities);
  table.appendCommand(verify_epoch_lease.name, &verify_epoch_lease);
- static const CRPCCommand commands[]{{"hidden",&pgnpreviewauditcandidate},{"hidden",&pgnpreviewticketlane},{"mining",&getpgnstate},{"mining",&getpgncoverage},{"mining",&getpgnticketrequest},{"mining",&getpgnbootstraptemplate},{"mining",&getpgnscientificwork},{"mining",&getpgnscientifictemplate},{"mining",&getpgnreportcommit},{"mining",&getpgnreports},{"mining",&getpgnauditevent},{"mining",&getpgngoldticketplan},{"mining",&getpgngoldauditseed},{"mining",&getpgngoldreportanchor},{"mining",&pgnpreviewearlyaudit},{"mining",&pgnpreviewgoldauditstatement},{"mining",&getpgncompactreceipts},{"mining",&getpgnrosetteclaims},{"mining",&getpgnauditstate},{"mining",&getpgnauditpaymentstate},{"mining",&getpgnauditactivity},{"mining",&getpgnparticipants},{"mining",&getpgnleaderboard},{"mining",&getpgnworkdutystatus},{"mining",&getpgnnetworkmetrics},{"mining",&getpgnworkview},{"mining",&getpgnticketatlas}};
+ static const CRPCCommand commands[]{{"hidden",&pgnpreviewauditcandidate},{"hidden",&pgnpreviewticketlane},{"mining",&getpgnstate},{"mining",&getpgncoverage},{"mining",&getpgnticketrequest},{"mining",&getpgnbootstraptemplate},{"mining",&getpgnscientificwork},{"mining",&getpgnscientifictemplate},{"mining",&getpgnreportcommit},{"mining",&getpgnreports},{"mining",&getpgnauditevent},{"mining",&getpgngoldticketplan},{"mining",&getpgngoldauditseed},{"mining",&getpgngoldauditdraw},{"mining",&getpgngoldreportanchor},{"mining",&pgnpreviewearlyaudit},{"mining",&pgnpreviewgoldauditstatement},{"mining",&getpgncompactreceipts},{"mining",&getpgnrosetteclaims},{"mining",&getpgnauditstate},{"mining",&getpgnauditpaymentstate},{"mining",&getpgnauditactivity},{"mining",&getpgnparticipants},{"mining",&getpgnleaderboard},{"mining",&getpgnworkdutystatus},{"mining",&getpgnnetworkmetrics},{"mining",&getpgnworkview},{"mining",&getpgnticketatlas}};
  for(const auto& command:commands)table.appendCommand(command.name,&command);
 }

@@ -24,6 +24,8 @@ from light_work_client import (LightWorkClient, WorkAuditAnswerRefused, WorkAudi
                                WorkServiceUnavailable)
 from merit_policy import minimum_gap_ratio
 from native_audit_partitions import native_audit_counts, prepare_native_audit
+from open_gold_audits import OpenGoldAuditOpening
+from gold_chain_rules import rules_for
 from pgn_session import atomic_bytes
 from report_commitment import canonical_bytes, hash_text
 from ticket_intent import _script
@@ -73,6 +75,38 @@ def compact_report_path(root, request):
     return root / "compact-audits" / f"{hash_text(request)}.json"
 
 
+def calculate_audit_slot(audit, work, slot, actor, salts, run_jobs, sign, *, observe=None, expires_at=None):
+    """One audit slot: the sampled centiles of `work` on the native engine (run_jobs), then actor's signature.
+
+    Every audit answer goes through here: the miner's own slots, leased audits, and the answers
+    of a drawn auditor on an issuer-free chain. Returns (counts, signature)."""
+    start,end = int(work["start"]),int(work["end"])
+    ranges = [dict(index=index,start=str(start+(end-start)*index//100),end=str(start+(end-start)*(index+1)//100))
+              for index in audit.partitions[slot]]
+    assignment = dict(request_id=audit.report.request,ticket_id=work["ticket"],range=str(audit.report.range_number),
+                      slot=slot,attempt=0,ranges=ranges,audit_seed=audit.seed_material,
+                      target_numerator=work["target_numerator"],target_denominator=work["target_denominator"])
+    if expires_at is not None:
+        assignment["expires_at"] = expires_at
+    _,jobs = prepare_native_audit(assignment, centiles=audit.centiles)
+    with observe(assignment,jobs) if observe else nullcontext():
+        counts = native_audit_counts(jobs,run_jobs(jobs),centiles=audit.centiles)
+    return counts, sign(audit.answer_challenge(slot,actor,tuple(map(str,counts)),salts))
+
+
+def answer_open_audit(audit, work, actor, run_jobs, sign, *, observe=None):
+    """A drawn auditor's two answers to an issuer-free Gold audit (open_gold_audits): both slots, so the
+    receipt needs only one other drawn author. work is read from the auditor's own Core
+    (getpgngoldauditdraw), never from the miner."""
+    if actor == audit.report.owner:
+        raise ValueError("The miner never audits its own Gold")
+    answers = []
+    for slot in range(2):
+        counts, signature = calculate_audit_slot(audit, work, slot, actor, None, run_jobs, sign, observe=observe)
+        answers.append(dict(slot=slot, actor=actor, counts=[int(count) for count in counts], signature=signature))
+    return answers
+
+
 def read_state(path):
     with path.open("rb") as stream:
         raw = stream.read(16385)
@@ -91,6 +125,14 @@ class RemoteCompactAudit:
     salts: list | None
     work: dict
     gateway: tuple[str, int, str]
+
+
+@dataclass(frozen=True)
+class OpenAuditJob:
+    """A drawn audit of an issuer-free Gold, handed by this miner's full node (POST /v1/open-audit-work)."""
+    opening: OpenGoldAuditOpening
+    work: dict
+    expires_at: int | None = None
 
 
 @dataclass(frozen=True)
@@ -133,6 +175,7 @@ class CompactAuditHandoff:
         self._confirmation_retries = OrderedDict()
         self._set_aside_announced = OrderedDict()
         self._answer_retries = {}  # retained answer file -> (failures, monotonic time of the next try)
+        self._open_marks = OrderedDict()  # issuer-free Golds: request -> "opened" or "settled" (open_audit_round)
         self._served_local_slots = deque(maxlen=2 * MAX_PENDING_REPORTS)
         # Requests from the ticket loop for a relay lookup now (request_lookup).
         self._lookup_lock = Lock()
@@ -402,6 +445,9 @@ class CompactAuditHandoff:
     def try_one(self, cancelled, head):
         if cancelled():
             return None
+        jobs = self.open_audit_round(head)
+        if jobs:
+            return jobs[0]
         # Restore the first beta's remote-first acquisition for audit-only work.
         assignments = self.take_gold_batch(cancelled, 1, None, expected_head=head)
         if cancelled():
@@ -659,6 +705,9 @@ class CompactAuditHandoff:
         while not cancelled():
             prepared = []
             try:
+                prepared.extend(self.open_audit_round(self.cycle._ready_head())[:limit])
+                if prepared:
+                    return tuple(prepared)
                 if limit == 1:
                     audit = self.try_one(cancelled, self.cycle._ready_head())
                     if audit is not None:
@@ -687,7 +736,9 @@ class CompactAuditHandoff:
     def compute(self, planned, *, submit=None):
         try:
             self._require_live_lease(planned)
-            if isinstance(planned,RemoteCompactAudit):
+            if isinstance(planned,OpenAuditJob):
+                self._compute_open(planned, submit=submit)
+            elif isinstance(planned,RemoteCompactAudit):
                 self._compute_remote(planned, submit=submit)
             else:
                 return self._compute(planned, submit=submit)
@@ -721,20 +772,128 @@ class CompactAuditHandoff:
         return self._audit(report,inclusion),commitment,work
 
     def _calculate_slot(self,audit,work,slot,actor,salts,expires_at=None):
-        start,end = int(work["start"]),int(work["end"])
-        ranges = [dict(index=index,start=str(start+(end-start)*index//100),end=str(start+(end-start)*(index+1)//100))
-                  for index in audit.partitions[slot]]
-        assignment = dict(request_id=audit.report.request,ticket_id=work["ticket"],range=str(audit.report.range_number),
-                          slot=slot,attempt=0,ranges=ranges,audit_seed=audit.seed_material,
-                          target_numerator=work["target_numerator"],target_denominator=work["target_denominator"])
-        if expires_at is not None:
-            assignment["expires_at"] = expires_at
-        _,jobs = prepare_native_audit(assignment, centiles=audit.centiles)
-        with self.observe(assignment,jobs) if self.observe else nullcontext():
-            counts = native_audit_counts(jobs,self.run_jobs(jobs),centiles=audit.centiles)
-        answer = self.cycle.sign(audit.answer_challenge(slot,actor,tuple(map(str,counts)),salts))
+        _,answer = calculate_audit_slot(audit,work,slot,actor,salts,self.run_jobs,self.cycle.sign,
+                                        observe=self.observe,expires_at=expires_at)
         self.cycle.note_completed_computation()
         return answer
+
+    def answer_open_audit(self, audit, work):
+        """Both slots of an issuer-free Gold audit, computed and signed by this miner's own engine."""
+        return answer_open_audit(audit, work, self.cycle.script, self.run_jobs, self.cycle.sign, observe=self.observe)
+
+    # ------------------------------------------------------------------ issuer-free chains (plan 81, phase 7)
+    def _open_audit_exchange(self, head, action, body):
+        actor = self.cycle.script
+        body = dict(body, actor=actor)
+        signature = self.cycle.sign(dialogue_challenge(self.client.genesis, head, actor, "open-" + action, body))
+        return self.client.exchange_open_audit(head, action, dict(body, signature=signature))
+
+    def _open_audit_reports(self):
+        """The retained early reports of this miner that may still need their open audit (at most 8): never one
+        its node saw settled, and those already opened last, so a new Gold is never crowded out."""
+        held = {}
+        for path, state, report in self._active():
+            if (state.get("early_proof") is not None and report.assigned_ticket is not None
+                    and self._open_marks.get(report.request) != "settled"):
+                held[report.request] = (path, state, report)
+        order = sorted((self._open_marks.get(request) == "opened", request) for request in held)
+        return {request: held[request] for _, request in order[:8]}
+
+    def _set_settled_aside(self, path, state):
+        """An issuer-free Gold whose audit a block settled (its node says so at the head): its active record
+        changes name (".settled" after ".json"), so no later round reads, sends or opens it again. The file is
+        never deleted, like an answer set aside; the reports of the ticket folder stay as they are."""
+        archived = path.with_name(f"{path.name}.settled")
+        with self._files:
+            if not path.is_file() or read_state(path) != state:
+                return
+            try:
+                atomic_bytes(archived, canonical_bytes(state) + b"\n", replace=False)
+            except FileExistsError:
+                if read_state(archived) != state:
+                    raise OSError("Another settled report was already set aside under this name")
+            path.unlink()
+        self.status("Gold audit settled in a block")
+
+    def _mark_open(self, request, mark):
+        self._open_marks[request] = mark
+        self._open_marks.move_to_end(request)
+        while len(self._open_marks) > 4096:
+            self._open_marks.popitem(last=False)
+
+    def open_audit_round(self, head):
+        """One look at the open audit dialogue of this miner's full node: open its own claimed Golds whose
+        beacon exists (its count opening, its acknowledgement; the node adds its challenger's pledge), and
+        return the drawn audits it should answer, computed later by compute() on the same engine."""
+        if not rules_for(self.client.genesis).open_audits:
+            return ()
+        try:
+            held = self._open_audit_reports()
+            reports = [dict(chain=report.chain, request=report.request, range=report.range_number,
+                            round=report.round_index, owner=report.owner, count_root=report.count_root,
+                            scientific_root=report.scientific_root, ticket=report.assigned_ticket)
+                       for _, _, report in held.values()]
+            work = self._open_audit_exchange(head, "work", dict(reports=reports))
+            challenger = work.get("challenger")
+            for request in work.get("settled", ()):
+                if request in held:
+                    path, state, _ = held[request]
+                    self._set_settled_aside(path, state)
+                    self._mark_open(request, "settled")
+            for item in work.get("open", ()):
+                if challenger is None or item.get("request") not in held:
+                    continue
+                path, state, report = held[item["request"]]
+                self._open_own_gold(head, state, report, item["beacon"], challenger)
+                self._mark_open(report.request, "opened")
+            jobs = []
+            for job in work.get("answer", ()):
+                opening = OpenGoldAuditOpening.from_wire(job["opening"])
+                if opening.report.chain != self.client.genesis or opening.report.owner == self.cycle.script:
+                    continue
+                jobs.append(OpenAuditJob(opening, dict(job["work"])))
+            return tuple(jobs)
+        except WorkServiceUnavailable:
+            return ()
+        except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError):
+            self.status("Open Gold audit needs attention")
+            return ()
+
+    def _open_own_gold(self, head, state, report, beacon, challenger):
+        nonce = token_hex(32)
+        draft = OpenGoldAuditOpening(report, beacon, challenger, nonce, "-", "-", "4b" + "00" * 160)
+        acknowledgement = self.cycle.sign(draft.scope.acknowledgement(draft.seal, draft.report_id))
+        _, body = self.cycle._retained_report(state["ticket"], state["report_root"])
+        proof = EarlyGoldCountProof.create(self.cycle.count_proof_helper, body["computed"]["counts"],
+                                          retained=state["early_proof"])
+        if proof.count_root != report.count_root:
+            raise ValueError("The retained count proof belongs to another report")
+        opening = proof.open(index for group in draft.partitions for index in group).hex()
+        wire = dict(report=dict(chain=report.chain, request=report.request, range=report.range_number,
+                                round=report.round_index, owner=report.owner, count_root=report.count_root,
+                                scientific_root=report.scientific_root, ticket=report.assigned_ticket),
+                    beacon=beacon, nonce=nonce, acknowledgement=acknowledgement, opening=opening)
+        self._open_audit_exchange(head, "open", dict(opening=wire))
+        self.status("Gold audit opened at its beacon")
+
+    def _compute_open(self, job, *, submit=None):
+        answers = self.answer_open_audit(job.opening.audit, job.work)
+        self.cycle.note_completed_computation()
+        body = dict(request=job.opening.report.request,
+                    answers=[dict(slot=a["slot"], counts=[int(c) for c in a["counts"]], signature=a["signature"])
+                             for a in answers])
+
+        def send():
+            try:
+                self._open_audit_exchange(self.cycle._ready_head(), "answer", body)
+            except WorkServiceUnavailable:
+                # The head moved between the reading and the signing: once more on the new head.
+                self._open_audit_exchange(self.cycle._ready_head(), "answer", body)
+
+        if submit is None:
+            send()
+        else:
+            submit(send)
 
     def _store_receipt(self,path,inclusion,audit,commitment,auditors,signatures,*,submit=None):
         receipt = audit.receipt(commitment.open_for(audit),auditors,signatures,inclusion["signature"],

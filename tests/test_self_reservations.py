@@ -1,0 +1,315 @@
+"""Plan 81, step 3: issuer-free Gold tickets, engine side.
+
+1. The rule table keeps every old genesis on the issuer rules (mirror of Core).
+2. The signed message is the one Core verifies (pinned to the Core unit test values).
+3. A node reserves for itself: same piece and same hour E until E, then a new draw.
+4. Two nodes on one range: the same winner everywhere, whatever the arrival order.
+5. The hour cannot be moved, an owner holds one range, no backdating, no forgery.
+6. The draw is equal-chance over the pool and skips the live reservations of others.
+7. OpenTicketAssignments: on an old genesis nothing changes; on an issuer-free one
+   the node's own identity signs for itself without being in any issuer list.
+"""
+from base64 import b64encode
+from collections import Counter
+from hashlib import sha256
+import os
+from pathlib import Path
+import random
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+SOURCE = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(SOURCE / "src/engine/gold"), str(SOURCE / "src/engine/runtime_host"), str(SOURCE / "src/protocol")]
+from gold_chain_rules import (GENESIS_ISSUER_RULES, RULE_TABLE, SELF_RESERVATION_RULES, open_audit_seed, rules_for)
+from self_reservations import (HOUR, POOL, SKEW, STALE, SelfReservation, SelfReservations,
+                               reservation_challenge, self_reservation_identity)
+
+CHAIN = "a1" * 32
+REQUEST = "b2" * 32
+OWNER_ONE = "0014751e76e8199196d454941c45d1b3a323f1433bd6"
+OWNER_TWO = "0014" + "22" * 20
+OLD_GENESES = (
+    "0ccd1f2349ed75f9cf4d0279871a204e107683e5baa1dd6641c4e6f08a25a17d",
+    "7c588b74c90e113ed32fcbe2f0ad9407e3b1d90ebe67b421cce2b35c2948e21f",
+    "2f1be60321fada24bfbdfb47a53569c427cf96b18deac635165114ec74233b60",
+    "710b38654faa9f45a759ef589e818839dcc775ceebe16f7830a306ed6f8fd314",
+    "6946ce3f375015d9d46be327f5039a1fd80f40a7bf0cc8c167d309232a2f66da",
+    "2a3185e952adac47d6b3859f89ebf5972bfa12ff62a5944f1d61659e2ae1d62b",
+    "42cb3b161536136ae224564dbbf02f760c8f79866f7bf4da5e28c7db338b0dbc",
+    "7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b",
+)
+NOW = 1_800_000_000
+
+
+def fake_sign(actor, challenge):
+    return "sig:" + sha256((actor + "|" + challenge).encode()).hexdigest()
+
+
+def fake_verify(actor, signature, challenge):
+    return signature == fake_sign(actor, challenge)
+
+
+class Signer:
+    def __init__(self, script, chain=CHAIN):
+        self.script, self.chain = script, chain
+        self.sign, self.verify = fake_sign, fake_verify
+
+
+def request_for(number):
+    return sha256(b"request" + number.to_bytes(8, "little")).hexdigest()
+
+
+def piece(owner, number, deadline, generation="01" * 16, *, signature=None):
+    request = request_for(number)
+    challenge = reservation_challenge(CHAIN, request, number, owner, generation, deadline)
+    return SelfReservation(CHAIN, owner, number, request, deadline, generation,
+                           fake_sign(owner, challenge) if signature is None else signature)
+
+
+class SelfReservationTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.count = 0
+
+    def store(self, rng=None):
+        self.count += 1
+        path = os.path.join(self.folder.name, f"node{self.count}.sqlite")
+        return SelfReservations(path, CHAIN, fake_verify, rules=SELF_RESERVATION_RULES, clock=lambda: NOW, rng=rng)
+
+    def test_old_geneses_keep_issuer_rules(self):
+        self.assertEqual(tuple(genesis for genesis, _ in RULE_TABLE), OLD_GENESES)
+        for genesis in OLD_GENESES:
+            self.assertEqual(rules_for(genesis), GENESIS_ISSUER_RULES)
+            self.assertFalse(rules_for(genesis).self_reservation)
+            with self.assertRaises(ValueError):
+                SelfReservations(os.path.join(self.folder.name, "old.sqlite"), genesis, fake_verify)
+        self.assertEqual(rules_for(CHAIN), GENESIS_ISSUER_RULES)
+        self.assertTrue(SELF_RESERVATION_RULES.self_reservation)
+        self.assertEqual(SELF_RESERVATION_RULES.self_window, 400)
+
+    def test_message_matches_core(self):
+        # Same fixture as Core pgn/gold_self_reservation_test.cpp.
+        identity = self_reservation_identity(CHAIN)
+        self.assertEqual(identity, "e1bbdac529fa716a9b36833d3a9615d164f65d2abda0c75f40ce55e8e387a406")
+        challenge = reservation_challenge(CHAIN, REQUEST, 7, OWNER_ONE, bytes(range(1, 17)).hex(), 1796447577)
+        self.assertEqual(challenge, "PGN/UNAPPROVED/SCRIPT-WORK/1:"
+                         "0aa23b20c4ab5826355308e8b34234131fb071a5bef28bfeff23b99d1ca9911d")
+        self.assertNotEqual(self_reservation_identity("a2" * 32), identity)
+        self.assertEqual(open_audit_seed(CHAIN, "00" * 31 + "01", REQUEST, REQUEST),
+                         "185ffe4ec245b56bcec792cac80bb6b710262233d00994fc6b1bcf2bedb9803e")
+
+    def test_lease_bytes_match_core(self):
+        # Core reads these exact bytes back in gold_self_reservation_test.cpp (LeaseWire).
+        piece = SelfReservation(CHAIN, OWNER_ONE, 7, REQUEST, 1796447577, "0102030405060708090a0b0c0d0e0f10",
+                                b64encode(b"0" * 71).decode())
+        self.assertEqual(piece.lease_wire(),
+                         "599d136b00000000160014751e76e8199196d454941c45d1b3a323f1433bd6"
+                         "0102030405060708090a0b0c0d0e0f1047" + "30" * 71
+                         + "06a487e3e855ce405fc7a0bd2a5df664d115963a3d83369b6a71fa29c5dabbe1"
+                         + "0700000000000000")
+        with self.assertRaises(ValueError):
+            SelfReservation(CHAIN, OWNER_ONE, 7, REQUEST, 1796447577, "0102030405060708090a0b0c0d0e0f10",
+                            "sig:not-base64").lease_wire()
+
+    def test_own_reservation_keeps_its_hour(self):
+        store = self.store()
+        signer = Signer(OWNER_ONE)
+        window = list(range(1000, 1500))
+        first = store.reserve(signer, window, request_for, NOW)
+        self.assertIn(first.range, window[:POOL])
+        self.assertEqual(first.deadline, NOW + HOUR)
+        self.assertEqual(first.request, request_for(first.range))
+        self.assertTrue(fake_verify(OWNER_ONE, first.signature, first.challenge()))
+        # Neither time nor a new window that still holds its range moves it: same piece until E.
+        self.assertEqual(store.reserve(signer, window, request_for, NOW + HOUR - 1), first)
+        self.assertEqual(store.reserve(signer, [first.range] + list(range(5000, 5100)), request_for, NOW + 1800),
+                         first)
+        second = store.reserve(signer, window, request_for, NOW + HOUR)
+        self.assertNotEqual(second, first)
+        self.assertEqual(second.deadline, NOW + 2 * HOUR)
+        with self.assertRaises(ValueError):
+            store.reserve(Signer(OWNER_ONE, chain="a2" * 32), window, request_for, NOW)
+
+    def test_claimed_range_spends_the_ticket(self):
+        # Seen on the phase 5 bench: after its own Gold was in a block, the node kept offering the
+        # claimed range until E, and Core refused it. A range out of the window is closed: next ticket.
+        store = self.store()
+        signer = Signer(OWNER_ONE)
+        window = list(range(1000, 1500))
+        first = store.reserve(signer, window, request_for, NOW)
+        closed = [number for number in window if number != first.range]
+        second = store.reserve(signer, closed, request_for, NOW + 600)
+        self.assertNotEqual(second.range, first.range)
+        self.assertIn(second.range, closed[:POOL])
+        self.assertEqual(second.deadline, NOW + 600 + HOUR, "a new ticket, with its own hour")
+        self.assertEqual(store.reserve(signer, closed, request_for, NOW + 700), second)
+        self.assertNotIn(first.range, store.live(NOW + 700))
+
+    def test_peers_forget_a_spent_ticket(self):
+        # A peer still holds the owner's claimed range until E; once the range left the window, the
+        # owner's next ticket is its one live range, not a second one (no strike).
+        store = self.store()
+        old = piece(OWNER_ONE, 1000, NOW + HOUR - 30)
+        self.assertIs(store.receive(old, NOW), True)
+        new = piece(OWNER_ONE, 1001, NOW + HOUR)
+        self.assertIs(store.judge(new, NOW + 30), False)
+        self.assertIs(store.judge(new, NOW + 30, open_ranges={1001, 1002}), True)
+        self.assertIs(store.receive(new, NOW + 30, open_ranges={1001, 1002}), True)
+        self.assertEqual(store.live(NOW + 30)[1001], new)
+
+    def test_same_winner_whatever_the_order(self):
+        early = piece(OWNER_ONE, 1000, NOW + HOUR - 30)
+        late = piece(OWNER_TWO, 1000, NOW + HOUR)
+        same_one = piece(OWNER_ONE, 1001, NOW + HOUR, "03" * 16)
+        same_two = piece(OWNER_TWO, 1001, NOW + HOUR, "04" * 16)
+        a, b = self.store(), self.store()
+        self.assertIs(a.receive(early, NOW), True)
+        self.assertIs(a.receive(late, NOW), True)
+        self.assertIs(b.receive(late, NOW), True)
+        self.assertIs(b.receive(early, NOW), True)
+        self.assertEqual(a.live(NOW)[1000], early)
+        self.assertEqual(b.live(NOW)[1000], early)
+        # Equal deadlines: the smaller digest wins on both nodes.
+        c, d = self.store(), self.store()
+        self.assertIs(c.receive(same_one, NOW), True)
+        self.assertIs(c.receive(same_two, NOW), True)
+        self.assertIs(d.receive(same_two, NOW), True)
+        self.assertIs(d.receive(same_one, NOW), True)
+        winner = min((same_one, same_two), key=lambda value: value.digest())
+        self.assertEqual(c.live(NOW)[1001], winner)
+        self.assertEqual(d.live(NOW)[1001], winner)
+
+    def test_loser_draws_again_and_is_accepted(self):
+        store = self.store(rng=random.Random(5))
+        signer = Signer(OWNER_TWO)
+        mine = store.reserve(signer, [1000], request_for, NOW)
+        self.assertEqual(mine.range, 1000)
+        rival = piece(OWNER_ONE, 1000, NOW + HOUR - 10)
+        self.assertIs(store.receive(rival, NOW), True)
+        self.assertEqual(store.live(NOW)[1000], rival)
+        again = store.reserve(signer, [1000, 1001], request_for, NOW + 5)
+        self.assertEqual(again.range, 1001)
+        # Another node that still holds our lost piece accepts the new one.
+        other = self.store()
+        self.assertIs(other.receive(rival, NOW), True)
+        self.assertIs(other.receive(mine, NOW), True)
+        self.assertIs(other.receive(again, NOW + 5), True)
+        self.assertEqual(other.live(NOW + 5)[1001], again)
+
+    def test_rules_against_abuse(self):
+        store = self.store()
+        held = piece(OWNER_ONE, 1000, NOW + HOUR)
+        self.assertIs(store.receive(held, NOW), True)
+        self.assertEqual(store.receive(held, NOW), STALE)
+        # The hour cannot be moved: same owner, same range, new signature.
+        self.assertIs(store.receive(piece(OWNER_ONE, 1000, NOW + HOUR + 600, "05" * 16), NOW), False)
+        self.assertIs(store.receive(piece(OWNER_ONE, 1000, NOW + HOUR - 600, "06" * 16), NOW), False)
+        # One live range per owner.
+        self.assertIs(store.receive(piece(OWNER_ONE, 1001, NOW + HOUR, "07" * 16), NOW), False)
+        # Forged, foreign, future, expired.
+        self.assertIs(store.receive(piece(OWNER_TWO, 1002, NOW + HOUR, signature="sig:" + "0" * 64), NOW), False)
+        self.assertIs(store.receive(piece(OWNER_TWO, 1002, NOW + HOUR + SKEW + 1), NOW), False)
+        self.assertEqual(store.receive(piece(OWNER_TWO, 1002, NOW), NOW), STALE)
+        self.assertIs(store.receive(object(), NOW), False)
+        # Backdating: an old piece cannot displace a known reservation on its range.
+        late = NOW + 3 * SKEW
+        backdated = piece(OWNER_TWO, 1000, NOW + HOUR - 1)
+        self.assertEqual(store.receive(backdated, late), STALE)
+        self.assertEqual(store.live(late)[1000], held)
+        # Without a rival it only takes its range out of the pool.
+        self.assertIs(store.receive(piece(OWNER_TWO, 1003, NOW + HOUR - 1), late), True)
+        with self.assertRaises(ValueError):
+            SelfReservation(CHAIN, OWNER_ONE, 1, REQUEST, NOW + HOUR, "00" * 16, "sig")
+        with self.assertRaises(ValueError):
+            SelfReservation.from_wire(dict(held.wire(), range="-1"))
+        self.assertEqual(SelfReservation.from_wire(held.wire()), held)
+
+    def test_concurrent_receptions_judge_in_the_write_transaction(self):
+        # Two pieces of one owner on two ranges, received at once (two relay threads, or two processes on the
+        # same file): each is valid alone, only one may be kept. Both pass the signature check together, then
+        # race to judge and write.
+        from threading import Barrier, Thread
+        for shared_file in (True, False):
+            first = self.store()
+            second = first if shared_file else SelfReservations(first.path, CHAIN, fake_verify,
+                                                                rules=SELF_RESERVATION_RULES, clock=lambda: NOW)
+            together = Barrier(2)
+
+            def verify(actor, signature, challenge):
+                together.wait(timeout=10)
+                return fake_verify(actor, signature, challenge)
+
+            first.verify = second.verify = verify
+            pieces = [piece(OWNER_ONE, 3000, NOW + HOUR, "0a" * 16), piece(OWNER_ONE, 3001, NOW + HOUR, "0b" * 16)]
+            verdicts = [None, None]
+
+            def receive(index, store):
+                verdicts[index] = store.receive(pieces[index], NOW)
+
+            threads = [Thread(target=receive, args=(0, first)), Thread(target=receive, args=(1, second))]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=30)
+            self.assertEqual(sorted(verdicts, key=repr), [False, True], f"one kept, one refused ({shared_file=})")
+            import sqlite3
+            from contextlib import closing
+            with closing(sqlite3.connect(first.path)) as db:
+                kept = [p for p in first._rows(db, NOW) if p.owner == OWNER_ONE]
+            self.assertEqual(len(kept), 1, "only one piece of the owner is stored")
+            self.assertEqual(kept[0], pieces[verdicts.index(True)])
+
+    def test_draw_is_equal_chance_and_skips_others(self):
+        store = self.store(rng=random.Random(81))
+        window = list(range(2000, 2400))
+        for number in (2000, 2001, 2002):
+            self.assertIs(store.receive(piece("0014" + f"{number:040x}", number, NOW + HOUR), NOW), True)
+        counts = Counter(store.draw(window, NOW) for _ in range(20_000))
+        self.assertEqual(set(counts), set(window[3:POOL]))
+        mean = 20_000 / (POOL - 3)
+        self.assertLess(max(abs(value - mean) for value in counts.values()), 0.35 * mean)
+        self.assertIsNone(store.draw([2000, 2001, 2002], NOW))
+        # Expired reservations go back to the pool at E, not before.
+        self.assertNotIn(2000, {store.draw(window[:4], NOW + HOUR - 1) for _ in range(50)})
+        self.assertIn(2000, {store.draw(window[:4], NOW + HOUR) for _ in range(200)})
+
+
+class OpenTicketAssignmentsHookTest(unittest.TestCase):
+    def test_hook(self):
+        from open_ticket_assignments import OpenTicketAssignments
+        import self_reservations
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = os.path.join(folder.name, "gateway.sqlite")
+        local = Signer(OWNER_ONE, chain=OLD_GENESES[-1])
+        tickets = OpenTicketAssignments(path, local, epoch_issuer=local, clock=lambda: NOW)
+        # Old genesis: no self signer; the issuer rule (epoch_signer) still needs the issuer list.
+        self.assertIsNone(tickets.self_signer(OLD_GENESES[-1]))
+        self.assertIsNone(tickets.self_store(OLD_GENESES[-1]))
+        epoch = type("Epoch", (), dict(genesis=OLD_GENESES[-1], issuers=("0014" + "33" * 20,),
+                                       share=lambda self, script: 1))()
+        self.assertIsNone(tickets.epoch_signer(epoch))
+        # Issuer-free genesis: the node's own identity signs, without being in any list.
+        original = self_reservations.rules_for
+        import open_ticket_assignments
+        open_ticket_assignments.rules_for = lambda genesis: SELF_RESERVATION_RULES
+        self_reservations.rules_for = lambda genesis: SELF_RESERVATION_RULES
+        try:
+            own = Signer(OWNER_ONE)
+            tickets = OpenTicketAssignments(path, own, epoch_issuer=own, clock=lambda: NOW)
+            self.assertIs(tickets.self_signer(CHAIN), own)
+            reserved = tickets.accept_self(CHAIN, list(range(10, 20)), request_for)
+            self.assertEqual(reserved.owner, OWNER_ONE)
+            self.assertEqual(reserved.deadline, NOW + HOUR)
+            self.assertEqual(tickets.accept_self(CHAIN, list(range(10, 20)), request_for), reserved)
+            self.assertIsNone(tickets.self_signer("a2" * 32))
+        finally:
+            open_ticket_assignments.rules_for = original
+            self_reservations.rules_for = original
+
+
+if __name__ == "__main__":
+    unittest.main()

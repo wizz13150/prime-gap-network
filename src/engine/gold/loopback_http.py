@@ -40,7 +40,9 @@ POST_OPERATIONS = {"/v1/reconcile": "reconcile", "/v1/prepare": "prepare", "/v1/
                    "/v1/compact-receipts-collect": "collect_compact_receipts", "/v1/rosette-claims": "stage_rosette_claims",
                    "/v1/work-view": "work_view", "/v1/audit-activity": "audit_activity", "/v1/social": "social",
                    "/v1/ticket-atlas-scope": "ticket_atlas", "/v1/network-history": "network_history",
-                   "/v1/audit-payment-votes": "audit_payment_votes"}
+                   "/v1/audit-payment-votes": "audit_payment_votes",
+                   "/v1/open-audit-work": "open_audit_work", "/v1/open-audit-open": "open_audit_open",
+                   "/v1/open-audit-answer": "open_audit_answer"}
 GET_OPERATIONS = {"/v1/status": "status", "/v1/ticket-atlas": "ticket_atlas",
                   "/v1/network-metrics": "network_metrics", "/v1/audit-backlog": "audit_backlog",
                   "/v1/work-peers": "work_peers"}
@@ -182,6 +184,9 @@ class _Handler(BaseHTTPRequestHandler):
             limits["/v1/compact-receipts-stage"] = 2 * MAX_GOLD_SCRIPT_BYTES + MAX_BODY_BYTES
             limits["/v1/late-audit-challenge"] = 2 * MAX_BODY_BYTES
             limits["/v1/rosette-claims"] = 2 * MAX_GOLD_SCRIPT_BYTES + MAX_BODY_BYTES
+        # Open audit dialogue (relay_open_audits): up to 8 retained reports, or one opening with its report.
+        limits["/v1/open-audit-work"] = 8 * 1024 + MAX_BODY_BYTES
+        limits["/v1/open-audit-open"] = 2 * MAX_BODY_BYTES
         limit = limits.get(path, MAX_BODY_BYTES)
         raw = self._read_body(lengths, limit)
         if raw is None:

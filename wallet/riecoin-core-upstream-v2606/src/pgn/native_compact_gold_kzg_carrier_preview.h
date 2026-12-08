@@ -35,9 +35,12 @@ inline std::optional<VerifiedPrivateGoldReceipt> ReadPrivateGoldFixtureWitness(s
     const ReportScope report_scope{ToHash(chain),ToHash(report.request)};
     const auto identity=ReportIdentity(report_scope,report.proof.count_root,report.proof.scientific_root);
     const EarlyAuditScope quote{chain,terms.challenge_anchor,report.request,report.owner,terms.challenger};
-    const auto seed=VerifyEarlyAuditQuote(quote,terms.nonce,uint256{identity},
+    const auto quoted=VerifyEarlyAuditQuote(quote,terms.nonce,uint256{identity},
                                        terms.pledge,report.proof.owner_signature,policy.signature);
-    if (!seed) return {};
+    if (!quoted) return {};
+    // Issuer-free chains sample from the beacon, not from the challenger's nonce.
+    const auto seed=std::optional{GoldAuditSampleSeed(GoldChainRulesFor(chain),*quoted,chain,
+                                                       terms.challenge_anchor,report.request,uint256{identity})};
     const auto partitions=NativeAuditPartitions<SamplesPerSlot>(uint256{report.proof.count_root},*seed);
     Partitions indices{};
     for (size_t slot=0;slot<SlotCount;++slot) std::ranges::copy(partitions[slot],indices[slot].begin());
@@ -110,7 +113,8 @@ inline std::optional<VerifiedPrivateGoldReceipt> DecodeAcceptedGoldHistoryEntry(
                              report.proof.count_root,report.proof.scientific_root);
     const EarlyAuditScope scope{chain,terms.challenge_anchor,report.request,report.owner,terms.challenger};
     const auto seal=EarlyAuditSeal(scope,terms.nonce);
-    const auto seed=EarlyAuditSeed(scope,seal,uint256{report_id},terms.nonce);
+    const auto seed=GoldAuditSampleSeed(GoldChainRulesFor(chain),EarlyAuditSeed(scope,seal,uint256{report_id},terms.nonce),
+                                        chain,terms.challenge_anchor,report.request,uint256{report_id});
     const auto partitions=NativeAuditPartitions<SamplesPerSlot>(uint256{report.proof.count_root},seed);
     Partitions indices{};
     for (size_t slot=0;slot<SlotCount;++slot) std::ranges::copy(partitions[slot],indices[slot].begin());

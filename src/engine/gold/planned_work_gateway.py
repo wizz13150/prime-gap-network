@@ -12,6 +12,7 @@ from time import monotonic, time
 from compact_audit_relay import AUDIT_LEASE_SECONDS, CompactAuditRelay
 from genesis_audit_queue import GenesisAuditQueue
 from gold_audit_proof import EarlyAuditScope, MAX_GOLD_CLAIM_HEX
+from gold_chain_rules import rules_for
 from gold_plan_approvals import GoldPlanApprovals
 from gold_publication import validate_gold_publication_quote
 from gold_ticket_plan import GoldTicketPlan, read_compact
@@ -83,6 +84,15 @@ class PlannedWorkGateway(LightGateway):
         self._coverage_cache = None
         self._unissued_refresh = Lock()
         self._unissued_cache = None
+
+    @property
+    def early_pledges(self):
+        """Whether a report carries an early audit pledge (the owner's acknowledgement) from its ticket.
+
+        An issuer-free chain keeps the early audit broker for its ticket authorizations, but gives no
+        pledge at ticket time: its audits open after the claim (plan 81). Reports there have no early_ack.
+        """
+        return self.early_audit_challenges is not None and not rules_for(self.genesis).open_audits
 
     def status(self):
         status = {**super().status(), "gateway_audit_backlog": self.archive_free_gold or self.audit_queue is not None}
@@ -1039,6 +1049,7 @@ class PlannedWorkGateway(LightGateway):
         assignment = payload.get("assigned_ticket")
         issued_round = payload["round"]
         epoch_challenger = None
+        self_piece = None
         if "assigned_ticket" in payload:
             if not self.archive_free_gold or type(assignment) is not str or not 0 < len(assignment) <= MAX_GOLD_CLAIM_HEX:
                 raise InvalidScope("Expected a bounded signed ticket assignment")
@@ -1064,6 +1075,22 @@ class PlannedWorkGateway(LightGateway):
                     raise InvalidScope("No independent issuer is available for this Work owner") from error
                 issued_round, assignment = self.ticket_assignments.accept_epoch(
                     self, observed, epoch, payload["actor_script"], payload["round"], payload["ticket_authorization"])
+        elif (assignment is None and "ticket_authorization" in payload and not audit_assignment
+                and rules_for(self.genesis).self_reservation):
+            # Issuer-free chain: this node's own identity reserves its own ticket (plan 81, step 3).
+            # Nobody else is served: every full node reserves for itself.
+            service = getattr(self, "self_reservations", None)
+            signer = None if self.ticket_assignments is None else self.ticket_assignments.self_signer(self.genesis)
+            if service is None or signer is None or payload["actor_script"] != signer.script:
+                raise InvalidScope("On an issuer-free chain a node reserves only its own tickets")
+            if payload["round"] != 0:
+                raise InvalidScope("A self reservation has round 0")
+            observed = self._ready_head(payload["head_hash"], "self reservation")
+            window = service.window()
+            if window is None or window[0] != observed["head_hash"] or window[1] != payload["anchor"]:
+                raise HeadChanged("The self-reservation plan moved")
+            self_piece = service.reserve()
+            issued_round, assignment = 0, self_piece.lease_wire()
         elif assignment is None and self.ticket_assignments is not None and "ticket_authorization" in payload:
             observed = self._ready_head(payload["head_hash"], "open ticket assignment")
             if self.gold_lease_epoch_at(observed) is not None:
@@ -1142,8 +1169,9 @@ class PlannedWorkGateway(LightGateway):
         if self.archive_free_gold and "engine_contract" in payload:
             quote["gold_audit_centiles"] = self.gold_audit_centiles_at(head)
             if (self.early_audit_challenges is not None and accepted_report is None and not audit_assignment
-                    and not owned_reservation
+                    and not owned_reservation and not rules_for(self.genesis).open_audits
                     and "batch_anchor" not in payload):
+                # Issuer-free chains open the audit later, on the beacon after the claim: no pledge here.
                 signature = payload.get("ticket_authorization")
                 _validate_signature(signature)
                 actor = payload["actor_script"]
@@ -1175,7 +1203,10 @@ class PlannedWorkGateway(LightGateway):
         if assignment is not None:
             quote.update(assigned_ticket=assignment, issued_round=issued_round)
             hour_left = getattr(self.ticket_assignments, "ticket_hour_left", None)
-            if hour_left is not None:
+            if self_piece is not None:
+                # The hour E written and signed in the reservation itself; nothing moves it.
+                quote["ticket_hour_left"] = max(0, self_piece.deadline - int(time()))
+            elif hour_left is not None:
                 # The miner stops computing when its ticket goes back to the pool.
                 left = hour_left(self.genesis, assignment)
                 if left is not None:

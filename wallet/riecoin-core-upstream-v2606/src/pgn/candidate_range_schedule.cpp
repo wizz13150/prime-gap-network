@@ -97,8 +97,11 @@ CandidateReservationCheck DeriveNativeCompactGoldReservation(const CCoinsView& v
     if (!NativeArchiveFreeGold(policy.Chain()) || !ChainRangePolicyOnBranch(view,parent,policy))
         return {CandidateReservationVerdict::InvalidParent,{},{}};
     GoldPlanCache plans;
-    const auto reference = claim.lease ? claim.lease->epoch : std::nullopt;
-    const auto leases = reference
+    // An issuer-free chain has no lease epoch to read: its claims name the
+    // genesis self-reservation identity and resolve their plan by request.
+    const bool self_reservation = GoldChainRulesFor(policy.Chain()).SelfReservation();
+    const auto reference = claim.lease && !self_reservation ? claim.lease->epoch : std::nullopt;
+    const auto leases = self_reservation ? GoldLeasePolicyState{true, {}} : reference
         ? ReadGoldLeasePolicyByIdentityAt(view, parent, parent, reference->identity, history, policy, archive, signatures)
         : ReadGoldLeasePolicyAt(view, parent, parent, history, policy, archive, signatures);
     const auto* plan = reference

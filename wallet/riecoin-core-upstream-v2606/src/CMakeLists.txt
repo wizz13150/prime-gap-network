@@ -486,6 +486,13 @@ if(BUILD_TESTS)
   add_test(NAME native-bootstrap-dispatch COMMAND pgn-native-bootstrap-dispatch-test)
 endif()
 
+# Issuer-free Gold tickets: genesis rule table and owner-signed self reservation.
+add_executable(pgn-gold-self-reservation-test EXCLUDE_FROM_ALL pgn/gold_self_reservation_test.cpp)
+target_link_libraries(pgn-gold-self-reservation-test PRIVATE core_interface riecoin_node univalue)
+if(BUILD_TESTS)
+  add_test(NAME gold-self-reservation COMMAND pgn-gold-self-reservation-test)
+endif()
+
 # Context-bound native BIP322 cache regression; no wallet or daemon.
 add_executable(pgn-native-script-work-cache-test EXCLUDE_FROM_ALL pgn/script_work_cache_test.cpp)
 target_link_libraries(pgn-native-script-work-cache-test PRIVATE core_interface riecoin_node univalue)

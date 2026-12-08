@@ -173,8 +173,14 @@ RPCMethod pgnpreviewticketlane()
                     throw JSONRPCError(RPC_INVALID_PARAMETER,"Invalid ticket assignment");
                 }
             }
-            const bool scoped_assignment = lease && lease->epoch;
+            // Issuer-free chains: the assignment is the owner's own reservation. It names
+            // the genesis identity, not an issuer epoch, and no lease policy is read.
+            const auto rules = pgn::core::GoldChainRulesFor(chain);
+            const bool self_lease = rules.SelfReservation() && lease.has_value();
+            const bool scoped_assignment = lease && lease->epoch && !self_lease;
             const bool epoch_quote = !request.params[14].isNull();
+            if (self_lease && epoch_quote)
+                throw JSONRPCError(RPC_INVALID_PARAMETER,"A self reservation has no issuer quote");
             if (NativeArchiveFreeGold(chain) && !scoped_assignment && !epoch_quote) {
                 const auto current=compact_gold_audit::GoldPlanHeightAt(view,tip,*assignment_parent,chain);
                 const auto* prior=current?compact_gold_audit::PreviousGoldPlanParent(*assignment_parent,*current):nullptr;
@@ -183,7 +189,8 @@ RPCMethod pgnpreviewticketlane()
                     throw JSONRPCError(RPC_VERIFY_ERROR,report_block?"Ticket plan was not active at the report parent":
                         "Ticket plan is no longer active at this tip");
             }
-            const auto leases = scoped_assignment
+            const auto leases = rules.SelfReservation() ? compact_gold_audit::GoldLeasePolicyState{true, {}}
+                : scoped_assignment
                 ? compact_gold_audit::ReadGoldLeasePolicyByIdentityAt(view,tip,*assignment_parent,lease->epoch->identity,
                     history.archive,*policy.policy,budget.schedule.archive,budget.signature)
                 : compact_gold_audit::ReadGoldLeasePolicyAt(view,tip,*assignment_parent,history.archive,
@@ -196,7 +203,15 @@ RPCMethod pgnpreviewticketlane()
             std::optional<uint64_t> range;
             std::optional<uint64_t> qualified_ordinal;
             std::optional<uint256> late_qualified_block;
-            if (scoped_assignment) {
+            if (self_lease) {
+                range = lease->epoch ? std::optional{lease->epoch->ordinal} : std::nullopt;
+                if (!range || *range >= range_end || round != 0 ||
+                    !compact_gold_audit::GoldSelfWindowAdmits(view, chain, tip, lanes->FirstOrdinaryRange(),
+                        rules.self_window, *range) ||
+                    !compact_gold_audit::VerifyGoldSelfReservation(chain, rules, lanes->RequestIdentity(*range), *range,
+                        actor, *lease, budget.signature))
+                    throw JSONRPCError(RPC_VERIFY_ERROR,"Self reservation rejected");
+            } else if (scoped_assignment) {
                 if (!epoch_policy || lease->epoch->identity != epoch_policy->epoch.identity ||
                     lease->epoch->ordinal / epoch_policy->epoch.lanes != round || epoch_quote)
                     throw JSONRPCError(RPC_VERIFY_ERROR,"Ticket assignment epoch rejected");

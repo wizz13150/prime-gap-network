@@ -70,6 +70,13 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
                     packet["native_owned_work"] = True
             else:
                 packet["work_issuer_ready"] = signer.script in plan.actors
+            self_signer = None if self.ticket_assignments is None else self.ticket_assignments.self_signer(self.genesis)
+            if epoch is None and self_signer is not None:
+                # Issuer-free chain: no issuer list, the node's own Work identity reserves its own tickets.
+                # Its light miner asks it alone (owned Work), so it must read "ready" here.
+                signer = self_signer
+                packet["work_issuer"] = signer.script
+                packet["work_issuer_ready"] = getattr(self, "self_reservations", None) is not None
             if self.advertised_work is not None and packet["work_issuer_ready"]:
                 packet["work_identity"] = self.work_identity(head, identity_scope, signer)
         return packet
@@ -274,6 +281,19 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
         except (ValueError, sqlite3.Error) as error:
             raise CoreObservationError("The native audit lease could not be retained") from error
         return local
+
+    # Plan 81 phase 7: the light miner's side of the issuer-free audit dialogue (relay_open_audits).
+    def open_audit_work(self, payload):
+        from relay_open_audits import open_audit_route
+        return open_audit_route(self, "work", payload)
+
+    def open_audit_open(self, payload):
+        from relay_open_audits import open_audit_route
+        return open_audit_route(self, "open", payload)
+
+    def open_audit_answer(self, payload):
+        from relay_open_audits import open_audit_route
+        return open_audit_route(self, "answer", payload)
 
     def owned_compact_audit_reply(self, payload):
         if (type(payload) is not dict or not _hash(payload.get("id")) or not _hash(payload.get("lease")) or self.compact_audits is None):
@@ -625,6 +645,13 @@ class GoldGatewayServer(HTTPServer):
             if self.relay is not None:  # plan 81: Gold candidates, receipts and votes travel too
                 from relay_gold import add_gold_kinds
                 add_gold_kinds(self.relay, self.gateway, payments)
+            # Plan 81 step 3: on an issuer-free chain this node reserves its own tickets and
+            # relays every live reservation; on every other genesis nothing is registered.
+            from relay_self_reservations import add_self_reservation_kind
+            add_self_reservation_kind(self.relay, self.gateway)
+            # Phase 6: the open audit dialogue (opening, answers, receipt) travels the same relay.
+            from relay_open_audits import add_open_audit_kinds
+            add_open_audit_kinds(self.relay, self.gateway)
             Thread(target=payments.run, args=(stop,), name="gold-audit-payments", daemon=True).start()
         try:
             super().serve_forever(poll_interval)
@@ -635,6 +662,8 @@ class GoldGatewayServer(HTTPServer):
                 discovery.join(timeout=3)
             if native_work is not None:
                 native_work.join(timeout=3)
+            if getattr(self.gateway, "open_audits", None) is not None:
+                self.gateway.open_audits.stop()
             if self.relay is not None:
                 self.relay.stop()
                 self.relay = None
@@ -873,7 +902,7 @@ def main(argv=None):
         if not isinstance(help_text, str) or "gold_rosettes" not in help_text:
             parser.error("The selected Core does not support rosette settlement")
     database = config.state_root / "publications.sqlite"
-    early = authority = epoch_authority = ticket_assignments = None
+    early = authority = epoch_authority = ticket_assignments = open_audit_options = None
     if config.early_audit_wallet:
         help_text = rpc.call("help", ["getpgnscientifictemplate"])
         if not isinstance(help_text, str) or "early_gold_audits" not in help_text:
@@ -941,11 +970,26 @@ def main(argv=None):
 
         early = EarlyGoldChallengeBroker(ChallengeStore(database), authority.script, sign_for_scope,
                                          authority.verify, authority.authorize, **replication)
+        from gold_chain_rules import rules_for
+        if rules_for(config.genesis).open_audits:
+            # Plan 81 phase 7: an issuer-free chain needs no setting. The challenger key is an address of
+            # this same wallet under a fixed label (created once, found again at each start), the drawn
+            # identity is the one the light miner mines with, and the light miner answers over HTTP.
+            from relay_open_audits import production_open_audit_options
+            try:
+                open_audit_options = production_open_audit_options(
+                    wallet, (epoch_authority if epoch_authority is not None else authority).script)
+            except (CoreRpcError, CoreObservationError, OSError, RuntimeError, ValueError):
+                logging.warning("The open audit challenger key is unavailable: this node will not open audits")
+                open_audit_options = dict(identity=(epoch_authority if epoch_authority is not None
+                                                    else authority).script, handoff=True)
     gateway = GoldGateway(rpc, config.genesis, report_database=database, archive_free_gold=True,
                           plan_renewal=config.gold_plan_renewal, rosettes=config.gold_rosettes,
                           early_audit_challenges=early, plan_signer=authority, ticket_assignments=ticket_assignments,
                           publication_quotes=config.gold_publication_quotes)
     gateway.work_signer = authority
+    if open_audit_options is not None:
+        gateway.open_audit_options = open_audit_options
     gateway.application_owned_work = config.owned
     if config.common_owned_work and ticket_assignments is not None:
         # Core refuses native reservations while the node is in initial download,
@@ -960,7 +1004,10 @@ def main(argv=None):
         gateway.advertised_work = "https://" + config.public_authority, certificate_key_pin(certificate)
     with GoldGatewayServer(gateway, tls, config.port, config.workers,
                            public_authority=config.public_authority, peer_listener=config.peer_listener) as server:
-        server.neighbour_relay = config.neighbour_relay
+        # An issuer-free chain has no issuer to carry tickets and audits: its reservations and its open audit
+        # dialogue travel only neighbour to neighbour. The app never passes --neighbour-relay, so it is on here.
+        from gold_chain_rules import rules_for
+        server.neighbour_relay = config.neighbour_relay or rules_for(config.genesis).self_reservation
         if config.owned:
             def until_owner_closes():
                 if sys.stdin.buffer.readline(32) in (b"", b"stop\n"):

@@ -86,6 +86,28 @@ RPCMethod getpgngoldticketplan()
             result.pushKV("plan",HexStr(std::span{bytes,encoded.size()}));
             const auto ranges=ReadChainRangePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy);
             if (!ranges.policy) throw JSONRPCError(RPC_MISC_ERROR,"Native range policy is unavailable");
+            if (const auto rules=GoldChainRulesFor(chain); rules.SelfReservation()) {
+                // Issuer-free chain: no lease epoch. The window is the chain's own bound;
+                // nodes draw in its first 100 ranges minus the reservations they received.
+                result.pushKV("ticket_rule","self_reservation");
+                result.pushKV("self_window",uint64_t(rules.self_window));
+                result.pushKV("self_reservation_identity",GoldSelfReservationIdentity(chain).GetHex());
+                // C7: the count block validation uses for an O(1) window, when it applies at this tip.
+                if (const auto closed=GoldSelfClosedCountAt(view,chain,tip)) result.pushKV("self_closed_count",*closed);
+                if (wants_window) {
+                    // The same set GoldRangeInSelfWindow accepts: the lowest free ranges, in order.
+                    UniValue window{UniValue::VARR};
+                    uint64_t free_ranges{0};
+                    for (auto range=plan->first_range; free_ranges<rules.self_window &&
+                         range<std::numeric_limits<uint64_t>::max(); ++range) {
+                        if (GoldRangeClosedOnBranch(view,chain,range)) continue;
+                        ++free_ranges;
+                        if (!after_range || range>*after_range) window.push_back(std::to_string(range));
+                    }
+                    result.pushKV("self_reservation_window",std::move(window));
+                }
+                return result;
+            }
             const auto leases=ReadGoldLeasePolicyAt(view,tip,*target,history.archive,*ranges.policy,
                 budget.schedule.archive,budget.signature);
             if (!leases.available) throw JSONRPCError(RPC_VERIFY_ERROR,"Gold lease history is unavailable");

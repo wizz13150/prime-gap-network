@@ -1,0 +1,196 @@
+"""Plan 81, step 3: self reservations made by the gateway and carried by the neighbour relay.
+
+1. Old geneses: nothing is registered, the gateway is unchanged.
+2. A node reserves its own ticket in the window Core reports; the piece travels
+   A -> B -> C through the reservation kind and every node keeps the same winner.
+3. A received piece is checked as the chain checks a claim: genesis, request id
+   under the plan anchor, chain window, the owner's own signature, node rules.
+"""
+from contextlib import ExitStack
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.dont_write_bytecode = True
+SOURCE = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(SOURCE / "src/engine/gold"), str(SOURCE / "src/engine/runtime_host"), str(SOURCE / "src/protocol")]
+import open_ticket_assignments
+import relay_self_reservations
+import self_reservations
+from gold_chain_rules import SELF_RESERVATION_RULES, rules_for
+from light_gateway import CoreObservationError
+from open_ticket_assignments import OpenTicketAssignments
+from relay_self_reservations import RESERVATION, add_self_reservation_kind
+from self_reservations import HOUR, SelfReservation, lane_request, reservation_challenge
+from work_relay import STALE
+
+CHAIN = "a1" * 32
+HEAD = "c3" * 32
+OLD = "7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b"
+NOW = 1_800_000_000
+
+
+def fake_sign(actor, challenge):
+    return "sig:" + sha256((actor + "|" + challenge).encode()).hexdigest()
+
+
+def fake_verify(actor, signature, challenge):
+    return signature == fake_sign(actor, challenge)
+
+
+class Signer:
+    def __init__(self, script, chain=CHAIN):
+        self.script, self.chain = script, chain
+        self.sign, self.verify = fake_sign, fake_verify
+
+
+class Gateway:
+    def __init__(self, folder, name, owner, genesis=CHAIN, window=range(100, 500)):
+        self.genesis, self.ready, self.calls = genesis, True, 0
+        self.window = [str(value) for value in window]
+        signer = Signer(owner, genesis)
+        self.ticket_assignments = OpenTicketAssignments(os.path.join(folder, name + ".sqlite"), signer,
+                                                        epoch_issuer=signer, clock=lambda: NOW)
+
+    def _head(self):
+        return {"ready": self.ready, "head_hash": HEAD}
+
+    def _call(self, method, params):
+        assert method == "getpgngoldticketplan" and params == [HEAD, None, False, True]
+        self.calls += 1
+        return {"head_hash": HEAD, "anchor": CHAIN, "ticket_rule": "self_reservation", "self_window": 400,
+                "self_reservation_window": list(self.window)}
+
+
+class Relay:
+    def __init__(self):
+        self.kinds = {}
+
+    def add_kind(self, handler):
+        self.kinds[handler.name] = handler
+        return handler
+
+
+def piece_bytes(owner, number, deadline=NOW + HOUR, generation="01" * 16, *, request=None, genesis=CHAIN):
+    request = lane_request(CHAIN, CHAIN, number) if request is None else request
+    challenge = reservation_challenge(CHAIN, request, number, owner, generation, deadline)
+    item = dict(SelfReservation(CHAIN, owner, number, request, deadline, generation,
+                                fake_sign(owner, challenge)).wire(), genesis=genesis)
+    return json.dumps(item, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+
+
+class RelaySelfReservationTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self_rules = lambda genesis: SELF_RESERVATION_RULES if genesis == CHAIN else rules_for(genesis)
+        for module in (open_ticket_assignments, relay_self_reservations, self_reservations):
+            stack.enter_context(mock.patch.object(module, "rules_for", self_rules))
+
+    def node(self, name, owner, **options):
+        gateway = Gateway(self.folder, name, owner, **options)
+        relay = Relay()
+        service = add_self_reservation_kind(relay, gateway)
+        return gateway, service, relay.kinds.get(RESERVATION)
+
+    def test_old_genesis_registers_nothing(self):
+        gateway = Gateway(self.folder, "old", "0014" + "11" * 20, genesis=OLD)
+        relay = Relay()
+        self.assertIsNone(add_self_reservation_kind(relay, gateway))
+        self.assertEqual(relay.kinds, {})
+        self.assertFalse(hasattr(gateway, "self_reservations"))
+
+    def test_reserve_and_carry(self):
+        a_gate, a, a_kind = self.node("a", "0014" + "11" * 20)
+        _, _, b_kind = self.node("b", "0014" + "22" * 20)
+        _, _, c_kind = self.node("c", "0014" + "33" * 20)
+        own = a.reserve(NOW)
+        self.assertIn(own.range, range(100, 200))
+        self.assertEqual(own.request, lane_request(CHAIN, CHAIN, own.range))
+        self.assertEqual(a.reserve(NOW + 600), own)
+        self.assertEqual(a_gate.calls, 1)  # the window is read once per head
+        pieces = a_kind.pieces()
+        self.assertEqual(len(pieces), 1)
+        self.assertIs(a_kind.verify(pieces[0]), True)  # the owner's relay publishes its own winner
+        for kind in (b_kind, c_kind):
+            self.assertIs(kind.verify(pieces[0]), True)
+            kind.deliver(pieces[0])
+            self.assertIs(kind.verify(pieces[0]), True)  # held winner: announced again by this node too
+            with self.assertRaises(ValueError):
+                kind.deliver(pieces[0])  # but never kept twice
+        self.assertEqual(b_kind.pieces(), pieces)
+        self.assertEqual(c_kind.pieces(), pieces)
+        # B draws around A's live range.
+        _, b, _ = self.node("b2", "0014" + "22" * 20, window=[own.range, own.range + 1])
+        b.store.receive(SelfReservation.from_wire(dict(json.loads(pieces[0]), genesis=CHAIN)), NOW)
+        self.assertEqual(b.reserve(NOW).range, own.range + 1)
+
+    def test_checked_as_the_chain_checks_it(self):
+        gateway, _, kind = self.node("judge", "0014" + "44" * 20)
+        owner = "0014" + "55" * 20
+        self.assertIs(kind.verify(piece_bytes(owner, 150)), True)
+        self.assertIs(kind.verify(piece_bytes(owner, 150, genesis="a2" * 32)), False)
+        self.assertIs(kind.verify(piece_bytes(owner, 150, request="b2" * 32)), False)
+        self.assertEqual(kind.verify(piece_bytes(owner, 99)), STALE)    # outside the chain window
+        self.assertEqual(kind.verify(piece_bytes(owner, 150, deadline=NOW)), STALE)
+        forged = json.loads(piece_bytes(owner, 150))
+        forged["signature"] = "sig:" + "0" * 64
+        self.assertIs(kind.verify(json.dumps(forged, sort_keys=True, separators=(",", ":")).encode()), False)
+        self.assertIs(kind.verify(piece_bytes(owner, 150).replace(b",", b", ", 1)), False)  # not canonical
+        self.assertIs(kind.verify(b"{}"), False)
+        kind.deliver(piece_bytes(owner, 150))
+        self.assertIs(kind.verify(piece_bytes(owner, 150, NOW + HOUR + 60, "02" * 16)), False)  # hour moved
+        with self.assertRaises(ValueError):
+            kind.deliver(piece_bytes(owner, 151, generation="03" * 16))  # one range per owner
+        gateway.ready = False
+        kind.service._window = (None, None, ())
+        self.assertIsNone(kind.verify(piece_bytes("0014" + "66" * 20, 160)))
+        gateway.ready = True
+        gateway._call = mock.Mock(side_effect=CoreObservationError("busy"))
+        kind.service._window = (None, None, ())
+        self.assertIsNone(kind.verify(piece_bytes("0014" + "66" * 20, 160)))
+
+    def test_ticket_is_resolved_by_core(self):
+        gateway, service, _ = self.node("miner", "0014" + "77" * 20)
+        window_call = gateway._call
+        seen = []
+
+        def core(method, params):
+            if method == "getpgngoldticketplan":
+                return window_call(method, params)
+            seen.append(params)
+            return dict(verified_head=HEAD, anchor=CHAIN, request_id=params_piece[0].request,
+                        range=str(params_piece[0].range), start="1", end="2")
+        params_piece = []
+        original = service.reserve
+
+        def reserve(now=None):
+            piece = original(NOW)
+            params_piece[:] = [piece]
+            return piece
+        service.reserve = reserve
+        with mock.patch.object(SelfReservation, "lease_wire", lambda piece: "aa"):
+            gateway._call = core
+            piece, lease, lane = service.ticket()
+        self.assertEqual(lease, "aa")
+        self.assertEqual(seen, [dict(anchor=CHAIN, plan_witness="", actor="0014" + "77" * 20, round=0,
+                                     expected_head=HEAD, assigned_ticket="aa", engine_contract=True)])
+        self.assertEqual(lane["range"], str(piece.range))
+        gateway._call = lambda method, params: (window_call(method, params) if method == "getpgngoldticketplan"
+                                                else dict(verified_head=HEAD, anchor=CHAIN, request_id="ee" * 32,
+                                                          range=str(piece.range)))
+        with mock.patch.object(SelfReservation, "lease_wire", lambda piece: "aa"):
+            with self.assertRaises(CoreObservationError):
+                service.ticket()
+
+
+if __name__ == "__main__":
+    unittest.main()

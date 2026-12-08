@@ -9,6 +9,7 @@ import sqlite3
 from time import time
 
 from gold_audit_proof import EarlyAuditScope, MAX_EARLY_GOLD_RECEIPTS_PER_BLOCK
+from gold_chain_rules import rules_for
 from gold_ticket_plan import GoldTicketPlan
 from horizon_core_rpc import CoreRpcError
 from horizon_gold_proof import compact
@@ -48,6 +49,10 @@ class CoreEarlyAuditIssuer:
     def authorize(self, scope, head, *, assigned=False):
         if scope.chain != self.chain or scope.owner == scope.challenger:
             return False
+        if rules_for(self.chain).open_audits:
+            # Issuer-free chains enroll nobody: any node but the miner may open the audit, and Core
+            # checks the beacon anchor and the two drawn auditors when the receipt enters a block.
+            return True
         try:
             actors, epoch_issuers = self._actors(head["head_hash"], scope.head)
         except CoreRpcError as error:
