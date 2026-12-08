@@ -107,7 +107,7 @@ static void view(const QString& path){
         s.miners={a,miner("op-b","Bo","250","4","4","16600")};
         s.leaderboardPeriod=social::LeaderboardPeriod{QString(64,'c'),16652,{},2,{}};});
     QApplication::processEvents();
-    auto* table=social.findChild<ui::LeaderboardTable*>("pgn-social-miners");
+    auto* table=static_cast<ui::LeaderboardTable*>(social.findChild<QTableWidget*>("pgn-social-miners")); // no Q_OBJECT: the name is the contract
     check(table&&table->rowCount()==2&&table->item(0,0)->text()=="Ada","Leaderboard fixture did not load");
     check(table->profileItems().isEmpty()&&table->rowHeight(0)==ui::LeaderboardRowHeight,"A sheet is open before any click");
     click(table->viewport(),table->visualItemRect(table->item(0,0)).center());QApplication::processEvents();
