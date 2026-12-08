@@ -342,8 +342,9 @@ class OpenAuditService:
         counts = tuple(int(c) for answer in answers for c in answer["counts"])
         if counts != committed:
             # This node counted differently: it says so in its log and never signs a receipt for it.
-            self.dissent[(request, self.me)] = counts
-            self.stats["dissent"] += 1
+            with self._lock:  # verify() walks the table from the relay's thread
+                self.dissent[(request, self.me)] = counts
+                self.stats["dissent"] += 1
             return False
         data = AnswerKind.encode(self.genesis, opening, self.me, answers)
         with self._lock:

@@ -282,8 +282,10 @@ class WorkRelay:
         previous = self._pending.pop(h, None)
         if previous is not None:
             # Received again while being judged (_recheck_pending releases the lock): replace it,
-            # counting its bytes once.
+            # counting its bytes once; our own piece keeps its protection.
             self._pending_bytes -= len(previous[1])
+            if previous[2] is None:
+                source = None
         self._pending[h] = (kind, data, source, tries, now + RETRY_DELAYS[tries])
         self._pending_bytes += len(data)
         self.stats["not_yet"] += 1
@@ -452,9 +454,11 @@ class WorkRelay:
                     self._unanswered(state, now)
                     self._undo(peer, state, kind, items)
                     if kind == "get":
+                        # One miss for the whole request: a frozen honest neighbour must not become
+                        # unreliable at once (the silent backoff already slows one that lets requests expire).
+                        state.misses.append(now)
+                        self.stats["missed"] += 1
                         for h, size in items:
-                            state.misses.append(now)
-                            self.stats["missed"] += 1
                             self._requeue(h, size, exclude=peer)
         self._recheck_pending(now)
 
@@ -530,13 +534,21 @@ class WorkRelay:
 
     def _build_get(self, peer, state, now):
         # A neighbour that keeps announcing hashes it never delivers (hostile-peer audit, I3) is asked
-        # last: a hash a reliable neighbour also knows goes to that one. It is no strike, an honest
-        # neighbour may have dropped a piece since it announced it, and the hash stays wanted here
-        # as a fallback, so nothing is lost when no one else has it.
-        others = ([s for p, s in self._peers.items() if p != peer and not self._unreliable(s, now)]
+        # last: a hash that a reliable neighbour still wants to give us, and can be asked now, goes to
+        # that one. It is no strike, an honest neighbour may have dropped a piece since it announced
+        # it, and the hash stays wanted here: the moment no reliable neighbour can serve it (it
+        # answered without the piece, is backed off or muted), this one is asked. Nothing waits.
+        others = ([s for p, s in self._peers.items()
+                   if p != peer and not self._unreliable(s, now) and s.quiet_until <= now and not self._muted(s, now)]
                   if self._unreliable(state, now) else None)
         items, budget, scanned = [], MAX_FRAME - _FRAME_SLACK, 0
         for h, (size, not_before) in list(state.wanted.items()):
+            if others and any(h in other.wanted for other in others):
+                # Deferred, not counted as scanned, and moved back so the hashes only this
+                # neighbour knows are reached.
+                state.wanted.move_to_end(h)
+                self.stats["asked_last"] += 1
+                continue
             scanned += 1
             if scanned > 4 * GET_MAX:
                 break
@@ -545,9 +557,6 @@ class WorkRelay:
                 continue
             if h in self._in_flight or h in self._pending or not_before > now:
                 continue  # asked elsewhere, waiting for a verdict, or not yet: kept as a fallback
-            if others and any(h in other.known for other in others):
-                self.stats["asked_last"] += 1
-                continue
             cost = 32 + 8 + _b64_len(size)
             if items and cost > budget:
                 break
@@ -654,7 +663,7 @@ class WorkRelay:
             if kind == "inv":
                 return True
             sizes = dict(items)
-            candidates, again, later = [], set(), set()
+            candidates, again, later, malformed = [], set(), set(), False
             try:
                 frame = json.loads(payload)
                 if type(frame) is not dict or frame.get("v") != SCHEMA or frame.get("t") != "data":
@@ -684,19 +693,21 @@ class WorkRelay:
                     target.update(h for h in (_hashes(text, GET_MAX) if text else []) if h in sizes)
             except (ValueError, TypeError, KeyError, RecursionError, binascii.Error, UnicodeError):
                 self.stats["bad_frame"] += 1
+                malformed = True
         # Verification may be costly: done outside the lock, the hashes stay in flight meanwhile.
         verdicts = []
         try:
             for h, piece_kind, data in candidates:
                 verdicts.append((h, piece_kind, data, self._judge(piece_kind, data)))
         finally:
-            delivered = self._settle(peer, sizes, verdicts, again, later, now)
+            delivered = self._settle(peer, sizes, verdicts, again, later, now, malformed=malformed)
         self._deliver(delivered)
         return True
 
-    def _settle(self, peer, sizes, verdicts, again, later, now):
+    def _settle(self, peer, sizes, verdicts, again, later, now, malformed=False):
         """Store the verdicts of a data reply and always release every requested hash."""
         delivered, answered = [], set()
+        missed = False
         with self._lock:
             for h, piece_kind, data, verdict in verdicts:
                 answered.add(h)
@@ -721,10 +732,15 @@ class WorkRelay:
                     continue
                 if h in later and state is not None:
                     self._want(state, h, size, not_before=now + EXCHANGE_LIFETIME)
-                elif state is not None:
-                    state.misses.append(now)  # announced, asked for, nothing sent and no reason given
+                elif state is not None and not malformed:
+                    state.misses.append(now)  # a valid answer without it: announced, asked for, no reason given
                     self.stats["missed"] += 1
+                else:
+                    missed = True
                 self._requeue(h, size, exclude=peer)
+            if missed and malformed and state is not None:
+                state.misses.append(now)  # a malformed answer counts once, like an expired request
+                self.stats["missed"] += 1
         return delivered
 
     # ---------------------------------------------------------------- drivers

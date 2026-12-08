@@ -591,6 +591,57 @@ class WorkRelayTests(unittest.TestCase):
         # Misses are forgotten after the window.
         self.assertFalse(relay._unreliable(liar, work_relay.STRIKE_WINDOW + 1.0))
 
+    def test_a_deferred_hash_goes_back_to_the_unreliable_neighbour_when_no_one_else_can_serve(self):
+        """Audit of 05193f7 (I3-1): the reliable neighbour answered without the piece; ask the other one."""
+        relay = WorkRelay(Net(Clock()).core(1), verify)
+        liar, honest = relay._peer(2), relay._peer(3)
+        h = hashlib.sha256(b"evicted").digest()
+        for state in (liar, honest):
+            state.known.add(h)
+            relay._want(state, h, 100)
+        for _ in range(work_relay.MISS_LIMIT):
+            liar.misses.append(0.0)
+        kind, items, _ = relay._build_get(3, honest, 1.0)
+        self.assertEqual([x for x, _ in items], [h])
+        relay._settle(3, dict(items), [], set(), set(), 2.0)  # answered, without the piece
+        kind, items, _ = relay._build_get(2, liar, 2.0)
+        self.assertEqual([x for x, _ in items], [h], "asked of the only neighbour left")
+        # A reliable neighbour that is backed off does not hold the hash either.
+        g = hashlib.sha256(b"quiet").digest()
+        for state in (liar, honest):
+            state.known.add(g)
+            relay._want(state, g, 100)
+        honest.quiet_until = 100.0
+        kind, items, _ = relay._build_get(2, liar, 3.0)
+        self.assertEqual([x for x, _ in items], [g])
+
+    def test_deferred_hashes_do_not_hide_the_ones_only_this_neighbour_knows(self):
+        relay = WorkRelay(Net(Clock()).core(1), verify)
+        liar, honest = relay._peer(2), relay._peer(3)
+        for n in range(5 * work_relay.GET_MAX):
+            h = hashlib.sha256(b"both%d" % n).digest()
+            for state in (liar, honest):
+                state.known.add(h)
+                relay._want(state, h, 10)
+        only = hashlib.sha256(b"only").digest()
+        liar.known.add(only)
+        relay._want(liar, only, 10)
+        for _ in range(work_relay.MISS_LIMIT):
+            liar.misses.append(0.0)
+        kind, items, _ = relay._build_get(2, liar, 1.0)
+        self.assertEqual([x for x, _ in items], [only])
+
+    def test_one_expired_request_is_one_miss(self):
+        relay = WorkRelay(Net(Clock()).core(1), verify)
+        state = relay._peer(2)
+        items = [(hashlib.sha256(b"x%d" % n).digest(), 10) for n in range(300)]
+        state.outstanding["x"] = ("get", items, 0.5)
+        relay._next_refresh = 1e9
+        relay.maintain(now=1.0)
+        self.assertEqual(len(state.misses), 1)
+        relay._settle(2, dict(items), [], set(), set(), 2.0, malformed=True)
+        self.assertEqual(len(state.misses), 2, "a malformed answer is one miss too")
+
     def test_an_empty_answer_counts_a_miss_but_a_deferral_does_not(self):
         relay = WorkRelay(Net(Clock()).core(1), verify)
         state = relay._peer(2)
