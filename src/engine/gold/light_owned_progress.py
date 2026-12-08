@@ -286,7 +286,9 @@ class OwnedTicketProgress:
                                          "gap": gap, "merit": format(gap / log(lo), ".17g")})
                     result[name] = rows
                 return result
-        except (OSError, sqlite3.Error):
+        except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError):
+            # A row of another type (an integer where bytes are expected, a NULL) is a damaged
+            # index: show no rows rather than end the progress thread.
             return None
 
     @staticmethod
@@ -501,12 +503,21 @@ class OwnedTicketProgress:
                 if prepare is not None and remaining <= 12:
                     # Authorize the next ticket and its audits while CUDA is
                     # still searching, with room for an Internet round trip.
-                    prepare()
-                    prepare = None
+                    early, prepare = prepare, None
+                    try:
+                        early()
+                    except Exception:
+                        # An early preparation is only a head start: the ticket cycle prepares
+                        # after the search when nothing is queued. A failure here must not stop
+                        # this thread, or the progress display freezes until the ticket ends.
+                        pass
                 if check is not None:
                     if remaining <= 0.8:
-                        check()
-                        check = None
+                        early, check = check, None
+                        try:
+                            early()
+                        except Exception:
+                            pass
                         sample_interval = 0.25
                     elif remaining <= 2:
                         sample_interval = 0.05
