@@ -2,6 +2,7 @@
 #include "storage/sqlite_read.h"
 #include "ui/render/graph_view.h"
 #include "ui/render/graph_border_ticks.h"
+#include "ui/render/chart_bubble.h"
 #include <QtConcurrent/QtConcurrentRun>
 #include <QFutureWatcher>
 #include <QWidget>
@@ -9,6 +10,13 @@
 #include <QFontMetrics>
 #include <QElapsedTimer>
 #include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QPainterPath>
+#include <QLocale>
+#include <QJsonObject>
+#include <QDateTime>
+#include <memory>
+#include <optional>
 #include <QLabel>
 #include <QPushButton>
 #include <QMouseEvent>
@@ -53,98 +61,275 @@ DifficultyRaster renderDifficultyHistory(const QString& file,const pgn::wallet::
  result.elapsedNs=timer.nsecsElapsed();return result;
 }
 namespace {
+// Every block of the verified chain, drawn from memory.
+//
+// The archive is read once per new tip, in a worker thread, into a series the
+// widget keeps. Zoom, pan and hover then work on that series alone: no SQLite
+// read happens while the pointer moves.
 class DifficultyView final:public QWidget{
 public:
  explicit DifficultyView(QString file):file_(std::move(file)){
-  setObjectName("pgn-wallet-difficulty-history");setMinimumHeight(220);
-  auto* layout=new QVBoxLayout(this);caption_=new QLabel("DIFFICULTY HISTORY · awaiting verified Core headers · no values invented");caption_->setWordWrap(true);layout->addWidget(caption_);
-  auto* reset=new QPushButton("Show complete history");reset->setObjectName("pgn-wallet-difficulty-reset");layout->addWidget(reset,0,Qt::AlignLeft);layout->addStretch();
-  connect(reset,&QPushButton::clicked,this,[this]{custom_=false;request();});
-  connect(&worker_,&QFutureWatcher<DifficultyRaster>::finished,this,[this]{
-   const auto result=worker_.result();if(activeGeneration_==generation_){
-    if(result.complete){frame_=result;setProperty("pgn_wallet_difficulty_frame_points",frame_.points);setProperty("pgn_wallet_difficulty_rows_read",frame_.rowsRead);setProperty("pgn_wallet_difficulty_incremental",frame_.incremental);setProperty("pgn_wallet_difficulty_render_ns",frame_.elapsedNs);}
-    setProperty("pgn_wallet_difficulty_error",result.error);
-   }
-   setProperty("pgn_wallet_difficulty_loading",false);update();if(pending_){pending_=false;start();}
-  });
+  setObjectName("pgn-wallet-difficulty-history");setMinimumHeight(240);setMouseTracking(true);
+  setAccessibleName("Difficulty of every block");
+  auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);
+  auto* row=new QHBoxLayout;row->setContentsMargins(0,0,0,0);
+  caption_=new QLabel(waitingText());caption_->setObjectName("pgn-wallet-difficulty-caption");caption_->setWordWrap(true);
+  caption_->setStyleSheet(QString("color:#9fc4c4;font:%1px 'Segoe UI'").arg(TextPx));
+  row->addWidget(caption_,1);
+  reset_=new QPushButton("Show all blocks");reset_->setObjectName("pgn-wallet-difficulty-reset");
+  reset_->setToolTip("Scroll to zoom around the pointer. Drag to move. Double-click to show every block again.");
+  row->addWidget(reset_,0,Qt::AlignTop);
+  header_=new QWidget(this);header_->setLayout(row);layout->addWidget(header_);layout->addStretch(1);
+  connect(reset_,&QPushButton::clicked,this,[this]{showAll();});
+  connect(&loader_,&QFutureWatcher<pgn::wallet::DifficultySeries>::finished,this,[this]{loaded();});
+  setProperty("pgn_wallet_difficulty_axis_font_px",TextPx);
+  setProperty("pgn_wallet_difficulty_series_reads",qint64(0));
  }
- ~DifficultyView()override{if(cancel_)cancel_->store(true);}
- void sourceError(const QString& error){setProperty("pgn_wallet_difficulty_source_error",error);caption_->setText("DIFFICULTY HISTORY · "+error+" · original snapshot retained");}
+ ~DifficultyView()override{if(cancel_)cancel_->store(true);loader_.waitForFinished();}
+ void sourceError(const QString& error){
+  setProperty("pgn_wallet_difficulty_source_error",error);
+  caption_->setText(QString("Difficulty could not be refreshed: %1. The last verified blocks stay shown.").arg(error));
+ }
  void present(const pgn::wallet::DifficultySummary& summary){
   if(!summary.available){
    setProperty("pgn_wallet_difficulty_error",summary.error.isEmpty()?QString("History unavailable; original snapshot retained"):summary.error);
-   caption_->setText(summary_.available?QString("DIFFICULTY HISTORY · source unavailable · retained snapshot from %1").arg(summary_.observedUtc.toUTC().toString(Qt::ISODateWithMs)):QString("DIFFICULTY HISTORY · awaiting verified Core headers · no values invented"));update();return;
+   caption_->setText(summary_.available?QString("Source unavailable. Showing the blocks read at %1.").arg(observedText()):waitingText());
+   update();return;
   }
   const bool changed=summary_.tipHash!=summary.tipHash||summary_.genesis!=summary.genesis;summary_=summary;
   setProperty("pgn_wallet_difficulty_source_error",QVariant());
-  setProperty("pgn_wallet_difficulty_points",summary.points);setProperty("pgn_wallet_difficulty_missing",summary.missing);setProperty("pgn_wallet_difficulty_tip",summary.tipHash);
-  setProperty("pgn_wallet_difficulty_observed_utc",summary.observedUtc);
-  caption_->setText(summary.available?QString("DIFFICULTY HISTORY · %1 retained points · %2 unavailable · snapshot height %3 · source UTC %4").arg(summary.points).arg(summary.missing).arg(summary.height).arg(summary.observedUtc.toUTC().toString(Qt::ISODateWithMs)):
-   QString("DIFFICULTY HISTORY · awaiting verified Core headers · no values invented"));caption_->setToolTip("Archived header observations, not a live connection or consensus approval. Chain: "+summary.genesis+"\nTip: "+summary.tipHash);
-  if(changed||!frame_.complete)request();
+  setProperty("pgn_wallet_difficulty_points",summary.points);setProperty("pgn_wallet_difficulty_missing",summary.missing);
+  setProperty("pgn_wallet_difficulty_tip",summary.tipHash);setProperty("pgn_wallet_difficulty_observed_utc",summary.observedUtc);
+  caption_->setText(QString("Difficulty of every block · %1 blocks drawn%2 · chain height %3 · read %4")
+   .arg(QLocale::c().toString(summary.points),
+        summary.missing?QString(" · %1 without a difficulty").arg(QLocale::c().toString(summary.missing)):QString{},
+        QLocale::c().toString(summary.height),observedText()));
+  caption_->setToolTip("Headers read from your own node and kept on this computer.\nChain: "+summary.genesis+"\nTip: "+summary.tipHash);
+  if(changed||!series_)load();
  }
 protected:
  void paintEvent(QPaintEvent*)override{
-  QPainter painter(this);painter.fillRect(plot(),QColor("#06181d"));painter.setPen(QColor("#4d7978"));painter.drawRect(plot().adjusted(0,0,-1,-1));
-  if(frame_.complete){
-   const auto& v=frame_.view;const auto area=plot();
-   const auto ticks=[&](double low,double high,int n,bool integral){return FrontierVisibleMeritTicks({0.,1.,low,high},n,integral);};
-   const auto yTicks=FrontierBorderTicks(v.minY,v.maxY,ticks(v.minY,v.maxY,std::clamp(int(area.height()/30.),3,12),false),area.height(),22.);
-   const auto xTicks=FrontierBorderTicks(v.minX,v.maxX,ticks(v.minX,v.maxX,std::clamp(int(area.width()/90.),2,12),true),area.width(),82.);
-   QVariantList xValues,yValues;
-   for(const auto value:xTicks)xValues.append(value);
-   for(const auto value:yTicks)yValues.append(value);
-   setProperty("pgn_wallet_difficulty_x_ticks",xValues);setProperty("pgn_wallet_difficulty_y_ticks",yValues);
-   setProperty("pgn_wallet_difficulty_plot",area);
-   setProperty("pgn_wallet_difficulty_view",QVariantList{v.minX,v.maxX,v.minY,v.maxY});
-   painter.setFont(QFont("Segoe UI",8));
-   for(double value:yTicks){
-    const auto y=area.bottom()-area.height()*(value-v.minY)/(v.maxY-v.minY);
-    painter.setPen(QColor(55,101,110,110));painter.drawLine(QPointF(area.left(),y),QPointF(area.right(),y));
-    painter.setPen(QColor("#b6e5dd"));painter.drawLine(QPointF(area.left()-4,y),QPointF(area.left(),y));
-    painter.drawLine(QPointF(area.right(),y),QPointF(area.right()+4,y));
-    painter.drawText(QRectF(1,y-8,area.left()-7,16),Qt::AlignRight|Qt::AlignVCenter,QString::number(value,'g',6));
-   }
-   for(double value:xTicks){
-    const auto x=area.left()+area.width()*(value-v.minX)/(v.maxX-v.minX);
-    painter.setPen(QColor(55,101,110,110));painter.drawLine(QPointF(x,area.top()),QPointF(x,area.bottom()));
-    painter.setPen(QColor("#b6e5dd"));painter.drawLine(QPointF(x,area.bottom()),QPointF(x,area.bottom()+4));
-    painter.drawLine(QPointF(x,area.top()-4),QPointF(x,area.top()));
-    const auto label=QString::number(value,'g',6);const qreal ink=QFontMetricsF(painter.font()).horizontalAdvance(label)+6.;
-    const qreal left=std::clamp(x-ink/2.,0.,std::max(0.,width()-ink));
-    painter.drawText(QRectF(left,area.bottom()+5,ink,16),Qt::AlignCenter,label);
-   }
-   painter.drawImage(area,frame_.image);
-   // Keep the viewport frame visible over data at either extreme. Nice grid
-   // ticks are interior choices; the exact visible boundaries always exist.
-   painter.setPen(QColor("#b6e5dd"));painter.setBrush(Qt::NoBrush);painter.drawRect(area);
-   painter.setPen(QColor("#b6e5dd"));painter.drawText(QRectF(50,height()-22,width()-75,20),Qt::AlignCenter,QString("BLOCK HEIGHT · %1 visible points").arg(frame_.points));
+  QPainter painter(this);
+  const auto area=plot();
+  painter.fillRect(area,surface());
+  setProperty("pgn_wallet_difficulty_plot",area);
+  if(!series_||series_->points.empty()||area.width()<16||area.height()<16){
+   painter.setPen(QColor("#9fc4c4"));painter.setFont(ChartTextFont(TextPx+2));
+   painter.drawText(area.adjusted(12,0,-12,0),Qt::AlignCenter|Qt::TextWordWrap,
+    summary_.available&&summary_.points==0&&!property("pgn_wallet_difficulty_loading").toBool()
+     ?QString("These blocks carry no difficulty yet.")
+     :QString("No blocks to draw yet.\nThe graph fills in as soon as the node has read the first blocks. Nothing is invented."));
+   painter.setPen(frame());painter.setBrush(Qt::NoBrush);painter.drawRect(area);
+   return;
   }
-  else{painter.setPen(QColor("#89bab4"));painter.drawText(plot(),Qt::AlignCenter,"No verified difficulty history available");}
+  const auto v=visible(area);
+  const auto mapX=[&](double height){return area.left()+(height-v.minX)*area.width()/(v.maxX-v.minX);};
+  const auto mapY=[&](double value){return area.bottom()-(value-v.minY)*area.height()/(v.maxY-v.minY);};
+  const QFont text=ChartTextFont(TextPx);painter.setFont(text);const QFontMetricsF metrics(text);
+
+  // Round graduations inside the visible range; the frame itself is the range.
+  QVariantList xValues,yValues;
+  const double yStep=FrontierReadableNumericStep((v.maxY-v.minY)/std::clamp(int(area.height()/42.),2,10));
+  const int yDecimals=std::clamp(int(std::ceil(-std::log10(yStep))),0,6);
+  for(double value=std::ceil(v.minY/yStep)*yStep;value<=v.maxY+yStep*1e-9;value+=yStep){
+   const double y=mapY(value);
+   painter.setPen(grid());painter.drawLine(QPointF(area.left(),y),QPointF(area.right(),y));
+   painter.setPen(QColor("#9fc4c4"));
+   painter.drawText(QRectF(0,y-10,area.left()-8,20),Qt::AlignRight|Qt::AlignVCenter,QString::number(value,'f',yDecimals));
+   yValues.append(value);
+  }
+  const double widest=metrics.horizontalAdvance(QLocale::c().toString(qint64(std::max(1.,v.maxX))))+24.;
+  const double xStep=std::max(1.,FrontierNiceNumericStep((v.maxX-v.minX)/std::max(2.,std::floor(area.width()/widest))));
+  for(double value=std::ceil(std::max(0.,v.minX)/xStep)*xStep;value<=v.maxX;value+=xStep){
+   const double x=mapX(value);
+   painter.setPen(grid());painter.drawLine(QPointF(x,area.top()),QPointF(x,area.bottom()));
+   painter.setPen(QColor("#9fc4c4"));
+   painter.drawText(QRectF(x-widest/2.,area.bottom()+6,widest,18),Qt::AlignCenter,QLocale::c().toString(qint64(value)));
+   xValues.append(value);
+  }
+  painter.setPen(QColor("#6f9296"));
+  painter.drawText(QRectF(area.left(),area.bottom()+24,area.width(),18),Qt::AlignCenter,"Block height");
+  painter.save();painter.translate(14,area.center().y());painter.rotate(-90);
+  painter.drawText(QRectF(-area.height()/2.,-9,area.height(),18),Qt::AlignCenter,"Difficulty (merit)");painter.restore();
+
+  // The cloud: one footprint per block, at the screen's own pixel density.
+  const qreal ratio=devicePixelRatioF();
+  DenseView dense{v.minX,v.maxX,v.minY,v.maxY,(area.size()*ratio).toSize(),std::uint64_t(seriesRevision_)};
+  if(!cloud_.matches(dense))rasterize(dense);
+  cloud_.paint(painter,area);
+  const qint64 first=std::max<qint64>(0,qint64(std::ceil(v.minX))),last=std::min<qint64>(series_->height(),qint64(std::floor(v.maxX)));
+  const qint64 shown=std::max<qint64>(0,last-first+1);
+  if(shown>0&&shown<=qint64(area.width()/7.)){
+   // Few enough to tell apart: each block is a round dot on a stepped line.
+   painter.save();painter.setClipRect(area.adjusted(-4,-4,4,4));painter.setRenderHint(QPainter::Antialiasing);
+   QPainterPath steps;bool open=false;double previousY=0;
+   for(qint64 height=first;height<=last;++height){
+    const auto& point=series_->points[std::size_t(height)];
+    if(!point.present()){open=false;continue;}
+    const QPointF at(mapX(double(height)),mapY(point.value));
+    if(open){steps.lineTo(at.x(),previousY);steps.lineTo(at);}else steps.moveTo(at);
+    open=true;previousY=at.y();
+   }
+   auto line=difficultyColor();line.setAlphaF(.5);painter.setPen(QPen(line,1));painter.setBrush(Qt::NoBrush);painter.drawPath(steps);
+   painter.setPen(Qt::NoPen);painter.setBrush(difficultyColor());
+   for(qint64 height=first;height<=last;++height){
+    const auto& point=series_->points[std::size_t(height)];
+    if(point.present())painter.drawEllipse(QPointF(mapX(double(height)),mapY(point.value)),2.6,2.6);
+   }
+   painter.restore();
+  }
+  painter.setRenderHint(QPainter::Antialiasing,false);
+  painter.setPen(frame());painter.setBrush(Qt::NoBrush);painter.drawRect(area);
+
+  setProperty("pgn_wallet_difficulty_x_ticks",xValues);setProperty("pgn_wallet_difficulty_y_ticks",yValues);
+  setProperty("pgn_wallet_difficulty_view",QVariantList{v.minX,v.maxX,v.minY,v.maxY});
+  setProperty("pgn_wallet_difficulty_frame_points",qint64(cloud_.visibleCount()));
+
+  if(hover_&&*hover_>=first&&*hover_<=last){
+   const auto& point=series_->points[std::size_t(*hover_)];
+   const QPointF at(mapX(double(*hover_)),mapY(point.value));
+   painter.setRenderHint(QPainter::Antialiasing);
+   painter.setPen(QPen(QColor("#9fc4c4"),1,Qt::DashLine));painter.drawLine(QPointF(at.x(),area.top()),QPointF(at.x(),area.bottom()));
+   painter.setPen(QPen(difficultyColor(),2));painter.setBrush(surface());painter.drawEllipse(at,4.5,4.5);
+   std::vector<ChartBubbleRow> rows{{"Difficulty",exactText(point),difficultyColor()}};
+   if(point.meritQ16>=0)rows.push_back({"Exact target",QString("%1 / 65536").arg(point.meritQ16)});
+   if(point.time>=0)rows.push_back({"Block time",QLocale::c().toString(QDateTime::fromSecsSinceEpoch(point.time),"d MMM yyyy HH:mm:ss")});
+   PaintChartBubble(painter,QRectF(rect()).adjusted(4,4,-4,-4),at,QString("Block %1").arg(QLocale::c().toString(*hover_)),rows);
+  }
  }
- void resizeEvent(QResizeEvent*)override{request();}
- void mousePressEvent(QMouseEvent* event)override{if(event->button()==Qt::LeftButton&&plot().contains(event->position())&&summary_.available){drag_=true;last_=event->position();custom_=true;}else QWidget::mousePressEvent(event);}
- void mouseReleaseEvent(QMouseEvent* event)override{drag_=false;QWidget::mouseReleaseEvent(event);}
- void mouseMoveEvent(QMouseEvent* event)override{if(!drag_){QWidget::mouseMoveEvent(event);return;}const auto delta=event->position()-last_;last_=event->position();const double x=delta.x()*(view_.maxX-view_.minX)/plot().width(),y=delta.y()*(view_.maxY-view_.minY)/plot().height();view_.minX-=x;view_.maxX-=x;view_.minY+=y;view_.maxY+=y;request();}
- void wheelEvent(QWheelEvent* event)override{if(!plot().contains(event->position())||!summary_.available){QWidget::wheelEvent(event);return;}const double scale=std::exp(std::clamp(-event->angleDelta().y()/1200.,-2.,2.)),x=view_.minX+(event->position().x()-plot().left())*(view_.maxX-view_.minX)/plot().width(),y=view_.maxY-(event->position().y()-plot().top())*(view_.maxY-view_.minY)/plot().height();view_.minX=x+(view_.minX-x)*scale;view_.maxX=x+(view_.maxX-x)*scale;view_.minY=y+(view_.minY-y)*scale;view_.maxY=y+(view_.maxY-y)*scale;custom_=true;request();event->accept();}
+ void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);update();}
+ void mousePressEvent(QMouseEvent* event)override{
+  if(event->button()==Qt::LeftButton&&plot().contains(event->position())&&series_){
+   drag_=true;dragFrom_=event->position();dragRange_=range();setCursor(Qt::ClosedHandCursor);clearHover();event->accept();return;
+  }
+  QWidget::mousePressEvent(event);
+ }
+ void mouseReleaseEvent(QMouseEvent* event)override{
+  if(drag_&&event->button()==Qt::LeftButton){drag_=false;unsetCursor();event->accept();return;}
+  QWidget::mouseReleaseEvent(event);
+ }
+ void mouseDoubleClickEvent(QMouseEvent* event)override{if(plot().contains(event->position()))showAll();else QWidget::mouseDoubleClickEvent(event);}
+ void mouseMoveEvent(QMouseEvent* event)override{
+  const auto area=plot();
+  if(drag_){
+   const double shift=(event->position().x()-dragFrom_.x())*(dragRange_.second-dragRange_.first)/std::max(1.,area.width());
+   setRange(dragRange_.first-shift,dragRange_.second-shift);event->accept();return;
+  }
+  if(!series_||!area.contains(event->position())){clearHover();return;}
+  const auto [low,high]=range();
+  const double at=low+(event->position().x()-area.left())*(high-low)/area.width();
+  // Nearest block that has a difficulty: an absent block is never shown as zero.
+  const qint64 centre=std::clamp<qint64>(qint64(std::llround(at)),0,series_->height());
+  std::optional<qint64> found;
+  for(qint64 offset=0;offset<=series_->height()&&!found;++offset){
+   for(const qint64 candidate:{centre-offset,centre+offset})
+    if(candidate>=0&&candidate<=series_->height()&&series_->points[std::size_t(candidate)].present()){found=candidate;break;}
+  }
+  if(!found||double(*found)<low||double(*found)>high){clearHover();return;}
+  if(hover_==found)return;
+  hover_=found;const auto& point=series_->points[std::size_t(*found)];
+  QJsonObject observation{{"height",*found},{"difficulty",exactText(point)}};
+  if(point.meritQ16>=0)observation.insert("merit_target_q16",point.meritQ16);
+  if(point.time>=0)observation.insert("time",point.time);
+  setProperty("pgn_wallet_difficulty_hover",observation);update();
+ }
+ void leaveEvent(QEvent* event)override{clearHover();QWidget::leaveEvent(event);}
+ void wheelEvent(QWheelEvent* event)override{
+  const auto area=plot();
+  if(!area.contains(event->position())||!series_){QWidget::wheelEvent(event);return;}
+  const double steps=event->pixelDelta().isNull()?event->angleDelta().y()/120.:event->pixelDelta().y()/50.;
+  const auto [low,high]=range();
+  const double scale=std::exp(std::clamp(-steps*.35,-2.,2.)),at=low+(event->position().x()-area.left())*(high-low)/area.width();
+  setRange(at+(low-at)*scale,at+(high-at)*scale);clearHover();event->accept();
+ }
 private:
- QRectF plot()const{return {50.,100.,double(std::max(1,width()-75)),double(std::max(1,height()-135))};}
- void request(){
-  ++generation_;if(!summary_.available||!summary_.minimum||!summary_.maximum){
-   if(cancel_)cancel_->store(true);pending_=false;
-   if(summary_.available&&summary_.points==0){frame_={};setProperty("pgn_wallet_difficulty_frame_points",qint64(0));setProperty("pgn_wallet_difficulty_loading",false);}
-   update();return;
+ static constexpr int TextPx=12;
+ struct Visible{double minX,maxX,minY,maxY;};
+ static QColor surface(){return QColor("#061b22");}
+ static QColor grid(){return QColor("#12343d");}
+ static QColor frame(){return QColor("#256573");}
+ static QColor difficultyColor(){return QColor("#ffd166");}
+ static QString waitingText(){return "Difficulty of every block · waiting for the node's first blocks";}
+ QString observedText()const{return QLocale::c().toString(summary_.observedUtc.toLocalTime(),"d MMM HH:mm:ss");}
+ static QString exactText(const pgn::wallet::DifficultyPoint& point){
+  // A merit target is a whole number of 65536ths: six decimals show it without rounding it away.
+  return point.meritQ16>=0?QString::number(double(point.meritQ16)/65536.,'f',6):QString::number(point.value,'g',12);
+ }
+ QRectF plot()const{
+  const double top=header_->geometry().bottom()+10.;
+  return {66.,top,double(std::max(1,width()-66-18)),std::max(1.,height()-top-46.)};
+ }
+ std::pair<double,double> fullRange()const{
+  const double last=series_?double(series_->height()):1.;
+  // Half a block of air on each side, so the first and the last block are not on the frame.
+  return {-.5,std::max(.5,last+.5)};
+ }
+ std::pair<double,double> range()const{return custom_?*custom_:fullRange();}
+ void setRange(double low,double high){
+  const auto [fullLow,fullHigh]=fullRange();
+  const double span=std::clamp(high-low,std::min(4.,fullHigh-fullLow),fullHigh-fullLow);
+  if(span>=fullHigh-fullLow){custom_.reset();update();return;}
+  low=std::clamp(low,fullLow,fullHigh-span);custom_=std::pair{low,low+span};update();
+ }
+ void showAll(){custom_.reset();clearHover();update();}
+ // The difficulty axis fits what is on screen, with air above and below; it does not start at zero.
+ Visible visible(const QRectF&)const{
+  const auto [low,high]=range();
+  const qint64 first=std::max<qint64>(0,qint64(std::ceil(low))),last=std::min<qint64>(series_->height(),qint64(std::floor(high)));
+  double minimum=std::numeric_limits<double>::infinity(),maximum=-minimum;
+  for(qint64 height=first;height<=last;++height){
+   const auto& point=series_->points[std::size_t(height)];
+   if(point.present()){minimum=std::min(minimum,point.value);maximum=std::max(maximum,point.value);}
   }
-  if(!custom_){view_.minX=0;view_.maxX=std::max(1.,std::exp2(std::ceil(std::log2(double(summary_.height)+1.))));view_.minY=0;const double top=std::exp2(std::ceil(std::log2(std::max(1.,*summary_.maximum))));view_.maxY=std::isfinite(top)?top:std::numeric_limits<double>::max();}
-  view_.pixels=plot().size().toSize();if(worker_.isRunning()){pending_=true;if(cancel_)cancel_->store(true);return;}start();
+  if(!(minimum<=maximum)){minimum=summary_.minimum.value_or(0.);maximum=summary_.maximum.value_or(1.);}
+  const double padding=std::max((maximum-minimum)*.08,std::max(std::abs(maximum),1.)*.002);
+  return {low,high,std::max(0.,minimum-padding),maximum+padding};
  }
- void start(){
-  activeGeneration_=generation_;cancel_=std::make_shared<std::atomic_bool>(false);setProperty("pgn_wallet_difficulty_loading",true);
-  const auto file=file_;const auto summary=summary_;const auto view=view_;const auto cancel=cancel_;const auto previous=frame_;
-  worker_.setFuture(QtConcurrent::run([file,summary,view,cancel,previous]{return renderDifficultyHistory(file,summary,view,cancel,previous.complete?&previous:nullptr);}));
+ void rasterize(const DenseView& dense){
+  cloud_.begin(dense);
+  const qint64 first=std::max<qint64>(0,qint64(std::ceil(dense.minX))),last=std::min<qint64>(series_->height(),qint64(std::floor(dense.maxX)));
+  std::vector<DensePoint> batch;batch.reserve(4096);const QRgb colour=difficultyColor().rgb();
+  for(qint64 height=first;height<=last;++height){
+   const auto& point=series_->points[std::size_t(height)];
+   if(!point.present())continue;
+   batch.push_back({double(height),point.value,colour});
+   if(batch.size()==4096){cloud_.append(batch);batch.clear();}
+  }
+  cloud_.append(batch);cloud_.finish();
  }
- QString file_;QLabel* caption_{};pgn::wallet::DifficultySummary summary_;DenseView view_;DifficultyRaster frame_;QFutureWatcher<DifficultyRaster> worker_;
- std::shared_ptr<std::atomic_bool> cancel_;quint64 generation_{},activeGeneration_{};bool pending_{},custom_{},drag_{};QPointF last_;
+ void clearHover(){
+  if(!hover_)return;
+  hover_.reset();setProperty("pgn_wallet_difficulty_hover",QJsonObject{});update();
+ }
+ void load(){
+  if(loader_.isRunning()){reload_=true;if(cancel_)cancel_->store(true);return;}
+  cancel_=std::make_shared<std::atomic_bool>(false);setProperty("pgn_wallet_difficulty_loading",true);
+  setProperty("pgn_wallet_difficulty_series_reads",property("pgn_wallet_difficulty_series_reads").toLongLong()+1);
+  loader_.setFuture(QtConcurrent::run([file=file_,summary=summary_,cancel=cancel_,previous=series_]{
+   return pgn::wallet::readDifficultySeries(file,summary,cancel,previous.get());
+  }));
+ }
+ void loaded(){
+  auto result=loader_.result();
+  if(reload_){reload_=false;load();return;}
+  setProperty("pgn_wallet_difficulty_loading",false);
+  setProperty("pgn_wallet_difficulty_error",result.error);
+  if(result.complete){
+   setProperty("pgn_wallet_difficulty_rows_read",result.rowsRead);setProperty("pgn_wallet_difficulty_incremental",result.incremental);
+   series_=std::make_shared<const pgn::wallet::DifficultySeries>(std::move(result));++seriesRevision_;
+   // A shorter chain (a branch change) cannot keep a view past its end.
+   if(custom_)setRange(custom_->first,custom_->second);
+   clearHover();
+  }
+  update();
+ }
+ QString file_;QLabel* caption_{};QPushButton* reset_{};QWidget* header_{};
+ pgn::wallet::DifficultySummary summary_;
+ std::shared_ptr<const pgn::wallet::DifficultySeries> series_;quint64 seriesRevision_{};
+ QFutureWatcher<pgn::wallet::DifficultySeries> loader_;std::shared_ptr<std::atomic_bool> cancel_;bool reload_{};
+ std::optional<std::pair<double,double>> custom_;std::pair<double,double> dragRange_{};
+ std::optional<qint64> hover_;DensePointLayer cloud_;
+ QPointF dragFrom_;bool drag_{};
 };
 }
 QWidget* createDifficultyHistoryView(const QString& file){return new DifficultyView(file);}
