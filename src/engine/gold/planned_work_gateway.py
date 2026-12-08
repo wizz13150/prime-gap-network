@@ -23,6 +23,10 @@ from planned_gold_settlement import PlannedGoldSettlement
 from ticket_intent import _id, _script, early_ticket_challenge, genesis_audit_seed
 
 
+# The work page lists this many of the next unissued tickets; the screen shows as many as fit.
+NEXT_UNISSUED_TICKETS = 24
+UNISSUED_REFRESH_SECONDS = 5
+
 PUBLICATION_QUOTE_FIELDS = {
     "publication_target_numerator": "target_numerator",
     "publication_target_denominator": "target_denominator",
@@ -77,6 +81,8 @@ class PlannedWorkGateway(LightGateway):
         self._confirmed_audit_cache = {}
         self._coverage_refresh = Lock()
         self._coverage_cache = None
+        self._unissued_refresh = Lock()
+        self._unissued_cache = None
 
     def status(self):
         status = {**super().status(), "gateway_audit_backlog": self.archive_free_gold or self.audit_queue is not None}
@@ -528,6 +534,7 @@ class PlannedWorkGateway(LightGateway):
         core_offset, core_limit = payload["offset"], payload["limit"]
         pending = []
         pending_rank = None
+        assigned, assigned_page = [], []
         if self.archive_free_gold and self.audit_queue is None:
             request_id = payload.get("request_id")
             _, pending = self.gold_settlement.batches.pending_work(
@@ -536,13 +543,28 @@ class PlannedWorkGateway(LightGateway):
                 grants = self.ticket_assignments.public_deadlines(
                     self.genesis, [report.request for _, _, report, _ in pending])
                 pending.sort(key=lambda row: grants.get((row[2].request, row[2].owner), 0), reverse=True)
+                if payload["kind"] == "tickets":
+                    # Every ticket issued here shows on the page, even before its report (Robert, 8 December).
+                    reported = {row[2].request for row in pending}
+                    assigned = [row for row in self.ticket_assignments.live_unreported(self.genesis, int(time()))
+                                if row[0] not in reported]
             if request_id is not None:
                 pending_rank = next((index for index, row in enumerate(pending)
                                      if row[2].request == request_id), None)
-                pending = [] if pending_rank is None else [pending[pending_rank]]
-            core_offset = max(0, core_offset - len(pending))
-            pending_page = pending[payload["offset"]:payload["offset"] + payload["limit"]]
-            core_limit -= len(pending_page)
+                assigned_rank = next((index for index, row in enumerate(assigned) if row[0] == request_id), None)
+                if pending_rank is not None:
+                    pending_rank += len(assigned)
+                elif assigned_rank is not None:
+                    pending_rank = assigned_rank
+                pending = [row for row in pending if row[2].request == request_id]
+                assigned = [row for row in assigned if row[0] == request_id]
+            # Live tickets first, newest first: held without a report, then reported and not yet settled.
+            first, limit = payload["offset"], payload["limit"]
+            core_offset = max(0, core_offset - len(assigned) - len(pending))
+            assigned_page = assigned[first:first + limit]
+            reported_first = max(0, first - len(assigned))
+            pending_page = pending[reported_first:reported_first + limit - len(assigned_page)]
+            core_limit -= len(assigned_page) + len(pending_page)
         else:
             pending_page = []
         view = self._call("getpgnworkview", [payload["kind"], core_offset, max(1, core_limit),
@@ -565,6 +587,7 @@ class PlannedWorkGateway(LightGateway):
                 view["reports"] = []
                 view["audits"] = []
             self._append_compact_pending_work(view, pending_page, len(pending))
+            self._prepend_assigned_work(view, assigned_page, len(assigned))
             if pending_rank is not None:
                 state["leases"][0]["work_page_offset"] = pending_rank // 100 * 100
             state["work_order"] = "live_then_confirmed"
@@ -576,6 +599,9 @@ class PlannedWorkGateway(LightGateway):
             coverage = self._scientific_coverage_at(head)
             if coverage is not None:
                 state["scientific_coverage"] = coverage
+            unissued = self._next_unissued_tickets(head)
+            if unissued is not None:
+                state["next_unissued_tickets"] = unissued
         self._ready_head(head["head_hash"], "public work page")
         return {"schema": "PGN_LIGHT_WORK_VIEW_V1", **head, "view": view}
 
@@ -603,12 +629,14 @@ class PlannedWorkGateway(LightGateway):
             timing = times.get((lease["request"], lease.get("miner_script")))
             if timing is None:
                 continue
-            deadline, issued, chain_clock, proof, committed_root = timing
+            deadline, issued, chain_clock, proof, committed_roots = timing
+            if not isinstance(committed_roots, frozenset):
+                committed_roots = frozenset({committed_roots} - {None})
             owner_key = lease["request"], lease.get("miner_script")
             report_root = lease.get("report_root") or report_roots.get(owner_key)
             if chain_clock and report_root is not None:
                 report_key = (*owner_key, report_root)
-                if committed_root != report_root and reporting_proofs.get(report_key) != proof:
+                if report_root not in committed_roots and reporting_proofs.get(report_key) != proof:
                     block = confirmed_blocks.get(report_key)
                     if block is None or not self._confirmed_report_has_lease(block, report_key, proof):
                         continue
@@ -702,6 +730,30 @@ class PlannedWorkGateway(LightGateway):
             root = sha256(b"PGN/GOLD/AUDIT-REPORT/1\0" + _id(self.genesis) + request + counts + science)
             reports[request[::-1].hex(), owner.hex(), root.digest()[::-1].hex()] = item
         return reports
+
+    def _next_unissued_tickets(self, head):
+        """The next tickets nobody holds yet, lowest first (Robert, 8 December 2026).
+
+        Read from the issuers' common Work window: the ranges the chain has not settled and no active
+        grant holds. Only a node that issues tickets on this head knows it; any other node says nothing.
+        Kept a few seconds per head: a new grant changes it between two blocks.
+        """
+        if self.ticket_assignments is None:
+            return None
+        tip = head["head_hash"]
+        with self._unissued_refresh:
+            cached = self._unissued_cache
+            if cached is not None and cached[0] == tip and monotonic() < cached[1]:
+                return cached[2]
+            try:
+                epoch = self.gold_lease_epoch_at(head)
+                active = self.ticket_assignments.active_epoch(self, tip, epoch)
+                free = None if active is None else [
+                    str(physical + 1) for physical in active.free_ranges(NEXT_UNISSUED_TICKETS)]
+            except (CoreObservationError, HeadChanged, ValueError, TypeError, sqlite3.Error):
+                free = None
+            self._unissued_cache = tip, monotonic() + UNISSUED_REFRESH_SECONDS, free
+            return free
 
     def _scientific_coverage_at(self, head):
         tip = head["head_hash"]
@@ -818,6 +870,28 @@ class PlannedWorkGateway(LightGateway):
         state["leases"] = pending_leases + leases
         view["reports"] = pending_reports + view["reports"]
         view["audits"] = pending_audits + view["audits"]
+
+    def _prepend_assigned_work(self, view, rows, assigned_count):
+        """Put the tickets issued here and still held without a report at the top of the page."""
+        state = view["state"]
+        total = state.get("active_lease_count")
+        _wire(_uint(total, 1 << 31), "bounded Gold ticket page")
+        state["active_lease_count"] = total + assigned_count
+        if not rows:
+            return
+        try:
+            origin, width, limit = (int(state[key]) for key in ("range_origin", "ticket_width", "range_limit"))
+        except (KeyError, ValueError, TypeError) as error:
+            raise CoreObservationError("Native range policy unavailable") from error
+        _wire(0 <= origin < limit and width > 0, "native range policy")
+        leases = []
+        for request, owner, physical, _ in rows:
+            start = origin + physical * width
+            end = min(limit, start + width)
+            _wire(_hash(request) and start < end, "issued Gold ticket range")
+            leases.append(dict(request=request, ticket_number=str(physical + 1), start=str(start), end=str(end),
+                               miner_script=owner, state="assigned", source="gateway_pending"))
+        state["leases"] = leases + state["leases"]
 
     def _compact_public_slots(self, rows):
         early = self.early_audit_challenges is not None

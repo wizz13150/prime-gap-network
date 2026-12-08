@@ -58,5 +58,18 @@ int main(int argc,char** argv){
     require(ticketExpiryText(noHour,QTimeZone(3600))=="2026-11-01 09:09");
     inBlock.insert("settlement_height",90);require(ticketExpiryText(inBlock,QTimeZone(3600))=="Settled");
     for(const auto& invalid:QJsonArray{QJsonValue{},QJsonValue(true),QJsonValue("432"),QJsonValue(-1),QJsonValue(0),QJsonValue(1.5)})require(computeLeaseDeadlineText({{"deadline",invalid}})=="Unavailable");
+    // The Issued cell (Robert, 8 December 2026): the issuer's time, else a real ledger record, never invented.
+    const QJsonObject issuedAt{{"issued_time",1793520000},{"settlement_height",90}};
+    const auto clock=ticketIssuedPresentation(issuedAt,{{"commitment_height",80}},QTimeZone(3600));
+    require(clock.text=="2026-11-01 09:00"&&clock.heading=="Issued (local)"&&clock.tooltip.contains("09:00:00"));
+    require(ticketIssuedPresentation({{"issued",12}}).text=="Ledger record 12");
+    const QJsonObject settled{{"state","audits_passed"},{"settlement_height",90}};
+    const auto committed=ticketIssuedPresentation(settled,{{"commitment_height",80},{"height",90}});
+    require(committed.text=="By record 80"&&committed.heading=="Issued by ledger record"&&committed.tooltip.contains("committed"));
+    const auto onlySettled=ticketIssuedPresentation(settled,{{"height",90}});
+    require(onlySettled.text=="By record 90"&&onlySettled.tooltip.contains("settled"));
+    require(ticketIssuedPresentation({{"state","assigned"}}).text=="Unavailable");
+    require(ticketIssuedPresentation({{"settlement_height","90"}}).text=="Unavailable");
+    require(ticketIssuedPresentation({{"issued_time",0},{"settlement_height",0}}).text=="Unavailable");
     std::cout<<"PASS "<<checks<<" legacy/time deadline display checks: explicit clocks, local offsets, historical retention, absent/unknown/invalid fields never become zero or another clock\n";
 }

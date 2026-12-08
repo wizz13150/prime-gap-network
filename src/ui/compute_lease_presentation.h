@@ -57,6 +57,35 @@ inline QString computeLeaseIssuedText(const QJsonObject& lease,const QTimeZone& 
     if(timestamp>0)return QDateTime::fromSecsSinceEpoch(timestamp,zone).toString("yyyy-MM-dd HH:mm");
     return lease.contains("issued")?QString::number(lease.value("issued").toInteger()):QStringLiteral("—");
 }
+// The Issued cell of a ticket and its line in the details. The issuer's clock time when the page has it.
+// Only the issuer keeps that time: when no issuer gave it, a confirmed ticket shows the ledger record by
+// which it was issued at the latest (where its report was committed, else where it settled), never an
+// invented time.
+struct TicketIssuedPresentation { QString heading, text, tooltip; };
+inline TicketIssuedPresentation ticketIssuedPresentation(const QJsonObject& lease,const QJsonObject& report={},
+                                                         const QTimeZone& zone=QTimeZone::systemTimeZone()){
+    if(const auto timestamp=lease.value("issued_time").toInteger();timestamp>0){
+        const auto date=QDateTime::fromSecsSinceEpoch(timestamp,zone);
+        return {QStringLiteral("Issued (local)"),date.toString("yyyy-MM-dd HH:mm"),
+                "Issued "+date.toString("yyyy-MM-dd HH:mm:ss")+" on its issuer's clock"};
+    }
+    const auto record=[](const QJsonObject& row,const char* name){
+        const auto value=row.value(QLatin1String(name));
+        return value.isDouble()?value.toInteger(-1):qint64(-1);
+    };
+    if(const auto height=record(lease,"issued");height>=0)
+        return {QStringLiteral("Issued at ledger record"),QStringLiteral("Ledger record %1").arg(height),
+                QStringLiteral("Issued at ledger record %1").arg(height)};
+    qint64 bound=record(report,"commitment_height");
+    auto where=QStringLiteral("its report was committed");
+    if(bound<=0){bound=record(lease,"settlement_height");where=QStringLiteral("it settled");}
+    if(bound>0)
+        return {QStringLiteral("Issued by ledger record"),QStringLiteral("By record %1").arg(bound),
+                QStringLiteral("Its issue time is not on this page: only its issuer keeps it, and no issuer gave it.\n"
+                               "It was issued by ledger record %1 at the latest, where %2.").arg(bound).arg(where)};
+    return {QStringLiteral("Issued"),QStringLiteral("Unavailable"),
+            QStringLiteral("No issue time or ledger record is known for this ticket on this page")};
+}
 inline QString computeLeaseDeadlineHeading(const QJsonObject& lease){
     if(lease.value("deadline_clock")=="issuer_time"&&lease.value("compute_deadline_source")=="issuer_hour")
         return "Ticket expires at (local)";

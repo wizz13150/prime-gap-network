@@ -1,5 +1,6 @@
 #include "scientific_coverage_presentation.h"
 #include <QCoreApplication>
+#include <QJsonArray>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <iostream>
 #include <stdexcept>
@@ -16,8 +17,33 @@ int main(int argc,char**argv){
   {"validated_ranges",11324},{"last_validated_end",dec(origin+width*11325)}};
  frame.insert("scientific_coverage",coverage);
  auto shown=pgn::ui::scientificCoveragePresentation(frame);
- need(shown.available);need(shown.text.contains("11,324"));need(shown.text.contains("Consecutive from origin: 2"));
+ need(shown.available);need(shown.text.contains("11,324"));
+ // Robert, 8 December 2026: "Consecutive from origin" only repeated the first unconfirmed ticket minus one.
+ need(!shown.text.contains("Consecutive")&&!shown.richText.contains("Consecutive"));
+ need(shown.tooltip.contains("Consecutive from origin: 2 tickets"));
  need(shown.text.contains("First unconfirmed ticket: 3"));need(shown.tooltip.contains(dec(origin+width*2)));
+ need(shown.nextUnissued.isEmpty()&&!shown.text.contains("Next unissued"));
+ {
+  // The issuer's next unissued tickets replace the redundant cell, as many as fit.
+  auto issued=frame;issued.insert("next_unissued_tickets",QJsonArray{"5","8","12","1240"});
+  const auto all=pgn::ui::scientificCoveragePresentation(issued);
+  need(all.nextUnissued==QStringList({"5","8","12","1240"}));
+  need(all.text.contains("Next unissued: 5, 8, 12, 1240"));need(all.richText.contains("Next unissued tickets"));
+  need(all.richText.contains("5, 8, 12, 1240<"));need(all.tooltip.contains("Gap from the first unconfirmed ticket to the next unissued one: 2."));
+  const auto chars=[](const QString& text){return int(text.size());};
+  const auto some=pgn::ui::scientificCoveragePresentation(issued,{8,chars});
+  need(some.richText.contains("5, 8…<"));need(some.text.contains("Next unissued: 5, 8, 12, 1240"));
+  need(pgn::ui::scientificCoveragePresentation(issued,{2,chars}).richText.contains(">5…<"));
+  const auto none=pgn::ui::scientificCoveragePresentation(issued,{1,chars});
+  need(none.richText.contains("5 · gap 2<"));
+  auto far=frame;far.insert("next_unissued_tickets",QJsonArray{"12345"});
+  need(pgn::ui::scientificCoveragePresentation(far,{1,chars}).richText.contains("12345 · gap 12,342<"));
+  for(const auto& wrong:{QJsonArray{"2","5"},QJsonArray{"8","5"},QJsonArray{"5","5"},QJsonArray{"05"},QJsonArray{5},QJsonArray{"x"}}){
+   auto bad=frame;bad.insert("next_unissued_tickets",wrong);
+   const auto refused=pgn::ui::scientificCoveragePresentation(bad);
+   need(refused.available&&refused.nextUnissued.isEmpty()&&!refused.richText.contains("Next unissued"));
+  }
+ }
  auto absent=frame;absent.remove("scientific_coverage");need(!pgn::ui::scientificCoveragePresentation(absent).available);
  auto stale=coverage;stale.insert("bestblockhash",QString(64,'b'));frame.insert("scientific_coverage",stale);
  need(!pgn::ui::scientificCoveragePresentation(frame).available);

@@ -151,6 +151,34 @@ class NativeActiveWork:
                 break
         return result
 
+    def free_ranges(self, count):
+        """The first free ranges of the common Work window, lowest first, without changing anything.
+
+        Free as window() sees them: no active grant holds the range, or it is one of this issuer's
+        ranges given back at its hour. These are the next tickets the issuers can draw.
+        """
+        with closing(sqlite3.connect(self.frontier.path, timeout=.2)) as db:
+            observed = {grant.physical for grant in self.frontier._observed(db, self.scope)}
+            released = set()
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='expired_gold_reports'").fetchone():
+                released = {unpack_from("<Q", ordinal)[0] for ordinal, in db.execute(
+                    """SELECT t.ordinal FROM work_epoch_leases t JOIN expired_gold_reports e
+                    ON e.genesis=t.genesis AND e.request_id=t.request_id AND e.lease_proof=t.proof
+                    WHERE t.epoch=? AND t.issuer=? AND t.submitted=0 AND e.replacement_proof IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM challenges c WHERE c.chain=t.genesis AND c.request=t.request_id
+                                    AND c.owner=t.owner AND c.report IS NOT NULL)""",
+                    (self.scope.epoch, self.authority.script))}
+        free = []
+        if count <= 0:
+            return free
+        for physical, ordinal, issuer in self._range_pages():
+            if physical in observed and not (issuer == self.authority.script and ordinal in released):
+                continue
+            free.append(physical)
+            if len(free) == count:
+                break
+        return free
+
     @staticmethod
     def signed_deadline(proof):
         return unpack_from("<Q", bytes.fromhex(proof))[0]
