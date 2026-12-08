@@ -3788,7 +3788,12 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
     if (msg_type == NetMsgType::PGNWORK) {
         if (pfrom.fSuccessfullyConnected && !pfrom.fDisconnect && peer.m_work_hello_sent) {
             const std::span<const unsigned char> frame{UCharCast(vRecv.data()), vRecv.size()};
-            if (m_pgn_work.Receive(pfrom.GetId(), frame) && frame[1] == pgn::work::HELLO) {
+            const auto verdict = m_pgn_work.Judge(pfrom.GetId(), frame, pfrom.IsInboundConn());
+            if (verdict == pgn::work::Verdict::MALFORMED) {
+                // No honest peer sends it: disconnect and discourage, as for any invalid
+                // message (hostile-peer audit, I5). A full table or a late reply is not punished.
+                Misbehaving(peer, "malformed pgnwork frame");
+            } else if (verdict == pgn::work::Verdict::ACCEPTED && frame[1] == pgn::work::HELLO) {
                 PushPgnWork(pfrom, {pgn::work::VERSION, pgn::work::ACK});
             }
         }
