@@ -622,6 +622,9 @@ class GoldGatewayServer(HTTPServer):
             from audit_payments import AuditPayments
             payments = AuditPayments(self.gateway)
             self.gateway.audit_payment_votes = payments.exchange
+            if self.relay is not None:  # plan 81: Gold candidates, receipts and votes travel too
+                from relay_gold import add_gold_kinds
+                add_gold_kinds(self.relay, self.gateway, payments)
             Thread(target=payments.run, args=(stop,), name="gold-audit-payments", daemon=True).start()
         try:
             super().serve_forever(poll_interval)
