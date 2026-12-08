@@ -161,6 +161,7 @@ class Net:
         self.inv_to = Counter()         # (dst, hash)
         self.frames = Counter()
         self.max_frame = 0
+        self.drop = None                # drop(src, dst, frame) -> True loses the frame
 
     def core(self, node):
         if node not in self.cores:
@@ -185,6 +186,8 @@ class Net:
                     continue
                 reply, xid, payload = frame
                 self._spy(src, dst, payload)
+                if self.drop is not None and self.drop(src, dst, json.loads(payload)):
+                    continue  # lost on the way: the Core of dst never sees it
                 if not self.cores[dst].receive(src, reply, xid, payload):
                     self.refused += 1
 
@@ -222,8 +225,9 @@ class Sim:
             self.net.core(n)
         for a, b in links:
             self.net.link(a, b)
+        verifiers = {n: caps.pop("verify_" + str(n), verify) for n in nodes}
         for n in nodes:
-            self.relays[n] = WorkRelay(self.net.core(n), caps.pop("verify_" + str(n), verify),
+            self.relays[n] = WorkRelay(self.net.core(n), verifiers[n],
                                        on_piece=self._arrived(n), clock=self.clock, **caps)
         self.frozen = set()
 
@@ -240,11 +244,11 @@ class Sim:
         self.net.deliver()
         self.clock.t += dt
 
-    def run_until(self, done, limit=5000, check=None):
+    def run_until(self, done, limit=5000, check=None, dt=0.01):
         for i in range(limit):
             if done():
                 return i
-            self.tick()
+            self.tick(dt)
             if check:
                 check()
         self.fail_state = {n: r.stats for n, r in self.relays.items()}
@@ -444,6 +448,143 @@ class WorkRelayTests(unittest.TestCase):
                                                    "p": [["audit", base64.b64encode(sneaky).decode()]]}))
         self.assertFalse(relay.has(piece_id("audit", sneaky).hex()))
         self.assertEqual(relay.stats["unrequested"], 1)
+
+    # --- review of 3d21adc: one test per robustness fix
+
+    def test_lost_data_reply_is_sent_again_at_most_three_times(self):
+        sim = Sim([1, 2, 3], line(3))
+        lost = []
+
+        def drop_two(src, dst, frame):
+            if (src, dst) == (2, 3) and frame["t"] == "data" and frame["p"] and len(lost) < 2:
+                lost.append(sim.clock.t)
+                return True
+            return False
+        sim.net.drop = drop_two
+        ids = sim.publish(1, 1)
+        sim.run_until(lambda: sim.have_all([3], ids), limit=4000, dt=0.05)
+        self.assertEqual(len(lost), 2)
+        self.assertEqual(sim.net.data_sent[2, 3, ids[0]], 3)
+        self.assertEqual(sim.relays[2].stats["resent"], 2)
+        self.assertGreaterEqual(lost[1] - lost[0], work_relay.EXCHANGE_LIFETIME)
+        # Every reply lost: three sends, then the neighbour refuses; nothing stays in flight.
+        sim = Sim([1, 2, 3], line(3))
+        sim.net.drop = lambda src, dst, frame: (src, dst) == (2, 3) and frame["t"] == "data" and bool(frame["p"])
+        ids = sim.publish(1, 1)
+        for _ in range(3000):
+            sim.tick(0.05)
+        self.assertEqual(sim.net.data_sent[2, 3, ids[0]], work_relay.RESEND_LIMIT)
+        self.assertGreater(sim.relays[2].stats["resend_refused"], 0)
+        self.assertFalse(sim.relays[3]._in_flight)
+
+    def test_missing_answer_goes_back_to_other_neighbours(self):
+        clock = Clock()
+
+        class Recorder:
+            sent = []
+
+            def peers(self):
+                return [2, 3]
+
+            def send(self, peer, xid, reply, payload):
+                self.sent.append((peer, xid, payload))
+                return True
+
+            def poll(self, reply, wait_ms, peer=None, id=None):
+                return None
+        transport = Recorder()
+        relay = WorkRelay(transport, verify, clock=clock)
+        relay.refresh_peers()
+        piece = signed(b"wanted piece")
+        h = piece_id("audit", piece)
+        inv = work_relay._frame("inv", h=h.hex(), s=[len(piece)])
+        relay.handle_offer(2, "a" * 32, inv)
+        relay.handle_offer(3, "b" * 32, inv)
+        relay.flush()
+        asked = [(peer, xid) for peer, xid, payload in transport.sent if '"t":"get"' in payload]
+        self.assertEqual(len(asked), 1, "asked from one neighbour only")
+        first, xid = asked[0]
+        other = 5 - first
+        relay._peers[other].wanted.clear()  # e.g. trimmed: the fallback must not depend on it
+        relay.handle_reply(first, xid, work_relay._frame("data", p=[], r="", w=""))
+        self.assertNotIn(h, relay._in_flight)
+        self.assertIn(h, relay._peers[other].wanted)
+        transport.sent.clear()
+        relay.flush()
+        self.assertEqual([peer for peer, _, payload in transport.sent if h.hex() in payload], [other])
+
+    def test_not_yet_is_neither_rejected_nor_a_strike(self):
+        ready = {"ok": False}
+        sim = Sim([1, 2, 3], line(3),
+                  verify_2=lambda kind, data: verify(kind, data) if ready["ok"] else None)
+        ids = sim.publish(1, 3)
+        for _ in range(100):
+            sim.tick()
+        second = sim.relays[2]
+        self.assertEqual(len(second._pending), 3)
+        self.assertEqual(second.stats["invalid"], 0)
+        self.assertFalse(second._peers[1].strikes)
+        self.assertTrue(all(second._seen.get(bytes.fromhex(h)) is None for h in ids))
+        self.assertFalse(any(sim.relays[3].has(h) for h in ids))
+        ready["ok"] = True
+        sim.run_until(lambda: sim.have_all([2, 3], ids), limit=400, dt=0.05)
+        self.assertEqual(sim.net.data_to[2, ids[0]], 1, "kept aside, not fetched again")
+        # Never judgeable: dropped quietly after the bounded checks.
+        sim = Sim([1, 2], line(2), verify_2=lambda kind, data: None)
+        ids = sim.publish(1, 1)
+        for _ in range(2000):
+            sim.tick(0.05)
+        second = sim.relays[2]
+        self.assertFalse(second._pending)
+        self.assertEqual(second.stats["dropped_pending"], 1)
+        self.assertEqual(second.stats["not_yet"], len(work_relay.RETRY_DELAYS))
+        self.assertEqual(second.stats["invalid"], 0)
+        self.assertFalse(second._peers[1].strikes)
+        self.assertEqual(sim.net.data_to[2, ids[0]], 1)
+
+    def test_verify_exception_never_leaks_in_flight(self):
+        calls = []
+
+        def flaky(kind, data):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("chain not ready")
+            return verify(kind, data)
+        sim = Sim([1, 2], line(2), verify_2=flaky)
+        ids = sim.publish(1, 1)
+        sim.run_until(lambda: sim.relays[2].stats["verify_error"] == 1, limit=200)
+        self.assertFalse(sim.relays[2]._in_flight)
+        self.assertEqual(sim.relays[2].stats["invalid"], 0)
+        sim.run_until(lambda: sim.have_all([2], ids), limit=400, dt=0.05)
+        # Even an exception verify does not swallow releases the requested hashes (finally).
+        clock = Clock()
+        relay = WorkRelay(CoreModel(None, 9, clock), lambda kind, data: (_ for _ in ()).throw(SystemExit()),
+                          clock=clock)
+        relay._peers[2] = work_relay._Peer(16)
+        piece = signed(b"exit")
+        h = piece_id("audit", piece)
+        relay._in_flight[h] = 2
+        relay._peers[2].outstanding["3" * 32] = ("get", [(h, len(piece))], 1e9)
+        import base64
+        with self.assertRaises(SystemExit):
+            relay.handle_reply(2, "3" * 32, work_relay._frame(
+                "data", p=[["audit", base64.b64encode(piece).decode()]], r="", w=""))
+        self.assertFalse(relay._in_flight)
+
+    def test_strikes_age_out(self):
+        sim = Sim([1, 2], line(2), verify_1=lambda kind, data: True)
+        for i in range(work_relay.INVALID_LIMIT):
+            sim.relays[1].publish("audit", b"forged%d" % i + b"\0" * 40)
+        for _ in range(100):
+            sim.tick()
+        self.assertEqual(sim.relays[2].stats["invalid"], work_relay.INVALID_LIMIT)
+        muted = sim.publish(1, 1, prefix=b"g1")
+        for _ in range(100):
+            sim.tick()
+        self.assertFalse(sim.relays[2].has(muted[0]), "8 strikes in the hour: not listened to")
+        sim.clock.t += work_relay.STRIKE_WINDOW + 1
+        heard = sim.publish(1, 1, prefix=b"g2")
+        sim.run_until(lambda: sim.have_all([2], heard), limit=200)
 
     def test_threaded_pumps_wait_in_core(self):
         clock = time.monotonic
