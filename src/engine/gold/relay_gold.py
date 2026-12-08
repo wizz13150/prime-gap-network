@@ -6,15 +6,18 @@ same piece id on every node, and it carries this network's genesis. Each kind
 is judged by the check the gateway path already runs on a received one, and a
 piece judged valid goes where the gateway path puts it:
 
-  batch    a report batch the node prepared (or kept) on its head for a Gold
+  batch    a report batch the node prepared (or received) on its head for a Gold
            winner: the exact parent, the winner, the root and every member as
            [request_id, count_root, scientific_root] in batch order. Checked by
            CompactGoldBatches.adoption, the checks prepare runs on the batch it
            builds: each member is a report staged here on that parent (so
            stage_report checked its signatures and ticket here), early audit
            keeps the winner alone, and those reports give exactly that root.
-           Kept through CompactGoldBatches.adopt, so this node judges and
-           settles a Gold claim on that commitment as the preparing node does.
+           Kept apart through CompactGoldBatches.adopt, only to judge a Gold
+           claim whose commitment is that root. It never becomes this node's own
+           batch (prepare builds that from its own staged reports, as before), so
+           a neighbour cannot impose a partial batch on an honest Gold prepared
+           here; it expires with its parent.
   gold     a Gold candidate as a miner hands it to its node: the planned-gold-work
            payload (head_hash, request_id, commitment, scientific_root,
            gold_candidate, optional claim). Checked by validate_gold_candidate,
@@ -46,9 +49,8 @@ but never a strike. A Gold claim whose report batch has not reached this node
 yet is None (checked again when the batch kind has brought it). A batch is
 None while one of its reports has not reached this node; STALE when this node
 cannot keep it without a strike being fair (a member staged here with other
-roots, i.e. its owner signed two reports for one ticket; a member already in
-another batch here; more than the winner under early audit); False when its
-own roots, order and root do not agree.
+roots, i.e. its owner signed two reports for one ticket; more than the winner
+under early audit); False when its own roots, order and root do not agree.
 """
 
 from collections import OrderedDict
@@ -122,16 +124,17 @@ def head_verdict(gateway, head_hash):
 
 # CompactGoldBatches.adoption status -> relay verdict
 _BATCH_VERDICTS = {"new": True, "held": True, "missing": None, "differs": STALE, "early": STALE,
-                   "conflict": STALE, "forged": False}
+                   "forged": False}
 
 
 class BatchKind:
-    """Report batches prepared (or kept) at this node's head: what a Gold claim's commitment is checked against."""
+    """Report batches prepared or received at this node's head: what a Gold claim's commitment is checked against."""
 
     name = BATCH
 
     def __init__(self, gateway, *, limit=HELD_LIMIT):
         self.gateway, self.limit = gateway, limit
+        self._retired = None  # the head whose older relayed batches were last dropped
 
     @property
     def batches(self):
@@ -172,6 +175,9 @@ class BatchKind:
         if not head["ready"]:
             return []
         key = self.gateway.genesis, head["head_hash"]
+        if self._retired != key[1]:
+            self.batches.retire_relayed(key[1])  # relayed batches expire with their parent
+            self._retired = key[1]
         with closing(sqlite3.connect(self.batches.database, timeout=.2)) as db:
             held = db.execute("""SELECT winner,root FROM compact_gold_batches WHERE genesis=? AND parent=?
                                  AND block IS NULL ORDER BY rowid DESC LIMIT ?""", (*key, self.limit)).fetchall()
@@ -188,7 +194,9 @@ class BatchKind:
                     pieces.append(self.encode(key[1], winner, root, members))
                 except ValueError:
                     continue  # too large for one piece: its Gold claim is judged where it was prepared
-        return pieces
+        for winner, root, members in self.batches.relayed(key[1])[:self.limit]:
+            pieces.append(self.encode(key[1], winner, root, members))  # the bytes it arrived as
+        return list(dict.fromkeys(pieces))
 
 
 class GoldKind:
@@ -238,7 +246,7 @@ class GoldKind:
     def _has_batch(self, settlement, payload):
         try:
             settlement.batches.require((self.gateway.genesis, payload["head_hash"], payload["request_id"]),
-                                       payload["commitment"])
+                                       payload["commitment"], relayed=True)
             return True
         except (InvalidScope, CoreObservationError):
             return False

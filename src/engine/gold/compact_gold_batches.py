@@ -40,6 +40,12 @@ class CompactGoldBatches:
                 ON compact_gold_batches(genesis,height) WHERE height IS NOT NULL""")
             db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_ready_reports
                 ON compact_gold_reports(genesis,parent,range_hex)""")
+            # Batches other nodes prepared, received through the neighbour relay: kept apart, only to
+            # judge a Gold claim whose commitment is one of these roots (require(..., relayed=True)).
+            # They never become this node's own batch, and they expire with their parent.
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_relayed_batches (
+                genesis TEXT NOT NULL, parent TEXT NOT NULL, root TEXT NOT NULL, winner TEXT NOT NULL,
+                members TEXT NOT NULL, PRIMARY KEY(genesis,parent,root)) WITHOUT ROWID""")
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_batch_revision (
                 genesis TEXT PRIMARY KEY, revision INTEGER NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_batch_changes (
@@ -117,13 +123,12 @@ class CompactGoldBatches:
         The checks of prepare, on the batch it built: every member is a report staged here on that
         exact parent (stage_report checked its signatures and ticket), the winner is one of them, early
         audit keeps the winner alone, and these staged reports give exactly root in exactly the listed
-        order. members has passed exact_members. Returns (status, rows, batch), status one of:
-          new        every check holds and no member is in a batch here yet: it may be kept
-          held       this node already keeps this very batch
+        order. members has passed exact_members. Returns (status, batch), status one of:
+          new        every check holds and this root is not known here yet: it may be kept apart
+          held       this root is already this node's own batch or a relayed one kept here
           missing    a member is not staged here on that parent (yet)
           differs    a member is staged here with other roots (its owner signed two reports)
           early      more than the winner, while this node runs early audits
-          conflict   a member already belongs to another batch on that parent here
           forged     the listed roots, order or root do not make this batch
         """
         genesis,parent,winner = key
@@ -132,25 +137,23 @@ class CompactGoldBatches:
                     WHERE genesis=? AND parent=? AND request_id IN (SELECT value FROM json_each(?))""",
                     (genesis,parent,listed))}
         if len(staged) != len(members):
-            return "missing", None, None
+            return "missing", None
         rows = [staged[request] for request,_,_ in members]
         if any((row[4],row[5]) != (count,science) for row,(_,count,science) in zip(rows,members)):
-            return "differs", None, None
+            return "differs", None
         if getattr(self.gateway, "early_audit_challenges", None) is not None and len(members) != 1:
-            return "early", None, None
+            return "early", None
         try:
             batch = self.report_batch(genesis, rows)
         except ValueError:
-            return "forged", None, None
+            return "forged", None
         if batch.root != root or [request for request,_,_ in members] != sorted(batch.positions, key=batch.positions.get):
-            return "forged", None, None
-        held = db.execute("""SELECT DISTINCT b.winner,b.root FROM compact_gold_batch_members m
-                             JOIN compact_gold_batches b USING(genesis,parent,winner)
-                             WHERE m.genesis=? AND m.parent=? AND m.request_id IN (SELECT value FROM json_each(?))""",
-                          (genesis,parent,listed)).fetchall()
-        if not held:
-            return "new", rows, batch
-        return ("held" if held == [(winner,root)] else "conflict"), None, None
+            return "forged", None
+        known = db.execute("""SELECT 1 FROM compact_gold_batches WHERE genesis=? AND parent=? AND root=?
+                              UNION ALL SELECT 1 FROM compact_gold_relayed_batches
+                              WHERE genesis=? AND parent=? AND root=? LIMIT 1""",
+                           (genesis,parent,root,genesis,parent,root)).fetchone()
+        return ("held" if known else "new"), batch
 
     def judge_adoption(self, key, root, members):
         """adoption's status, read without writing; CoreObservationError when the store is unavailable."""
@@ -161,25 +164,47 @@ class CompactGoldBatches:
             raise CoreObservationError("Gold report batch unavailable") from error
 
     def adopt(self, key, root, members):
-        """Keep a report batch prepared at another node, so this node judges and settles its Gold claim
-        as the preparing node does. True when stored now, False when already kept; InvalidScope unless
-        adoption says new or held."""
+        """Keep apart a report batch prepared at another node, so this node can judge a Gold claim on that
+        commitment. It never becomes this node's own batch: prepare still builds its batch from the
+        reports staged here. Relayed batches of older parents are dropped. True when kept now, False when
+        already known; InvalidScope unless adoption says new or held."""
         if not self.exact_members(key[2], members) or not _hash(root):
             raise InvalidScope("Expected an exact Gold report batch")
         g = self.gateway
-        g._ready_head(key[1], "Gold report batch")
+        genesis,parent,winner = key
+        g._ready_head(parent, "Gold report batch")
         try:
             with closing(sqlite3.connect(self.database)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                status, rows, batch = self.adoption(db, key, root, members)
+                db.execute("DELETE FROM compact_gold_relayed_batches WHERE genesis=? AND parent<>?", (genesis,parent))
+                status, _ = self.adoption(db, key, root, members)
                 if status == "new":
-                    self._store(db, key, batch, rows)
+                    db.execute("INSERT INTO compact_gold_relayed_batches VALUES (?,?,?,?,?)",
+                               (genesis,parent,root,winner,json.dumps(members,separators=(",", ":"))))
         except sqlite3.Error as error:
             raise CoreObservationError("Gold report batch unavailable") from error
         if status not in ("new", "held"):
             raise InvalidScope("This node cannot keep that Gold report batch: " + status)
-        g._ready_head(key[1], "Gold report batch")
         return status == "new"
+
+    def retire_relayed(self, head_hash):
+        """Drop the relayed batches of every parent but head_hash: a batch serves a Gold on its parent only."""
+        try:
+            with closing(sqlite3.connect(self.database, timeout=.2)) as db, db:
+                db.execute("DELETE FROM compact_gold_relayed_batches WHERE genesis=? AND parent<>?",
+                           (self.gateway.genesis,head_hash))
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report batch unavailable") from error
+
+    def relayed(self, head_hash):
+        """[(winner, root, members)] of the relayed batches kept for head_hash."""
+        try:
+            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+                rows = db.execute("""SELECT winner,root,members FROM compact_gold_relayed_batches
+                                     WHERE genesis=? AND parent=?""", (self.gateway.genesis,head_hash)).fetchall()
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report batch unavailable") from error
+        return [(winner, root, json.loads(members)) for winner, root, members in rows]
 
     def _create(self, db, key):
         genesis,parent,winner=key
@@ -208,11 +233,17 @@ class CompactGoldBatches:
                              WHERE m.genesis=? AND m.parent=? AND m.request_id=?
                              ORDER BY b.winner LIMIT 1""", key).fetchone()
 
-    def require(self, key, root):
+    def require(self, key, root, *, relayed=False):
+        """The claim's commitment is this node's own batch for key; with relayed, a batch received
+        through the neighbour relay on that parent with that root and member also judges it."""
         try:
             with closing(sqlite3.connect(self.database)) as db:
                 batch = self._find(db, key)
-                if batch is None or batch[1] != root:
+                if batch is not None and batch[1] == root:
+                    return
+                kept = db.execute("""SELECT members FROM compact_gold_relayed_batches
+                                     WHERE genesis=? AND parent=? AND root=?""", (*key[:2],root)).fetchone() if relayed else None
+                if kept is None or key[2] not in (member[0] for member in json.loads(kept[0])):
                     raise InvalidScope("Gold claim does not match the prepared report batch")
         except sqlite3.Error as error:
             raise CoreObservationError("Gold report batch unavailable") from error
