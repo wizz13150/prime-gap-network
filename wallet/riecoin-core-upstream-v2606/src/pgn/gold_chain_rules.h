@@ -51,6 +51,7 @@ inline constexpr std::array GoldChainRuleTable{
     GoldChainRuleEntry{"7c588b74c90e113ed32fcbe2f0ad9407e3b1d90ebe67b421cce2b35c2948e21f", GenesisIssuerGoldRules},
     GoldChainRuleEntry{"2f1be60321fada24bfbdfb47a53569c427cf96b18deac635165114ec74233b60", GenesisIssuerGoldRules},
     GoldChainRuleEntry{"710b38654faa9f45a759ef589e818839dcc775ceebe16f7830a306ed6f8fd314", GenesisIssuerGoldRules},
+    GoldChainRuleEntry{"6946ce3f375015d9d46be327f5039a1fd80f40a7bf0cc8c167d309232a2f66da", GenesisIssuerGoldRules},
     GoldChainRuleEntry{"2a3185e952adac47d6b3859f89ebf5972bfa12ff62a5944f1d61659e2ae1d62b", GenesisIssuerGoldRules},
     GoldChainRuleEntry{"42cb3b161536136ae224564dbbf02f760c8f79866f7bf4da5e28c7db338b0dbc", GenesisIssuerGoldRules},
     GoldChainRuleEntry{"7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b", GenesisIssuerGoldRules},
