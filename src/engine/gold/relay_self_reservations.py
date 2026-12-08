@@ -123,6 +123,10 @@ class ReservationKind:
             return False
         if piece.range not in ranges:
             return STALE
+        if store.live().get(piece.range) == piece:
+            # The winner this node holds (its own or one it kept): valid, and what it announces.
+            # The relay never asks twice for a piece it stores, so this is the local publish path.
+            return True
         return store.judge(piece)
 
     def deliver(self, data):

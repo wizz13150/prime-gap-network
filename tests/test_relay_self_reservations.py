@@ -119,10 +119,13 @@ class RelaySelfReservationTest(unittest.TestCase):
         self.assertEqual(a_gate.calls, 1)  # the window is read once per head
         pieces = a_kind.pieces()
         self.assertEqual(len(pieces), 1)
+        self.assertIs(a_kind.verify(pieces[0]), True)  # the owner's relay publishes its own winner
         for kind in (b_kind, c_kind):
             self.assertIs(kind.verify(pieces[0]), True)
             kind.deliver(pieces[0])
-            self.assertEqual(kind.verify(pieces[0]), STALE)  # known: never relayed twice
+            self.assertIs(kind.verify(pieces[0]), True)  # held winner: announced again by this node too
+            with self.assertRaises(ValueError):
+                kind.deliver(pieces[0])  # but never kept twice
         self.assertEqual(b_kind.pieces(), pieces)
         self.assertEqual(c_kind.pieces(), pieces)
         # B draws around A's live range.
