@@ -1235,6 +1235,25 @@ class PlannedWorkGateway(LightGateway):
                   and len(quote["audit_slots"]) == 2, "signed audit quote")
         return {"schema": "PGN_LIGHT_PLANNED_WORK_V1", **head, "work": quote}
 
+    def _light_door(self, action, payload):
+        """The two door routes of a full node that serves Light Miners (relay_self_reservations).
+        Off unless this gateway carries a LightDoor: every other node answers as if the route did not exist."""
+        service = getattr(self, "self_reservations", None)
+        if service is None or getattr(self, "light_door", None) is None:
+            raise InvalidScope("This node does not serve Light Miners")
+        if type(payload) is not dict or not _hash(payload.get("head_hash")):
+            raise InvalidScope("Expected an exact head")
+        head = self._ready_head(payload["head_hash"], "Light Miner reservation")
+        from relay_self_reservations import DOOR_SCHEMA
+        result = service.offer(payload) if action == "offer" else service.deposit(payload)
+        return {"schema": DOOR_SCHEMA, **head, action: result}
+
+    def self_reservation_offer(self, payload):
+        return self._light_door("offer", payload)
+
+    def self_reservation(self, payload):
+        return self._light_door("reservation", payload)
+
     def planned_report(self, payload):
         if self.archive_free_gold:
             return self.gold_settlement.stage_report(payload)

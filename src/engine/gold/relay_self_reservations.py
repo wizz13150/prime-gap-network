@@ -17,18 +17,68 @@ the winners it received). A received piece is checked as the chain checks a clai
     backdating, same winner everywhere).
 Verdicts: True valid; False malformed, foreign or forged (strike); STALE expired,
 known, outside the window (no strike); None head not ready or Core busy.
+
+The door (9 Dec 2026, return of the Light Miner). A Light Miner has no Core and no
+neighbour: it signs its own reservation, with the same key and message as a node, and
+deposits it at a full node that serves Light Miners. That node never signs for it:
+  offer    draws a free range for the owner and names its request id (nothing is kept);
+  deposit  checks the signed piece exactly as a neighbour's, with the door's stricter
+           rules (SelfReservations.serve), keeps it, and the relay announces it.
+A node is a door only when its gateway carries a LightDoor (gateway.light_door, off by
+default). LightDoor holds the limits that keep audit B2 from becoming possible without
+even a node: a quota of live reservations for owners without proven work, proven work
+(a Gold of the owner in the recent blocks of this branch, read from Core) outside it.
 """
 
 import threading
+from time import time
 
 from gold_chain_rules import rules_for
-from light_gateway import CoreObservationError
+from horizon_core_rpc import CoreRpcError
+from light_gateway import SCRIPT, CoreObservationError, HeadChanged, InvalidScope, _hash
 from relay_gold import decode_piece, encode_piece
-from self_reservations import SelfReservation, lane_request
+from self_reservations import FULL, SKEW, SelfReservation, lane_request
 from work_relay import STALE
 
 RESERVATION = "reservation"
 _FIELDS = frozenset({"genesis", "owner", "range", "request", "deadline", "generation", "signature"})
+DOOR_SCHEMA = "PGN_LIGHT_SELF_RESERVATION_V1"
+# Of the 100 ranges of the draw, one door keeps at most this many for owners without proven work.
+DOOR_STRANGERS = 20
+MAX_DOOR_STRANGERS = 50
+# Ranges a Light Miner may name as already computed (it changed door, or this door restarted).
+MAX_DONE_RANGES = 64
+
+
+def _range_text(value):
+    return type(value) is str and value.isdigit() and len(value) <= 20 and int(value) < 1 << 64
+
+
+class LightDoor:
+    """The limits of a full node that serves Light Miners. A gateway without one is not a door."""
+
+    def __init__(self, strangers=DOOR_STRANGERS, *, clock=time):
+        if type(strangers) is not int or not 0 <= strangers <= MAX_DOOR_STRANGERS:
+            raise ValueError("A door keeps between 0 and %d reservations of unproven owners" % MAX_DOOR_STRANGERS)
+        self.strangers, self.clock = strangers, clock
+
+    def proven(self, gateway, owner, range_number, head):
+        """True when owner mined the Gold claimed on range_number, in the recent blocks the chain draws
+        its auditors from, on this node's branch. Read from this node's own Core; the miner only names
+        the range. Anything unreadable is "not proven": the owner then counts as a stranger."""
+        from open_audit_draw import OpenAuditDrawError, draw_for
+        draw = draw_for(gateway)
+        if draw is None:
+            return False
+        try:
+            claim = draw.read(range_number, head)
+            if claim is None or claim["owner"] != owner:
+                return False
+            header = gateway._call("getblockheader", [claim["claim_block"]])
+        except (CoreRpcError, CoreObservationError, OpenAuditDrawError, OSError, RuntimeError, ValueError):
+            return False
+        depth = header.get("confirmations") if type(header) is dict else None
+        return type(depth) is int and 1 <= depth <= draw.rules.draw.work_blocks
 
 
 class SelfReservationService:
@@ -61,6 +111,91 @@ class SelfReservationService:
             self._window = current
         return current
 
+    # ------------------------------------------------------------------ the door (served Light Miners)
+    def _door(self, head_hash):
+        door = getattr(self.gateway, "light_door", None)
+        store = self.store
+        if door is None or store is None:
+            raise InvalidScope("This node does not serve Light Miners")
+        observed = self.window()
+        if observed is None:
+            raise CoreObservationError("The local head is not ready")
+        if observed[0] != head_hash:
+            raise HeadChanged("The self-reservation window moved")
+        return door, store, observed
+
+    def _served_owner(self, owner):
+        signer = self.gateway.ticket_assignments.self_signer(self.gateway.genesis)
+        if type(owner) is not str or SCRIPT.fullmatch(owner) is None:
+            raise InvalidScope("Expected a canonical owner script")
+        if signer is not None and owner == signer.script:
+            raise InvalidScope("This node's own miner reserves through its own Work route")
+
+    @staticmethod
+    def _proven_range(payload):
+        """The optional "proven_range" of a door request: a range the owner says holds its recent Gold."""
+        if "proven_range" not in payload:
+            return None
+        if not _range_text(payload["proven_range"]):
+            raise InvalidScope("Expected a range number as proven work")
+        return int(payload["proven_range"])
+
+    def offer(self, payload):
+        """POST /v1/self-reservation-offer: a free range for this owner to sign. Nothing is kept or signed."""
+        if (type(payload) is not dict or not {"owner", "head_hash", "done"} <= payload.keys()
+                or payload.keys() - {"owner", "head_hash", "done", "proven_range"} or not _hash(payload["head_hash"])
+                or type(payload["done"]) is not list or len(payload["done"]) > MAX_DONE_RANGES
+                or not all(_range_text(value) for value in payload["done"])):
+            raise InvalidScope("Expected an owner, an exact head and the ranges it already computed")
+        owner, proven_range = payload["owner"], self._proven_range(payload)
+        self._served_owner(owner)
+        door, store, (head, anchor, ranges) = self._door(payload["head_hash"])
+        now = int(door.clock())
+        offer = {"anchor": anchor, "time": now, "skew": SKEW}
+        held = store.held(owner, now, open_ranges=set(ranges))
+        if held is not None:
+            # The hour of a live ticket cannot be moved: the owner goes on with the piece it signed.
+            return {**offer, "range": str(held.range), "request": held.request, "held": held.wire()}
+        if (store.strangers(now, open_ranges=set(ranges)) >= door.strangers
+                and (proven_range is None or not door.proven(self.gateway, owner, proven_range, head))):
+            raise CoreObservationError("light_door_full")
+        number = store.draw(list(ranges), now, owner=owner, exclude={int(value) for value in payload["done"]})
+        if number is None:
+            raise CoreObservationError("issuer_work_window_unavailable")
+        return {**offer, "range": str(number), "request": lane_request(self.gateway.genesis, anchor, number)}
+
+    def deposit(self, payload):
+        """POST /v1/self-reservation: keep the reservation a Light Miner signed. Returns kept True, or
+        kept False with the refusal (self_reservations: forged, expired, backdated, ahead, taken, held, full)."""
+        if (type(payload) is not dict or not {"head_hash", "reservation"} <= payload.keys()
+                or payload.keys() - {"head_hash", "reservation", "proven_range"} or not _hash(payload["head_hash"])):
+            raise InvalidScope("Expected a signed reservation at an exact head")
+        wire = payload["reservation"]
+        try:
+            if type(wire) is not dict or wire.get("genesis") != self.gateway.genesis:
+                raise ValueError("A reservation of another chain")
+            piece = SelfReservation.from_wire(wire)
+        except (TypeError, ValueError) as error:
+            raise InvalidScope("Malformed self reservation") from error
+        proven_range = self._proven_range(payload)
+        self._served_owner(piece.owner)
+        door, store, (head, anchor, ranges) = self._door(payload["head_hash"])
+        if piece.request != lane_request(self.gateway.genesis, anchor, piece.range):
+            raise InvalidScope("The reservation names another plan or range")
+        now = int(door.clock())
+        result = {"time": now, "range": str(piece.range), "deadline": piece.deadline}
+        if piece.range not in ranges:
+            # Closed by a Gold, or our view lags: the miner asks for a new offer.
+            return {**result, "kept": False, "refusal": "closed"}
+        open_ranges = set(ranges)
+        verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers)
+        if verdict == FULL and proven_range is not None and door.proven(self.gateway, piece.owner, proven_range, head):
+            # Core is asked about proven work only when the quota would refuse the owner.
+            verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers, proven=True)
+        if verdict is True:
+            return {**result, "kept": True, "ticket_hour_left": max(0, piece.deadline - now)}
+        return {**result, "kept": False, "refusal": verdict}
+
     def reserve(self, now=None):
         """This node's own live reservation (the same piece and hour until E)."""
         observed = self.window()
@@ -70,7 +205,6 @@ class SelfReservationService:
         genesis = self.gateway.genesis
         return self.gateway.ticket_assignments.accept_self(
             genesis, list(ranges), lambda number: lane_request(genesis, anchor, number), now)
-
 
     def ticket(self, now=None):
         """This node's reservation resolved by Core as a Work range (pgnpreviewticketlane), at the head the

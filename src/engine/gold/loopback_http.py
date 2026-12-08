@@ -42,7 +42,9 @@ POST_OPERATIONS = {"/v1/reconcile": "reconcile", "/v1/prepare": "prepare", "/v1/
                    "/v1/ticket-atlas-scope": "ticket_atlas", "/v1/network-history": "network_history",
                    "/v1/audit-payment-votes": "audit_payment_votes",
                    "/v1/open-audit-work": "open_audit_work", "/v1/open-audit-open": "open_audit_open",
-                   "/v1/open-audit-answer": "open_audit_answer"}
+                   "/v1/open-audit-answer": "open_audit_answer",
+                   "/v1/self-reservation-offer": "self_reservation_offer",
+                   "/v1/self-reservation": "self_reservation"}
 GET_OPERATIONS = {"/v1/status": "status", "/v1/ticket-atlas": "ticket_atlas",
                   "/v1/network-metrics": "network_metrics", "/v1/audit-backlog": "audit_backlog",
                   "/v1/work-peers": "work_peers"}
@@ -51,6 +53,51 @@ ROUTES = {**dict.fromkeys(GET_OPERATIONS, "GET"), **dict.fromkeys(POST_OPERATION
 # these gateway methods instead (gold_gateway_server.owned_compact_audit_take/_reply).
 OWNED_POST_OPERATIONS = {"/v1/compact-audit-take": "owned_compact_audit_take",
                          "/v1/compact-audit-reply": "owned_compact_audit_reply"}
+# Answered only by a full node that serves Light Miners (gateway.light_door, off by default).
+# Never offered to Work peers (native_work_transport.WORK_ROUTES): a Light Miner comes over HTTPS.
+LIGHT_DOOR_OPERATIONS = frozenset({"/v1/self-reservation-offer", "/v1/self-reservation"})
+# Everything a door's public listener answers (gold_gateway_server.LightDoorServer). The relay in front
+# of it only passes bytes on: this table, not the relay, decides what a stranger on the Internet reaches.
+# Left out on purpose: /v1/owned-work-reserve and /v1/work-peers (the node's own miner), the replica,
+# plan approval, social, payment vote and legacy routes.
+LIGHT_DOOR_PUBLIC_ROUTES = frozenset({
+    "/v1/status", "/v1/network-metrics", "/v1/audit-backlog", "/v1/ticket-atlas",
+    "/v1/self-reservation-offer", "/v1/self-reservation",
+    "/v1/planned-work", "/v1/planned-report", "/v1/planned-gold-work", "/v1/planned-gold-submit",
+    "/v1/planned-gold-batch", "/v1/planned-gold-inclusion",
+    "/v1/compact-receipts-collect", "/v1/compact-receipts-stage", "/v1/rosette-claims",
+    "/v1/compact-audit-offer", "/v1/compact-audit-take", "/v1/compact-audit-reply",
+    "/v1/open-audit-work", "/v1/open-audit-open", "/v1/open-audit-answer",
+    "/v1/wallet-coin", "/v1/wallet-submit", "/v1/wallet-activity", "/v1/wallet-fee",
+    "/v1/work-view", "/v1/audit-activity"})
+assert LIGHT_DOOR_PUBLIC_ROUTES <= ROUTES.keys() and LIGHT_DOOR_OPERATIONS <= LIGHT_DOOR_PUBLIC_ROUTES
+# No request of this protocol nests deeper than a few levels. The parser's own limit depends on the
+# Python version (3.14 reads thousands of levels), so the bound is stated here.
+MAX_JSON_DEPTH = 32
+
+
+def json_too_deep(raw):
+    """True when the JSON text opens more than MAX_JSON_DEPTH arrays or objects inside one another."""
+    if raw.count(b"[") + raw.count(b"{") <= MAX_JSON_DEPTH:
+        return False
+    depth, in_string, escaped = 0, False, False
+    for byte in raw:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif byte == 0x5C:
+                escaped = True
+            elif byte == 0x22:
+                in_string = False
+        elif byte == 0x22:
+            in_string = True
+        elif byte in (0x5B, 0x7B):
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                return True
+        elif byte in (0x5D, 0x7D):
+            depth -= 1
+    return False
 
 
 def _distinct_object(pairs):
@@ -142,19 +189,27 @@ class _Handler(BaseHTTPRequestHandler):
     def send_error(self, code, message=None, explain=None):
         self._error(code, "invalid_http_request")
 
+    def _local_client(self):
+        """The node's own miner: a loopback client of the node's own listener. Behind a door's relay every
+        stranger also arrives from 127.0.0.1, so a public listener never treats anyone as local."""
+        return self.client_address[0] == "127.0.0.1" and not getattr(self.server, "public_door", False)
+
     def _route(self):
         target = self.requestline.split()
         if len(target) != 3 or self.headers.defects:
             self._error(HTTPStatus.BAD_REQUEST, "invalid_http_request")
             return
         method, path, version = target
-        if path not in ROUTES:
+        if path not in ROUTES or path not in getattr(self.server, "public_routes", ROUTES):
             self._error(HTTPStatus.NOT_FOUND, "unknown_route")
             return
         if method != ROUTES[path]:
             self._error(HTTPStatus.METHOD_NOT_ALLOWED, "wrong_method", ROUTES[path])
             return
-        if path == "/v1/owned-work-reserve" and self.client_address[0] != "127.0.0.1":
+        if path == "/v1/owned-work-reserve" and not self._local_client():
+            self._error(HTTPStatus.NOT_FOUND, "capability_unavailable")
+            return
+        if path in LIGHT_DOOR_OPERATIONS and getattr(self.server.gateway, "light_door", None) is None:
             self._error(HTTPStatus.NOT_FOUND, "capability_unavailable")
             return
         expected_host = getattr(self.server, "expected_host", f"127.0.0.1:{self.server.server_port}")
@@ -199,7 +254,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._get(path)
 
     def _get(self, path):
-        if path == "/v1/work-peers" and self.client_address[0] != "127.0.0.1":
+        if path == "/v1/work-peers" and not self._local_client():
             self._error(HTTPStatus.NOT_FOUND, "capability_unavailable")
             return
         operation = getattr(self.server.gateway, GET_OPERATIONS[path], None)
@@ -238,13 +293,15 @@ class _Handler(BaseHTTPRequestHandler):
             self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "json_required")
             return
         try:
+            if json_too_deep(raw):
+                raise ValueError("JSON nested too deep")
             payload = json.loads(raw.decode("utf-8"), object_pairs_hook=_distinct_object,
                                  parse_constant=_reject_constant)
         except (ValueError, RecursionError):
             self._error(HTTPStatus.BAD_REQUEST, "invalid_json")
             return
         operation = getattr(self.server.gateway, POST_OPERATIONS[path], None)
-        if (self.client_address[0] == "127.0.0.1" and getattr(self.server.gateway, "application_owned_work", False)
+        if (self._local_client() and getattr(self.server.gateway, "application_owned_work", False)
                 and path in OWNED_POST_OPERATIONS):
             operation = getattr(self.server.gateway, OWNED_POST_OPERATIONS[path], operation)
         if operation is None:
