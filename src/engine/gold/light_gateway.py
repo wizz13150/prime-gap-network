@@ -8,11 +8,6 @@ from horizon_core_rpc import CoreRpcError
 
 
 MAX_REQUEST_IDS = 8
-SUPPORTED_CORE_READS = frozenset({
-    "getblock", "getblockhash", "getblockchaininfo", "validateaddress",
-    "getpgnworkdutystatus", "getpgnworkview", "getpgnticketrequest",
-    "getpgnauditevent", "getpgnscientificwork", "getpgnreportcommit",
-})
 HASH = re.compile(r"[0-9a-f]{64}")
 ADDRESS = re.compile(r"[A-Za-z0-9]{1,128}")
 SCRIPT = re.compile(r"(?:[0-9a-f]{2}){1,520}")
