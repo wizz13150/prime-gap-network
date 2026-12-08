@@ -68,7 +68,7 @@ inline NativeMainParameterDefinition BuildPgnTestnetDefinition(){
         {0,*public_plan},
         {0,CScript{}<<OP_RETURN<<Bytes{rewards_tag.begin(),rewards_tag.end()}<<rewards}};
     coinbase.vout.emplace_back(0,*audits);
-    CBlock genesis;genesis.nVersion=4;genesis.nTime=1796443977;
+    CBlock genesis;genesis.nVersion=4;genesis.nTime=1796756400;
     genesis.nBits=bootstrap_bits;genesis.nNonce=NativeBootstrapNonce(0);
     genesis.vtx={MakeTransactionRef(coinbase)};genesis.hashMerkleRoot=BlockMerkleRoot(genesis);
     const auto target=*CanonicalBootstrapHashTarget(bootstrap_bits);
