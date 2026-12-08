@@ -244,6 +244,17 @@ class RelayOpenAuditsTest(unittest.TestCase):
         self.assertEqual(opening.verify(self.data), STALE)
         self.assertEqual(opening.pieces(), [])
 
+    def test_signed_dissents_stay_bounded(self):
+        """Hostile-peer audit M2: any key may sign a dissent, so the table is bounded per Gold."""
+        service, opening, answer, _ = node(self.core, CHALLENGER)
+        opening.deliver(self.data)
+        for index in range(relay_open_audits.MAX_AUTHORS + 5):
+            actor = "0014" + "%040x" % (0x7700 + index)
+            wrong = [[c + 1 for c in self.answers(actor)[0]["counts"]], self.answers(actor)[1]["counts"]]
+            self.assertEqual(answer.verify(AnswerKind.encode(CHAIN, self.opening, actor, self.answers(actor, counts=wrong))),
+                             STALE, "still kept aside, never a strike")
+        self.assertEqual(sum(1 for key in service.dissent if key[0] == REQUEST), relay_open_audits.MAX_AUTHORS)
+
     def test_answers_need_opening_draw_and_committed_counts(self):
         service, opening, answer, _ = node(self.core, CHALLENGER)
         good = AnswerKind.encode(CHAIN, self.opening, AUDITOR, self.answers(AUDITOR))

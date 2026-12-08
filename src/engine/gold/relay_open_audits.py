@@ -55,6 +55,7 @@ MAX_OPEN_AUDITS = 256        # claimed Golds followed at once (openings held)
 MAX_AUTHORS = 16             # answers kept per Gold: the draw's ceiling
 MAX_RECEIPT_HEX = 32768
 MAX_SETTLED = 4096           # settled requests remembered by one node
+MAX_DISSENT = MAX_OPEN_AUDITS * MAX_AUTHORS  # neighbours' signed dissents remembered (hostile-peer audit, M2)
 MAX_MINER_JOBS = 4           # drawn audits handed to the light miner per request
 MAX_MINER_REPORTS = 8        # retained reports the light miner asks about per request
 NOT_YET = ("The early audit anchor is outside the accepted chain", "The accepted tip changed")
@@ -712,8 +713,15 @@ class AnswerKind:
         if counts[0] + counts[1] != committed:
             # A signed dissent: the author counted otherwise. It cannot enter a receipt (Core checks the
             # committed counts) and contesting is not coded (option C): kept aside, never relayed, no strike.
-            service.dissent[(request, actor)] = counts[0] + counts[1]
-            service.stats["dissent"] += 1
+            # Any key may sign one, before the draw is checked: bounded per Gold and in total, and
+            # never at the cost of this node's own dissent, which stops it answering twice.
+            with service._lock:
+                if sum(1 for key in service.dissent if key[0] == request) < MAX_AUTHORS:
+                    service.dissent[(request, actor)] = counts[0] + counts[1]
+                    service.stats["dissent"] += 1
+                    excess = len(service.dissent) - MAX_DISSENT
+                    for key in [key for key in service.dissent if key[1] != service.me][:max(0, excess)]:
+                        del service.dissent[key]
             return STALE
         try:
             drawn = service.draw(opening.report.range_number, actor)
