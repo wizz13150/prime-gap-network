@@ -1,0 +1,241 @@
+"""Wire the neighbour relay (work_relay) into the engine, beside the gateway path.
+
+Plan 81, section 16. The engine keeps one reader per direction of the Core's
+Work transport:
+  offers   _poll_native_work (gold_gateway_server) stays the only reader; a relay
+           frame is answered there at once with NeighbourRelay.offer (an ack or
+           an in-memory read: no executor, no gateway slot).
+  replies  the ReplyRouter (native_work_transport) is the only reader; the relay
+           registers each own exchange with it before sending, and its replies
+           come back here through a queue, so a slow verification never delays
+           the engine's own replies.
+The relay uses at most 2 of the Core's 4 exchanges per neighbour and 16 of its
+32 per direction: the engine's requests always find a free slot.
+
+Only one kind of piece travels for now: "ticket", a signed active Work grant
+(active_frontier.Grant), the same object the gateway path pulls from each
+neighbour every 2 s. A received ticket goes where a pulled one goes today:
+NativeActiveWork.receive. Every active ticket this node holds (issued here or
+received by either path) is published into the relay.
+"""
+
+from dataclasses import asdict
+import json
+import queue
+from struct import unpack_from
+import threading
+from time import monotonic
+
+from active_frontier import from_wire
+from work_relay import EXCHANGE_LIFETIME, STALE, WorkRelay
+
+
+TICKET = "ticket"
+RELAY_SLOTS_PER_PEER = 2   # of the Core's 4 exchanges per neighbour
+RELAY_SLOTS_TOTAL = 16     # of the Core's 32 exchanges per direction
+PUBLISH_EVERY = 2.0        # seconds between sweeps of the local active tickets
+_DRAIN = 64                # replies handled per turn before maintenance
+
+
+def encode_ticket(scope, grant):
+    """Canonical bytes of one signed ticket: the same ticket gives the same piece id everywhere."""
+    return json.dumps({"genesis": scope.genesis, "epoch": scope.epoch, "grant": asdict(grant)},
+                      sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+
+
+def decode_ticket(data):
+    """(genesis, epoch, Grant) of a ticket piece; ValueError when malformed."""
+    try:
+        item = json.loads(bytes(data).decode("ascii"))
+    except (UnicodeError, RecursionError) as error:
+        raise ValueError("Malformed ticket piece") from error
+    if type(item) is not dict or item.keys() != {"genesis", "epoch", "grant"}:
+        raise ValueError("Malformed ticket piece")
+    genesis, epoch = item["genesis"], item["epoch"]
+    if type(genesis) is not str or type(epoch) is not str:
+        raise ValueError("Malformed ticket scope")
+    grant = from_wire(item["grant"])
+    if bytes(data) != json.dumps(item, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii"):
+        raise ValueError("Ticket piece is not canonical")
+    return genesis, epoch, grant
+
+
+def judge_ticket(active, data):
+    """The relay verdict on a ticket piece against the current NativeActiveWork.
+
+    True     valid and active on this node's branch.
+    False    malformed, foreign chain, unrelated proof, bad signature, or a lie about
+             its issuance time: its sender gets a strike.
+    STALE    correctly signed, but its hour is over: refused without a strike.
+    None     cannot judge now: another Work epoch, or it was issued on a block this
+             node has not received (or after this node's head): checked again later.
+    The checks are those of Frontier._validate, the gateway path's validation.
+    """
+    try:
+        genesis, epoch, grant = decode_ticket(data)
+    except (ValueError, TypeError, KeyError):
+        return False
+    scope, frontier = active.scope, active.frontier
+    if genesis != scope.genesis:
+        return False
+    if epoch != scope.epoch:
+        return None
+    proof = bytes.fromhex(grant.proof)
+    if (proof[-40:-8][::-1].hex() != epoch or unpack_from("<Q", proof[-8:])[0] != grant.ordinal
+            or not frontier.owns(grant.issuer, grant.ordinal)):
+        return False
+    if not frontier.verify_signature(grant.issuer, grant.challenge(scope), grant.signature):
+        return False
+    if grant.deadline <= scope.mtp:
+        return STALE
+    if grant.mtp > scope.mtp:
+        return None
+    branch = frontier.branch_mtp(scope, grant.head)
+    if branch is None:
+        return None
+    if branch != grant.mtp:
+        return False
+    return True if frontier.verify_native(scope, grant) else False
+
+
+class RoutedTransport:
+    """The relay's transport: own replies through the router, offers through the engine reader."""
+
+    def __init__(self, rpc, router, deliver):
+        self.rpc, self.router, self.deliver = rpc, router, deliver
+
+    def peers(self):
+        ids = self.rpc.call("getpgnworkpeers", [])
+        return [peer for peer in ids if type(peer) is int and peer >= 0] if type(ids) is list else []
+
+    def send(self, peer, xid, reply, payload):
+        if reply:
+            return self.rpc.call("pgnworksend", [peer, xid, True, payload]) is True
+        self.router.expect(peer, xid, self.deliver, lifetime=EXCHANGE_LIFETIME + 1.0)
+        sent = False
+        try:
+            sent = self.rpc.call("pgnworksend", [peer, xid, False, payload]) is True
+        finally:
+            if not sent:
+                self.router.forget(peer, xid)
+        return sent
+
+    def poll(self, reply, wait_ms, peer=None, id=None):
+        return None  # never read here: the engine reader and the router own both directions
+
+
+class NeighbourRelay:
+    """The relay for one engine: verify and deliver tickets, publish local ones, drive the exchanges.
+
+    current_active() returns the NativeActiveWork of the accepted head, or None
+    when this node has no signed Work frontier (it may raise: counted as None)."""
+
+    def __init__(self, rpc, router, current_active, *, relay_options=None):
+        self.current_active = current_active
+        self.inbox = queue.SimpleQueue()
+        self.transport = RoutedTransport(rpc, router, self.inbox.put)
+        options = dict(max_per_peer=RELAY_SLOTS_PER_PEER, max_in_flight=RELAY_SLOTS_TOTAL)
+        options.update(relay_options or {})
+        self.relay = WorkRelay(self.transport, self.verify, on_piece=self.on_piece, **options)
+        self.stats = dict.fromkeys(("offers", "replies", "tickets_in", "ticket_refused", "tickets_held", "errors"), 0)
+        self._stop = threading.Event()
+        self._thread = None
+        self._next_publish = 0.0
+
+    # ------------------------------------------------------------ relay callbacks
+    def _active(self):
+        try:
+            return self.current_active()
+        except Exception:
+            return None
+
+    def verify(self, kind, data):
+        if kind != TICKET:
+            return STALE  # a kind this version does not carry yet: never asked again, no strike
+        active = self._active()
+        if active is None:
+            return None
+        return judge_ticket(active, data)
+
+    def on_piece(self, hexid, kind, data):
+        if kind != TICKET:
+            return
+        try:
+            active = self.current_active()
+            if active is None:
+                raise ValueError("No signed Work frontier on this node")
+            _, _, grant = decode_ticket(data)
+            active.receive({"scope": asdict(active.scope), "grants": [asdict(grant)]})
+            self.stats["tickets_in"] += 1
+        except Exception:
+            # The head moved since the verdict, or the frontier refused it: the gateway pull still runs.
+            self.stats["ticket_refused"] += 1
+
+    # ------------------------------------------------------------ engine entry points
+    def offer(self, peer, identity, payload):
+        """Answer one relay offer at once (called in the engine's offer reader). Returns the reply text."""
+        self.stats["offers"] += 1
+        answer = self.relay.handle_offer(peer, identity, payload)
+        self.inbox.put(None)  # wake the driver: a new inv may want a get now
+        return answer
+
+    def publish_tickets(self):
+        """Publish every active ticket this node holds; the relay skips those it has already."""
+        active = self.current_active()
+        if active is None:
+            return 0
+        count = 0
+        for grant in active.frontier.observed(active.scope):
+            if self.relay.publish(TICKET, encode_ticket(active.scope, grant), flush=False) is not None:
+                count += 1
+        self.stats["tickets_held"] = count
+        return count
+
+    def step(self, wait=0.25):
+        """One driver turn: own replies, a periodic publish sweep, maintenance, sending."""
+        try:
+            message = self.inbox.get(timeout=wait) if wait > 0 else self.inbox.get_nowait()
+        except queue.Empty:
+            message = None
+        handled = 0
+        while True:
+            if message is not None:
+                handled += 1
+                self.stats["replies"] += 1
+                self.relay.handle_reply(message["peer"], message["id"], message["payload"])
+            if handled >= _DRAIN:
+                break
+            try:
+                message = self.inbox.get_nowait()
+            except queue.Empty:
+                break
+        now = monotonic()
+        if now >= self._next_publish:
+            self._next_publish = now + PUBLISH_EVERY
+            try:
+                self.publish_tickets()
+            except Exception:
+                self.stats["errors"] += 1
+        self.relay.maintain()
+        self.relay.flush()
+        return handled
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                self.step()
+            except Exception:
+                self.stats["errors"] += 1
+                self._stop.wait(.2)
+
+    def start(self):
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="gold-neighbour-relay", daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout=3.0):
+        self._stop.set()
+        self.inbox.put(None)
+        if self._thread is not None:
+            self._thread.join(timeout)
+            self._thread = None
