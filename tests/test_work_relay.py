@@ -542,6 +542,27 @@ class WorkRelayTests(unittest.TestCase):
         self.assertFalse(second._peers[1].strikes)
         self.assertEqual(sim.net.data_to[2, ids[0]], 1)
 
+    def test_stale_is_refused_without_a_strike(self):
+        # An expired ticket hour: refused like an invalid piece, never asked again,
+        # never relayed further, but the neighbour who sent it in good faith is not punished.
+        sim = Sim([1, 2, 3], line(3), verify_2=lambda kind, data: work_relay.STALE)
+        ids = sim.publish(1, 3)
+        for _ in range(200):
+            sim.tick()
+        second = sim.relays[2]
+        self.assertEqual(second.stats["stale"], 3)
+        self.assertEqual(second.stats["invalid"], 0)
+        self.assertFalse(second._peers[1].strikes)
+        self.assertFalse(second._pending)
+        for h in ids:
+            self.assertFalse(second.has(h))
+            self.assertFalse(sim.relays[3].has(h))
+            self.assertEqual(sim.net.data_to[2, h], 1, "a stale piece was requested again")
+        # A local stale piece is refused too, without counting as invalid.
+        self.assertIsNone(second.publish("audit", b"late" + b"\0" * 40))
+        self.assertEqual(second.stats["invalid"], 0)
+        self.assertEqual(second.stats["stale"], 4)
+
     def test_verify_exception_never_leaks_in_flight(self):
         calls = []
 

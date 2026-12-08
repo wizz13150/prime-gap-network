@@ -17,7 +17,8 @@ the identity, so a neighbour cannot make a valid piece fail as another kind
 and poison its hash. A received piece is checked by the caller-supplied
 verify(kind, bytes) before it is stored or announced. verify answers True
 (valid), False (invalid: the hash is never requested again and the sender gets
-a strike) or None (cannot judge now, e.g. it refers to a block not received
+a strike), STALE (valid once but out of time, e.g. an expired ticket hour:
+refused the same way, without a strike) or None (cannot judge now, e.g. it refers to a block not received
 yet: the piece is kept aside and checked again after 1, 2, 4 ... 32 s, then
 dropped quietly; no strike). An exception in verify counts as None.
 
@@ -73,6 +74,7 @@ INVALID_LIMIT = 8              # strikes within STRIKE_WINDOW after which a neig
 STRIKE_WINDOW = 3600.0         # seconds a strike is remembered
 RESEND_LIMIT = 3               # sends of one piece to one neighbour, at least one lifetime apart
 RETRY_DELAYS = (1, 2, 4, 8, 16, 32)  # seconds before checking again a piece verify could not judge
+STALE = "stale"               # verify answer: valid once, now out of time; refused without a strike
 _FRAME_SLACK = 96              # JSON envelope of a data reply
 _KIND = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
 _HEX = re.compile(r"(?:[0-9a-f]{64})+\Z")
@@ -183,7 +185,7 @@ class WorkRelay:
         self.stats = dict.fromkeys((
             "published", "received", "invalid", "duplicate", "unrequested", "bad_frame",
             "inv_frames", "inv_hashes", "get_frames", "get_hashes", "data_frames", "data_pieces",
-            "resent", "resend_refused", "not_yet", "dropped_pending", "verify_error",
+            "resent", "resend_refused", "not_yet", "stale", "dropped_pending", "verify_error",
             "full", "send_error", "expired", "dropped", "stray_reply", "peer_lost", "errors"), 0)
 
     # ---------------------------------------------------------------- queries
@@ -208,14 +210,29 @@ class WorkRelay:
 
     # ---------------------------------------------------------------- verdicts
     def _judge(self, kind, data):
-        """verify() as True, False or None (cannot judge now); an exception counts as None."""
+        """verify() as True, False, STALE or None (cannot judge now); an exception counts as None.
+
+        STALE: the piece was valid but its time is over (an expired ticket hour). It is
+        refused like False, but the neighbour who relayed it in good faith gets no strike."""
         try:
             verdict = self.verify(kind, data)
         except Exception:
             with self._lock:
                 self.stats["verify_error"] += 1
             return None
-        return None if verdict is None else bool(verdict)
+        if verdict is None or verdict is STALE or verdict == STALE:
+            return None if verdict is None else STALE
+        return bool(verdict)
+
+    def _refuse(self, h, verdict, source, now):
+        """A piece judged False or STALE: never asked again; only False strikes the sender."""
+        self._seen.add(h, _REJECTED)
+        if verdict is False:
+            self.stats["invalid"] += 1
+            if source is not None:
+                self._strike(source, now)
+        else:
+            self.stats["stale"] += 1
 
     def _strike(self, peer, now):
         state = self._peers.get(peer)
@@ -262,10 +279,8 @@ class WorkRelay:
                     else:
                         self.stats["received"] += 1
                         delivered.append((h, kind, data))
-                elif verdict is False:
-                    self._seen.add(h, _REJECTED)
-                    self.stats["invalid"] += 1
-                    self._strike(source, now)
+                elif verdict is False or verdict == STALE:
+                    self._refuse(h, verdict, source, now)
                 else:
                     self._hold(h, kind, data, source, tries + 1, now)
         self._deliver(delivered)
@@ -293,9 +308,8 @@ class WorkRelay:
         with self._lock:
             if h in self._store:
                 return h.hex()
-            if verdict is False:
-                self._seen.add(h, _REJECTED)
-                self.stats["invalid"] += 1
+            if verdict is False or verdict == STALE:
+                self._refuse(h, verdict, None, self.clock())
                 return None
             if verdict is None:
                 if h not in self._pending:
@@ -605,10 +619,8 @@ class WorkRelay:
                     self._accept(h, piece_kind, data, source=peer)
                     self.stats["received"] += 1
                     delivered.append((h, piece_kind, data))
-                elif verdict is False:
-                    self._seen.add(h, _REJECTED)
-                    self.stats["invalid"] += 1
-                    self._strike(peer, now)
+                elif verdict is False or verdict == STALE:
+                    self._refuse(h, verdict, peer, now)
                 else:
                     self._hold(h, piece_kind, data, peer, 0, now)
             state = self._peers.get(peer)
