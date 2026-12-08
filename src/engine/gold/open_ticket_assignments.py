@@ -11,6 +11,7 @@ import sqlite3
 from struct import pack
 from time import time
 
+from active_frontier import WIDTH as ACTIVE_FRONTIER_WIDTH
 from compact_audit_relay import AUDIT_LEASE_SECONDS
 from early_gold_challenges import add_audit_relaunch
 from epoch_issuance import EpochIssuance
@@ -762,7 +763,7 @@ class OpenTicketAssignments:
     @lru_cache(maxsize=3)
     def active_epoch(self, gateway, head, epoch):
         if (not self.signed_active_frontier or epoch is None or epoch.end_range_68 is None
-                or epoch.width != 100):
+                or epoch.width != ACTIVE_FRONTIER_WIDTH):
             return None
         if self.epoch_store(epoch) is None or not self.branch_availability:
             raise CoreObservationError("The exact signed Work frontier is unavailable")
