@@ -45,6 +45,19 @@ inline HorizonRoleSelection readHorizonRole(bool enabled, const QString& path,
         .arg(horizonRoleLabel(defaultWhenEnabled))};
 }
 
+// Plan 81: on an issuer-free chain a node reserves tickets only for its own miner, and a Light Miner
+// without its own full node has nobody to ask yet. Until that mode exists, such a chain runs as a
+// Full Node: it is the default, and a saved Light Miner choice (from an older chain) is not kept.
+inline constexpr const char* issuerFreeLightUnavailable =
+    "A Light Miner alone cannot receive tickets on this testnet yet: Horizon runs as a Full Node.";
+
+inline HorizonRoleSelection readStartupRole(bool goldOnlyTestnet, bool issuerFree, const QString& path) {
+    const auto selection = readHorizonRole(goldOnlyTestnet, path,
+        issuerFree || !goldOnlyTestnet ? HorizonRole::FullNode : HorizonRole::LightMiner);
+    if (!issuerFree || selection.role == HorizonRole::FullNode) return selection;
+    return {HorizonRole::FullNode, QString::fromLatin1(issuerFreeLightUnavailable)};
+}
+
 inline bool saveHorizonRole(const QString& path, HorizonRole role) {
     const QFileInfo info(path);
     if (info.isSymLink() || !QDir().mkpath(info.absolutePath())) return false;

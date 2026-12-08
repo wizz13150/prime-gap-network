@@ -538,8 +538,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // Testers' flight recorder. It must outlive the window it observes.
  pgn::app::HorizonDiagnostics flightRecorder(pgn::app::mutableDataRoot(root),testnetMode);
  const auto rolePath=pgn::app::horizonRoleFile(pgn::app::mutableDataRoot(root));
- const auto startupRole=pgn::app::readHorizonRole(goldOnlyTestnet,rolePath,
-     goldOnlyTestnet?pgn::app::HorizonRole::LightMiner:pgn::app::HorizonRole::FullNode);
+ const bool issuerFreeChain=goldOnlyTestnet&&pgn::app::issuerFreeGenesis(installedGenesis);
+ const auto startupRole=pgn::app::readStartupRole(goldOnlyTestnet,issuerFreeChain,rolePath);
  const bool useLocalCore=pgn::app::horizonRoleUsesLocalCore(startupRole.role);
  const auto roleTransition=std::make_shared<pgn::app::HorizonRoleTransition>(startupRole.role,rolePath);
  QLabel* roleNotice=nullptr;
@@ -956,7 +956,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        }
        QTimer::singleShot(0,&window,closeOwned);
        return true;
-      },roleNotice,top));
+      },roleNotice,top,issuerFreeChain?QString::fromLatin1(pgn::app::issuerFreeLightUnavailable):QString{}));
   // A Light Miner's full node is the one Horizon reads; its waits are measured like the miner's own.
   if(lightStatus)lightStatus->onExchange=[roleSelector](const pgn::ui::GatewayExchange& exchange){
    if(roleSelector)roleSelector->recordGatewayExchange(exchange);

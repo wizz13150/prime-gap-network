@@ -115,6 +115,25 @@ void transition(const QTemporaryDir& dir)
     need(failing.pending(7), "the switch stays pending after a failed write");
 }
 
+void issuerFree(const QTemporaryDir& dir)
+{
+    using pgn::app::HorizonRole;
+    const auto path = QDir(dir.path()).filePath("issuer-free/startup-role.v1");
+    need(QDir().mkpath(QFileInfo(path).absolutePath()), "folder");
+    // A fresh Horizon on the issuer-free chain starts as a Full Node, without a warning.
+    auto fresh = pgn::app::readStartupRole(true, true, path);
+    need(fresh.role == HorizonRole::FullNode && fresh.warning.isEmpty(), "issuer-free default is Full Node");
+    // A Light Miner choice saved earlier is not kept there, and the user is told why.
+    need(pgn::app::saveHorizonRole(path, HorizonRole::LightMiner), "save light");
+    auto saved = pgn::app::readStartupRole(true, true, path);
+    need(saved.role == HorizonRole::FullNode && !saved.warning.isEmpty(), "saved Light Miner runs as Full Node");
+    // Chains with an issuer keep their behaviour exactly.
+    need(pgn::app::readStartupRole(true, false, path).role == HorizonRole::LightMiner, "issuer chain keeps the saved mode");
+    QFile::remove(path);
+    need(pgn::app::readStartupRole(true, false, path).role == HorizonRole::LightMiner, "issuer chain default unchanged");
+    need(pgn::app::readStartupRole(false, false, path).role == HorizonRole::FullNode, "outside the Gold testnet: Full Node");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -126,6 +145,7 @@ int main(int argc, char** argv)
         reading(dir);
         saving(dir);
         transition(dir);
+        issuerFree(dir);
     } catch (const std::exception& error) {
         std::cerr << "FAIL after " << checks << " checks: " << error.what() << "\n";
         return 1;
