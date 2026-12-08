@@ -376,201 +376,14 @@ class CompactAuditRelay:
         is_eligible = getattr(self.gateway, "native_owned_audit_eligibility", None)
         return job.get("early") is True and is_eligible is not None and is_eligible(head, inclusion, actor) is True
 
-    def take(self, payload, *, native_owned_only=False):
-        if type(payload) is dict and payload.get("paired") is True:
-            return self._take_paired(payload, native_owned_only=native_owned_only)
-        return self._take_legacy(payload, native_owned_only=native_owned_only)
+    @staticmethod
+    def _take_request(payload):
+        """Validate a signed take and return (batch, paired, worker, local_slots).
 
-    def _take_legacy(self, payload, *, native_owned_only=False):
-        fields = {"head_hash","actor","signature"}
-        batch = type(payload) is dict and "limit" in payload
-        keys = payload.keys() if type(payload) is dict else set()
-        if (type(payload) is not dict or not fields <= keys or keys - fields - ({"limit","local","worker"} if batch else set())
-                or not _hash(payload["head_hash"]) or type(payload["actor"]) is not str
-                or not SCRIPT.fullmatch(payload["actor"]) or ("worker" in payload and not _hash(payload["worker"])) or (batch and
-                    (type(payload["limit"]) is not int or not 1 <= payload["limit"] <= AUDIT_SLOTS_PER_TICKET))):
-            raise InvalidScope("Expected a signed compact audit lookup")
-        worker = payload.get("worker","")
-        local = payload.get("local",[])
-        if type(local) is not list or len(local) > 2 * MAX_PENDING_REPORTS:
-            raise InvalidScope("Expected distinct compact audit slots")
-        local_slots = {}
-        for item in local:
-            if worker:
-                job = item
-                if (type(job) is not dict or job.keys() != {"request_id","slot","report_block","seed_block","start","end","early"}
-                        or any(not _hash(job[key]) for key in ("request_id","report_block","seed_block"))
-                        or type(job["early"]) is not bool
-                        or any(type(job[key]) is not str or len(job[key]) > 29 or not DECIMAL.fullmatch(job[key])
-                               for key in ("start","end")) or int(job["start"]) >= int(job["end"])):
-                    raise InvalidScope("Expected an exact retained compact audit slot")
-                request,slot = job["request_id"],job["slot"]
-            else:
-                if type(item) is not list or len(item) != 2 or not _hash(item[0]):
-                    raise InvalidScope("Expected a compact audit slot")
-                request,slot = item
-                job = None
-            if type(slot) is not int or slot not in (0,1) or (request,slot) in local_slots:
-                raise InvalidScope("Expected distinct compact audit slots")
-            local_slots[(request,slot)] = job
-        g = self.gateway
-        head = g._ready_head(payload["head_hash"],"compact audit lookup")
-        actor = payload["actor"]
-        lookup = {"actor":actor}
-        if batch:
-            lookup["limit"] = payload["limit"]
-        for name in ("local","worker"):
-            if name in payload:
-                lookup[name] = payload[name]
-        self._verify(actor,head["head_hash"],"take",lookup,payload["signature"])
-        if native_owned_only:
-            local_slots.clear()
-        now = int(time())
-        local_retries = {}
-        try:
-            with closing(sqlite3.connect(self.database)) as db:
-                if worker and local_slots:
-                    pending = db.execute("""SELECT request_id,report_block,seed_block,slots
-                        FROM compact_gold_local_audit_leases
-                        WHERE genesis=? AND actor=? AND worker=? AND expires_at>?""",
-                        (g.genesis,actor,worker,now))
-                    local_retries = {(request,report,seed):slots for request,report,seed,slots in pending}
-                # Look up each eligible group through its own index. A poll
-                # with no assignments should not scan other miners' slots.
-                slots = db.execute("""WITH eligible AS (
-                    SELECT s.rowid AS slot_order, s.id, s.job, s.owner_signature,
-                           l.actor, l.lease, l.expires_at
-                    FROM compact_gold_audit_slots s LEFT JOIN compact_gold_audit_leases l USING(genesis,id)
-                    WHERE s.genesis=:chain AND s.auditor=:actor AND s.answer IS NULL AND l.lease IS NULL
-                          AND COALESCE(json_extract(CAST(s.job AS TEXT),'$.open'),0)<>1
-                    UNION ALL
-                    SELECT s.rowid, s.id, s.job, s.owner_signature, l.actor, l.lease, l.expires_at
-                    FROM compact_gold_audit_slots s LEFT JOIN compact_gold_audit_leases l USING(genesis,id)
-                    WHERE s.genesis=:chain AND s.answer IS NULL AND l.lease IS NULL
-                          AND json_extract(CAST(s.job AS TEXT),'$.open')=1
-                    UNION ALL
-                    SELECT s.rowid, s.id, s.job, s.owner_signature, l.actor, l.lease, l.expires_at
-                    FROM compact_gold_audit_leases l JOIN compact_gold_audit_slots s USING(genesis,id)
-                    WHERE l.genesis=:chain AND l.actor=:actor AND s.answer IS NULL
-                          AND (l.expires_at>:now OR l.reassign=0)
-                    UNION ALL
-                    SELECT s.rowid, s.id, s.job, s.owner_signature, l.actor, l.lease, l.expires_at
-                    FROM compact_gold_audit_leases l JOIN compact_gold_audit_slots s USING(genesis,id)
-                    WHERE l.genesis=:chain AND l.reassign=1 AND l.expires_at<=:now
-                          AND (:batch OR l.actor<>:actor)
-                          AND s.answer IS NULL
-                    ) SELECT e.id,e.job,e.owner_signature,e.actor,e.lease,e.expires_at,
-                        CASE WHEN w.lease IS NULL THEN '' ELSE w.worker END
-                    FROM eligible e LEFT JOIN compact_gold_audit_workers w
-                        ON w.genesis=:chain AND w.id=e.id AND w.lease=e.lease
-                    WHERE e.expires_at IS NULL OR e.expires_at<=:now
-                        OR (w.lease IS NULL AND :worker='')
-                        OR (w.lease IS NOT NULL AND (w.worker IS NULL OR w.worker=:worker))
-                    ORDER BY COALESCE(e.expires_at,9223372036854775807),e.slot_order""",
-                    {"chain":g.genesis,"actor":actor,"now":now,"batch":batch,"worker":worker}).fetchall()
-        except sqlite3.Error as error:
-            raise CoreObservationError("Compact audit queue unavailable") from error
-        candidates = ((job["request_id"],job["slot"],row,job) for row in slots for job in (json.loads(row[1]),))
-        if batch:
-            # Reuse active leases, then use the first beta's queue order:
-            # existing relay offers first, retained local reports second.
-            retained = ((request,slot,None,job) for (request,slot),job in local_slots.items())
-            candidates = [*candidates,*retained]
-
-            def fresh(item):
-                request, slot, row, job = item
-                if row is not None:
-                    return not (worker and row[3] == actor and row[5] > now and row[6] == worker)
-                scope = request,job["report_block"],job["seed_block"]
-                return not (worker and local_retries.get(scope,0) & (1 << slot))
-
-            candidates.sort(key=fresh)
-        assignments = []
-        local_choices = []
-        chosen_slots, local_requests, remote_requests = set(), set(), set()
-        envelope = {"schema":"PGN_LIGHT_COMPACT_AUDIT_V1",**head}
-        replacement_allowed = None
-        owner_policy_read = False
-        owner_activation_height = None
-
-        def may_recheck(inclusion,job):
-            nonlocal owner_policy_read, owner_activation_height
-            if not owner_policy_read:
-                owner_activation_height = self._self_recheck_activation(head)
-                owner_policy_read = True
-            return (owner_activation_height is not None
-                    and owner_activation_height<=(self._early_audit_height(inclusion) if job.get("early") else inclusion["height"] + 1))
-
-        for request_id,slot,row,job in candidates:
-            if batch and len(assignments) + len(local_choices) == payload["limit"]:
-                break
-            slot_key = request_id,slot
-            if slot_key in chosen_slots:
-                continue
-            if row is None:
-                if request_id not in remote_requests:
-                    choice = [request_id,slot]
-                    if worker:
-                        inclusion = self._inclusion(head,job)
-                        if inclusion is None or inclusion["owner"] != actor or not may_recheck(inclusion,job):
-                            continue
-                        self._canonical_work(head,inclusion,job)
-                        try:
-                            deadline = self._claim_local(actor,worker,job)
-                            if deadline is None:
-                                continue
-                        except sqlite3.Error as error:
-                            raise CoreObservationError("Local compact audit lease unavailable") from error
-                        choice.append(deadline)
-                    local_choices.append(choice)
-                    local_requests.add(request_id)
-                    chosen_slots.add(slot_key)
-                continue
-            if request_id in local_requests:
-                continue
-            identity,_,owner_signature,assigned,lease,deadline,holder = row
-            inclusion = self._inclusion(head,job)
-            if inclusion is None:
-                continue
-            if native_owned_only and not self._native_owned_offer_eligible(head, inclusion, job, actor):
-                continue
-            owner_recheck = False
-            redraw = batch and deadline is not None and deadline <= now and job.get("reassign") is True
-            if (assigned is None and job.get("open") is True) or (assigned is not None and (assigned!=actor or redraw)):
-                if actor == inclusion["owner"]:
-                    owner_recheck = may_recheck(inclusion,job)
-                    if not owner_recheck:
-                        continue
-                elif not native_owned_only:
-                    if replacement_allowed is None:
-                        replacement_allowed = self._may_replace(head,actor)
-                    if not replacement_allowed:
-                        continue
-            work = self._canonical_work(head,inclusion,job)
-            if job.get("early"):
-                inclusion = {key:value for key,value in inclusion.items() if key != "work"}
-            try:
-                claimed = self._claim(identity,actor,worker,inclusion["owner"],job,(assigned,lease,deadline,holder),
-                                      owner_recheck=owner_recheck,redraw=redraw)
-            except sqlite3.Error as error:
-                raise CoreObservationError("Compact audit lease unavailable") from error
-            if claimed is None:
-                continue
-            assignment = dict(
-                id=identity,job=job,inclusion=inclusion,owner_signature=owner_signature,work=work,
-                auditor=actor,lease=claimed[0],expires_at=claimed[1])
-            if not batch:
-                return dict(envelope,assignment=assignment)
-            assignments.append(assignment)
-            remote_requests.add(request_id)
-            chosen_slots.add(slot_key)
-        if not batch:
-            return dict(envelope,assignment=None)
-        if worker:
-            envelope["worker"] = worker
-        return dict(envelope,assignments=assignments,local=local_choices)
-
-    def _take_paired(self, payload, *, native_owned_only=False):
+        Every take is a batch (`limit`, `local`, `worker`, and `paired` with a worker) or, from the
+        oldest miners, a single lookup with none of those fields. `local_slots` maps each retained
+        (request, slot) to its exact job when a worker is named, else to None.
+        """
         fields = {"head_hash","actor","signature"}
         batch = type(payload) is dict and "limit" in payload
         keys = payload.keys() if type(payload) is dict else set()
@@ -604,6 +417,16 @@ class CompactAuditRelay:
             if type(slot) is not int or slot not in (0,1) or (request,slot) in local_slots:
                 raise InvalidScope("Expected distinct compact audit slots")
             local_slots[(request,slot)] = job
+        return batch, paired, worker, local_slots
+
+    def take(self, payload, *, native_owned_only=False):
+        """Grant audits to a signed actor: relay offers as leases, retained own reports as local leases.
+
+        Paired and unpaired takes go through the same eligibility rules (early roster, owner rechecks,
+        repeated auditors, replacement after expiry). `paired` only changes the shape of the answer:
+        both slots of one report first, then at most one catch-up audit, and `paired_batch` in the reply.
+        """
+        batch, paired, worker, local_slots = self._take_request(payload)
         g = self.gateway
         head = g._ready_head(payload["head_hash"],"compact audit lookup")
         actor = payload["actor"]
@@ -681,8 +504,10 @@ class CompactAuditRelay:
             return (request,job["report_block"],job["seed_block"]) if job is not None else (request,None,None)
 
         if batch:
-            # Both sources use the same report/slot ranking, stable on retry.
-            # An existing relay offer takes precedence only for the same slot.
+            # A lease this worker already holds comes first, so a retry gets the same answer.
+            # Paired takes then rank relay offers and retained reports together by a per-actor
+            # draw, stable on retry. Unpaired takes keep the queue order their miners expect:
+            # relay offers by expiry and age, then retained local reports.
             candidates = [*candidates, *((request,slot,None,job) for (request,slot),job in local_slots.items())]
             def rank(item):
                 request,slot,row,job = item
@@ -692,6 +517,8 @@ class CompactAuditRelay:
                     resumed = local_retries.get((request,job["report_block"],job["seed_block"]),0) & (1 << slot)
                 else:
                     resumed = False
+                if not paired:
+                    return (not resumed,)
                 return not resumed, audit_draw_key(head["head_hash"],actor,request,slot)
             candidates.sort(key=rank)
         assignments = []
