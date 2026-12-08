@@ -20,6 +20,7 @@ from hashlib import sha256
 import re
 from secrets import SystemRandom, token_hex
 import sqlite3
+import struct
 from time import time
 
 from gold_chain_rules import rules_for
@@ -38,6 +39,11 @@ _SCRIPT = re.compile(r"(?:[0-9a-f]{2}){1,10000}\Z")
 def self_reservation_identity(genesis):
     """Bound to the genesis only: valid on every branch, never on another chain."""
     return _tagged_hash("PGN/GOLD/SELF-RESERVATION/1", _id(genesis))
+
+
+def lane_request(genesis, anchor, range_number):
+    """Core VerifiedTicketLanes::RequestIdentity: the request id of a range under a plan anchor."""
+    return _tagged_hash("PGN/TICKET-LANE-REQUEST/1", _id(genesis) + _id(anchor) + struct.pack("<Q", range_number))
 
 
 def reservation_challenge(genesis, request, range_number, owner, generation, deadline):
@@ -142,8 +148,11 @@ class SelfReservations:
         with closing(sqlite3.connect(self.path)) as db:
             return self._winners(self._rows(db, now))
 
-    def receive(self, piece, now=None):
-        """True: kept and to relay. False: forged or against the rules (strike). STALE: no strike."""
+    def judge(self, piece, now=None):
+        """The verdict receive would give, without keeping anything.
+
+        True: valid and new. False: forged or against the rules (strike).
+        STALE: expired, already known, or backdated against a known one (no strike)."""
         now = self._now(now)
         if type(piece) is not SelfReservation or piece.genesis != self.genesis:
             return False
@@ -153,26 +162,34 @@ class SelfReservations:
             return False
         if not self.verify(piece.owner, piece.signature, piece.challenge()):
             return False
-        with closing(sqlite3.connect(self.path)) as db, db:
+        with closing(sqlite3.connect(self.path)) as db:
             known = self._rows(db, now)
-            if any(other == piece for other in known):
-                return STALE
-            same_owner = [other for other in known if other.owner == piece.owner]
-            # The hour cannot be moved: no second piece for the same range and owner before E.
-            if any(other.range == piece.range for other in same_owner):
-                return False
-            # An owner holds one live range; a piece that lost its range no longer counts.
-            winners = self._winners(known)
-            if any(winners.get(other.range) == other for other in same_owner):
-                return False
-            rivals = [other for other in known if other.range == piece.range]
-            if rivals and piece.issued < now - SKEW and any(piece.rank() < other.rank() for other in rivals):
-                return STALE
-            db.execute("""INSERT OR IGNORE INTO self_reservations
-                (genesis,owner,range,request,deadline,generation,signature,received,local)
-                VALUES (?,?,?,?,?,?,?,?,0)""", (piece.genesis, piece.owner, str(piece.range), piece.request,
-                                                 piece.deadline, piece.generation, piece.signature, now))
+        if any(other == piece for other in known):
+            return STALE
+        same_owner = [other for other in known if other.owner == piece.owner]
+        # The hour cannot be moved: no second piece for the same range and owner before E.
+        if any(other.range == piece.range for other in same_owner):
+            return False
+        # An owner holds one live range; a piece that lost its range no longer counts.
+        winners = self._winners(known)
+        if any(winners.get(other.range) == other for other in same_owner):
+            return False
+        rivals = [other for other in known if other.range == piece.range]
+        if rivals and piece.issued < now - SKEW and any(piece.rank() < other.rank() for other in rivals):
+            return STALE
         return True
+
+    def receive(self, piece, now=None):
+        """Keep a received piece when judge says True; returns the verdict."""
+        now = self._now(now)
+        verdict = self.judge(piece, now)
+        if verdict is True:
+            with closing(sqlite3.connect(self.path)) as db, db:
+                db.execute("""INSERT OR IGNORE INTO self_reservations
+                    (genesis,owner,range,request,deadline,generation,signature,received,local)
+                    VALUES (?,?,?,?,?,?,?,?,0)""", (piece.genesis, piece.owner, str(piece.range), piece.request,
+                                                     piece.deadline, piece.generation, piece.signature, now))
+        return verdict
 
     def draw(self, window, now=None, *, owner=None):
         """Equal-chance range among the 100 lowest free ones, minus the live reservations of others."""

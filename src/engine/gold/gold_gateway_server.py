@@ -625,6 +625,10 @@ class GoldGatewayServer(HTTPServer):
             if self.relay is not None:  # plan 81: Gold candidates, receipts and votes travel too
                 from relay_gold import add_gold_kinds
                 add_gold_kinds(self.relay, self.gateway, payments)
+            # Plan 81 step 3: on an issuer-free chain this node reserves its own tickets and
+            # relays every live reservation; on every other genesis nothing is registered.
+            from relay_self_reservations import add_self_reservation_kind
+            add_self_reservation_kind(self.relay, self.gateway)
             Thread(target=payments.run, args=(stop,), name="gold-audit-payments", daemon=True).start()
         try:
             super().serve_forever(poll_interval)
