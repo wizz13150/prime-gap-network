@@ -175,6 +175,10 @@ inline void bindLightSocial(ui::SocialView* view, HorizonLightStatus* gateway,
                 owned->setProperty("pgn_social_name_error",error);
                 if (state=="active") owned->refreshPublicNames();
             };
+            publicName->shown = [](QString label) {
+                QSettings settings;
+                ui::observePublicNameOnNetwork(settings,label);
+            };
             auto* publicNameTimer = new QTimer(publicName);
             publicNameTimer->setInterval(5000);
             QObject::connect(publicNameTimer,&QTimer::timeout,publicName,[publicName] {

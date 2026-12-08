@@ -26,6 +26,7 @@
 #include <QRandomGenerator>
 #include <QScreen>
 #include <QSettings>
+#include <QTimer>
 #include <array>
 #include <vector>
 #include <QClipboard>
@@ -44,18 +45,29 @@ public:
         setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     }
 
-    void setDisplayName(const QString& name, bool chosen) {
+    // A name saved only on this device says so: the network does not show it.
+    void setDisplayName(const QString& name, bool chosen, bool published = true) {
+        const bool pending = chosen && !published;
+        if (name == name_ && chosen == chosen_ && pending == pending_ && !label_.isEmpty()) return;
+        name_ = name; chosen_ = chosen; pending_ = pending;
         avatar_ = SocialAvatarColor(name);
         initials_ = SocialAvatarInitials({}, name);
         label_ = chosen ? name : QStringLiteral("Choose name");
-        setText(chosen ? QStringLiteral("PROFILE · %1").arg(name) : QStringLiteral("PROFILE · Choose name"));
-        setAccessibleName(QStringLiteral("Public profile, %1").arg(label_));
+        setText(!chosen ? QStringLiteral("PROFILE · Choose name")
+                : pending ? QStringLiteral("PROFILE · %1 (not published)").arg(name)
+                          : QStringLiteral("PROFILE · %1").arg(name));
+        setAccessibleName(pending ? QStringLiteral("Public profile, %1, not published").arg(name)
+                                  : QStringLiteral("Public profile, %1").arg(label_));
+        setToolTip(pending ? QStringLiteral("\"%1\" is saved on this device only. Open the profile and press Save to publish it.").arg(name)
+                           : QStringLiteral("Choose the public name credited with your discoveries. A pseudonym is welcome."));
         updateGeometry();
         update();
     }
+    bool namePending() const { return pending_; }
 
     QSize sizeHint() const override {
-        return {qBound(106, fontMetrics().horizontalAdvance(label_) + 55, 170), 30};
+        const auto suffix = pending_ ? fontMetrics().horizontalAdvance(pendingSuffix()) : 0;
+        return {qBound(106, fontMetrics().horizontalAdvance(label_) + suffix + 55, 170), 30};
     }
     QSize minimumSizeHint() const override { return {106, 30}; }
 
@@ -91,8 +103,18 @@ protected:
 
         p.setFont(font());
         p.setPen(QColor("#d2eee9"));
-        const auto label = rect().adjusted(32, 0, -21, 0);
-        p.drawText(label, Qt::AlignVCenter | Qt::AlignLeft, fontMetrics().elidedText(label_, Qt::ElideRight, label.width()));
+        auto label = rect().adjusted(32, 0, -21, 0);
+        if (pending_) {
+            // The warning keeps its room; a long name gives way to it.
+            const auto suffix = fontMetrics().horizontalAdvance(pendingSuffix());
+            const auto name = fontMetrics().elidedText(label_, Qt::ElideRight, qMax(0, label.width() - suffix));
+            p.drawText(label, Qt::AlignVCenter | Qt::AlignLeft, name);
+            label.setLeft(label.left() + fontMetrics().horizontalAdvance(name));
+            p.setPen(QColor("#ffbd69"));
+            p.drawText(label, Qt::AlignVCenter | Qt::AlignLeft, fontMetrics().elidedText(pendingSuffix(), Qt::ElideRight, label.width()));
+        } else {
+            p.drawText(label, Qt::AlignVCenter | Qt::AlignLeft, fontMetrics().elidedText(label_, Qt::ElideRight, label.width()));
+        }
         const auto x = width() - 12, y = height() / 2;
         p.setPen(QPen(QColor("#95c9c7"), 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         QPolygonF chevron;
@@ -101,9 +123,11 @@ protected:
     }
 
 private:
-    QString label_;
+    static QString pendingSuffix() { return QStringLiteral(" · not published"); }
+    QString label_, name_;
     QString initials_;
     QColor avatar_;
+    bool chosen_{}, pending_{};
 };
 
 // The profile window has a fixed width, so every field knows its size before the window opens:
@@ -661,7 +685,7 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
     const auto refreshHeader = [button] {
         QSettings stored; const auto name = stored.value("public/profileName","PGN").toString();
         const bool chosen = stored.value("public/profileChosen",false).toBool();
-        button->setDisplayName(name,chosen);
+        button->setDisplayName(name,chosen,!publicNameOnlySaved(stored));
         button->setProperty("pgn_public_name",name);
         button->setProperty("pgn_public_name_network_confirmed",false);
     };
@@ -681,19 +705,25 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
     };
     QObject::connect(field,&QLineEdit::textChanged,panel,[persist](const QString&){persist();});
     // Leaving the field only keeps the draft on this device.
-    QObject::connect(save,&QPushButton::clicked,panel,[button,menu,field,state,persist] {
+    QObject::connect(save,&QPushButton::clicked,panel,[button,menu,field,state,persist,refreshHeader] {
         persist();
         QSettings stored;
         const auto name = canonicalPublicName(field->text());
         if (!name || !button->property("pgn_public_profile_saved").toBool() || confirmedSocialProfileName(stored)==*name) return;
         if (*name==QStringLiteral("PGN")) { confirmSavedSocialProfile(stored,*name); return; }
         menu->hide();
-        askToPublishName(button,*name,[name=*name,state](bool publish) {
+        askToPublishName(button,*name,[name=*name,state,refreshHeader](bool publish) {
             QSettings settings;
             state->setText(publish && confirmSavedSocialProfile(settings,name) ? "Saved · Horizon is publishing this name"
                                                                                : "Saved on this device · not published");
+            refreshHeader();
         });
     });
+    // The network may start or stop showing the name while Horizon runs.
+    auto* headerRefresh = new QTimer(button);
+    headerRefresh->setInterval(5000);
+    QObject::connect(headerRefresh,&QTimer::timeout,button,refreshHeader);
+    headerRefresh->start();
     if (!settings.contains("public/profileName")) {
         settings.setValue("public/profileName","PGN"); settings.setValue("public/profileDraft","PGN"); settings.setValue("public/profileChosen",false); settings.sync();
     }
@@ -702,7 +732,6 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
         ? "Saved on this device · press Save to publish it" : "Saved on this device");
     refreshHeader();
     button->setProperty("pgn_public_profile_saved",settings.status()==QSettings::NoError);
-    button->setToolTip("Choose the public name credited with your discoveries. A pseudonym is welcome.");
     return button;
 }
 // A profile acknowledgement is never a mining progress/status packet. Consume

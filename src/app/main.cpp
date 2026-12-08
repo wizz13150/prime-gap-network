@@ -1317,6 +1317,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     };
    *displayConnection=new pgn::ui::SocialDisplaySession(displayRpc,displaySigner,service->identity(),pgn::app::mutableDataRoot(root)+"/social/"+genesis+"/"+script+"/public-consent.json",socialWeak.data(),service);
    (*displayConnection)->nameStatus=[](QString state,QString detail){pgn::app::recordPublicNameStatus("public_name",state,detail);};
+   (*displayConnection)->nameShown=[](QString label){QSettings settings;pgn::ui::observePublicNameOnNetwork(settings,label);};
    if(!profileSlot.isEmpty()){
     const auto identity=service->identity();
     auto* binding=new pgn::app::ProfileActivityBinding(portableProfile,identity,displayRpc,

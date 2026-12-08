@@ -67,6 +67,7 @@ public:
    if(view_){view_->setProperty("pgn_social_name_state",state);view_->setProperty("pgn_social_name_error",error);}
    if(nameStatus)nameStatus(state,error);
   };
+  automaticName_.shown=[this](QString label){if(nameShown)nameShown(std::move(label));};
   // Display-link events have their own stream, not the Chat history cursor.
   // Refresh the visible Chat only; this reads local Core, never whole history.
   refresh_.setInterval(5000);connect(&refresh_,&QTimer::timeout,this,[this]{if(!view_||!view_->isVisible())return;auto* tabs=view_->findChild<QTabWidget*>("pgn-social-sections");if(tabs&&tabs->currentIndex()==0)view_->refresh();});refresh_.start();
@@ -82,6 +83,8 @@ public:
  std::function<void(QString)> linkActivity;
  // Every outcome of the automatic public name, "checking" included.
  std::function<void(QString,QString)> nameStatus;
+ // The name the network shows for this profile, empty when it shows none.
+ std::function<void(QString)> nameShown;
  void ensureMiningName(const QString& address){
   miningAddress_=address;
   if(linkActivity)linkActivity(address);

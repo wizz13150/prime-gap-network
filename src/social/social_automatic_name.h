@@ -9,15 +9,21 @@ namespace pgn::social {
 class AutomaticPublicName final:public QObject {
  PublicDisplayRpc rpc_;Identity identity_;NameLinkFlow flow_;NameLinkPacketStore store_;
  QElapsedTimer clock_;QString address_,native_,settled_,publicProfileName_;QByteArray saved_;
- bool busy_{},queued_{},nameRequired_{};qint64 nextAttempt_{},settledUntil_{};quint64 attempt_{};
+ bool busy_{},queued_{},nameRequired_{};qint64 nextAttempt_{},settledUntil_{};quint64 attempt_{};int failures_{};
  void finish(QString state,QString detail={}){
-  busy_=false;nextAttempt_=clock_.elapsed()+60000;
+  busy_=false;
+  // A submission the network did not take, or a failed step, is tried again
+  // after a growing wait: 1, 2, 4... minutes, never more than an hour apart.
+  const bool failed=state==QLatin1String("pending")||state==QLatin1String("unavailable");
+  nextAttempt_=clock_.elapsed()+(failed?retryDelayMs():60000);
+  if(failed&&failures_<62)++failures_;
   if(changed)changed(std::move(state),std::move(detail));
  }
  // A settled association is read again later: a rebuilt chain or a reset
  // display store forgets it, and the saved name must then be sent again.
- void settle(QString state){
-  settled_=address_;settledUntil_=clock_.elapsed()+recheckAfterMs;
+ void settle(QString state,QString label={}){
+  settled_=address_;settledUntil_=clock_.elapsed()+recheckAfterMs;failures_=0;
+  if(shown)shown(state==QLatin1String("withdrawn")?QString{}:label);
   finish(std::move(state));
  }
  // The saved consent is reused only while its anchor block is still on the
@@ -75,7 +81,7 @@ class AutomaticPublicName final:public QObject {
     }
     break;
    case NameLinkPhase::VerifiedLocal:case NameLinkPhase::Included:
-    settle("active");break;
+    settle("active",flow_.prepared().displayName);break;
    case NameLinkPhase::Blocked:case NameLinkPhase::Uncertain:
     finish("unavailable",flow_.reason());break;
    case NameLinkPhase::Pending:
@@ -102,9 +108,10 @@ class AutomaticPublicName final:public QObject {
    const auto row=rows[0].toObject();
    if(row["social_script"]!=weak->identity_.subject||row["complete"]!=true){weak->finish("unavailable","The current name association is incomplete.");return;}
    if(row["state"]=="linked"||row["state"]=="withdrawn"){
-    weak->settle(row["state"]=="linked"?QString("existing"):QString("withdrawn"));return;
+    weak->settle(row["state"]=="linked"?QString("existing"):QString("withdrawn"),row["display_name"].toString());return;
    }
    if(row["state"]!="unlinked"){weak->finish("unavailable","The existing association is preserved.");return;}
+   if(weak->shown)weak->shown({});
    if(weak->nameRequired_&&weak->publicProfileName_.isEmpty()){
     weak->finish("unnamed");weak->nextAttempt_=weak->clock_.elapsed()+600000;return;
    }
@@ -139,6 +146,16 @@ public:
  qint64 replaceAfterMs{60000};
  // How long a name the network shows is trusted before it is read again.
  qint64 recheckAfterMs{600000};
+ // Wait after the first failure; it doubles with each further one, up to the cap.
+ qint64 retryAfterMs{60000},retryCapMs{3600000};
+ // The name the network shows for this profile, empty when it shows none.
+ std::function<void(QString)> shown;
+ qint64 retryDelayMs()const{
+  qint64 delay=qMax<qint64>(1,retryAfterMs);
+  for(int i=0;i<failures_&&delay<retryCapMs;++i)delay*=2;
+  return qMin(delay,qMax(retryAfterMs,retryCapMs));
+ }
+ int failures()const{return failures_;}
  AutomaticPublicName(PublicDisplayRpc rpc,NameLinkServices services,Identity identity,QString recovery,QObject* parent=nullptr):
   QObject(parent),rpc_(std::move(rpc)),identity_(std::move(identity)),flow_(std::move(services)),store_(std::move(recovery),identity_){
   clock_.start();flow_.changed=[this]{flowChanged();};
@@ -148,7 +165,7 @@ public:
  void setPublicProfileName(QString name){
   if(publicProfileName_==name)return;
   publicProfileName_=std::move(name);
-  ++attempt_;busy_=false;nextAttempt_=0;
+  ++attempt_;busy_=false;nextAttempt_=0;failures_=0;
   flow_.setIntent({});
  }
  void ensure(const QString& configuredAddress){
