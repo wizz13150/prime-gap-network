@@ -44,7 +44,7 @@ int main(int argc,char** argv){
   const auto saved=QJsonDocument(ref).toJson();{QSaveFile f(file);need(f.open(QIODevice::WriteOnly)&&f.write(saved)==saved.size()&&f.commit(),"reference write failed");}
   std::unique_ptr<QWidget> view(pgn::ui::createRecordSubmissionView(root.path(),nullptr,true));view->resize(1000,180);view->show();
   auto* expand=view->findChild<QToolButton*>("pgn-expand-record-submissions");auto* text=view->findChild<QPlainTextEdit*>("pgn-admissible-record-text");auto* copy=view->findChild<QPushButton*>("pgn-copy-record-submissions");auto* check=view->findChild<QPushButton*>("pgn-check-record-submissions");auto* open=view->findChild<QPushButton*>("pgn-open-cloudygo");
-  need(expand&&text&&copy&&check&&open,"record controls absent");need(!expand->isChecked()&&text->isHidden()&&!copy->isEnabled(),"initial fold/copy state wrong");
+  need(expand&&text&&copy&&check&&open,"record controls absent");need(!expand->isChecked()&&text->isHidden()&&!copy->isEnabled(),"initial fold/copy state wrong");need(copy->isHidden()&&check->isHidden()&&open->isHidden(),"folded records show buttons");
   int delivered=0;pgn::ui::bindRecordEligibility(view.get(),[&](const QJsonArray&){++delivered;});
   const QJsonObject packet{{"schema","PGN_HORIZON_MINING_VIEW_V1"},{"record_pairs",QJsonArray{QJsonObject{{"gap",956},{"lower_prime","160696461657079905863"},{"upper_prime","160696461657079906819"}}}}};
   const auto wait=[&](auto condition){QElapsedTimer timer;timer.start();while(!condition()&&timer.elapsed()<10000){app.processEvents();QThread::msleep(1);}need(condition(),"asynchronous record deadline");};
@@ -61,6 +61,7 @@ int main(int argc,char** argv){
   for(const int width:{778,1040,1900,520,778})for(const bool folded:{true,false}){
    expand->setChecked(!folded);view->resize(width,1);for(int n=0;n<4;++n)app.processEvents();
    need(text->isHidden()==folded,"width/fold changed editor visibility");
+   need(copy->isHidden()==folded&&check->isHidden()==folded&&open->isHidden()==folded,"record buttons must show only when expanded");
    for(auto* child:{static_cast<QWidget*>(expand),static_cast<QWidget*>(copy),static_cast<QWidget*>(check),static_cast<QWidget*>(open),static_cast<QWidget*>(text)})
     if(child->isVisible())need(view->rect().contains(QRect(child->mapTo(view.get(),QPoint(0,0)),child->size())),"record control clipped after width/fold change");
   }
