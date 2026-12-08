@@ -92,8 +92,16 @@ RPCMethod pgnpreviewearlyaudit()
             const auto policy=ReadChainRangePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy);
             if (!policy.policy) throw JSONRPCError(RPC_MISC_ERROR,"Native range policy is unavailable");
             GoldPlanCache plans;
-            const auto reference=report->lease ? report->lease->epoch : std::nullopt;
+            // Issuer-free chains: no lease policy and no enrolled roles. The anchor is the
+            // beacon after the claim block, the samples come from it, and the two answers
+            // come from drawn authors, exactly as block validation checks them
+            // (OpenEarlyAuditMatchesChain).
+            const auto rules=pgn::core::GoldChainRulesFor(chain);
+            const bool open_audit=OpenGoldAudits(rules);
+            // A self reservation carries its window anchor where an epoch lease carries its epoch: not an epoch.
+            const auto reference=report->lease && !rules.SelfReservation() ? report->lease->epoch : std::nullopt;
             const auto read_lease_policy = [&](const CBlockIndex& target) {
+                if (rules.SelfReservation()) return GoldLeasePolicyState{true,{}};
                 return reference
                     ? ReadGoldLeasePolicyByIdentityAt(view,tip,target,reference->identity,history.archive,*policy.policy,
                         budget.schedule.archive,budget.signature)
@@ -107,11 +115,30 @@ RPCMethod pgnpreviewearlyaudit()
                     budget.schedule.archive,budget.signature,plans)
                 : ReadGoldPlanForRequest(view,tip,*anchor,history.archive,budget.schedule.archive,
                     *policy.policy,budget.signature,report->range,report->request,plans);
+            if (open_audit) {
+                // The same checks as below, named one by one: an issuer-free node has nobody to ask why.
+                if (!lane) throw JSONRPCError(RPC_VERIFY_ERROR,"The Gold plan of this request is unavailable at the beacon");
+                if (tip.nHeight>=lane->LastReportHeight())
+                    throw JSONRPCError(RPC_VERIFY_ERROR,"The Gold plan of this request takes no more reports");
+                if (!VerifyAssignedGoldClaim(*report,*lane,active.Policy(),budget.signature))
+                    throw JSONRPCError(RPC_VERIFY_ERROR,"The report is not its owner's reservation on this plan");
+            }
             if (!lane || !active.available || !challenged.available || tip.nHeight>=lane->LastReportHeight() ||
                 !VerifyAssignedGoldClaim(*report,*lane,active.Policy(),budget.signature) ||
-                !GoldClaimChallenger(*report,*lane,challenged.Policy(),*challenger))
+                (!open_audit && !GoldClaimChallenger(*report,*lane,challenged.Policy(),*challenger)))
                 throw JSONRPCError(RPC_VERIFY_ERROR,"Early audit roles differ from the current Gold plan");
 
+            std::optional<OpenGoldAudit> open;
+            bool registered=false;
+            if (open_audit) {
+                // Any script but the miner's may open: the challenger no longer chooses the samples.
+                if (anchor->pprev) {
+                    open=ReadOpenGoldAudit(view,tip,*anchor->pprev,anchor->GetBlockHash(),history.archive,chain,
+                                           budget.schedule.archive,budget.signature);
+                }
+                if (!open || !SameGoldReport(open->claim,*report) || *challenger==report->owner)
+                    throw JSONRPCError(RPC_VERIFY_ERROR,"The early audit anchor is not the beacon of this Gold claim");
+            } else {
             const auto ledger=ReadRpcAuditLedger(manager,history,tip);
             if (!ledger) throw JSONRPCError(RPC_MISC_ERROR,"Native audit roles are unavailable");
             if (NativeAuditOperator(*ledger,report->owner)==NativeAuditOperator(*ledger,*challenger))
@@ -121,10 +148,11 @@ RPCMethod pgnpreviewearlyaudit()
             // Registration at the current tip is evidence only for challenges
             // anchored there. A later registration must never qualify an older
             // challenge. The compact proof itself does not establish this role.
-            const bool registered=anchor==&tip && owner_role!=ledger->participants.end() &&
+            registered=anchor==&tip && owner_role!=ledger->participants.end() &&
                 challenger_role!=ledger->participants.end() && challenger_role->second.may_audit &&
                 !owner_role->second.operator_id.IsNull() && !challenger_role->second.operator_id.IsNull() &&
                 owner_role->second.operator_id!=challenger_role->second.operator_id;
+            }
             if (request.params[8].isTrue() && !registered) {
                 throw JSONRPCError(RPC_VERIFY_ERROR,"Independent early audit authority is unverified at the challenge anchor");
             }
@@ -132,9 +160,11 @@ RPCMethod pgnpreviewearlyaudit()
             const EarlyAuditScope scope{chain,anchor->GetBlockHash(),report->request,report->owner,*challenger};
             const auto identity=ReportIdentity({ToHash(chain),ToHash(report->request)},report->proof.count_root,
                                                report->proof.scientific_root);
-            const auto seed=VerifyEarlyAuditQuote(scope,*nonce,uint256{identity},*pledge,
+            const auto quoted=VerifyEarlyAuditQuote(scope,*nonce,uint256{identity},*pledge,
                                                  report->proof.owner_signature,budget.signature);
-            if (!seed) throw JSONRPCError(RPC_VERIFY_ERROR,"Early audit signatures do not bind this report and opening");
+            if (!quoted) throw JSONRPCError(RPC_VERIFY_ERROR,"Early audit signatures do not bind this report and opening");
+            const auto seed=std::optional{GoldAuditSampleSeed(rules,*quoted,chain,anchor->GetBlockHash(),
+                                                              report->request,uint256{identity})};
             const auto samples=NativeAuditPartitions<GoldAuditCentiles>(uint256{report->proof.count_root},*seed);
             UniValue result{UniValue::VOBJ},slots{UniValue::VARR};
             if (params[5].isNull() && !params[6].isNull()) {
@@ -181,7 +211,7 @@ RPCMethod pgnpreviewearlyaudit()
                         const auto& answer = answers[slot].get_obj();
                         const auto actor = ReadNativeGoldScript(answer["actor"],budget.signature.script_bytes);
                         const auto encoded = answer["signature"].get_str();
-                        if (!actor || !EarlyGoldAnswerAllowed(*lane,*report,*actor,open_answers) ||
+                        if (!actor || (!open_audit && !EarlyGoldAnswerAllowed(*lane,*report,*actor,open_answers)) ||
                             encoded.size() > 4*((budget.signature.signature_bytes+2)/3)) {
                             throw JSONRPCError(RPC_INVALID_PARAMETER,"Early audit answer uses an invalid signer or signature");
                         }
@@ -191,6 +221,11 @@ RPCMethod pgnpreviewearlyaudit()
                         }
                         actors[slot] = *actor;
                         signatures[slot] = std::move(*signature);
+                    }
+                    // The receipt enters the block after the tip: its parent is the tip.
+                    if (open && !GoldOpenAuditorsAllowed(open->draw,actors,*challenger,report->owner,
+                                                         uint32_t(tip.nHeight-anchor->nHeight))) {
+                        throw JSONRPCError(RPC_VERIFY_ERROR,"Early audit answers are not from two drawn authors");
                     }
                     if (!VerifyEarlySampleAnswers(answer_scope,indices,*leaves,actors,signatures,budget.signature)) {
                         throw JSONRPCError(RPC_VERIFY_ERROR,"Early audit answer differs from its committed sample");
