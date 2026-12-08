@@ -198,8 +198,25 @@ private:
         const auto operation = std::exchange(m_operation, {});
         if (operation == "summary") {
             auto reads = std::exchange(m_reads, {});
-            for (const auto& [method, reply] : reads)
-                reply(error.isEmpty() ? accountResult(method, result) : QJsonValue{}, error);
+            // Wallet activity is read 24 blocks at a time, and a partial page has no history and no balances.
+            // Keep the last complete answer on screen until the reading reaches the chain head again.
+            const auto summary = result.value("summary").toObject();
+            const auto through = summary.value("scanned_through").toInteger(-1);
+            const auto height = summary.value("chain_height").toInteger(-1);
+            const bool reading = error.isEmpty() && through != height;
+            if (error.isEmpty() && !reading) m_lastComplete = result;
+            // Read the next page at once instead of at the next block, as long as each page moves forward.
+            if (reading && through > m_readingThrough) m_historyRefreshPending = true;
+            m_readingThrough = reading ? through : -1;
+            for (const auto& [method, reply] : reads) {
+                if (!error.isEmpty()) reply({}, error);
+                else if (reading && method == "listtransactions")
+                    reply({}, tr("Still reading confirmed wallet activity (%1 / %2 blocks); "
+                                 "the last verified entries stay shown").arg(through).arg(height));
+                else if (reading && method == "getbalances" && !m_lastComplete.isEmpty())
+                    reply(accountResult(method, m_lastComplete), {});
+                else reply(accountResult(method, result), {});
+            }
         } else if (m_action) {
             auto reply = std::exchange(m_action, {});
             if (operation == "social_identity" || operation == "sign_social" || operation == "sign_public_name" ||
@@ -219,6 +236,8 @@ private:
     const QString m_state;
     QString m_observedHead;
     bool m_historyRefreshPending{};
+    QJsonObject m_lastComplete;
+    qint64 m_readingThrough{-1};
     QProcess m_process;
     QByteArray m_message;
     QString m_operation;
