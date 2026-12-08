@@ -28,14 +28,15 @@ sys.dont_write_bytecode = True
 SOURCE = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(SOURCE / "src/engine/gold"), str(SOURCE / "src/engine/runtime_host"), str(SOURCE / "src/protocol")]
 from audit_payments import AuditPayments, PaymentRound
-from gold_audit_proof import receipt_batch
-from light_gateway import CoreObservationError, HeadChanged
+from gold_audit_proof import CLAIM_TAG, receipt_batch
+from horizon_gold_proof import push
+from light_gateway import CoreObservationError, HeadChanged, InvalidScope
 from native_work_transport import ReplyRouter
 from neighbour_relay import NeighbourRelay
 from planned_gold_settlement import PlannedGoldSettlement
 from planned_work_gateway import PlannedWorkGateway
 import relay_gold
-from relay_gold import GoldKind, ReceiptKind, VoteKind, add_gold_kinds, decode_piece, encode_piece
+from relay_gold import BatchKind, GoldKind, ReceiptKind, VoteKind, add_gold_kinds, decode_piece, encode_piece
 from work_relay import STALE, is_relay_frame
 
 GENESIS = "7f" * 32
@@ -58,6 +59,25 @@ def gold_payload(head=HEAD, lower="1000003", gap="1532"):
 
 def sign(actor, challenge):
     return b64encode(sha256((actor + challenge).encode("ascii")).digest()).decode("ascii")
+
+
+def claim_hex(request):
+    """A compact Gold claim envelope naming request (Core checks the rest)."""
+    return (b"\x6a" + push(CLAIM_TAG) + push(bytes.fromhex(request)[::-1] + b"\x01" * 8)).hex()
+
+
+def stage_report(node, request, parent=HEAD, count="31" * 32, science="32" * 32, number=5):
+    """A signed report as stage_report leaves it in the store (the report kind carries it between nodes)."""
+    with closing(sqlite3.connect(node.gateway.gold_settlement.database)) as db, db:
+        db.execute("INSERT INTO compact_gold_reports VALUES (?,?,?,?,?,?,?,?,?,?)",
+                   (GENESIS, request, "b2" * 32, f"{number:016x}", 3, PLAN_A, count, science, parent, "sig"))
+
+
+def batch_tables(node):
+    with closing(sqlite3.connect(node.gateway.gold_settlement.database)) as db:
+        return (db.execute("SELECT parent,winner,root,block FROM compact_gold_batches ORDER BY winner").fetchall(),
+                db.execute("""SELECT parent,winner,request_id,position,path FROM compact_gold_batch_members
+                              ORDER BY winner,position""").fetchall())
 
 
 def receipt_entry(request):
@@ -223,6 +243,12 @@ class Line(unittest.TestCase):
             for node in (self.a, self.b, self.c):
                 node.pump()
 
+    def later(self, seconds):
+        """Move every relay's clock on, so pieces it could not judge yet are checked again."""
+        for node in (self.a, self.b, self.c):
+            clock = node.relay.relay.clock
+            node.relay.relay.clock = lambda clock=clock: clock() + seconds
+
     def stats(self, node):
         return node.relay.relay.stats
 
@@ -259,10 +285,10 @@ class RegistrationTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = folder.name
 
-    def test_three_kinds_and_local_candidates_are_observed(self):
+    def test_four_kinds_and_local_candidates_are_observed(self):
         node = Node(1, {}, Truth(), self.folder)
-        self.assertEqual(node.names, ["gold", "receipt", "vote"])
-        self.assertEqual(sorted(node.relay.kinds), ["gold", "receipt", "vote"])
+        self.assertEqual(node.names, ["batch", "gold", "receipt", "vote"])
+        self.assertEqual(list(node.relay.kinds), ["batch", "gold", "receipt", "vote"])  # a batch before its claim
         node.gateway.planned_gold_work(gold_payload())
         self.assertEqual(node.kind("gold").pieces(), [node.kind("gold").encode(gold_payload())])
         node.gateway.head = NEW_HEAD  # the parent passed: no longer announced
@@ -338,6 +364,149 @@ class GoldTravelTest(Line):
         self.assertIsNone(kind.verify(kind.encode(claim)))  # its report batch was prepared at another node
 
 
+REQUEST_2 = "c5" * 32
+REQUEST_3 = "c7" * 32
+
+
+class BatchTravelTest(Line):
+    """Gap 1: a Gold claim is judged against its report batch; the batch travels, so every node can judge it."""
+
+    def stage_everywhere(self, *requests, nodes=None):
+        for node in nodes or (self.a, self.b, self.c):
+            for request in requests:
+                stage_report(node, request)
+
+    def prepare_at_a(self, winner=REQUEST):
+        return self.a.gateway.gold_settlement.batches.prepare({"head_hash": HEAD, "request_id": winner})["commitment"]
+
+    def members(self, node, winner=REQUEST):
+        return [[request, "31" * 32, "32" * 32] for _, w, request, _, _ in batch_tables(node)[1] if w == winner]
+
+    def claim(self, root, request=REQUEST):
+        return {**gold_payload(), "request_id": request, "commitment": root, "claim": claim_hex(request)}
+
+    def test_a_batch_travels_and_every_node_judges_and_settles_its_claim(self):
+        self.stage_everywhere(REQUEST, REQUEST_2)
+        root = self.prepare_at_a()
+        claim = self.a.kind("gold").encode(self.claim(root))
+        self.assertIsNone(self.c.kind("gold").verify(claim))  # before: C cannot judge it
+        self.travel()
+        for node in (self.b, self.c):
+            self.assertEqual(batch_tables(node), batch_tables(self.a))  # same root, positions and paths
+            self.assertEqual(node.relay.stats["batch_in"], 1)
+            self.assertIs(node.kind("gold").verify(claim), True)
+            # A contender of the shared snapshot gets the same commitment at any node.
+            self.assertEqual(node.gateway.gold_settlement.batches.prepare(
+                {"head_hash": HEAD, "request_id": REQUEST_2})["commitment"], root)
+        self.assertEqual(len(batch_tables(self.c)[1]), 2)
+
+    def test_the_claim_itself_then_travels_to_every_publication_store(self):
+        self.stage_everywhere(REQUEST, REQUEST_2)
+        root = self.prepare_at_a()
+        self.a.gateway.planned_gold_work(self.claim(root))
+        self.travel()
+        self.later(2)  # a claim that came with its batch is judged again once the batch is kept
+        self.travel()
+        for node in (self.a, self.b, self.c):
+            self.assertEqual(node.gateway.publications(), [(REQUEST, HEAD, root)])
+        self.assertEqual((self.b.relay.stats["gold_in"], self.c.relay.stats["gold_in"]), (1, 1))
+
+    def test_a_forged_batch_stops_at_the_neighbour_with_a_strike(self):
+        self.stage_everywhere(REQUEST, REQUEST_2)
+        root = self.prepare_at_a()
+        kind = self.a.kind("batch")
+        forged = kind.encode(HEAD, REQUEST, "e7" * 32, self.members(self.a))
+        self.liar(self.a, "batch")
+        kind.pieces = lambda: [forged]
+        self.travel()
+        self.assertEqual(batch_tables(self.b), ([], []))
+        self.assertEqual((self.stats(self.b)["invalid"], self.strikes(self.b, 1)), (1, 1))
+        self.assertEqual((batch_tables(self.c), self.c.relay.stats["batch_in"]), (([], []), 0))
+        self.assertIsNone(self.b.kind("gold").verify(self.a.kind("gold").encode(self.claim(root))))
+
+    def test_a_batch_waits_for_its_reports_without_strike(self):
+        self.stage_everywhere(REQUEST, REQUEST_2, nodes=(self.a,))
+        self.stage_everywhere(REQUEST, nodes=(self.b, self.c))  # REQUEST_2's report has not reached B
+        self.prepare_at_a()
+        self.travel()
+        self.assertEqual(batch_tables(self.b), ([], []))
+        self.assertGreaterEqual(self.stats(self.b)["not_yet"], 1)
+        self.assertEqual((self.stats(self.b)["invalid"], self.strikes(self.b, 1)), (0, 0))
+
+    def test_a_batch_on_a_passed_parent_is_stale_without_strike(self):
+        self.stage_everywhere(REQUEST, REQUEST_2)
+        self.prepare_at_a()
+        self.b.gateway.head, self.b.gateway.known = NEW_HEAD, {OLD_HEAD, HEAD, NEW_HEAD}
+        self.travel()
+        self.assertEqual(batch_tables(self.b), ([], []))
+        self.assertEqual((self.stats(self.b)["stale"], self.strikes(self.b, 1)), (1, 0))
+
+    def test_verdicts(self):
+        self.stage_everywhere(REQUEST, REQUEST_2, nodes=(self.a, self.b))
+        root = self.prepare_at_a()
+        members = self.members(self.a)
+        kind = self.b.kind("batch")
+        piece = kind.encode(HEAD, REQUEST, root, members)
+        self.assertEqual(self.a.kind("batch").pieces(), [piece])
+        self.assertIs(kind.verify(piece), True)
+        for forged in (kind.encode(HEAD, REQUEST, "e7" * 32, members),             # another root
+                       kind.encode(HEAD, REQUEST, root, members[::-1]),            # not in batch order
+                       kind.encode(HEAD, REQUEST, root, [members[0], members[0]]),  # a report twice
+                       kind.encode(HEAD, REQUEST_3, root, members),                # winner outside the batch
+                       kind.encode(HEAD, REQUEST, root, []),
+                       kind.encode(HEAD, REQUEST, root, [[REQUEST, "31" * 32]]),
+                       kind.encode(HEAD, REQUEST, "xyz", members),
+                       b'{"genesis":"' + b"00" * 32 + b'"}'):
+            self.assertIs(kind.verify(forged), False, forged[:120])
+        self.assertEqual(kind.verify(kind.encode(OLD_HEAD, REQUEST, root, members)), STALE)  # parent passed
+        self.assertIsNone(kind.verify(kind.encode(NEW_HEAD, REQUEST, root, members)))       # block not here
+        unknown = [*members, [REQUEST_3, "31" * 32, "32" * 32]]
+        self.assertIsNone(kind.verify(kind.encode(HEAD, REQUEST, root, unknown)))           # report not here yet
+        self.b.gateway.early_audit_challenges = object()
+        self.assertEqual(kind.verify(piece), STALE)  # early audit keeps the winner alone
+        self.b.gateway.early_audit_challenges = None
+        with closing(sqlite3.connect(self.b.gateway.gold_settlement.database)) as db, db:
+            db.execute("UPDATE compact_gold_reports SET count_root=? WHERE request_id=?", ("33" * 32, REQUEST_2))
+        self.assertEqual(kind.verify(piece), STALE)  # its owner signed another report for this ticket
+        with self.assertRaises(InvalidScope):
+            kind.deliver(piece)
+        self.assertEqual(batch_tables(self.b), ([], []))
+
+    def test_a_node_keeps_one_batch_per_report(self):
+        self.stage_everywhere(REQUEST, REQUEST_2, nodes=(self.a,))
+        root = self.prepare_at_a()
+        piece = self.a.kind("batch").pieces()[0]
+        kind = self.b.kind("batch")
+        stage_report(self.b, REQUEST)
+        self.b.gateway.gold_settlement.batches.prepare({"head_hash": HEAD, "request_id": REQUEST})  # B's own
+        stage_report(self.b, REQUEST_2)
+        self.assertEqual(kind.verify(piece), STALE)  # B already judges REQUEST's claims on its own batch
+        with self.assertRaises(InvalidScope):
+            kind.deliver(piece)
+        self.assertNotEqual(batch_tables(self.b)[0][0][2], root)
+
+    def test_a_kept_batch_is_announced_from_the_store_while_its_parent_is_the_head(self):
+        self.stage_everywhere(REQUEST, REQUEST_2, nodes=(self.a, self.b))
+        self.prepare_at_a()
+        piece = self.a.kind("batch").pieces()[0]
+        self.b.kind("batch").deliver(piece)
+        self.b.kind("batch").deliver(piece)  # kept once
+        self.assertIs(self.b.kind("batch").verify(piece), True)
+        self.assertEqual(BatchKind(self.b.gateway).pieces(), [piece])  # after a restart too
+        self.b.gateway.head, self.b.gateway.known = NEW_HEAD, {OLD_HEAD, HEAD, NEW_HEAD}
+        self.assertEqual(BatchKind(self.b.gateway).pieces(), [])
+
+    def test_under_early_audit_the_winner_alone_travels(self):
+        for node in (self.a, self.b, self.c):
+            node.gateway.early_audit_challenges = object()
+        self.stage_everywhere(REQUEST, REQUEST_2)
+        root = self.prepare_at_a()
+        self.travel()
+        self.assertEqual(batch_tables(self.c), batch_tables(self.a))
+        self.assertEqual(len(batch_tables(self.c)[1]), 1)
+        self.assertEqual(batch_tables(self.c)[0][0][2], root)
+
+
 class ReceiptTravelTest(Line):
     def stage_at_a(self, request=REQUEST):
         entry = receipt_entry(request)
@@ -384,6 +553,60 @@ class ReceiptTravelTest(Line):
         self.assertEqual(self.b.gateway.receipts(), [])
         self.assertGreaterEqual(self.stats(self.b)["not_yet"], 1)
         self.assertEqual(self.strikes(self.b, 1), 0)
+
+    def move_all(self, head=NEW_HEAD):
+        for node in (self.a, self.b, self.c):
+            node.gateway.head, node.gateway.known = head, node.gateway.known | {head}
+
+    def checked(self, node):
+        with closing(sqlite3.connect(node.gateway.gold_settlement.database)) as db:
+            return db.execute("SELECT request_id,checked_head FROM compact_gold_receipts").fetchall()
+
+    def test_a_receipt_keeps_one_piece_from_block_to_block(self):
+        self.stage_at_a()
+        self.travel()
+        before = [self.stats(node)["received"] for node in (self.a, self.b, self.c)]
+        pieces = self.a.kind("receipt").pieces()
+        self.assertEqual(len(pieces), 1)
+        self.move_all()  # a quiet block: no Gold settles it
+        self.travel()
+        self.assertEqual([self.stats(node)["received"] for node in (self.a, self.b, self.c)], before)
+        self.assertEqual(self.a.kind("receipt").pieces(), pieces)  # the same piece, named by its first block
+        for node in (self.a, self.b, self.c):
+            self.assertEqual(node.kind("receipt").pieces(), pieces)
+            self.assertEqual(self.checked(node), [(REQUEST, NEW_HEAD)])  # checked again at the new head
+
+    def test_a_settled_receipt_is_no_longer_announced(self):
+        receipt, _ = self.stage_at_a()
+        self.assertEqual(len(self.a.kind("receipt").pieces()), 1)
+        self.truth.settled.add(receipt)  # a Gold settled it in the next block
+        self.move_all()
+        self.assertEqual(self.a.kind("receipt").pieces(), [])
+        self.assertEqual(self.a.gateway.receipts(), [])  # retired by the queue itself
+
+    def test_a_receipt_core_cannot_recheck_waits_unannounced(self):
+        receipt, entry = self.stage_at_a()
+        pieces = self.a.kind("receipt").pieces()
+        self.move_all()
+        kept = self.truth.receipts.pop(receipt)  # Core busy: cannot say whether it still matters
+        self.assertEqual(self.a.kind("receipt").pieces(), [])
+        self.assertEqual(self.a.gateway.receipts(), [(REQUEST, entry)])
+        self.truth.receipts[receipt] = kept
+        self.assertEqual(self.a.kind("receipt").pieces(), pieces)
+
+    def test_receipts_are_rechecked_once_per_head(self):
+        self.stage_at_a()
+        calls = []
+        queue = self.a.gateway.gold_settlement.receipts
+        original = queue.settled
+        queue.settled = lambda head: calls.append(head) or original(head)
+        kind = self.a.kind("receipt")
+        for _ in range(3):
+            kind.pieces()
+        self.move_all()
+        for _ in range(3):
+            kind.pieces()
+        self.assertEqual(calls, [HEAD, NEW_HEAD])
 
     def test_verdicts(self):
         kind = self.b.kind("receipt")

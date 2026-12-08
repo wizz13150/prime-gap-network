@@ -1,11 +1,20 @@
-"""Gold candidates, Gold audit receipts and audit payment votes, carried by the neighbour relay.
+"""Gold report batches, Gold candidates, Gold audit receipts and audit payment votes, carried by the neighbour relay.
 
-Plan 81, section 16: three more kinds for NeighbourRelay.add_kind. Each piece is
+Plan 81, section 16: four more kinds for NeighbourRelay.add_kind. Each piece is
 canonical JSON (sorted keys, no spaces, ASCII), so the same object gives the
 same piece id on every node, and it carries this network's genesis. Each kind
 is judged by the check the gateway path already runs on a received one, and a
 piece judged valid goes where the gateway path puts it:
 
+  batch    a report batch the node prepared (or kept) on its head for a Gold
+           winner: the exact parent, the winner, the root and every member as
+           [request_id, count_root, scientific_root] in batch order. Checked by
+           CompactGoldBatches.adoption, the checks prepare runs on the batch it
+           builds: each member is a report staged here on that parent (so
+           stage_report checked its signatures and ticket here), early audit
+           keeps the winner alone, and those reports give exactly that root.
+           Kept through CompactGoldBatches.adopt, so this node judges and
+           settles a Gold claim on that commitment as the preparing node does.
   gold     a Gold candidate as a miner hands it to its node: the planned-gold-work
            payload (head_hash, request_id, commitment, scientific_root,
            gold_candidate, optional claim). Checked by validate_gold_candidate,
@@ -16,7 +25,12 @@ piece judged valid goes where the gateway path puts it:
            delivery makes anyway.
   receipt  one verified Gold audit receipt, the compact-receipts-stage payload.
            Checked by Core at this node's head (CompactReceiptQueue._native, the
-           check stage runs); kept through gateway.stage_compact_receipts.
+           check stage runs); kept through gateway.stage_compact_receipts. A
+           receipt is announced only while it can still matter: once per new
+           head the queue retires the receipts settled on this branch or refused
+           by Core (CompactReceiptQueue.settled), and only those still valid at
+           the head are announced, each under the block it was first announced
+           with, so the same receipt keeps the same piece id from block to block.
   vote     one Gold plan member's signed vote on the audit payment computed at a
            head (audit_payments). Checked as AuditPayments._accept checks it,
            against the payment this node computed itself; kept through
@@ -28,8 +42,13 @@ head, the receipt is settled, the Gold is already claimed): refused without a
 strike; None cannot judge now (block not received yet, Core busy or not
 ready, payment not computed yet). Core answers "stale, invalid or already
 settled" in one breath for a receipt: such a receipt is STALE, never relayed
-but never a strike. A Gold claim whose report batch this node never prepared
-cannot be judged here: None.
+but never a strike. A Gold claim whose report batch has not reached this node
+yet is None (checked again when the batch kind has brought it). A batch is
+None while one of its reports has not reached this node; STALE when this node
+cannot keep it without a strike being fair (a member staged here with other
+roots, i.e. its owner signed two reports for one ticket; a member already in
+another batch here; more than the winner under early audit); False when its
+own roots, order and root do not agree.
 """
 
 from collections import OrderedDict
@@ -45,11 +64,12 @@ from light_gateway import CoreObservationError, InvalidScope, SCRIPT, _hash, _va
 from work_relay import MAX_PIECE, STALE
 
 
-GOLD, RECEIPT, VOTE = "gold", "receipt", "vote"
+BATCH, GOLD, RECEIPT, VOTE = "batch", "gold", "receipt", "vote"
 MAX_PAYLOAD = MAX_PIECE   # 48,000 bytes: one piece and its framing fit one 64 KB Work reply
 HELD_LIMIT = 256          # pieces of one kind announced per sweep at most
 CURRENT = "current"       # head_verdict: the block is this node's ready head
 
+_BATCH_FIELDS = frozenset({"genesis", "head_hash", "winner", "root", "members"})
 _GOLD_FIELDS = frozenset({"genesis", "head_hash", "request_id", "commitment", "scientific_root", "gold_candidate"})
 _RECEIPT_FIELDS = frozenset({"genesis", "head_hash", "receipt"})
 _VOTE_FIELDS = frozenset({"genesis", "head_hash", "actor", "signature"})
@@ -100,6 +120,77 @@ def head_verdict(gateway, head_hash):
     return STALE if type(header) is dict and header.get("hash") == head_hash else None
 
 
+# CompactGoldBatches.adoption status -> relay verdict
+_BATCH_VERDICTS = {"new": True, "held": True, "missing": None, "differs": STALE, "early": STALE,
+                   "conflict": STALE, "forged": False}
+
+
+class BatchKind:
+    """Report batches prepared (or kept) at this node's head: what a Gold claim's commitment is checked against."""
+
+    name = BATCH
+
+    def __init__(self, gateway, *, limit=HELD_LIMIT):
+        self.gateway, self.limit = gateway, limit
+
+    @property
+    def batches(self):
+        return self.gateway.gold_settlement.batches
+
+    def encode(self, head_hash, winner, root, members):
+        return encode_piece({"genesis": self.gateway.genesis, "head_hash": head_hash, "winner": winner,
+                             "root": root, "members": [list(member) for member in members]})
+
+    def _item(self, data):
+        item = decode_piece(data, self.gateway.genesis, _BATCH_FIELDS)
+        if (not all(_hash(item[key]) for key in ("head_hash", "winner", "root"))
+                or not self.batches.exact_members(item["winner"], item["members"])):
+            raise ValueError("Expected one exact Gold report batch")
+        return item
+
+    def verify(self, data):
+        try:
+            item = self._item(data)
+        except ValueError:
+            return False
+        verdict = head_verdict(self.gateway, item["head_hash"])
+        if verdict is not CURRENT:
+            return verdict  # a batch serves a Gold on its parent only
+        try:
+            status = self.batches.judge_adoption((self.gateway.genesis, item["head_hash"], item["winner"]),
+                                                 item["root"], item["members"])
+        except CoreObservationError:
+            return None
+        return _BATCH_VERDICTS[status]
+
+    def deliver(self, data):
+        item = self._item(data)
+        self.batches.adopt((self.gateway.genesis, item["head_hash"], item["winner"]), item["root"], item["members"])
+
+    def pieces(self):
+        head = self.gateway._head()
+        if not head["ready"]:
+            return []
+        key = self.gateway.genesis, head["head_hash"]
+        with closing(sqlite3.connect(self.batches.database, timeout=.2)) as db:
+            held = db.execute("""SELECT winner,root FROM compact_gold_batches WHERE genesis=? AND parent=?
+                                 AND block IS NULL ORDER BY rowid DESC LIMIT ?""", (*key, self.limit)).fetchall()
+            pieces = []
+            for winner, root in held:
+                members = db.execute("""SELECT m.request_id,r.count_root,r.scientific_root
+                    FROM compact_gold_batch_members m LEFT JOIN compact_gold_reports r
+                        ON r.genesis=m.genesis AND r.request_id=m.request_id AND r.parent=m.parent
+                    WHERE m.genesis=? AND m.parent=? AND m.winner=? ORDER BY m.position""",
+                    (*key, winner)).fetchall()
+                if not members or any(None in member for member in members):
+                    continue  # a member's report left the store: the batch no longer stands on its own
+                try:
+                    pieces.append(self.encode(key[1], winner, root, members))
+                except ValueError:
+                    continue  # too large for one piece: its Gold claim is judged where it was prepared
+        return pieces
+
+
 class GoldKind:
     """Gold candidates prepared at this node's head (planned-gold-work payloads)."""
 
@@ -135,7 +226,7 @@ class GoldKind:
             result = settlement.prepare(payload)
         except InvalidScope:
             if "claim" in payload and not self._has_batch(settlement, payload):
-                return None  # the report batch was prepared at another node: not judged here
+                return None  # its report batch has not reached this node yet (batch kind)
             return False
         except CoreObservationError:
             return None  # includes HeadChanged; Core's refusals are not told apart from its faults
@@ -194,6 +285,9 @@ class ReceiptKind:
 
     def __init__(self, gateway, *, limit=HELD_LIMIT):
         self.gateway, self.limit = gateway, limit
+        self._anchors = {}      # request_id -> the block its piece names, kept while the receipt is stored
+        self._refreshed = None  # the head at which the queue last retired settled or refused receipts
+        self._lock = threading.Lock()
 
     def encode(self, head_hash, receipt):
         return encode_piece({"genesis": self.gateway.genesis, "head_hash": head_hash, "receipt": receipt})
@@ -231,21 +325,45 @@ class ReceiptKind:
     def deliver(self, data):
         item = self._item(data)
         head = self.gateway._head()
-        self.gateway.stage_compact_receipts({"head_hash": head["head_hash"], "receipt": item["receipt"]})
+        result = self.gateway.stage_compact_receipts({"head_hash": head["head_hash"], "receipt": item["receipt"]})
+        staged = result.get("staged") if type(result) is dict else None
+        with self._lock:
+            for request in staged if type(staged) is list else ():
+                # Announced again under the sender's block: the same piece, never a second copy.
+                self._anchors.setdefault(request, item["head_hash"])
+
+    def _refresh(self, head_hash):
+        """Once per new head: the queue's own retirement of receipts settled on this branch or refused by Core."""
+        if self._refreshed == head_hash:
+            return
+        try:
+            self.gateway.gold_settlement.receipts.settled(head_hash)
+        except Exception:
+            return  # Core busy or the head moved: only receipts already checked at this head are announced
+        self._refreshed = head_hash
 
     def pieces(self):
         head = self.gateway._head()
         if not head["ready"]:
             return []
+        current = head["head_hash"]
+        self._refresh(current)
         with closing(sqlite3.connect(self.gateway.gold_settlement.database, timeout=.2)) as db:
-            rows = db.execute("""SELECT entry FROM compact_gold_receipts WHERE genesis=?
+            rows = db.execute("""SELECT request_id,entry,checked_head FROM compact_gold_receipts WHERE genesis=?
                                  ORDER BY rowid DESC LIMIT ?""", (self.gateway.genesis, self.limit)).fetchall()
         pieces = []
-        for entry, in rows:
-            try:
-                pieces.append(self.encode(head["head_hash"], receipt_batch([bytes(entry)])))
-            except ValueError:
-                continue  # too large for one piece: it still travels with the Gold that settles it
+        with self._lock:
+            stored = {request for request, _, _ in rows}
+            for request in [request for request in self._anchors if request not in stored]:
+                del self._anchors[request]  # settled, refused or past the limit: no longer announced
+            for request, entry, checked in rows:
+                if checked != current:
+                    continue  # not known valid at this head: it may be settled or expired
+                anchor = self._anchors.setdefault(request, current)
+                try:
+                    pieces.append(self.encode(anchor, receipt_batch([bytes(entry)])))
+                except ValueError:
+                    continue  # too large for one piece: it still travels with the Gold that settles it
         return pieces
 
 
@@ -302,12 +420,15 @@ class VoteKind:
 
 
 def add_gold_kinds(relay, gateway, payments=None):
-    """Carry Gold candidates and receipts (block-only Gold gateway) and votes (when this node
-    computes audit payments). Returns the names registered."""
+    """Carry report batches, Gold candidates and receipts (block-only Gold gateway) and votes (when
+    this node computes audit payments). Returns the names registered."""
     names = []
     settlement = getattr(gateway, "gold_settlement", None)
     if (settlement is not None and getattr(gateway, "archive_free_gold", False)
             and getattr(settlement, "receipts", None) is not None):
+        if getattr(settlement, "batches", None) is not None:
+            relay.add_kind(BatchKind(gateway))  # before gold: a claim's batch is announced first
+            names.append(BATCH)
         gold = relay.add_kind(GoldKind(gateway))
         gateway.planned_gold_work = gold.observing(gateway.planned_gold_work)
         relay.add_kind(ReceiptKind(gateway))

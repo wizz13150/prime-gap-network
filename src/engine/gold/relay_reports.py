@@ -268,27 +268,33 @@ class ReportKind:
             for piece in [piece for piece, signed_on in self._held.items() if signed_on != current]:
                 del self._held[piece]  # signed on an older head: the miner signs again on the new one
             held = list(self._held)
-        if g.early_audit_challenges is None:
-            held.extend(self._stored(current))
+        held.extend(self._stored(current))
         return list(dict.fromkeys(held))
 
     def _stored(self, current):
-        """Staged reports signed on the current head, rebuilt from the store (no early acknowledgement)."""
+        """Staged reports signed on the current head, rebuilt from the store. Under early audit each
+        needs the owner's acknowledgement stage_report kept (compact_gold_report_acks); a report staged
+        before that table existed has none and is announced only by the node that saw it arrive."""
         g = self.gateway
+        early = g.early_audit_challenges is not None
+        ack = ",k.early_ack" if early else ",NULL"
+        acks = " JOIN compact_gold_report_acks k USING(genesis,request_id)" if early else ""
         try:
             with closing(sqlite3.connect(g.gold_settlement.database, timeout=0.2)) as db:
-                rows = db.execute("""SELECT r.plan_anchor,r.round,r.actor_script,r.count_root,r.scientific_root,
-                        r.signature,a.proof FROM compact_gold_reports r LEFT JOIN compact_gold_assignments a
-                        USING(genesis,request_id) WHERE r.genesis=? AND r.parent=?
+                rows = db.execute(f"""SELECT r.plan_anchor,r.round,r.actor_script,r.count_root,r.scientific_root,
+                        r.signature,a.proof{ack} FROM compact_gold_reports r LEFT JOIN compact_gold_assignments a
+                        USING(genesis,request_id){acks} WHERE r.genesis=? AND r.parent=?
                         ORDER BY r.rowid DESC LIMIT ?""", (g.genesis, current, HELD_REPORTS)).fetchall()
         except sqlite3.Error:
             return []
         pieces = []
-        for anchor, round_index, actor, count_root, scientific_root, signature, proof in rows:
+        for anchor, round_index, actor, count_root, scientific_root, signature, proof, early_ack in rows:
             payload = {"anchor": anchor, "actor_script": actor, "round": round_index, "head_hash": current,
                        "count_root": count_root, "scientific_root": scientific_root, "signature": signature}
             if proof is not None:
                 payload["assigned_ticket"] = proof
+            if early:
+                payload["early_ack"] = early_ack
             piece = encode_report(g.genesis, payload)
             if len(piece) <= MAX_REPORT_BYTES:
                 pieces.append(piece)

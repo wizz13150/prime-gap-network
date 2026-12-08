@@ -18,6 +18,8 @@ MAX_CACHED_SETTLED = 65_536
 
 
 class CompactGoldBatches:
+    REPORT_FIELDS = "request_id,range_hex,round,actor_script,count_root,scientific_root,signature"
+
     def __init__(self, gateway, database):
         self.gateway, self.database = gateway, database
         self._pending_lock = Lock()
@@ -85,13 +87,103 @@ class CompactGoldBatches:
         return {"schema": "PGN_LIGHT_COMPACT_BATCH_V1", **head, "request_id": winner,
                 "commitment": root, "position": position, "path": json.loads(path)}
 
+    @staticmethod
+    def report_batch(genesis, rows):
+        """The ReportBatch of staged report rows (REPORT_FIELDS of compact_gold_reports)."""
+        return ReportBatch(GoldReport(genesis,request,int(number,16),round_index,actor,count,science)
+                           for request,number,round_index,actor,count,science,_ in rows)
+
+    @staticmethod
+    def _store(db, key, batch, rows):
+        db.execute("INSERT INTO compact_gold_batches(genesis,parent,winner,root) VALUES (?,?,?,?)", (*key,batch.root))
+        paths = ((*key,row[0],position,json.dumps(path,separators=(",", ":")),row[-1])
+                 for row in rows for position,path in (batch.path_for(row[0]),))
+        db.executemany("INSERT INTO compact_gold_batch_members VALUES (?,?,?,?,?,?,?)", paths)
+
+    @staticmethod
+    def exact_members(winner, members):
+        """True for a batch's member list as the neighbour relay carries it: [[request_id, count_root,
+        scientific_root], ...], distinct requests, the winner among them, at most MAX_REPORT_BATCH."""
+        if (type(members) is not list or not 0 < len(members) <= MAX_REPORT_BATCH
+                or any(type(member) is not list or len(member) != 3 or not all(map(_hash, member))
+                       for member in members)):
+            return False
+        requests = [member[0] for member in members]
+        return len(set(requests)) == len(requests) and winner in requests
+
+    def adoption(self, db, key, root, members):
+        """How this node stands towards a report batch another node prepared on key's parent.
+
+        The checks of prepare, on the batch it built: every member is a report staged here on that
+        exact parent (stage_report checked its signatures and ticket), the winner is one of them, early
+        audit keeps the winner alone, and these staged reports give exactly root in exactly the listed
+        order. members has passed exact_members. Returns (status, rows, batch), status one of:
+          new        every check holds and no member is in a batch here yet: it may be kept
+          held       this node already keeps this very batch
+          missing    a member is not staged here on that parent (yet)
+          differs    a member is staged here with other roots (its owner signed two reports)
+          early      more than the winner, while this node runs early audits
+          conflict   a member already belongs to another batch on that parent here
+          forged     the listed roots, order or root do not make this batch
+        """
+        genesis,parent,winner = key
+        listed = json.dumps([member[0] for member in members], separators=(",", ":"))
+        staged = {row[0]: row for row in db.execute(f"""SELECT {self.REPORT_FIELDS} FROM compact_gold_reports
+                    WHERE genesis=? AND parent=? AND request_id IN (SELECT value FROM json_each(?))""",
+                    (genesis,parent,listed))}
+        if len(staged) != len(members):
+            return "missing", None, None
+        rows = [staged[request] for request,_,_ in members]
+        if any((row[4],row[5]) != (count,science) for row,(_,count,science) in zip(rows,members)):
+            return "differs", None, None
+        if getattr(self.gateway, "early_audit_challenges", None) is not None and len(members) != 1:
+            return "early", None, None
+        try:
+            batch = self.report_batch(genesis, rows)
+        except ValueError:
+            return "forged", None, None
+        if batch.root != root or [request for request,_,_ in members] != sorted(batch.positions, key=batch.positions.get):
+            return "forged", None, None
+        held = db.execute("""SELECT DISTINCT b.winner,b.root FROM compact_gold_batch_members m
+                             JOIN compact_gold_batches b USING(genesis,parent,winner)
+                             WHERE m.genesis=? AND m.parent=? AND m.request_id IN (SELECT value FROM json_each(?))""",
+                          (genesis,parent,listed)).fetchall()
+        if not held:
+            return "new", rows, batch
+        return ("held" if held == [(winner,root)] else "conflict"), None, None
+
+    def judge_adoption(self, key, root, members):
+        """adoption's status, read without writing; CoreObservationError when the store is unavailable."""
+        try:
+            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+                return self.adoption(db, key, root, members)[0]
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report batch unavailable") from error
+
+    def adopt(self, key, root, members):
+        """Keep a report batch prepared at another node, so this node judges and settles its Gold claim
+        as the preparing node does. True when stored now, False when already kept; InvalidScope unless
+        adoption says new or held."""
+        if not self.exact_members(key[2], members) or not _hash(root):
+            raise InvalidScope("Expected an exact Gold report batch")
+        g = self.gateway
+        g._ready_head(key[1], "Gold report batch")
+        try:
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                status, rows, batch = self.adoption(db, key, root, members)
+                if status == "new":
+                    self._store(db, key, batch, rows)
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report batch unavailable") from error
+        if status not in ("new", "held"):
+            raise InvalidScope("This node cannot keep that Gold report batch: " + status)
+        g._ready_head(key[1], "Gold report batch")
+        return status == "new"
+
     def _create(self, db, key):
         genesis,parent,winner=key
-        def report(row):
-            request,number,round_index,actor,count,science,_ = row
-            return GoldReport(genesis,request,int(number,16),round_index,actor,count,science)
-
-        fields = "request_id,range_hex,round,actor_script,count_root,scientific_root,signature"
+        fields = self.REPORT_FIELDS
         selected = db.execute(f"""SELECT {fields} FROM compact_gold_reports
                                  WHERE genesis=? AND parent=? AND request_id=?""", key).fetchone()
         if selected is None:
@@ -105,11 +197,8 @@ class CompactGoldBatches:
                                 WHERE r.genesis=? AND r.parent=? AND r.request_id<>?
                                 ORDER BY r.range_hex,r.request_id LIMIT ?""", (*key,MAX_REPORT_BATCH-1)).fetchall()
         candidates = [selected, *others]
-        batch = ReportBatch(report(row) for row in candidates)
-        db.execute("INSERT INTO compact_gold_batches(genesis,parent,winner,root) VALUES (?,?,?,?)", (*key,batch.root))
-        paths = ((*key,row[0],position,json.dumps(path,separators=(",", ":")),row[-1])
-                 for row in candidates for position,path in (batch.path_for(row[0]),))
-        db.executemany("INSERT INTO compact_gold_batch_members VALUES (?,?,?,?,?,?,?)", paths)
+        batch = self.report_batch(genesis, candidates)
+        self._store(db, key, batch, candidates)
         return batch.root
 
     @staticmethod
