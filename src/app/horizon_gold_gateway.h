@@ -199,6 +199,10 @@ private:
             if (owner->clock_.elapsed() < owner->retryAtMs_) return;
             const auto arguments = owner->launchArguments();
             if (!arguments) return;
+            if (!prepareGoldGatewayDirectory(owner->directory_)) {
+                owner->noteQuickExit();
+                return;
+            }
             owner->process_.setArguments(*arguments + QStringList{"--rpc-port", QString::number(port), "--cookie", cookie});
             owner->binding_ = std::move(binding);
             owner->rollLog();

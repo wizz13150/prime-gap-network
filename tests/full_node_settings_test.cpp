@@ -46,6 +46,26 @@ static void gatewayRestartDelay() {
     check(pgn::app::GoldGatewayStableRunMs == 60000, "a minute of running counts as a healthy start");
 }
 
+// A new install has no gateway folder; its gateway.log must still open (Sandbox test, Beta 71).
+static void gatewayDirectory() {
+    using pgn::app::prepareGoldGatewayDirectory;
+    QTemporaryDir root;
+    check(root.isValid(), "a temporary folder for the gateway");
+    const QString directory = QDir(root.path()).filePath("runtime/gold-gateway");
+    QFile before(QDir(directory).filePath("gateway.log"));
+    check(!before.open(QIODevice::Append), "a log in a missing folder cannot be opened");
+    check(prepareGoldGatewayDirectory(directory) && QFileInfo(directory).isDir(), "the gateway folder is created");
+    QFile after(QDir(directory).filePath("gateway.log"));
+    check(after.open(QIODevice::Append), "the gateway log then opens");
+    after.close();
+    check(prepareGoldGatewayDirectory(directory), "an existing gateway folder is kept");
+    check(!prepareGoldGatewayDirectory(QString{}), "no folder without a path");
+    QFile blocker(QDir(root.path()).filePath("blocker"));
+    check(blocker.open(QIODevice::WriteOnly), "a file where a folder is expected");
+    blocker.close();
+    check(!prepareGoldGatewayDirectory(blocker.fileName()), "a file in the folder's place is refused");
+}
+
 static void workTransport() {
     using pgn::app::fullNodeWorkTransportArguments;
     QJsonObject on{{"neighbour_relay", true}};
@@ -186,6 +206,7 @@ int main(int argc, char** argv) {
     QTemporaryDir folder;
     peers();
     gatewayRestartDelay();
+    gatewayDirectory();
     workTransport();
     profile(QDir(folder.path()));
     auditSlot();

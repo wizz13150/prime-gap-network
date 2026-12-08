@@ -68,6 +68,17 @@ inline qint64 goldGatewayRetryDelayMs(int quickExits)
     return quickExits > 5 ? longest : std::min(longest, first << (quickExits - 1));
 }
 
+// Horizon writes the gateway's output to gateway.log in its state folder, so that folder must exist
+// before the start: Qt refuses to start a process whose output file cannot be opened. A new install
+// has no such folder yet, and its gateway never started (Sandbox test of Beta 71, 8 Dec 2026).
+// The folder is created; a link in its place is refused, like the files the gateway keeps there.
+inline bool prepareGoldGatewayDirectory(const QString& directory)
+{
+    if (directory.isEmpty() || !QDir().mkpath(directory)) return false;
+    const QFileInfo folder(directory);
+    return folder.isDir() && !folder.isSymLink() && !folder.isJunction();
+}
+
 inline QJsonObject readGoldHostConfig(const QString& directory, const QString& genesis)
 {
     const QFileInfo descriptor(QDir(directory).filePath(QStringLiteral("serve.json")));
