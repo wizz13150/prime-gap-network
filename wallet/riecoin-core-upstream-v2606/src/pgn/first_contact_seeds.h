@@ -15,8 +15,8 @@
 //
 // Format: BIP155 records, as written by contrib/seeds/generate-seeds.py.
 //   IPv4: 0x01,0x04, the 4 address bytes, then the port as 2 bytes, high byte first.
-//   Example only (192.0.2.1 is a documentation address, never a real node), port 49591:
-//     0x01,0x04, 0xc0,0x00,0x02,0x01, 0xc1,0xb7,
+//   Example only (192.0.2.1 is a documentation address, never a real node), port 31569:
+//     0x01,0x04, 0xc0,0x00,0x02,0x01, 0x7b,0x51,
 //
 // The Riecoin testnet list (chainparamsseeds.h, port 28333) is never used by PGN: the
 // PGN parameters start from an empty list and take only this one.
@@ -27,8 +27,11 @@
 namespace pgn::core {
 inline std::vector<uint8_t> PgnTestnetFirstContactSeeds()
 {
-    // TODO: no stable public raw P2P address exists yet. ALEX and WIZZ are reached
-    // through TLS relays on *.ts.net host names, which this list cannot hold.
-    return {};
+    // The project's home connection: a fixed public IPv4 whose box forwards TCP 31569 to the
+    // machine that runs the node, whichever it is. More entries come as other people run
+    // reachable nodes (different machines, owners and networks).
+    return {
+        0x01,0x04, 0x52,0x42,0xcb,0xa9, 0x7b,0x51, // 82.66.203.169:31569
+    };
 }
 } // namespace pgn::core

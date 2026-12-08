@@ -82,7 +82,7 @@ inline NativeMainParameterDefinition BuildPgnTestnetDefinition(){
     }
     const auto id=genesis.GetHash();
     const auto addresses=PgnTestnetAddressPolicy();
-    return {genesis,id,{0xb1,0xe6,0x45,0x81},49591,49592,addresses,
+    return {genesis,id,{0xb1,0xe6,0x45,0x81},31569,31570,addresses,
         {Bytes{0x04,0x35,0x87,0xcf},Bytes{0x04,0x35,0x83,0x94}},
         {128},AtomicFeeRatePolicy{coin,{128}},budget};
 }

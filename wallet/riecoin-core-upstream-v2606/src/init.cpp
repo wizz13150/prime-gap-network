@@ -19,6 +19,7 @@
 #include <chain.h>
 #include <chainparams.h>
 #include <pgn/social.h>
+#include <pgn/gold_chain_rules.h>
 #include <chainparamsbase.h>
 #include <clientversion.h>
 #include <common/args.h>
@@ -494,7 +495,7 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
 
     init::AddLoggingArgs(argsman);
     argsman.AddArg("-pgnsocial", "Enable off-chain Social relay over existing PGN peers; -pgnsocial=0 opts out (default:1)", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
-    argsman.AddArg("-pgnworkp2p", "Opt in to the private Work transport over existing PGN peers (default:0)", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    argsman.AddArg("-pgnworkp2p", "Private Work transport over existing PGN peers (default: 1 on an issuer-free chain, otherwise 0)", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
 
     const auto defaultBaseParams = CreateBaseChainParams(ChainType::MAIN);
     const auto testnetBaseParams = CreateBaseChainParams(ChainType::TESTNET);
@@ -1599,6 +1600,16 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 
     PeerManager::Options peerman_opts{};
     ApplyArgsManOptions(args, peerman_opts);
+    {
+        // An issuer-free chain carries its tickets and audits only neighbour to neighbour, so its
+        // Work transport is on by default. Like every chain-specific default it follows the chain's
+        // rules, not the front end; an explicit -pgnworkp2p still wins.
+        const bool issuer_free{pgn::core::GoldChainRulesFor(Params().GetConsensus().hashGenesisBlock).SelfReservation()};
+        if (issuer_free && !args.IsArgSet("-pgnworkp2p")) peerman_opts.pgn_work_p2p = true;
+        if (issuer_free && !peerman_opts.pgn_work_p2p) {
+            LogWarning("-pgnworkp2p=0 on an issuer-free chain: this node will neither receive nor relay tickets and audits");
+        }
+    }
 
     {
         // Read asmap file if configured or embedded asmap data and initialize
