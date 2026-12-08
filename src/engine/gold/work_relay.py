@@ -276,6 +276,11 @@ class WorkRelay:
         if tries >= len(RETRY_DELAYS):
             self.stats["dropped_pending"] += 1
             return
+        previous = self._pending.pop(h, None)
+        if previous is not None:
+            # Received again while being judged (_recheck_pending releases the lock): replace it,
+            # counting its bytes once.
+            self._pending_bytes -= len(previous[1])
         self._pending[h] = (kind, data, source, tries, now + RETRY_DELAYS[tries])
         self._pending_bytes += len(data)
         self.stats["not_yet"] += 1
@@ -288,7 +293,7 @@ class WorkRelay:
                     break
                 self._drop_pending(key)
                 held, held_bytes = held - 1, held_bytes - size
-        while len(self._pending) > self.max_pending or self._pending_bytes > self.max_pending_bytes:
+        while self._pending and (len(self._pending) > self.max_pending or self._pending_bytes > self.max_pending_bytes):
             counts = {}
             for entry in self._pending.values():
                 if entry[2] is not None:

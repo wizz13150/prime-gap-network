@@ -568,6 +568,14 @@ class WorkRelayTests(unittest.TestCase):
         self.assertTrue(all(h in relay._pending for h, _ in own))
         self.assertEqual(relay._pending_bytes, sum(len(entry[1]) for entry in relay._pending.values()))
 
+    def test_a_piece_held_twice_counts_its_bytes_once(self):
+        relay = WorkRelay(Net(Clock()).core(1), verify)
+        h = hashlib.sha256(b"twice").digest()
+        relay._hold(h, "k", b"z" * 500, 2, 0, 0.0)
+        relay._hold(h, "k", b"z" * 500, 3, 1, 0.0)
+        self.assertEqual(len(relay._pending), 1)
+        self.assertEqual(relay._pending_bytes, 500)
+
     def test_a_large_piece_flood_is_bounded_by_bytes_per_neighbour(self):
         relay = WorkRelay(Net(Clock()).core(1), verify, max_pending=1024, max_pending_bytes=8 << 20)
         for n in range(400):
