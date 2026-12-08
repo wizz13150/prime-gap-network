@@ -230,6 +230,11 @@ class RelayOpenAuditsTest(unittest.TestCase):
         smaller, larger = sorted((self.data, other), key=lambda data: sha256(data).digest())
         if smaller == self.data:
             self.assertEqual(opening.verify(larger), STALE, "every node keeps the same opening, the smallest")
+        # A forged opening is a strike even while a genuine one is held, whatever its digest.
+        self.assertIs(opening.verify(tampered), False, "a forged opening is judged before the held one")
+        stolen = OpeningKind.encode(CHAIN, open_gold_audits.OpenGoldAuditOpening.from_wire(
+            {**wire, "challenger": OUTSIDER, "pledge": sign(OUTSIDER, "another scope")}))
+        self.assertIs(opening.verify(stolen), False, "another challenger cannot reuse the miner's acknowledgement")
         self.core.mine(audited=7)
         service._settle(REQUEST)
         self.assertEqual(opening.verify(self.data), STALE)
@@ -322,6 +327,8 @@ class RelayOpenAuditsTest(unittest.TestCase):
         relay()
         self.assertEqual(outsider.collect(), "ab" * 200, "any node carries the receipt it received")
         self.core.mine(audited=7)
+        self.assertIsNone(outsider.collect(), "a receipt the last block carried is never carried twice, even "
+                                              "before the service thread steps")
         for service in (miner, auditor, other, outsider):
             service.step()
             self.assertIsNone(service.collect())

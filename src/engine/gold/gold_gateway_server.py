@@ -642,6 +642,8 @@ class GoldGatewayServer(HTTPServer):
                 discovery.join(timeout=3)
             if native_work is not None:
                 native_work.join(timeout=3)
+            if getattr(self.gateway, "open_audits", None) is not None:
+                self.gateway.open_audits.stop()
             if self.relay is not None:
                 self.relay.stop()
                 self.relay = None

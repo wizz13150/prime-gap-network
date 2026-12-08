@@ -300,20 +300,23 @@ class OpenAuditService:
                 continue
             self._answer_drawn(opening, draw)
             self._qualify(opening)
+        self._drop_settled()
+
+    def _drop_settled(self):
+        """Receipts whose range Core already says is audited at this head (a block carried one) are dropped."""
         for request, data in list(self.receipt_pieces.items()):
-            # Receipts received without their opening: settled when Core says their range is audited.
-            if request in self.openings:
-                continue
             try:
                 item = json.loads(data)
                 draw = self.draw(item["range"])
-            except (CoreRpcError, ValueError, KeyError):
+            except (CoreRpcError, ValueError, KeyError, TypeError):
                 continue
             if draw is not None and (draw.get("audited") or draw.get("request_id") != request):
                 self._settle(request)
 
     def collect(self, winner=None, max_bytes=500_000):
-        """The early_gold_audits witness of this node's next Gold: receipts not settled on its branch."""
+        """The early_gold_audits witness of this node's next Gold: receipts not settled on its branch.
+        Checked against the head first, so a receipt that the last block carried is never carried twice."""
+        self._drop_settled()
         with self._lock:
             return self.receipts.collect(winner, max_bytes)
 
@@ -366,12 +369,13 @@ class OpeningKind:
         held = service.openings.get(request)
         if held is not None and held[1] == bytes(data):
             return True  # this node's own or kept opening: what it announces
-        if held is not None and _digest(held[1]) <= _digest(bytes(data)):
-            return STALE  # the miner opened twice: every node keeps the same one, the smallest
         if len(service.openings) >= MAX_OPEN_AUDITS and held is None:
             return STALE
+        # Signatures before anything else: a forged opening is a strike even when one is already held.
         if not opening.verify(service._verify):
             return False
+        if held is not None and _digest(held[1]) <= _digest(bytes(data)):
+            return STALE  # the miner opened twice: every node keeps the same one, the smallest
         try:
             draw = service.draw(opening.report.range_number)
             if draw is None:
