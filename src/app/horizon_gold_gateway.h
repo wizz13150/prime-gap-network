@@ -3,6 +3,7 @@
 #include "app/horizon_gold_host_config.h"
 #include "ui/wallet_core_view.h"
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QPointer>
@@ -43,14 +44,28 @@ public:
         window_->setProperty("pgn_gold_gateway_state", "waiting_for_core");
         timer_.setInterval(2500);
         connect(&timer_, &QTimer::timeout, this, [this] { refresh(); });
+        clock_.start();
         connect(&process_, &QProcess::started, this, [this] {
+            running_.start();
             window_->setProperty("pgn_gold_gateway_state", "running");
         });
         connect(&process_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus exit) {
             binding_ = {};
+            // Only an end Horizon did not ask for counts: a stop for a new Core binding restarts at once.
+            if (stopRequested_) quickExits_ = 0;
+            else if (!running_.isValid() || running_.elapsed() < GoldGatewayStableRunMs) noteQuickExit();
+            else quickExits_ = 0;
+            stopRequested_ = false;
+            running_.invalidate();
             window_->setProperty("pgn_gold_gateway_exit", QJsonObject{{"code", code}, {"crashed", exit == QProcess::CrashExit},
-                {"utc", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}});
+                {"utc", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}, {"quick_exits", quickExits_},
+                {"retry_in_ms", std::max<qint64>(0, retryAtMs_ - clock_.elapsed())}});
             window_->setProperty("pgn_gold_gateway_state", "waiting_for_core");
+        });
+        connect(&process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+            if (error != QProcess::FailedToStart) return;
+            binding_ = {};
+            noteQuickExit();
         });
         // The gateway's own output used to go to the null device, so its errors left no trace (review CO,
         // 7 Dec 2026). It now goes to gateway.log in its state folder, rolled over at 10 MB before each start.
@@ -91,6 +106,11 @@ public:
     }
 
 private:
+    void noteQuickExit() {
+        quickExits_ = std::min(quickExits_ + 1, 1000);
+        retryAtMs_ = clock_.elapsed() + goldGatewayRetryDelayMs(quickExits_);
+    }
+
     void rollLog() const {
         const QString log = QDir(directory_).filePath("gateway.log");
         if (QFileInfo(log).size() > 10LL * 1024 * 1024) {
@@ -110,7 +130,7 @@ private:
         const bool provision = !profile.exists() && !profile.isSymLink() && !profile.isJunction();
         if (provision && !ownedWorkSupported_) return {};
         if (!provision && (config.isEmpty() || !regular(cert_, 65536) || !regular(key_, 65536))) return {};
-        const auto port = provision ? 30330 : config.value("port").toInt();
+        const auto port = provision ? GoldGatewayOwnedPort : config.value("port").toInt();
         const auto workers = config.value("workers").toInt(16);
         if (port < 1 || port > 65535 || workers < 1 || workers > 64) return {};
         QStringList arguments{"--serve-gold", "--owned", "--genesis", genesis_, "--state-root", directory_,
@@ -158,6 +178,7 @@ private:
                 if (owner->binding_ != binding) owner->stop();
                 return;
             }
+            if (owner->clock_.elapsed() < owner->retryAtMs_) return;
             const auto arguments = owner->launchArguments();
             if (!arguments) return;
             owner->process_.setArguments(*arguments + QStringList{"--rpc-port", QString::number(port), "--cookie", cookie});
@@ -170,6 +191,7 @@ private:
     void stop() {
         if (process_.state() == QProcess::NotRunning || binding_.isEmpty()) return;
         binding_ = {};
+        stopRequested_ = true;
         process_.write("stop\n");
         process_.closeWriteChannel();
     }
@@ -181,6 +203,10 @@ private:
     QProcess process_;
     QProcess probe_;
     bool probeComplete_ = false, ownedWorkSupported_ = false, protectedWorkSupported_ = false;
+    bool stopRequested_ = false;
+    int quickExits_ = 0;
+    qint64 retryAtMs_ = 0;
+    QElapsedTimer clock_, running_;
     QTimer timer_;
 };
 

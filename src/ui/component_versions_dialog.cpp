@@ -437,7 +437,7 @@ void ComponentVersionsDialog::withUpdateService(std::function<void()> next){
   if(closing_)return;
   // The wallet profile may have changed meanwhile: compare with the current Core epoch.
   if(prepared.error.isEmpty()&&!context_.genesisHash.isEmpty()&&context_.genesisHash!=prepared.deployment.context.value("genesis_hash").toString())
-   prepared.error="Update repository belongs to another Core epoch.";
+   prepared.error="These updates are for a different PGN network than the Core installed here.";
   if(!prepared.error.isEmpty()){presentUpdateFailure(prepared.error);return;}
   setBusy(false);setStatus(previousStatus);
   if(!service_)createService(std::move(prepared.deployment));

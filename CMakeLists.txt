@@ -814,6 +814,13 @@ target_link_libraries(pgn-canvas-smoke PRIVATE pgn-mining-ui)
 add_test(NAME canvas-smoke COMMAND pgn-canvas-smoke)
 set_tests_properties(canvas-smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_executable(PGN-Horizon WIN32 src/app/main.cpp src/mining/native_bridge.cpp src/mining/cpu_controller_client.cpp assets/pgn.qrc)
+# main.cpp is one very large file: GCC needs 2.7 GB for it by default, which a 16 GB PC with a
+# browser open does not always have. Collecting the compiler's memory more often keeps the peak
+# near 1.7 GB; only the compile time changes, never the object code.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set_source_files_properties(src/app/main.cpp PROPERTIES
+        COMPILE_OPTIONS "--param=ggc-min-expand=10;--param=ggc-min-heapsize=32768")
+endif()
 set(PGN_GOLD_TESTNET_GENESIS "7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b"
     CACHE STRING "Gold-only testnet genesis supported by this Horizon build")
 string(LENGTH "${PGN_GOLD_TESTNET_GENESIS}" gold_testnet_genesis_length)

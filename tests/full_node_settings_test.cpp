@@ -35,6 +35,17 @@ static void peers() {
           "other networks keep their policy");
 }
 
+static void gatewayRestartDelay() {
+    using pgn::app::goldGatewayRetryDelayMs;
+    check(goldGatewayRetryDelayMs(0) == 0 && goldGatewayRetryDelayMs(-1) == 0, "a healthy gateway restarts at once");
+    check(goldGatewayRetryDelayMs(1) == 2500 && goldGatewayRetryDelayMs(2) == 5000 && goldGatewayRetryDelayMs(3) == 10000
+              && goldGatewayRetryDelayMs(4) == 20000 && goldGatewayRetryDelayMs(5) == 40000,
+          "a gateway that keeps ending waits twice as long each time");
+    check(goldGatewayRetryDelayMs(6) == 60000 && goldGatewayRetryDelayMs(1000) == 60000,
+          "the wait never exceeds a minute");
+    check(pgn::app::GoldGatewayStableRunMs == 60000, "a minute of running counts as a healthy start");
+}
+
 static void workTransport() {
     using pgn::app::fullNodeWorkTransportArguments;
     QJsonObject on{{"neighbour_relay", true}};
@@ -149,6 +160,7 @@ int main(int argc, char** argv) {
     QApplication application(argc, argv);
     QTemporaryDir folder;
     peers();
+    gatewayRestartDelay();
     workTransport();
     profile(QDir(folder.path()));
     auditSlot();

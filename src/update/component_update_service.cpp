@@ -219,8 +219,7 @@ std::optional<int> componentVersionComparison(QString installed,QString availabl
 }
 QString componentUpdateFailureMessage(const QString& detail){
  const auto value=detail.left(512);
- if(value.startsWith("Cannot reach the update server.")||
-    value.startsWith("GitHub update service is temporarily unavailable"))return value;
+ if(componentUpdateServerUnreachable(value)||componentUpdateGithubUnavailable(value))return value;
  // This computer was too slow or busy; the network was not involved.
  if(value.startsWith("The update operation timed out")||value.startsWith("The update timed out on this computer"))
   return "The update timed out on this computer and was stopped. Installed components are unchanged. Close other heavy programs and try again.";
@@ -228,9 +227,9 @@ QString componentUpdateFailureMessage(const QString& detail){
  if(QRegularExpression("\\b(?:root|timestamp|snapshot|targets)(?:\\.json)? is expired|expired metadata",QRegularExpression::CaseInsensitiveOption).match(value).hasMatch())
   return "The published update information has expired. Check that the date and time of this computer are correct. If they are, wait for the next publication. Installed components are unchanged.";
  const auto http=QRegularExpression("\\b(?:status|HTTP)\\D{0,32}(5[0-9]{2}|429)\\b",QRegularExpression::CaseInsensitiveOption).match(value);
- if(http.hasMatch())return "GitHub update service is temporarily unavailable (HTTP "+http.captured(1)+"). Version status could not be checked. Try again later.";
+ if(http.hasMatch())return QString(ComponentUpdateGithubUnavailable)+" (HTTP "+http.captured(1)+"). Version status could not be checked. Try again later.";
  if(QRegularExpression("getaddrinfo|name.?resolution|connection.*(?:failed|refused|reset)|timed? ?out|network.*unreachable|WinError (?:10060|10061|11001)",QRegularExpression::CaseInsensitiveOption).match(value).hasMatch())
-  return "Cannot reach the update server. Check your Internet connection and try again. Version status is unconfirmed. Details: "+value;
+  return QString(ComponentUpdateServerUnreachable)+". Check your Internet connection and try again. Version status is unconfirmed. Details: "+value;
  if(value=="Update deployment is unavailable")return "Update setup is incomplete in this application folder. Download and extract the corrected complete Horizon package.";
  return value;
 }
@@ -637,8 +636,12 @@ bool ComponentUpdateService::start(const QJsonObject& request){
     if(cleanup&&cleanup->process_->state()!=QProcess::NotRunning){
         // Wait for the OS to drain the interrupted cleanup before enumerating
         // its store. No waiting or disk work is done on the UI thread.
-        connect(cleanup->process_,&QProcess::stateChanged,this,[this,launch](QProcess::ProcessState state){
-            if(state==QProcess::NotRunning)QTimer::singleShot(0,this,launch);
+        // One connection per preparation, dropped once the cleanup has stopped.
+        auto link=std::make_shared<QMetaObject::Connection>();
+        *link=connect(cleanup->process_,&QProcess::stateChanged,this,[this,launch,link](QProcess::ProcessState state){
+            if(state!=QProcess::NotRunning)return;
+            QObject::disconnect(*link);
+            QTimer::singleShot(0,this,launch);
         });
         cleanup->cancel();
     }else{
@@ -655,7 +658,7 @@ void ComponentUpdateService::complete(){
     QString error;
     if(cancelled_)error="Update preparation cancelled. Installed components are unchanged.";
     else if(timedOut_)error="The update operation timed out. Installed components are unchanged.";
-    else if(oversized_||output_.size()>MessageLimit)error="The update helper response exceeded its bound.";
+    else if(oversized_||output_.size()>MessageLimit)error="The update helper sent an answer that is too large.";
     QJsonParseError parseError;const auto document=QJsonDocument::fromJson(output_,&parseError);const auto result=document.object();
     if(error.isEmpty()&&(parseError.error!=QJsonParseError::NoError||!document.isObject()))error="The update helper returned no valid result.";
     if(error.isEmpty()&&(process_->exitStatus()!=QProcess::NormalExit||process_->exitCode()!=0))error=result.value("error").toString("The update operation failed.").left(512);

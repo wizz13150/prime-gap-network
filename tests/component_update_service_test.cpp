@@ -107,6 +107,11 @@ int main(int argc,char** argv){
   require(pgn::update::componentUpdateFailureMessage("HTTP 429").contains("429"),"Rate-limit detail lost");
   require(pgn::update::componentUpdateFailureMessage("getaddrinfo failed").contains("Internet connection"),"Connection failure has no actionable message");
   require(pgn::update::componentUpdateFailureMessage("Signature mismatch")=="Signature mismatch","Integrity error was relabelled as a network outage");
+  // The strip retries only these two failures; it classifies them through the same words the service writes.
+  require(pgn::update::componentUpdateGithubUnavailable(pgn::update::componentUpdateFailureMessage("HTTP 503")),"A GitHub outage would not be retried");
+  require(pgn::update::componentUpdateServerUnreachable(pgn::update::componentUpdateFailureMessage("getaddrinfo failed")),"A lost connection would not be retried");
+  require(!pgn::update::componentUpdateGithubUnavailable(pgn::update::componentUpdateFailureMessage("Signature mismatch"))&&!pgn::update::componentUpdateServerUnreachable("Signature mismatch"),"An integrity error would be retried");
+  require(pgn::update::componentUpdateFailureMessage(pgn::update::componentUpdateFailureMessage("HTTP 502"))==pgn::update::componentUpdateFailureMessage("HTTP 502"),"A GitHub outage message changed when shown a second time");
   {
    const auto slow=pgn::update::componentUpdateFailureMessage("The update operation timed out. Installed components are unchanged.");
    require(!slow.contains("Internet")&&!slow.contains("update server")&&slow.contains("unchanged"),"A slow computer was reported as an Internet outage");

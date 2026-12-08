@@ -9,6 +9,7 @@
 #include <QRegularExpression>
 #include <QStringList>
 #include <QUrl>
+#include <algorithm>
 #include <optional>
 
 namespace pgn::app {
@@ -30,6 +31,21 @@ inline QStringList fullNodePeerArguments(bool gold, int relayPort, int rpcPort, 
     for (const auto& peer : peers) arguments.append(peerArgument + peer);
     if (loopbackOnly && peers.isEmpty()) arguments.append("-connect=0");
     return arguments;
+}
+
+// A gateway that ends by itself within a minute of its start is restarted after a growing delay:
+// 2.5 s, 5 s, 10 s, 20 s, 40 s, then every 60 s. Before, a crashing gateway was restarted every 2.5 s
+// without end (code audit, interface M21). A minute of normal running resets the count.
+// A full node that has no serve.json yet serves its own Gold work on this port; the peers
+// of the network look for each other's gateways here (work peer discovery).
+inline constexpr int GoldGatewayOwnedPort = 30330;
+inline constexpr qint64 GoldGatewayStableRunMs = 60'000;
+
+inline qint64 goldGatewayRetryDelayMs(int quickExits)
+{
+    if (quickExits <= 0) return 0;
+    constexpr qint64 first = 2'500, longest = 60'000;
+    return quickExits > 5 ? longest : std::min(longest, first << (quickExits - 1));
 }
 
 inline QJsonObject readGoldHostConfig(const QString& directory, const QString& genesis)

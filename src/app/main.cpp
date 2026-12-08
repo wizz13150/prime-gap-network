@@ -27,7 +27,9 @@
 #include "app/horizon_reset_request.h"
 #include <QDialogButtonBox>
 #include <QFrame>
+#include <algorithm>
 #include <cstdlib>
+#include <iterator>
 #include <string_view>
 #include "update/update_paths.h"
 #include "update/component_update_service.h"
@@ -107,10 +109,10 @@
 #include "mining/native_application_runtime.h"
 #include "mining/native_hardware_monitor.h"
 #endif
-#include "mining_status_button.h"
-#include "horizon_coin_navigation.h"
-#include "horizon_graph_controls.h"
-#include "horizon_workspace_style.h"
+#include "ui/render/mining_status_button.h"
+#include "ui/render/horizon_coin_navigation.h"
+#include "ui/render/horizon_graph_controls.h"
+#include "ui/render/horizon_workspace_style.h"
 #include <QApplication>
 #include <QPlainTextEdit>
 #include <QPainter>
@@ -133,7 +135,6 @@
 #include <QPushButton>
 #include <QToolButton>
 #include <QCheckBox>
-#include <QTableWidget>
 #include <QMessageBox>
 #include <QFile>
 #include <QSaveFile>
@@ -723,7 +724,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(goldOnlyTestnet)displayGoldTestnetHead(anchor?QString::number(anchor->height):QString{},
       stopped?QString("CONNECTION UNAVAILABLE"):QString("CONNECTING"),stopped?"#ffbd69":"#8dccff",!stopped);
     else{
-     networkSummary->setStyleSheet(QString("QLabel{color:%1;font:12px Consolas;padding:3px 8px;}").arg(stopped?"#ff6474":"#8dccff"));
+     const auto waitingStyle=QString("QLabel{color:%1;font:12px Consolas;padding:3px 8px;}").arg(stopped?"#ff6474":"#8dccff");
+     if(networkSummary->styleSheet()!=waitingStyle)networkSummary->setStyleSheet(waitingStyle);
      networkSummary->setBusy(!stopped);networkSummary->setText(caption);
     }
     networkSummary->setToolTip(inspectWallet?inspectWallet->property("pgn_core_link_detail").toString():QString("Waiting for the verified Core"));
@@ -941,14 +943,17 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   roleNotice->setObjectName("pgn-startup-role-notice");
   roleNotice->setStyleSheet("QLabel{background:#101c21;color:#ffbd69;padding:6px 14px;}");
   topBox->addWidget(roleSelector=new pgn::ui::HorizonRoleSelector(startupRole,
-      [&window,roleTransition,closeOwned,&captureMiningUpdate,pendingUpdateResume](pgn::app::HorizonRole role){
+      [&window,&roleNotice,roleTransition,closeOwned,&captureMiningUpdate,pendingUpdateResume](pgn::app::HorizonRole role){
        if(window.property("pgn_closing").toBool()||window.property("pgn_update_shutdown").toBool())return false;
        const auto epoch=window.property("pgn_worker_close_epoch").toULongLong();
        if(!roleTransition->stage(role,epoch))return false;
        // A mode change restarts Horizon like an update: the devices that were mining start again
        // by themselves in the new mode (Robert had to switch his GPU back on, 7 December).
        try{const auto choices=captureMiningUpdate?captureMiningUpdate():QJsonArray{};pgn::update::saveMiningUpdateResume(window.property("pgn_update_data_root").toString(),window.property("pgn_update_genesis").toString(),choices);*pendingUpdateResume=choices;window.setProperty("pgn_update_abort_resume_ready",true);}
-       catch(const std::exception&){}
+       catch(const std::exception&){
+        // The switch goes on, but the user is told instead of finding the devices off (code audit M5).
+        if(roleNotice){roleNotice->setText(QStringLiteral("Horizon could not save which devices were mining. Switch them on again after the restart."));roleNotice->show();}
+       }
        QTimer::singleShot(0,&window,closeOwned);
        return true;
       },roleNotice,top));
@@ -2323,7 +2328,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        for(const auto& row:reported){
         const auto adapter=row.toObject();
         const auto architecture=adapter.value("implementation_architecture").toInt();
-        if(architecture!=86&&architecture!=120)continue;
+        // The engine ships two CUDA worker images, sm_86 and sm_120 (tools/build_native_cuda.py):
+        // only a GPU that runs one of them can hold the local Light Miner profile.
+        constexpr int shippedWorkerArchitectures[]{86,120};
+        if(std::find(std::begin(shippedWorkerArchitectures),std::end(shippedWorkerArchitectures),architecture)==std::end(shippedWorkerArchitectures))continue;
         profileGpu=adapter.value("id").toString();
         environment.insert("PGN_HORIZON_LIGHT_LOCAL_GPU",profileGpu);
         environment.insert("PGN_HORIZON_LIGHT_LOCAL_ARCH",QString::number(architecture));
@@ -2514,7 +2522,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     QObject::connect(stream,&QProcess::stateChanged,&window,[canvas,stream,device](QProcess::ProcessState state){canvas->setProperty("pgn_worker_stream_state",int(state));canvas->setProperty("pgn_worker_stream_pid",qint64(stream->processId()));auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();auto entry=intents.value(device).toObject();entry.insert("running",state==QProcess::Running);intents.insert(device,entry);canvas->setProperty("pgn_update_gpu_intents",intents);});
    QObject::connect(stream,&QProcess::errorOccurred,&window,[canvas,stream,processDiagnostics](QProcess::ProcessError error){if(processDiagnostics->expectedObserverReplacement()&&error==QProcess::Crashed)return;canvas->setProperty("pgn_worker_stream_error",stream->errorString().left(400));});
     QObject::connect(stream,&QProcess::readyReadStandardOutput,&window,[stream,buffer,profile,cpuFleet,miningResults,records,testnetSummary,testnetProgress,pgn,miningToggle,networkMode,stopRequested,canvas,pendingCard,presentationSequence,ticketProgressRail,gapRates,connectionRecovery,status,toolsButton,processDiagnostics]{
-    const auto received=stream->readAllStandardOutput();canvas->setProperty("pgn_worker_stream_bytes",canvas->property("pgn_worker_stream_bytes").toLongLong()+received.size());buffer->append(received);if(buffer->size()>4194304){buffer->clear();testnetSummary->setText("Worker presentation exceeded its admitted size");return;}
+    const auto received=stream->readAllStandardOutput();canvas->setProperty("pgn_worker_stream_bytes",canvas->property("pgn_worker_stream_bytes").toLongLong()+received.size());buffer->append(received);if(buffer->size()>4194304){buffer->clear();testnetSummary->setText("The mining engine sent more status than this window can show; the display was reset");return;}
     while(buffer->contains('\n')){const auto newline=buffer->indexOf('\n');const auto line=buffer->left(newline);buffer->remove(0,newline+1);auto packet=QJsonDocument::fromJson(line).object();if(pgn::ui::presentPublicProfileStatus(toolsButton,packet))continue;
      pgn::ui::presentPublicMiningAccess(toolsButton,packet.value("network_admission").toObject());if(cpuFleet->packet(stream,packet))continue;processDiagnostics->packet(packet);cpuFleet->minerReady(stream);
      canvas->setProperty("pgn_worker_stream_packets",canvas->property("pgn_worker_stream_packets").toLongLong()+1);canvas->setProperty("pgn_worker_stream_phase",packet.value("phase").toString());canvas->setProperty("pgn_worker_stream_notice",packet.value("message").toString().left(400));

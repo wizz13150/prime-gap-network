@@ -129,7 +129,7 @@ public:
     void ticketData(const QJsonObject& packet){
         if(!ticketMode_||packet.value("schema")!="PGN_HORIZON_MINING_VIEW_V1")return;
         const auto data=packet.value("record_pairs");if(!data.isArray()){ticketDataKnown_=false;setStatus("Waiting for ticket record data");copy_->setEnabled(false);return;}
-        const auto array=data.toArray();if(array.size()>100){ticketDataKnown_=false;setStatus("Ticket record data exceeds its admitted size");copy_->setEnabled(false);return;}
+        const auto array=data.toArray();if(array.size()>100){ticketDataKnown_=false;setStatus("Too many ticket records to show (more than 100)");copy_->setEnabled(false);return;}
         const auto fingerprint=QCryptographicHash::hash(QJsonDocument(array).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256);if(ticketDataKnown_&&pairsHash_==fingerprint)return;
         const bool recovering=!ticketDataKnown_;
         bool changed=false;if(!mergeCandidates(array,true,&changed)){ticketDataKnown_=false;setStatus("Record candidate storage unavailable · 1 MiB limit · source ticket preserved");copy_->setEnabled(false);return;}pairsHash_=fingerprint;ticketDataKnown_=true;if(changed||!published_||recovering)refresh();

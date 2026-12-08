@@ -27,6 +27,12 @@ QString componentUpdateRollbackFingerprint(const QString& genesis);
 std::optional<QString> componentUpdatePreviousVersion(const QString& genesis,const QString& runningDirectory);
 bool validComponentUpdateProgress(const QJsonObject&);
 QString componentUpdateFailureMessage(const QString& detail);
+// The two failures worth a quiet background retry begin with these words. The status strip
+// reads them from here, so rewording a message can never silently stop the retries.
+inline constexpr char ComponentUpdateGithubUnavailable[]="GitHub update service is temporarily unavailable";
+inline constexpr char ComponentUpdateServerUnreachable[]="Cannot reach the update server";
+inline bool componentUpdateGithubUnavailable(const QString& message){return message.startsWith(QLatin1String(ComponentUpdateGithubUnavailable));}
+inline bool componentUpdateServerUnreachable(const QString& message){return message.startsWith(QLatin1String(ComponentUpdateServerUnreachable));}
 QJsonArray componentUpdateDiagnosticHistory(const QString& genesis={});
 QJsonObject currentUpdateActivation(const QString& applicationRoot,const QString& mutableDataRoot);
 class DetachedComponentInstall {

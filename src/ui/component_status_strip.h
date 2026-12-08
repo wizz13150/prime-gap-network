@@ -31,6 +31,9 @@ public:
   if(!context_.coreProfilePath.isEmpty()){
    auto* profileClock=new QTimer(this);profileClock->setInterval(1000);profileClock->setTimerType(Qt::CoarseTimer);
    connect(profileClock,&QTimer::timeout,this,[this]{
+    // Only a profile file whose time or size moved is read and hashed again; one stat a second is cheap.
+    const QFileInfo file(context_.coreProfilePath);const auto stamp=qMakePair(file.exists()?file.lastModified().toMSecsSinceEpoch():-1,file.exists()?file.size():-1);
+    if(stamp==profileStamp_)return;profileStamp_=stamp;
     const auto identity=componentProfileIdentity(context_);if(identity==profileIdentity_)return;
     profileIdentity_=identity;++profileRevision_;
     const auto previousGenesis=context_.genesisHash;context_=refreshComponentVersionsContext(context_);
@@ -113,8 +116,8 @@ public:
  }
  void presentUpdateFailure(const QString& error){
   lastFailure_=error;remoteFresh_=false;
-  const bool github=error.startsWith("GitHub update service is temporarily unavailable");
-  const bool offline=error.startsWith("Cannot reach the update server");
+  const bool github=pgn::update::componentUpdateGithubUnavailable(error);
+  const bool offline=pgn::update::componentUpdateServerUnreachable(error);
   if(!github&&!offline)resetUpdateRetries();
   scheduleRetry();
   presentUpdateStatus(github?"Updates · GitHub unavailable":offline?"Updates · connection failed":"Updates · check failed",
@@ -208,13 +211,13 @@ private:
  void resetUpdateRetries(){if(retry_)retry_->stop();retryAttempt_=0;}
  void scheduleRetry(){
   static constexpr int delays[]{2000,5000,15000};
-  const bool transient=lastFailure_.startsWith("GitHub update service is temporarily unavailable")||
-                       lastFailure_.startsWith("Cannot reach the update server");
+  const bool transient=pgn::update::componentUpdateGithubUnavailable(lastFailure_)||
+                       pgn::update::componentUpdateServerUnreachable(lastFailure_);
   if(retry_&&!dialog_&&!retry_->isActive()&&transient&&retryAttempt_<3)
    retry_->start(delays[retryAttempt_++]);
  }
  ComponentVersionsContext context_;QToolButton* updates_{};QPointer<ComponentVersionsDialog> dialog_;
  pgn::update::ComponentUpdateService* updateService_{};QTimer* retry_{};int retryAttempt_{};QString lastFailure_,updateDetail_;
- bool remoteFresh_{},localBusy_{},localAgain_{},preparingCheck_{};QByteArray profileIdentity_;quint64 profileRevision_{};
+ bool remoteFresh_{},localBusy_{},localAgain_{},preparingCheck_{};QByteArray profileIdentity_;QPair<qint64,qint64> profileStamp_{-2,-2};quint64 profileRevision_{};
 };
 }
