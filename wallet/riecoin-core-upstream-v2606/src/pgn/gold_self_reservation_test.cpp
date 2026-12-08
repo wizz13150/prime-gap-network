@@ -233,12 +233,16 @@ static void OpenAudits()
     // Old geneses keep their audit rule and their exact quoted seed.
     uint256 quoted;
     quoted.begin()[3] = 0x77;
+    size_t old_geneses = 0;
     for (const auto& entry : GoldChainRuleTable) {
+        if (!(entry.rules == GenesisIssuerGoldRules)) continue; // the Beta 71 testnet is issuer-free
+        ++old_geneses;
         const auto chain = *uint256::FromHex(entry.genesis);
         Need(!OpenGoldAudits(GoldChainRulesFor(chain)), "An old genesis keeps enrolled challengers");
         Need(GoldAuditSampleSeed(GoldChainRulesFor(chain), quoted, chain, f.request, f.request, f.request) == quoted,
              "An old genesis keeps the challenger-quoted seed, byte for byte");
     }
+    Need(old_geneses == 8, "The eight old geneses are checked");
     Need(!OpenGoldAudits(GenesisIssuerGoldRules) && OpenGoldAudits(SelfReservationGoldRules), "Open audit activation");
     Need(!OpenGoldAudits(GoldChainRules{GoldTicketRule::GenesisIssuers, 0, GoldAuditRule::DrawnRecentWork}),
          "Drawn audits need issuer-free tickets");
