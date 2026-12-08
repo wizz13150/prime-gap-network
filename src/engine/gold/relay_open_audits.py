@@ -54,6 +54,7 @@ RPC_INVALID_PARAMETER, RPC_VERIFY_ERROR = -8, -25
 MAX_OPEN_AUDITS = 256        # claimed Golds followed at once (openings held)
 MAX_AUTHORS = 16             # answers kept per Gold: the draw's ceiling
 MAX_RECEIPT_HEX = 32768
+MAX_SETTLED = 4096           # settled requests remembered by one node
 MAX_MINER_JOBS = 4           # drawn audits handed to the light miner per request
 MAX_MINER_REPORTS = 8        # retained reports the light miner asks about per request
 NOT_YET = ("The early audit anchor is outside the accepted chain", "The accepted tip changed")
@@ -183,7 +184,9 @@ class OpenAuditService:
         self.answers = {}        # request -> {actor: (answers, piece bytes)}
         self.receipt_pieces = {}  # request -> piece bytes
         self.own = {}            # request -> (GoldReport, EarlyGoldCountProof): claimed here, not opened yet
-        self.settled = set()     # requests whose receipt is in a block on this node's branch
+        # Requests whose receipt is in a block on this node's branch: insertion-ordered, the oldest forgotten
+        # past MAX_SETTLED (a later piece for one of them is judged by Core again: audited, so STALE).
+        self.settled = {}
         self.dissent = {}        # (request, actor) -> counts that differ from the miner's commitment
         self.stats = dict.fromkeys(("opened", "answered", "qualified", "settled", "dissent", "errors"), 0)
         self._draws = (None, {})
@@ -511,14 +514,16 @@ class OpenAuditService:
 
     def _settle(self, request):
         with self._lock:
-            self.settled.add(request)
+            self.settled[request] = None
+            while len(self.settled) > MAX_SETTLED:
+                del self.settled[next(iter(self.settled))]
             self.openings.pop(request, None)
             self.answers.pop(request, None)
             self.receipt_pieces.pop(request, None)
             self.receipts.settled(request)
             for key in [key for key in self.dissent if key[0] == request]:
                 del self.dissent[key]
-        self.own.pop(request, None)
+        self._forget_own(request)  # also its retained row: a restart never reloads a settled Gold
         self.stats["settled"] += 1
 
     def step(self):

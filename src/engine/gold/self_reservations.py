@@ -228,7 +228,10 @@ class SelfReservations:
         return verdict
 
     def _keep(self, db, piece, now, open_ranges):
-        """Keep a judged piece; the owner's spent tickets (their range left the window) give way to it."""
+        """Keep a judged piece; the owner's spent tickets (their range left the window) give way to it.
+        Pieces past their hour E are dropped here too: judge treats them as unknown (STALE), so a node that
+        keeps receiving never grows its table with dead reservations."""
+        db.execute("DELETE FROM self_reservations WHERE genesis=? AND deadline<=?", (self.genesis, now))
         if open_ranges is not None:
             for number, in db.execute("SELECT DISTINCT range FROM self_reservations WHERE genesis=? AND owner=?",
                                       (self.genesis, piece.owner)).fetchall():
@@ -287,6 +290,7 @@ class SelfReservations:
         if not self.verify(owner, piece.signature, challenge):
             raise ValueError("The local identity did not sign its reservation")
         with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DELETE FROM self_reservations WHERE genesis=? AND deadline<=?", (self.genesis, now))
             db.execute("""INSERT INTO self_reservations
                 (genesis,owner,range,request,deadline,generation,signature,received,local)
                 VALUES (?,?,?,?,?,?,?,?,1)""", (self.genesis, owner, str(number), request, deadline,

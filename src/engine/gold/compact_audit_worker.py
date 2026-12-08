@@ -799,6 +799,22 @@ class CompactAuditHandoff:
         order = sorted((self._open_marks.get(request) == "opened", request) for request in held)
         return {request: held[request] for _, request in order[:8]}
 
+    def _set_settled_aside(self, path, state):
+        """An issuer-free Gold whose audit a block settled (its node says so at the head): its active record
+        changes name (".settled" after ".json"), so no later round reads, sends or opens it again. The file is
+        never deleted, like an answer set aside; the reports of the ticket folder stay as they are."""
+        archived = path.with_name(f"{path.name}.settled")
+        with self._files:
+            if not path.is_file() or read_state(path) != state:
+                return
+            try:
+                atomic_bytes(archived, canonical_bytes(state) + b"\n", replace=False)
+            except FileExistsError:
+                if read_state(archived) != state:
+                    raise OSError("Another settled report was already set aside under this name")
+            path.unlink()
+        self.status("Gold audit settled in a block")
+
     def _mark_open(self, request, mark):
         self._open_marks[request] = mark
         self._open_marks.move_to_end(request)
@@ -821,6 +837,8 @@ class CompactAuditHandoff:
             challenger = work.get("challenger")
             for request in work.get("settled", ()):
                 if request in held:
+                    path, state, _ = held[request]
+                    self._set_settled_aside(path, state)
                     self._mark_open(request, "settled")
             for item in work.get("open", ()):
                 if challenger is None or item.get("request") not in held:
