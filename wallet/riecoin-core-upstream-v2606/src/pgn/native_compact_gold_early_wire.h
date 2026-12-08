@@ -3,6 +3,7 @@
 
 #include "native_compact_gold_claim.h"
 #include "native_compact_gold_early_quote.h"
+#include "native_gold_open_audit.h"
 
 namespace pgn::core::compact_gold_audit {
 
@@ -96,9 +97,11 @@ inline std::optional<VerifiedEarlyReceiptProof> VerifyEarlyReceiptProof(const ui
     const ReportScope report_scope{ToHash(chain),ToHash(report.request)};
     const auto identity = ReportIdentity(report_scope,report.proof.count_root,report.proof.scientific_root);
     const EarlyAuditScope challenge{chain,receipt.challenge_anchor,report.request,report.owner,receipt.challenger};
-    const auto seed = VerifyEarlyAuditQuote(challenge,receipt.nonce,uint256{identity},
+    const auto quoted = VerifyEarlyAuditQuote(challenge,receipt.nonce,uint256{identity},
                                            receipt.pledge,report.proof.owner_signature,budget);
-    if (!seed) return {};
+    if (!quoted) return {};
+    const auto seed = std::optional{GoldAuditSampleSeed(GoldChainRulesFor(chain),*quoted,chain,
+        receipt.challenge_anchor,report.request,uint256{identity})};
     const auto samples = NativeAuditPartitions<GoldAuditCentiles>(uint256{report.proof.count_root},*seed);
     Partitions indices{};
     for (size_t slot = 0; slot < SlotCount; ++slot) {

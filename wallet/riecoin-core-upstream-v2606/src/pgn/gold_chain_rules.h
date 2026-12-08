@@ -17,7 +17,7 @@ enum class GoldTicketRule : uint8_t {
 
 enum class GoldAuditRule : uint8_t {
     GenesisIssuers,  // An audit is opened by an issuer other than the miner.
-    DrawnRecentWork, // Reserved for the issuer-free audit rule; not active on any chain yet.
+    DrawnRecentWork, // Two distinct non-miners drawn among recent Gold owners (native_gold_open_audit.h).
 };
 
 struct GoldChainRules {
@@ -36,7 +36,7 @@ struct GoldChainRules {
 inline constexpr GoldChainRules GenesisIssuerGoldRules{};
 inline constexpr uint32_t GoldSelfReservationWindow{400};
 inline constexpr GoldChainRules SelfReservationGoldRules{
-    GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::GenesisIssuers};
+    GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::DrawnRecentWork};
 
 struct GoldChainRuleEntry {
     std::string_view genesis;

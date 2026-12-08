@@ -2,8 +2,10 @@
 // Public scalar fixtures and native BIP322 only; no wallet, chain or network.
 #include <pgn/native_compact_gold_claim.h>
 #include <pgn/native_compact_gold_early_scope.h>
+#include <pgn/native_compact_gold_kzg_carrier_preview.h>
 #include <pgn/gold_chain_rules.h>
 #include <pgn/native_gold_self_reservation.h>
+#include <pgn/native_gold_open_audit.h>
 #include <common/signmessage.h>
 #include <key.h>
 #include <script/sign.h>
@@ -205,6 +207,100 @@ static void Window()
          "Chain window is the 400 lowest free ranges");
 }
 
+static CScript Author(unsigned char tag)
+{
+    return CScript{} << OP_0 << std::vector<unsigned char>(20, tag);
+}
+
+static uint256 Work(unsigned char tag, unsigned char index)
+{
+    uint256 work;
+    work.begin()[0] = tag;
+    work.begin()[1] = index;
+    work.begin()[31] = 0x5a;
+    return work;
+}
+
+static void OpenAudits()
+{
+    const Fixture f;
+    // Old geneses keep their audit rule and their exact quoted seed.
+    uint256 quoted;
+    quoted.begin()[3] = 0x77;
+    for (const auto& entry : GoldChainRuleTable) {
+        const auto chain = *uint256::FromHex(entry.genesis);
+        Need(!OpenGoldAudits(GoldChainRulesFor(chain)), "An old genesis keeps enrolled challengers");
+        Need(GoldAuditSampleSeed(GoldChainRulesFor(chain), quoted, chain, f.request, f.request, f.request) == quoted,
+             "An old genesis keeps the challenger-quoted seed, byte for byte");
+    }
+    Need(!OpenGoldAudits(GenesisIssuerGoldRules) && OpenGoldAudits(SelfReservationGoldRules), "Open audit activation");
+    Need(!OpenGoldAudits(GoldChainRules{GoldTicketRule::GenesisIssuers, 0, GoldAuditRule::DrawnRecentWork}),
+         "Drawn audits need issuer-free tickets");
+
+    // Open seed: the beacon decides, not the challenger's nonce.
+    uint256 beacon, other_beacon, other_quoted;
+    beacon.begin()[0] = 1;
+    other_beacon.begin()[0] = 2;
+    other_quoted.begin()[3] = 0x78;
+    const auto open = GoldAuditSampleSeed(SelfReservationGoldRules, quoted, f.chain, beacon, f.request, f.request);
+    Need(open == GoldAuditSampleSeed(SelfReservationGoldRules, other_quoted, f.chain, beacon, f.request, f.request),
+         "The challenger's quote cannot move the open seed");
+    Need(open != GoldAuditSampleSeed(SelfReservationGoldRules, quoted, f.chain, other_beacon, f.request, f.request),
+         "The open seed follows the beacon");
+    Need(open == GoldOpenAuditSeed(f.chain, beacon, f.request, f.request) && open != quoted, "Open seed formula");
+
+    // Draw among ten recent Gold owners; the miner (author 0) is never drawn.
+    const auto owner = Author(0);
+    std::vector<GoldWorkEntry> entries;
+    for (unsigned char author = 0; author < 10; ++author) entries.push_back({Author(author), Work(author, 0)});
+    entries.push_back({owner, Work(0, 1)});
+    const auto draw = DrawGoldAuditors(entries, beacon, owner);
+    Need(!draw.bootstrap && draw.ranked.size() == 9, "Nine drawable entries, past bootstrap");
+    Need(std::ranges::find(draw.ranked, owner) == draw.ranked.end(), "The miner is never in the draw");
+    auto shuffled = entries;
+    std::ranges::reverse(shuffled);
+    Need(DrawGoldAuditors(shuffled, beacon, owner).ranked == draw.ranked, "The draw does not depend on input order");
+    Need(DrawGoldAuditors(entries, other_beacon, owner).ranked != draw.ranked, "The draw follows the beacon");
+    Need(GoldAuditDrawWindow(0) == 2 && GoldAuditDrawWindow(1) == 4 && GoldAuditDrawWindow(7) == 16 &&
+         GoldAuditDrawWindow(1000000) == 16, "Window: 2, then 2 more per block, at most 16");
+    Need(GoldAuditorDrawn(draw, draw.ranked[0], owner, 0) && GoldAuditorDrawn(draw, draw.ranked[1], owner, 0) &&
+         !GoldAuditorDrawn(draw, draw.ranked[2], owner, 0), "First block: the two best ranks only");
+    Need(GoldAuditorDrawn(draw, draw.ranked[3], owner, 1) && !GoldAuditorDrawn(draw, draw.ranked[4], owner, 1),
+         "Second block: four ranks");
+    Need(GoldAuditorDrawn(draw, draw.ranked[8], owner, 7), "The whole list after the widening");
+    Need(!GoldAuditorDrawn(draw, owner, owner, 100) && !GoldAuditorDrawn(draw, Author(42), owner, 100),
+         "Neither the miner nor an identity without recent Gold");
+    const std::array<CScript, 2> pair{draw.ranked[0], draw.ranked[1]};
+    const std::array<CScript, 2> twice{draw.ranked[0], draw.ranked[0]};
+    const std::array<CScript, 2> with_owner{draw.ranked[0], owner};
+    const std::array<CScript, 2> late{draw.ranked[0], draw.ranked[2]};
+    Need(GoldOpenAuditorsAllowed(draw, pair, Author(42), owner, 0), "Two distinct drawn authors; anyone opens");
+    Need(!GoldOpenAuditorsAllowed(draw, twice, Author(42), owner, 5), "Two answers need two authors");
+    Need(!GoldOpenAuditorsAllowed(draw, with_owner, Author(42), owner, 5), "The miner never answers");
+    Need(!GoldOpenAuditorsAllowed(draw, pair, owner, owner, 0), "The miner never opens");
+    Need(!GoldOpenAuditorsAllowed(draw, late, Author(42), owner, 0) &&
+         GoldOpenAuditorsAllowed(draw, late, Author(42), owner, 1), "A later rank waits for its block");
+
+    // Weight follows accepted Golds: five Golds, five entries.
+    auto heavy = entries;
+    for (unsigned char index = 1; index < 5; ++index) heavy.push_back({Author(7), Work(7, index)});
+    const auto weighted = DrawGoldAuditors(heavy, beacon, owner);
+    Need(std::ranges::count(weighted.ranked, Author(7)) == 5, "One entry per accepted Gold");
+
+    // Bootstrap: fewer than eight distinct non-miners, any two distinct non-miners answer.
+    std::vector<GoldWorkEntry> few;
+    for (unsigned char author = 0; author < 8; ++author) few.push_back({Author(author), Work(author, 0)});
+    const auto start = DrawGoldAuditors(few, beacon, owner);
+    Need(start.bootstrap, "Seven non-miners: bootstrap");
+    const std::array<CScript, 2> strangers{Author(40), Author(41)};
+    Need(GoldOpenAuditorsAllowed(start, strangers, Author(42), owner, 0), "Bootstrap: open to distinct non-miners");
+    const std::array<CScript, 2> strangers_owner{Author(40), owner};
+    Need(!GoldOpenAuditorsAllowed(start, strangers_owner, Author(42), owner, 0), "Bootstrap: never the miner");
+    few.push_back({Author(8), Work(8, 0)});
+    Need(!DrawGoldAuditors(few, beacon, owner).bootstrap, "Eight non-miners end the bootstrap");
+    Need(DrawGoldAuditors({}, beacon, owner).bootstrap, "Genesis starts in bootstrap");
+}
+
 int main()
 {
     ECC_Context ecc;
@@ -212,6 +308,7 @@ int main()
         RuleTable();
         SelfReservation();
         Window();
+        OpenAudits();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return 1;
