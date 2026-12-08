@@ -75,9 +75,15 @@ def status(message, **packet):
         pass
 
 
-def report_gateway_exchange(host, port, seconds, refused):
-    """Tell Horizon how long one exchange with a full node took, or that it was refused."""
-    status("", gateway_exchange={"host": host, "port": port, "seconds": round(seconds, 3), "refused": refused})
+def report_gateway_exchange(host, port, seconds, refused, route=None):
+    """Tell Horizon how long one exchange with a full node took, or that it was refused.
+
+    The route ("/v1/...") is written too, so the log shows which request repeats.
+    """
+    exchange = {"host": host, "port": port, "seconds": round(seconds, 3), "refused": refused}
+    if isinstance(route, str) and route.startswith("/") and len(route) <= 64:
+        exchange["route"] = route
+    status("", gateway_exchange=exchange)
 
 
 def store_worker_failure(state, error, *, retrying=False):

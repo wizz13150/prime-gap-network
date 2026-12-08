@@ -528,7 +528,7 @@ class LightWorkClient:
             raise
         finally:
             connection.close()
-            self._report_exchange(host, port, perf_counter() - started, http_status, cut)
+            self._report_exchange(host, port, perf_counter() - started, http_status, cut, route)
         if (not isinstance(response, dict) or response.get("schema") != schema
                 or response.get("genesis") != self.genesis
                 or not SHA256_HEX.fullmatch(str(response.get("head_hash", "")))
@@ -543,7 +543,7 @@ class LightWorkClient:
                 self._public_tls = public_authority_context()
             return self._public_tls
 
-    def _report_exchange(self, host, port, seconds, http_status, cut):
+    def _report_exchange(self, host, port, seconds, http_status, cut, route=None):
         """Time one exchange where the miner waited for it.
 
         Without an HTTP answer, cut off, or answered "busy, try later", it counts as refused.
@@ -552,7 +552,7 @@ class LightWorkClient:
             return
         refused = cut or http_status is None or http_status in (429, 502, 503, 504)
         try:
-            self._observe_exchange(host, port, max(0.0, seconds), refused)
+            self._observe_exchange(host, port, max(0.0, seconds), refused, route=route)
         except Exception:  # A measure never stops an exchange.
             pass
 

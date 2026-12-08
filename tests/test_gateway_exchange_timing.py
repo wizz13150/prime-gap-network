@@ -83,7 +83,7 @@ class ExchangeTiming(unittest.TestCase):
             patched.start()
             self.addCleanup(patched.stop)
         self.client = client.LightWorkClient("https://node.example:8443", GENESIS, PIN,
-                                             observe_exchange=lambda *exchange: self.seen.append(exchange))
+                                             observe_exchange=lambda *exchange, route=None: self.seen.append(exchange + (route,)))
 
     def exchange(self):
         return self.client._exchange_at(self.client.preferred_gateway, "GET", "/v1/status", "PGN_LIGHT_STATUS_V1", None)
@@ -92,7 +92,8 @@ class ExchangeTiming(unittest.TestCase):
         Connection.answer = Reply(200, status_body())
         self.assertTrue(self.exchange()["ready"])
         self.assertEqual(len(self.seen), 1)
-        host, port, seconds, refused = self.seen[0]
+        host, port, seconds, refused, route = self.seen[0]
+        self.assertEqual(route, "/v1/status")
         self.assertEqual((host, port, refused), ("node.example", 8443, False))
         self.assertGreaterEqual(seconds, 0.0)
         self.assertLess(seconds, 5.0)
@@ -152,6 +153,15 @@ class WorkerPacket(unittest.TestCase):
         self.assertEqual(packet["message"], "")
         self.assertEqual(packet["gateway_exchange"],
                          {"host": "node.example", "port": 8443, "seconds": 0.312, "refused": False})
+
+    def test_the_log_names_the_route_that_repeats(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            worker.report_gateway_exchange("node.example", 8443, 0.05, False, route="/v1/planned-audit-state")
+            worker.report_gateway_exchange("node.example", 8443, 0.05, False, route="not a route")
+        first, second = (json.loads(line)["gateway_exchange"] for line in output.getvalue().splitlines())
+        self.assertEqual(first["route"], "/v1/planned-audit-state")
+        self.assertNotIn("route", second)
 
 
 if __name__ == "__main__":
