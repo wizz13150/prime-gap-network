@@ -86,6 +86,11 @@ public:
     // The first source supplies the confirmed rows and the chain state.
     explicit PublicWorkMerge(const QList<PublicWorkSource>& sources) : m_base(sources.first())
     {
+        // Only a node that issues tickets lists the next unissued ones: take them from the first that does.
+        for (const auto& source : sources) {
+            const auto next = source.view.value("state").toObject().value("next_unissued_tickets");
+            if (next.isArray()) { m_unissued = next; break; }
+        }
         QSet<QString> settled;
         for (const auto& source : sources)
             for (const auto& row : source.confirmed) settled.insert(row.lease.value("request").toString());
@@ -142,6 +147,7 @@ public:
         state.insert("leases", leases);
         state.insert("lease_offset", offset);
         state.insert("active_lease_count", m_base.confirmedTotal() + m_pending.size());
+        if (m_unissued.isArray()) state.insert("next_unissued_tickets", m_unissued);
         view.insert("state", state);
         view.insert("reports", reports);
         view.insert("audits", audits);
@@ -164,6 +170,7 @@ private:
 
     PublicWorkSource m_base;
     QList<PublicWorkSource::Row> m_pending;
+    QJsonValue m_unissued;
 };
 
 // Each node counts only the reports it received. The network total adds them up.

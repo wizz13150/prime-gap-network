@@ -36,6 +36,20 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   leases[0]=timed;page.insert("leases",leases);refresh->click();app.processEvents();}
  need(table->item(1,5)->text()=="Ledger record 2","historical issue height is labelled");
  need(table->item(1,6)->text()=="Unavailable","absent expiry is explicit");
+ {// A settled ticket whose issuer gave no time shows the record it was issued by, never "Unavailable".
+  const auto originalLease=leases[1].toObject(),originalReport=reports[1].toObject();
+  auto settled=originalLease;settled.remove("issued");settled.insert("settlement_height",140);
+  auto report=originalReport;report.insert("commitment_height",133);
+  leases[1]=settled;reports[1]=report;page.insert("leases",leases);page.insert("reports",reports);refresh->click();app.processEvents();
+  need(table->item(1,5)->text()=="By record 133","a settled ticket without its issue time shows its report's record");
+  need(table->item(1,5)->toolTip().contains("issued by ledger record 133 at the latest"),"the Issued cell explains the record");
+  report.remove("commitment_height");reports[1]=report;page.insert("reports",reports);refresh->click();app.processEvents();
+  need(table->item(1,5)->text()=="By record 140","a settled ticket falls back to its settlement record");
+  settled.insert("issued_time",issuedAt);leases[1]=settled;page.insert("leases",leases);refresh->click();app.processEvents();
+  need(table->item(1,5)->text()==pgn::ui::computeLeaseIssuedText(settled),"an issue time kept by the issuer wins");
+  leases[1]=originalLease;reports[1]=originalReport;page.insert("leases",leases);page.insert("reports",reports);
+  refresh->click();app.processEvents();need(table->item(1,5)->text()=="Ledger record 2","the page came back to its rows");
+ }
  auto* header=table->horizontalHeader();
  const auto clickTicketHeader=[&]{
   auto* target=header->viewport();
@@ -208,6 +222,11 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  covered.resize(1366,900);covered.show();app.processEvents();
  auto* covLabel=covered.findChild<QLabel*>("pgn-scientific-coverage");need(covLabel&&covLabel->accessibleDescription().contains("First unconfirmed ticket: 3"),"actual widget shows first scientific hole, not random ticket ID");
  need(covLabel->toolTip().contains("150000400000000000000"),"exact range boundary available in tooltip");
+ need(!covLabel->text().contains("Consecutive from origin"),"the redundant consecutive count left the summary");
+ covFrame.insert("next_unissued_tickets",QJsonArray{"4","7","9"});
+ for(auto* b:covered.findChildren<QPushButton*>())if(b->text()=="Refresh work")b->click();
+ app.processEvents();
+ need(covLabel->text().contains("Next unissued tickets")&&covLabel->text().contains("4, 7, 9"),"the summary lists the next unissued tickets");
  need(reportedTickets==11329&&confirmedTickets==11324,"Mining receives the table total and chain-confirmed total from the same page");
  if(!captures.isEmpty()){
   covered.setStyleSheet("QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());

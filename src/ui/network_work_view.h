@@ -37,6 +37,7 @@
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QResizeEvent>
+#include <QFontMetrics>
 #include <QHash>
 #include <functional>
 #include <utility>
@@ -254,10 +255,9 @@ private:
                !lease.value("start").toString().contains(query)&&!lease.value("end").toString().contains(query)&&
                !lease.value("miner_script").toString().contains(query,Qt::CaseInsensitive))continue;
             const int row=renderedRows++;if(row>=table_->rowCount())table_->insertRow(row);const auto label=lease.value("ticket_number").toString();
-            const auto issuedTime=lease.value("issued_time").toInteger();
-            const auto issuedHeight=lease.value("issued").toInteger(-1);
-            const auto issued=issuedTime>0?computeLeaseIssuedText(lease)
-                :issuedHeight>=0?QStringLiteral("Ledger record %1").arg(issuedHeight):QStringLiteral("Unavailable");
+            QJsonObject reportRow;for(const auto& report:display.value("reports").toArray())if(report.toObject().value("request_id")==lease.value("request")){reportRow=report.toObject();break;}
+            const auto issuedCell=ticketIssuedPresentation(lease,reportRow);
+            const auto& issued=issuedCell.text;
             const auto deadlineText=ticketExpiryText(lease,QTimeZone::systemTimeZone(),audited);
             const QStringList cells{label.isEmpty()?QStringLiteral("Ticket"):"Ticket "+label,lease.value("start").toString()+" → "+lease.value("end").toString(),QString{},QString{},audited?"Audits passed":submitted?"Report submitted":"Assigned",issued,deadlineText};
             for(int col=0;col<cells.size();++col){auto* item=table_->item(row,col);const bool changed=!item||item->text()!=cells[col];if(!item){item=new WorkTableItem;table_->setItem(row,col,item);}if(changed)item->setText(cells[col]);
@@ -267,7 +267,7 @@ private:
                 auto* sortable=static_cast<WorkTableItem*>(item);
                 if(col==0)sortable->setNumber(ticketNumber);
                 if(col==1)sortable->setNumber(lease.value("start").toString());
-                if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);const auto tip="Exact request: "+id+"\nOwned lower-prime interval: ["+lease.value("start").toString()+", "+lease.value("end").toString()+")";if(item->toolTip()!=tip)item->setToolTip(tip);
+                if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto tip="Exact request: "+id+"\nOwned lower-prime interval: ["+lease.value("start").toString()+", "+lease.value("end").toString()+")";if(col==5)tip+="\n"+issuedCell.tooltip;if(item->toolTip()!=tip)item->setToolTip(tip);
                 if(col==4)presentAuditStatus(item,ticketAuditPresentation(summaryStage,auditState,audited,submitted));
             }
             presentAuditSlot(table_->item(row,2),auditState,0,submitted);presentAuditSlot(table_->item(row,3),auditState,1,submitted);
@@ -287,6 +287,16 @@ private:
         else if(exactReady&&!exactError_.isEmpty())summary_->setText(exactError_);
         else if(exactReady&&leases.isEmpty())summary_->setText(QString("Ticket %1 has no assignment on this branch").arg(number));
         else summary_->setText(QString("%1 shown · %2 network tickets").arg(table_->rowCount()).arg(totalTickets()));
+    }
+    // The coverage summary of the current page, its "Next unissued" cell fitted to the label's width.
+    ScientificCoveragePresentation presentCoverage(){
+        auto font=coverage_->font();font.setPixelSize(22);font.setWeight(QFont::DemiBold);
+        const QFontMetrics metrics(font);
+        const auto coverage=scientificCoveragePresentation(snapshot_,{int(coverage_->contentsRect().width()*0.44)-12,
+            [metrics](const QString& text){return metrics.horizontalAdvance(text);}});
+        coverage_->setText(coverage.available?coverage.richText:coverage.text);
+        coverage_->setAccessibleDescription(coverage.text);coverage_->setToolTip(coverage.tooltip);
+        return coverage;
     }
     bool currentSelection(const QString& id,quint64 generation)const{
         return selectedId_==id&&selectionGeneration_==generation;
@@ -381,7 +391,8 @@ private:
                         field("Start · scientific / binary",coordinates.start.decimal+" · "+coordinates.start.binary);
                         field("End · scientific / binary",coordinates.end.decimal+" · "+coordinates.end.binary);
                     }else field("Owned interval","Unavailable");
-                    field(lease.contains("issued_time")?"Issued (local)":"Issued at ledger record",computeLeaseIssuedText(lease));
+                    {const auto issued=ticketIssuedPresentation(lease,reports.isEmpty()?QJsonObject{}:reports.first().toObject());
+                     field(issued.heading,issued.text)->setToolTip(1,issued.tooltip);}
                     field(computeLeaseDeadlineHeading(lease),ticketDeadlineDetailText(lease));
                     if(const auto reported=lease.value("reported_time").toInteger();reported>0)
                         field("Report received (local)",QDateTime::fromSecsSinceEpoch(reported,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm:ss"));
@@ -446,7 +457,7 @@ private:
         // Gateway work can arrive, finish or expire while the Gold tip stays fixed.
         if(changed)guard->exactTicketCache_.clear();
         guard->snapshot_=state;guard->renderedOffset_=page;
-        const auto coverage=scientificCoveragePresentation(state);guard->coverage_->setText(coverage.available?coverage.richText:coverage.text);guard->coverage_->setAccessibleDescription(coverage.text);guard->coverage_->setToolTip(coverage.tooltip);
+        const auto coverage=guard->presentCoverage();
         if(guard->onNetworkTicketCounts)
             guard->onNetworkTicketCounts(state.value("active_lease_count").toInteger(-1),coverage.confirmedTickets);
         if(guard->onNetworkGoldState)guard->onNetworkGoldState(state);
@@ -477,7 +488,7 @@ protected:
         }
         return QWidget::eventFilter(watched,event);
     }
-    void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);if(!content_)return;const auto orientation=width()>=1050?Qt::Horizontal:Qt::Vertical;if(content_->orientation()!=orientation){content_->setOrientation(orientation);content_->setSizes(orientation==Qt::Horizontal?QList<int>{850,420}:QList<int>{320,220});}}
+    void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);if(coverage_&&!snapshot_.isEmpty())presentCoverage();if(!content_)return;const auto orientation=width()>=1050?Qt::Horizontal:Qt::Vertical;if(content_->orientation()!=orientation){content_->setOrientation(orientation);content_->setSizes(orientation==Qt::Horizontal?QList<int>{850,420}:QList<int>{320,220});}}
     void showEvent(QShowEvent* event)override{QWidget::showEvent(event);QTimer::singleShot(0,this,[this]{refresh();});}
 void presentStatus(const QString& text,bool error=false){status_->setText(status_->fontMetrics().elidedText(text,Qt::ElideRight,statusSlot_->width()));status_->setToolTip(text);statusSlot_->setCurrentWidget(summary_);if(table_)table_->setToolTip(text);}
 public:

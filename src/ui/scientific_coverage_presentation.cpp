@@ -1,5 +1,6 @@
 #include "scientific_coverage_presentation.h"
 #include <boost/multiprecision/cpp_int.hpp>
+#include <QJsonArray>
 #include <QJsonValue>
 #include <QLocale>
 #include <QRegularExpression>
@@ -17,8 +18,29 @@ std::optional<Integer> integer(const QJsonObject& value,const char* name){
  return Integer{text.toStdString()};
 }
 QString decimal(const Integer& value){return QString::fromStdString(value.str());}
+// The issuer's next unissued tickets: canonical ticket numbers, strictly rising, none below the first
+// unconfirmed ticket (every lower ticket is already confirmed). Anything else is not shown.
+QStringList unissuedTickets(const QJsonObject& snapshot,const Integer& firstUnconfirmed){
+ const auto raw=snapshot.value(QStringLiteral("next_unissued_tickets"));
+ if(!raw.isArray()||raw.toArray().size()>100)return {};
+ static const QRegularExpression canonical(QStringLiteral("^[1-9][0-9]{0,39}$"));
+ QStringList result;std::optional<Integer> previous;
+ for(const auto& value:raw.toArray()){
+  const auto text=value.toString();
+  if(!value.isString()||!canonical.match(text).hasMatch())return {};
+  const Integer number{text.toStdString()};
+  if(number<firstUnconfirmed||(previous&&number<=*previous))return {};
+  previous=number;result.append(text);
+ }
+ return result;
 }
-ScientificCoveragePresentation scientificCoveragePresentation(const QJsonObject& snapshot){
+QString grouped(const QString& digits){
+ QString result;
+ for(int i=0;i<digits.size();++i){if(i&&(digits.size()-i)%3==0)result+=',';result+=digits.at(i);}
+ return result;
+}
+}
+ScientificCoveragePresentation scientificCoveragePresentation(const QJsonObject& snapshot,const CoverageLayout& layout){
  const auto unavailable=ScientificCoveragePresentation{QStringLiteral("Scientific coverage unavailable"),
   QStringLiteral("No complete, verified coverage summary for this snapshot. No zero is inferred."),false};
  const auto value=snapshot.value(QStringLiteral("scientific_coverage")).toObject();
@@ -42,20 +64,43 @@ ScientificCoveragePresentation scientificCoveragePresentation(const QJsonObject&
  ScientificCoveragePresentation result;
  result.available=true;
  result.confirmedTickets=count;
- result.text=QStringLiteral("Confirmed tickets: %1 · Consecutive from origin: %2 · First unconfirmed ticket: %3")
-  .arg(QLocale(QLocale::English).toString(count),decimal(*index),decimal(firstHuman));
- result.richText=QStringLiteral(
-  "<table width='100%' cellspacing='0' cellpadding='3'><tr>"
-  "<td width='33%'><span style='font-size:12px;color:#a8c8cb'>Confirmed tickets</span><br>"
-  "<span style='font-size:22px;font-weight:600;color:#d8f3ee'>%1</span></td>"
-  "<td width='33%'><span style='font-size:12px;color:#a8c8cb'>Consecutive from origin</span><br>"
-  "<span style='font-size:22px;font-weight:600;color:#d8f3ee'>%2</span></td>"
-  "<td width='34%'><span style='font-size:12px;color:#f3d49a'>First unconfirmed ticket</span><br>"
-  "<span style='font-size:22px;font-weight:600;color:#f3d49a'>%3</span></td></tr></table>")
-  .arg(QLocale(QLocale::English).toString(count),decimal(*index),decimal(firstHuman));
- result.tooltip=QStringLiteral("Distinct ticket intervals confirmed in the chain.\nVerified snapshot %1 at height %2.\nConsecutive coverage: [%3, %4).\nFirst unconfirmed interval: [%4, %5).\nTickets are assigned in random order.")
+ // "Consecutive from origin" was always the first unconfirmed ticket minus one (Robert, 8 December 2026):
+ // its place now lists the next tickets nobody holds yet.
+ result.nextUnissued=unissuedTickets(snapshot,firstHuman);
+ const auto confirmed=QLocale(QLocale::English).toString(count),first=decimal(firstHuman);
+ const auto& next=result.nextUnissued;
+ QString listed,cell;
+ if(!next.isEmpty()){
+  const auto gap=Integer{next.first().toStdString()}-firstHuman;
+  const auto withGap=QStringLiteral("%1 · gap %2").arg(next.first(),grouped(decimal(gap)));
+  // As many as fit in the cell; the full list stays in the tooltip.
+  int shown=next.size();
+  const auto line=[&](int n){return next.mid(0,n).join(QStringLiteral(", "))+(n<next.size()?QStringLiteral("…"):QString{});};
+  if(layout.cellWidth>0&&layout.textWidth)
+   while(shown>0&&layout.textWidth(line(shown))>layout.cellWidth)--shown;
+  cell=shown>0?line(shown):withGap;
+  listed=line(next.size());
+  result.text=QStringLiteral("Confirmed tickets: %1 · First unconfirmed ticket: %2 · Next unissued: %3")
+   .arg(confirmed,first,listed);
+ }else{
+  result.text=QStringLiteral("Confirmed tickets: %1 · First unconfirmed ticket: %2").arg(confirmed,first);
+ }
+ const auto label=[](const QString& title,const QString& value,const char* titleColor,const char* valueColor,const char* width){
+  return QStringLiteral("<td width='%1'><span style='font-size:12px;color:%2'>%3</span><br>"
+                        "<span style='font-size:22px;font-weight:600;color:%4'>%5</span></td>")
+   .arg(QLatin1String(width),QLatin1String(titleColor),title,QLatin1String(valueColor),value.toHtmlEscaped());
+ };
+ result.richText=QStringLiteral("<table width='100%' cellspacing='0' cellpadding='3'><tr>")
+  +label(QStringLiteral("Confirmed tickets"),confirmed,"#a8c8cb","#d8f3ee",next.isEmpty()?"50%":"28%")
+  +label(QStringLiteral("First unconfirmed ticket"),first,"#f3d49a","#f3d49a",next.isEmpty()?"50%":"28%")
+  +(next.isEmpty()?QString{}:label(QStringLiteral("Next unissued tickets"),cell,"#a8c8cb","#d8f3ee","44%"))
+  +QStringLiteral("</tr></table>");
+ result.tooltip=QStringLiteral("Distinct ticket intervals confirmed in the chain.\nVerified snapshot %1 at height %2.\nConsecutive from origin: %6 tickets, [%3, %4).\nFirst unconfirmed interval: [%4, %5).\nTickets are assigned in random order.")
   .arg(value.value("bestblockhash").toString(),QString::number(value.value("height").toInteger()),
-       decimal(*origin),decimal(*end),decimal(*missingEnd));
+       decimal(*origin),decimal(*end),decimal(*missingEnd),decimal(*index));
+ if(!next.isEmpty())
+  result.tooltip+=QStringLiteral("\nNext unissued tickets, held by nobody yet, lowest first: %1.\nGap from the first unconfirmed ticket to the next unissued one: %2.")
+   .arg(listed,grouped(decimal(Integer{next.first().toStdString()}-firstHuman)));
  return result;
 }
 }
