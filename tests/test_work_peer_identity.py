@@ -290,6 +290,12 @@ class ProbePacing(unittest.TestCase):
         self.assertEqual(paced("10.0.0.3", "head-b", self.probe("again"), now=2 * self.keep), "again")
         self.assertEqual(len(self.calls), 3)
 
+    def test_a_busy_known_peer_is_asked_again_soon(self):
+        paced = self.gateway._paced_probe
+        self.assertEqual(paced("10.0.0.6", "head-a", self.probe("peer"), now=0.0), "peer")
+        self.assertIsNone(paced("10.0.0.6", "head-b", self.probe(ConnectionResetError()), now=1.0))
+        self.assertEqual(paced("10.0.0.6", "head-b", self.probe("peer-b"), now=1.0 + self.unverified), "peer-b")
+
     def test_an_issuer_free_chain_probes_nobody(self):
         from gold_chain_rules import RULE_TABLE
         free = [genesis for genesis, rules in RULE_TABLE if rules.self_reservation][0]

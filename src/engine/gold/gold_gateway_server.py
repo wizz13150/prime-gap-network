@@ -519,8 +519,11 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
             work = probe()
             if work is None:
                 delay = PROBE_UNVERIFIED_SECONDS
-        except OSError:  # refused, unreachable or timed out: nothing listens there
-            work, delay = None, PROBE_RETRY_SECONDS
+        except OSError:
+            # Refused, unreachable or timed out: nothing listens there. A peer found before may
+            # only be busy (a full gateway drops the connection), so it is asked again soon.
+            was_peer = known is not None and known[2] is not None
+            work, delay = None, PROBE_UNVERIFIED_SECONDS if was_peer else PROBE_RETRY_SECONDS
         except (ValueError, CoreObservationError):
             work, delay = None, PROBE_UNVERIFIED_SECONDS
         if len(probes) >= PROBE_MEMORY and host not in probes:
