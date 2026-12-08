@@ -49,7 +49,7 @@ inline NativeMainParameterDefinition BuildPgnTestnetDefinition(){
     const auto audits=BuildCandidateAuditSettlementPolicy(128,true);
     if (!audits) throw std::logic_error("Could not encode the native audit settlement policy");
     CMutableTransaction coinbase;coinbase.vin.resize(1);coinbase.vin[0].prevout.SetNull();
-    const std::string identity="PGN HORIZON / Gold Testnet / 2026-12-05A";
+    const std::string identity="PGN HORIZON / Gold Testnet / 2026-12-08 sans emetteur";
     const std::string initial_lanes_tag="PGN-GENESIS-TICKET-LANES-1";
     namespace lanes=audit_opening_candidate;
     const auto first_issuer=ParseHex("00141f02fa1e8effad14d343513b3f5ad5813f9cb1ec");
@@ -82,7 +82,7 @@ inline NativeMainParameterDefinition BuildPgnTestnetDefinition(){
     }
     const auto id=genesis.GetHash();
     const auto addresses=PgnTestnetAddressPolicy();
-    return {genesis,id,{0xb1,0xe6,0x45,0x76},49591,49592,addresses,
+    return {genesis,id,{0xb1,0xe6,0x45,0x81},49591,49592,addresses,
         {Bytes{0x04,0x35,0x87,0xcf},Bytes{0x04,0x35,0x83,0x94}},
         {128},AtomicFeeRatePolicy{coin,{128}},budget};
 }
