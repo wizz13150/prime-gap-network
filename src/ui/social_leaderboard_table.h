@@ -1,5 +1,7 @@
 #pragma once
 #include "ui/social_presentation.h"
+#include "ui/social_miner_profile_panel.h"
+#include <QHash>
 #include <QHeaderView>
 #include <QMouseEvent>
 #include <QKeyEvent>
@@ -15,9 +17,8 @@ namespace pgn::ui {
 // Presentation roles only. The existing model's exact values, provenance and
 // canonical ID remain authoritative; no rank, presence or award is fabricated.
 enum LeaderboardRole { LeaderboardOwnRole=Qt::UserRole+180, LeaderboardRankRole, LeaderboardMeritRole,
-                       LeaderboardMeritAbove40Role, LeaderboardProfileRole };
+                       LeaderboardMeritAbove40Role };
 constexpr int LeaderboardRowHeight=36;
-constexpr int LeaderboardProfileSummaryHeight=56;
 constexpr quint64 LeaderboardMeritColorStart=3000;
 inline bool leaderboardAwardColumn(int col){return col>=6&&col<=10;}
 inline QColor leaderboardMeritColor(quint64 hundredths,bool above40){
@@ -81,11 +82,6 @@ public:
             const QString text=award?p->fontMetrics().elidedText(index.data().toString(),Qt::ElideRight,textRect.width()):index.data().toString();
             p->drawText(textRect,award?Qt::AlignCenter:Qt::AlignRight|Qt::AlignVCenter,text);
         }
-        if(option.rect.height()>summary.height()){
-            auto profile=option.rect;profile.setTop(summary.bottom()+1);
-            p->fillRect(profile,QColor("#e3eee8"));
-            p->setPen(QColor("#c5d8ce"));p->drawLine(profile.bottomLeft(),profile.bottomRight());
-        }
         if(option.state&QStyle::State_HasFocus){p->setBrush(Qt::NoBrush);p->setPen(QPen(QColor("#397e79"),1));p->drawRoundedRect(summary.adjusted(2,2,-2,-3),4,4);}
         p->restore();
     }
@@ -131,19 +127,10 @@ protected:
     }
 };
 class LeaderboardTable final:public QTableWidget {
-    QString expandedOperator_;
+    QString expandedOperator_,hoverAction_;
     int expandedRow_{-1};
-    QFont identifierFont()const{
-        QFont font("Consolas");font.setPixelSize(12);return font;
-    }
-    QRect identifierRect(const QString& text,int width)const{
-        return QFontMetrics(identifierFont()).boundingRect(QRect(0,0,qMax(1,width),0),Qt::TextWrapAnywhere,text);
-    }
-    int profileHeight(const QStringList& text)const{
-        const auto width=viewport()->width()-32;
-        return text.size()==11?LeaderboardProfileSummaryHeight+identifierRect(text[9],width).height()
-            +identifierRect(text[10],width).height()+8:LeaderboardProfileSummaryHeight;
-    }
+    QHash<QString,social::MinerProfile> profiles_;
+    bool canLink_{};
     void toggleProfile(int row){
         const auto* identity=item(row,0);
         if(!identity)return;
@@ -160,21 +147,41 @@ class LeaderboardTable final:public QTableWidget {
         // Integer remainder belongs to the identity, never a surprise scroll.
         if(available>=1098+gap)header->resizeSection(0,header->sectionSize(0)+available-used);
     }
+    void setHoverAction(const QString& action){
+        if(hoverAction_==action)return;
+        hoverAction_=action;viewport()->setCursor(action.isEmpty()?Qt::ArrowCursor:Qt::PointingHandCursor);viewport()->update();
+    }
 public:
+    // (action, operator id): "mention", "messages", "link", "copy-id".
+    std::function<void(QString,QString)> onProfileAction;
     explicit LeaderboardTable(QWidget* parent=nullptr):QTableWidget(0,12,parent){setColumnHidden(11,true);setProperty("leaderboardHoverRow",-1);setItemDelegate(new LeaderboardDelegate(this));setShowGrid(false);setMouseTracking(true);setFrameShape(QFrame::NoFrame);setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);setMinimumHeight(100);
         verticalHeader()->setMinimumSectionSize(LeaderboardRowHeight);verticalHeader()->setDefaultSectionSize(LeaderboardRowHeight);
         connect(this,&QTableWidget::cellClicked,this,[this](int row,int){toggleProfile(row);});
     }
     void showLargestGap(bool show){setColumnHidden(11,!show);layoutColumns();updateGeometry();}
     void resetExpandedProfile(){expandedOperator_.clear();refreshExpandedProfile();}
+    void setProfiles(QHash<QString,social::MinerProfile> profiles,bool canLink){profiles_=std::move(profiles);canLink_=canLink;}
+    QString expandedOperator()const{return expandedOperator_;}
+    // The sheet under the expanded row, in viewport coordinates; empty when closed.
+    QRect profilePanelRect()const{
+        if(expandedRow_<0||isRowHidden(expandedRow_))return {};
+        return QRect(0,rowViewportPosition(expandedRow_)+LeaderboardRowHeight,viewport()->width(),rowHeight(expandedRow_)-LeaderboardRowHeight);
+    }
+    QVector<MinerProfileItem> profileItems()const{
+        const auto panel=profilePanelRect();const auto found=profiles_.constFind(expandedOperator_);
+        if(panel.isEmpty()||found==profiles_.cend())return {};
+        return MinerProfilePanel::layout(*found,panel,canLink_);
+    }
     void refreshExpandedProfile(){
         expandedRow_=-1;
         for(int row=0;row<rowCount();++row){
             const auto* identity=item(row,0);
-            const bool expanded=identity&&!expandedOperator_.isEmpty()&&identity->data(Qt::UserRole).toString()==expandedOperator_;
+            const bool expanded=identity&&!expandedOperator_.isEmpty()&&identity->data(Qt::UserRole).toString()==expandedOperator_
+                &&profiles_.contains(expandedOperator_);
             if(expanded)expandedRow_=row;
-            setRowHeight(row,LeaderboardRowHeight+(expanded?profileHeight(identity->data(LeaderboardProfileRole).toStringList()):0));
+            setRowHeight(row,LeaderboardRowHeight+(expanded?MinerProfilePanelHeight:0));
         }
+        setHoverAction({});
         updateGeometry();if(parentWidget())parentWidget()->updateGeometry();viewport()->update();
     }
     QSize sizeHint()const override{int height=0;for(int i=0;i<rowCount();++i)if(!isRowHidden(i))height+=rowHeight(i);return {1100,58+qMax(LeaderboardRowHeight,height)+2};}
@@ -182,39 +189,10 @@ public:
 protected:
     void paintEvent(QPaintEvent* event)override{
         QTableWidget::paintEvent(event);
-        if(expandedRow_<0||isRowHidden(expandedRow_))return;
-        const auto* identity=item(expandedRow_,0);
-        if(!identity)return;
-        const auto text=identity->data(LeaderboardProfileRole).toStringList();
-        if(text.size()!=11)return;
-        const QRect panel(0,rowViewportPosition(expandedRow_)+LeaderboardRowHeight,viewport()->width(),rowHeight(expandedRow_)-LeaderboardRowHeight);
-        if(!panel.intersects(viewport()->rect()))return;
+        const auto panel=profilePanelRect();
+        if(panel.isEmpty()||!panel.intersects(viewport()->rect()))return;
         QPainter painter(viewport());
-        painter.setClipRect(panel);
-        const int left=panel.left()+16, width=(panel.width()-32)/3;
-        QFont label("Segoe UI");label.setPixelSize(11);label.setWeight(QFont::DemiBold);
-        QFont body("Segoe UI");body.setPixelSize(13);
-        for(int column=0;column<3;++column){
-            const int x=left+column*width;
-            if(column){painter.setPen(QColor("#c5d8ce"));painter.drawLine(x-8,panel.top()+7,x-8,panel.top()+49);}
-            painter.setFont(label);painter.setPen(QColor("#36575f"));
-            painter.drawText(QRect(x,panel.top()+4,width-14,15),Qt::AlignVCenter,text[column*3]);
-            painter.setFont(body);painter.setPen(QColor("#193d38"));
-            painter.drawText(QRect(x,panel.top()+19,width-14,17),Qt::AlignVCenter,
-                             painter.fontMetrics().elidedText(text[column*3+1],Qt::ElideMiddle,width-14));
-            painter.setFont(label);painter.setPen(QColor("#46666e"));
-            painter.drawText(QRect(x,panel.top()+35,width-14,14),Qt::AlignVCenter,
-                             painter.fontMetrics().elidedText(text[column*3+2],Qt::ElideRight,width-14));
-        }
-        painter.setPen(QColor("#c5d8ce"));
-        painter.drawLine(left,panel.top()+54,panel.right()-16,panel.top()+54);
-        painter.setFont(identifierFont());painter.setPen(QColor("#36575f"));
-        int top=panel.top()+LeaderboardProfileSummaryHeight;
-        for(int line=0;line<2;++line){
-            const int height=identifierRect(text[9+line],panel.width()-32).height();
-            painter.drawText(QRect(left,top,panel.width()-32,height),Qt::TextWrapAnywhere,text[9+line]);
-            top+=height;
-        }
+        MinerProfilePanel::paint(painter,profileItems(),panel,hoverAction_);
     }
     void keyPressEvent(QKeyEvent* event)override{
         const int key=event->key();
@@ -224,8 +202,26 @@ protected:
         }
         QTableWidget::keyPressEvent(event);
     }
-    void mouseMoveEvent(QMouseEvent* event)override{const int row=indexAt(event->position().toPoint()).row();if(property("leaderboardHoverRow").toInt()!=row){setProperty("leaderboardHoverRow",row);viewport()->update();}QTableWidget::mouseMoveEvent(event);}
-    bool viewportEvent(QEvent* event)override{if(event->type()==QEvent::Leave){setProperty("leaderboardHoverRow",-1);viewport()->update();}if(event->type()==QEvent::Resize)QTimer::singleShot(0,this,[this]{layoutColumns();if(expandedRow_>=0)refreshExpandedProfile();});return QTableWidget::viewportEvent(event);}
+    // The sheet is not part of the row: a click on it acts on the sheet and
+    // never folds the row back.
+    void mousePressEvent(QMouseEvent* event)override{
+        if(profilePanelRect().contains(event->position().toPoint())){event->accept();return;}
+        QTableWidget::mousePressEvent(event);
+    }
+    void mouseReleaseEvent(QMouseEvent* event)override{
+        const auto at=event->position().toPoint();
+        if(profilePanelRect().contains(at)){
+            const auto action=MinerProfilePanel::hit(profileItems(),at);
+            if(!action.isEmpty()&&event->button()==Qt::LeftButton&&onProfileAction)onProfileAction(action,expandedOperator_);
+            event->accept();return;
+        }
+        QTableWidget::mouseReleaseEvent(event);
+    }
+    void mouseMoveEvent(QMouseEvent* event)override{
+        const auto at=event->position().toPoint();const bool sheet=profilePanelRect().contains(at);
+        setHoverAction(sheet?MinerProfilePanel::hit(profileItems(),at):QString{});
+        const int row=sheet?-1:indexAt(at).row();if(property("leaderboardHoverRow").toInt()!=row){setProperty("leaderboardHoverRow",row);viewport()->update();}QTableWidget::mouseMoveEvent(event);}
+    bool viewportEvent(QEvent* event)override{if(event->type()==QEvent::Leave){setProperty("leaderboardHoverRow",-1);setHoverAction({});viewport()->update();}if(event->type()==QEvent::Resize)QTimer::singleShot(0,this,[this]{layoutColumns();if(expandedRow_>=0)refreshExpandedProfile();});return QTableWidget::viewportEvent(event);}
     void resizeEvent(QResizeEvent* event)override{QTableWidget::resizeEvent(event);layoutColumns();QPainterPath p;const auto b=QRectF(rect());p.moveTo(b.topLeft());p.lineTo(b.topRight());p.lineTo(b.right(),b.bottom()-12);p.quadTo(b.bottomRight(),QPointF(b.right()-12,b.bottom()));p.lineTo(b.left()+12,b.bottom());p.quadTo(b.bottomLeft(),QPointF(b.left(),b.bottom()-12));p.closeSubpath();setMask(QRegion(p.toFillPolygon().toPolygon()));}
 };
 class LeaderboardStack final:public QStackedWidget {

@@ -85,6 +85,7 @@ private:
     void updateChatSend();void sendChat();
     void openRead(int index);void openComposer(int index,bool reply=false);void back(int index);void previewPublication(int index=1);
     void showDetail(int index,bool preserveScroll=false);void filter(int index);void renderMiners();void renderList(int index);
+    void profileAction(const QString& action,const QString& id);
     void selectLeaderboardWindow(int window,bool restoreSaved=true);
     bool restoreLeaderboard();
     void fetchLeaderboard(const social::ReadRequest& request,social::Services::Reply reply,bool retryExpired=true);

@@ -1,0 +1,42 @@
+#pragma once
+#include <QColor>
+#include <QCryptographicHash>
+#include <QString>
+namespace pgn::ui {
+// One palette for the whole Social tab. Values are Horizon's own
+// (render/horizon_workspace_style.h, merit_palette.h): the tab is a room of
+// the same house, not a light island.
+namespace SocialDark {
+constexpr QRgb Deep=0xff020f15;         // rails, wells
+constexpr QRgb Base=0xff03131a;         // conversation background
+constexpr QRgb Surface=0xff082c34;      // cards, composer
+constexpr QRgb Raised=0xff0b333d;       // hover
+constexpr QRgb Selected=0xff10444f;     // selected row, pressed
+constexpr QRgb Border=0xff173a43;
+constexpr QRgb BorderStrong=0xff245e69;
+constexpr QRgb Accent=0xff69efc5;
+constexpr QRgb AccentDim=0xff4bc9b0;
+constexpr QRgb AccentDeep=0xff105252;   // filled accent button
+constexpr QRgb Text=0xffe8fffb;
+constexpr QRgb TextSoft=0xffc9eee7;
+constexpr QRgb TextMuted=0xff7da9aa;
+constexpr QRgb TextFaint=0xff557982;
+constexpr QRgb Link=0xff7fd4ff;
+constexpr QRgb Gold=0xffffd700;
+constexpr QRgb Silver=0xffc0c0c0;
+constexpr QRgb Bronze=0xffcd7f32;
+constexpr QRgb Rust=0xffff6474;
+constexpr QRgb Danger=0xffff6474;
+constexpr QRgb MentionFill=0xff2b2a12;  // own-mention row
+constexpr QRgb MentionEdge=0xffe6bd64;
+inline QColor color(QRgb value){return QColor::fromRgba(value);}
+inline QColor color(QRgb value,int alpha){auto c=QColor::fromRgba(value);c.setAlpha(alpha);return c;}
+inline QString css(QRgb value){return QColor::fromRgba(value).name();}
+// Avatar discs: saturated mid tones that hold white initials on the dark base.
+inline QColor avatar(const QString& id){
+    constexpr QRgb tones[]{0xff1f8a78,0xff2b7fb0,0xff6a62c4,0xffa9703a,0xff3f9156,0xffb0527e,0xff8a8f2e,0xff2f8f9c};
+    const auto digest=QCryptographicHash::hash(id.toUtf8(),QCryptographicHash::Sha256);
+    return QColor::fromRgba(tones[static_cast<quint8>(digest[0])%8]);
+}
+}
+}

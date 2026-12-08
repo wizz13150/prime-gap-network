@@ -2,6 +2,7 @@
 #include "social/social_numbers.h"
 #include "social/social_leaderboard_cache.h"
 #include "social/social_mining_operator.h"
+#include "social/social_miner_profile.h"
 #include <utility>
 #include <QThreadPool>
 #include "ui/render/horizon_coin_navigation.h"
@@ -133,7 +134,8 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         }else browseBox->addLayout(tools);
         p.dataSlot=i==3?new LeaderboardStack:new QStackedWidget;p.dataSlot->setObjectName(QString("pgn-social-data-slot-%1").arg(i));
         if(i==3){
-            p.ranking=new LeaderboardTable;p.ranking->setObjectName("pgn-social-miners");
+            auto* table=new LeaderboardTable;p.ranking=table;p.ranking->setObjectName("pgn-social-miners");
+            table->onProfileAction=[this](QString action,QString id){profileAction(action,id);};
             auto* header=new LeaderboardHeader(p.ranking);p.ranking->setHorizontalHeader(header);
             p.ranking->setHorizontalHeaderLabels({"Miner","Validated positions","Tickets reported","Tickets validated","Audits validated","Last activity · block","Quadrigantium","Gold","Silver","Bronze","Rust","Largest recorded gap"});
             header->setSectionResizeMode(0,QHeaderView::Stretch);const int widths[]{0,158,116,116,112,152};for(int col=1;col<6;++col){header->setSectionResizeMode(col,QHeaderView::Fixed);header->resizeSection(col,widths[col]);}
@@ -992,11 +994,23 @@ void SocialView::renderMiners(){
         return compare?(sortDescending_?compare>0:compare<0):a.id<b.id;});
     p.ranking->horizontalHeader()->setSortIndicator(sortColumn_,sortDescending_?Qt::DescendingOrder:Qt::AscendingOrder);
     p.ranking->setRowCount(values.size());
+    // The sheet under a row compares the miner with the loaded rows and, when
+    // already cached, with the other periods. Nothing is fetched for it.
+    social::MinerProfileContext profileContext{p.miners,p.leaderboardPeriod,{}};
+    for(const auto window:{social::Window::Day,social::Window::Week,social::Window::Month}){
+        const auto index=static_cast<size_t>(window);
+        if(static_cast<int>(index)==p.filter->currentIndex()||!leaderboardCache_[index])continue;
+        const QString label=window==social::Window::Day?"Today":window==social::Window::Week?"This week":"This month";
+        profileContext.otherPeriods.append({label,leaderboardCache_[index]->miners});
+    }
+    QHash<QString,social::MinerProfile> profiles;
     for(int row=0;row<values.size();++row){const auto& m=values[row];
         // Your row: the Social profile linked to it, or the identity this Horizon mines with.
         const bool own=(!m.socialMemberId.isEmpty()&&m.socialMemberId==identity_.subject)||(!ownMiningScript_.isEmpty()&&matchesLeaderboardOwner(m,ownMiningScript_));
         for(int metric=0;metric<7;++metric){const int col=metric==6?11:metric;const auto raw=col?counter(m,col).value.value_or(QString::fromUtf8("—")):m.name;auto* item=new QTableWidgetItem(col?social::leaderboardNumber(raw):raw);if(!col){item->setData(Qt::UserRole,m.id);item->setData(AuthorIdRole,m.socialMemberId);}if(col)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setData(LeaderboardOwnRole,own);
-            item->setData(LeaderboardRankRole,row+1+(sortColumn_==1&&sortDescending_?p.leaderboardRankOffset:0));
+            const qint64 rank=row+1+(sortColumn_==1&&sortDescending_?p.leaderboardRankOffset:0);
+            item->setData(LeaderboardRankRole,rank);
+            if(!col)profiles.insert(m.id,social::minerProfile(m,rank,own,profileContext));
             QString info;if(!col)info=QString(own?"You\n":"")+"Miner identity: "+m.id+"\nGenesis: "+(p.leaderboardSaved?leaderboardCacheGenesis_:identity_.genesis);
             else{const auto& source=counter(m,col).provenance;
                 const bool present=bool(counter(m,col).value);
@@ -1009,24 +1023,34 @@ void SocialView::renderMiners(){
                 item->setData(LeaderboardMeritAbove40Role,m.largestGapMerit->above40);
                 info.prepend("Merit: "+label+"\n");
             }
-            if(col==0){
-                const auto aliases=m.publicIdentity
-                    ?QString("Signing aliases: %1%2").arg(m.publicIdentity->signingScripts.size())
-                         .arg(m.publicIdentity->aliasesComplete?QString{}:QString("+"))
-                    :QString{};
-                const auto activity=m.lastActivityHeight.value?QString("Block %1").arg(*m.lastActivityHeight.value):QString("Unavailable");
-                const auto snapshot=p.leaderboardPeriod?QString("Snapshot block %1").arg(p.leaderboardPeriod->height):QString{};
-                const QStringList profileLines{"Public profile",m.name,aliases,"Last validated activity",activity,snapshot,
-                    "Validated search",m.validatedSearchPositions.value.value_or(QString("Unavailable")),"Exact positions"};
-                item->setData(LeaderboardProfileRole,profileLines);
-                info+="\n"+profileLines.join('\n');
-            }
             item->setToolTip(safeTip(info));item->setData(Qt::AccessibleDescriptionRole,info);p.ranking->setItem(row,col,item);}
         for(int col=6;col<11;++col){const auto& counted=m.rosettes[col-6];const auto raw=counted.value.value_or(QString::fromUtf8("—"));auto* item=new QTableWidgetItem(raw);item->setTextAlignment(Qt::AlignCenter);item->setData(LeaderboardOwnRole,own);
           const QString scope="Recorded discoveries from validated reports; not coin payments. Unique disclosed gaps per operator; only disclosed records (V1 best list limited to100/report). Q is independent of G/S/B/R.";
           const QString info=counted.value?("Exact recorded count: "+raw+"\n"+scope+"\n"+counted.provenance.source+"\nGenesis: "+counted.provenance.genesis):("Unavailable: "+m.rosetteReasons[col-6]+"\n"+scope);
           item->setToolTip(safeTip(info));item->setData(Qt::AccessibleDescriptionRole,info);p.ranking->setItem(row,col,item);}}
-    filter(3);static_cast<LeaderboardTable*>(p.ranking)->refreshExpandedProfile();
+    auto* table=static_cast<LeaderboardTable*>(p.ranking);
+    table->setProfiles(std::move(profiles),bool(services_.publicNameLink));
+    filter(3);table->refreshExpandedProfile();
+}
+void SocialView::profileAction(const QString& action,const QString& id){
+    const auto& rows=pages_[3].miners;
+    const auto miner=std::find_if(rows.begin(),rows.end(),[&](const auto& row){return row.id==id;});
+    if(miner==rows.end())return;
+    if(action=="copy-id"){QApplication::clipboard()->setText(id);pageState(3,pages_[3].state,"Miner ID copied");return;}
+    if(action=="link"){
+        if(services_.publicNameLink&&miner->publicIdentity)services_.publicNameLink(identity_,miner->publicIdentity->signingScripts);
+        return;
+    }
+    const auto name=SocialDisplayName(miner->socialMemberId.isEmpty()?miner->id:miner->socialMemberId,miner->name);
+    if(action=="messages"){tabs_->setCurrentIndex(0);pages_[0].search->setText(name);pages_[0].search->setFocus();return;}
+    if(action=="mention"){
+        tabs_->setCurrentIndex(0);auto* draft=pages_[0].draft;
+        if(!draft->isEnabled())return;
+        auto cursor=draft->textCursor();cursor.movePosition(QTextCursor::End);
+        const auto before=draft->toPlainText();
+        cursor.insertText((before.isEmpty()||before.back().isSpace()?QString{}:QString(" "))+"@"+name+" ");
+        draft->setTextCursor(cursor);draft->setFocus();
+    }
 }
 void SocialView::formatChat(QString tag){auto* editor=static_cast<SocialComposeEdit*>(pages_[0].draft);if(editor->isEnabled())editor->toggle(tag);}
 void SocialView::formatDraft(int i,QString tag){
