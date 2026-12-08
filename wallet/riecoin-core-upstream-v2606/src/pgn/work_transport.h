@@ -99,7 +99,12 @@ public:
     // whether the peer connected to us; it only matters for its first HELLO.
     Verdict Judge(PeerId peer, std::span<const unsigned char> frame, bool inbound, Clock::time_point now = Clock::now())
     {
-        if (frame.size() < 2 || frame[0] != VERSION) return Verdict::MALFORMED;
+        if (frame.empty()) return Verdict::MALFORMED;
+        // An unknown version or kind is ignored, never punished: like the Core with unknown
+        // messages, so a later transport version does not get new nodes banned by old ones.
+        if (frame[0] != VERSION) return Verdict::REFUSED;
+        if (frame.size() < 2) return Verdict::MALFORMED;
+        if (frame[1] != HELLO && frame[1] != ACK && frame[1] != OFFER && frame[1] != REPLY) return Verdict::REFUSED;
         if (frame[1] == HELLO || frame[1] == ACK) {
             if (frame.size() != 2) return Verdict::MALFORMED;
             std::lock_guard lock{m_mutex};
@@ -117,7 +122,7 @@ public:
             item->second.acknowledged = true;
             return Verdict::ACCEPTED;
         }
-        if ((frame[1] != OFFER && frame[1] != REPLY) || frame.size() <= FRAME_HEADER ||
+        if (frame.size() <= FRAME_HEADER ||
             frame.size() > FRAME_HEADER + MAX_PAYLOAD || !ValidUtf8(frame.subspan(FRAME_HEADER))) {
             return Verdict::MALFORMED;
         }

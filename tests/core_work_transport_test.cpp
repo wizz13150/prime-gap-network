@@ -57,8 +57,12 @@ static void verdicts()
     Transport transport;
     // Malformed control frames.
     require(transport.Judge(1, span(Wire{VERSION}), true) == Verdict::MALFORMED, "one-byte frame is malformed");
-    require(transport.Judge(1, span(Wire{9, HELLO}), true) == Verdict::MALFORMED, "unknown version is malformed");
-    require(transport.Judge(1, span(Wire{VERSION, 7}), true) == Verdict::MALFORMED, "unknown kind is malformed");
+    require(transport.Judge(1, span(Wire{}), true) == Verdict::MALFORMED, "an empty frame is malformed");
+    // Unknown versions and kinds are ignored, not punished: the protocol must stay extensible.
+    require(transport.Judge(1, span(Wire{9, HELLO}), true) == Verdict::REFUSED, "unknown version is ignored");
+    require(transport.Judge(1, span(Wire{9}), true) == Verdict::REFUSED, "unknown short version is ignored");
+    require(transport.Judge(1, span(Wire{VERSION, 7}), true) == Verdict::REFUSED, "unknown kind is ignored");
+    require(transport.Judge(1, span(Wire{VERSION, 7, 1, 2, 3}), true) == Verdict::REFUSED, "unknown long kind is ignored");
     require(transport.Judge(1, span(Wire{VERSION, HELLO, 0}), true) == Verdict::MALFORMED, "long HELLO is malformed");
     // ACK before HELLO: its HELLO may have found no place, so it is only refused.
     require(transport.Judge(1, span(control(ACK)), true) == Verdict::REFUSED, "ACK without a place is refused");
