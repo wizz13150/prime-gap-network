@@ -1816,6 +1816,14 @@ target_link_libraries(pgn-mining-status-line-test PRIVATE Qt6::Widgets)
 add_test(NAME mining-status-line COMMAND pgn-mining-status-line-test)
 set_tests_properties(mining-status-line PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+# Ticket rail: hero percentage, state pill, named track slices and bright cursor.
+add_executable(pgn-mining-rail-scene-test tests/mining_rail_scene_test.cpp src/ui/mining_ticket_progress.cpp)
+target_include_directories(pgn-mining-rail-scene-test PRIVATE src)
+target_compile_features(pgn-mining-rail-scene-test PRIVATE cxx_std_20)
+target_link_libraries(pgn-mining-rail-scene-test PRIVATE Qt6::Widgets)
+add_test(NAME mining-rail-scene COMMAND pgn-mining-rail-scene-test)
+set_tests_properties(mining-rail-scene PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "presentation;no-gpu")
+
 # Finite runtime queries must not call UI callbacks during owner destruction.
 add_executable(pgn-local-runtime-query-lifecycle-test tests/local_runtime_query_lifecycle_test.cpp)
 target_include_directories(pgn-local-runtime-query-lifecycle-test PRIVATE src)

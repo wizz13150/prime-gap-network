@@ -584,25 +584,72 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
  painter.setBrush(mist);painter.setPen(QPen(faded(accent,90),.9));painter.drawPath(silhouette);
  // The ticket's exact fraction has its own quiet track. The deforming field
  // above is event presentation and can never advance this measurement.
- const double trackY=84.;const QPointF trackStart(field.left(),trackY),trackEnd(field.right(),trackY);
- painter.setPen(QPen(QColor("#17383e"),1));painter.drawLine(trackStart,trackEnd);
- if(cycle.known){double offset=0;QJsonArray auditColors;
- const auto verdicts=frame_.value("source_stale").toBool()?QJsonArray{}:auditVerdicts_;
- const auto workPhase=frame_.value("phase");
- const bool showAssignedSlice=(workPhase=="Searching"||workPhase=="Auditing"||storageWait)&&!frame_.value("source_stale").toBool();
- for(const auto& slice:cycle.slices){
-  const auto state=confirmedProgressAuditState(verdicts,slice.auditRef);
-  QColor color("#658a96");
-  if(slice.role=="search")color=QColor("#69efc5");
-  else if(!state.isEmpty()&&state!="assigned")color=auditStatusPresentation(state).color;
-  else if(slice.workerReportedCommit)color=auditStatusPresentation("committed").color;
-  else if(slice.active&&showAssignedSlice)color=ticketStagePresentation("assigned").color;
-  else if(state=="assigned")color=auditStatusPresentation(state).color;
-  if(slice.role!="search")auditColors.append(color.name());const double left=std::lerp(field.left(),field.right(),offset),right=std::lerp(field.left(),field.right(),offset+slice.weight);const QRectF background(left,trackY-3,std::max(0.,right-left-2),6);if(slice.pendingAssignment){painter.fillRect(background,faded(color,20));painter.setPen(QPen(faded(color,100),.8,Qt::DashLine));painter.drawRect(background);}else if(slice.skipped){painter.fillRect(background,QBrush(faded(color,160),Qt::BDiagPattern));painter.setPen(QPen(faded(color,180),.8));painter.drawRect(background);}else{painter.fillRect(background,faded(color,45));if(slice.fraction>0)painter.fillRect(QRectF(left,trackY-3,background.width()*slice.fraction,6),faded(color,250));}offset+=slice.weight;}setProperty("pgn_ticket_audit_colors",auditColors);setProperty("pgn_ticket_cycle_fraction",cycle.preparing?QVariant{}:QVariant(cycle.fraction));setProperty("pgn_ticket_cycle_eta_seconds",(active||phase=="Auditing")&&cycle.cycleEta?QVariant(*cycle.cycleEta):QVariant{});}else {setProperty("pgn_ticket_cycle_fraction",QVariant{});setProperty("pgn_ticket_audit_colors",QVariant{});}
- if(trackFraction&&!cycle.preparing){const QPointF measured(std::lerp(trackStart.x(),trackEnd.x(),*trackFraction),trackY);
-  if(!cycle.known){painter.setPen(QPen(faded(accent,70),4));painter.drawLine(trackStart,measured);painter.setPen(QPen(accent,1.2));painter.drawLine(trackStart,measured);}
-  painter.setPen(Qt::NoPen);painter.setBrush(accent);painter.drawEllipse(measured,2.,2.);
+ constexpr double trackY=84.,trackHeight=9.;
+ const QPointF trackStart(field.left(),trackY),trackEnd(field.right(),trackY);
+ const QRectF trackBox(field.left(),trackY-trackHeight/2,field.width(),trackHeight);
+ const auto block=[&painter](const QRectF& area,const QBrush& brush,const QPen& pen=Qt::NoPen){
+  painter.setPen(pen);painter.setBrush(brush);painter.drawRoundedRect(area,2,2);
+ };
+ block(trackBox,QColor("#0d262c"));
+ QFont sliceFont("Consolas");sliceFont.setPixelSize(10);const QFontMetrics sliceMetrics(sliceFont);
+ QJsonArray trackSlices;
+ if(cycle.known){
+  double offset=0;QJsonArray auditColors;int auditNumber=0;
+  const auto verdicts=frame_.value("source_stale").toBool()?QJsonArray{}:auditVerdicts_;
+  const auto workPhase=frame_.value("phase");
+  const bool showAssignedSlice=(workPhase=="Searching"||workPhase=="Auditing"||storageWait)&&!frame_.value("source_stale").toBool();
+  for(const auto& slice:cycle.slices){
+   const auto state=confirmedProgressAuditState(verdicts,slice.auditRef);
+   QColor color("#658a96");
+   if(slice.role=="search")color=QColor("#69efc5");
+   else if(!state.isEmpty()&&state!="assigned")color=auditStatusPresentation(state).color;
+   else if(slice.workerReportedCommit)color=auditStatusPresentation("committed").color;
+   else if(slice.active&&showAssignedSlice)color=ticketStagePresentation("assigned").color;
+   else if(state=="assigned")color=auditStatusPresentation(state).color;
+   if(slice.role!="search")auditColors.append(color.name());
+   const double left=std::lerp(field.left(),field.right(),offset),right=std::lerp(field.left(),field.right(),offset+slice.weight);
+   const QRectF background(left,trackBox.top(),std::max(0.,right-left-2),trackHeight);
+   if(slice.pendingAssignment)block(background,faded(color,20),QPen(faded(color,100),.8,Qt::DashLine));
+   else if(slice.skipped)block(background,QBrush(faded(color,160),Qt::BDiagPattern),QPen(faded(color,180),.8));
+   else{
+    block(background,faded(color,45));
+    if(slice.fraction>0)block(QRectF(left,trackBox.top(),background.width()*slice.fraction,trackHeight),faded(color,250));
+   }
+   // Each slice carries its name in its own colour; a narrow slice keeps a
+   // short form instead of a clipped word.
+   const QString name=slice.role=="search"?QStringLiteral("SEARCH"):
+       slice.role=="catch_up"?QStringLiteral("EXTRA AUDIT"):QString("AUDIT %1").arg(++auditNumber);
+   const QString brief=slice.role=="search"?QStringLiteral("S"):
+       slice.role=="catch_up"?QStringLiteral("A+"):QString("A%1").arg(auditNumber);
+   const QString label=sliceMetrics.horizontalAdvance(name)+4<=background.width()?name:
+       sliceMetrics.horizontalAdvance(brief)+2<=background.width()?brief:QString{};
+   if(!label.isEmpty()){
+    painter.setFont(sliceFont);painter.setPen(color);
+    painter.drawText(QRectF(left,trackBox.bottom()+1,background.width(),11),Qt::AlignCenter,label);
+   }
+   trackSlices.append(QJsonObject{{"name",name},{"label",label},{"color",color.name()},{"x",left},{"width",background.width()}});
+   offset+=slice.weight;
+  }
+  setProperty("pgn_ticket_audit_colors",auditColors);
+  setProperty("pgn_ticket_cycle_fraction",cycle.preparing?QVariant{}:QVariant(cycle.fraction));
+  setProperty("pgn_ticket_cycle_eta_seconds",(active||phase=="Auditing")&&cycle.cycleEta?QVariant(*cycle.cycleEta):QVariant{});
+ }else{
+  setProperty("pgn_ticket_cycle_fraction",QVariant{});setProperty("pgn_ticket_audit_colors",QVariant{});
  }
+ QJsonValue cursorX;
+ if(trackFraction&&!cycle.preparing){
+  const QPointF measured(std::lerp(trackStart.x(),trackEnd.x(),*trackFraction),trackY);
+  if(!cycle.known){
+   block(trackBox,faded(accent,45));
+   block(QRectF(trackBox.left(),trackBox.top(),measured.x()-trackBox.left(),trackHeight),faded(accent,250));
+  }
+  // A bright bar with a soft halo marks the measured position.
+  QRadialGradient halo(measured,9);halo.setColorAt(0,faded(accent,120));halo.setColorAt(1,faded(accent,0));
+  painter.setPen(Qt::NoPen);painter.setBrush(halo);painter.drawEllipse(measured,9,9);
+  painter.setBrush(QColor("#eafff5"));painter.drawRoundedRect(QRectF(measured.x()-1.5,trackY-8.5,3,17),1.5,1.5);
+  cursorX=measured.x();
+ }
+ setProperty("pgn_ticket_track",QJsonObject{{"y",trackY},{"height",trackHeight},{"slices",trackSlices},{"cursor_x",cursorX}});
  QFont titleFont("Segoe UI");titleFont.setPixelSize(13);titleFont.setWeight(QFont::DemiBold);painter.setFont(titleFont);
  QString title=frame_.contains("bits")?(cycle.known?cycle.title:frame_.value("title").toString(audit?"Network audit":"Network ticket"))+QString(" · %1 bits").arg(frame_.value("bits").toInt()):audit?QString("Network audit"):QString("Network work · awaiting assignment");
  if(height()>PrimaryWorkHeight)title=resourceLabel(workSource_)+" · "+title;
@@ -635,6 +682,7 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
   remaining="Cycle ETA "+estimate(cycle.cycleEta);
   if(audit)remaining+=" · audit "+estimate(cycle.taskEta);
  }
+ QString elapsedText;
  if(active&&!audit&&!cycle.preparing){
   const auto sample=frame_.value("ticket_search_elapsed_ns").toString();
   bool measured=false;
@@ -642,24 +690,86 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
   const bool fresh=!frame_.value("source_stale").toBool()&&!frame_.value("sample_stale").toBool();
   const bool hasElapsed=fresh&&measured&&elapsedNs>0&&elapsedNs<365LL*86400*1000000000
       &&QString::number(elapsedNs)==sample;
-  if(!remaining.isEmpty())remaining+=" · ";
-  remaining+="Elapsed "+(hasElapsed?clockText(elapsedNs/1000000000):QString("—"));
+  elapsedText="Elapsed "+(hasElapsed?clockText(elapsedNs/1000000000):QString("—"));
  }
- if(attention)remaining.clear();
- // One measured row keeps the tables close to the live track. Reserve the
- // changing state/ETA first, then elide metadata instead of resizing fonts.
- constexpr double rowY=94.,rowHeight=22.,gap=16.;
- const int contentLeft=16,available=std::max(1,width()-contentLeft-18);
- QFont metricFont("Consolas");metricFont.setPixelSize(12);
- const QFontMetrics metricMetrics(metricFont);
- const QString activity=status+(remaining.isEmpty()?QString{}:QString("  ·  ")+remaining);
- const int activityWidth=std::min(available*3/5,metricMetrics.horizontalAdvance(activity)+2);
- const int titleWidth=std::min(std::max(1,available-activityWidth-int(gap)),painter.fontMetrics().horizontalAdvance(title)+2);
- painter.setPen(QColor("#e1f6f0"));painter.drawText(QRectF(contentLeft,rowY,titleWidth,rowHeight),Qt::AlignLeft|Qt::AlignVCenter,painter.fontMetrics().elidedText(title,Qt::ElideRight,titleWidth));
+ QStringList durations;
+ if(!attention){
+  if(!remaining.isEmpty())durations.append(remaining);
+  if(!elapsedText.isEmpty())durations.append(elapsedText);
+ }
+ remaining=durations.join(" · ");
+ // One row under the track. In an ordinary state the percentage is the single
+ // hero figure, the state sits in a pill and the durations stay in the
+ // background. A narrow window folds the durations first, then the pill; the
+ // title elides last. A named problem keeps its full sentence instead.
+ constexpr double rowY=100.,rowHeight=20.;
+ constexpr int gap=12;
+ const int contentLeft=16,contentRight=width()-18,available=std::max(1,contentRight-contentLeft);
+ const bool ordinary=line.text.isEmpty()&&phase!="Synchronizing"&&auditCompletion.isEmpty();
+ const QColor stateColor=line.stopped?QColor("#ff8f8f"):line.problem?QColor("#ffbd69"):accent;
+ const QFontMetrics titleMetrics(titleFont);
+ const int titleNatural=titleMetrics.horizontalAdvance(title)+2;
+ const auto box=[](const QRectF& area){return QJsonArray{area.x(),area.y(),area.width(),area.height()};};
+ QJsonObject heroLayout;
+ int rightEdge=contentRight;
+ if(ordinary){
+  QFont heroFont("Consolas");heroFont.setPixelSize(19);heroFont.setWeight(QFont::DemiBold);
+  QFont pillFont("Segoe UI");pillFont.setPixelSize(11);
+  QFont durationFont("Consolas");durationFont.setPixelSize(10);
+  const QFontMetrics heroMetrics(heroFont),pillMetrics(pillFont),durationMetrics(durationFont);
+  const QString percent=fraction?QString("%1%").arg(100* *fraction,0,'f',2):QString{};
+  const int percentWidth=percent.isEmpty()?0:heroMetrics.horizontalAdvance(percent)+2;
+  const int pillWidth=pillMetrics.horizontalAdvance(displayPhase)+18;
+  int durationWidth=0;
+  for(const auto& text:durations)durationWidth=std::max(durationWidth,durationMetrics.horizontalAdvance(text)+2);
+  const int titleFloor=std::min(titleNatural,140);
+  const auto needed=[&](bool withDurations,bool withPill){
+   return titleFloor+(percentWidth?gap+percentWidth:0)+(withPill?gap+pillWidth:0)+(withDurations?gap+durationWidth:0);
+  };
+  const bool showDurations=durationWidth>0&&needed(true,true)<=available;
+  const bool showPill=percent.isEmpty()||needed(showDurations,true)<=available;
+  if(showDurations){
+   const double lineHeight=rowHeight/durations.size();
+   painter.setFont(durationFont);
+   for(int i=0;i<durations.size();++i){
+    painter.setPen(QColor(i==0?"#9cbdbb":"#6f9794"));
+    painter.drawText(QRectF(rightEdge-durationWidth,rowY+i*lineHeight,durationWidth,lineHeight),Qt::AlignRight|Qt::AlignVCenter,durations[i]);
+   }
+   heroLayout.insert("durations",durations.join('\n'));
+   heroLayout.insert("durations_rect",box(QRectF(rightEdge-durationWidth,rowY,durationWidth,rowHeight)));
+   rightEdge-=durationWidth+gap;
+  }
+  if(percentWidth){
+   const QRectF area(rightEdge-percentWidth,rowY,percentWidth,rowHeight);
+   painter.setFont(heroFont);painter.setPen(QColor("#eafff5"));painter.drawText(area,Qt::AlignRight|Qt::AlignVCenter,percent);
+   heroLayout.insert("percent",percent);heroLayout.insert("percent_px",heroFont.pixelSize());heroLayout.insert("percent_rect",box(area));
+   rightEdge-=percentWidth+gap;
+  }
+  if(showPill){
+   const QRectF pill(rightEdge-pillWidth,rowY+1,pillWidth,18);
+   painter.setPen(QPen(stateColor,.8));painter.setBrush(faded(stateColor,36));painter.drawRoundedRect(pill,9,9);
+   painter.setFont(pillFont);painter.setPen(stateColor);painter.drawText(pill,Qt::AlignCenter,displayPhase);
+   heroLayout.insert("pill",displayPhase);heroLayout.insert("pill_rect",box(pill));
+   rightEdge-=pillWidth+gap;
+  }
+ }else{
+  QFont metricFont("Consolas");metricFont.setPixelSize(12);
+  const QFontMetrics metricMetrics(metricFont);
+  const QString activity=status+(remaining.isEmpty()?QString{}:QString("  ·  ")+remaining);
+  const int activityWidth=std::min(available*3/5,metricMetrics.horizontalAdvance(activity)+2);
+  painter.setFont(metricFont);painter.setPen(stateColor);
+  painter.drawText(QRectF(rightEdge-activityWidth,rowY,activityWidth,rowHeight),Qt::AlignRight|Qt::AlignVCenter,metricMetrics.elidedText(activity,Qt::ElideRight,activityWidth));
+  rightEdge-=activityWidth+gap;
+ }
+ const int titleWidth=std::clamp(rightEdge-contentLeft,1,titleNatural);
+ const QRectF titleArea(contentLeft,rowY,titleWidth,rowHeight);
+ painter.setFont(titleFont);painter.setPen(QColor("#e1f6f0"));
+ painter.drawText(titleArea,Qt::AlignLeft|Qt::AlignVCenter,titleMetrics.elidedText(title,Qt::ElideRight,titleWidth));
+ heroLayout.insert("title_rect",box(titleArea));
  QFont detailFont("Segoe UI");detailFont.setPixelSize(12);painter.setFont(detailFont);painter.setPen(QColor("#9cbdbb"));
- const int detailLeft=contentLeft+titleWidth+int(gap),detailWidth=std::max(0,width()-18-activityWidth-int(gap)-detailLeft);
+ const int detailLeft=contentLeft+titleWidth+gap,detailWidth=std::max(0,rightEdge-detailLeft);
  if(detailWidth>0)painter.drawText(QRectF(detailLeft,rowY,detailWidth,rowHeight),Qt::AlignLeft|Qt::AlignVCenter,painter.fontMetrics().elidedText(positions,Qt::ElideRight,detailWidth));
- painter.setFont(metricFont);painter.setPen(line.stopped?QColor("#ff8f8f"):line.problem?QColor("#ffbd69"):accent);painter.drawText(QRectF(width()-18-activityWidth,rowY,activityWidth,rowHeight),Qt::AlignRight|Qt::AlignVCenter,metricMetrics.elidedText(activity,Qt::ElideRight,activityWidth));
+ setProperty("pgn_ticket_hero",heroLayout);
  setProperty("pgn_ticket_display_phase",attention?status:displayPhase);setProperty("pgn_ticket_progress_scope",cycle.preparing?"pre_ticket_audit":cycle.known?"ticket_cycle":"task");setProperty("pgn_ticket_header_rows",1);setProperty("pgn_ticket_header_height",height());
  paintConcurrentWork(painter);
  setProperty("pgn_ticket_eta_seconds",eta?QVariant(*eta):QVariant{});setProperty("pgn_ticket_progress_fraction",fraction?QVariant(*fraction):QVariant{});if(storageWait)setProperty("pgn_ticket_cycle_eta_seconds",QVariant{});

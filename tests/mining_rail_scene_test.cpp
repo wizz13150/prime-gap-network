@@ -1,0 +1,117 @@
+// Ticket rail presentation: one hero percentage, a state pill, background
+// durations and a readable track. Real widget, offscreen; no GPU, Core or network.
+#include "ui/mining_ticket_progress.h"
+#include <QApplication>
+#include <QImage>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+using namespace pgn::ui;
+namespace {
+int checks=0;
+void require(bool yes,const char* message){++checks;if(!yes)throw std::runtime_error(message);}
+QJsonObject searchFrame(){
+ return {{"schema","PGN_HORIZON_MINING_VIEW_V1"},{"ticket_id",QString(64,'a')},{"title","Ticket 1496"},{"bits",68},
+         {"target_merit",28.5},{"phase","Searching"},{"work_role","search"},
+         {"positions_total","1800"},{"positions","900"},{"speed_rate",1e12},{"eta_rate",10.},
+         {"ticket_search_elapsed_ns","192000000000"}};
+}
+QJsonObject cycleFrame(){
+ const QJsonObject cycle{{"schema","PGN_MINING_CYCLE_VIEW_V1"},{"request_id",QString(64,'f')},{"ticket_number","1496"},
+     {"search_positions","1800"},{"active_index",2},
+     {"audits",QJsonArray{QJsonObject{{"state","committed"},{"positions","100"}},QJsonObject{{"state","committed"},{"positions","100"}}}}};
+ auto frame=searchFrame();frame.insert("audit_service",QJsonObject{{"cycle",cycle}});return frame;
+}
+QImage paint(MiningTicketProgress& rail){
+ QImage image(rail.size(),QImage::Format_ARGB32_Premultiplied);image.fill(QColor("#03151b"));rail.render(&image);return image;
+}
+QRectF area(const QJsonObject& layout,const char* key){
+ const auto box=layout.value(key).toArray();
+ return box.size()==4?QRectF(box[0].toDouble(),box[1].toDouble(),box[2].toDouble(),box[3].toDouble()):QRectF();
+}
+void heroRow(){
+ MiningTicketProgress rail;rail.resize(1366,120);rail.present(cycleFrame());
+ const auto image=paint(rail);
+ const auto hero=rail.property("pgn_ticket_hero").toJsonObject();
+ require(hero.value("percent")=="50.00%","The percentage is not the hero figure");
+ require(hero.value("percent_px").toInt()>=18,"The hero percentage is not large");
+ require(!hero.value("pill").toString().isEmpty(),"The state has no pill");
+ const auto durations=hero.value("durations").toString().split('\n');
+ require(durations.size()==2&&durations[0].startsWith("Cycle ETA")&&durations[1]=="Elapsed 00:03:12","Durations are not two background lines");
+ const auto title=area(hero,"title_rect"),pill=area(hero,"pill_rect"),percent=area(hero,"percent_rect"),times=area(hero,"durations_rect");
+ require(title.left()==16&&title.right()<pill.left()&&pill.right()<percent.left()&&percent.right()<times.left()&&times.right()<=rail.width(),
+         "Title, pill, percentage and durations overlap or left their order");
+ for(const auto& box:{title,pill,percent,times})require(box.top()>=95&&box.bottom()<=rail.height(),"A row element left the rail");
+ const auto shown=rail.property("pgn_ticket_work_presentation").toJsonObject();
+ require(shown.value("status").toString().contains("50.00%")&&shown.value("remaining").toString().contains("Elapsed 00:03:12"),
+         "The reported status or durations changed with the layout");
+ require(rail.property("pgn_ticket_progress_fraction").toDouble()==.5,"The layout changed measured progress");
+ require(rail.height()==120,"The rail changed height");
+
+ const auto track=rail.property("pgn_ticket_track").toJsonObject();
+ require(track.value("height").toDouble()>=9,"The track is still a hairline");
+ const auto slices=track.value("slices").toArray();
+ require(slices.size()==3,"Cycle slices are missing");
+ const QStringList names{"AUDIT 1","AUDIT 2","SEARCH"};
+ double previousRight=0;
+ for(int i=0;i<3;++i){
+  const auto slice=slices[i].toObject();
+  require(slice.value("name")==names[i]&&slice.value("label")==names[i],"A slice has no readable name");
+  require(QColor(slice.value("color").toString()).isValid()&&slice.value("x").toDouble()>=previousRight,"Slices overlap or lost their colour");
+  previousRight=slice.value("x").toDouble()+slice.value("width").toDouble();
+ }
+ require(slices[2].toObject().value("color")=="#69efc5","The search slice lost its colour");
+ // The marker sits at the cycle position: two audit slices of 5%, then half of the search.
+ const double cursor=track.value("cursor_x").toDouble(),expected=16+(rail.width()-32)*.55;
+ require(std::abs(cursor-expected)<1.,"The cursor is not at the measured position");
+ const auto bright=image.pixelColor(int(cursor),int(track.value("y").toDouble())-7);
+ require(bright.red()>200&&bright.green()>230&&bright.blue()>200,"The cursor is not a bright bar above the track");
+
+ // A narrow window keeps the hero figure and folds the background first.
+ for(const int width:{420,640,900}){
+  rail.resize(width,120);paint(rail);
+  const auto narrow=rail.property("pgn_ticket_hero").toJsonObject();
+  require(narrow.value("percent")=="50.00%","A narrow rail lost the percentage");
+  QVector<QRectF> boxes;
+  for(const auto* key:{"title_rect","pill_rect","percent_rect","durations_rect"})if(narrow.contains(key))boxes.append(area(narrow,key));
+  for(int i=0;i<boxes.size();++i){
+   require(boxes[i].left()>=0&&boxes[i].right()<=width,"A narrow rail pushed an element outside");
+   for(int j=i+1;j<boxes.size();++j)require(!boxes[i].intersects(boxes[j]),"A narrow rail overlaps its row elements");
+  }
+  if(width==420)require(!narrow.contains("durations_rect"),"A narrow rail did not fold the durations first");
+  const auto brief=rail.property("pgn_ticket_track").toJsonObject().value("slices").toArray();
+  if(width==420)require(brief[0].toObject().value("label")=="A1","A narrow audit slice clipped its name instead of shortening it");
+ }
+}
+void plainTask(){
+ MiningTicketProgress rail;rail.resize(1100,120);rail.present(searchFrame());paint(rail);
+ const auto hero=rail.property("pgn_ticket_hero").toJsonObject();
+ const auto track=rail.property("pgn_ticket_track").toJsonObject();
+ require(hero.value("percent")=="50.00%"&&hero.value("pill")=="Searching","A plain task has no hero row");
+ require(track.value("slices").toArray().isEmpty()&&std::abs(track.value("cursor_x").toDouble()-550.)<1.,"A plain task has no cursor at its fraction");
+ auto waiting=QJsonObject{{"schema","PGN_HORIZON_MINING_VIEW_V1"},{"phase","Waiting for a ticket"}};
+ rail.present(waiting);paint(rail);
+ const auto idle=rail.property("pgn_ticket_hero").toJsonObject();
+ require(!idle.contains("percent")&&idle.value("pill")=="Waiting for a ticket","Waiting invented a percentage or lost its state");
+ require(rail.property("pgn_ticket_track").toJsonObject().value("cursor_x").isNull(),"Waiting drew a cursor without a measurement");
+}
+void problemKeepsItsSentence(){
+ MiningTicketProgress rail;rail.resize(1366,120);
+ auto frame=searchFrame();frame.insert("phase","Needs attention");frame.insert("message","Gateway 503: no ticket available");
+ rail.present(frame);paint(rail);
+ const auto hero=rail.property("pgn_ticket_hero").toJsonObject();
+ const auto shown=rail.property("pgn_ticket_work_presentation").toJsonObject();
+ require(!hero.contains("percent")&&!hero.contains("pill"),"A problem was dressed as ordinary progress");
+ require(shown.value("problem").toBool()&&!shown.value("status").toString().isEmpty()&&shown.value("remaining").toString().isEmpty(),
+         "A problem lost its named sentence or kept a duration");
+}
+}
+int main(int argc,char** argv){
+ QApplication app(argc,argv);
+ try{
+  heroRow();plainTask();problemKeepsItsSentence();
+ }catch(const std::exception& error){std::cerr<<"FAIL mining rail scene after "<<checks<<" checks: "<<error.what()<<"\n";return 1;}
+ std::cout<<"PASS mining rail scene: "<<checks<<" checks\n";return 0;
+}
