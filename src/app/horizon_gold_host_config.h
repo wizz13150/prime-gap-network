@@ -26,12 +26,14 @@ inline bool fullNodeMeetsPeersDirectly(bool gold, int relayPort, int rpcPort, bo
     return gold && !localRelay && !loopbackOnly;
 }
 
-// Like Bitcoin Core 29, a full node of the issuer-free chain asks its router (PCP or NAT-PMP) to open
-// its P2P port, so a node behind a home router can be reached and the network has more than one door
-// (Alex, 8 Dec 2026). Older chains, and a node kept to this computer, never ask.
-inline QString fullNodePortMappingArgument(bool issuerFree, bool meetsPeersDirectly)
+// A full node of the issuer-free chain keeps our Core's own default (mapport.h: DEFAULT_NATPMP): it asks
+// its router (PCP or NAT-PMP) to open its P2P port, so a node behind a home router can be reached and the
+// network has more than one door (Alex, 8 Dec 2026). No argument is passed, so the Core still turns the
+// mapping off by itself for a user who set a proxy. Older chains, and a node kept to this computer, never ask.
+inline QStringList fullNodePortMappingArguments(bool issuerFree, bool meetsPeersDirectly)
 {
-    return issuerFree && meetsPeersDirectly ? QStringLiteral("-natpmp=1") : QStringLiteral("-natpmp=0");
+    if (issuerFree && meetsPeersDirectly) return {};
+    return {QStringLiteral("-natpmp=0")};
 }
 
 inline QStringList fullNodePeerArguments(bool gold, int relayPort, int rpcPort, const QStringList& peers,

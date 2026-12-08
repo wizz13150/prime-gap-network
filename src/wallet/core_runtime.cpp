@@ -359,7 +359,7 @@ void CoreRuntime::startPreparedCore(){
   const bool gold=profile_.chain=="test"&&profile_.genesisHash.compare(app::GoldTestnetGenesis,Qt::CaseInsensitive)==0;
   if(profile_.frontend=="qt")args.prepend("-min");
   args+=app::fullNodePeerArguments(gold,seedPort,profile_.rpcPort,profile_.peers,profile_.p2pLoopbackOnly);
-  args+=app::fullNodePortMappingArgument(profile_.chain=="test"&&app::issuerFreeGenesis(profile_.genesisHash),
+  args+=app::fullNodePortMappingArguments(profile_.chain=="test"&&app::issuerFreeGenesis(profile_.genesisHash),
       app::fullNodeMeetsPeersDirectly(gold,seedPort,profile_.rpcPort,profile_.p2pLoopbackOnly));
   args+=app::fullNodeWorkTransportArguments(gold,hostConfig,app::issuerFreeGenesis(profile_.genesisHash));
   if(profile_.explicitWalletMode)args.append(profile_.walletDisabled?"-disablewallet=1":"-disablewallet=0");

@@ -63,14 +63,14 @@ static void workTransport() {
               && pgn::app::fullNodeSeedArgument(false) == QStringLiteral("-fixedseeds=0"),
           "only the issuer-free chain keeps the Core's compiled first contacts");
     using pgn::app::fullNodeMeetsPeersDirectly;
-    using pgn::app::fullNodePortMappingArgument;
+    using pgn::app::fullNodePortMappingArguments;
     check(fullNodeMeetsPeersDirectly(true, 0, 31570, false) && !fullNodeMeetsPeersDirectly(true, 18444, 31570, false)
               && !fullNodeMeetsPeersDirectly(true, 0, 31570, true) && !fullNodeMeetsPeersDirectly(false, 0, 31570, false),
           "only a Gold node without a local relay or loopback meets its peers directly");
-    check(fullNodePortMappingArgument(true, true) == QStringLiteral("-natpmp=1")
-              && fullNodePortMappingArgument(true, false) == QStringLiteral("-natpmp=0")
-              && fullNodePortMappingArgument(false, true) == QStringLiteral("-natpmp=0"),
-          "only a direct node of the issuer-free chain asks its router to open its port");
+    check(fullNodePortMappingArguments(true, true).isEmpty()
+              && fullNodePortMappingArguments(true, false) == QStringList{"-natpmp=0"}
+              && fullNodePortMappingArguments(false, true) == QStringList{"-natpmp=0"},
+          "only a direct node of the issuer-free chain keeps the Core's port mapping, and a proxy still turns it off");
     check(fullNodePeerArguments(true, 0, 31570, {"82.66.203.169:31569"}, false)
               == QStringList({"-listen=1", "-discover=1", "-addnode=82.66.203.169:31569"}),
           "a Beta 71 node listens, tells its address and adds its first contact");
