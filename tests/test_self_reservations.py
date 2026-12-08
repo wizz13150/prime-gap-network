@@ -40,6 +40,7 @@ OLD_GENESES = (
     "42cb3b161536136ae224564dbbf02f760c8f79866f7bf4da5e28c7db338b0dbc",
     "7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b",
 )
+BETA71_GENESIS = "3c2df2958fd357b5321adcbeca305edafb9cce960b50805b8280f9f2dd20adee"
 NOW = 1_800_000_000
 
 
@@ -80,7 +81,10 @@ class SelfReservationTest(unittest.TestCase):
         return SelfReservations(path, CHAIN, fake_verify, rules=SELF_RESERVATION_RULES, clock=lambda: NOW, rng=rng)
 
     def test_old_geneses_keep_issuer_rules(self):
-        self.assertEqual(tuple(genesis for genesis, _ in RULE_TABLE), OLD_GENESES)
+        self.assertEqual(tuple(genesis for genesis, _ in RULE_TABLE), OLD_GENESES + (BETA71_GENESIS,))
+        # The Beta 71 testnet is the one issuer-free genesis, with exactly the rules of the 81 branch.
+        self.assertEqual(rules_for(BETA71_GENESIS), SELF_RESERVATION_RULES)
+        self.assertTrue(rules_for(BETA71_GENESIS).open_audits)
         for genesis in OLD_GENESES:
             self.assertEqual(rules_for(genesis), GENESIS_ISSUER_RULES)
             self.assertFalse(rules_for(genesis).self_reservation)

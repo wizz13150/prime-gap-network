@@ -73,6 +73,8 @@ RULE_TABLE = (
     ("2a3185e952adac47d6b3859f89ebf5972bfa12ff62a5944f1d61659e2ae1d62b", GENESIS_ISSUER_RULES),
     ("42cb3b161536136ae224564dbbf02f760c8f79866f7bf4da5e28c7db338b0dbc", GENESIS_ISSUER_RULES),
     ("7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b", GENESIS_ISSUER_RULES),
+    # Gold Testnet 2026-12-08 "sans emetteur" (Beta 71): the first issuer-free chain.
+    ("3c2df2958fd357b5321adcbeca305edafb9cce960b50805b8280f9f2dd20adee", SELF_RESERVATION_RULES),
 )
 
 
