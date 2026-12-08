@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET
 from gold_audit_proof import MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES
+from gold_chain_rules import rules_for
 from lease_epoch import PRIVATE_FRESH_GOLD_GENESIS, epoch_lease_reference
 from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, pushed_payload, validate_gold_candidate,
                               validate_gold_publication_quote)
@@ -1379,6 +1380,12 @@ class LightWorkClient:
             return self._owned_work
         return self._work_issuer_gateway(head_hash, epoch, issuer)
 
+    def _wire_round(self, round_index):
+        """The round sent to the node. On an issuer-free chain a node keeps one live reservation per owner and
+        serves it as round 0 only (planned_work_gateway, Core pgnpreviewticketlane); the miner's own counter stays
+        local. Without this the miner got HTTP 400 for every ticket after its first (bench 8, 8 Dec 2026)."""
+        return 0 if type(round_index) is int and rules_for(self.genesis).self_reservation else round_index
+
     def observe_planned_work(self, anchor, actor_script, round_index, *, include_head=False,
                              require_active_gold_plan=False, ticket_signer=None, route_root=None,
                              routed_epoch_scope=None, initial_status=None, **options):
@@ -1434,11 +1441,11 @@ class LightWorkClient:
             issuer = None
             authorization = {}
             gateway = None
-            wire_round = round_index
+            wire_round = self._wire_round(round_index)
             if ticket_signer is not None and head.get("early_gold_audits") is True:
                 epoch = head.get("work_epoch")
                 if epoch is None:
-                    challenge = early_ticket_challenge(self.genesis, anchor, round_index, head["head_hash"], actor_script)
+                    challenge = early_ticket_challenge(self.genesis, anchor, wire_round, head["head_hash"], actor_script)
                 else:
                     identity = epoch["identity"]
                     if (not historical and self._owned_work is not None and head.get("native_owned_work") is True
@@ -1524,6 +1531,7 @@ class LightWorkClient:
                      stage_report=False, batch_anchor=None, engine_contract=False, genesis_audit_quotes=None,
                      ticket_authorization=None, assigned_ticket=None, work_epoch=None, gateway=None,
                      previous_audit_lease=None, owned_reservation=False):
+        round_index = self._wire_round(round_index)
         payload = {"anchor": anchor, "actor_script": actor_script, "round": round_index, "head_hash": head_hash}
         scope = _id(self.genesis) + _id(anchor)
         _script(actor_script)
