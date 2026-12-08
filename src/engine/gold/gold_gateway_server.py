@@ -629,6 +629,9 @@ class GoldGatewayServer(HTTPServer):
             # relays every live reservation; on every other genesis nothing is registered.
             from relay_self_reservations import add_self_reservation_kind
             add_self_reservation_kind(self.relay, self.gateway)
+            # Phase 6: the open audit dialogue (opening, answers, receipt) travels the same relay.
+            from relay_open_audits import add_open_audit_kinds
+            add_open_audit_kinds(self.relay, self.gateway)
             Thread(target=payments.run, args=(stop,), name="gold-audit-payments", daemon=True).start()
         try:
             super().serve_forever(poll_interval)

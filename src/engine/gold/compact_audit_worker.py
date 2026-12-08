@@ -73,6 +73,38 @@ def compact_report_path(root, request):
     return root / "compact-audits" / f"{hash_text(request)}.json"
 
 
+def calculate_audit_slot(audit, work, slot, actor, salts, run_jobs, sign, *, observe=None, expires_at=None):
+    """One audit slot: the sampled centiles of `work` on the native engine (run_jobs), then actor's signature.
+
+    Every audit answer goes through here: the miner's own slots, leased audits, and the answers
+    of a drawn auditor on an issuer-free chain. Returns (counts, signature)."""
+    start,end = int(work["start"]),int(work["end"])
+    ranges = [dict(index=index,start=str(start+(end-start)*index//100),end=str(start+(end-start)*(index+1)//100))
+              for index in audit.partitions[slot]]
+    assignment = dict(request_id=audit.report.request,ticket_id=work["ticket"],range=str(audit.report.range_number),
+                      slot=slot,attempt=0,ranges=ranges,audit_seed=audit.seed_material,
+                      target_numerator=work["target_numerator"],target_denominator=work["target_denominator"])
+    if expires_at is not None:
+        assignment["expires_at"] = expires_at
+    _,jobs = prepare_native_audit(assignment, centiles=audit.centiles)
+    with observe(assignment,jobs) if observe else nullcontext():
+        counts = native_audit_counts(jobs,run_jobs(jobs),centiles=audit.centiles)
+    return counts, sign(audit.answer_challenge(slot,actor,tuple(map(str,counts)),salts))
+
+
+def answer_open_audit(audit, work, actor, run_jobs, sign, *, observe=None):
+    """A drawn auditor's two answers to an issuer-free Gold audit (open_gold_audits): both slots, so the
+    receipt needs only one other drawn author. work is read from the auditor's own Core
+    (getpgngoldauditdraw), never from the miner."""
+    if actor == audit.report.owner:
+        raise ValueError("The miner never audits its own Gold")
+    answers = []
+    for slot in range(2):
+        counts, signature = calculate_audit_slot(audit, work, slot, actor, None, run_jobs, sign, observe=observe)
+        answers.append(dict(slot=slot, actor=actor, counts=[int(count) for count in counts], signature=signature))
+    return answers
+
+
 def read_state(path):
     with path.open("rb") as stream:
         raw = stream.read(16385)
@@ -721,20 +753,14 @@ class CompactAuditHandoff:
         return self._audit(report,inclusion),commitment,work
 
     def _calculate_slot(self,audit,work,slot,actor,salts,expires_at=None):
-        start,end = int(work["start"]),int(work["end"])
-        ranges = [dict(index=index,start=str(start+(end-start)*index//100),end=str(start+(end-start)*(index+1)//100))
-                  for index in audit.partitions[slot]]
-        assignment = dict(request_id=audit.report.request,ticket_id=work["ticket"],range=str(audit.report.range_number),
-                          slot=slot,attempt=0,ranges=ranges,audit_seed=audit.seed_material,
-                          target_numerator=work["target_numerator"],target_denominator=work["target_denominator"])
-        if expires_at is not None:
-            assignment["expires_at"] = expires_at
-        _,jobs = prepare_native_audit(assignment, centiles=audit.centiles)
-        with self.observe(assignment,jobs) if self.observe else nullcontext():
-            counts = native_audit_counts(jobs,self.run_jobs(jobs),centiles=audit.centiles)
-        answer = self.cycle.sign(audit.answer_challenge(slot,actor,tuple(map(str,counts)),salts))
+        _,answer = calculate_audit_slot(audit,work,slot,actor,salts,self.run_jobs,self.cycle.sign,
+                                        observe=self.observe,expires_at=expires_at)
         self.cycle.note_completed_computation()
         return answer
+
+    def answer_open_audit(self, audit, work):
+        """Both slots of an issuer-free Gold audit, computed and signed by this miner's own engine."""
+        return answer_open_audit(audit, work, self.cycle.script, self.run_jobs, self.cycle.sign, observe=self.observe)
 
     def _store_receipt(self,path,inclusion,audit,commitment,auditors,signatures,*,submit=None):
         receipt = audit.receipt(commitment.open_for(audit),auditors,signatures,inclusion["signature"],

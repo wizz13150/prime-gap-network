@@ -1,0 +1,349 @@
+"""Plan 81, step 3, phase 6: the issuer-free audit dialogue carried by the neighbour relay (relay_open_audits.py).
+
+1. An opening is judged by its two signatures and by Core at the beacon; a tampered one is a strike.
+2. An answer needs its opening, the author's signatures over the committed counts, and the author drawn at
+   this node's head; a dissent is kept aside without a strike, a replay on another Gold is a strike.
+3. A receipt is judged by Core from its canonical bytes alone; a settled range is stale.
+4. The service opens its own Gold at the beacon, answers when drawn through the engine's audit worker
+   (native jobs), qualifies the receipt from two authors, hands it to the next Gold, and drops it once settled.
+5. Issuer chains never register these kinds.
+"""
+from base64 import b64encode
+from contextlib import ExitStack
+from hashlib import sha256
+from pathlib import Path
+import json
+import sys
+import time
+import unittest
+from unittest import mock
+
+sys.dont_write_bytecode = True
+SOURCE = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(SOURCE / "src/engine/gold"), str(SOURCE / "src/engine/runtime_host"), str(SOURCE / "src/protocol")]
+import gold_audit_proof  # noqa: E402
+import open_gold_audits  # noqa: E402
+import relay_open_audits  # noqa: E402
+from compact_audit_worker import answer_open_audit  # noqa: E402
+from gold_audit_proof import GoldReport  # noqa: E402
+from gold_chain_rules import SELF_RESERVATION_RULES, open_audit_seed, rules_for  # noqa: E402
+from horizon_core_rpc import CoreRpcError  # noqa: E402
+from open_gold_audits import open_audit  # noqa: E402
+from relay_open_audits import AnswerKind, OpeningKind, ReceiptKind, OpenAuditService, add_open_audit_kinds  # noqa: E402
+from report_commitment import digest  # noqa: E402
+from work_relay import STALE  # noqa: E402
+
+CHAIN = "a1" * 32
+OLD = "7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b"
+HEAD = "ee" * 32
+BEACON = "be" * 32
+REQUEST, REQUEST2 = "b2" * 32, "b3" * 32
+OWNER = "0014" + "11" * 20
+CHALLENGER = "0014" + "12" * 20
+AUDITOR = "0014" + "22" * 20
+OTHER = "0014" + "33" * 20
+OUTSIDER = "0014" + "44" * 20
+LEASE = "599d136b00000000160014" + "11" * 20 + "01" * 16 + "47" + "30" * 71 + "e1" * 32 + "07" + "00" * 7
+COUNTS = tuple(range(100, 200))
+START = 150_000_000_000_030_000_000  # a bench-sized range (2 500 000 integers) where the native engine works
+END = START + 2_500_000
+
+
+def self_rules(genesis):
+    return SELF_RESERVATION_RULES if genesis == CHAIN else rules_for(genesis)
+
+
+def sign(script, message):
+    return b64encode(sha256(f"{script}|{message}".encode()).digest()).decode()
+
+
+def verify(script, signature, message):
+    return signature == sign(script, message)
+
+
+class FakeCountProof:
+    count_root = "c0" * 32
+
+    def open(self, indices):
+        return bytes([0x4B]) + b"\x01" * 96 + b"".join(COUNTS[i].to_bytes(8, "little") for i in indices)
+
+
+def report(request=REQUEST, range_number=7):
+    return GoldReport(CHAIN, request, range_number, 0, OWNER, FakeCountProof.count_root, "5c" * 32, LEASE)
+
+
+def run_jobs(jobs):
+    """The native engine's reports for the sampled centiles of the fake zone: COUNTS[index] gaps each."""
+    reports = []
+    for job in jobs:
+        start, end = int(job["start"]), int(job["end"])
+        index = (start - START) * 100 // (END - START)
+        body = dict(schema="PGN_HORIZON_COMPUTED_REPORT_V1", start=str(start), end=str(end),
+                    positions=str(end - start), ticket_id=job["ticket_id"],
+                    policy_sha256=job["threshold_policy"]["sha256"],
+                    counts=[str(COUNTS[index])] + ["0"] * 99, best=[])
+        reports.append(dict(body=body, sha256=digest(body), network_accepted=False))
+    return reports
+
+
+class FakeCore:
+    def __init__(self):
+        self.ranges = {7: REQUEST, 9: REQUEST2}
+        self.beacon = True
+        self.audited = set()
+        self.bootstrap = False
+        self.drawn = {AUDITOR, OTHER}
+        self.ranked = [AUDITOR, OTHER, OUTSIDER]
+        self.opening_refusal = None
+        self.calls = []
+        self.head, self.height = HEAD, 0
+
+    def mine(self, *, beacon=None, audited=None):
+        """A new block: the head moves (so every node reads the draw again), and the claim may gain its beacon
+        or its settled audit."""
+        self.height += 1
+        self.head = sha256(f"{HEAD}{self.height}".encode()).hexdigest()
+        if beacon is not None:
+            self.beacon = beacon
+        if audited is not None:
+            self.audited.add(audited)
+
+    def call(self, method, params=None):
+        self.calls.append((method, params))
+        if method == "getpgngoldauditdraw":
+            number, head = params[0], params[1]
+            if head != self.head:
+                raise CoreRpcError(-25, "The accepted tip changed")
+            request = self.ranges[number]
+            identity = report(request, number).identity[::-1].hex()
+            out = dict(request_id=request, report_id=identity, owner=OWNER, bootstrap=self.bootstrap,
+                       audited=number in self.audited, start=str(START), end=str(END),
+                       target_numerator="6", target_denominator="1", entries=3, ranked=[])
+            if self.beacon:
+                out.update(beacon=BEACON, seed=open_audit_seed(CHAIN, BEACON, request, identity), window=2,
+                           ranked=list(self.ranked))
+                if len(params) > 2:
+                    out["drawn"] = params[2] in self.drawn or (self.bootstrap and params[2] != OWNER)
+            return out
+        if method == "pgnpreviewearlyaudit":
+            if len(params) == 6:
+                if self.opening_refusal:
+                    raise CoreRpcError(-25, self.opening_refusal)
+                return dict(counts_opening_verified=True)
+            if params[0] is None:
+                if self.opening_refusal:
+                    raise CoreRpcError(-25, self.opening_refusal)
+                return dict(answers_verified=True, compact_counts_opening_verified=True,
+                            receipt_hex=params[7], challenge_anchor=BEACON)
+            actors = {answer["actor"] for answer in params[6]}
+            if not actors <= self.drawn:
+                raise CoreRpcError(-25, "Early audit answers are not from two drawn authors")
+            opening = open_gold_audits.OpenGoldAuditOpening(
+                report(), params[0], params[2], params[3], params[4], "-", params[5])
+            return dict(answers_verified=True, compact_counts_opening_verified=True, challenge_anchor=BEACON,
+                        audit_seed=opening.seed, report_id=opening.report_id, receipt_hex="ab" * 200)
+        raise AssertionError(method)
+
+
+class FakeSigner:
+    def __init__(self, core, script):
+        self.rpc, self.script = core, script
+
+    def sign(self, actor, challenge):
+        return sign(actor, challenge)
+
+    def verify(self, actor, signature, challenge):
+        return verify(actor, signature, challenge)
+
+
+class FakeChallenger:
+    script = CHALLENGER
+
+    def sign(self, actor, challenge):
+        return sign(actor, challenge)
+
+
+class FakeGateway:
+    def __init__(self, core, script, genesis=CHAIN):
+        self.genesis, self.rpc = genesis, core
+        self.work_signer = FakeSigner(core, script)
+
+    def _head(self):
+        return {"ready": True, "head_hash": self.rpc.head, "genesis": self.genesis}
+
+
+def node(core, script, **options):
+    service = OpenAuditService(FakeGateway(core, script), **options)
+    return service, OpeningKind(service), AnswerKind(service), ReceiptKind(service)
+
+
+def worker(script):
+    return lambda audit, work: answer_open_audit(audit, work, script, run_jobs, lambda message: sign(script, message))
+
+
+def wait_for(condition, timeout=10):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if condition():
+            return True
+        time.sleep(0.02)
+    return condition()
+
+
+class RelayOpenAuditsTest(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        for module in (open_gold_audits, gold_audit_proof, relay_open_audits):
+            stack.enter_context(mock.patch.object(module, "rules_for", self_rules))
+        self.core = FakeCore()
+        self.opening = open_audit(report(), BEACON, CHALLENGER, sign, FakeCountProof(), nonce="9a" * 32)
+        self.data = OpeningKind.encode(CHAIN, self.opening)
+
+    def answers(self, actor, opening=None, counts=None):
+        opening = opening or self.opening
+        out = []
+        for slot in range(2):
+            values = counts[slot] if counts else [COUNTS[i] for i in opening.partitions[slot]]
+            challenge = opening.audit.answer_challenge(slot, actor, tuple(map(str, values)))
+            out.append(dict(slot=slot, actor=actor, counts=values, signature=sign(actor, challenge)))
+        return out
+
+    def test_opening_judged_by_signatures_and_core(self):
+        service, opening, _, _ = node(self.core, AUDITOR)
+        self.assertIs(opening.verify(self.data), True)
+        wire = self.opening.to_wire()
+        tampered = OpeningKind.encode(CHAIN, open_gold_audits.OpenGoldAuditOpening.from_wire({**wire, "nonce": "9b" * 32}))
+        self.assertIs(opening.verify(tampered), False, "a forged opening is a strike")
+        self.assertIs(opening.verify(self.data[:-1] + b" "), False, "not canonical")
+        self.core.opening_refusal = "Early audit count opening does not match its report root"
+        self.assertIs(opening.verify(self.data), False, "Core refuses the counts opening")
+        self.core.opening_refusal = "The early audit anchor is outside the accepted chain"
+        self.assertIsNone(opening.verify(self.data), "a beacon this node has not received yet")
+        self.core.opening_refusal = None
+        self.core.mine(beacon=False)
+        self.assertIsNone(opening.verify(self.data), "no beacon on this node yet")
+        self.core.mine(beacon=True)
+        opening.deliver(self.data)
+        self.assertIs(opening.verify(self.data), True, "the kept opening is what this node announces")
+        other = OpeningKind.encode(CHAIN, open_audit(report(), BEACON, CHALLENGER, sign, FakeCountProof(), nonce="77" * 32))
+        smaller, larger = sorted((self.data, other), key=lambda data: sha256(data).digest())
+        if smaller == self.data:
+            self.assertEqual(opening.verify(larger), STALE, "every node keeps the same opening, the smallest")
+        self.core.mine(audited=7)
+        service._settle(REQUEST)
+        self.assertEqual(opening.verify(self.data), STALE)
+        self.assertEqual(opening.pieces(), [])
+
+    def test_answers_need_opening_draw_and_committed_counts(self):
+        service, opening, answer, _ = node(self.core, CHALLENGER)
+        good = AnswerKind.encode(CHAIN, self.opening, AUDITOR, self.answers(AUDITOR))
+        self.assertIsNone(answer.verify(good), "its opening has not arrived yet")
+        opening.deliver(self.data)
+        self.assertIs(answer.verify(good), True)
+        answer.deliver(good)
+        self.assertEqual(answer.pieces(), [good])
+        self.assertIs(answer.verify(AnswerKind.encode(CHAIN, self.opening, OWNER, self.answers(OWNER))), False,
+                      "the miner never answers")
+        wrong = [[c + 1 for c in self.answers(OTHER)[0]["counts"]], self.answers(OTHER)[1]["counts"]]
+        dissent = AnswerKind.encode(CHAIN, self.opening, OTHER, self.answers(OTHER, counts=wrong))
+        self.assertEqual(answer.verify(dissent), STALE, "a signed dissent is kept aside, no strike")
+        self.assertIn((REQUEST, OTHER), service.dissent)
+        self.core.drawn = {AUDITOR}
+        late = AnswerKind.encode(CHAIN, self.opening, OTHER, self.answers(OTHER))
+        self.assertIsNone(answer.verify(late), "ranked: drawn once the window widens")
+        outsider = AnswerKind.encode(CHAIN, self.opening, "0014" + "55" * 20, self.answers("0014" + "55" * 20))
+        self.assertIs(answer.verify(outsider), False, "an author the draw never reaches is a strike")
+        # Replay: an honest answer to Gold A presented as an answer to Gold B.
+        second = open_audit(report(REQUEST2, 9), BEACON, CHALLENGER, sign, FakeCountProof(), nonce="9c" * 32)
+        opening.deliver(OpeningKind.encode(CHAIN, second))
+        replay = json.loads(good)
+        replay["request"] = REQUEST2
+        replayed = json.dumps(replay, sort_keys=True, separators=(",", ":")).encode()
+        self.assertIs(answer.verify(replayed), False, "a replayed answer does not sign the other Gold")
+        forged = json.loads(good)
+        forged["answers"][0]["signature"] = sign(AUDITOR, "other")
+        self.assertIs(answer.verify(json.dumps(forged, sort_keys=True, separators=(",", ":")).encode()), False)
+
+    def test_receipt_checked_by_core_alone(self):
+        service, _, _, receipt = node(self.core, OTHER)
+        data = ReceiptKind.encode(CHAIN, REQUEST, 7, "ab" * 300)
+        self.assertIs(receipt.verify(data), True)
+        method, params = self.core.calls[-1]
+        self.assertEqual((method, params), ("pgnpreviewearlyaudit", [None] * 7 + ["ab" * 300]))
+        self.assertIs(receipt.verify(ReceiptKind.encode(CHAIN, REQUEST2, 7, "ab" * 300)), False, "another Gold's range")
+        self.core.opening_refusal = "Early audit answers are not from two drawn authors"
+        self.assertIs(receipt.verify(ReceiptKind.encode(CHAIN, REQUEST, 7, "cd" * 300)), False)
+        self.core.opening_refusal = None
+        receipt.deliver(data)
+        self.assertEqual(service.collect(), "ab" * 300)
+        self.assertIsNone(service.collect(winner=REQUEST), "a Gold never carries its own receipt")
+        self.core.mine(audited=7)
+        service.step()
+        self.assertEqual(receipt.verify(data), STALE)
+        self.assertIsNone(service.collect())
+
+    def test_service_opens_answers_qualifies_and_settles(self):
+        miner, *miner_kinds = node(self.core, OWNER, challenger=FakeChallenger())
+        auditor, *auditor_kinds = node(self.core, AUDITOR, answer=worker(AUDITOR))
+        other, *other_kinds = node(self.core, OTHER, answer=worker(OTHER))
+        outsider, *outsider_kinds = node(self.core, OUTSIDER, answer=worker(OUTSIDER))
+        nodes = [(miner, miner_kinds), (auditor, auditor_kinds), (other, other_kinds), (outsider, outsider_kinds)]
+        miner.own_gold(report(), FakeCountProof())
+        self.core.mine(beacon=False)
+        miner.step()
+        self.assertEqual(miner.openings, {}, "the beacon does not exist yet")
+        self.core.mine(beacon=True)
+
+        def relay():
+            """Each held piece reaches every other node, judged first, as the neighbour relay does."""
+            for _, kinds in nodes:
+                for index, kind in enumerate(kinds):
+                    for data in kind.pieces():
+                        for _, others in nodes:
+                            if others and others[index] is not kind and others[index].verify(data) is True:
+                                others[index].deliver(data)
+
+        miner.step()
+        self.assertEqual(miner.stats["opened"], 1)
+        relay()
+        for service in (auditor, other, outsider):
+            self.assertIn(REQUEST, service.openings)
+            service.step()
+        self.assertTrue(wait_for(lambda: auditor.stats["answered"] == other.stats["answered"] == 1))
+        self.assertEqual(outsider.stats["answered"], 0, "an author not drawn computes nothing")
+        mine = auditor.answers[REQUEST][AUDITOR][0]
+        self.assertEqual(tuple(c for a in mine for c in a["counts"]), self.opening.sampled_counts(),
+                         "the worker recomputed the committed counts through native jobs")
+        relay()
+        for service in (miner, auditor, other):
+            service.step()
+            self.assertEqual(service.collect(), "ab" * 200)
+        relay()
+        self.assertEqual(outsider.collect(), "ab" * 200, "any node carries the receipt it received")
+        self.core.mine(audited=7)
+        for service in (miner, auditor, other, outsider):
+            service.step()
+            self.assertIsNone(service.collect())
+            self.assertEqual(service.openings, {})
+            self.assertIn(REQUEST, service.settled)
+        for service in (miner, auditor, other, outsider):
+            service.stop()
+
+    def test_worker_answers_through_native_jobs(self):
+        work = dict(ticket=REQUEST, start=str(START), end=str(END), target_numerator="6", target_denominator="1")
+        answers = answer_open_audit(self.opening.audit, work, AUDITOR, run_jobs, lambda m: sign(AUDITOR, m))
+        self.assertEqual([a["counts"] for a in answers],
+                         [[COUNTS[i] for i in self.opening.partitions[s]] for s in range(2)])
+        with self.assertRaisesRegex(ValueError, "never audits"):
+            answer_open_audit(self.opening.audit, work, OWNER, run_jobs, lambda m: sign(OWNER, m))
+
+    def test_issuer_chains_register_nothing(self):
+        gateway = FakeGateway(self.core, AUDITOR, genesis=OLD)
+        relay = mock.Mock()
+        self.assertIsNone(add_open_audit_kinds(relay, gateway))
+        relay.add_kind.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
