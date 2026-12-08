@@ -9,6 +9,7 @@
 7. OpenTicketAssignments: on an old genesis nothing changes; on an issuer-free one
    the node's own identity signs for itself without being in any issuer list.
 """
+from base64 import b64encode
 from collections import Counter
 from hashlib import sha256
 import os
@@ -99,6 +100,19 @@ class SelfReservationTest(unittest.TestCase):
         self.assertNotEqual(self_reservation_identity("a2" * 32), identity)
         self.assertEqual(open_audit_seed(CHAIN, "00" * 31 + "01", REQUEST, REQUEST),
                          "185ffe4ec245b56bcec792cac80bb6b710262233d00994fc6b1bcf2bedb9803e")
+
+    def test_lease_bytes_match_core(self):
+        # Core reads these exact bytes back in gold_self_reservation_test.cpp (LeaseWire).
+        piece = SelfReservation(CHAIN, OWNER_ONE, 7, REQUEST, 1796447577, "0102030405060708090a0b0c0d0e0f10",
+                                b64encode(b"0" * 71).decode())
+        self.assertEqual(piece.lease_wire(),
+                         "599d136b00000000160014751e76e8199196d454941c45d1b3a323f1433bd6"
+                         "0102030405060708090a0b0c0d0e0f1047" + "30" * 71
+                         + "06a487e3e855ce405fc7a0bd2a5df664d115963a3d83369b6a71fa29c5dabbe1"
+                         + "0700000000000000")
+        with self.assertRaises(ValueError):
+            SelfReservation(CHAIN, OWNER_ONE, 7, REQUEST, 1796447577, "0102030405060708090a0b0c0d0e0f10",
+                            "sig:not-base64").lease_wire()
 
     def test_own_reservation_keeps_its_hour(self):
         store = self.store()

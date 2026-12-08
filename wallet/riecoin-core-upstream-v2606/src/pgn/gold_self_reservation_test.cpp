@@ -305,6 +305,26 @@ static void OpenAudits()
     Need(DrawGoldAuditors({}, beacon, owner).bootstrap, "Genesis starts in bootstrap");
 }
 
+// The engine's lease bytes (SelfReservation.lease_wire, pinned in test_self_reservations.py)
+// read back as the owner's own lease on the genesis self-reservation identity.
+static void LeaseWire()
+{
+    const Fixture f;
+    const auto bytes = ParseHex(
+        "599d136b00000000160014751e76e8199196d454941c45d1b3a323f1433bd60102030405060708090a0b0c0d0e0f1047"
+        "303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030"
+        "303030303030303030303030303030303030303030303006a487e3e855ce405fc7a0bd2a5df664d115963a3d83369b6a"
+        "71fa29c5dabbe10700000000000000");
+    DataStream stream{std::as_bytes(std::span{bytes})};
+    const auto lease = ReadGoldClaimLease(stream, Budget);
+    Need(stream.empty(), "The whole engine lease is read");
+    Need(lease.deadline == f.deadline && HexStr(lease.issuer) == "0014751e76e8199196d454941c45d1b3a323f1433bd6" &&
+         lease.generation == f.generation && lease.signature == std::vector<unsigned char>(71, 0x30),
+         "Engine lease fields");
+    Need(lease.epoch && lease.epoch->identity == GoldSelfReservationIdentity(f.chain) && lease.epoch->ordinal == f.range,
+         "Engine lease names the self-reservation identity and the range");
+}
+
 // The draw parameters are named constants in the rule table, and a retuned
 // table (for example a ceiling of 4, option A) changes the draw and nothing else.
 static void DrawRules()
@@ -359,6 +379,7 @@ int main()
         Window();
         OpenAudits();
         DrawRules();
+        LeaseWire();
         OwnerCache();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';

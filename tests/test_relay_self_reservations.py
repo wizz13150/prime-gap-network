@@ -155,6 +155,39 @@ class RelaySelfReservationTest(unittest.TestCase):
         kind.service._window = (None, None, ())
         self.assertIsNone(kind.verify(piece_bytes("0014" + "66" * 20, 160)))
 
+    def test_ticket_is_resolved_by_core(self):
+        gateway, service, _ = self.node("miner", "0014" + "77" * 20)
+        window_call = gateway._call
+        seen = []
+
+        def core(method, params):
+            if method == "getpgngoldticketplan":
+                return window_call(method, params)
+            seen.append(params)
+            return dict(verified_head=HEAD, anchor=CHAIN, request_id=params_piece[0].request,
+                        range=str(params_piece[0].range), start="1", end="2")
+        params_piece = []
+        original = service.reserve
+
+        def reserve(now=None):
+            piece = original(NOW)
+            params_piece[:] = [piece]
+            return piece
+        service.reserve = reserve
+        with mock.patch.object(SelfReservation, "lease_wire", lambda piece: "aa"):
+            gateway._call = core
+            piece, lease, lane = service.ticket()
+        self.assertEqual(lease, "aa")
+        self.assertEqual(seen, [dict(anchor=CHAIN, plan_witness="", actor="0014" + "77" * 20, round=0,
+                                     expected_head=HEAD, assigned_ticket="aa", engine_contract=True)])
+        self.assertEqual(lane["range"], str(piece.range))
+        gateway._call = lambda method, params: (window_call(method, params) if method == "getpgngoldticketplan"
+                                                else dict(verified_head=HEAD, anchor=CHAIN, request_id="ee" * 32,
+                                                          range=str(piece.range)))
+        with mock.patch.object(SelfReservation, "lease_wire", lambda piece: "aa"):
+            with self.assertRaises(CoreObservationError):
+                service.ticket()
+
 
 if __name__ == "__main__":
     unittest.main()

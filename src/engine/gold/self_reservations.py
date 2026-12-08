@@ -14,6 +14,8 @@ Rules (plan-81/ETAPE3-SANS-EMETTEUR.md, section 2):
    before its reception cannot displace a known reservation (no backdating).
 """
 
+from base64 import b64decode
+from binascii import Error as Base64Error
 from contextlib import closing
 from dataclasses import dataclass
 from hashlib import sha256
@@ -24,7 +26,8 @@ import struct
 from time import time
 
 from gold_chain_rules import rules_for
-from ticket_intent import _id, _tagged_hash, assigned_ticket_challenge
+from horizon_gold_proof import compact
+from ticket_intent import _id, _script, _tagged_hash, assigned_ticket_challenge
 
 HOUR = 3600
 SKEW = 120
@@ -85,6 +88,17 @@ class SelfReservation:
 
     def rank(self):
         return self.deadline, self.digest()
+
+    def lease_wire(self):
+        """The assigned_ticket Core reads (ReadGoldClaimLease): the owner is its own issuer, the epoch
+        reference is the genesis self-reservation identity and the ordinal is the range."""
+        try:
+            signature = b64decode(self.signature, validate=True)
+        except (Base64Error, ValueError) as error:
+            raise ValueError("The reservation signature is not a native signature") from error
+        return (struct.pack("<Q", self.deadline) + _script(self.owner) + bytes.fromhex(self.generation)
+                + compact(len(signature)) + signature + _id(self_reservation_identity(self.genesis))
+                + struct.pack("<Q", self.range)).hex()
 
     def wire(self):
         return dict(genesis=self.genesis, owner=self.owner, range=str(self.range), request=self.request,

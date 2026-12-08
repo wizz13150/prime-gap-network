@@ -72,6 +72,21 @@ class SelfReservationService:
             genesis, list(ranges), lambda number: lane_request(genesis, anchor, number), now)
 
 
+    def ticket(self, now=None):
+        """This node's reservation resolved by Core as a Work range (pgnpreviewticketlane), at the head the
+        window was read on: what the miner computes, and the lease its Gold claim carries."""
+        piece = self.reserve(now)
+        head, anchor, _ = self.window()
+        lease = piece.lease_wire()
+        lane = self.gateway._call("pgnpreviewticketlane", dict(
+            anchor=anchor, plan_witness="", actor=piece.owner, round=0, expected_head=head,
+            assigned_ticket=lease, engine_contract=True))
+        if (type(lane) is not dict or lane.get("verified_head") != head or lane.get("anchor") != anchor
+                or lane.get("request_id") != piece.request or lane.get("range") != str(piece.range)):
+            raise CoreObservationError("Core did not resolve the self reservation")
+        return piece, lease, lane
+
+
 class ReservationKind:
     name = RESERVATION
 
