@@ -105,7 +105,7 @@ static void RuleTable()
         Need(rules == GenesisIssuerGoldRules && !rules.SelfReservation(), "An old genesis keeps the issuer rules");
     }
     // The Beta 71 testnet is the one issuer-free genesis, with exactly the rules of the 81 branch.
-    Need(GoldChainRulesFor(*uint256::FromHex("3c2df2958fd357b5321adcbeca305edafb9cce960b50805b8280f9f2dd20adee")) == SelfReservationGoldRules,
+    Need(GoldChainRulesFor(*uint256::FromHex("1042aed3beff69a19b9aad347c404fb6a3ce7517b69df7f3a7ea67c1369254c5")) == SelfReservationGoldRules,
          "The Beta 71 testnet has self reservation and drawn audits");
     Need(GoldChainRuleTable.size() == 9, "Eight issuer geneses and the Beta 71 testnet");
     Need(GoldChainRulesFor(Fixture{}.chain) == GenesisIssuerGoldRules, "An unknown genesis keeps the issuer rules");
