@@ -294,6 +294,103 @@ class SlotShareTest(unittest.TestCase):
                 WorkRelay(Transport(), None, max_per_peer=bad)
 
 
+class SilentTransport:
+    """Accepts every offer and never answers, like a neighbour running an engine without the relay."""
+
+    def __init__(self, peers):
+        self.ids, self.sends = list(peers), []
+
+    def peers(self):
+        return self.ids
+
+    def send(self, peer, xid, reply, payload):
+        self.sends.append((peer, xid))
+        return True
+
+    def poll(self, *args):
+        return None
+
+
+def in_flight(relay):
+    return sum(len(state.outstanding) for state in relay._peers.values())
+
+
+class SilentNeighbourTest(unittest.TestCase):
+    def test_silent_neighbour_is_backed_off_then_forgiven(self):
+        clock = [1000.0]
+        transport = SilentTransport([5])
+        relay = WorkRelay(transport, lambda kind, data: True, clock=lambda: clock[0], max_per_peer=2)
+        relay.refresh_peers()
+        relay._next_refresh = float("inf")  # the peer list stays as set
+        for index in range(2 * work_relay.INV_MAX + 10):
+            relay.publish("ticket", b"s%d" % index, flush=False)
+
+        def at(when):
+            clock[0] = when
+            relay.maintain(when)
+            relay.flush(when)
+            relay.flush(when)
+            return len(transport.sends)
+
+        self.assertEqual(at(1000.0), 2)        # two offers: the normal share
+        self.assertEqual(at(1015.0), 2)        # both unanswered: backed off 15 s
+        self.assertEqual(at(1029.9), 2)
+        start, delays = 1030.0, []
+        for _ in range(9):
+            sends = at(start)
+            self.assertEqual(sends - len(delays) - 2, 1)  # one probe, never more
+            self.assertEqual(in_flight(relay), 1)
+            expiry = start + work_relay.EXCHANGE_LIFETIME
+            relay.maintain(expiry)
+            delay = relay._peers[5].quiet_until - expiry
+            delays.append(delay)
+            self.assertEqual(at(expiry + delay - 0.1), sends)  # nothing while backing off
+            start = expiry + delay
+        self.assertEqual(delays, [30.0, 60.0, 120.0, 240.0, 480.0, 600.0, 600.0, 600.0, 600.0])
+        at(start)
+        probe = transport.sends[-1][1]
+        self.assertTrue(relay.handle_reply(5, probe, '{"v":"pgnrelay1","t":"ack"}'))
+        before = len(transport.sends)
+        self.assertEqual(at(start + 1) - before, 2)  # it answered: two slots again, no wait
+        self.assertEqual((relay._peers[5].silent, relay._peers[5].quiet_until), (0, 0.0))
+
+    def test_a_single_unanswered_offer_does_not_back_off(self):
+        clock = [1000.0]
+        transport = SilentTransport([5])
+        relay = WorkRelay(transport, lambda kind, data: True, clock=lambda: clock[0], max_per_peer=2)
+        relay.refresh_peers()
+        relay._next_refresh = float("inf")
+        relay.publish("ticket", b"one", flush=False)
+        relay.flush(1000.0)
+        relay.maintain(1015.0)
+        relay.flush(1015.0)
+        self.assertEqual(len(transport.sends), 2)  # resent at once
+        self.assertEqual(relay._peers[5].silent, 1)
+
+
+class GlobalCapTest(unittest.TestCase):
+    def test_relay_never_holds_more_than_its_total_share(self):
+        transport = SilentTransport(range(20))
+        relay = WorkRelay(transport, lambda kind, data: True, max_per_peer=2, max_in_flight=16)
+        relay.refresh_peers()
+        for index in range(2 * work_relay.INV_MAX + 10):
+            relay.publish("ticket", b"g%d" % index, flush=False)
+        for _ in range(3):
+            relay.flush()
+        self.assertEqual((in_flight(relay), len(transport.sends)), (16, 16))
+        self.assertLessEqual(max(len(s.outstanding) for s in relay._peers.values()), 2)
+        self.assertEqual(WorkRelay(transport, None).max_in_flight, work_relay.MAX_IN_FLIGHT)
+        for bad in (0, 33, 1.5):
+            with self.assertRaises(ValueError):
+                WorkRelay(transport, None, max_in_flight=bad)
+
+    def test_engine_relay_takes_half_of_the_core_slots_and_is_off_by_default(self):
+        engine = NeighbourRelay(FakeCore(), ReplyRouter(FakeCore()), lambda: None).relay
+        self.assertEqual((engine.max_per_peer, engine.max_in_flight), (2, 16))
+        import gold_gateway_server as module
+        self.assertIs(module.GoldGatewayServer.neighbour_relay, False)
+
+
 def make_grant(*, ordinal=4, mtp=ISSUED, deadline=DEADLINE, head=HEAD, epoch=EPOCH, issuer=ISSUER):
     proof = pack("<Q", deadline) + b"\x01" * 24 + bytes.fromhex(epoch)[::-1] + pack("<Q", ordinal)
     return Grant(head, mtp, ordinal, 1_000 + ordinal, OWNER, issuer, proof.hex(), "ee" * 70)

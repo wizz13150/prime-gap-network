@@ -9,8 +9,8 @@ Work transport:
            registers each own exchange with it before sending, and its replies
            come back here through a queue, so a slow verification never delays
            the engine's own replies.
-The relay uses at most 2 of the Core's 4 exchanges per neighbour: the engine's
-requests always find a free slot.
+The relay uses at most 2 of the Core's 4 exchanges per neighbour and 16 of its
+32 per direction: the engine's requests always find a free slot.
 
 Only one kind of piece travels for now: "ticket", a signed active Work grant
 (active_frontier.Grant), the same object the gateway path pulls from each
@@ -32,6 +32,7 @@ from work_relay import EXCHANGE_LIFETIME, STALE, WorkRelay
 
 TICKET = "ticket"
 RELAY_SLOTS_PER_PEER = 2   # of the Core's 4 exchanges per neighbour
+RELAY_SLOTS_TOTAL = 16     # of the Core's 32 exchanges per direction
 PUBLISH_EVERY = 2.0        # seconds between sweeps of the local active tickets
 _DRAIN = 64                # replies handled per turn before maintenance
 
@@ -133,7 +134,7 @@ class NeighbourRelay:
         self.current_active = current_active
         self.inbox = queue.SimpleQueue()
         self.transport = RoutedTransport(rpc, router, self.inbox.put)
-        options = dict(max_per_peer=RELAY_SLOTS_PER_PEER)
+        options = dict(max_per_peer=RELAY_SLOTS_PER_PEER, max_in_flight=RELAY_SLOTS_TOTAL)
         options.update(relay_options or {})
         self.relay = WorkRelay(self.transport, self.verify, on_piece=self.on_piece, **options)
         self.stats = dict.fromkeys(("offers", "replies", "tickets_in", "ticket_refused", "tickets_held", "errors"), 0)

@@ -573,7 +573,7 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
 class GoldGatewayServer(HTTPServer):
     request_queue_size = 128
     audit_deadline_poll_seconds = 1.0
-    neighbour_relay = True  # plan 81: tickets also travel neighbour to neighbour, beside the gateway path
+    neighbour_relay = False  # plan 81: tickets also travel neighbour to neighbour (--neighbour-relay, off for now)
     relay = None
 
     def __init__(self, gateway, tls, port, workers, *, public_authority=None, peer_listener=False):
@@ -810,8 +810,8 @@ def main(argv=None):
     parser.add_argument("--gold-plan-renewal", action="store_true")
     parser.add_argument("--gold-rosettes", action="store_true")
     parser.add_argument("--peer-listener", action="store_true")
-    parser.add_argument("--no-neighbour-relay", action="store_true",
-                        help="Do not relay signed tickets to direct Core neighbours (gateway path only)")
+    parser.add_argument("--neighbour-relay", action="store_true",
+                        help="Also relay signed tickets to direct Core neighbours, beside the gateway path")
     parser.add_argument("--gold-publication-quotes", action="store_true",
                         help="Request candidate block targets from a compatible native Core")
     parser.add_argument("--early-audit-wallet")
@@ -946,7 +946,7 @@ def main(argv=None):
         gateway.advertised_work = "https://" + config.public_authority, certificate_key_pin(certificate)
     with GoldGatewayServer(gateway, tls, config.port, config.workers,
                            public_authority=config.public_authority, peer_listener=config.peer_listener) as server:
-        server.neighbour_relay = not config.no_neighbour_relay
+        server.neighbour_relay = config.neighbour_relay
         if config.owned:
             def until_owner_closes():
                 if sys.stdin.buffer.readline(32) in (b"", b"stop\n"):

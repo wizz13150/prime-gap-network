@@ -36,7 +36,11 @@ polled. Hence: every offer is answered immediately, own replies are polled
 immediately, at most max_per_peer (4 by default) own offers per neighbour are
 outstanding, and a full neighbour never blocks the others (its work stays
 queued, the others go on). A relay sharing the Core with other Work exchanges
-(the engine) takes a lower max_per_peer, so those always find a free slot.
+(the engine) takes a lower max_per_peer and max_in_flight (own offers in flight
+over all neighbours, 32 by default), so those always find a free slot. A
+neighbour that leaves 2 own offers in a row unanswered (an engine without this
+relay) is backed off: one probe offer at a time, after 15 s, then 30 s, 60 s
+... up to 10 min; its first answer lifts the backoff.
 
 Memory is bounded: an LRU of seen hashes, caps on stored pieces and bytes and
 on pieces waiting for a verdict, and per-neighbour caps on the announce queue,
@@ -66,6 +70,10 @@ SCHEMA = "pgnrelay1"
 MAX_FRAME = 64 * 1024          # Core MAX_PAYLOAD
 MAX_PIECE = 48000              # base64 of one piece plus framing fits one 64 KB reply
 MAX_PER_PEER = 4               # Core MAX_PER_PEER, own offers in flight per neighbour
+MAX_IN_FLIGHT = 32             # Core limit per direction, own offers in flight in total
+SILENT_AFTER = 2               # unanswered own offers in a row after which a neighbour is backed off
+SILENT_BACKOFF = 15.0          # first backoff, seconds; doubled at each further unanswered offer
+SILENT_BACKOFF_MAX = 600.0     # longest backoff, seconds
 EXCHANGE_LIFETIME = 15.0       # Core EXCHANGE_LIFETIME, seconds
 MAX_WAIT_MS = 250              # Core MAX_WAIT
 INV_MAX = 800                  # hashes per inv frame (about 57 KB)
@@ -147,7 +155,7 @@ class _Lru:
 
 
 class _Peer:
-    __slots__ = ("known", "sent", "invq", "wanted", "outstanding", "blocked_until", "strikes")
+    __slots__ = ("known", "sent", "invq", "wanted", "outstanding", "blocked_until", "strikes", "silent", "quiet_until")
 
     def __init__(self, cap):
         self.known = _Lru(cap)       # hashes this neighbour has or was told about
@@ -156,6 +164,8 @@ class _Peer:
         self.wanted = OrderedDict()  # hash -> (size, not before) it announced and we lack
         self.outstanding = {}        # own exchange id -> (type, [(hash, size)], deadline)
         self.blocked_until = 0.0
+        self.silent = 0              # own offers unanswered in a row (an old engine never answers)
+        self.quiet_until = 0.0       # backed off until then: one probe offer at a time, then wait again
         self.strikes = deque(maxlen=4 * INVALID_LIMIT)  # times of invalid pieces from it
 
 
@@ -163,12 +173,15 @@ class WorkRelay:
     def __init__(self, transport, verify, *, on_piece=None, clock=time.monotonic,
                  max_pieces=4096, max_bytes=32 << 20, max_seen=65536,
                  max_known=16384, max_queue=8192, max_pending=1024, max_pending_bytes=8 << 20,
-                 max_per_peer=MAX_PER_PEER):
+                 max_per_peer=MAX_PER_PEER, max_in_flight=MAX_IN_FLIGHT):
         if max_seen < max_pieces:
             raise ValueError("max_seen must cover max_pieces")
         if type(max_per_peer) is not int or not 1 <= max_per_peer <= MAX_PER_PEER:
             raise ValueError(f"max_per_peer must be 1 to {MAX_PER_PEER}")
+        if type(max_in_flight) is not int or not 1 <= max_in_flight <= MAX_IN_FLIGHT:
+            raise ValueError(f"max_in_flight must be 1 to {MAX_IN_FLIGHT}")
         self.max_per_peer = max_per_peer  # own offers in flight per neighbour; the rest is left to the engine
+        self.max_in_flight = max_in_flight  # own offers in flight over all neighbours
         self.transport = transport
         self.verify = verify
         self.on_piece = on_piece
@@ -192,7 +205,7 @@ class WorkRelay:
             "published", "received", "invalid", "duplicate", "unrequested", "bad_frame",
             "inv_frames", "inv_hashes", "get_frames", "get_hashes", "data_frames", "data_pieces",
             "resent", "resend_refused", "not_yet", "stale", "dropped_pending", "verify_error",
-            "full", "send_error", "expired", "dropped", "stray_reply", "peer_lost", "errors"), 0)
+            "full", "send_error", "expired", "silent_backoff", "dropped", "stray_reply", "peer_lost", "errors"), 0)
 
     # ---------------------------------------------------------------- queries
     def has(self, hexid):
@@ -404,11 +417,20 @@ class WorkRelay:
                 for xid in [x for x, entry in state.outstanding.items() if entry[2] <= now]:
                     kind, items, _ = state.outstanding.pop(xid)
                     self.stats["expired"] += 1
+                    self._unanswered(state, now)
                     self._undo(peer, state, kind, items)
                     if kind == "get":
                         for h, size in items:
                             self._requeue(h, size, exclude=peer)
         self._recheck_pending(now)
+
+    def _unanswered(self, state, now):
+        """An own offer expired unanswered; from the second in a row, back the neighbour off."""
+        state.silent += 1
+        if state.silent >= SILENT_AFTER:
+            delay = min(SILENT_BACKOFF * 2 ** min(state.silent - SILENT_AFTER, 16), SILENT_BACKOFF_MAX)
+            state.quiet_until = now + delay
+            self.stats["silent_backoff"] += 1
 
     def _undo(self, peer, state, kind, items):
         """An own offer was refused or expired unanswered: its work goes back to the queues."""
@@ -435,9 +457,17 @@ class WorkRelay:
             peers = list(self._peers.items())
             if not peers:
                 return
+            in_flight = sum(len(state.outstanding) for _, state in peers)
             self._rr = (self._rr + 1) % len(peers)
             for peer, state in peers[self._rr:] + peers[:self._rr]:
-                while len(state.outstanding) < self.max_per_peer and state.blocked_until <= now:
+                if in_flight >= self.max_in_flight:
+                    break
+                silent = state.silent >= SILENT_AFTER
+                if silent and state.quiet_until > now:
+                    continue
+                limit = 1 if silent else self.max_per_peer
+                while (len(state.outstanding) < limit and in_flight < self.max_in_flight
+                       and state.blocked_until <= now):
                     built = self._build_get(peer, state, now) or self._build_inv(state)
                     if built is None:
                         break
@@ -454,6 +484,7 @@ class WorkRelay:
                         state.blocked_until = now + FULL_BACKOFF
                         break
                     state.outstanding[xid] = (kind, items, now + EXCHANGE_LIFETIME)
+                    in_flight += 1
                     self.stats[kind + "_frames"] += 1
                     self.stats[kind + "_hashes"] += len(items)
 
@@ -570,6 +601,7 @@ class WorkRelay:
                 self.stats["stray_reply"] += 1
                 return False
             kind, items, _ = entry
+            state.silent, state.quiet_until = 0, 0.0  # it answers: no longer backed off
             if kind == "inv":
                 return True
             sizes = dict(items)
