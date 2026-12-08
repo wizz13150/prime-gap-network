@@ -25,6 +25,7 @@ struct DifficultySummary {
 // difficulty keeps value NaN: it is absent, never zero.
 struct DifficultyPoint {
  qint64 time{-1};       // header time, seconds since the epoch; -1 when the header gave none
+ qint64 medianTime{-1}; // median time past: the chain's own clock, which never runs backwards
  qint64 meritQ16{-1};   // exact PGN merit target in 1/65536; -1 when the header gave none
  double value{std::numeric_limits<double>::quiet_NaN()};
  bool present()const{return value==value;}

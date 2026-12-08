@@ -43,7 +43,7 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir tem
  {
   QTemporaryDir other;REQUIRE(other.isValid());DifficultyHistoryStore pgn(other.path()+"/pgn.sqlite");const auto chain=hash(1000);
   const auto block=[&](qint64 n,const QJsonValue& merit){
-   QJsonObject result{{"hash",n?hash(1000+n):chain},{"height",n},{"difficulty",123.5},{"merit_target_q16",merit},{"time",1793550000+n*60}};
+   QJsonObject result{{"hash",n?hash(1000+n):chain},{"height",n},{"difficulty",123.5},{"merit_target_q16",merit},{"time",1793550000+n*60},{"mediantime",1793549700+n*60}};
    if(n)result.insert("previousblockhash",n==1?chain:hash(1000+n-1));return result;
   };
   std::vector<DifficultyHistoryStore::Observation> batch{{block(0,QJsonValue()),utc}};
@@ -58,7 +58,7 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir tem
   REQUIRE(pgnSummary.points==300&&pgnSummary.missing==1&&pgnSummary.minimum==28.+1./65536.&&pgnSummary.maximum==28.+300./65536.);
   const auto series=readDifficultySeries(pgn.file(),pgnSummary);
   REQUIRE(series.complete&&series.points.size()==301&&series.rowsRead==301&&!series.points[0].present()&&series.points[0].time==1793550000);
-  REQUIRE(series.points[300].meritQ16==28*65536+300&&series.points[300].value==double(28*65536+300)/65536.&&series.points[300].time==1793550000+300*60);
+  REQUIRE(series.points[300].meritQ16==28*65536+300&&series.points[300].value==double(28*65536+300)/65536.&&series.points[300].time==1793550000+300*60&&series.points[300].medianTime==1793549700+300*60);
   // A new tip only reads the new blocks.
   REQUIRE(pgn.record(owner,chain,hash(1301),block(301,29*65536),utc.addSecs(1)).isEmpty());
   tip.height=301;tip.tipHash=hash(1301);tip.observedUtc=utc.addSecs(1);REQUIRE(pgn.activate(tip,tip.tipHash).isEmpty());

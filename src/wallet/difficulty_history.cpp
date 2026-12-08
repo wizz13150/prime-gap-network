@@ -26,7 +26,7 @@ bool wholeNumber(const QJsonValue& value,double maximum){
 struct Row {
  QString hash,previous,difficulty,raw,observedUtc;
  qint64 height{};
- std::optional<qint64> time,meritQ16;
+ std::optional<qint64> time,medianTime,meritQ16;
 };
 QString validate(const CoreEpoch& owner,const QString& genesis,const QString& expectedHash,const QJsonObject& input,
                  const QDateTime& observedUtc,Row& row){
@@ -56,6 +56,7 @@ QString validate(const CoreEpoch& owner,const QString& genesis,const QString& ex
   }
  }
  if(wholeNumber(input.value("time"),9007199254740991.))row.time=input.value("time").toInteger();
+ if(wholeNumber(input.value("mediantime"),9007199254740991.))row.medianTime=input.value("mediantime").toInteger();
  row.raw=QString::fromUtf8(QJsonDocument(input).toJson(QJsonDocument::Compact));
  if(row.raw.toUtf8().size()>262144)return "Header observation exceeds wire budget; no truncation";
  row.observedUtc=observedUtc.toUTC().toString(Qt::ISODateWithMs);
@@ -77,9 +78,9 @@ void store(sqlite3* db,const CoreEpoch& owner,const QString& genesis,const Row& 
  Statement observation(db,"INSERT OR IGNORE INTO difficulty_observations VALUES(?,?,?,?,?,?,?)");
  observation.text(1,genesis);observation.text(2,row.hash);observation.integer(3,owner.pid);observation.text(4,owner.birth);observation.text(5,generation);observation.text(6,row.observedUtc);observation.text(7,row.raw);observation.step();
  if(existing)return;
- Statement insert(db,"INSERT INTO difficulty_headers(genesis,hash,height,previous,difficulty,raw_header,time,merit_q16) VALUES(?,?,?,?,?,?,?,?)");
+ Statement insert(db,"INSERT INTO difficulty_headers(genesis,hash,height,previous,difficulty,raw_header,time,merit_q16,median_time) VALUES(?,?,?,?,?,?,?,?,?)");
  insert.text(1,genesis);insert.text(2,row.hash);insert.integer(3,row.height);insert.text(4,row.previous);insert.text(5,row.difficulty);insert.text(6,row.raw);
- bindOptional(insert,7,row.time);bindOptional(insert,8,row.meritQ16);insert.step();
+ bindOptional(insert,7,row.time);bindOptional(insert,8,row.meritQ16);bindOptional(insert,9,row.medianTime);insert.step();
  // Newly linked descendants are promoted once, including reverse-order
  // backfill. Materialized exact counts/bounds make each tip lookup O(log N).
  // A missing parent cannot connect anything. Do not run an empty UPDATE
@@ -115,14 +116,14 @@ sqlite3* DifficultyHistoryStore::writer(){
  sqlite3_busy_timeout(db_,1000);
  try{
   execute(db_,"PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;"
-  "CREATE TABLE IF NOT EXISTS difficulty_headers(genesis TEXT NOT NULL,hash TEXT NOT NULL,height INTEGER NOT NULL,previous TEXT NOT NULL,difficulty TEXT NOT NULL,raw_header TEXT NOT NULL,ancestry_complete INTEGER NOT NULL DEFAULT 0,points INTEGER NOT NULL DEFAULT 0,missing INTEGER NOT NULL DEFAULT 0,minimum REAL,maximum REAL,time INTEGER,merit_q16 INTEGER,PRIMARY KEY(genesis,hash));"
+  "CREATE TABLE IF NOT EXISTS difficulty_headers(genesis TEXT NOT NULL,hash TEXT NOT NULL,height INTEGER NOT NULL,previous TEXT NOT NULL,difficulty TEXT NOT NULL,raw_header TEXT NOT NULL,ancestry_complete INTEGER NOT NULL DEFAULT 0,points INTEGER NOT NULL DEFAULT 0,missing INTEGER NOT NULL DEFAULT 0,minimum REAL,maximum REAL,time INTEGER,merit_q16 INTEGER,median_time INTEGER,PRIMARY KEY(genesis,hash));"
   "CREATE INDEX IF NOT EXISTS difficulty_parent ON difficulty_headers(genesis,previous,height);"
   "CREATE TABLE IF NOT EXISTS difficulty_observations(genesis TEXT NOT NULL,hash TEXT NOT NULL,pid INTEGER NOT NULL,birth TEXT NOT NULL,generation TEXT NOT NULL,observed_utc TEXT NOT NULL,raw_header TEXT NOT NULL,PRIMARY KEY(genesis,hash,pid,birth,generation,observed_utc));"
   "CREATE TABLE IF NOT EXISTS difficulty_tips(genesis TEXT PRIMARY KEY,hash TEXT NOT NULL,observed_utc TEXT NOT NULL,pid INTEGER NOT NULL,birth TEXT NOT NULL,generation TEXT NOT NULL);"
   "CREATE TABLE IF NOT EXISTS difficulty_tip_observations(genesis TEXT NOT NULL,hash TEXT NOT NULL,observed_utc TEXT NOT NULL,pid INTEGER NOT NULL,birth TEXT NOT NULL,generation TEXT NOT NULL,PRIMARY KEY(genesis,hash,observed_utc,pid,birth,generation));"
   "CREATE TEMP TABLE difficulty_linked(hash TEXT PRIMARY KEY,height INTEGER,points INTEGER,missing INTEGER,minimum REAL,maximum REAL) WITHOUT ROWID;");
   // An archive written before the time and merit columns existed gains them empty.
-  for(const auto* column:{"time","merit_q16"}){
+  for(const auto* column:{"time","merit_q16","median_time"}){
    Statement known(db_,"SELECT 1 FROM pragma_table_info('difficulty_headers') WHERE name=?");known.text(1,column);
    if(known.step()!=SQLITE_ROW)execute(db_,(QByteArray("ALTER TABLE difficulty_headers ADD COLUMN ")+column+" INTEGER").constData());
   }
@@ -201,7 +202,7 @@ DifficultySeries readDifficultySeries(const QString& file,const DifficultySummar
   pgn::storage::ReadOnlyDatabase db(file);db.execute("BEGIN");
   // The time and merit columns may be absent from an archive no writer has opened yet.
   bool extended=true;
-  for(const auto* column:{"time","merit_q16"}){
+  for(const auto* column:{"time","merit_q16","median_time"}){
    Statement known(db.db,"SELECT 1 FROM pragma_table_info('difficulty_headers') WHERE name=?");known.text(1,column);
    extended=extended&&known.step()==SQLITE_ROW;
   }
@@ -215,10 +216,10 @@ DifficultySeries readDifficultySeries(const QString& file,const DifficultySummar
    if(ancestor.step()==SQLITE_ROW&&ancestor.text(0)==previous->tipHash){cutoff=previous->height();result.points=previous->points;result.incremental=true;}
   }
   result.points.resize(std::size_t(summary.height+1));
-  const QByteArray sql=QByteArray(R"SQL(WITH RECURSIVE chain(hash,previous,height,difficulty,time,merit) AS (
-   SELECT hash,previous,height,difficulty,)SQL")+(extended?"time,merit_q16":"NULL,NULL")+R"SQL( FROM difficulty_headers WHERE genesis=?1 AND hash=?2 AND ancestry_complete=1
-   UNION ALL SELECT p.hash,p.previous,p.height,p.difficulty,)SQL"+(extended?"p.time,p.merit_q16":"NULL,NULL")+R"SQL( FROM chain c CROSS JOIN difficulty_headers p WHERE p.genesis=?1 AND p.hash=c.previous AND c.height>?3+1
-  ) SELECT height,difficulty,time,merit FROM chain WHERE height>?3)SQL";
+  const QByteArray sql=QByteArray(R"SQL(WITH RECURSIVE chain(hash,previous,height,difficulty,time,merit,median) AS (
+   SELECT hash,previous,height,difficulty,)SQL")+(extended?"time,merit_q16,median_time":"NULL,NULL,NULL")+R"SQL( FROM difficulty_headers WHERE genesis=?1 AND hash=?2 AND ancestry_complete=1
+   UNION ALL SELECT p.hash,p.previous,p.height,p.difficulty,)SQL"+(extended?"p.time,p.merit_q16,p.median_time":"NULL,NULL,NULL")+R"SQL( FROM chain c CROSS JOIN difficulty_headers p WHERE p.genesis=?1 AND p.hash=c.previous AND c.height>?3+1
+  ) SELECT height,difficulty,time,merit,median FROM chain WHERE height>?3)SQL";
   Statement rows(db.db,sql.constData());rows.text(1,summary.genesis);rows.text(2,summary.tipHash);rows.integer(3,cutoff);
   qint64 expected=summary.height;
   while(rows.step()==SQLITE_ROW){
@@ -229,6 +230,7 @@ DifficultySeries readDifficultySeries(const QString& file,const DifficultySummar
    auto& point=result.points[std::size_t(height)];point={};
    if(sqlite3_column_type(rows.value,2)!=SQLITE_NULL)point.time=sqlite3_column_int64(rows.value,2);
    if(sqlite3_column_type(rows.value,3)!=SQLITE_NULL)point.meritQ16=sqlite3_column_int64(rows.value,3);
+   if(sqlite3_column_type(rows.value,4)!=SQLITE_NULL)point.medianTime=sqlite3_column_int64(rows.value,4);
    const auto text=rows.text(1);if(text.isEmpty())continue;
    bool ok=false;const double difficulty=text.toDouble(&ok);
    if(!ok||!std::isfinite(difficulty)||difficulty<0)throw std::runtime_error("Stored reported difficulty is invalid");
