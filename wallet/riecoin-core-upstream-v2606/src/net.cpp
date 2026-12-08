@@ -3801,8 +3801,14 @@ std::vector<CAddress> CConnman::GetAddresses(CNode& requestor, size_t max_addres
         // nodes to be "terrible" (see IsTerrible()) if the timestamps are older than 30 days,
         // max. 24 hours of "penalty" due to cache shouldn't make any meaningful difference
         // in terms of the freshness of the response.
-        cache_entry.m_cache_entry_expiration = current_time +
-            21h + FastRandomContext().randrange<std::chrono::microseconds>(6h);
+        //
+        // PGN neighbourhood rule (the same for every PGN node, never consensus): a PGN
+        // network is young and small, so a day-old answer misses most of the nodes that
+        // joined since. Keep the answer 10 to 15 minutes instead of 21 to 27 hours.
+        const bool pgn_network{m_params.GetConsensus().pgn_native_proof.has_value()};
+        cache_entry.m_cache_entry_expiration = current_time + (pgn_network
+            ? 10min + FastRandomContext().randrange<std::chrono::microseconds>(5min)
+            : 21h + FastRandomContext().randrange<std::chrono::microseconds>(6h));
     }
     return cache_entry.m_addrs_response_cache;
 }
