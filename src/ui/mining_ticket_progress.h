@@ -65,6 +65,17 @@ private:
  quint64 auditBinding_{},legacyAuditGeneration_{};
  bool auditLookupBusy_{};
  QString reportTooltipAt(const QPointF& point)const;
+ // Seconds of motion: advances only while running, so a stop freezes the
+ // scene in place instead of resetting it to time zero.
+ struct MotionClock {
+  qint64 total{},last{-1};
+  double advance(qint64 now,bool running){
+   if(running&&last>=0)total+=std::max<qint64>(0,now-last);
+   last=running?now:-1;
+   return total/1000.;
+  }
+ };
+ MotionClock railBeat_,flowBeat_;
  QRectF bar()const;
  void ensureOverlay();
 };

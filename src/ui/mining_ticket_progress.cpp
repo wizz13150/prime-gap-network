@@ -261,7 +261,10 @@ protected:
   }
   rail_->setProperty("pgn_ticket_work_tokens",workTokens);
   rail_->setProperty("pgn_ticket_report_hits",reportHits);
-  const bool alive=rail_->flow_.moving()||rail_->resourceActivity_.moving()||!rail_->flow_.events().isEmpty()||!rail_->flow_.collected().isEmpty()||!rail_->flow_.departing().isEmpty();const double beat=alive?seconds:0;
+  const bool alive=rail_->flow_.moving()||rail_->resourceActivity_.moving()||!rail_->flow_.events().isEmpty()||!rail_->flow_.collected().isEmpty()||!rail_->flow_.departing().isEmpty();
+  // Ambient motion (collector rings, sink, lens ripple) stops where it is and
+  // resumes from there; it never snaps back to its first frame.
+  const double beat=rail_->flowBeat_.advance(now,alive);rail_->setProperty("pgn_ticket_flow_beat",beat);
   // The right-hand collector is a destination, not a declaration that an audit
   // or a monetary reward has passed. The underlying Best table retains results.
   painter.setBrush(Qt::NoBrush);
@@ -577,7 +580,9 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
  const auto fraction=total>0?std::optional<double>(std::clamp(done/total,0.,1.)):std::nullopt;
  const auto trackFraction=cycle.known?cycle.markerFraction:fraction;
  if(cycle.known&&(active||phase=="Auditing"))displayPhase=cycle.phase;
- const auto field=bar();const double seconds=flow_.moving()?clock_.elapsed()/1000.:0.;
+ const auto field=bar();
+ // The spindle breathes only while work moves, and holds its shape when it stops.
+ const double seconds=railBeat_.advance(clock_.elapsed(),flow_.moving());setProperty("pgn_ticket_rail_beat",seconds);
  double pressure=0.;
  for(const auto& event:flow_.events()){
   const auto age=clock_.elapsed()-event.born;

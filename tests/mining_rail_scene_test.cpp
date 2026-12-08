@@ -144,12 +144,31 @@ void lensKeepsHalos(){
  require(particles>0,"Fixture never painted a gap inside the lens");
  require(halos==particles,"A gap lost its halo while the lens measured it");
 }
+void stopFreezesTheScene(){
+ Scene scene;
+ const auto rail=[&]{return scene.rail->property("pgn_ticket_rail_beat").toDouble();};
+ const auto flow=[&]{return scene.rail->property("pgn_ticket_flow_beat").toDouble();};
+ scene.rail->present(searchFrame());scene.run(400);
+ const double railMoving=rail(),flowMoving=flow();
+ require(railMoving>.2&&flowMoving>.2,"The scene does not move while work is searched");
+ auto paused=searchFrame();paused.insert("phase","Paused");
+ scene.rail->present(paused);scene.paint();
+ const double railStopped=rail(),flowStopped=flow();
+ require(railStopped>=railMoving&&flowStopped>=flowMoving,"Stopping the flow reset the scene to its first frame");
+ require(!scene.rail->property("pgn_ticket_animation_active").toBool(),"Pause is not reflected in the live rail");
+ scene.run(300);
+ require(rail()==railStopped&&flow()==flowStopped,"A stopped scene kept moving");
+ scene.rail->present(searchFrame());scene.paint();
+ require(rail()-railStopped<.1&&flow()-flowStopped<.1,"Resuming jumped the scene forward by the time spent stopped");
+ scene.run(200);
+ require(rail()>railStopped+.1&&flow()>flowStopped+.1,"A resumed scene did not move again");
+}
 }
 int main(int argc,char** argv){
  QApplication app(argc,argv);
  try{
   heroRow();plainTask();problemKeepsItsSentence();
-  lensKeepsHalos();
+  lensKeepsHalos();stopFreezesTheScene();
  }catch(const std::exception& error){std::cerr<<"FAIL mining rail scene after "<<checks<<" checks: "<<error.what()<<"\n";return 1;}
  std::cout<<"PASS mining rail scene: "<<checks<<" checks\n";return 0;
 }
