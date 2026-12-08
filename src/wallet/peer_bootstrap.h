@@ -24,6 +24,11 @@ inline QJsonArray bootstrapEndpoints(const QJsonObject& descriptor){
   if(endpoints.size()<maximum&&bootstrapEndpointValid(entry.toObject())&&!endpoints.contains(entry))endpoints.append(entry);
  return endpoints;
 }
+// Whether the descriptor publishes tunnel entry points at all. A chain whose nodes find each other
+// through the Core's compiled first contacts ships only its genesis and checkpoint.
+inline bool bootstrapPublishesTunnel(const QJsonObject& descriptor){
+ return descriptor.contains("tls")||descriptor.contains("fallbacks");
+}
 inline QString bootstrapDescriptorError(const QJsonObject& descriptor,const QString& genesis){
  if(descriptor.value("schema")!="PGN_TESTNET_BOOTSTRAP_V1"||descriptor.value("genesis").toString()!=genesis)return "Bootstrap belongs to another network";
  const auto checkpoint=descriptor.value("checkpoint").toObject();

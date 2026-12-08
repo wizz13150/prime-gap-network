@@ -232,7 +232,8 @@ public:
     QString linkName;
 
     std::function<void()> onFinished;
-    std::function<void(QProcessEnvironment&)> beforeLaunch;
+    // Adjusts the launch environment. A non-empty answer means "not yet": the worker waits and tries again.
+    std::function<QString(QProcessEnvironment&)> beforeLaunch;
     std::function<void()> onStarted;
     std::function<void()> onStopping;
     std::function<void(int)> onReconnecting;
@@ -368,7 +369,18 @@ private:
     {
         if (!configured() || !QDir().mkpath(m_state)) return false;
         auto environment = m_nextEnvironment;
-        if (beforeLaunch) beforeLaunch(environment);
+        if (beforeLaunch) {
+            const auto wait = beforeLaunch(environment);
+            if (!wait.isEmpty()) {
+                m_requested = true;
+                const QSignalBlocker blocked(m_toggle);
+                m_toggle->setChecked(true);
+                m_toggle->setText(QStringLiteral("Stop Light Miner"));
+                m_summary->setText(wait);
+                restartLater(wait);
+                return true;
+            }
+        }
         m_process.setProcessEnvironment(environment);
         m_requested = true;
         m_reconnecting = false;

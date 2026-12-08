@@ -74,6 +74,14 @@ inline bool issuerFreeGenesis(const QString& genesis)
                            Qt::CaseInsensitive) == 0;
 }
 
+// An issuer-free chain is found like Bitcoin: a node with an empty address book tries the first
+// contacts compiled into its Core (pgn/first_contact_seeds.h), then learns the others from them.
+// Older chains keep their own entry points, so their Core still starts without that list.
+inline QString fullNodeSeedArgument(bool issuerFree)
+{
+    return issuerFree ? QStringLiteral("-fixedseeds=1") : QStringLiteral("-fixedseeds=0");
+}
+
 inline QStringList fullNodeWorkTransportArguments(bool gold, const QJsonObject& config, bool issuerFree = false)
 {
     if (!gold) return {};

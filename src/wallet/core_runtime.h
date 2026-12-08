@@ -167,6 +167,7 @@ private:
  std::unique_ptr<QLockFile> ownershipLock_;
  QString processBirth_;
   std::vector<std::unique_ptr<PeerBootstrap>> peerBootstraps_;
+  bool noPeerTunnel_{};
   bool entryPointCaughtUp_{};
  quint64 identityGeneration_{};
  CoreEpoch epoch() const{return {pid_,processBirth_,identityGeneration_};}

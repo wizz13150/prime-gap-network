@@ -350,7 +350,8 @@ void CoreRuntime::startPreparedCore(){
  QProcess launcher;launcher.setProgram(profile_.executable);
   QStringList args{"-datadir="+profile_.dataDirectory,profile_.chain=="test"?QString("-testnet=1"):QString("-chain=main"),"-server=1",
    "-rpcbind=127.0.0.1","-rpcallowip=127.0.0.1","-rpcport="+QString::number(profile_.rpcPort),
-   "-port="+QString::number(profile_.peerPort),"-dnsseed=0","-fixedseeds=0","-discover=0",
+   "-port="+QString::number(profile_.peerPort),"-dnsseed=0",
+   app::fullNodeSeedArgument(profile_.chain=="test"&&app::issuerFreeGenesis(profile_.genesisHash)),"-discover=0",
    "-listenonion=0","-natpmp=0"};
   const auto gatewayRoot=QDir(app::mutableDataRoot(root_)).filePath(QStringLiteral("runtime/gold-gateway"));
   const auto hostConfig=profile_.chain=="test"?app::readGoldHostConfig(gatewayRoot,profile_.genesisHash):QJsonObject{};
@@ -1702,11 +1703,13 @@ void CoreRuntime::stopOwned(){
  },false,replacing?30000:3000,{},replacing?CoreRpcChannel::Inspection:CoreRpcChannel::General);
 }
 void CoreRuntime::ensurePeerBootstrap(){
- if(!peerBootstraps_.empty()||profile_.chain!="test"||!profile_.peers.isEmpty()||!connected_||!processAlive())return;
+ if(noPeerTunnel_||!peerBootstraps_.empty()||profile_.chain!="test"||!profile_.peers.isEmpty()||!connected_||!processAlive())return;
  const auto folder=QCoreApplication::applicationDirPath()+"/EngineRuntime/network/";
  QFile descriptor(folder+"bootstrap.json");if(!descriptor.exists())return;
  if(!descriptor.open(QIODevice::ReadOnly)||descriptor.size()>8192){report("Integrated bootstrap descriptor cannot be read safely");return;}
  const auto value=QJsonDocument::fromJson(descriptor.readAll()).object();descriptor.close();
+ // A release found through the Core's compiled first contacts publishes no tunnel (plan 81).
+ if(!bootstrapPublishesTunnel(value)){noPeerTunnel_=true;return;}
  const auto error=bootstrapDescriptorError(value,profile_.genesisHash);if(!error.isEmpty()){report(error);return;}
  const auto program=folder+"horizon-engine-host"
 #ifdef Q_OS_WIN

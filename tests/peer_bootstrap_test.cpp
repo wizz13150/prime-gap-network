@@ -69,6 +69,8 @@ int main(int argc,char** argv){
  const QString genesis(64,'a');
  const QJsonObject valid{{"schema","PGN_TESTNET_BOOTSTRAP_V1"},{"genesis",genesis},{"checkpoint",QJsonObject{{"height",1242},{"hash",QString(64,'b')}}},{"tls",QJsonObject{{"host","bootstrap.example.org"},{"port",8443}}}};
  assert(pgn::wallet::bootstrapDescriptorError(valid,genesis).isEmpty());
+ assert(pgn::wallet::bootstrapPublishesTunnel(valid));
+ {auto plain=valid;plain.remove("tls");plain.remove("fallbacks");assert(!pgn::wallet::bootstrapPublishesTunnel(plain));}
  assert(!pgn::wallet::bootstrapDescriptorError(valid,QString(64,'c')).isEmpty());
  for(const auto& port:QJsonArray{0,-1,65536,443.5,"8443",QJsonValue{}}){auto value=valid;auto tls=value["tls"].toObject();tls["port"]=port;value["tls"]=tls;assert(!pgn::wallet::bootstrapDescriptorError(value,genesis).isEmpty());}
  for(const auto& host:QStringList{"","https://example.org","127.0.0.1:443","host\nheader","../bootstrap"}){auto value=valid;auto tls=value["tls"].toObject();tls["host"]=host;value["tls"]=tls;assert(!pgn::wallet::bootstrapDescriptorError(value,genesis).isEmpty());}

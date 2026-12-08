@@ -162,6 +162,11 @@ class AuditPaymentVotesTest(unittest.TestCase):
         self.assertEqual([gateway[:2] for gateway in client._gateways],
                          [("wizz.example", 8443), ("alex.example", 8443)])
         self.assertIsNone(audit_payments.entry_gateways("0" * 63 + "1", data))  # Another network's entry points.
+        # An issuer-free release publishes no entry point: nothing to use, and no warning.
+        (data / "gateway.json").write_text(json.dumps({"schema": "PGN_HORIZON_LIGHT_GATEWAY_V1", "genesis": GENESIS}),
+                                           encoding="ascii")
+        with self.assertNoLogs(level="WARNING"):
+            self.assertIsNone(audit_payments.entry_gateways(GENESIS, data))
 
 
 if __name__ == "__main__":

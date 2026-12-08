@@ -662,12 +662,16 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       :QProcessEnvironment{};
   pgn::app::HorizonLightStatus* gatewayStatus=nullptr;
   if(goldOnlyTestnet){
-   const auto ca=lightEnvironment.value("PGN_HORIZON_LIGHT_CA");
+   // Plan 81: an issuer-free full node reads its own gateway, never one on another machine.
+   auto statusEnvironment=lightEnvironment;
+   if(issuerFreeChain&&useLocalCore)
+    pgn::app::preferOwnedGoldWork(statusEnvironment,QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/gold-gateway"),installedGenesis);
+   const auto ca=statusEnvironment.value("PGN_HORIZON_LIGHT_CA");
    const auto authorities=ca.isEmpty()?QList<QSslCertificate>{}:QSslCertificate::fromPath(ca);
    gatewayStatus=new pgn::app::HorizonLightStatus(&window,installedGenesis,
-       QUrl(lightEnvironment.value("PGN_HORIZON_LIGHT_ORIGIN"),QUrl::StrictMode),
-       lightEnvironment.value("PGN_HORIZON_LIGHT_PIN").toLatin1(),authorities,!useLocalCore,
-       pgn::app::lightStatusFallbacks(lightEnvironment,installedGenesis,applicationDirectory));
+       QUrl(statusEnvironment.value("PGN_HORIZON_LIGHT_ORIGIN"),QUrl::StrictMode),
+       statusEnvironment.value("PGN_HORIZON_LIGHT_PIN").toLatin1(),authorities,!useLocalCore,
+       pgn::app::lightStatusFallbacks(statusEnvironment,installedGenesis,applicationDirectory));
   }
   auto* lightStatus=useLocalCore?nullptr:gatewayStatus;
   const auto displayGoldTestnetHead=[networkSummary](const QString& height,const QString& state,const char* color,bool syncing){
@@ -2052,9 +2056,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   };
   if(useLocalCore&&!paired){
    const auto directory=QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/gold-gateway");
-   lightWorker->beforeLaunch=[&window,installedGenesis,directory](QProcessEnvironment& environment){
+   lightWorker->beforeLaunch=[&window,installedGenesis,directory,issuerFreeChain](QProcessEnvironment& environment){
     if(window.property("pgn_owned_work_supported").toBool())
      pgn::app::preferOwnedGoldWork(environment,directory,installedGenesis);
+    // Plan 81: on an issuer-free chain only this node serves its miner. Wait for it, never mine elsewhere.
+    if(issuerFreeChain&&environment.value("PGN_HORIZON_OWNED_WORK_DISCOVERY")!=QStringLiteral("1"))
+     return QStringLiteral("Waiting for this node's gateway");
+    return QString{};
    };
   }
   miningToggle->hide();testnetSummary->hide();

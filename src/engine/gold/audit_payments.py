@@ -38,8 +38,8 @@ def entry_gateways(genesis, *folders):
         path = Path(folder) / "gateway.json"
         try:
             entry = json.loads(path.read_bytes())
-            if entry["genesis"] != genesis:
-                continue
+            if entry["genesis"] != genesis or "origin" not in entry:
+                continue  # Another network, or a release that publishes no entry point (plan 81).
             trust = path.with_name("gateway-ca.pem")
             return LightWorkClient(entry["origin"], genesis, entry["pin"], timeout=5,
                                    fallbacks=[(item["origin"], item["pin"]) for item in entry.get("fallbacks", ())],

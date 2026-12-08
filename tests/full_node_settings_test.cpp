@@ -59,6 +59,9 @@ static void workTransport() {
     check(fullNodeWorkTransportArguments(false, on).isEmpty(), "a node off the Gold testnet never opens it");
     // Issuer-free chain: the provisioned serve.json has no neighbour_relay, the transport opens anyway.
     using pgn::app::issuerFreeGenesis;
+    check(pgn::app::fullNodeSeedArgument(true) == QStringLiteral("-fixedseeds=1")
+              && pgn::app::fullNodeSeedArgument(false) == QStringLiteral("-fixedseeds=0"),
+          "only the issuer-free chain keeps the Core's compiled first contacts");
     check(issuerFreeGenesis(QString::fromLatin1(pgn::app::GoldTestnetGenesis))
               && issuerFreeGenesis(QStringLiteral("1042AED3BEFF69A19B9AAD347C404FB6A3CE7517B69DF7F3A7EA67C1369254C5")),
           "the Beta 71 testnet is the issuer-free genesis");
