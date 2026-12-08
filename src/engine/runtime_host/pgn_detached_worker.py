@@ -162,8 +162,15 @@ def boot_main(path):
             # Task 82 (Alex, 7 Dec): when Horizon closes or crashes, the GPU
             # stops at once. No grace period; unfinished work is recomputed.
             # Output already written stays recoverable from the spool.
-            if not parent_alive():
+            if not parent_alive() and not orphan:
                 orphan = True
+                # Still name the stop request of the ticket in progress, so
+                # recovery finds the right ticket, then end the worker now.
+                from pgn_output_spool import bound_job_context
+                current_context = bound_job_context(root, token)
+                if current_context is not None:
+                    stop = current_context['stop']
+                stop.write_text("terminal closed: stopped at once\n", encoding="utf-8")
             if (
                 orphan
                 or (root / "terminate.request").exists()

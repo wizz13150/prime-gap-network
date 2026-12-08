@@ -127,7 +127,10 @@ class CrossTicketTests(unittest.TestCase):
    def capture_closed_checkpoint(self,*a):self.changes.append(('checkpoint',a))
    def accepted_progress(self,*a):self.changes.append(('progress',a));self.meta.update(positions=a[0],tests=a[1])
    def closed(self,*a,**kw):self.changes.append(('closed',a))
-  store=Store();self.assertTrue(recovery.recover(store));self.assertEqual([row[0] for row in store.changes],['checkpoint','progress','closed']);self.assertEqual(store.meta['positions'],1)
+  # Task 82 (Alex, 7 Dec): Horizon closing or crashing stops the GPU at once.
+  # The stop request still names ticket 2, but the partial work is not claimed:
+  # it is recomputed.
+  store=Store();self.assertFalse(recovery.recover(store));self.assertEqual(store.changes,[]);self.assertNotEqual(final['exit'],0);self.assertTrue(final['orphan'])
  def test_cross_ticket_locator_cannot_choose_arbitrary_folder(self):
   one,two,owner,final,meta,config,cp2=self.run_controller(fixed)
   meta['current_chunk']['instance']['output_owner']['owner_ticket_id']='../outside'
@@ -143,7 +146,9 @@ class CrossTicketTests(unittest.TestCase):
    def capture_closed_checkpoint(self,*a):self.changes.append('checkpoint')
    def accepted_progress(self,*a):self.changes.append('progress');self.meta.update(positions=a[0],tests=a[1])
    def closed(self,*a,**kw):self.changes.append('closed')
-  store=Store();self.assertTrue(recovery.recover(store));self.assertEqual(store.changes,['checkpoint','progress','closed'])
+  # Task 82: the receipt is still found from the durable locator, but a worker
+  # stopped at once when Horizon closed claims nothing; the work is recomputed.
+  store=Store();self.assertFalse(recovery.recover(store));self.assertEqual(store.changes,[])
  def test_host_publishes_locator_in_real_active_chunk_WAL_not_only_JSON(self):
   from pgn_native_contract import fields
   from pgn_session import SessionStore,read_session_metadata
