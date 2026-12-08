@@ -997,6 +997,18 @@ class LightWorkClient:
             raise WorkConnectionError("Compact audit reply differs from its requested head")
         return (result, endpoint) if include_gateway else result
 
+    def exchange_open_audit(self, head_hash, action, payload):
+        """POST /v1/open-audit-<action> (work, open, answer) to the full node of this miner, issuer-free chains."""
+        _id(head_hash)
+        if action not in ("work", "open", "answer"):
+            raise ValueError("Unknown open audit operation")
+        endpoint = self._owned_work or self._preferred
+        result = self._exchange_at(endpoint, "POST", f"/v1/open-audit-{action}", "PGN_LIGHT_OPEN_AUDIT_V1",
+                                   dict(payload, head_hash=head_hash))
+        if not result["ready"] or result["head_hash"] != head_hash:
+            raise WorkConnectionError("Open audit reply differs from its requested head")
+        return result
+
     def mirror_early_audit(self, scope, nonce, pledge=None, *, report=None, owner_signature=None, attestation=None,
                            ticket=None, deadline=None):
         payload = dict(chain=scope.chain, anchor=scope.head, request=scope.request,

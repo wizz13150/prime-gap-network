@@ -24,6 +24,8 @@ from light_work_client import (LightWorkClient, WorkAuditAnswerRefused, WorkAudi
                                WorkServiceUnavailable)
 from merit_policy import minimum_gap_ratio
 from native_audit_partitions import native_audit_counts, prepare_native_audit
+from open_gold_audits import OpenGoldAuditOpening
+from gold_chain_rules import rules_for
 from pgn_session import atomic_bytes
 from report_commitment import canonical_bytes, hash_text
 from ticket_intent import _script
@@ -123,6 +125,14 @@ class RemoteCompactAudit:
     salts: list | None
     work: dict
     gateway: tuple[str, int, str]
+
+
+@dataclass(frozen=True)
+class OpenAuditJob:
+    """A drawn audit of an issuer-free Gold, handed by this miner's full node (POST /v1/open-audit-work)."""
+    opening: OpenGoldAuditOpening
+    work: dict
+    expires_at: int | None = None
 
 
 @dataclass(frozen=True)
@@ -434,6 +444,9 @@ class CompactAuditHandoff:
     def try_one(self, cancelled, head):
         if cancelled():
             return None
+        jobs = self.open_audit_round(head)
+        if jobs:
+            return jobs[0]
         # Restore the first beta's remote-first acquisition for audit-only work.
         assignments = self.take_gold_batch(cancelled, 1, None, expected_head=head)
         if cancelled():
@@ -691,6 +704,9 @@ class CompactAuditHandoff:
         while not cancelled():
             prepared = []
             try:
+                prepared.extend(self.open_audit_round(self.cycle._ready_head())[:limit])
+                if prepared:
+                    return tuple(prepared)
                 if limit == 1:
                     audit = self.try_one(cancelled, self.cycle._ready_head())
                     if audit is not None:
@@ -719,7 +735,9 @@ class CompactAuditHandoff:
     def compute(self, planned, *, submit=None):
         try:
             self._require_live_lease(planned)
-            if isinstance(planned,RemoteCompactAudit):
+            if isinstance(planned,OpenAuditJob):
+                self._compute_open(planned, submit=submit)
+            elif isinstance(planned,RemoteCompactAudit):
                 self._compute_remote(planned, submit=submit)
             else:
                 return self._compute(planned, submit=submit)
@@ -761,6 +779,89 @@ class CompactAuditHandoff:
     def answer_open_audit(self, audit, work):
         """Both slots of an issuer-free Gold audit, computed and signed by this miner's own engine."""
         return answer_open_audit(audit, work, self.cycle.script, self.run_jobs, self.cycle.sign, observe=self.observe)
+
+    # ------------------------------------------------------------------ issuer-free chains (plan 81, phase 7)
+    def _open_audit_exchange(self, head, action, body):
+        actor = self.cycle.script
+        body = dict(body, actor=actor)
+        signature = self.cycle.sign(dialogue_challenge(self.client.genesis, head, actor, "open-" + action, body))
+        return self.client.exchange_open_audit(head, action, dict(body, signature=signature))
+
+    def _open_audit_reports(self):
+        """The retained early reports of this miner that may still need their open audit (at most 8)."""
+        held = {}
+        for path, state, report in self._active():
+            if state.get("early_proof") is not None and report.assigned_ticket is not None:
+                held[report.request] = (path, state, report)
+        return dict(sorted(held.items())[:8])
+
+    def open_audit_round(self, head):
+        """One look at the open audit dialogue of this miner's full node: open its own claimed Golds whose
+        beacon exists (its count opening, its acknowledgement; the node adds its challenger's pledge), and
+        return the drawn audits it should answer, computed later by compute() on the same engine."""
+        if not rules_for(self.client.genesis).open_audits:
+            return ()
+        try:
+            held = self._open_audit_reports()
+            reports = [dict(chain=report.chain, request=report.request, range=report.range_number,
+                            round=report.round_index, owner=report.owner, count_root=report.count_root,
+                            scientific_root=report.scientific_root, ticket=report.assigned_ticket)
+                       for _, _, report in held.values()]
+            work = self._open_audit_exchange(head, "work", dict(reports=reports))
+            challenger = work.get("challenger")
+            for item in work.get("open", ()):
+                if challenger is None or item.get("request") not in held:
+                    continue
+                path, state, report = held[item["request"]]
+                self._open_own_gold(head, state, report, item["beacon"], challenger)
+            jobs = []
+            for job in work.get("answer", ()):
+                opening = OpenGoldAuditOpening.from_wire(job["opening"])
+                if opening.report.chain != self.client.genesis or opening.report.owner == self.cycle.script:
+                    continue
+                jobs.append(OpenAuditJob(opening, dict(job["work"])))
+            return tuple(jobs)
+        except WorkServiceUnavailable:
+            return ()
+        except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError):
+            self.status("Open Gold audit needs attention")
+            return ()
+
+    def _open_own_gold(self, head, state, report, beacon, challenger):
+        nonce = token_hex(32)
+        draft = OpenGoldAuditOpening(report, beacon, challenger, nonce, "-", "-", "4b" + "00" * 160)
+        acknowledgement = self.cycle.sign(draft.scope.acknowledgement(draft.seal, draft.report_id))
+        _, body = self.cycle._retained_report(state["ticket"], state["report_root"])
+        proof = EarlyGoldCountProof.create(self.cycle.count_proof_helper, body["computed"]["counts"],
+                                          retained=state["early_proof"])
+        if proof.count_root != report.count_root:
+            raise ValueError("The retained count proof belongs to another report")
+        opening = proof.open(index for group in draft.partitions for index in group).hex()
+        wire = dict(report=dict(chain=report.chain, request=report.request, range=report.range_number,
+                                round=report.round_index, owner=report.owner, count_root=report.count_root,
+                                scientific_root=report.scientific_root, ticket=report.assigned_ticket),
+                    beacon=beacon, nonce=nonce, acknowledgement=acknowledgement, opening=opening)
+        self._open_audit_exchange(head, "open", dict(opening=wire))
+        self.status("Gold audit opened at its beacon")
+
+    def _compute_open(self, job, *, submit=None):
+        answers = self.answer_open_audit(job.opening.audit, job.work)
+        self.cycle.note_completed_computation()
+        body = dict(request=job.opening.report.request,
+                    answers=[dict(slot=a["slot"], counts=[int(c) for c in a["counts"]], signature=a["signature"])
+                             for a in answers])
+
+        def send():
+            try:
+                self._open_audit_exchange(self.cycle._ready_head(), "answer", body)
+            except WorkServiceUnavailable:
+                # The head moved between the reading and the signing: once more on the new head.
+                self._open_audit_exchange(self.cycle._ready_head(), "answer", body)
+
+        if submit is None:
+            send()
+        else:
+            submit(send)
 
     def _store_receipt(self,path,inclusion,audit,commitment,auditors,signatures,*,submit=None):
         receipt = audit.receipt(commitment.open_for(audit),auditors,signatures,inclusion["signature"],

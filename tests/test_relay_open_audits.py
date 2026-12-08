@@ -142,6 +142,10 @@ class FakeCore:
                 report(), params[0], params[2], params[3], params[4], "-", params[5])
             return dict(answers_verified=True, compact_counts_opening_verified=True, challenge_anchor=BEACON,
                         audit_seed=opening.seed, report_id=opening.report_id, receipt_hex="ab" * 200)
+        if method == "getblockheader":
+            if params[0] != BEACON:
+                raise CoreRpcError(-5, "Block not found")
+            return dict(hash=BEACON, confirmations=self.height + 1)
         raise AssertionError(method)
 
 

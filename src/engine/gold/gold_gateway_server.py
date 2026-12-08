@@ -275,6 +275,19 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
             raise CoreObservationError("The native audit lease could not be retained") from error
         return local
 
+    # Plan 81 phase 7: the light miner's side of the issuer-free audit dialogue (relay_open_audits).
+    def open_audit_work(self, payload):
+        from relay_open_audits import open_audit_route
+        return open_audit_route(self, "work", payload)
+
+    def open_audit_open(self, payload):
+        from relay_open_audits import open_audit_route
+        return open_audit_route(self, "open", payload)
+
+    def open_audit_answer(self, payload):
+        from relay_open_audits import open_audit_route
+        return open_audit_route(self, "answer", payload)
+
     def owned_compact_audit_reply(self, payload):
         if (type(payload) is not dict or not _hash(payload.get("id")) or not _hash(payload.get("lease")) or self.compact_audits is None):
             return self.compact_audit_reply(payload)
@@ -882,7 +895,7 @@ def main(argv=None):
         if not isinstance(help_text, str) or "gold_rosettes" not in help_text:
             parser.error("The selected Core does not support rosette settlement")
     database = config.state_root / "publications.sqlite"
-    early = authority = epoch_authority = ticket_assignments = None
+    early = authority = epoch_authority = ticket_assignments = open_audit_options = None
     if config.early_audit_wallet:
         help_text = rpc.call("help", ["getpgnscientifictemplate"])
         if not isinstance(help_text, str) or "early_gold_audits" not in help_text:
@@ -950,11 +963,26 @@ def main(argv=None):
 
         early = EarlyGoldChallengeBroker(ChallengeStore(database), authority.script, sign_for_scope,
                                          authority.verify, authority.authorize, **replication)
+        from gold_chain_rules import rules_for
+        if rules_for(config.genesis).open_audits:
+            # Plan 81 phase 7: an issuer-free chain needs no setting. The challenger key is an address of
+            # this same wallet under a fixed label (created once, found again at each start), the drawn
+            # identity is the one the light miner mines with, and the light miner answers over HTTP.
+            from relay_open_audits import production_open_audit_options
+            try:
+                open_audit_options = production_open_audit_options(
+                    wallet, (epoch_authority if epoch_authority is not None else authority).script)
+            except (CoreRpcError, CoreObservationError, OSError, RuntimeError, ValueError):
+                logging.warning("The open audit challenger key is unavailable: this node will not open audits")
+                open_audit_options = dict(identity=(epoch_authority if epoch_authority is not None
+                                                    else authority).script, handoff=True)
     gateway = GoldGateway(rpc, config.genesis, report_database=database, archive_free_gold=True,
                           plan_renewal=config.gold_plan_renewal, rosettes=config.gold_rosettes,
                           early_audit_challenges=early, plan_signer=authority, ticket_assignments=ticket_assignments,
                           publication_quotes=config.gold_publication_quotes)
     gateway.work_signer = authority
+    if open_audit_options is not None:
+        gateway.open_audit_options = open_audit_options
     gateway.application_owned_work = config.owned
     if config.common_owned_work and ticket_assignments is not None:
         # Core refuses native reservations while the node is in initial download,
