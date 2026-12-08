@@ -24,7 +24,7 @@ def main():
     inputs={p.relative_to(root).as_posix():sha(p)for p in sources}
     versions={d.metadata['Name']:d.version for d in importlib.metadata.distributions(path=[str(dependencies)])
               if d.metadata['Name'].lower()not in ('pip','setuptools','wheel')}
-    for name,value in {'tuf':'7.0.1','securesystemslib':'1.6.0','cryptography':'50.0.2'}.items():
+    for name,value in {'tuf':'7.0.1','securesystemslib':'1.6.0','cryptography':'50.0.2','truststore':'0.10.4'}.items():
         if versions.get(name)!=value:raise RuntimeError('Pinned update dependency differs: '+name)
     command=[sys.executable,'-m','PyInstaller','--noconfirm','--onedir','--console',
         '--name','horizon-updater','--distpath',str(out/'dist'),'--workpath',str(out/'work'),

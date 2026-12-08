@@ -16,6 +16,20 @@ from urllib3.exceptions import ConnectTimeoutError, NameResolutionError, NewConn
 from urllib3.util.connection import allowed_gai_family
 from urllib3.util.url import parse_url
 
+if os.name == 'nt':
+    # A new Windows installation adds a trusted root certificate only when
+    # Windows itself verifies a server that needs it. Python reads the root
+    # store as it is, so the first update check on a new computer could refuse
+    # GitHub's certificate. Let Windows verify the chain, as pip does. The
+    # shipped updater must carry this; a source checkout may lack it.
+    try:
+        import truststore
+    except ImportError:
+        if getattr(sys, 'frozen', False):
+            raise
+    else:
+        truststore.inject_into_ssl()
+
 
 _ADDRESS_DELAY = 0.250
 _PENDING = {getattr(errno, name) for name in (
