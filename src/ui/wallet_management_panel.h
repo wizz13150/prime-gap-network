@@ -8,7 +8,7 @@ namespace pgn::ui {
 class WalletManagementPanel final:public QWidget {
 public:
  explicit WalletManagementPanel(pgn::wallet::WalletManager*,QWidget* parent=nullptr,const QString& genesis={});
- void present(const QString& network,const QString& dataDirectory,bool configured,bool pending=false,const QString& pendingDirectory={},const QString& savedWallet={},bool walletDisabled=false);
+ void present(const QString& network,const QString& dataDirectory,bool configured,bool pending=false,const QString& pendingDirectory={},const QString& savedWallet={},bool walletDisabled=false,const QString& walletDirectory={});
  void refresh();
  void setChainBootstrapStatus(const QString&,bool);
  void showConnectionIssue(const QString& reason);

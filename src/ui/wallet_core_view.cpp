@@ -291,7 +291,8 @@ public:
     if(pending.open(QIODevice::ReadOnly)&&pending.size()<=40000)scheduled=QJsonDocument::fromJson(pending.readAll()).object().value("profile").toObject().value("data_directory").toString();
     management_->present(config.value("chain").toString(),config.value("data_directory").toString(),
                          !config.isEmpty(),QFileInfo::exists(pending.fileName()),scheduled,
-                         config.value("wallet").toString(),config.value("wallet_disabled").toBool());
+                         config.value("wallet").toString(),config.value("wallet_disabled").toBool(),
+                         config.value("wallet_directory").toString());
    };presentSetup();
    management_->onCancelChange=[this,presentSetup]{
     const auto path=runtime_->runtimeDirectory()+"/wallet-pending-setup.json";
@@ -619,7 +620,7 @@ QMap<QString,QString> walletStorageDirectories(QWidget* widget){
  const auto* manager=runtime->walletManager();
  const auto data=manager->dataDirectory();
  const auto wallets=data.isEmpty()?QString{}:manager->walletDirectory();
- const auto network=wallets.isEmpty()?QString{}:QFileInfo(wallets).absolutePath();
+ const auto network=data.isEmpty()?QString{}:manager->networkDirectory();
  return {{"Core data",data},{"Wallets",wallets},{"Wallet runtime",runtime->runtimeDirectory()},
          {"Blockchain",network.isEmpty()?QString{}:QDir(network).filePath("blocks")},
          {"Chain state",network.isEmpty()?QString{}:QDir(network).filePath("chainstate")},

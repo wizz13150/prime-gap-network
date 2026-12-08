@@ -1600,7 +1600,12 @@ void CoreRuntime::walletInitialized(const CoreEpoch& owner){
   if(!output.open(QIODevice::WriteOnly)||output.write(bytes)!=bytes.size()||!output.commit()){report("Wallet is retained; setup confirmation could not be committed");return;}
   profile_.createWallet=false;
  }
- if(!walletReady_){captureRecoveryBinding();recoveryClock_.start();walletReady_=true;if(!walletManager_->ready())walletManager_->setWalletDirectory(profile_.walletDirectory),walletManager_->activate(profile_.genesisHash,profile_.chain,profile_.dataDirectory,profile_.walletName,runtimeDirectory_+"/wallet-view.json");if(onReady)onReady(pid_);}
+ if(!walletReady_){captureRecoveryBinding();recoveryClock_.start();walletReady_=true;
+  if(!walletManager_->ready())walletManager_->setWalletDirectory(profile_.walletDirectory),walletManager_->activate(profile_.genesisHash,profile_.chain,profile_.dataDirectory,profile_.walletName,runtimeDirectory_+"/wallet-view.json");
+  // The manager listed the wallets as soon as Core answered, before this
+  // wallet was loaded or created: read the list again so it is shown loaded.
+  else walletManager_->refresh();
+  if(onReady)onReady(pid_);}
 }
 void CoreRuntime::inspect(){
  if(!processAlive()||checking_||stopping_)return;checking_=true;

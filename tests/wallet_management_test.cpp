@@ -54,6 +54,27 @@ int main(int argc,char** argv){
  const auto external=temp.filePath("External wallet #1");QDir().mkpath(external);manager.open(external);wait(manager);require(loaded.contains(QDir::fromNativeSeparators(QFileInfo(external).canonicalFilePath())));
  manager.unload(manager.displayWallet());require(manager.message().contains("Select another"));manager.select("service");wait(manager);manager.unload("Savings / # % é");require(!lastArgs[1].toBool());wait(manager);require(!loaded.contains("Savings / # % é")&&available.contains("Savings / # % é"));
  manager.refresh();manager.invalidate();app.processEvents();require(!manager.ready()&&manager.wallets().isEmpty());manager.activate(QString(64,'b'),"test",directory,"service",state);wait(manager);
+ {
+  // Core lists the wallets before the service wallet is loaded; the list asked
+  // for again while Core is busy must still be read, and show it loaded.
+  loaded.remove("service");
+  WalletManager early(transport);pgn::ui::WalletManagementPanel shown(&early);early.onChanged=[&]{shown.refresh();};
+  early.setWalletDirectory(temp.filePath("Wallets/1042aed3"));
+  early.activate(QString(64,'b'),"test",directory,"service",temp.filePath("early.json"));
+  wait(early);
+  auto* service=shown.findChild<QLabel*>("pgn-wallet-service-binding");
+  require(service&&!early.isLoaded("service")&&service->text().contains("Not loaded"));
+  const auto generation=early.displayGeneration();const auto before=calls;
+  require(early.holdDisplayOperation());loaded.insert("service");early.refresh();require(calls==before);
+  early.finishDisplayOperation(generation);require(early.busy());wait(early);
+  require(early.isLoaded("service")&&!service->text().contains("Not loaded"));
+  require(early.walletDirectory()==QDir::cleanPath(temp.filePath("Wallets/1042aed3"))&&early.networkDirectory()==QDir(directory).filePath("testnet"));
+  shown.present("test",directory,true,false,{},{},false,early.walletDirectory());
+  const auto location=shown.findChild<QLabel*>("pgn-wallet-core-location")->text();
+  require(location.contains("Wallet folder: "+QDir::toNativeSeparators(early.walletDirectory()))&&!location.contains("testnet"));
+  shown.present("test",directory,true);
+  require(shown.findChild<QLabel*>("pgn-wallet-core-location")->text().contains("Default wallet folder: "+QDir::toNativeSeparators(QDir(directory).filePath("testnet/wallets"))));
+ }
  int cancelled=0;panel.onCancelChange=[&]{++cancelled;};panel.present("test",directory,true,true,temp.filePath("ScheduledCore"));require(panel.findChild<QLabel*>("pgn-wallet-core-location")->text().contains("ScheduledCore"));require(!panel.findChild<QPushButton*>("pgn-wallet-setup")->isEnabled()&&!panel.findChild<QPushButton*>("pgn-wallet-cancel-folder-change")->isHidden());panel.findChild<QPushButton*>("pgn-wallet-cancel-folder-change")->click();require(cancelled==1);panel.present("test",directory,true);require(panel.findChild<QPushButton*>("pgn-wallet-setup")->isEnabled()&&panel.findChild<QPushButton*>("pgn-wallet-cancel-folder-change")->isHidden());
  if(argc>1){QDir().mkpath(QString::fromLocal8Bit(argv[1]));app.setStyleSheet("QMainWindow,QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());for(const auto size:{QSize(580,440),QSize(1100,460)}){panel.resize(size);panel.show();app.processEvents();require(panel.rect().contains(QRect(panel.findChild<QPushButton*>("pgn-wallet-close")->mapTo(&panel,QPoint{}),panel.findChild<QPushButton*>("pgn-wallet-close")->size())));QPixmap image(panel.size());panel.render(&image);require(image.save(QDir(QString::fromLocal8Bit(argv[1])).filePath(QString("wallet-management-%1.png").arg(size.width()))));}}
  std::cout<<"PASS "<<checks<<" multiwallet checks: real UI/fake RPC, encoded paths, persistent display, network isolation, create/load/open/unload, busy/double click, backend errors, service binding retained\n";

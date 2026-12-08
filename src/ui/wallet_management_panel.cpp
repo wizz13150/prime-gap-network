@@ -114,14 +114,16 @@ void WalletManagementPanel::updateSetupActions(){
  applySetup_->setEnabled(!preserveNetwork_->isChecked()&&(configured_||!walletDisabled));
  applySetup_->setText(configured_?(walletDisabled!=walletDisabled_?"Save Core settings":"Save Core folder"):"Create node and wallet");
 }
-void WalletManagementPanel::present(const QString& network,const QString& directory,bool configured,bool pending,const QString& pendingDirectory,const QString& savedWallet,bool walletDisabled){
+void WalletManagementPanel::present(const QString& network,const QString& directory,bool configured,bool pending,const QString& pendingDirectory,const QString& savedWallet,bool walletDisabled,const QString& walletDirectory){
  bootstrapGroup_->setVisible(configured&&bool(onChainBootstrap));
  const bool changed=configured_!=configured||walletDisabled_!=walletDisabled;
  configured_=configured;
  pending_=pending;
  walletDisabled_=walletDisabled;
  if(changed)disableWallet_->setChecked(walletDisabled);
- location_->setText(configured?QString("Network: %1\nCurrent Core data folder: %2\nDefault wallet folder: %3").arg(network,directory,QDir(directory).filePath(network=="test"?"testnet/wallets":"wallets")):"To get started, click Create node and wallet. You can use the suggested folder as it is. To reuse an existing node, choose Open existing Core folder. Existing wallet files are preserved.");
+ // A profile may keep its wallets outside the chain folder (Core -walletdir): show the folder really used.
+ const auto wallets=walletDirectory.isEmpty()?QDir(directory).filePath(network=="test"?"testnet/wallets":"wallets"):QDir::cleanPath(walletDirectory);
+ location_->setText(configured?QString("Network: %1\nCurrent Core data folder: %2\n%3: %4").arg(network,QDir::toNativeSeparators(directory),QString(walletDirectory.isEmpty()?"Default wallet folder":"Wallet folder"),QDir::toNativeSeparators(wallets)):"To get started, click Create node and wallet. You can use the suggested folder as it is. To reuse an existing node, choose Open existing Core folder. Existing wallet files are preserved.");
  if(configured&&walletDisabled)
   location_->setText(QString("Network: %1\nCurrent Core data folder: %2\nWallet disabled").arg(network,directory));
  configure_->setText(walletDisabled?"Change Core settings…":"Change Core folder…");
