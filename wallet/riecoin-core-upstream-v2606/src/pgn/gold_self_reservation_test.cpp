@@ -249,6 +249,9 @@ static void OpenAudits()
     Need(open != GoldAuditSampleSeed(SelfReservationGoldRules, quoted, f.chain, other_beacon, f.request, f.request),
          "The open seed follows the beacon");
     Need(open == GoldOpenAuditSeed(f.chain, beacon, f.request, f.request) && open != quoted, "Open seed formula");
+    // The engine (gold_chain_rules.open_audit_seed) computes the same seed.
+    Need(open.GetHex() == "185ffe4ec245b56bcec792cac80bb6b710262233d00994fc6b1bcf2bedb9803e",
+         "Open seed matches the engine");
 
     // Draw among ten recent Gold owners; the miner (author 0) is never drawn.
     const auto owner = Author(0);

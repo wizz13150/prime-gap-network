@@ -21,7 +21,7 @@ import unittest
 sys.dont_write_bytecode = True
 SOURCE = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(SOURCE / "src/engine/gold"), str(SOURCE / "src/engine/runtime_host"), str(SOURCE / "src/protocol")]
-from gold_chain_rules import (GENESIS_ISSUER_RULES, RULE_TABLE, SELF_RESERVATION_RULES, rules_for)
+from gold_chain_rules import (GENESIS_ISSUER_RULES, RULE_TABLE, SELF_RESERVATION_RULES, open_audit_seed, rules_for)
 from self_reservations import (HOUR, POOL, SKEW, STALE, SelfReservation, SelfReservations,
                                reservation_challenge, self_reservation_identity)
 
@@ -97,6 +97,8 @@ class SelfReservationTest(unittest.TestCase):
         self.assertEqual(challenge, "PGN/UNAPPROVED/SCRIPT-WORK/1:"
                          "0aa23b20c4ab5826355308e8b34234131fb071a5bef28bfeff23b99d1ca9911d")
         self.assertNotEqual(self_reservation_identity("a2" * 32), identity)
+        self.assertEqual(open_audit_seed(CHAIN, "00" * 31 + "01", REQUEST, REQUEST),
+                         "185ffe4ec245b56bcec792cac80bb6b710262233d00994fc6b1bcf2bedb9803e")
 
     def test_own_reservation_keeps_its_hour(self):
         store = self.store()

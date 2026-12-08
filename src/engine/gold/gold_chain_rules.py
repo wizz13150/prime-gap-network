@@ -6,6 +6,8 @@ The next genesis is added here and in the Core table together; a test pins both.
 
 from dataclasses import dataclass
 
+from ticket_intent import _id, _tagged_hash
+
 GENESIS_ISSUERS = "genesis_issuers"
 SELF_RESERVATION = "self_reservation"
 DRAWN_RECENT_WORK = "drawn_recent_work"
@@ -44,3 +46,11 @@ def rules_for(genesis):
         if genesis == listed:
             return rules
     return GENESIS_ISSUER_RULES
+
+
+def open_audit_seed(genesis, beacon, request, report):
+    """Core GoldOpenAuditSeed: the samples of an audit on an issuer-free chain.
+
+    The beacon is the block right after the claim block; neither the challenger
+    nor the miner chooses it."""
+    return _tagged_hash("PGN/GOLD/OPEN-AUDIT-SEED/1", _id(genesis) + _id(beacon) + _id(request) + _id(report))
