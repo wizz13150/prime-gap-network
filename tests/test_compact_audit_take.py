@@ -165,5 +165,99 @@ class OneRuleSet(RelayTest):
                     self.assertEqual(self.granted(self.take(OTHER, limit=2, paired=paired)), expected)
 
 
+class Scheduler(RelayTest):
+    """Leases, worker binding, redraws and the local reservation."""
+
+    def test_named_auditor_leases_bind_to_the_first_worker(self):
+        offered = self.offer(self.job(0))
+        self.assertEqual((offered["auditor"], offered["expires_at"]), (AUDITOR, START + AUDIT_LEASE_SECONDS))
+        first = self.take(AUDITOR, paired=True)
+        self.assertEqual(first["worker"], WORKER)
+        self.assertIs(first["paired_batch"], True)
+        [assignment] = first["assignments"]
+        self.assertEqual((assignment["id"], assignment["expires_at"]), (offered["id"], START + AUDIT_LEASE_SECONDS))
+        # The same worker asking again, later, gets the same lease and the same deadline.
+        self.now += 600
+        [again] = self.take(AUDITOR, paired=True)["assignments"]
+        self.assertEqual((again["lease"], again["expires_at"]), (assignment["lease"], assignment["expires_at"]))
+        # Another worker of the same actor, or an unscoped lookup, gets nothing while the lease runs.
+        self.assertEqual(self.take(AUDITOR, worker=SECOND_WORKER, paired=True)["assignments"], [])
+        unscoped = self.relay.take({"head_hash": TIP, "actor": AUDITOR, "signature": SIGNATURE})
+        self.assertIsNone(unscoped["assignment"])
+
+    def test_other_actors_cannot_take_a_running_lease(self):
+        self.offer(self.job(0, reassign=True))
+        self.assertEqual(self.take(OTHER)["assignments"], [])
+        self.now += AUDIT_LEASE_SECONDS - 1
+        self.assertEqual(self.take(OTHER)["assignments"], [])
+
+    def test_expired_reassignable_lease_is_redrawn_for_another_actor(self):
+        self.offer(self.job(0, reassign=True))
+        [held] = self.take(AUDITOR)["assignments"]
+        self.now += AUDIT_LEASE_SECONDS
+        [redrawn] = self.take(OTHER)["assignments"]
+        self.assertEqual(redrawn["auditor"], OTHER)
+        self.assertNotEqual(redrawn["lease"], held["lease"])
+        self.assertEqual(redrawn["expires_at"], self.now + AUDIT_LEASE_SECONDS)
+        # The previous holder no longer gets the slot back.
+        self.assertEqual(self.take(AUDITOR)["assignments"], [])
+
+    def test_redraw_needs_a_ticket_in_the_plan(self):
+        self.offer(self.job(0, reassign=True))
+        self.take(AUDITOR)
+        self.now += AUDIT_LEASE_SECONDS
+        self.plan_actors = [OWNER, AUDITOR]
+        self.assertEqual(self.take(OTHER)["assignments"], [])
+
+    def test_lease_without_reassignment_stays_with_its_auditor(self):
+        self.offer(self.job(0))
+        [held] = self.take(AUDITOR)["assignments"]
+        self.now += AUDIT_LEASE_SECONDS
+        self.assertEqual(self.take(OTHER)["assignments"], [])
+        [renewed] = self.take(AUDITOR)["assignments"]
+        self.assertEqual(renewed["auditor"], AUDITOR)
+        self.assertNotEqual(renewed["lease"], held["lease"])
+
+    def test_paired_owner_recheck_grants_both_slots_of_one_report(self):
+        self.offer(self.job(0, early=True, open_slot=True))
+        self.offer(self.job(1, early=True, open_slot=True))
+        answer = self.take(OWNER, limit=2, paired=True)
+        self.assertIs(answer["paired_batch"], True)
+        self.assertEqual(self.granted(answer), [(0, OWNER), (1, OWNER)])
+        self.assertEqual(len({item["lease"] for item in answer["assignments"]}), 2)
+
+    def test_owner_recheck_needs_the_operator_policy(self):
+        self.self_rechecks = False
+        self.offer(self.job(0, early=True, open_slot=True))
+        self.offer(self.job(1, early=True, open_slot=True))
+        self.assertEqual(self.take(OWNER, limit=2, paired=True)["assignments"], [])
+
+    def test_local_reservation_excludes_remote_grants(self):
+        answer = self.take(OWNER, local=[self.retained(0)])
+        self.assertEqual(answer["local"], [[REQUEST, 0, START + AUDIT_LEASE_SECONDS]])
+        # An open slot of the reserved report goes to nobody else.
+        self.offer(self.job(1, open_slot=True))
+        self.assertEqual(self.take(OTHER)["assignments"], [])
+        # Neither does a slot offered to a named auditor: the offer starts no lease.
+        named = self.offer(self.job(1, auditor=AUDITOR))
+        self.assertIsNone(named["expires_at"])
+        self.assertEqual(self.take(AUDITOR)["assignments"], [])
+
+    def test_running_remote_lease_excludes_a_local_reservation(self):
+        self.offer(self.job(1))
+        self.take(AUDITOR)
+        answer = self.take(OWNER, local=[self.retained(0)])
+        self.assertEqual((answer["assignments"], answer["local"]), ([], []))
+
+    def test_local_retry_returns_the_same_deadline(self):
+        first = self.take(OWNER, local=[self.retained(0)])
+        self.now += 600
+        again = self.take(OWNER, local=[self.retained(0)])
+        self.assertEqual(again["local"], first["local"])
+        # Another worker of the owner cannot take the reserved report.
+        other = self.take(OWNER, worker=SECOND_WORKER, local=[self.retained(0)])
+        self.assertEqual(other["local"], [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
