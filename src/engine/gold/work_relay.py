@@ -265,17 +265,41 @@ class WorkRelay:
         return len(state.strikes) >= INVALID_LIMIT
 
     def _hold(self, h, kind, data, source, tries, now):
-        """Keep a piece verify could not judge yet; check it again later, a bounded number of times."""
+        """Keep a piece verify could not judge yet; check it again later, a bounded number of times.
+
+        Such a piece earns no strike (an honest neighbour may send it before our Core has the block
+        it needs), so the waiting room is shared fairly: one neighbour holds at most an eighth of it,
+        and when it is full the neighbour holding the most loses its oldest piece. Before, a single
+        neighbour sending pieces nobody can judge pushed every honest one out (hostile-peer audit, I2).
+        Our own pieces (no source) are never pushed out by a neighbour's.
+        """
         if tries >= len(RETRY_DELAYS):
             self.stats["dropped_pending"] += 1
             return
         self._pending[h] = (kind, data, source, tries, now + RETRY_DELAYS[tries])
         self._pending_bytes += len(data)
         self.stats["not_yet"] += 1
+        if source is not None:
+            share, share_bytes = max(8, self.max_pending // 8), max(MAX_PIECE, self.max_pending_bytes // 8)
+            mine = [(key, len(entry[1])) for key, entry in self._pending.items() if entry[2] == source]
+            held, held_bytes = len(mine), sum(size for _, size in mine)
+            for key, size in mine:
+                if held <= share and held_bytes <= share_bytes:
+                    break
+                self._drop_pending(key)
+                held, held_bytes = held - 1, held_bytes - size
         while len(self._pending) > self.max_pending or self._pending_bytes > self.max_pending_bytes:
-            _, old = self._pending.popitem(last=False)
-            self._pending_bytes -= len(old[1])
-            self.stats["dropped_pending"] += 1
+            counts = {}
+            for entry in self._pending.values():
+                if entry[2] is not None:
+                    counts[entry[2]] = counts.get(entry[2], 0) + 1
+            heaviest = max(counts, key=counts.get) if counts else None
+            self._drop_pending(next(key for key, entry in self._pending.items() if entry[2] == heaviest))
+
+    def _drop_pending(self, key):
+        _, data, *_ = self._pending.pop(key)
+        self._pending_bytes -= len(data)
+        self.stats["dropped_pending"] += 1
 
     def _recheck_pending(self, now):
         with self._lock:

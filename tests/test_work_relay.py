@@ -542,6 +542,39 @@ class WorkRelayTests(unittest.TestCase):
         self.assertFalse(second._peers[1].strikes)
         self.assertEqual(sim.net.data_to[2, ids[0]], 1)
 
+    def test_one_neighbour_cannot_push_the_others_out_of_the_waiting_room(self):
+        """Hostile-peer audit I2: pieces nobody can judge yet are shared fairly, per neighbour."""
+        relay = WorkRelay(Net(Clock()).core(1), verify, max_pending=64, max_pending_bytes=1 << 20)
+        piece = lambda n: (hashlib.sha256(b"%d" % n).digest(), b"x" * 100)
+        honest = [piece(n) for n in range(4)]
+        for h, data in honest:
+            relay._hold(h, "k", data, 2, 0, 0.0)
+        for n in range(100, 1100):  # a neighbour floods pieces nobody can judge
+            h, data = piece(n)
+            relay._hold(h, "k", data, 3, 0, 0.0)
+        self.assertTrue(all(h in relay._pending for h, _ in honest), "honest pieces kept")
+        flooded = [entry for entry in relay._pending.values() if entry[2] == 3]
+        self.assertEqual(len(flooded), 8, "one neighbour holds at most an eighth")
+        self.assertEqual(relay._pending_bytes, sum(len(entry[1]) for entry in relay._pending.values()))
+        # Our own pieces are never pushed out by a neighbour's.
+        own = [piece(n) for n in range(2000, 2010)]
+        for h, data in own:
+            relay._hold(h, "k", data, None, 0, 0.0)
+        for source in range(10, 30):
+            for n in range(8):
+                h, data = piece(source * 10000 + n)
+                relay._hold(h, "k", data, source, 0, 0.0)
+        self.assertLessEqual(len(relay._pending), 64)
+        self.assertTrue(all(h in relay._pending for h, _ in own))
+        self.assertEqual(relay._pending_bytes, sum(len(entry[1]) for entry in relay._pending.values()))
+
+    def test_a_large_piece_flood_is_bounded_by_bytes_per_neighbour(self):
+        relay = WorkRelay(Net(Clock()).core(1), verify, max_pending=1024, max_pending_bytes=8 << 20)
+        for n in range(400):
+            relay._hold(hashlib.sha256(b"big%d" % n).digest(), "k", b"y" * 47000, 7, 0, 0.0)
+        held = sum(len(entry[1]) for entry in relay._pending.values() if entry[2] == 7)
+        self.assertLessEqual(held, (8 << 20) // 8)
+
     def test_stale_is_refused_without_a_strike(self):
         # An expired ticket hour: refused like an invalid piece, never asked again,
         # never relayed further, but the neighbour who sent it in good faith is not punished.
