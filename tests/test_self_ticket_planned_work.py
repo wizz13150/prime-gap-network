@@ -5,6 +5,8 @@
 2. The ticket's hour is the one signed in the reservation.
 3. No early audit pledge at ticket time: the audit opens on the beacon after the claim.
 4. Nobody else is served, and a moved plan anchor is refused.
+4b. Audit I7: the request must be signed by the node's own miner. A peer that only names the node's
+   script, or signs another head, anchor or round, starts no hour: nothing is reserved.
 5. An old genesis never reaches this branch.
 6. The status names the node as its own ready Work issuer, and its reports carry no early pledge.
 """
@@ -19,8 +21,9 @@ SOURCE = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(SOURCE / "src/engine/gold"), str(SOURCE / "src/engine/runtime_host"), str(SOURCE / "src/protocol")]
 import planned_work_gateway  # noqa: E402
 from gold_chain_rules import SELF_RESERVATION_RULES, rules_for  # noqa: E402
-from light_gateway import HeadChanged, InvalidScope  # noqa: E402
+from light_gateway import CoreObservationError, HeadChanged, InvalidScope  # noqa: E402
 from planned_work_gateway import PlannedWorkGateway  # noqa: E402
+from ticket_intent import early_ticket_challenge  # noqa: E402
 
 CHAIN = "a1" * 32
 OLD = "7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b"
@@ -31,8 +34,11 @@ OTHER = "0014" + "22" * 20
 
 
 class Piece:
-    deadline = int(time.time()) + 1800
     range = 123
+
+    def __init__(self):
+        # Read when the piece is made: a class-level time went stale when many test modules ran together.
+        self.deadline = int(time.time()) + 1800
 
     def lease_wire(self):
         return "ab" * 40
@@ -50,13 +56,27 @@ class Service:
         return Piece()
 
 
+SIGNED = "c2lnbmVk"  # what the node's miner signs in these tests
+FORGED = "Zm9yZ2Vk"
+
+
 class Signer:
     script = ME
 
+    def __init__(self):
+        self.verified = []
+
+    def verify(self, actor, signature, challenge):
+        self.verified.append((actor, signature, challenge))
+        return signature == SIGNED and challenge == early_ticket_challenge(CHAIN, ANCHOR, 0, HEAD, ME)
+
 
 class Assignments:
+    def __init__(self):
+        self.signer = Signer()
+
     def self_signer(self, genesis):
-        return Signer()
+        return self.signer
 
 
 def gateway(genesis=CHAIN):
@@ -78,9 +98,9 @@ def gateway(genesis=CHAIN):
     return g
 
 
-def payload(actor=ME, anchor=ANCHOR, round_index=0):
+def payload(actor=ME, anchor=ANCHOR, round_index=0, authorization=SIGNED):
     return {"anchor": anchor, "actor_script": actor, "round": round_index, "head_hash": HEAD,
-            "engine_contract": True, "ticket_authorization": "c2lnbmVk"}
+            "engine_contract": True, "ticket_authorization": authorization}
 
 
 class SelfTicketPlannedWorkTest(unittest.TestCase):
@@ -110,6 +130,40 @@ class SelfTicketPlannedWorkTest(unittest.TestCase):
             gateway().planned_work(payload(round_index=1))
         with self.assertRaises(HeadChanged):
             gateway().planned_work(payload(anchor="e7" * 32))
+
+    def test_own_ticket_checks_the_miner_signature(self):
+        g = gateway()
+        g.planned_work(payload())
+        self.assertEqual(g.ticket_assignments.signer.verified,
+                         [(ME, SIGNED, early_ticket_challenge(CHAIN, ANCHOR, 0, HEAD, ME))])
+
+    def test_a_peer_cannot_start_the_hour(self):
+        # I7: the node's script with a signature that is not the miner's reserves nothing.
+        for authorization in (FORGED, "", "not base64!", "c2lnbmVk=", "A" * 2052, 7, None):
+            g = gateway()
+            with self.assertRaises(InvalidScope, msg=repr(authorization)):
+                g.planned_work(payload(authorization=authorization))
+            self.assertEqual(g.self_reservations.reserved, 0)
+            self.assertEqual(g.calls, [])
+
+    def test_a_signature_for_another_head_starts_nothing(self):
+        # A captured authorization is bound to its head: replayed at the next head, it is refused.
+        g = gateway()
+        g.ticket_assignments.signer.verify = lambda actor, signature, challenge: (
+            challenge == early_ticket_challenge(CHAIN, ANCHOR, 0, "99" * 32, ME))
+        with self.assertRaises(InvalidScope):
+            g.planned_work(payload())
+        self.assertEqual(g.self_reservations.reserved, 0)
+
+    def test_core_unable_to_verify_reserves_nothing(self):
+        g = gateway()
+
+        def busy(actor, signature, challenge):
+            raise CoreObservationError("Core could not verify the early audit signature")
+        g.ticket_assignments.signer.verify = busy
+        with self.assertRaises(CoreObservationError):
+            g.planned_work(payload())
+        self.assertEqual(g.self_reservations.reserved, 0)
 
     def test_old_genesis_never_self_reserves(self):
         g = gateway(OLD)

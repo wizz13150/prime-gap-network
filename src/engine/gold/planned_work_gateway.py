@@ -1089,6 +1089,15 @@ class PlannedWorkGateway(LightGateway):
             window = service.window()
             if window is None or window[0] != observed["head_hash"] or window[1] != payload["anchor"]:
                 raise HeadChanged("The self-reservation plan moved")
+            # The hour of a ticket starts when its reservation is signed, and nothing moves it afterwards.
+            # Only the miner holding this identity's key may start it: naming the node's script is not
+            # enough (audit I7: any peer could send it over /v1/planned-work and burn the node's hour).
+            authorization = payload["ticket_authorization"]
+            _validate_signature(authorization)
+            challenge = early_ticket_challenge(self.genesis, payload["anchor"], 0, observed["head_hash"],
+                                               signer.script)
+            if not signer.verify(signer.script, authorization, challenge):
+                raise InvalidScope("The self reservation requires its miner's signed request")
             self_piece = service.reserve()
             issued_round, assignment = 0, self_piece.lease_wire()
         elif assignment is None and self.ticket_assignments is not None and "ticket_authorization" in payload:
