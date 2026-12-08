@@ -23,6 +23,10 @@ from planned_gold_settlement import PlannedGoldSettlement
 from ticket_intent import _id, _script, early_ticket_challenge, genesis_audit_seed
 
 
+# The work page lists this many of the next unissued tickets; the screen shows as many as fit.
+NEXT_UNISSUED_TICKETS = 24
+UNISSUED_REFRESH_SECONDS = 5
+
 PUBLICATION_QUOTE_FIELDS = {
     "publication_target_numerator": "target_numerator",
     "publication_target_denominator": "target_denominator",
@@ -77,6 +81,8 @@ class PlannedWorkGateway(LightGateway):
         self._confirmed_audit_cache = {}
         self._coverage_refresh = Lock()
         self._coverage_cache = None
+        self._unissued_refresh = Lock()
+        self._unissued_cache = None
 
     def status(self):
         status = {**super().status(), "gateway_audit_backlog": self.archive_free_gold or self.audit_queue is not None}
@@ -576,6 +582,9 @@ class PlannedWorkGateway(LightGateway):
             coverage = self._scientific_coverage_at(head)
             if coverage is not None:
                 state["scientific_coverage"] = coverage
+            unissued = self._next_unissued_tickets(head)
+            if unissued is not None:
+                state["next_unissued_tickets"] = unissued
         self._ready_head(head["head_hash"], "public work page")
         return {"schema": "PGN_LIGHT_WORK_VIEW_V1", **head, "view": view}
 
@@ -704,6 +713,30 @@ class PlannedWorkGateway(LightGateway):
             root = sha256(b"PGN/GOLD/AUDIT-REPORT/1\0" + _id(self.genesis) + request + counts + science)
             reports[request[::-1].hex(), owner.hex(), root.digest()[::-1].hex()] = item
         return reports
+
+    def _next_unissued_tickets(self, head):
+        """The next tickets nobody holds yet, lowest first (Robert, 8 December 2026).
+
+        Read from the issuers' common Work window: the ranges the chain has not settled and no active
+        grant holds. Only a node that issues tickets on this head knows it; any other node says nothing.
+        Kept a few seconds per head: a new grant changes it between two blocks.
+        """
+        if self.ticket_assignments is None:
+            return None
+        tip = head["head_hash"]
+        with self._unissued_refresh:
+            cached = self._unissued_cache
+            if cached is not None and cached[0] == tip and monotonic() < cached[1]:
+                return cached[2]
+            try:
+                epoch = self.gold_lease_epoch_at(head)
+                active = self.ticket_assignments.active_epoch(self, tip, epoch)
+                free = None if active is None else [
+                    str(physical + 1) for physical in active.free_ranges(NEXT_UNISSUED_TICKETS)]
+            except (CoreObservationError, HeadChanged, ValueError, TypeError, sqlite3.Error):
+                free = None
+            self._unissued_cache = tip, monotonic() + UNISSUED_REFRESH_SECONDS, free
+            return free
 
     def _scientific_coverage_at(self, head):
         tip = head["head_hash"]
