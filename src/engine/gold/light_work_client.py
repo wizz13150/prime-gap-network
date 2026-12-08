@@ -303,6 +303,9 @@ class LightWorkClient:
     def verified_peer_endpoint(cls, packet, certificate, genesis, head, anchor, actors, verify):
         from gold_work_identity import verified_identity
 
+        # The packet is a stranger's /v1/status reply: anything but a JSON object is a refusal, not an AttributeError.
+        if type(packet) is not dict:
+            return None
         try:
             endpoint = verified_identity(packet.get("work_identity"), genesis, head, anchor,
                                          actors, certificate_key_pin(certificate), verify)
