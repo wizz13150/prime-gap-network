@@ -19,6 +19,43 @@ def rows(values, limit=30):
             for gap, lower, sequence in values[:limit]]
 
 
+def merge_live_progress(frame, live, cfg):
+    """Show the engine's latest accepted point and its finds not yet written to the index.
+
+    The engine stores both every few seconds; without this the progress bar moved in
+    steps and the finds reached the Recent table and the animation in waves. Display only:
+    the durable index, the reports and the statistics are unchanged.
+    """
+    start, end = int(cfg["start"]), int(cfg["end"])
+    positions = live.get("positions")
+    if type(positions) is str and positions.isdecimal() and len(positions) <= 40:
+        positions = int(positions)
+        if int(frame["positions"]) < positions <= end - start:
+            frame.update(positions=str(positions), current=str(start + positions),
+                         **active_position_fields(cfg["threshold_policy"], min(start + positions, end - 1)))
+    finds = live.get("live_finds")
+    scope = frame["scopes"]["ticket"]
+    if type(finds) is not list or not finds:
+        return
+    known = {row["lower_prime"] for row in scope["recent"]} | {row["lower_prime"] for row in scope["best"]}
+    frontier = start + int(frame["positions"])
+    fresh = []
+    for item in finds[-30:]:
+        if (type(item) is not list or len(item) != 2 or not all(type(v) is str and v.isdecimal() and len(v) <= 40 for v in item)):
+            continue
+        lower, upper = int(item[0]), int(item[1])
+        if not start <= lower < frontier or upper <= lower or str(lower) in known:
+            continue
+        known.add(str(lower))
+        fresh.append((upper - lower, lower, 0))
+    if not fresh:
+        return
+    added = rows(fresh, 30)
+    scope["recent"] = (list(reversed(added)) + scope["recent"])[:30]
+    best = sorted(scope["best"] + added, key=lambda row: (-row["gap"], int(row["lower_prime"])))[:100]
+    scope["best"] = frame["record_pairs"] = best
+
+
 def size_label(number):
     for scale, label in ((10**18, "E"), (10**15, "P"), (10**12, "T"), (10**9, "G"), (10**6, "M"), (10**3, "K")):
         if number >= scale:
@@ -124,6 +161,7 @@ def ticket_frame(folder, sequence=1, ticket_number=None):
                 frame["phase"] = "Connection lost"
             for key in ("speed_rate", "average_rate", "compute_tests_rate", "observed_active_seconds", "eta_rate"):
                 frame[key] = live.get(key) if live.get("phase") == "SEARCHING" and not frame.get("source_stale") else None
+            merge_live_progress(frame, live, cfg)
     # Complete durable session timing survives a late UI attach and a closed
     # worker. An unknown crash interval must never become a zero-time sample.
     timing = completed_search_timing(meta, cfg["ticket_id"], positions, end-start)

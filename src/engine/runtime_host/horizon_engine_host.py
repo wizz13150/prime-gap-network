@@ -436,6 +436,11 @@ class EngineService:
                    "sample_monotonic_ns": str(time.monotonic_ns()), "compute_time_ns": str(int(self.rates.elapsed * 1e9)),
                    "ticket_search_elapsed_ns": str(round(search_seconds * 1e9)),
                    "statistics": statistics_state(store.gaps.projection.value)}
+        held = getattr(store, "held_finds", None)
+        if held is not None:
+            # Finds are written to the index every few seconds (SSD wear). The display
+            # shows them at once, so the Recent table and the animation stay live.
+            payload["live_finds"] = [[str(lower), str(upper)] for lower, upper in held()]
         if phase == "COMPUTED":
             from horizon_status_stream import completed_search_timing
             config = store.meta["configuration"]

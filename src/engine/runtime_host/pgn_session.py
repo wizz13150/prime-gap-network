@@ -687,6 +687,24 @@ class SessionStore:
         return self.meta["positions"]
 
     @coordinator_only
+    def held_finds(self, limit=30):
+        """Counted finds held for the next durable write, oldest first: for live display only.
+
+        They are below the accepted frontier and pass the pinned count threshold,
+        so the index lists them exactly so once they are written (within seconds).
+        """
+        config = self.meta["configuration"]
+        frontier = int(config["start"]) + int(self.meta["positions"])
+        finds = []
+        for lower, (upper, _) in list(self._held_gaps.items())[-limit:]:
+            try:
+                counted = lower < frontier and self.gaps.projection.eligibility(lower, upper - lower)[0]
+            except ValueError:
+                counted = False
+            if counted:
+                finds.append((lower, upper))
+        return finds
+
     def accepted_progress(self, positions, tests):
         # progress_coalesce_seconds > 0: the native worker reports about twelve times a
         # second and each durable point costs five forced writes (Dejan, 7 Dec:

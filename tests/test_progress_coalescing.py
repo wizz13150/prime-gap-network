@@ -227,5 +227,22 @@ class ProgressCoalescingTests(unittest.TestCase):
         self.assertEqual((self.reopen().meta['positions'], len(self.store.gaps)), (20, 1))
 
 
+    def test_held_finds_are_shown_live_before_they_are_written(self):
+        """The display lists a held find at once, in order, and only below the accepted point."""
+        self.store.progress_coalesce_seconds = 5.0
+        self.store.accepted_progress(10, 1)
+        self.clock += 0.1
+        near, far = self.gap(1), self.gap(5)
+        before = len(self.events())
+        self.assertTrue(self.store.record_gap(*near, 'Native_verified'))
+        self.assertTrue(self.store.record_gap(*far, 'Native_verified'))
+        self.assertEqual(len(self.events()), before)  # still held
+        self.assertEqual(self.store.held_finds(), [near])  # the far one is past the accepted point
+        self.clock += 0.1
+        self.assertFalse(self.store.accepted_progress(40, 2))
+        self.assertEqual(self.store.held_finds(), [near, far])
+        self.store.closed('PAUSED', 1.0, 0.0)
+        self.assertEqual(self.store.held_finds(), [])  # written: the index shows them now
+
 if __name__ == '__main__':
     unittest.main()

@@ -64,6 +64,42 @@ class SnapshotTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.fixture = Fixture(Path(self.temp.name))
 
+    def live_status(self, **values):
+        status = dict(ticket_id='a'*64, phase='SEARCHING', sample_monotonic_ns=str(time.monotonic_ns()))
+        status.update(values)
+        (self.fixture.folder/'engine-status.json').write_text(json.dumps(status), encoding='utf-8')
+
+    def test_live_finds_and_point_reach_the_frame_before_the_index(self):
+        """Finds held by the engine show in Recent, Best and the animation input at once."""
+        start = 150_000_000_000_000_000_000
+        known = str(start+1000+99*1200)
+        self.live_status(positions='250000', live_finds=[
+            [str(start+210001), str(start+210001+2000)],   # new, best gap of the ticket
+            [str(start+220001), str(start+220001+900)],    # new, newest
+            [known, str(int(known)+1198)],                 # already in the index
+            [str(start+260001), str(start+260001+5000)],   # past the accepted point
+            ['x', '1'], [str(start+1), str(start)]])       # malformed
+        frame = stream.ticket_frame(self.fixture.folder, 7, 42)
+        self.assertEqual((frame['positions'], frame['current']), ('250000', str(start+250000)))
+        recent = frame['scopes']['ticket']['recent']
+        self.assertEqual([row['lower_prime'] for row in recent[:3]], [str(start+220001), str(start+210001), known])
+        self.assertEqual(len(recent), 30)
+        best = frame['scopes']['ticket']['best']
+        self.assertEqual((best[0]['lower_prime'], best[0]['gap']), (str(start+210001), 2000))
+        self.assertEqual(len(best), 100)
+        self.assertIs(frame['record_pairs'], best)
+        self.assertNotIn(str(start+260001), {row['lower_prime'] for row in recent + best})
+        self.assertEqual(len({row['lower_prime'] for row in recent}), len(recent))
+
+    def test_live_finds_of_another_ticket_or_an_older_point_are_ignored(self):
+        start = 150_000_000_000_000_000_000
+        self.live_status(ticket_id='b'*64, positions='250000', live_finds=[[str(start+210001), str(start+212001)]])
+        frame = stream.ticket_frame(self.fixture.folder, 7, 42)
+        self.assertEqual(frame['positions'], '200000')
+        self.assertNotIn(str(start+210001), {row['lower_prime'] for row in frame['scopes']['ticket']['recent']})
+        self.live_status(positions='150000')
+        self.assertEqual(stream.ticket_frame(self.fixture.folder, 7, 42)['positions'], '200000')
+
     def test_selected_fields_equal_complete_atomic_snapshot(self):
         full = read_metadata_snapshot(self.fixture.path)
         self.assertEqual(read_presentation_snapshot(self.fixture.path),
