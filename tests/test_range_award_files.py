@@ -248,6 +248,15 @@ class RangeAwardFileTests(unittest.TestCase):
             self.assertEqual(int(Decimal(files.scientific(start))), start)
         self.assertEqual(files.scientific(files.RANGE_SIZE), "2.5e14")
 
+    def test_tagged_payload_reads_every_push_and_refuses_other_opcodes(self):
+        tag = b"PGN-GOLD-ROSETTE-CLAIMS-1"
+        for payload in (b"", b"\xab" * 75, b"\xcd" * 76, b"\xef" * 300, b"\x5a" * 70000):
+            self.assertEqual(files.tagged([(0, b"\x6a" + push(tag) + push(payload))], tag), payload)
+        self.assertIsNone(files.tagged([(0, b"\x6a" + push(b"OTHER") + push(b"\xab"))], tag))
+        for damaged in (b"\x4f", b"\x51\xab", b"\xff", b"\x4c", b"\x05\xab", push(b"\xab") + b"\xcd"):
+            with self.subTest(damaged.hex()), self.assertRaises(ValueError):
+                files.tagged([(0, b"\x6a" + push(tag) + damaged)], tag)
+
 
 if __name__ == "__main__":
     unittest.main()

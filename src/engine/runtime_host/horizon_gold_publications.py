@@ -37,6 +37,12 @@ class Reader:
         if self.take(len(expected)) != expected: raise ValueError('Foreign Gold proof identity')
     def end(self):
         if self.at != len(self.data): raise ValueError('Trailing Gold identity bytes')
+    def pushed(self):
+        """Read one script data push (OP_0..75, OP_PUSHDATA1, 2 or 4); any other opcode is refused."""
+        op = self.take(1)[0]
+        if op > 78: raise ValueError('Gold script data push expected')
+        size = op if op <= 75 else int.from_bytes(self.take({76: 1, 77: 2, 78: 4}[op]), 'little')
+        return self.take(size)
 
 
 def discovery(script, binding, computed):
@@ -48,10 +54,7 @@ def discovery(script, binding, computed):
         raise ValueError('Canonical Gold script required')
     reader = Reader(raw[1:]); fields = []
     for _ in range(2):
-        op = reader.take(1)[0]
-        size = op if op <= 75 else int.from_bytes(reader.take({76: 1, 77: 2, 78: 4}.get(op, 0)), 'little')
-        value = reader.take(size)
-        fields.append(value)
+        fields.append(reader.pushed())
     reader.end()
     if raw != b'\x6a'+push(fields[0])+push(fields[1]) or fields[0] != b'PGNPROOF-UNAPPROVED-1':
         raise ValueError('Foreign or noncanonical Gold envelope')
