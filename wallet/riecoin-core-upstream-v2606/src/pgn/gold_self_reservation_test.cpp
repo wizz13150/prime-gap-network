@@ -18,6 +18,7 @@
 #include <cstring>
 #include <iostream>
 #include <set>
+#include <vector>
 #include <stdexcept>
 
 extern const TranslateFn G_TRANSLATION_FUN=[](const char* text){return std::string(text);};
@@ -370,6 +371,52 @@ static void OwnerCache()
     Need(cache.Size() == GoldWorkOwnerCache::Capacity && !cache.Find(block), "Bounded: the oldest blocks leave first");
 }
 
+// C7: the counted window gives exactly the walked window on every closed set a chain can build:
+// each claim is a range the window admitted at that moment.
+static void CountedWindow()
+{
+    for (const uint64_t first : {uint64_t{0}, uint64_t{7}, uint64_t{1} << 40}) {
+        for (const uint32_t width : {1u, 3u, 8u, 40u}) {
+            uint64_t state = 0x9e3779b97f4a7c15ULL ^ first ^ width;
+            std::set<uint64_t> closed;
+            const auto is_closed = [&](uint64_t range) { return closed.contains(range); };
+            for (int claims = 0; claims < 120; ++claims) {
+                for (uint64_t range = first; range < first + closed.size() + width + 5; ++range) {
+                    Need(GoldRangeInSelfWindow(first, range, width, is_closed) ==
+                         GoldRangeInCountedSelfWindow(first, range, width, closed.size(), is_closed(range)),
+                         "Counted window differs from the walked window");
+                }
+                Need(!GoldRangeInCountedSelfWindow(first, first - 1, width, closed.size(), false) || first == 0,
+                     "Below the first range");
+                // The next claim: any range the window admits now (a pseudo-random one).
+                std::vector<uint64_t> admitted;
+                for (uint64_t range = first; admitted.size() < width; ++range) {
+                    if (!is_closed(range)) admitted.push_back(range);
+                }
+                state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+                closed.insert(admitted[(state >> 33) % admitted.size()]);
+            }
+        }
+    }
+    Need(!GoldRangeInCountedSelfWindow(0, 5, 0, 0, false), "Empty window");
+    Need(!GoldRangeInCountedSelfWindow(0, std::numeric_limits<uint64_t>::max(), 3,
+                                       std::numeric_limits<uint64_t>::max(), false), "Count overflow admits nothing");
+    for (const uint64_t count : {uint64_t{0}, uint64_t{1}, uint64_t{399}, std::numeric_limits<uint64_t>::max()}) {
+        const auto encoded = EncodeGoldSelfClosedCount(count);
+        Need(!encoded.IsNull() && DecodeGoldSelfClosedCount(encoded) == count, "Closed count round trip");
+    }
+    Need(!DecodeGoldSelfClosedCount(uint256{}), "A null value is no count");
+    uint256 dirty = EncodeGoldSelfClosedCount(3);
+    dirty.begin()[20] = 1;
+    Need(!DecodeGoldSelfClosedCount(dirty), "Only the canonical encoding is a count");
+    uint256 chain;
+    chain.begin()[0] = 1;
+    uint256 other = chain;
+    other.begin()[1] = 2;
+    Need(GoldSelfClosedCountKey(chain, chain) != GoldSelfClosedCountKey(chain, other) &&
+         GoldSelfClosedCountKey(chain, other) != GoldSelfClosedCountKey(other, other), "One count per chain and block");
+}
+
 int main()
 {
     ECC_Context ecc;
@@ -377,6 +424,7 @@ int main()
         RuleTable();
         SelfReservation();
         Window();
+        CountedWindow();
         OpenAudits();
         DrawRules();
         LeaseWire();

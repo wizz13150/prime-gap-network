@@ -1101,6 +1101,11 @@ RPCMethod getpgngoldauditdraw()
   {RPCResult::Type::STR_HEX,"request_id","Claimed request"},
   {RPCResult::Type::STR_HEX,"report_id","Claimed report identity"},
   {RPCResult::Type::STR_HEX,"owner","Gold owner, never drawn"},
+  {RPCResult::Type::STR,"start",true,"First integer of the claimed range, from this node's range policy"},
+  {RPCResult::Type::STR,"end",true,"End of the claimed range (exclusive)"},
+  {RPCResult::Type::STR,"target_numerator",true,"Merit target numerator of the audited counts"},
+  {RPCResult::Type::STR,"target_denominator",true,"Merit target denominator of the audited counts"},
+  {RPCResult::Type::BOOL,"audited","A receipt for this range is already in a block"},
   {RPCResult::Type::STR_HEX,"beacon",true,"Block after the claim: the audit anchor"},
   {RPCResult::Type::STR_HEX,"seed",true,"Sample seed of every receipt anchored at the beacon"},
   {RPCResult::Type::BOOL,"bootstrap","Fewer than the bootstrap count of distinct non-miner authors"},
@@ -1139,6 +1144,26 @@ RPCMethod getpgngoldauditdraw()
   result.pushKV("request_id",open->claim.request.GetHex());
   result.pushKV("report_id",report.GetHex());
   result.pushKV("owner",HexStr(open->claim.owner));
+  // What a drawn auditor recomputes, read from this node's own policies, never from the miner:
+  // the claimed range's integers and the merit target of its counts.
+  const auto ranges=ReadChainRangePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy);
+  const auto science=ReadChainSciencePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy,
+      &budget.schedule,&budget.signature,ReplayCacheStorage::MemoryOnly);
+  if(ranges.policy&&science.policy){
+    const auto& pool=ranges.policy->Definition();
+    const Integer start=pool.origin+pool.width*range;
+    Integer end=start+pool.width;
+    if(pool.limit&&end>*pool.limit)end=*pool.limit;
+    if(end>start){
+      result.pushKV("start",start.convert_to<std::string>());
+      result.pushKV("end",end.convert_to<std::string>());
+      const auto& evidence=science.policy->Definition().evidence;
+      result.pushKV("target_numerator",evidence.target_numerator.convert_to<std::string>());
+      result.pushKV("target_denominator",evidence.target_denominator.convert_to<std::string>());
+    }
+  }
+  // Once a receipt for this range is in a block, its audit is over: nobody answers or carries it again.
+  result.pushKV("audited",view.GetPgnFact(EarlyGoldAuditRangeKey(chain,range)).has_value());
   result.pushKV("bootstrap",open->draw.bootstrap);
   result.pushKV("entries",uint64_t{open->draw.ranked.size()});
   if (beacon) {

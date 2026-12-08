@@ -429,6 +429,19 @@ FactHistoryStep PrepareNativeBlockScienceForward(const CCoinsView& view,const CB
             if (prior) throw std::logic_error("Gold physical range already used");
             forward.forward.changes.push_back({claim,{},FactClaim{candidate.m_source,proposed.GetBlockHash()}});
         }
+        if (GoldChainRulesFor(chain).SelfReservation()) {
+            // C7: each Gold block of an issuer-free chain records the ranges its branch has closed,
+            // so the next claim checks its window in O(1). Without the parent's count (a successor
+            // plan, or a parent that recorded none) nothing is written and claims walk the window.
+            if (const auto closed = compact_gold_audit::GoldSelfClosedCountAt(view, chain, parent)) {
+                const auto key = compact_gold_audit::GoldSelfClosedCountKey(chain, proposed.GetBlockHash());
+                if (view.GetPgnFact(key)) throw std::logic_error("Duplicate Gold self-window count");
+                const uint64_t next = *closed + (reservation.AuditedGoldOpening() ? 0 : 1);
+                if (next < *closed) throw std::logic_error("Gold self-window count overflow");
+                forward.forward.changes.push_back({key, {}, FactClaim{
+                    compact_gold_audit::EncodeGoldSelfClosedCount(next), proposed.GetBlockHash()}});
+            }
+        }
         std::sort(forward.forward.changes.begin(),forward.forward.changes.end(),
             [](const auto& left,const auto& right){ return left.fact<right.fact; });
         if (!AppendGoldRosetteFacts(forward,candidate.m_rosette_claims,

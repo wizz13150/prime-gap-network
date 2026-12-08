@@ -155,6 +155,34 @@ inline bool GoldRangeClosedOnBranch(const CCoinsView& view, const uint256& chain
         view.GetPgnFact(EarlyGoldAuditRangeKey(chain, range)).has_value();
 }
 
+// C7: ranges closed on the branch up to `parent`, when the counted window applies there:
+// the fact of `parent` exists and the plan active after it is still the genesis plan
+// (a successor plan starts its ranges elsewhere, and its window is read range by range).
+inline std::optional<uint64_t> GoldSelfClosedCountAt(const CCoinsView& view, const uint256& chain,
+    const CBlockIndex& parent)
+{
+    if (!parent.phashBlock) return {};
+    if (parent.nHeight == 0) return parent.GetBlockHash() == chain ? std::optional<uint64_t>{0} : std::nullopt;
+    const auto& hash = parent.GetBlockHash();
+    const auto plan = view.GetPgnFact(GoldPlanFactKey(chain, hash));
+    const auto state = plan && plan->block == hash ? DecodeGoldPlanState(plan->work, parent.nHeight) : std::nullopt;
+    if (!state || state->plan_height != 0) return {};
+    const auto closed = view.GetPgnFact(GoldSelfClosedCountKey(chain, hash));
+    if (!closed || closed->block != hash) return {};
+    return DecodeGoldSelfClosedCount(closed->work);
+}
+
+// The window of an issuer-free claim at `parent`: O(1) with the count (C7), else range by range.
+// Both give the same answer; the count only removes the walk over the closed ranges.
+inline bool GoldSelfWindowAdmits(const CCoinsView& view, const uint256& chain, const CBlockIndex& parent,
+    uint64_t first, uint32_t width, uint64_t range)
+{
+    const auto is_closed = [&](uint64_t value) { return GoldRangeClosedOnBranch(view, chain, value); };
+    if (const auto closed = GoldSelfClosedCountAt(view, chain, parent))
+        return GoldRangeInCountedSelfWindow(first, range, width, *closed, is_closed(range));
+    return GoldRangeInSelfWindow(first, range, width, is_closed);
+}
+
 inline bool VerifyGoldClaim(const GoldClaim& claim, const CCoinsView& view, const CBlockIndex& parent,
     const audit_opening_candidate::VerifiedTicketLanes& plan, const ChainRangePolicy& policy,
     const Hash& report_batch_root, const GoldLeasePolicy* leases, ScriptWorkBudget budget)
@@ -164,9 +192,8 @@ inline bool VerifyGoldClaim(const GoldClaim& claim, const CCoinsView& view, cons
         plan.RequestIdentity(claim.range) != claim.request ||
         view.GetPgnFact(GoldPhysicalClaimKey(policy.Chain(),claim.range))) return false;
     if (const auto rules = GoldChainRulesFor(policy.Chain()); rules.SelfReservation() &&
-        !GoldRangeInSelfWindow(plan.FirstOrdinaryRange(), claim.range, rules.self_window, [&](uint64_t range) {
-            return GoldRangeClosedOnBranch(view, policy.Chain(), range);
-        })) return false;
+        !GoldSelfWindowAdmits(view, policy.Chain(), parent, plan.FirstOrdinaryRange(), rules.self_window,
+                              claim.range)) return false;
     if (!VerifyAssignedGoldClaim(claim,plan,leases,budget)) return false;
     const ReportScope scope{ToHash(policy.Chain()),ToHash(claim.request)};
     return VerifyReportCommitment(claim.proof,scope,report_batch_root,parent.GetBlockHash(),claim.owner,budget);

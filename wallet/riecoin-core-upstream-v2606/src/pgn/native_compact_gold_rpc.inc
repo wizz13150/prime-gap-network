@@ -92,6 +92,8 @@ RPCMethod getpgngoldticketplan()
                 result.pushKV("ticket_rule","self_reservation");
                 result.pushKV("self_window",uint64_t(rules.self_window));
                 result.pushKV("self_reservation_identity",GoldSelfReservationIdentity(chain).GetHex());
+                // C7: the count block validation uses for an O(1) window, when it applies at this tip.
+                if (const auto closed=GoldSelfClosedCountAt(view,chain,tip)) result.pushKV("self_closed_count",*closed);
                 if (wants_window) {
                     // The same set GoldRangeInSelfWindow accepts: the lowest free ranges, in order.
                     UniValue window{UniValue::VARR};
