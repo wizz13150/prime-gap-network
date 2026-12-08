@@ -126,7 +126,7 @@ public:
   setObjectName("pgn-card-gap-flow");setStyleSheet("background:transparent;border:0;");setAutoFillBackground(false);
   setAttribute(Qt::WA_TransparentForMouseEvents);setAttribute(Qt::WA_NoSystemBackground);setAttribute(Qt::WA_TranslucentBackground);
   for (const auto& color : {QColor("#bde9e4"),QColor("#62cfff"),QColor("#69cf8b"),QColor("#ff6474"),QColor("#cd7f32"),QColor("#c0c0c0"),QColor("#ffd700")})
-   glows_.insert(color.rgb(),glow(color));
+   halo(color);
   show();raise();
  }
  void synchronize() {
@@ -161,9 +161,11 @@ protected:
    return QPointF(center.x(),std::min(box.top()-18.,offset.y()+3.));
   };
   const auto particle=[&](QPointF at,QColor color,double opacity,double radius) {
+   const auto& light=halo(color);
    painter.save();painter.setOpacity(std::clamp(opacity,0.,1.));
-   painter.drawImage(QRectF(at.x()-radius*4,at.y()-radius*4,radius*8,radius*8),glows_.value(color.rgb()));
+   painter.drawImage(QRectF(at.x()-radius*4,at.y()-radius*4,radius*8,radius*8),light);
    painter.setPen(Qt::NoPen);painter.setBrush(color);painter.drawEllipse(at,radius,radius);painter.restore();
+   return !light.isNull();
   };
   const QColor incoming=rail_->flow_.audit()?QColor("#62cfff"):QColor("#bde9e4");
   const auto incomingFlow=[&](const QString& producer,double activity,bool audit){
@@ -324,7 +326,9 @@ protected:
     const double t=(ageMs-timing.inboundMs)/timing.reactionMs,pulse=std::sin(t*3.14159265);
     if (pulse>reaction) {reaction=pulse;resonance=blend(initialColor,color,ease(t));measured=&event;}
     const double angle=t*(6+event.seed*5)+event.seed*13;
-    particle(center+QPointF(std::cos(angle)*(10-7*t),std::sin(angle)*(6-4*t)),blend(initialColor,color,ease(t)),1.,std::lerp(2.5,coinRadius(event.tier),ease(t)));
+    // The colour is a blend while the gap is measured; it keeps its halo.
+    ++reactionParticles_;
+    if(particle(center+QPointF(std::cos(angle)*(10-7*t),std::sin(angle)*(6-4*t)),blend(initialColor,color,ease(t)),1.,std::lerp(2.5,coinRadius(event.tier),ease(t))))++reactionHalos_;
    } else {
     const double transit=(ageMs-timing.reactionEndMs())/timing.outboundMs;
     const int slot=labels.indexOf(&event);
@@ -391,11 +395,25 @@ protected:
   painter.drawText(QRectF(center.x()-separation-8,center.y()-20,16,12),Qt::AlignCenter,"p");
   painter.drawText(QRectF(center.x()+separation-8,center.y()-20,16,12),Qt::AlignCenter,"q");
   painter.drawText(QRectF(center.x()-35,center.y()+4,70,12),Qt::AlignCenter,measured?QString("Δ %1").arg(measured->gap):rail_->flow_.audit()?QString("AUDIT"):QString("Δ / ln p"));
+  rail_->setProperty("pgn_ticket_flow_reaction_particles",reactionParticles_);rail_->setProperty("pgn_ticket_flow_reaction_halos",reactionHalos_);
   const auto elapsed=cost.nsecsElapsed();rail_->setProperty("pgn_ticket_animation_paint_ns",elapsed);
   rail_->setProperty("pgn_ticket_animation_paint_max_ns",std::max(rail_->property("pgn_ticket_animation_paint_max_ns").toLongLong(),elapsed));
  }
 private:
+ // Halos are made on demand, one image per close shade. A particle changing
+ // colour inside the lens is a blend that no fixed list of colours can hold:
+ // looked up by exact colour, it was drawn with an empty image.
+ const QImage& halo(const QColor& color){
+  const QRgb shade=color.rgb()|0x00070707;
+  auto found=glows_.constFind(shade);
+  if(found==glows_.cend()){
+   if(glows_.size()>=192)glows_.clear();
+   found=glows_.insert(shade,glow(QColor::fromRgb(shade)));
+  }
+  return *found;
+ }
  QPointer<MiningTicketProgress> rail_;QVector<Port> ports_;QHash<QRgb,QImage> glows_;
+ qulonglong reactionParticles_{},reactionHalos_{};
 };
 MiningTicketProgress::MiningTicketProgress(QWidget* parent):QWidget(parent){
  setObjectName("pgn-ticket-progress-rail");setFixedHeight(PrimaryWorkHeight);setMouseTracking(true);clock_.start();timer_.setInterval(33);

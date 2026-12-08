@@ -1,7 +1,11 @@
-// Ticket rail presentation: one hero percentage, a state pill, background
+// Ticket rail presentation and live scene: hero percentage, state pill, background
 // durations and a readable track. Real widget, offscreen; no GPU, Core or network.
 #include "ui/mining_ticket_progress.h"
 #include <QApplication>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QTimer>
+#include <QVBoxLayout>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -107,11 +111,45 @@ void problemKeepsItsSentence(){
  require(shown.value("problem").toBool()&&!shown.value("status").toString().isEmpty()&&shown.value("remaining").toString().isEmpty(),
          "A problem lost its named sentence or kept a duration");
 }
+// The live scene: device cards above, the rail below, the flow overlay across both.
+struct Scene {
+ QWidget parent;QWidget* canvas{};MiningTicketProgress* rail{};
+ Scene(){
+  auto* layout=new QVBoxLayout(&parent);canvas=new QWidget;canvas->setFixedHeight(120);
+  canvas->setProperty("pgn_managed_source_device","gpu");
+  canvas->setProperty("pgn_card_layout",QJsonArray{QJsonObject{{"id","gpu"},{"visible",true},{"rect",QJsonArray{10,4,240,110}}}});
+  rail=new MiningTicketProgress;layout->addWidget(canvas);layout->addWidget(rail);layout->addStretch();
+  rail->bindSourceCanvas(canvas);parent.resize(1100,400);parent.show();QApplication::processEvents();
+ }
+ void paint(){QImage image(parent.size(),QImage::Format_ARGB32_Premultiplied);image.fill(QColor("#03151b"));parent.render(&image);}
+ void run(int milliseconds){
+  QElapsedTimer clock;clock.start();
+  while(clock.elapsed()<milliseconds){paint();QEventLoop loop;QTimer::singleShot(10,&loop,&QEventLoop::quit);loop.exec();}
+  paint();
+ }
+};
+QJsonObject found(int n,double merit){
+ return {{"lower_prime",QString::number(19983382423573504ULL)+QString::number(10000+n)},{"gap",1000+n*2},{"merit",QString::number(merit,'g',16)}};
+}
+void lensKeepsHalos(){
+ Scene scene;
+ scene.rail->present(searchFrame());
+ auto frame=searchFrame();frame.insert("record_pairs",QJsonArray{found(1,30.),found(2,27.)});
+ scene.rail->present(frame);
+ // A notable gap changes colour inside the lens. Paint every frame of that passage.
+ scene.run(700);
+ const auto particles=scene.rail->property("pgn_ticket_flow_reaction_particles").toULongLong();
+ const auto halos=scene.rail->property("pgn_ticket_flow_reaction_halos").toULongLong();
+ require(scene.rail->property("pgn_ticket_flow_received").toULongLong()==2,"Fixture gaps did not enter the flow");
+ require(particles>0,"Fixture never painted a gap inside the lens");
+ require(halos==particles,"A gap lost its halo while the lens measured it");
+}
 }
 int main(int argc,char** argv){
  QApplication app(argc,argv);
  try{
   heroRow();plainTask();problemKeepsItsSentence();
+  lensKeepsHalos();
  }catch(const std::exception& error){std::cerr<<"FAIL mining rail scene after "<<checks<<" checks: "<<error.what()<<"\n";return 1;}
  std::cout<<"PASS mining rail scene: "<<checks<<" checks\n";return 0;
 }
