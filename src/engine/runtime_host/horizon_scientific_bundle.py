@@ -121,10 +121,25 @@ def _processor():
     return 4 if 4 in available else available[0]
 
 
+_UNPROTECTED_SAID=set()
+
+
+def _warn_unprotected(bundle):
+    key=str(bundle)
+    if key in _UNPROTECTED_SAID:return
+    _UNPROTECTED_SAID.add(key)
+    import sys
+    print('PGN engine notice: pseudoprime protection is absent (no '+DESCRIPTOR+' in this engine bundle). '
+          'Results stay verified; a rare gap could be missed.',file=sys.stderr,flush=True)
+
+
 def create_engine(bundle,state_root,gpu_uuid,architecture,observer,*,required=False,stopping=None):
     from horizon_engine_host import EngineService
     specification=load(bundle,architecture,required=required)
     if specification is None:
+        # Task PS: without the scoped source, no pseudoprime list is removed from the sieve. A
+        # pseudoprime inside a gap could hide that gap (never publish a false one). Say so once.
+        _warn_unprotected(bundle)
         return EngineService(bundle,state_root,gpu_uuid,architecture,observer=observer)
     from pgn_prime_proof import PrimeProof
     from horizon_preparation_provider import PreparationProvider

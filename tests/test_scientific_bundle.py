@@ -98,5 +98,15 @@ class ScientificBundleTests(unittest.TestCase):
             self.assertIs(resolver.call_args.kwargs['prefetch'],True)
             self.assertEqual(provider.call_args.args[1],self.producer)
 
+    def test_missing_descriptor_says_once_that_the_protection_is_absent(self):
+        import io
+        (self.root/bundle.DESCRIPTOR).unlink()
+        bundle._UNPROTECTED_SAID.discard(str(self.root))
+        with patch('horizon_engine_host.EngineService')as service,patch('sys.stderr',new_callable=io.StringIO)as err:
+            for _ in range(3):
+                self.assertIs(bundle.create_engine(self.root,self.root/'state','GPU-fixture',86,lambda _:None),service.return_value)
+            self.assertNotIn('complement',service.call_args.kwargs)
+        self.assertEqual(err.getvalue().count('pseudoprime protection is absent'),1)
+
 
 if __name__=='__main__':unittest.main()
