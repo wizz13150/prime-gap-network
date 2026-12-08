@@ -45,6 +45,10 @@ GET_OPERATIONS = {"/v1/status": "status", "/v1/ticket-atlas": "ticket_atlas",
                   "/v1/network-metrics": "network_metrics", "/v1/audit-backlog": "audit_backlog",
                   "/v1/work-peers": "work_peers"}
 ROUTES = {**dict.fromkeys(GET_OPERATIONS, "GET"), **dict.fromkeys(POST_OPERATIONS, "POST")}
+# When the application owns the work, its local miner takes and answers audits through
+# these gateway methods instead (gold_gateway_server.owned_compact_audit_take/_reply).
+OWNED_POST_OPERATIONS = {"/v1/compact-audit-take": "owned_compact_audit_take",
+                         "/v1/compact-audit-reply": "owned_compact_audit_reply"}
 
 
 def _distinct_object(pairs):
@@ -236,8 +240,8 @@ class _Handler(BaseHTTPRequestHandler):
             return
         operation = getattr(self.server.gateway, POST_OPERATIONS[path], None)
         if (self.client_address[0] == "127.0.0.1" and getattr(self.server.gateway, "application_owned_work", False)
-                and path in ("/v1/compact-audit-take", "/v1/compact-audit-reply")):
-            operation = getattr(self.server.gateway, "owned_" + POST_OPERATIONS[path], operation)
+                and path in OWNED_POST_OPERATIONS):
+            operation = getattr(self.server.gateway, OWNED_POST_OPERATIONS[path], operation)
         if operation is None:
             self._error(HTTPStatus.NOT_FOUND, "capability_unavailable")
             return

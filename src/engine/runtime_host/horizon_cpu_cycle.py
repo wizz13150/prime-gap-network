@@ -8,76 +8,12 @@ from pathlib import Path
 import copy
 import hashlib
 import json
-import os
-import queue
-import subprocess
 import threading
-import time
 from pgn_session import atomic_bytes
 from horizon_work_cycle import WorkCycleJournal
 
 def digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':')).encode()).hexdigest()
-
-class CpuCycleClient:
-    """One owned resident service; controls are serialized and replies bounded."""
-    def __init__(self, command, *, timeout=60):
-        self.timeout=timeout; self.lock=threading.RLock(); self.events=queue.Queue(maxsize=64)
-        self.sequence=0; self.generation=0; self.closed=False
-        self.process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-            text=True,bufsize=1,creationflags=(0x08000000|0x00004000)if os.name=='nt'else 0)
-        def reader():
-            try:
-                while True:
-                    line=self.process.stdout.readline(32769)
-                    if not line: raise RuntimeError('Owned CPU service disconnected')
-                    if len(line.encode())>32768 or not line.endswith('\n'):raise ValueError('CPU reply exceeds32KiB')
-                    self.events.put(json.loads(line))
-            except BaseException as error:self.events.put(error)
-        self.reader=threading.Thread(target=reader,name='cpu-cycle-replies',daemon=True);self.reader.start()
-        ready=self._read()
-        if ready.get('event')!='ready' or ready.get('schema')!='PGN_CPU_JSONLINES_V1':
-            self.close(force=True);raise ValueError('Owned CPU service did not become ready')
-
-    def _read(self):
-        try:value=self.events.get(timeout=self.timeout)
-        except queue.Empty:raise TimeoutError('CPU boundary acknowledgement timed out')
-        if isinstance(value,BaseException):raise value
-        return value
-
-    def call(self, action, **fields):
-        with self.lock:
-            if self.closed:raise RuntimeError('CPU executor closed')
-            self.sequence+=1; request=dict(id=self.sequence,action=action,**fields)
-            data=json.dumps(request,separators=(',',':'))+'\n'
-            if len(data.encode())>32768:raise ValueError('CPU request exceeds32KiB')
-            self.process.stdin.write(data);self.process.stdin.flush()
-            while True:
-                value=self._read()
-                if value.get('id')!=self.sequence:
-                    if value.get('event')=='worker_error':raise RuntimeError(value.get('message','CPU worker failed'))
-                    raise ValueError('CPU reply identity changed')
-                if value.get('ok')is not True:raise ValueError(value.get('error',{}).get('message','CPU request refused'))
-                return value
-
-    def configure(self, enabled, threads, affinity):
-        self.generation+=1
-        return self.call('configure',enabled=enabled,threads=threads,affinity=affinity,generation=self.generation)
-
-    def pause(self):
-        self.generation+=1
-        return self.call('pause',generation=self.generation)
-
-    def close(self, force=False):
-        if self.closed:return
-        try:
-            if not force:self.call('close',drain=True)
-        finally:
-            self.closed=True
-            self.process.stdin.close()
-            try:self.process.wait(timeout=5)
-            except subprocess.TimeoutExpired:self.process.terminate();self.process.wait(timeout=5)
-            self.process.stdout.close()
 
 def cycle_request(ticket, context, cycle):
     """Validate a grant against the same journal used by MiningFlow admission."""

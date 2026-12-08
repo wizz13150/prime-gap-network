@@ -53,9 +53,6 @@ class ComplementFeed:
     extension_checks:tuple
 
     @property
-    def primary_factor_cutoff_required(self):return 10000000
-
-    @property
     def complete_psp_coverage(self):return False
 
 

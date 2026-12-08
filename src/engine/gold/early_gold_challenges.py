@@ -264,13 +264,6 @@ class ChallengeStore:
         replicate(nonce, attestation)
         return nonce
 
-    def open_replica(self, scope, report):
-        with closing(sqlite3.connect(self.database)) as db:
-            nonce, accepted, _ = self._record(db, scope)
-        if accepted != report:
-            raise ValueError("Replica has no acknowledgement for this report")
-        return nonce
-
     def receipt_context(self, scope, report):
         with closing(sqlite3.connect(self.database)) as db:
             nonce, accepted, pledge = self._record(db, scope)
