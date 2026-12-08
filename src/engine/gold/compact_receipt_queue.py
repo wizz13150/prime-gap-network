@@ -7,7 +7,7 @@ import sqlite3
 from genesis_audit_queue import settled_audit_requests
 from gold_audit_proof import (MAX_GOLD_SCRIPT_BYTES, publication_receipt_budget, receipt_batch,
                               receipt_batch_bytes)
-from light_gateway import CoreObservationError, HeadChanged, InvalidScope, _hash, _wire
+from light_gateway import BlockUnknown, CoreObservationError, HeadChanged, InvalidScope, _hash, _wire
 
 
 class CompactReceiptQueue:
@@ -72,20 +72,12 @@ class CompactReceiptQueue:
                 raise CoreObservationError("Active compact receipt storage unavailable") from error
         return {"schema":"PGN_LIGHT_COMPACT_RECEIPTS_V1",**head,"staged":[request for request,_ in entries]}
 
-    def _header(self,block):
-        """The header of block, or None when this Core never held it (-5)."""
-        try:
-            return self.gateway.rpc.call("getblockheader",[block])
-        except Exception as exc:
-            if getattr(exc,"code",None) == -5:
-                return None
-            raise CoreObservationError("Core read getblockheader failed") from None
-
     def _from_disconnected(self,head,old):
         recovered = {}
         while old and old != head:
-            header = self._header(old)
-            if header is None:
+            try:
+                header = self.gateway._call("getblockheader",[old])
+            except BlockUnknown:
                 # The remembered head belongs to a chain this Core never held, as after a
                 # chain rebuild: it carries no receipt to take back. Raising here refused
                 # every collection, and with it every Gold block (WIZZ, 8 Dec, 8 hours).

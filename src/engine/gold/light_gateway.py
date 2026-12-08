@@ -35,6 +35,10 @@ class CoreObservationError(RuntimeError):
     """Core could not supply a supported, coherent observation."""
 
 
+class BlockUnknown(CoreObservationError):
+    """Core never held the block asked for (getblockheader -5), as one of a chain since rebuilt."""
+
+
 class HeadChanged(CoreObservationError):
     """The request must be retried against an explicitly refreshed head."""
 
@@ -219,6 +223,8 @@ class LightGateway:
                     and args and len(args) > 10 and args[10] is not None
                     and self._head()["head_hash"] != args[10]):
                 raise HeadChanged("Core moved while reading the Gold plan") from None
+            if method == "getblockheader" and getattr(exc, "code", None) == -5:
+                raise BlockUnknown(f"Core read {method} failed") from None
             # Avoid returning Core's raw errors, endpoints, or transport details to clients.
             suffix = " is unavailable" if getattr(exc, "code", None) == -32601 else " failed"
             raise CoreObservationError(f"Core read {method}{suffix}") from None

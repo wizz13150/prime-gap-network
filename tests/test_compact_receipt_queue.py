@@ -21,7 +21,7 @@ sys.path[:0] = [str(SOURCE), str(SOURCE.parents[1] / "protocol"), str(SOURCE.par
 
 from compact_receipt_queue import CompactReceiptQueue  # noqa: E402
 from gold_audit_proof import MAX_GOLD_SCRIPT_BYTES, receipt_batch, receipt_batch_bytes  # noqa: E402
-from light_gateway import CoreObservationError, HeadChanged, InvalidScope  # noqa: E402
+from light_gateway import BlockUnknown, CoreObservationError, HeadChanged, InvalidScope  # noqa: E402
 
 GENESIS = "ab" * 32
 ROOT, A1, A2, B1 = "c0" * 32, "a1" * 32, "a2" * 32, "b1" * 32
@@ -97,8 +97,14 @@ class FakeGateway:
         return {"head_hash": head, "height": 7}
 
     def _call(self, method, params):
+        # As LightGateway._call: Core's -5 for getblockheader becomes BlockUnknown, any other
+        # failure an observation error.
         self.core.calls.append((method, params))
         if method == "getblockheader":
+            if self.core.header_failure is not None:
+                raise CoreObservationError("Core read getblockheader failed")
+            if params[0] not in self.core.headers:
+                raise BlockUnknown("Core read getblockheader failed")
             return self.core.headers[params[0]]
         assert method == "getpgnauditstate"
         requests = params[3]
@@ -361,6 +367,17 @@ class NewTip(QueueCase):
         self.core.header_failure = CoreError("Work queue depth exceeded", -32603)
         with self.assertRaises(CoreObservationError):
             self.collect()
+
+    def test_the_gateway_names_only_minus_5_as_an_unknown_block(self):
+        from light_gateway import LightGateway
+        gateway = object.__new__(LightGateway)
+        gateway.rpc = self.core
+        with self.assertRaises(BlockUnknown):
+            gateway._call("getblockheader", ["de" * 32])
+        self.core.header_failure = CoreError("Work queue depth exceeded", -32603)
+        with self.assertRaises(CoreObservationError) as caught:
+            gateway._call("getblockheader", [A1])
+        self.assertNotIsInstance(caught.exception, BlockUnknown)
 
     def test_older_receipts_stay_ahead_of_newer_ones(self):
         old = self.add(5)
