@@ -79,6 +79,15 @@ private:
     QVector<social::PendingMessage> pendingMessages_; // sent from here, not yet shown by the node
     QString selfName_;
     QString currentChannel()const;
+    bool readingLatest()const;      // the conversation is on screen, at its latest message
+    void markRead(const QString& channel,qint64 ms);
+    void renderChannels(const social::Snapshot&);
+public:
+    // Messages waiting in channels other than the one being read.
+    int unreadTotal()const;
+    std::function<void(int)> unreadTotalChanged;
+private:
+    int unreadTotal_{};
     QString firstNewId_; // first message that arrived while the reader was in the history
     QString channel_;QVector<social::Channel> channelData_;std::optional<social::AccessSnapshot> access_;
     QPointer<QDialog> accessDialog_;

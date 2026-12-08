@@ -1,4 +1,5 @@
 #pragma once
+#include <QMap>
 #include <array>
 #include <QDateTime>
 #include <QJsonValue>
@@ -45,7 +46,8 @@ struct Identity {
     bool operator==(const Identity&) const = default;
 };
 // Read-only display data: no invented channel, member, presence or avatar fetch.
-struct Channel { QString id,name,description; };
+// unread: messages from others newer than the reader's mark for that channel.
+struct Channel { QString id,name,description;int unread{}; };
 struct Participant { QString id,name,presence;QStringList roleIds; };
 struct AccessRole { QString id,name;int position{};QStringList permissions;bool managed{}; };
 struct AccessMember { QString id,name;QStringList roleIds; };
@@ -129,7 +131,9 @@ inline std::optional<RecordedGapMerit> decodeRecordedGapMerit(const QJsonValue& 
     return validRecordedGapMerit(result,gap)?std::optional{result}:std::nullopt;
 }
 struct Miner { QString id, name; Counter acceptedGold, validatedAudits; Activity lastActivity;QString socialMemberId;Counter ticketsReported,ticketsValidated,validatedSearchPositions,lastActivityHeight;std::optional<PublicIdentity> publicIdentity;std::array<Counter,5> rosettes;std::array<QString,5> rosetteReasons;Counter largestRecordedGap;QString largestGapReason;std::optional<RecordedGapMerit> largestGapMerit;QString profileScript; };
-struct ReadRequest { Section section; Identity identity; Window window{Window::AllTime}; QString cursor; int limit{100};QString channel; };
+struct ReadRequest { Section section; Identity identity; Window window{Window::AllTime}; QString cursor; int limit{100};QString channel;
+    // Chat only: per channel, the time (ms) of the last message the reader saw.
+    QMap<QString,qint64> readMarks; };
 struct SendAvailability {bool allowed{};QString reason;};
 struct ConnectionSummary {QString networkLabel;int connectedPeers{};};
 struct SendRequest {Identity identity;QString channel,requestId,bbcode;};
@@ -216,7 +220,7 @@ inline QString validate(const Snapshot& v,const ReadRequest& r,QDateTime now=QDa
         if(v.chatSend&&v.chatSend->reason.size()>256)return "Invalid Chat send availability.";
         if(v.channel.size()>256||(!r.channel.isEmpty()&&v.channel!=r.channel))return "Chat channel does not match the request.";
         if(v.channels){if(v.channels->size()>64)return "Channel directory exceeds its display limit.";
-            QSet<QString> channelIds;for(const auto& c:*v.channels){if(c.id.isEmpty()||c.id.size()>256||channelIds.contains(c.id)||c.name.trimmed().isEmpty()||c.name.size()>80||c.description.size()>256)return "Invalid channel directory.";channelIds.insert(c.id);}
+            QSet<QString> channelIds;for(const auto& c:*v.channels){if(c.id.isEmpty()||c.id.size()>256||channelIds.contains(c.id)||c.name.trimmed().isEmpty()||c.name.size()>80||c.description.size()>256||c.unread<0||c.unread>100000)return "Invalid channel directory.";channelIds.insert(c.id);}
             if(!v.channel.isEmpty()&&!channelIds.contains(v.channel))return "Selected channel is absent from the directory.";}
         if(v.participants){if(v.participants->size()>200)return "Participant display limit exceeded.";
             QSet<QString> participantIds;for(const auto& p:*v.participants){if(p.id.isEmpty()||p.id.size()>256||participantIds.contains(p.id)||p.name.trimmed().isEmpty()||p.name.size()>160||p.presence.size()>40||p.roleIds.size()>32)return "Invalid participant directory.";for(const auto& role:p.roleIds)if(role.isEmpty()||role.size()>256)return "Invalid participant role reference.";participantIds.insert(p.id);}}

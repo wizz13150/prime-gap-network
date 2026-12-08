@@ -2,6 +2,9 @@
 // widget change for each refresh. Synthetic messages only.
 #include "ui/social_view.h"
 #include "ui/social_chat_list.h"
+#include "ui/social_channel_delegate.h"
+#include <QPlainTextEdit>
+#include <QLineEdit>
 #include "social/social_timeline.h"
 #include "qt_offscreen_fixture.h"
 #include <QApplication>
@@ -56,9 +59,10 @@ static void rows(){
      social::PendingMessage failed{"r4","global","Synthetic message 2 with a few words.",base.addSecs(100),social::Delivery::Failed,"No answer",{},{},0};
      social::PendingMessage sameWordsLater{"r5","global","Synthetic message 2 with a few words.",base.addSecs(5000),social::Delivery::Sending,{},{},{},0};
      social::PendingMessage others{"r6","global","Synthetic message 4 with a few words.",base,social::Delivery::Failed,{},{},{},0};
-     const auto left=social::unsettled({byId,unknown,lost,failed,sameWordsLater,others},in.entries,"a");
+     social::PendingMessage elsewhere{"r7","mining","Synthetic message 2 with a few words.",base.addSecs(100),social::Delivery::Sending,{},{},{},0};
+     const auto left=social::unsettled({byId,unknown,lost,failed,sameWordsLater,others,elsewhere},in.entries,"a","global");
      QStringList ids;for(const auto& p:left)ids<<p.requestId;
-     check(ids==QStringList{"r2","r5","r6"},"Waiting rows are settled wrongly: "+ids.join(','));}
+     check(ids==QStringList{"r2","r5","r6","r7"},"Waiting rows are settled wrongly: "+ids.join(','));}
     // Differences.
     in.pending.clear();const auto before=social::timeline(in);const auto old=keys(before);
     check(social::timelinePatch(old,before).empty(),"An unchanged refresh must change nothing");
@@ -154,12 +158,67 @@ static void view(const QString& path){
     check(visible==1&&!list->item(61)->isHidden(),"Search does not filter the conversation rows");
     search->clear();settle();visible=0;for(int row=0;row<list->count();++row)if(!list->item(row)->isHidden())++visible;check(visible==63,"Clearing the search did not restore the conversation");
 }
+// Channels: each has its own conversation, and shows what waits there.
+static void channels(const QString& path){
+    const social::Identity me{QString(64,'a'),"a"};
+    QMap<QString,QVector<social::Entry>> records;QVector<social::SendRequest> sent;int serial=100;
+    social::Services services;
+    services.read=[&](social::ReadRequest request,social::Services::Reply reply){
+        social::Snapshot s;s.identity=request.identity;s.section=request.section;s.window=request.window;s.authenticated=true;s.source="SYNTHETIC TEST FIXTURE";
+        s.observedUtc=QDateTime::currentDateTimeUtc();
+        if(request.section!=social::Section::Chat){reply({},"Synthetic fixture has no leaderboard.");return;}
+        s.channel=request.channel.isEmpty()?"global":request.channel;s.chatSend=social::SendAvailability{true,{}};s.chatHistoryGeneration=QString(64,'d');
+        QVector<social::Channel> directory{{"global","general","Everything"},{"mining","mining","Rigs"}};
+        for(auto& channel:directory)if(request.readMarks.contains(channel.id))for(const auto& e:records[channel.id])
+            if(e.authorId!="a"&&e.createdUtc.toMSecsSinceEpoch()>request.readMarks[channel.id])++channel.unread;
+        s.channels=directory;s.entries=records[s.channel];reply(s,{});
+    };
+    services.sendChat=[&](social::SendRequest request,auto){sent.append(request);};
+    const auto say=[&](const QString& channel,const QString& words){auto e=entry(++serial,"b",0,words);e.createdUtc=QDateTime::currentDateTimeUtc();records[channel].append(e);};
+    int announced=-1;
+    {
+        ui::SocialView social(path,services);social.unreadTotalChanged=[&](int total){announced=total;};
+        social.resize(1366,900);social.show();social.setIdentity(me);settle(80);
+        auto* rail=social.findChild<QListWidget*>("pgn-social-chat-channels");auto* list=social.findChild<QListWidget*>("pgn-social-list-0");
+        check(rail&&rail->count()==2&&rail->currentRow()==0,"The channel rail does not list the channels");
+        check(rail->item(1)->data(ui::ChannelNameRole).toString()=="mining"&&rail->item(1)->data(ui::ChannelUnreadRole).toInt()==0,"A channel never opened must start read");
+        auto* first=rail->item(0);settle(20);
+        say("mining","A new rig is hashing");say("mining","And a second one");social.refresh();settle();
+        check(rail->item(1)->data(ui::ChannelUnreadRole).toInt()==2&&social.unreadTotal()==2&&announced==2,"Messages in another channel are not counted as unread");
+        check(rail->item(0)==first,"A refresh recreated the channel rail");
+        // The badge is painted: accent pixels on the right of the row.
+        {QImage shot=rail->viewport()->grab().toImage();const QRect row=rail->visualItemRect(rail->item(1));int accent=0;
+         for(int y=row.top();y<row.bottom();++y)for(int x=row.center().x();x<row.right();++x){const QColor c=shot.pixelColor(x,y);if(c.green()>200&&c.red()<140&&c.blue()>150)++accent;}
+         check(accent>40,"The unread badge is not drawn on the channel");}
+        settle(20);say("global","Read as it arrives");social.refresh();settle();
+        check(rail->item(0)->data(ui::ChannelUnreadRole).toInt()==0&&social.unreadTotal()==2,"The channel being read must not count as unread");
+        rail->setCurrentRow(1);emit rail->itemClicked(rail->item(1));settle(80);
+        check(list->count()==2&&list->item(0)->text().contains("A new rig is hashing"),"Opening a channel did not show its own conversation");
+        social.refresh();settle();
+        check(rail->item(1)->data(ui::ChannelUnreadRole).toInt()==0&&social.unreadTotal()==0&&announced==0,"Reading a channel did not clear its unread count");
+        auto* body=social.findChild<QPlainTextEdit*>("pgn-social-draft-body-0");body->setPlainText("Nice rig");social.findChild<QPushButton*>("pgn-social-send-0")->click();
+        check(sent.size()==1&&sent[0].channel=="mining"&&list->count()==3,"A message is not sent in the channel being read");
+        settle(20);say("global","While you were in mining");social.refresh();settle();
+        check(rail->item(0)->data(ui::ChannelUnreadRole).toInt()==1&&social.unreadTotal()==1,"A message in the channel left behind is not counted");
+        rail->setCurrentRow(0);emit rail->itemClicked(rail->item(0));settle(80);
+        check(list->count()==2,"A message on its way followed the reader into another channel");
+        rail->setCurrentRow(1);emit rail->itemClicked(rail->item(1));settle(80);
+        check(list->count()==3&&ui::SocialMessageDelegate::row(list->model()->index(2,0)).delivery==social::Delivery::Sending,"Coming back to a channel lost the message on its way");
+        rail->setCurrentRow(0);emit rail->itemClicked(rail->item(0));settle(80);
+        settle(20);say("mining","Left for later");social.refresh();settle(650);
+        check(rail->item(1)->data(ui::ChannelUnreadRole).toInt()==1,"A message in the channel left behind is not counted again");
+    }
+    // What waits in a channel still waits after a restart: the marks are kept on this computer.
+    ui::SocialView again(path,services);again.resize(1366,900);again.show();again.setIdentity(me);settle(80);
+    auto* rail=again.findChild<QListWidget*>("pgn-social-chat-channels");
+    check(rail->count()==2&&rail->item(0)->data(ui::ChannelUnreadRole).toInt()==0&&rail->item(1)->data(ui::ChannelUnreadRole).toInt()==1,"A restart forgot what was read and what was not");
+}
 int main(int argc,char** argv){
     try{
         if(!test::prepareOffscreen())return 2;
         QApplication app(argc,argv);app.setFont(QFont("Segoe UI",10));
         QTemporaryDir temp;check(temp.isValid(),"No temporary directory");
-        rows();widget();view(temp.path()+"/drafts.json");
+        rows();widget();view(temp.path()+"/drafts.json");channels(temp.path()+"/channels/drafts.json");
         std::cout<<"social timeline: "<<checks<<" checks passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<"FAILED: "<<e.what()<<"\n";return 1;}
 }

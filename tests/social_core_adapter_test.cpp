@@ -109,7 +109,25 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir tem
   author.services().sendChat({writer.identity,"global","22222222-2222-4222-8222-222222222222","Hello from the other miner"},[&](SendResult r){if(r.outcome==SendOutcome::Posted)++sent;});assert(sent==1&&theirs.rows.size()==1);author.stop();
   Node mine;mine.rows=theirs.rows;CoreSocialService reader(context,mine.crypto(),mine.rpc(),temp.filePath("reader.json"));reader.start();
   assert(waitFor([&]{bool seen=false;reader.services().read({Section::Chat,context.identity},[&](Snapshot s,QString e){seen=e.isEmpty()&&s.entries.size()==1&&s.entries[0].body=="Hello from the other miner";});return seen;}));
-  waitFor([]{return false;},400);assert(mine.signedCount==0&&mine.submitted==0&&mine.rows.size()==1);reader.stop();
+  waitFor([]{return false;},400);assert(mine.signedCount==0&&mine.submitted==0&&mine.rows.size()==1);
+  // Channels: one conversation each, on the channel name every message already signs.
+  Snapshot general;reader.services().read({Section::Chat,context.identity},[&](Snapshot s,QString){general=s;});
+  assert(general.channel=="global"&&general.channels&&general.channels->size()==4&&(*general.channels)[0].name=="general"&&(*general.channels)[1].id=="mining");
+  int inMining=0;const SendRequest dig{context.identity,"mining","33333333-3333-4333-8333-333333333333","Hashing"};
+  reader.services().sendChat(dig,[&](SendResult r){if(r.outcome==SendOutcome::Posted&&r.channel=="mining")++inMining;});
+  assert(inMining==1&&mine.rows.size()==2&&body(mine.rows[1].toObject().value("canonical_message").toString().toUtf8()).value("channel")=="mining");
+  bool refused=false;auto elsewhere=dig;elsewhere.channel="not-a-channel";elsewhere.requestId="44444444-4444-4444-8444-444444444444";
+  reader.services().sendChat(elsewhere,[&](SendResult r){refused=r.outcome==SendOutcome::Rejected;});assert(refused&&mine.rows.size()==2);
+  ReadRequest ask{Section::Chat,context.identity};ask.channel="mining";Snapshot mining;
+  assert(waitFor([&]{reader.services().read(ask,[&](Snapshot s,QString){mining=s;});return mining.entries.size()==1;}));
+  assert(mining.channel=="mining"&&mining.entries[0].body=="Hashing"&&validate(mining,ask).isEmpty());
+  reader.services().read({Section::Chat,context.identity},[&](Snapshot s,QString){general=s;});assert(general.entries.size()==1&&general.entries[0].body=="Hello from the other miner");
+  // Unread: messages from others after the reader's mark; none without a mark, never one's own.
+  assert((*general.channels)[0].unread==0&&(*general.channels)[1].unread==0);
+  ask.readMarks={{"global",1},{"mining",1}};reader.services().read(ask,[&](Snapshot s,QString){mining=s;});
+  assert((*mining.channels)[0].unread==1&&(*mining.channels)[1].unread==0);
+  ask.readMarks={{"global",QDateTime::currentMSecsSinceEpoch()+1000}};reader.services().read(ask,[&](Snapshot s,QString){mining=s;});assert((*mining.channels)[0].unread==0);
+  reader.stop();
  }
  std::cout<<"{\"PASS\":true,\"scope\":\"Adapter protocol fixtures including native loading, definitive rejection and exact explicit retry; cryptography is separately tested, not simulated as a product proof\"}\n";
 }

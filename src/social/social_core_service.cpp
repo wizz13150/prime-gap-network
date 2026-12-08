@@ -1,4 +1,5 @@
 #include "social/social_core_service.h"
+#include "social/social_channels.h"
 #include "social/social_signing_contract.h"
 #include "social/social_public_names.h"
 #include <QElapsedTimer>
@@ -69,7 +70,10 @@ struct CoreSocialService::Impl {
  }
  QString displayName(const QString& script)const{const auto resolved=names.display(context.identity,script);return resolved.isEmpty()?script:resolved;}
  void report(QString e){if(error==e)return;error=std::move(e);if(owner->diagnostic)owner->diagnostic(error);changed();}
- QJsonObject common()const{return {{"v",1},{"genesis",context.identity.genesis},{"origin","pgn-social://"+context.identity.genesis},{"sender_script",context.identity.subject},{"signing_address",context.address},{"device",context.device},{"channel",context.channel},{"created_ms",QDateTime::currentMSecsSinceEpoch()},{"nonce",nonce()}};}
+// The channel a request means: one Horizon ships, or the one this node was started with.
+ bool knownChannel(const QString& id)const{return id==context.channel||shippedChannel(id);}
+ QString channelOf(const QString& asked)const{return !asked.isEmpty()&&knownChannel(asked)?asked:context.channel;}
+ QJsonObject common(const QString& channel)const{return {{"v",1},{"genesis",context.identity.genesis},{"origin","pgn-social://"+context.identity.genesis},{"sender_script",context.identity.subject},{"signing_address",context.address},{"device",context.device},{"channel",channel},{"created_ms",QDateTime::currentMSecsSinceEpoch()},{"nonce",nonce()}};}
  bool validContext()const{return context.identity.valid()&&hexField(context.identity.subject,44)&&context.identity.subject.startsWith("0014")&&hexField(context.device,32)&&!context.address.isEmpty()&&bool(crypto.sign)&&bool(crypto.verify)&&bool(rpc);}
  QString save(){
   if(outboxBad)return "Pending messages could not be read; the existing file is preserved.";
@@ -124,14 +128,14 @@ struct CoreSocialService::Impl {
  void retry(){if(!running||submitting||outboxBad)return;for(auto it=operations.begin();it!=operations.end();++it)if(!it->confirmed&&!it->local&&!it->rejected){submitted(it.key());return;}}
  void send(SendRequest request,std::function<void(SendResult)> done){
   const auto reject=[&](QString reason){done({request.identity,request.channel,request.requestId,SendOutcome::Rejected,{},reason});};
-  if(!running||!validContext()||outboxBad||request.identity!=context.identity||request.channel!=context.channel||!requestId(request.requestId)||request.bbcode.trimmed().isEmpty()||request.bbcode.size()>4000||QString::fromUtf8(request.bbcode.toUtf8())!=request.bbcode){reject("Verified Social identity, channel and message required.");return;}
+  if(!running||!validContext()||outboxBad||request.identity!=context.identity||!knownChannel(request.channel)||!requestId(request.requestId)||request.bbcode.trimmed().isEmpty()||request.bbcode.size()>4000||QString::fromUtf8(request.bbcode.toUtf8())!=request.bbcode){reject("Verified Social identity, channel and message required.");return;}
   const auto digest=hash(request.bbcode.toUtf8());auto existing=operations.find(request.requestId);
   if(existing!=operations.end()&&existing->digest!=digest){reject("Retry content differs from the saved message.");return;}
   if(existing!=operations.end()&&existing->confirmed){done({request.identity,request.channel,request.requestId,SendOutcome::Accepted,fields(existing->message).value("event_id").toString(),"Delivered · signed peer receipt verified"});return;}
   if(existing!=operations.end()&&existing->posted){done({request.identity,request.channel,request.requestId,SendOutcome::Posted,fields(existing->message).value("event_id").toString(),"Posted on this node · recipient delivery not confirmed"});return;}
   if(existing==operations.end()){
    if(operations.size()>=RetainedOperations){auto victim=operations.end();for(auto it=operations.begin();it!=operations.end();++it)if(it->confirmed||it->posted||it->rejected){victim=it;break;}if(victim==operations.end()){reject("Unpublished messages must settle before adding more messages.");return;}operations.erase(victim);}
-   auto body=common();body.insert("kind","chat");body.insert("bbcode_b64",QString::fromLatin1(request.bbcode.toUtf8().toBase64()));body.insert("parents",QJsonArray{});body.insert("event_id",hash("PGN/SOCIAL/EVENT-ID/1\n"+canonical(body)));
+   auto body=common(request.channel);body.insert("kind","chat");body.insert("bbcode_b64",QString::fromLatin1(request.bbcode.toUtf8().toBase64()));body.insert("parents",QJsonArray{});body.insert("event_id",hash("PGN/SOCIAL/EVENT-ID/1\n"+canonical(body)));
    const auto message=envelope("PGN/SOCIAL/EVENT/1",body);const auto invalid=signingRequestError({context.identity.genesis,context.identity.subject,context.address},message);
    if(!invalid.isEmpty()){reject(invalid);return;}operations.insert(request.requestId,{digest,message,{},{},false});const auto saved=save();if(!saved.isEmpty()){operations.remove(request.requestId);reject(saved);return;}
   }
@@ -200,9 +204,16 @@ struct CoreSocialService::Impl {
  Snapshot snapshot(ReadRequest request)const{
   // Carry the existing authenticated native continuity token to the UI. A
   // refresh returns the latest page, not a deletion of earlier loaded pages.
-  Snapshot out;out.identity=context.identity;out.section=request.section;out.authenticated=ready;out.source="PGN native relay · wallet signatures verified";out.observedUtc=QDateTime::currentDateTimeUtc();out.channel=context.channel;out.connection=ConnectionSummary{context.networkLabel,peers};out.channels=QVector<Channel>{{context.channel,"Global","Network conversation"}};out.chatSend=SendAvailability{ready&&!outboxBad,outboxBad?QString("Pending-message file needs attention; existing file preserved."):QString("Wallet-signed publication; recipient delivery is confirmed separately.")};
+  Snapshot out;out.identity=context.identity;out.section=request.section;out.authenticated=ready;out.source="PGN native relay · wallet signatures verified";out.observedUtc=QDateTime::currentDateTimeUtc();const auto channel=channelOf(request.channel);out.channel=channel;out.connection=ConnectionSummary{context.networkLabel,peers};
+  // Every channel is listed with what waits there: messages from others that
+  // are newer than the reader's mark. A channel never opened has no mark and counts nothing.
+  QVector<Channel> directory=shippedChannels();if(!shippedChannel(context.channel))directory.prepend({context.channel,context.channel,{}});
+  for(const auto& r:records){if(!r.message.startsWith("PGN/SOCIAL/EVENT/1\n")||r.object.value("sender_script").toString()==context.identity.subject)continue;
+   const auto mark=request.readMarks.constFind(r.object.value("channel").toString());if(mark==request.readMarks.cend()||r.object.value("created_ms").toInteger()<=*mark)continue;
+   for(auto& entry:directory)if(entry.id==mark.key()){if(entry.unread<100000)++entry.unread;break;}}
+  out.channels=directory;out.chatSend=SendAvailability{ready&&!outboxBad,outboxBad?QString("Pending-message file needs attention; existing file preserved."):QString("Wallet-signed publication; recipient delivery is confirmed separately.")};
   out.chatHistoryGeneration=generation;QVector<Record> visible;QMap<QString,QDateTime> authors;
-  for(const auto& r:records)if(r.message.startsWith("PGN/SOCIAL/EVENT/1\n")&&r.object.value("channel").toString()==context.channel){visible.append(r);const auto script=r.object.value("sender_script").toString();const auto time=QDateTime::fromMSecsSinceEpoch(r.object.value("created_ms").toInteger(),Qt::UTC);if(!authors.contains(script)||authors[script]<time)authors[script]=time;}
+  for(const auto& r:records)if(r.message.startsWith("PGN/SOCIAL/EVENT/1\n")&&r.object.value("channel").toString()==channel){visible.append(r);const auto script=r.object.value("sender_script").toString();const auto time=QDateTime::fromMSecsSinceEpoch(r.object.value("created_ms").toInteger(),Qt::UTC);if(!authors.contains(script)||authors[script]<time)authors[script]=time;}
   std::sort(visible.begin(),visible.end(),[](const Record& a,const Record& b){const auto x=a.object.value("created_ms").toInteger(),y=b.object.value("created_ms").toInteger();return x==y?a.object.value("event_id").toString()<b.object.value("event_id").toString():x<y;});
   int end=visible.size();if(!request.cursor.isEmpty()){end=-1;for(int i=0;i<visible.size();++i)if(visible[i].object.value("event_id").toString()==request.cursor){end=i;break;}if(end<0)end=0;}
    const int begin=qMax(0,end-qBound(1,request.limit,100));for(int i=begin;i<end;++i){const auto& v=visible[i].object;Entry entry;entry.id=v.value("event_id").toString();entry.authorId=v.value("sender_script").toString();entry.author=displayName(entry.authorId);entry.createdUtc=QDateTime::fromMSecsSinceEpoch(v.value("created_ms").toInteger(),Qt::UTC);entry.body=QString::fromUtf8(QByteArray::fromBase64(v.value("bbcode_b64").toString().toLatin1()));entry.bbcode=true;out.entries.append(entry);}if(begin>0)out.nextCursor=visible[begin].object.value("event_id").toString();
