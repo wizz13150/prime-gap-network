@@ -307,6 +307,12 @@ def work_overloaded(identity):
                          {"schema": "PGN_LIGHT_ERROR_V1", "error": "work_queue_full"})
 
 
+def work_rejected(identity):
+    # Core holds an exchange slot until it gets an answer, so a refused offer is answered too.
+    return _encode_reply(identity, HTTPStatus.BAD_REQUEST,
+                         {"schema": "PGN_LIGHT_ERROR_V1", "error": "invalid_work_frame"})
+
+
 def _encode_reply(identity, status, payload):
     return json.dumps({"id": identity, "status": status, "payload": payload},
                       separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("ascii")

@@ -30,7 +30,8 @@ from light_wallet_worker import Wallet, WalletError
 from light_wallet_gateway import LightWalletGateway
 from light_work_client import LightWorkClient, WorkConnectionError, certificate_key_pin
 from native_work_transport import (IDENTITY_SCHEMA, REQUEST_ID, ReplyRouter, call_work_peer, connection_session,
-                                   dispatch_work_frame, verify_work_peer, work_identity_challenge, work_overloaded)
+                                   dispatch_work_frame, verify_work_peer, work_identity_challenge, work_overloaded,
+                                   work_rejected)
 from neighbour_relay import NeighbourRelay
 from relay_reports import register_report_kinds
 from work_relay import is_relay_frame
@@ -696,11 +697,11 @@ class GoldGatewayServer(HTTPServer):
             if relay is not None and is_relay_frame(payload):
                 # An ack or an in-memory read: answered here, at once, without a gateway slot.
                 try:
-                    answer = relay.offer(peer, identity, payload)
+                    answer = relay.offer(peer, identity, payload).encode("ascii")
                 except Exception:
                     logging.getLogger(__name__).exception("Neighbour relay offer failed")
-                    continue
-                self._send_native_work(rpc, peer, identity, answer.encode("ascii"))
+                    answer = work_rejected(identity)
+                self._send_native_work(rpc, peer, identity, answer)
                 continue
             if not self.slots.acquire(blocking=False):
                 self._send_native_work(rpc, peer, identity, work_overloaded(identity))
@@ -712,11 +713,16 @@ class GoldGatewayServer(HTTPServer):
                 return
 
     def _serve_native_work(self, rpc, peer, identity, payload):
+        # Every offer gets an answer: Core keeps an unanswered one in an exchange slot for 15 s,
+        # and a peer could fill all of them with malformed offers.
         try:
-            response = dispatch_work_frame(self.gateway, payload.encode("utf-8"), identity,
-                                           session_lookup=lambda: connection_session(rpc, peer))
-            if response is not None:
-                self._send_native_work(rpc, peer, identity, response)
+            try:
+                response = dispatch_work_frame(self.gateway, payload.encode("utf-8"), identity,
+                                               session_lookup=lambda: connection_session(rpc, peer))
+            except Exception:
+                logging.getLogger(__name__).exception("Work offer from peer %s failed", peer)
+                response = None
+            self._send_native_work(rpc, peer, identity, response if response is not None else work_rejected(identity))
         finally:
             self.slots.release()
 

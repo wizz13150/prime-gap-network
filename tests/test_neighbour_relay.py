@@ -264,6 +264,72 @@ class ReaderDispatchTest(unittest.TestCase):
         sent, submitted, free = self.run_reader([{"peer": 3, "id": "1" * 32, "payload": inv}], None)
         self.assertEqual((sent, submitted, free), ([], [(3, "1" * 32, inv)], 3))
 
+    def test_failed_relay_offer_is_still_answered(self):
+        class Relay:
+            def offer(self, peer, identity, payload):
+                raise RuntimeError("relay broke")
+
+        inv = '{"v":"pgnrelay1","t":"inv","h":"%s","s":[10]}' % ("ab" * 32)
+        with self.assertLogs("gold_gateway_server", "ERROR"):
+            sent, submitted, free = self.run_reader([{"peer": 3, "id": "1" * 32, "payload": inv}], Relay())
+        self.assertEqual(submitted, [])
+        self.assertEqual(free, 4)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][:3], [3, "1" * 32, True])
+        self.assertEqual(json.loads(sent[0][3])["payload"]["error"], "invalid_work_frame")
+
+
+class RefusedOfferAnswerTest(unittest.TestCase):
+    """A refused offer is answered at once: Core would keep it in an exchange slot for 15 s (audit B1)."""
+
+    def serve(self, payload, gateway=None):
+        import gold_gateway_server as module
+        from threading import BoundedSemaphore
+        sent = []
+
+        class Rpc:
+            def call(self, method, args):
+                if method == "pgnworksend":
+                    sent.append(args)
+                    return True
+                if method == "getpeerinfo":
+                    return []
+                raise AssertionError(method)
+
+        class Gateway:
+            def status(self):
+                return {"ok": True}
+
+        server = object.__new__(module.GoldGatewayServer)
+        server.gateway = gateway or Gateway()
+        server.slots = BoundedSemaphore(1)
+        self.assertTrue(server.slots.acquire(blocking=False))
+        server._serve_native_work(Rpc(), 5, "7" * 32, payload)
+        self.assertTrue(server.slots.acquire(blocking=False), "the slot must be released")
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][:3], [5, "7" * 32, True])
+        return json.loads(sent[0][3])
+
+    def test_malformed_frames_get_an_error_reply(self):
+        for payload in ("not json", "[]", json.dumps({"id": "7" * 32, "route": "/v1/status"}),
+                        json.dumps({"id": "8" * 32, "route": "/v1/status", "payload": {}}),
+                        '{"id":"%s","id":"%s","route":"/v1/status","payload":{}}' % ("7" * 32, "7" * 32)):
+            with self.subTest(payload=payload):
+                reply = self.serve(payload)
+                self.assertEqual(reply["id"], "7" * 32)
+                self.assertEqual(reply["status"], 400)
+                self.assertEqual(reply["payload"], {"schema": "PGN_LIGHT_ERROR_V1", "error": "invalid_work_frame"})
+
+    def test_text_that_cannot_be_encoded_gets_an_error_reply(self):
+        with self.assertLogs("gold_gateway_server", "ERROR"):
+            reply = self.serve('{"id":"\ud800"}')
+        self.assertEqual(reply["payload"]["error"], "invalid_work_frame")
+
+    def test_a_valid_frame_still_gets_its_answer(self):
+        reply = self.serve(json.dumps({"id": "7" * 32, "route": "/v1/status", "payload": {}}))
+        self.assertEqual(reply["id"], "7" * 32)
+        self.assertNotEqual(reply["payload"].get("error"), "invalid_work_frame")
+
 
 class SlotShareTest(unittest.TestCase):
     def test_relay_keeps_at_most_two_exchanges_per_neighbour(self):
