@@ -127,12 +127,14 @@ class ReservationKind:
             # The winner this node holds (its own or one it kept): valid, and what it announces.
             # The relay never asks twice for a piece it stores, so this is the local publish path.
             return True
-        return store.judge(piece)
+        return store.judge(piece, open_ranges=set(ranges))
 
     def deliver(self, data):
         piece = self._piece(data)
         store = self.service.store
-        if store is None or store.receive(piece) is not True:
+        observed = self.service.window() if store is not None else None
+        open_ranges = set(observed[2]) if observed is not None else None
+        if store is None or store.receive(piece, open_ranges=open_ranges) is not True:
             raise ValueError("The reservation was not kept")
 
     def pieces(self):

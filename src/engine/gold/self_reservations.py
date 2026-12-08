@@ -162,11 +162,13 @@ class SelfReservations:
         with closing(sqlite3.connect(self.path)) as db:
             return self._winners(self._rows(db, now))
 
-    def judge(self, piece, now=None):
+    def judge(self, piece, now=None, *, open_ranges=None):
         """The verdict receive would give, without keeping anything.
 
         True: valid and new. False: forged or against the rules (strike).
-        STALE: expired, already known, or backdated against a known one (no strike)."""
+        STALE: expired, already known, or backdated against a known one (no strike).
+        open_ranges: the chain window at the head. A known piece whose range left it was spent by a
+        Gold claim, so it no longer holds its owner's one live range."""
         now = self._now(now)
         if type(piece) is not SelfReservation or piece.genesis != self.genesis:
             return False
@@ -180,6 +182,8 @@ class SelfReservations:
             known = self._rows(db, now)
         if any(other == piece for other in known):
             return STALE
+        if open_ranges is not None:
+            known = [other for other in known if other.range in open_ranges]
         same_owner = [other for other in known if other.owner == piece.owner]
         # The hour cannot be moved: no second piece for the same range and owner before E.
         if any(other.range == piece.range for other in same_owner):
@@ -193,12 +197,19 @@ class SelfReservations:
             return STALE
         return True
 
-    def receive(self, piece, now=None):
+    def receive(self, piece, now=None, *, open_ranges=None):
         """Keep a received piece when judge says True; returns the verdict."""
         now = self._now(now)
-        verdict = self.judge(piece, now)
+        verdict = self.judge(piece, now, open_ranges=open_ranges)
         if verdict is True:
             with closing(sqlite3.connect(self.path)) as db, db:
+                if open_ranges is not None:
+                    # The owner's spent tickets (their range left the window) give way to this one.
+                    for number, in db.execute("SELECT DISTINCT range FROM self_reservations WHERE genesis=? AND owner=?",
+                                              (self.genesis, piece.owner)).fetchall():
+                        if int(number) not in open_ranges:
+                            db.execute("DELETE FROM self_reservations WHERE genesis=? AND owner=? AND range=?",
+                                       (self.genesis, piece.owner, number))
                 db.execute("""INSERT OR IGNORE INTO self_reservations
                     (genesis,owner,range,request,deadline,generation,signature,received,local)
                     VALUES (?,?,?,?,?,?,?,?,0)""", (piece.genesis, piece.owner, str(piece.range), piece.request,
@@ -217,7 +228,9 @@ class SelfReservations:
         """The node's own live reservation; a new one only when it has none.
 
         The same piece, with the same hour E, is returned until E. A reservation that
-        lost its range to an earlier one is dropped and a new range is drawn.
+        lost its range to an earlier one is dropped and a new range is drawn. So is one
+        whose range left the chain window: a Gold claimed it on this branch (most often
+        this node's own), so the ticket is spent and the next one is a new piece.
         """
         now = self._now(now)
         if signer.chain != self.genesis:
@@ -226,7 +239,11 @@ class SelfReservations:
         live = self.live(now)
         own = next((piece for piece in live.values() if piece.owner == owner), None)
         if own is not None:
-            return own
+            if own.range in set(window):
+                return own
+            with closing(sqlite3.connect(self.path)) as db, db:
+                db.execute("DELETE FROM self_reservations WHERE genesis=? AND owner=? AND range=?",
+                           (self.genesis, owner, str(own.range)))
         with closing(sqlite3.connect(self.path)) as db:
             pending = [piece for piece in self._rows(db, now) if piece.owner == owner]
         if pending:

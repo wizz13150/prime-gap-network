@@ -123,14 +123,42 @@ class SelfReservationTest(unittest.TestCase):
         self.assertEqual(first.deadline, NOW + HOUR)
         self.assertEqual(first.request, request_for(first.range))
         self.assertTrue(fake_verify(OWNER_ONE, first.signature, first.challenge()))
-        # Neither time nor a new window moves it: same piece until E.
+        # Neither time nor a new window that still holds its range moves it: same piece until E.
         self.assertEqual(store.reserve(signer, window, request_for, NOW + HOUR - 1), first)
-        self.assertEqual(store.reserve(signer, list(range(5000, 5100)), request_for, NOW + 1800), first)
+        self.assertEqual(store.reserve(signer, [first.range] + list(range(5000, 5100)), request_for, NOW + 1800),
+                         first)
         second = store.reserve(signer, window, request_for, NOW + HOUR)
         self.assertNotEqual(second, first)
         self.assertEqual(second.deadline, NOW + 2 * HOUR)
         with self.assertRaises(ValueError):
             store.reserve(Signer(OWNER_ONE, chain="a2" * 32), window, request_for, NOW)
+
+    def test_claimed_range_spends_the_ticket(self):
+        # Seen on the phase 5 bench: after its own Gold was in a block, the node kept offering the
+        # claimed range until E, and Core refused it. A range out of the window is closed: next ticket.
+        store = self.store()
+        signer = Signer(OWNER_ONE)
+        window = list(range(1000, 1500))
+        first = store.reserve(signer, window, request_for, NOW)
+        closed = [number for number in window if number != first.range]
+        second = store.reserve(signer, closed, request_for, NOW + 600)
+        self.assertNotEqual(second.range, first.range)
+        self.assertIn(second.range, closed[:POOL])
+        self.assertEqual(second.deadline, NOW + 600 + HOUR, "a new ticket, with its own hour")
+        self.assertEqual(store.reserve(signer, closed, request_for, NOW + 700), second)
+        self.assertNotIn(first.range, store.live(NOW + 700))
+
+    def test_peers_forget_a_spent_ticket(self):
+        # A peer still holds the owner's claimed range until E; once the range left the window, the
+        # owner's next ticket is its one live range, not a second one (no strike).
+        store = self.store()
+        old = piece(OWNER_ONE, 1000, NOW + HOUR - 30)
+        self.assertIs(store.receive(old, NOW), True)
+        new = piece(OWNER_ONE, 1001, NOW + HOUR)
+        self.assertIs(store.judge(new, NOW + 30), False)
+        self.assertIs(store.judge(new, NOW + 30, open_ranges={1001, 1002}), True)
+        self.assertIs(store.receive(new, NOW + 30, open_ranges={1001, 1002}), True)
+        self.assertEqual(store.live(NOW + 30)[1001], new)
 
     def test_same_winner_whatever_the_order(self):
         early = piece(OWNER_ONE, 1000, NOW + HOUR - 30)
