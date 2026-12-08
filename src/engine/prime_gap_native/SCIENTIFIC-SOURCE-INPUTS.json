@@ -236,8 +236,8 @@
     "sha256": "af4e906d523e49046ada05713978861c51d0a34412521147f11af29fba166e12"
   },
   "search_worker.cu": {
-    "bytes": 78558,
-    "sha256": "708a9a4864ddab05181415d1df785649471ae8fe64cabf8b1847080c432564e1"
+    "bytes": 78799,
+    "sha256": "ee52200776e061c6c7702bafd2d89b13a3a5c778f940e059fe5fe13eb248b3dc"
   },
   "seed_schedule.h": {
     "bytes": 2131,
