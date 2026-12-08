@@ -1,0 +1,114 @@
+#pragma once
+#include "social/social_data.h"
+#include <QHash>
+#include <QTimeZone>
+#include <algorithm>
+namespace pgn::social {
+// What the conversation shows, row by row, derived from what is known. The
+// view never edits rows: it rebuilds this list (cheap, a few hundred plain
+// structs) and applies the difference to the widget (timelinePatch).
+enum class Delivery { Published, Sending, Failed };
+// A message the user just sent, shown before the node has it (step "send at once").
+struct PendingMessage {
+    QString requestId,channel,bbcode;QDateTime createdUtc;
+    Delivery delivery{Delivery::Sending};QString note;QStringList parents;
+};
+// A fact read from the chain and drawn locally as a card; never a network message.
+struct ChainCard {
+    enum class Kind { Gold, MeritRecord, NewMiner };
+    Kind kind{Kind::Gold};QString id,title,text,minerId,minerName;QDateTime time;
+};
+struct TimelineRow {
+    enum class Kind { Message, Card };
+    Kind kind{Kind::Message};
+    QString id,authorId,author,body;QDateTime time;
+    bool bbcode{true},pinned{},own{};
+    bool groupStart{true},dayStart{},firstNew{},mentionsMe{};
+    Delivery delivery{Delivery::Published};QString deliveryNote;
+    QString replyTo,replyAuthor,replyExcerpt;bool replyMissing{};
+    ChainCard::Kind cardKind{ChainCard::Kind::Gold};QString cardTitle;
+    // Everything a row displays. Two rows with one stamp paint the same pixels.
+    quint64 stamp()const{
+        return qHash(id)^(qHash(author)*3)^(qHash(body)*5)^(quint64(time.toMSecsSinceEpoch())*7)
+            ^(quint64(groupStart)|quint64(dayStart)<<1|quint64(firstNew)<<2|quint64(mentionsMe)<<3|quint64(pinned)<<4|quint64(own)<<5
+              |quint64(replyMissing)<<6|quint64(static_cast<int>(delivery))<<8|quint64(static_cast<int>(kind))<<12|quint64(static_cast<int>(cardKind))<<14)
+            ^(qHash(deliveryNote)*11)^(qHash(replyTo+replyAuthor+replyExcerpt)*13)^(qHash(cardTitle)*17);
+    }
+};
+struct TimelineInput {
+    QVector<Entry> entries;              // published messages, oldest first
+    QVector<PendingMessage> pending;     // this channel only
+    QVector<ChainCard> cards;
+    QString self;                        // the reader's own author id
+    QStringList selfNames;               // names a mention of the reader may use
+    QString firstNewId;                  // first message that arrived while reading history
+    QTimeZone zone{QTimeZone::LocalTime};
+};
+constexpr int TimelineGroupSeconds=300;
+inline QString timelineDayLabel(const QDate& day,const QDate& today){
+    if(day==today)return "Today";
+    if(day==today.addDays(-1))return "Yesterday";
+    return day.toString(day.year()==today.year()?"d MMMM":"d MMMM yyyy");
+}
+inline QString timelineClock(const QDateTime& time,const QTimeZone& zone){return time.toTimeZone(zone).toString("HH:mm");}
+// "Today at 14:02", "Yesterday at 09:15", "7 December 2025 at 18:40".
+inline QString timelineStamp(const QDateTime& time,const QDateTime& now,const QTimeZone& zone){
+    const auto local=time.toTimeZone(zone);
+    return timelineDayLabel(local.date(),now.toTimeZone(zone).date())+" at "+local.toString("HH:mm");
+}
+inline QVector<TimelineRow> timeline(const TimelineInput& in){
+    QVector<TimelineRow> rows;rows.reserve(in.entries.size()+in.pending.size()+in.cards.size());
+    for(const auto& e:in.entries){
+        TimelineRow row;row.id=e.id;row.authorId=e.authorId;row.author=e.author;row.body=e.body;row.time=e.createdUtc;
+        row.bbcode=e.bbcode;row.pinned=e.pinned;row.own=!in.self.isEmpty()&&e.authorId==in.self;rows.append(row);
+    }
+    for(const auto& card:in.cards){
+        TimelineRow row;row.kind=TimelineRow::Kind::Card;row.id=card.id;row.authorId=card.minerId;row.author=card.minerName;
+        row.body=card.text;row.cardTitle=card.title;row.cardKind=card.kind;row.time=card.time;row.bbcode=false;rows.append(row);
+    }
+    std::stable_sort(rows.begin(),rows.end(),[](const TimelineRow& a,const TimelineRow& b){return a.time==b.time?a.id<b.id:a.time<b.time;});
+    // Messages still on their way always close the conversation, in send order.
+    auto waiting=in.pending;
+    std::stable_sort(waiting.begin(),waiting.end(),[](const PendingMessage& a,const PendingMessage& b){return a.createdUtc<b.createdUtc;});
+    for(const auto& p:waiting){
+        TimelineRow row;row.id="pending:"+p.requestId;row.authorId=in.self;row.author=in.selfNames.value(0);row.body=p.bbcode;row.time=p.createdUtc;
+        row.own=true;row.delivery=p.delivery;row.deliveryNote=p.note;rows.append(row);
+    }
+    const TimelineRow* previous=nullptr;
+    for(auto& row:rows){
+        const auto day=row.time.toTimeZone(in.zone).date();
+        row.dayStart=!previous||previous->time.toTimeZone(in.zone).date()!=day;
+        row.firstNew=!in.firstNewId.isEmpty()&&row.id==in.firstNewId;
+        row.groupStart=row.kind==TimelineRow::Kind::Card||!previous||previous->kind==TimelineRow::Kind::Card||row.dayStart||row.firstNew
+            ||row.pinned||!row.replyTo.isEmpty()||previous->authorId!=row.authorId||previous->time.secsTo(row.time)>TimelineGroupSeconds
+            ||previous->time.secsTo(row.time)<0;
+        previous=&row;
+    }
+    return rows;
+}
+// The smallest change that turns the widget's rows into the new ones.
+struct TimelinePatch {
+    bool rebuild{};          // order changed: start over
+    QVector<int> remove;     // old indices, highest first
+    QVector<int> insert;     // new indices, lowest first
+    QVector<int> update;     // new indices already present whose pixels changed
+    bool empty()const{return !rebuild&&remove.isEmpty()&&insert.isEmpty()&&update.isEmpty();}
+};
+struct TimelineKey { QString id;quint64 stamp{}; };
+inline TimelinePatch timelinePatch(const QVector<TimelineKey>& old,const QVector<TimelineRow>& rows){
+    TimelinePatch patch;
+    QHash<QString,int> position;position.reserve(rows.size());
+    for(int i=0;i<rows.size();++i)position.insert(rows[i].id,i);
+    if(position.size()!=rows.size()){patch.rebuild=true;return patch;}
+    int last=-1;QVector<bool> kept(rows.size(),false);
+    for(int i=0;i<old.size();++i){
+        const auto found=position.constFind(old[i].id);
+        if(found==position.cend()){patch.remove.prepend(i);continue;}
+        if(*found<=last){patch={};patch.rebuild=true;return patch;}
+        last=*found;kept[*found]=true;
+        if(old[i].stamp!=rows[*found].stamp())patch.update.append(*found);
+    }
+    for(int i=0;i<rows.size();++i)if(!kept[i])patch.insert.append(i);
+    return patch;
+}
+}

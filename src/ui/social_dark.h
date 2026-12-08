@@ -12,7 +12,8 @@ namespace SocialDark {
 constexpr QRgb Deep=0xff020f15;         // rails, wells
 constexpr QRgb Base=0xff03131a;         // conversation background
 constexpr QRgb Surface=0xff082c34;      // cards, composer
-constexpr QRgb Raised=0xff0b333d;       // hover
+constexpr QRgb Hover=0xff06202a;        // message under the pointer
+constexpr QRgb Raised=0xff0b333d;       // hovered control
 constexpr QRgb Selected=0xff10444f;     // selected row, pressed
 constexpr QRgb Border=0xff173a43;
 constexpr QRgb BorderStrong=0xff245e69;
@@ -39,7 +40,7 @@ inline QString qss(QString sheet){
     // Longer names first: @TextSoft must not be read as @Text.
     const std::pair<const char*,QRgb> names[]{{"BorderStrong",BorderStrong},{"AccentDeep",AccentDeep},{"AccentDim",AccentDim},
         {"TextMuted",TextMuted},{"TextFaint",TextFaint},{"TextSoft",TextSoft},{"Selected",Selected},{"Surface",Surface},
-        {"Raised",Raised},{"Border",Border},{"Accent",Accent},{"Danger",Danger},{"Deep",Deep},{"Base",Base},{"Text",Text},{"Link",Link},{"Gold",Gold}};
+        {"Raised",Raised},{"Hover",Hover},{"Border",Border},{"Accent",Accent},{"Danger",Danger},{"Deep",Deep},{"Base",Base},{"Text",Text},{"Link",Link},{"Gold",Gold}};
     for(const auto& name:names)sheet.replace(QLatin1Char('@')+QLatin1String(name.first),css(name.second));
     return sheet;
 }

@@ -3,6 +3,7 @@
 #include "social/social_leaderboard_cache.h"
 #include "social/social_mining_operator.h"
 #include "social/social_miner_profile.h"
+#include "social/social_timeline.h"
 #include <utility>
 #include <QThreadPool>
 #include "ui/render/horizon_coin_navigation.h"
@@ -155,7 +156,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
              connect(p.filter,&QComboBox::currentIndexChanged,this,[this](int index){selectLeaderboardWindow(index);});
         }else{
         p.list=i==0?new SocialChatList:new QListWidget;p.list->setWordWrap(true);p.list->setMouseTracking(true);p.list->viewport()->setAttribute(Qt::WA_Hover,true);p.list->setObjectName(QString("pgn-social-list-%1").arg(i));p.list->setAccessibleName(i==0?"Global message chronology":i==1?"Publication feed":"Forum topics");
-            p.list->setItemDelegate(new SocialEntryDelegate(i,p.list));p.list->setMouseTracking(true);
+            if(i==0)p.list->setItemDelegate(new SocialMessageDelegate(p.list));else p.list->setItemDelegate(new SocialEntryDelegate(i,p.list));
             if(i==0)p.list->installEventFilter(this);if(i==2){p.list->viewport()->installEventFilter(this);p.list->setCursor(Qt::PointingHandCursor);}
             p.list->setSelectionMode(QAbstractItemView::SingleSelection);p.dataSlot->addWidget(p.list);
             if(i>0){connect(p.list,&QListWidget::itemActivated,this,[this,i]{openRead(i);});connect(p.list,&QListWidget::itemClicked,this,[this,i]{openRead(i);});}
@@ -166,7 +167,10 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         if(i==2){auto* headers=new QHBoxLayout;headers->setContentsMargins(24,4,12,4);headers->setSpacing(0);headers->addWidget(text("Topic"),1);for(const auto& spec:QList<QPair<QString,int>>{{"Participants",140},{"Replies",88},{"Activity",140},{"State",100}}){auto* label=text(spec.first);label->setFixedWidth(spec.second);headers->addWidget(label);}browseBox->addLayout(headers);}
         browseBox->addWidget(p.dataSlot,1);
         auto* pager=new QHBoxLayout;p.count=text({});p.count->setObjectName(QString("pgn-social-loaded-%1").arg(i));pager->addWidget(p.count,1);
-        if(i==0){auto* chat=static_cast<SocialChatList*>(p.list);auto* latest=new QPushButton("New messages · Jump to latest");latest->setObjectName("pgn-social-new-messages");latest->setAccessibleName("New messages. Jump to latest message");latest->hide();pager->addWidget(latest);chat->unseenChanged=[latest](bool unseen){latest->setVisible(unseen);};connect(latest,&QPushButton::clicked,chat,[this,chat]{chat->jumpToLatest();read(0);});}
+        if(i==0){auto* chat=static_cast<SocialChatList*>(p.list);
+            // The "new messages" pill floats over the conversation; reaching the latest message clears the NEW line.
+            connect(chat->newMessagesPill(),&QPushButton::clicked,chat,[this,chat]{chat->jumpToLatest();read(0);});
+            chat->unseenChanged=[this](bool unseen){if(unseen||firstNewId_.isEmpty())return;firstNewId_.clear();QTimer::singleShot(0,this,[this]{renderChat();});};}
         p.more=new QPushButton(i==0?"Older messages":i==1?"Older publications":i==2?"More topics":"Load more");p.more->setObjectName(QString("pgn-social-more-%1").arg(i));pager->addWidget(p.more);browseBox->addLayout(pager);
         connect(p.more,&QPushButton::clicked,this,[this,i]{read(i,true);});
         if(i==0){
@@ -350,7 +354,7 @@ bool SocialView::restoreLeaderboard(){
 
 void SocialView::setIdentity(social::Identity identity){
     if(identity==identity_)return;if(dirty_)saveDrafts();autosave_.stop();++sendEpoch_;identity_=std::move(identity);drafts_={};dirty_=false;loadError_.clear();loadFailed_=false;replyId_.clear();pages_[0].canSend=pages_[0].sending=false;pages_[0].sendNotice.clear();pages_[0].sendWhy.clear();
-    static_cast<SocialChatList*>(pages_[0].list)->resetConversation();channel_.clear();channelData_.clear();channels_->clear();members_->clear();replyPostId_.clear();memberCount_->setText("Participants unavailable");channelTitle_->setText("Conversation");channelDescription_->clear();access_.reset();if(accessDialog_)delete accessDialog_;
+    static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();channel_.clear();channelData_.clear();channels_->clear();members_->clear();replyPostId_.clear();memberCount_->setText("Participants unavailable");channelTitle_->setText("Conversation");channelDescription_->clear();access_.reset();if(accessDialog_)delete accessDialog_;
     if(identity_.valid()){loadError_=store_.load(identity_,drafts_);loadFailed_=!loadError_.isEmpty();const auto key=store_.path(identity_);if(pending_.contains(key)){drafts_=pending_.value(key);dirty_=true;}else if(pending_.size()>=64){loadFailed_=true;loadError_="Recover pending drafts before editing another identity.";}}
     for(auto& p:pages_){++p.generation;++p.threadGeneration;p.threadBusy=false;if(p.thread)p.thread->clear();p.loaded=p.busy=p.replyMode=false;p.entries.clear();p.miners.clear();p.selectedId.clear();p.nextCursor.clear();p.chatHistoryGeneration.clear();p.observedUtc={};p.leaderboardPeriod.reset();if(p.windowInfo){p.windowInfo->clear();p.windowInfo->setToolTip({});}
         if(p.list){QSignalBlocker block(p.list);p.list->clear();}if(p.detail)p.detail->clear();if(p.ranking)p.ranking->setRowCount(0);if(p.journey)p.journey->setCurrentIndex(0);}
@@ -466,7 +470,13 @@ void SocialView::readThread(){
     });
 }
 
+void SocialView::renderChat(){
+    auto& p=pages_[0];auto* chat=static_cast<SocialChatList*>(p.list);
+    social::TimelineInput input;input.entries=p.entries;input.self=identity_.subject;input.firstNewId=firstNewId_;
+    if(!chat->setRows(social::timeline(input),[this]{filter(0);}))filter(0);
+}
 void SocialView::renderList(int i){
+    if(i==0){renderChat();return;}
     auto& p=pages_[i];QString selected;const int row=p.list->currentRow();if(row>=0&&row<p.list->count())selected=p.list->item(row)->data(Qt::UserRole).toString();
     auto* chat=i==0?static_cast<SocialChatList*>(p.list):nullptr;if(chat)chat->beginUpdate();
     const int scroll=p.list->verticalScrollBar()->value();QSignalBlocker block(p.list);p.list->clear();
@@ -481,6 +491,12 @@ void SocialView::renderList(int i){
 void SocialView::filter(int i){
     auto& p=pages_[i];const auto query=p.search->text();int visible=0;
     if(i==3){for(int row=0;row<p.ranking->rowCount();++row){bool match=false;for(int col=0;col<4;++col)match|=p.ranking->item(row,col)->text().contains(query,Qt::CaseInsensitive);p.ranking->setRowHidden(row,!match);if(match)++visible;}p.ranking->updateGeometry();p.dataSlot->updateGeometry();}
+    else if(i==0){
+        // Rows are not only messages: read each row's own text. Hiding an
+        // already hidden row would still schedule a full layout, so compare first.
+        for(int row=0;row<p.list->count();++row){auto* item=p.list->item(row);const bool match=query.isEmpty()||item->text().contains(query,Qt::CaseInsensitive);
+            if(item->isHidden()==match)item->setHidden(!match);if(match)++visible;}
+    }
     else for(int row=0;row<p.entries.size();++row){const auto& e=p.entries[row];const bool match=(i!=2||e.category==forumCategories_->currentItem()->text())&&(e.title+" "+e.author+" "+e.body+" "+e.reference).contains(query,Qt::CaseInsensitive);p.list->item(row)->setHidden(!match);if(match)++visible;}
     const int total=i==3?p.miners.size():p.entries.size();
     const bool emptyRanking=i==3&&p.loaded&&!total;
@@ -945,7 +961,7 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
     if(i==0){pages_[0].canSend=data.chatSend&&data.chatSend->allowed;pages_[0].sendWhy=data.chatSend?data.chatSend->reason:QString{};if(!append)chatDirectory(data);updateChatSend();}
     auto& p=pages_[i];const bool continuous=i==0&&!data.chatHistoryGeneration.isEmpty()&&p.chatHistoryGeneration==data.chatHistoryGeneration;
     const auto previousCursor=p.nextCursor;const bool historyChanged=i==0&&p.loaded&&!data.chatHistoryGeneration.isEmpty()&&p.chatHistoryGeneration!=data.chatHistoryGeneration;
-    if(historyChanged){static_cast<SocialChatList*>(p.list)->resetConversation();p.entries.clear();}if(i==0)p.chatHistoryGeneration=data.chatHistoryGeneration;
+    if(historyChanged){static_cast<SocialChatList*>(p.list)->resetConversation();firstNewId_.clear();p.entries.clear();}if(i==0)p.chatHistoryGeneration=data.chatHistoryGeneration;
     p.loaded=true;p.observedUtc=data.observedUtc;p.nextCursor=data.nextCursor;
      if(i==3){p.leaderboardPeriod=data.leaderboardPeriod;
          const auto window=static_cast<social::Window>(p.filter->currentIndex());
@@ -958,8 +974,15 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
          renderMiners();}
     else{if(i==0&&p.loaded&&!append&&!p.entries.isEmpty()){
             QSet<QString> old;for(const auto& entry:p.entries)old.insert(entry.id);const auto& tail=p.entries.last();bool fresh=false,own=false;
-            for(const auto& entry:data.entries)if(!old.contains(entry.id)){fresh=true;own|=entry.authorId==identity_.subject&&(entry.createdUtc>tail.createdUtc||(entry.createdUtc==tail.createdUtc&&entry.id>tail.id));}
-            if(fresh)static_cast<SocialChatList*>(p.list)->newMessages(own);
+            QString firstFresh;QDateTime firstFreshTime;
+            for(const auto& entry:data.entries)if(!old.contains(entry.id)){fresh=true;
+                const bool newer=entry.createdUtc>tail.createdUtc||(entry.createdUtc==tail.createdUtc&&entry.id>tail.id),mine=entry.authorId==identity_.subject;
+                own|=mine&&newer;
+                if(newer&&!mine&&(firstFresh.isEmpty()||entry.createdUtc<firstFreshTime)){firstFresh=entry.id;firstFreshTime=entry.createdUtc;}}
+            if(fresh){auto* chat=static_cast<SocialChatList*>(p.list);
+                // Reading history: mark where the new messages begin.
+                if(!own&&!chat->followingLatest()&&firstNewId_.isEmpty())firstNewId_=firstFresh;
+                chat->newMessages(own);}
         }if(continuous&&!append){
             auto merged=p.entries;QSet<QString> ids;for(const auto& entry:merged)ids.insert(entry.id);for(const auto& entry:data.entries)if(!ids.contains(entry.id))merged.append(entry);
             auto* chat=static_cast<SocialChatList*>(p.list);
@@ -1115,7 +1138,7 @@ void SocialView::sendChat(){
 }
 void SocialView::selectChannel(){
     auto* item=channels_->currentItem();if(!item)return;const QString chosen=item->data(Qt::UserRole).toString();if(chosen.isEmpty()||chosen==channel_)return;
-    if(dirty_)saveDrafts();++sendEpoch_;static_cast<SocialChatList*>(pages_[0].list)->resetConversation();channel_=chosen;if(accessDialog_)delete accessDialog_;auto& p=pages_[0];p.canSend=p.sending=false;p.sendNotice.clear();++p.generation;p.loaded=p.busy=false;p.entries.clear();p.list->clear();p.nextCursor.clear();members_->clear();memberCount_->setText("Participants loading…");
+    if(dirty_)saveDrafts();++sendEpoch_;static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();channel_=chosen;if(accessDialog_)delete accessDialog_;auto& p=pages_[0];p.canSend=p.sending=false;p.sendNotice.clear();++p.generation;p.loaded=p.busy=false;p.entries.clear();p.list->clear();p.nextCursor.clear();members_->clear();memberCount_->setText("Participants loading…");
     p.chatHistoryGeneration.clear();channelTitle_->setText(item->text());loadEditor(0);read(0);
 }
 void SocialView::openAccess(QString member,QString channel){

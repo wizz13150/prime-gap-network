@@ -75,6 +75,7 @@ private:
     int sortColumn_{1};bool sortDescending_{true};
     QListWidget *channels_{},*members_{},*forumCategories_{};QWidget* membersPane_{};QLabel *channelTitle_{},*channelDescription_{},*memberCount_{};
     QTextBrowser* chatPreview_{};QStackedWidget* chatEditor_{};QPushButton* previewChat_{};
+    QString firstNewId_; // first message that arrived while the reader was in the history
     QString channel_;QVector<social::Channel> channelData_;std::optional<social::AccessSnapshot> access_;
     QPointer<QDialog> accessDialog_;
     QWidget* makeComposer(int index);
@@ -84,7 +85,7 @@ private:
     void draftChanged(int index);void loadEditor(int index);
     void updateChatSend();void sendChat();
     void openRead(int index);void openComposer(int index,bool reply=false);void back(int index);void previewPublication(int index=1);
-    void showDetail(int index,bool preserveScroll=false);void filter(int index);void renderMiners();void renderList(int index);
+    void showDetail(int index,bool preserveScroll=false);void filter(int index);void renderMiners();void renderList(int index);void renderChat();
     void profileAction(const QString& action,const QString& id);
     void selectLeaderboardWindow(int window,bool restoreSaved=true);
     bool restoreLeaderboard();
