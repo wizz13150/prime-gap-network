@@ -474,7 +474,7 @@ def main():
                                                                    block=receipt["block"]))
                             except WorkerInterrupted:
                                 pass
-                            except (KeyError, OSError, TypeError, ValueError, WorkConnectionError,
+                            except (LookupError, OSError, TypeError, ValueError, WorkConnectionError,
                                     subprocess.SubprocessError):
                                 if not stopping.is_set():
                                     status("Gold report opening needs attention")
@@ -579,8 +579,10 @@ def main():
         if stopping.is_set():
             status("Light Miner stopped")
         return 0
-    except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SessionControllerBusy, sqlite3.Error,
-            subprocess.SubprocessError) as error:
+    # LookupError and AttributeError too: a malformed reply (a short list, a list where an object
+    # was expected) used to end the worker with a bare traceback and no recorded failure.
+    except (LookupError, AttributeError, OSError, TypeError, ValueError, WorkConnectionError, SessionControllerBusy,
+            sqlite3.Error, subprocess.SubprocessError) as error:
         record_worker_failure(state, error)
         return 1
     finally:
