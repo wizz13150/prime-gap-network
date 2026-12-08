@@ -22,7 +22,8 @@ JOURNAL_MAX = 20 * 1024 * 1024  # environ 60 000 tirages ; l'experience en fait 
 
 def mode_tirage(database):
     try:
-        valeur = json.loads((Path(database).parent / FICHIER).read_text(encoding="utf-8")).get("mode")
+        # utf-8-sig : le Bloc-notes et PowerShell 5 ajoutent un BOM, qui ne doit pas ramener le tirage actuel en silence.
+        valeur = json.loads((Path(database).parent / FICHIER).read_text(encoding="utf-8-sig")).get("mode")
     except (OSError, ValueError, AttributeError):
         return "actuel"
     return valeur if valeur in MODES else "actuel"
