@@ -1,6 +1,6 @@
 """CPU/file/WAL-only output binding and recovery; never launches a worker/GPU."""
 from pathlib import Path
-import hashlib,json,sys,tempfile,unittest
+import hashlib,json,sys,tempfile,threading,unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
@@ -179,6 +179,7 @@ class NormalPauseTests(unittest.TestCase):
    pid=7;birth='8';first=False
    def __init__(self,args):
     self.args=list(args);self.nonce=('d' if not created else 'e')*32;self.code=None
+    self.stream_finished=threading.Event()  # set by the real reader once the native output ended
     self.before=(store.folder/'native-checkpoint.bin').read_bytes()
     expected=store.meta['current_chunk']['trusted_checkpoint'];self.position=expected['native_positions']+1
     test.assertEqual(hashlib.sha256(self.before).hexdigest(),expected['sha256'])
@@ -190,10 +191,10 @@ class NormalPauseTests(unittest.TestCase):
    @property
    def stdout(self):
     yield f'[pgn-counters] positions={self.position} gaps=0 tests={self.position*5}\n'
-    yield f'[phase0-gpu] stopped positions={self.position}\n';self.code=0
+    yield f'[phase0-gpu] stopped positions={self.position}\n';self.code=0;self.stream_finished.set()
    def poll(self):return self.code
    def wait(self,timeout=None):self.code=0;return 0
-   def clock(self,*args):return SimpleNamespace(finish=lambda:(.01,None))
+   def clock(self,*args):return SimpleNamespace(finish=lambda:(.01,None),elapsed=lambda:.01)
    def close(self):test.assertEqual(self.code,0)
    def process_exited(self):return True
    def work_receipt(self):return WorkReceipt(self.pid,self.birth,self.nonce,len(created),tuple(self.args),0)
