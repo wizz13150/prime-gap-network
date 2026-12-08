@@ -49,7 +49,9 @@ inline QJsonObject readGoldHostConfig(const QString& directory, const QString& g
 inline std::optional<QStringList> goldGatewayFeatureArguments(const QJsonObject& config)
 {
     QStringList arguments;
-    for (const auto& name : {QStringLiteral("gold_plan_renewal"), QStringLiteral("gold_rosettes"), QStringLiteral("common_owned_work")}) {
+    // neighbour_relay (plan 81): Work pieces also travel neighbour to neighbour; engine 95 and later only.
+    for (const auto& name : {QStringLiteral("gold_plan_renewal"), QStringLiteral("gold_rosettes"), QStringLiteral("common_owned_work"),
+                             QStringLiteral("neighbour_relay")}) {
         const auto value = config.value(name);
         if (value.isUndefined()) continue;
         if (!value.isBool()) return {};
