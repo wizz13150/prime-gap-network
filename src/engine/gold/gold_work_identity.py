@@ -66,7 +66,12 @@ def probe_native_work_peer(host, port, *, genesis, head, anchor, actors, verify,
         packet = reply.read(MAX_IDENTITY_REPLY + 1)
         if len(packet) > MAX_IDENTITY_REPLY:
             return None
-        endpoint = LightWorkClient.verified_peer_endpoint(json.loads(packet), certificate, genesis, head, anchor, actors, verify)
+        try:
+            status = json.loads(packet)
+        except (ValueError, RecursionError):
+            # Not JSON, not UTF-8, or nested deep enough to exhaust the parser: not a Work peer.
+            return None
+        endpoint = LightWorkClient.verified_peer_endpoint(status, certificate, genesis, head, anchor, actors, verify)
         if endpoint is None:
             return None
         origin = urlsplit(endpoint[0])

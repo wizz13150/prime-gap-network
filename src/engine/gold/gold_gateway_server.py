@@ -704,15 +704,24 @@ class GoldGatewayServer(HTTPServer):
             return
 
     def _discover_work_peers(self, stop):
+        # Discovery reads replies from any node that reaches the Core, so one round may fail in a way
+        # nobody foresaw. That round is lost and logged; the thread, and the signed work sync it carries,
+        # must keep running until the gateway stops.
+        logger = logging.getLogger(__name__)
         while not stop.is_set():
             try:
                 self.gateway.discover_native_work()
             except (OSError, ValueError, RuntimeError):
                 self.gateway.native_work_peers = None
+            except Exception:
+                logger.exception("Work peer discovery round failed")
+                self.gateway.native_work_peers = None
             try:
                 self.gateway.sync_signed_active_work()
             except (OSError, ValueError, RuntimeError):
                 pass
+            except Exception:
+                logger.exception("Signed active work sync round failed")
             stop.wait(2.0)
 
     def _maintain_audit_deadlines(self, stop):
