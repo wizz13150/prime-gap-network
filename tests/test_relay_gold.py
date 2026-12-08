@@ -80,6 +80,12 @@ def batch_tables(node):
                               ORDER BY winner,position""").fetchall())
 
 
+def relayed(node):
+    with closing(sqlite3.connect(node.gateway.gold_settlement.database)) as db:
+        return [(parent, root, winner, json.loads(members)) for parent, root, winner, members in db.execute(
+            "SELECT parent,root,winner,members FROM compact_gold_relayed_batches ORDER BY root")]
+
+
 def receipt_entry(request):
     return bytes.fromhex(request)[::-1] + b"\x07" * 80
 
@@ -369,15 +375,21 @@ REQUEST_3 = "c7" * 32
 
 
 class BatchTravelTest(Line):
-    """Gap 1: a Gold claim is judged against its report batch; the batch travels, so every node can judge it."""
+    """Gap 1: a Gold claim is judged against its report batch; the batch travels, so every node can judge it.
+    A received batch is kept apart: it judges claims on its root, never becomes this node's own batch."""
+
+    NONE = ([], [])
 
     def stage_everywhere(self, *requests, nodes=None):
         for node in nodes or (self.a, self.b, self.c):
             for request in requests:
                 stage_report(node, request)
 
+    def prepare(self, node, winner=REQUEST):
+        return node.gateway.gold_settlement.batches.prepare({"head_hash": HEAD, "request_id": winner})["commitment"]
+
     def prepare_at_a(self, winner=REQUEST):
-        return self.a.gateway.gold_settlement.batches.prepare({"head_hash": HEAD, "request_id": winner})["commitment"]
+        return self.prepare(self.a, winner)
 
     def members(self, node, winner=REQUEST):
         return [[request, "31" * 32, "32" * 32] for _, w, request, _, _ in batch_tables(node)[1] if w == winner]
@@ -385,20 +397,20 @@ class BatchTravelTest(Line):
     def claim(self, root, request=REQUEST):
         return {**gold_payload(), "request_id": request, "commitment": root, "claim": claim_hex(request)}
 
-    def test_a_batch_travels_and_every_node_judges_and_settles_its_claim(self):
+    def test_a_batch_travels_and_every_node_judges_its_claim(self):
         self.stage_everywhere(REQUEST, REQUEST_2)
         root = self.prepare_at_a()
         claim = self.a.kind("gold").encode(self.claim(root))
         self.assertIsNone(self.c.kind("gold").verify(claim))  # before: C cannot judge it
         self.travel()
         for node in (self.b, self.c):
-            self.assertEqual(batch_tables(node), batch_tables(self.a))  # same root, positions and paths
+            self.assertEqual(relayed(node), [(HEAD, root, REQUEST, self.members(self.a))])
+            self.assertEqual(batch_tables(node), self.NONE)  # kept apart, not this node's own batch
             self.assertEqual(node.relay.stats["batch_in"], 1)
             self.assertIs(node.kind("gold").verify(claim), True)
-            # A contender of the shared snapshot gets the same commitment at any node.
-            self.assertEqual(node.gateway.gold_settlement.batches.prepare(
-                {"head_hash": HEAD, "request_id": REQUEST_2})["commitment"], root)
-        self.assertEqual(len(batch_tables(self.c)[1]), 2)
+        # B's own preparation still builds from B's own staged reports.
+        self.assertEqual(self.prepare(self.b, REQUEST_2), root)  # the same reports give the same root
+        self.assertEqual(batch_tables(self.b)[0], [(HEAD, REQUEST_2, root, None)])
 
     def test_the_claim_itself_then_travels_to_every_publication_store(self):
         self.stage_everywhere(REQUEST, REQUEST_2)
@@ -411,6 +423,32 @@ class BatchTravelTest(Line):
             self.assertEqual(node.gateway.publications(), [(REQUEST, HEAD, root)])
         self.assertEqual((self.b.relay.stats["gold_in"], self.c.relay.stats["gold_in"]), (1, 1))
 
+    def test_a_partial_batch_from_a_neighbour_never_becomes_this_nodes_batch(self):
+        self.stage_everywhere(REQUEST, nodes=(self.a,))            # A lacks REQUEST_2's report
+        self.stage_everywhere(REQUEST, REQUEST_2, nodes=(self.b,))
+        partial = self.prepare_at_a()                               # true, but only REQUEST
+        self.travel()
+        self.assertEqual([root for _, root, _, _ in relayed(self.b)], [partial])  # arrived first
+        full = self.prepare(self.b)  # the honest Gold of REQUEST, prepared at B
+        self.assertNotEqual(full, partial)
+        self.assertEqual(batch_tables(self.b)[0], [(HEAD, REQUEST, full, None)])
+        self.assertEqual([request for _, _, request, _, _ in batch_tables(self.b)[1]], [REQUEST, REQUEST_2])
+        self.assertEqual(self.prepare(self.b, REQUEST_2), full)  # contenders join B's own snapshot
+        gold = self.b.kind("gold")
+        self.assertIs(gold.verify(gold.encode(self.claim(full))), True)
+        self.assertIs(gold.verify(gold.encode(self.claim(partial))), True)  # A's claim is still judged
+        self.assertIs(gold.verify(gold.encode(self.claim("e7" * 32))), None)  # no batch with that root here
+        self.assertIs(gold.verify(gold.encode(self.claim(partial, REQUEST_2))), None)  # not in that batch
+        batches = self.b.gateway.gold_settlement.batches
+        with self.assertRaises(InvalidScope):  # submitting a Gold here needs this node's own batch
+            batches.require((GENESIS, HEAD, REQUEST), partial)
+        batches.require((GENESIS, HEAD, REQUEST), full)
+        # A batch arriving after B's own is kept apart the same way.
+        late = self.b.kind("batch")
+        piece = late.encode(HEAD, REQUEST, partial, [[REQUEST, "31" * 32, "32" * 32]])
+        self.assertIs(late.verify(piece), True)
+        self.assertEqual(batch_tables(self.b)[0], [(HEAD, REQUEST, full, None)])
+
     def test_a_forged_batch_stops_at_the_neighbour_with_a_strike(self):
         self.stage_everywhere(REQUEST, REQUEST_2)
         root = self.prepare_at_a()
@@ -419,9 +457,9 @@ class BatchTravelTest(Line):
         self.liar(self.a, "batch")
         kind.pieces = lambda: [forged]
         self.travel()
-        self.assertEqual(batch_tables(self.b), ([], []))
+        self.assertEqual((batch_tables(self.b), relayed(self.b)), (self.NONE, []))
         self.assertEqual((self.stats(self.b)["invalid"], self.strikes(self.b, 1)), (1, 1))
-        self.assertEqual((batch_tables(self.c), self.c.relay.stats["batch_in"]), (([], []), 0))
+        self.assertEqual((relayed(self.c), self.c.relay.stats["batch_in"]), ([], 0))
         self.assertIsNone(self.b.kind("gold").verify(self.a.kind("gold").encode(self.claim(root))))
 
     def test_a_batch_waits_for_its_reports_without_strike(self):
@@ -429,7 +467,7 @@ class BatchTravelTest(Line):
         self.stage_everywhere(REQUEST, nodes=(self.b, self.c))  # REQUEST_2's report has not reached B
         self.prepare_at_a()
         self.travel()
-        self.assertEqual(batch_tables(self.b), ([], []))
+        self.assertEqual(relayed(self.b), [])
         self.assertGreaterEqual(self.stats(self.b)["not_yet"], 1)
         self.assertEqual((self.stats(self.b)["invalid"], self.strikes(self.b, 1)), (0, 0))
 
@@ -438,7 +476,7 @@ class BatchTravelTest(Line):
         self.prepare_at_a()
         self.b.gateway.head, self.b.gateway.known = NEW_HEAD, {OLD_HEAD, HEAD, NEW_HEAD}
         self.travel()
-        self.assertEqual(batch_tables(self.b), ([], []))
+        self.assertEqual(relayed(self.b), [])
         self.assertEqual((self.stats(self.b)["stale"], self.strikes(self.b, 1)), (1, 0))
 
     def test_verdicts(self):
@@ -470,31 +508,20 @@ class BatchTravelTest(Line):
         self.assertEqual(kind.verify(piece), STALE)  # its owner signed another report for this ticket
         with self.assertRaises(InvalidScope):
             kind.deliver(piece)
-        self.assertEqual(batch_tables(self.b), ([], []))
+        self.assertEqual((batch_tables(self.b), relayed(self.b)), (self.NONE, []))
 
-    def test_a_node_keeps_one_batch_per_report(self):
-        self.stage_everywhere(REQUEST, REQUEST_2, nodes=(self.a,))
-        root = self.prepare_at_a()
-        piece = self.a.kind("batch").pieces()[0]
-        kind = self.b.kind("batch")
-        stage_report(self.b, REQUEST)
-        self.b.gateway.gold_settlement.batches.prepare({"head_hash": HEAD, "request_id": REQUEST})  # B's own
-        stage_report(self.b, REQUEST_2)
-        self.assertEqual(kind.verify(piece), STALE)  # B already judges REQUEST's claims on its own batch
-        with self.assertRaises(InvalidScope):
-            kind.deliver(piece)
-        self.assertNotEqual(batch_tables(self.b)[0][0][2], root)
-
-    def test_a_kept_batch_is_announced_from_the_store_while_its_parent_is_the_head(self):
+    def test_a_relayed_batch_is_announced_until_its_parent_passes(self):
         self.stage_everywhere(REQUEST, REQUEST_2, nodes=(self.a, self.b))
         self.prepare_at_a()
         piece = self.a.kind("batch").pieces()[0]
         self.b.kind("batch").deliver(piece)
         self.b.kind("batch").deliver(piece)  # kept once
+        self.assertEqual(len(relayed(self.b)), 1)
         self.assertIs(self.b.kind("batch").verify(piece), True)
-        self.assertEqual(BatchKind(self.b.gateway).pieces(), [piece])  # after a restart too
+        self.assertEqual(BatchKind(self.b.gateway).pieces(), [piece])  # after a restart too, the same bytes
         self.b.gateway.head, self.b.gateway.known = NEW_HEAD, {OLD_HEAD, HEAD, NEW_HEAD}
         self.assertEqual(BatchKind(self.b.gateway).pieces(), [])
+        self.assertEqual(relayed(self.b), [])  # expired with its parent
 
     def test_under_early_audit_the_winner_alone_travels(self):
         for node in (self.a, self.b, self.c):
@@ -502,9 +529,7 @@ class BatchTravelTest(Line):
         self.stage_everywhere(REQUEST, REQUEST_2)
         root = self.prepare_at_a()
         self.travel()
-        self.assertEqual(batch_tables(self.c), batch_tables(self.a))
-        self.assertEqual(len(batch_tables(self.c)[1]), 1)
-        self.assertEqual(batch_tables(self.c)[0][0][2], root)
+        self.assertEqual(relayed(self.c), [(HEAD, root, REQUEST, [[REQUEST, "31" * 32, "32" * 32]])])
 
 
 class ReceiptTravelTest(Line):

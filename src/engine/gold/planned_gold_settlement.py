@@ -312,7 +312,8 @@ class PlannedGoldSettlement:
         head = g._ready_head(parent, "compact Gold work")
         if "claim" in payload:
             claim = _compact_claim(payload, request)
-            self.batches.require((g.genesis,parent,request), root)
+            # A batch received from a neighbour judges the claim too; submit still requires this node's own.
+            self.batches.require((g.genesis,parent,request), root, relayed=True)
             parameters = [request, scientific_root, None, claim, root]
         else:
             if candidate is None or root != scientific_root:
