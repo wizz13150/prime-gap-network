@@ -15,7 +15,7 @@
 namespace pgn::app {
 
 inline constexpr auto GoldTestnetGenesis =
-    "7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b";
+    "3c2df2958fd357b5321adcbeca305edafb9cce960b50805b8280f9f2dd20adee";
 
 // Every Gold Full Node accepts and discovers peers. A host that only listens
 // behind its local TLS relay keeps that listener and its configured peers.
