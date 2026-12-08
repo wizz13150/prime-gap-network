@@ -85,6 +85,15 @@ class PlannedWorkGateway(LightGateway):
         self._unissued_refresh = Lock()
         self._unissued_cache = None
 
+    @property
+    def early_pledges(self):
+        """Whether a report carries an early audit pledge (the owner's acknowledgement) from its ticket.
+
+        An issuer-free chain keeps the early audit broker for its ticket authorizations, but gives no
+        pledge at ticket time: its audits open after the claim (plan 81). Reports there have no early_ack.
+        """
+        return self.early_audit_challenges is not None and not rules_for(self.genesis).open_audits
+
     def status(self):
         status = {**super().status(), "gateway_audit_backlog": self.archive_free_gold or self.audit_queue is not None}
         if self.archive_free_gold:

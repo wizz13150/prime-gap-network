@@ -17,6 +17,11 @@ from light_gateway import CoreObservationError, InvalidScope, _hash, _uint, _wir
 MAX_CACHED_SETTLED = 65_536
 
 
+
+def _early_pledges(gateway):
+    """Reports with an early audit pledge from their ticket; never on an issuer-free chain (plan 81)."""
+    return getattr(gateway, "early_pledges", getattr(gateway, "early_audit_challenges", None) is not None)
+
 class CompactGoldBatches:
     REPORT_FIELDS = "request_id,range_hex,round,actor_script,count_root,scientific_root,signature"
 
@@ -141,7 +146,7 @@ class CompactGoldBatches:
         rows = [staged[request] for request,_,_ in members]
         if any((row[4],row[5]) != (count,science) for row,(_,count,science) in zip(rows,members)):
             return "differs", None
-        if getattr(self.gateway, "early_audit_challenges", None) is not None and len(members) != 1:
+        if _early_pledges(self.gateway) and len(members) != 1:
             return "early", None
         try:
             batch = self.report_batch(genesis, rows)
@@ -217,7 +222,7 @@ class CompactGoldBatches:
         # arrives after that snapshot may still publish its own report.
         frozen = db.execute("SELECT 1 FROM compact_gold_batches WHERE genesis=? AND parent=? LIMIT 1",
                             (genesis,parent)).fetchone()
-        early = getattr(self.gateway, "early_audit_challenges", None) is not None
+        early = _early_pledges(self.gateway)
         others = [] if frozen or early else db.execute(f"""SELECT {fields} FROM compact_gold_reports r
                                 WHERE r.genesis=? AND r.parent=? AND r.request_id<>?
                                 ORDER BY r.range_hex,r.request_id LIMIT ?""", (*key,MAX_REPORT_BATCH-1)).fetchall()
@@ -555,7 +560,7 @@ class CompactGoldBatches:
         g = self.gateway
         request = payload["request_id"]
         head = g._ready_head(payload["head_hash"], "Gold report inclusion")
-        early = getattr(g, "early_audit_challenges", None) is not None
+        early = _early_pledges(g)
         early_receipt = None
         try:
             with closing(sqlite3.connect(self.database)) as db:

@@ -91,6 +91,12 @@ def decode_audit(data):
     return item["genesis"], item["job"], item["signature"]
 
 
+def early_pledges(gateway):
+    """Reports carry the owner's early acknowledgement only where tickets give an early audit pledge:
+    never on an issuer-free chain (PlannedWorkGateway.early_pledges)."""
+    return getattr(gateway, "early_pledges", gateway.early_audit_challenges is not None)
+
+
 def head_verdict(gateway, head_hash):
     """True when head_hash is this node's ready head; None when the block is unknown here or ahead of
     this node (checked again later); STALE when it is a known block that is no longer the head."""
@@ -144,7 +150,7 @@ class ReportKind:
     # ------------------------------------------------------------ the gateway's checks
     def _fields(self):
         fields = set(REPORT_SCOPE | REPORT_ROOTS)
-        if self.gateway.early_audit_challenges is not None:
+        if early_pledges(self.gateway):
             fields.add("early_ack")
         return fields
 
@@ -198,10 +204,10 @@ class ReportKind:
         if g.ticket_assignments is not None:
             with closing(sqlite3.connect(g.gold_settlement.database)) as db:
                 try:
-                    g.ticket_assignments.require_current(db, claim, early=g.early_audit_challenges is not None)
+                    g.ticket_assignments.require_current(db, claim, early=early_pledges(g))
                 except InvalidScope:
                     return STALE  # reissued or past its lease: time, not a forgery
-        if g.early_audit_challenges is not None:
+        if early_pledges(g):
             return self._early_ack(claim, payload["early_ack"])
         return True
 
@@ -276,7 +282,7 @@ class ReportKind:
         needs the owner's acknowledgement stage_report kept (compact_gold_report_acks); a report staged
         before that table existed has none and is announced only by the node that saw it arrive."""
         g = self.gateway
-        early = g.early_audit_challenges is not None
+        early = early_pledges(g)
         ack = ",k.early_ack" if early else ",NULL"
         acks = " JOIN compact_gold_report_acks k USING(genesis,request_id)" if early else ""
         try:

@@ -6,6 +6,7 @@
 3. No early audit pledge at ticket time: the audit opens on the beacon after the claim.
 4. Nobody else is served, and a moved plan anchor is refused.
 5. An old genesis never reaches this branch.
+6. The status names the node as its own ready Work issuer, and its reports carry no early pledge.
 """
 from pathlib import Path
 import sys
@@ -117,6 +118,51 @@ class SelfTicketPlannedWorkTest(unittest.TestCase):
         with self.assertRaises(InvalidScope):  # ticket_authorization needs the issuer's early audits there
             g.planned_work(payload())
         self.assertEqual(g.self_reservations.reserved, 0)
+
+
+class SelfIssuerStatusTest(unittest.TestCase):
+    """6. The node's own light miner reads its gateway as ready: the node is its own Work issuer.
+
+    The owned-Work client keeps a gateway whose work_issuer_ready is not True on hold ("ready": false),
+    so without this the light miner of an issuer-free chain waits forever (banc 7, 8 Dec).
+    """
+
+    def status(self, genesis, assignments):
+        from gold_gateway_server import GoldGateway
+        g = object.__new__(GoldGateway)
+        g.genesis, g.ticket_assignments, g.self_reservations = genesis, assignments, Service()
+        g.work_signer = Signer()
+        g.gold_plan_at = lambda head: ({"anchor": ANCHOR}, mock.Mock(actors=(OTHER,)))
+        g.gold_lease_epoch_at = lambda head: None
+        base = {"schema": "PGN_LIGHT_STATUS_V1", "genesis": genesis, "head_hash": HEAD, "head_height": 9, "ready": True}
+        with mock.patch.object(PlannedWorkGateway, "status", lambda self: dict(base)):
+            return g.status()
+
+    def test_issuer_free_node_is_its_own_issuer(self):
+        packet = self.status(CHAIN, Assignments())
+        self.assertIs(packet["work_issuer_ready"], True)
+        self.assertEqual(packet["work_issuer"], ME)
+        self.assertNotIn("work_epoch", packet)
+
+    def test_no_early_pledge_on_an_issuer_free_chain(self):
+        # The early broker stays on for ticket authorizations, but reports there carry no early_ack:
+        # staging, relayed reports and batches then follow the open audit path (banc 7, HTTP 400 before).
+        free, old = gateway(), gateway(OLD)
+        with mock.patch.object(planned_work_gateway, "rules_for",
+                               lambda genesis: SELF_RESERVATION_RULES if genesis == CHAIN else rules_for(genesis)):
+            self.check_pledges(free, old)
+
+    def check_pledges(self, free, old):
+        from compact_gold_batches import _early_pledges
+        from relay_reports import early_pledges
+        self.assertFalse(free.early_pledges)
+        self.assertTrue(old.early_pledges)
+        self.assertEqual((early_pledges(free), _early_pledges(free)), (False, False))
+        self.assertEqual((early_pledges(old), _early_pledges(old)), (True, True))
+
+    def test_issuer_chain_keeps_its_rule(self):
+        none = mock.Mock(self_signer=lambda genesis: None)
+        self.assertIs(self.status(OLD, none)["work_issuer_ready"], False)  # ME is not among the plan actors
 
 
 if __name__ == "__main__":

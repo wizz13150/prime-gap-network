@@ -70,6 +70,13 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
                     packet["native_owned_work"] = True
             else:
                 packet["work_issuer_ready"] = signer.script in plan.actors
+            self_signer = None if self.ticket_assignments is None else self.ticket_assignments.self_signer(self.genesis)
+            if epoch is None and self_signer is not None:
+                # Issuer-free chain: no issuer list, the node's own Work identity reserves its own tickets.
+                # Its light miner asks it alone (owned Work), so it must read "ready" here.
+                signer = self_signer
+                packet["work_issuer"] = signer.script
+                packet["work_issuer_ready"] = getattr(self, "self_reservations", None) is not None
             if self.advertised_work is not None and packet["work_issuer_ready"]:
                 packet["work_identity"] = self.work_identity(head, identity_scope, signer)
         return packet
@@ -997,7 +1004,10 @@ def main(argv=None):
         gateway.advertised_work = "https://" + config.public_authority, certificate_key_pin(certificate)
     with GoldGatewayServer(gateway, tls, config.port, config.workers,
                            public_authority=config.public_authority, peer_listener=config.peer_listener) as server:
-        server.neighbour_relay = config.neighbour_relay
+        # An issuer-free chain has no issuer to carry tickets and audits: its reservations and its open audit
+        # dialogue travel only neighbour to neighbour. The app never passes --neighbour-relay, so it is on here.
+        from gold_chain_rules import rules_for
+        server.neighbour_relay = config.neighbour_relay or rules_for(config.genesis).self_reservation
         if config.owned:
             def until_owner_closes():
                 if sys.stdin.buffer.readline(32) in (b"", b"stop\n"):
