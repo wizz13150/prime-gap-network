@@ -20,11 +20,33 @@ enum class GoldAuditRule : uint8_t {
     DrawnRecentWork, // Two distinct non-miners drawn among recent Gold owners (native_gold_open_audit.h).
 };
 
+// The auditor draw of DrawnRecentWork (native_gold_open_audit.h). These named
+// constants are the only place to retune it: window start, widening per block,
+// ceiling, the blocks of recent work read, and the bootstrap author count.
+inline constexpr int32_t GoldAuditWorkBlocks{288};
+inline constexpr uint32_t GoldAuditDrawStart{2};
+inline constexpr uint32_t GoldAuditDrawStep{2};
+inline constexpr uint32_t GoldAuditDrawLimit{16};
+inline constexpr uint32_t GoldAuditBootstrapAuthors{8};
+
+struct GoldAuditDrawRules {
+    int32_t work_blocks{0};       // Gold claims read before the claim block.
+    uint32_t start{0};            // Ranks drawn in the beacon block.
+    uint32_t step{0};             // Ranks added per later block.
+    uint32_t limit{0};            // Ranks never drawn past this.
+    uint32_t bootstrap_authors{0}; // Below this many distinct non-miners, any two non-miners answer.
+    constexpr bool operator==(const GoldAuditDrawRules&) const = default;
+};
+
+inline constexpr GoldAuditDrawRules OpenGoldAuditDraw{
+    GoldAuditWorkBlocks, GoldAuditDrawStart, GoldAuditDrawStep, GoldAuditDrawLimit, GoldAuditBootstrapAuthors};
+
 struct GoldChainRules {
     GoldTicketRule tickets{GoldTicketRule::GenesisIssuers};
     // Under SelfReservation: the range must be among this many lowest free ranges at the parent.
     uint32_t self_window{0};
     GoldAuditRule audits{GoldAuditRule::GenesisIssuers};
+    GoldAuditDrawRules draw{};
 
     constexpr bool SelfReservation() const
     {
@@ -36,7 +58,7 @@ struct GoldChainRules {
 inline constexpr GoldChainRules GenesisIssuerGoldRules{};
 inline constexpr uint32_t GoldSelfReservationWindow{400};
 inline constexpr GoldChainRules SelfReservationGoldRules{
-    GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::DrawnRecentWork};
+    GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::DrawnRecentWork, OpenGoldAuditDraw};
 
 struct GoldChainRuleEntry {
     std::string_view genesis;

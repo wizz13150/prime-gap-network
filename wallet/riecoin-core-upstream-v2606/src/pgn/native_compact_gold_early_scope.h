@@ -6,7 +6,57 @@
 #include "native_gold_lease_epoch.h"
 #include "native_gold_open_audit.h"
 
+#include <deque>
+#include <map>
+#include <mutex>
+
 namespace pgn::core::compact_gold_audit {
+
+// The Gold owner of each block, by block hash, for the auditor draw. A block's
+// coinbase never changes, so an entry stays true on every branch; a receipt then
+// reads at most the coinbases it has not seen yet instead of 288 of them.
+class GoldWorkOwnerCache
+{
+public:
+    static constexpr size_t Capacity{8192};
+
+    // nullopt: not cached. A cached block without a Gold claim holds an empty script.
+    std::optional<CScript> Find(const uint256& block) const
+    {
+        std::lock_guard lock{m_mutex};
+        const auto found = m_owners.find(block);
+        if (found == m_owners.end()) return std::nullopt;
+        return found->second;
+    }
+
+    void Store(const uint256& block, const CScript& owner)
+    {
+        std::lock_guard lock{m_mutex};
+        if (!m_owners.emplace(block, owner).second) return;
+        m_order.push_back(block);
+        while (m_order.size() > Capacity) {
+            m_owners.erase(m_order.front());
+            m_order.pop_front();
+        }
+    }
+
+    size_t Size() const
+    {
+        std::lock_guard lock{m_mutex};
+        return m_owners.size();
+    }
+
+private:
+    mutable std::mutex m_mutex;
+    std::map<uint256, CScript> m_owners;
+    std::deque<uint256> m_order;
+};
+
+inline GoldWorkOwnerCache& SharedGoldWorkOwners()
+{
+    static GoldWorkOwnerCache cache;
+    return cache;
+}
 
 inline bool OpenEarlyGoldAuditAnswers(const uint256& chain, const CBlockIndex& parent)
 {
@@ -40,7 +90,7 @@ inline bool SameGoldReport(const GoldClaim& claimed, const GoldClaim& audited)
 // Issuer-free chains: the claim is already on this branch, in the block just
 // before the anchor (the beacon), with the same report; the two answers come
 // from drawn authors (native_gold_open_audit.h). Reads the coinbases of the
-// GoldAuditWorkBlocks blocks before the claim.
+// draw.work_blocks blocks before the claim, each at most once per process.
 inline bool OpenEarlyAuditMatchesChain(const CCoinsView& view, const CBlockIndex& parent,
     const CBlockIndex& anchor, const NativeRequestHistoryArchive& history, const ChainRangePolicy& policy,
     RequestHistoryArchiveBudget archive, ScriptWorkBudget signatures, const EarlyAuditReceipt& receipt)
@@ -56,14 +106,25 @@ inline bool OpenEarlyAuditMatchesChain(const CCoinsView& view, const CBlockIndex
     if (!carrier || !carrier->Coinbase()) return false;
     const auto claimed = ReadGoldClaim(*carrier->Coinbase(), wire);
     if (!claimed || !SameGoldReport(*claimed, report)) return false;
+    const auto rules = GoldChainRulesFor(chain).draw;
+    auto& owners = SharedGoldWorkOwners();
     std::vector<GoldWorkEntry> entries;
-    for (int32_t height = std::max<int32_t>(1, claimed_at->nHeight - GoldAuditWorkBlocks);
+    for (int32_t height = std::max<int32_t>(1, claimed_at->nHeight - rules.work_blocks);
          height < claimed_at->nHeight; ++height) {
-        const auto block = history.Load(view, parent, height, archive).block;
-        if (!block || !block->Coinbase()) return false;
-        if (const auto gold = ReadGoldClaim(*block->Coinbase(), wire)) entries.push_back({gold->owner, block->Block()});
+        const auto* index = claimed_at->GetAncestor(height);
+        if (!index || !index->phashBlock) return false;
+        const auto hash = index->GetBlockHash();
+        auto owner = owners.Find(hash);
+        if (!owner) {
+            const auto block = history.Load(view, parent, height, archive).block;
+            if (!block || !block->Coinbase() || block->Block() != hash) return false;
+            const auto gold = ReadGoldClaim(*block->Coinbase(), wire);
+            owner = gold ? gold->owner : CScript{};
+            owners.Store(hash, *owner);
+        }
+        if (!owner->empty()) entries.push_back({*owner, hash});
     }
-    const auto draw = DrawGoldAuditors(entries, anchor.GetBlockHash(), report.owner);
+    const auto draw = DrawGoldAuditors(entries, anchor.GetBlockHash(), report.owner, rules);
     return GoldOpenAuditorsAllowed(draw, receipt.auditors, receipt.challenger, report.owner,
                                    uint32_t(parent.nHeight - anchor.nHeight));
 }

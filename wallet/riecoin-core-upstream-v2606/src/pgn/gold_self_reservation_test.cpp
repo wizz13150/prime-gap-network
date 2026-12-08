@@ -305,6 +305,51 @@ static void OpenAudits()
     Need(DrawGoldAuditors({}, beacon, owner).bootstrap, "Genesis starts in bootstrap");
 }
 
+// The draw parameters are named constants in the rule table, and a retuned
+// table (for example a ceiling of 4, option A) changes the draw and nothing else.
+static void DrawRules()
+{
+    Need(SelfReservationGoldRules.draw == OpenGoldAuditDraw && OpenGoldAuditDraw.start == 2 &&
+         OpenGoldAuditDraw.step == 2 && OpenGoldAuditDraw.limit == 16 && OpenGoldAuditDraw.work_blocks == 288 &&
+         OpenGoldAuditDraw.bootstrap_authors == 8, "Issuer-free draw: 2, +2 per block, at most 16, 288 blocks, 8 authors");
+    Need(GenesisIssuerGoldRules.draw == GoldAuditDrawRules{}, "Issuer chains carry no draw");
+    auto capped = OpenGoldAuditDraw;
+    capped.limit = 4;
+    Need(GoldAuditDrawWindow(0, capped) == 2 && GoldAuditDrawWindow(1, capped) == 4 &&
+         GoldAuditDrawWindow(100, capped) == 4, "A ceiling of 4 stops the widening at 4");
+    const auto owner = Author(0);
+    std::vector<GoldWorkEntry> entries;
+    for (unsigned char author = 1; author < 12; ++author) entries.push_back({Author(author), Work(author, 0)});
+    const auto beacon = *uint256::FromHex("00000000000000000000000000000000000000000000000000000000000000c3");
+    const auto wide = DrawGoldAuditors(entries, beacon, owner);
+    const auto narrow = DrawGoldAuditors(entries, beacon, owner, capped);
+    Need(wide.ranked == narrow.ranked, "The ceiling does not change the ranking");
+    Need(GoldAuditorDrawn(wide, wide.ranked[6], owner, 3) && !GoldAuditorDrawn(narrow, narrow.ranked[6], owner, 3),
+         "Rank seven is drawn under 16, never under 4");
+    auto later = OpenGoldAuditDraw;
+    later.bootstrap_authors = 12;
+    Need(DrawGoldAuditors(entries, beacon, owner, later).bootstrap, "The bootstrap count comes from the table");
+}
+
+// A block's Gold owner is read once: the cache answers afterwards and keeps
+// "no Gold" apart from "not read yet".
+static void OwnerCache()
+{
+    GoldWorkOwnerCache cache;
+    const auto block = Work(3, 0);
+    Need(!cache.Find(block), "Unread block");
+    cache.Store(block, Author(3));
+    cache.Store(Work(4, 0), CScript{});
+    Need(cache.Find(block) == std::optional{Author(3)} && cache.Find(Work(4, 0)) == std::optional{CScript{}},
+         "An owner, and a block without Gold");
+    cache.Store(block, Author(9));
+    Need(cache.Find(block) == std::optional{Author(3)}, "A stored block never changes");
+    for (unsigned index = 0; index < GoldWorkOwnerCache::Capacity + 10; ++index) {
+        cache.Store((HashWriter{} << index).GetSHA256(), Author(1));
+    }
+    Need(cache.Size() == GoldWorkOwnerCache::Capacity && !cache.Find(block), "Bounded: the oldest blocks leave first");
+}
+
 int main()
 {
     ECC_Context ecc;
@@ -313,6 +358,8 @@ int main()
         SelfReservation();
         Window();
         OpenAudits();
+        DrawRules();
+        OwnerCache();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return 1;

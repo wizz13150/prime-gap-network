@@ -8,11 +8,12 @@
 //   among the owners of the Gold claims of the GoldAuditWorkBlocks blocks
 //   before the claim. One entry per Gold: an author weighs what it mined.
 // - Entries are ranked by H(beacon, Gold block). An author may answer when one
-//   of its entries ranks below the window, which starts at GoldAuditDrawStart
-//   and widens by GoldAuditDrawStep per block after the beacon, up to
-//   GoldAuditDrawLimit. Past the limit nobody new may answer.
-// - Bootstrap: while fewer than GoldAuditBootstrapAuthors distinct authors
-//   (other than the miner) are in the list, any two distinct non-miners answer.
+//   of its entries ranks below the window, which starts at draw.start and
+//   widens by draw.step per block after the beacon, up to draw.limit. Past the
+//   limit nobody new may answer. The values live in the rule table
+//   (gold_chain_rules.h, OpenGoldAuditDraw).
+// - Bootstrap: while fewer than draw.bootstrap_authors distinct authors (other
+//   than the miner) are in the list, any two distinct non-miners answer.
 #pragma once
 
 #include <pgn/gold_chain_rules.h>
@@ -27,12 +28,6 @@
 #include <vector>
 
 namespace pgn::core::compact_gold_audit {
-
-inline constexpr int32_t GoldAuditWorkBlocks{288};
-inline constexpr uint32_t GoldAuditDrawStart{2};
-inline constexpr uint32_t GoldAuditDrawStep{2};
-inline constexpr uint32_t GoldAuditDrawLimit{16};
-inline constexpr size_t GoldAuditBootstrapAuthors{8};
 
 inline bool OpenGoldAudits(const GoldChainRules& rules)
 {
@@ -58,12 +53,13 @@ struct GoldWorkEntry {
 };
 
 struct GoldAuditDraw {
+    GoldAuditDrawRules rules{OpenGoldAuditDraw};
     bool bootstrap{true};
     std::vector<CScript> ranked; // Entry authors in rank order (an author may repeat).
 };
 
 inline GoldAuditDraw DrawGoldAuditors(std::span<const GoldWorkEntry> entries, const uint256& beacon,
-                                      const CScript& owner)
+                                      const CScript& owner, const GoldAuditDrawRules& rules = OpenGoldAuditDraw)
 {
     std::vector<std::pair<uint256, const CScript*>> ranked;
     std::set<CScript> authors;
@@ -78,15 +74,16 @@ inline GoldAuditDraw DrawGoldAuditors(std::span<const GoldWorkEntry> entries, co
         return a.first == b.first ? std::ranges::lexicographical_compare(*a.second, *b.second) : a.first < b.first;
     });
     GoldAuditDraw draw;
-    draw.bootstrap = authors.size() < GoldAuditBootstrapAuthors;
+    draw.rules = rules;
+    draw.bootstrap = authors.size() < rules.bootstrap_authors;
     for (const auto& [rank, author] : ranked) draw.ranked.push_back(*author);
     return draw;
 }
 
-inline uint32_t GoldAuditDrawWindow(uint32_t blocks_after_beacon)
+inline uint32_t GoldAuditDrawWindow(uint32_t blocks_after_beacon, const GoldAuditDrawRules& rules = OpenGoldAuditDraw)
 {
-    const uint64_t window = GoldAuditDrawStart + uint64_t{GoldAuditDrawStep} * blocks_after_beacon;
-    return uint32_t(std::min<uint64_t>(window, GoldAuditDrawLimit));
+    const uint64_t window = rules.start + uint64_t{rules.step} * blocks_after_beacon;
+    return uint32_t(std::min<uint64_t>(window, rules.limit));
 }
 
 inline bool GoldAuditorDrawn(const GoldAuditDraw& draw, const CScript& actor, const CScript& owner,
@@ -94,7 +91,7 @@ inline bool GoldAuditorDrawn(const GoldAuditDraw& draw, const CScript& actor, co
 {
     if (actor.empty() || actor.IsUnspendable() || actor == owner) return false;
     if (draw.bootstrap) return true;
-    const auto window = std::min<size_t>(GoldAuditDrawWindow(blocks_after_beacon), draw.ranked.size());
+    const auto window = std::min<size_t>(GoldAuditDrawWindow(blocks_after_beacon, draw.rules), draw.ranked.size());
     return std::find(draw.ranked.begin(), draw.ranked.begin() + window, actor) != draw.ranked.begin() + window;
 }
 
