@@ -352,13 +352,15 @@ void CoreRuntime::startPreparedCore(){
    "-rpcbind=127.0.0.1","-rpcallowip=127.0.0.1","-rpcport="+QString::number(profile_.rpcPort),
    "-port="+QString::number(profile_.peerPort),"-dnsseed=0",
    app::fullNodeSeedArgument(profile_.chain=="test"&&app::issuerFreeGenesis(profile_.genesisHash)),"-discover=0",
-   "-listenonion=0","-natpmp=0"};
+   "-listenonion=0"};
   const auto gatewayRoot=QDir(app::mutableDataRoot(root_)).filePath(QStringLiteral("runtime/gold-gateway"));
   const auto hostConfig=profile_.chain=="test"?app::readGoldHostConfig(gatewayRoot,profile_.genesisHash):QJsonObject{};
   const auto seedPort=profile_.p2pLoopbackOnly?profile_.peerPort:hostConfig.value("p2p_loopback_port").toInt();
   const bool gold=profile_.chain=="test"&&profile_.genesisHash.compare(app::GoldTestnetGenesis,Qt::CaseInsensitive)==0;
   if(profile_.frontend=="qt")args.prepend("-min");
   args+=app::fullNodePeerArguments(gold,seedPort,profile_.rpcPort,profile_.peers,profile_.p2pLoopbackOnly);
+  args+=app::fullNodePortMappingArgument(profile_.chain=="test"&&app::issuerFreeGenesis(profile_.genesisHash),
+      app::fullNodeMeetsPeersDirectly(gold,seedPort,profile_.rpcPort,profile_.p2pLoopbackOnly));
   args+=app::fullNodeWorkTransportArguments(gold,hostConfig,app::issuerFreeGenesis(profile_.genesisHash));
   if(profile_.explicitWalletMode)args.append(profile_.walletDisabled?"-disablewallet=1":"-disablewallet=0");
   // Task 82: the wallet folder sits beside the chain in the Horizon home.

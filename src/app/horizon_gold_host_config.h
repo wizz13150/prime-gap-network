@@ -19,11 +19,26 @@ inline constexpr auto GoldTestnetGenesis =
 
 // Every Gold Full Node accepts and discovers peers. A host that only listens
 // behind its local TLS relay keeps that listener and its configured peers.
+// A node that meets its peers directly, not through a relay on this computer or the loopback only.
+inline bool fullNodeMeetsPeersDirectly(bool gold, int relayPort, int rpcPort, bool loopbackOnly)
+{
+    const bool localRelay = relayPort > 0 && relayPort <= 65535 && relayPort != rpcPort;
+    return gold && !localRelay && !loopbackOnly;
+}
+
+// Like Bitcoin Core 29, a full node of the issuer-free chain asks its router (PCP or NAT-PMP) to open
+// its P2P port, so a node behind a home router can be reached and the network has more than one door
+// (Alex, 8 Dec 2026). Older chains, and a node kept to this computer, never ask.
+inline QString fullNodePortMappingArgument(bool issuerFree, bool meetsPeersDirectly)
+{
+    return issuerFree && meetsPeersDirectly ? QStringLiteral("-natpmp=1") : QStringLiteral("-natpmp=0");
+}
+
 inline QStringList fullNodePeerArguments(bool gold, int relayPort, int rpcPort, const QStringList& peers,
                                          bool loopbackOnly)
 {
     const bool localRelay = relayPort > 0 && relayPort <= 65535 && relayPort != rpcPort;
-    const bool nativePeers = gold && !localRelay && !loopbackOnly;
+    const bool nativePeers = fullNodeMeetsPeersDirectly(gold, relayPort, rpcPort, loopbackOnly);
     QStringList arguments{nativePeers || localRelay ? "-listen=1" : "-listen=0",
                           nativePeers ? "-discover=1" : "-discover=0"};
     if (localRelay) arguments.append("-bind=127.0.0.1:" + QString::number(relayPort));
