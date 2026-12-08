@@ -17,6 +17,23 @@ from open_audit_draw import draw_for
 from report_commitment import canonical_bytes
 
 
+def plan_roster(encoded, what):
+    """Return the actor scripts of a Core Gold ticket plan; any malformed plan is a Core observation error."""
+    if not isinstance(encoded, str) or not 34 <= len(encoded) <= 2 * MAX_GOLD_SCRIPT_BYTES:
+        raise CoreObservationError(f"Invalid Core observation: {what}")
+    try:
+        reader = Reader(canonical_hex(encoded))
+        reader.take(16)  # First range, number of rounds and last report height.
+        count = reader.count()
+        if not 0 < count <= (len(reader.data) - reader.at) // 2:
+            raise ValueError("Invalid Gold plan roster count")
+        scripts = [reader.field(MAX_SCRIPT_WORK_BYTES) for _ in range(count)]
+        reader.end()
+    except ValueError as error:
+        raise CoreObservationError(f"Invalid Core observation: {what}") from error
+    return scripts
+
+
 AUDIT_LEASE_SECONDS = 60 * 60
 PREVIOUS_AUDIT_LEASE_SECONDS = 24 * 60 * 60
 
@@ -222,19 +239,7 @@ class CompactAuditRelay:
                     and draw.may_answer(int(inclusion["range"]), tip, actor))
         plan = g._call("getpgngoldticketplan", [tip])
         _wire(isinstance(plan, dict) and plan.get("head_hash") == tip, "compact audit replacement plan tip")
-        encoded = plan.get("plan")
-        _wire(isinstance(encoded, str) and 34 <= len(encoded) <= 2 * MAX_GOLD_SCRIPT_BYTES,
-              "compact audit replacement plan size")
-        try:
-            reader = Reader(canonical_hex(encoded))
-            reader.take(16)  # First range, number of rounds and last report height.
-            count = reader.count()
-            if not 0 < count <= (len(reader.data) - reader.at) // 2:
-                raise ValueError("Invalid Gold plan roster count")
-            scripts = [reader.field(MAX_SCRIPT_WORK_BYTES) for _ in range(count)]
-            reader.end()
-        except ValueError as error:
-            raise CoreObservationError("Invalid Core observation: compact audit replacement plan") from error
+        scripts = plan_roster(plan.get("plan"), "compact audit replacement plan")
         g._ready_head(tip, "expired compact audit lease")
         if bytes.fromhex(actor) in scripts:
             return True
@@ -799,16 +804,7 @@ class CompactAuditRelay:
             _wire(isinstance(plan, dict) and plan.get("head_hash") == head["head_hash"]
                   and plan.get("challenge_anchor") == anchor
                   and plan.get("anchor") == anchor, "early audit native roster anchor")
-            reader = Reader(canonical_hex(plan["plan"]))
-            try:
-                reader.take(16)
-                count = reader.count()
-                if not 0 < count <= (len(reader.data)-reader.at)//2:
-                    raise ValueError("Invalid Gold plan roster count")
-                actors = {reader.field(MAX_SCRIPT_WORK_BYTES).hex() for _ in range(count)}
-                reader.end()
-            except ValueError as error:
-                raise CoreObservationError("Invalid native early audit roster") from error
+            actors = {script.hex() for script in plan_roster(plan.get("plan"), "native early audit roster")}
             open_answers = plan.get("open_early_audit_answers", False)
             _wire(type(open_answers) is bool, "early audit native answer eligibility")
             cache[anchor] = open_answers, actors
