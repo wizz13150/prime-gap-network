@@ -6,6 +6,7 @@
 #include "ui/horizon_role_selector.h"
 #include "wallet/core_profile.h"
 #include <QApplication>
+#include <QJsonObject>
 #include <QTemporaryDir>
 #include <iostream>
 
@@ -32,6 +33,19 @@ static void peers() {
     check(fullNodePeerArguments(false, 0, 30101, peer, false) ==
               QStringList{"-listen=0", "-discover=0", "-connect=peer.example:30102"},
           "other networks keep their policy");
+}
+
+static void workTransport() {
+    using pgn::app::fullNodeWorkTransportArguments;
+    QJsonObject on{{"neighbour_relay", true}};
+    check(fullNodeWorkTransportArguments(true, on) == QStringList{"-pgnworkp2p=1"},
+          "a Gold full node with the neighbour relay opens Core's Work transport");
+    check(fullNodeWorkTransportArguments(true, {}).isEmpty(), "without the relay setting the transport stays off");
+    check(fullNodeWorkTransportArguments(true, QJsonObject{{"neighbour_relay", false}}).isEmpty(),
+          "a relay set to false keeps the transport off");
+    check(fullNodeWorkTransportArguments(true, QJsonObject{{"neighbour_relay", "true"}}).isEmpty(),
+          "only a real true opens the transport");
+    check(fullNodeWorkTransportArguments(false, on).isEmpty(), "a node off the Gold testnet never opens it");
 }
 
 static void profile(const QDir& folder) {
@@ -135,6 +149,7 @@ int main(int argc, char** argv) {
     QApplication application(argc, argv);
     QTemporaryDir folder;
     peers();
+    workTransport();
     profile(QDir(folder.path()));
     auditSlot();
     roleSwitch();

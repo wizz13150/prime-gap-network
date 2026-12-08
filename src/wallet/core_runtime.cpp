@@ -358,6 +358,7 @@ void CoreRuntime::startPreparedCore(){
   const bool gold=profile_.chain=="test"&&profile_.genesisHash.compare(app::GoldTestnetGenesis,Qt::CaseInsensitive)==0;
   if(profile_.frontend=="qt")args.prepend("-min");
   args+=app::fullNodePeerArguments(gold,seedPort,profile_.rpcPort,profile_.peers,profile_.p2pLoopbackOnly);
+  args+=app::fullNodeWorkTransportArguments(gold,hostConfig);
   if(profile_.explicitWalletMode)args.append(profile_.walletDisabled?"-disablewallet=1":"-disablewallet=0");
   // Task 82: the wallet folder sits beside the chain in the Horizon home.
   // Core refuses a -walletdir that does not exist yet.

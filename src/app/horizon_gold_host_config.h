@@ -46,6 +46,15 @@ inline QJsonObject readGoldHostConfig(const QString& directory, const QString& g
     return config;
 }
 
+// Plan 81: the neighbour relay rides on Core's private Work transport, which Core keeps off by
+// default. A Gold full node that turns the relay on in serve.json must also open that transport,
+// or the engine finds no Work neighbours and the relay stays silent.
+inline QStringList fullNodeWorkTransportArguments(bool gold, const QJsonObject& config)
+{
+    if (!gold || config.value("neighbour_relay") != QJsonValue(true)) return {};
+    return {QStringLiteral("-pgnworkp2p=1")};
+}
+
 inline std::optional<QStringList> goldGatewayFeatureArguments(const QJsonObject& config)
 {
     QStringList arguments;
