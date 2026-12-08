@@ -58,9 +58,16 @@ class FakeCore:
         self.calls = []
         self.tamper = None
         self.fail = None
+        self.header_failure = None
 
     def call(self, method, params):
         self.calls.append((method, params))
+        if method == "getblockheader":
+            if self.header_failure is not None:
+                raise self.header_failure
+            if params[0] not in self.headers:
+                raise CoreError("Block not found", -5)
+            return self.headers[params[0]]
         assert method == "getpgncompactreceipts"
         head, kind, value = params
         if self.fail is not None:
@@ -334,6 +341,26 @@ class NewTip(QueueCase):
         self.core.blocks = {A1: [in_a1]}       # A2 is not a validated orphan for Core
         self.move_to(B1, {A2: -1, A1: -1, ROOT: 2, B1: 1})
         self.assertIn(in_a1, self.carried(self.collect()))
+
+    def test_a_remembered_head_from_a_rebuilt_chain_does_not_block_collection(self):
+        # WIZZ, 8 Dec: the queue remembered block 127 of the chain rebuilt on 7 Dec. Core no
+        # longer knew it, every collection failed with 503, and no Gold block came for 8 hours.
+        waiting = self.add(1)[0]
+        self.stage(waiting)
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("UPDATE compact_gold_receipt_head SET head=?", ("de" * 32,))
+        answer = self.collect()
+        self.assertEqual(self.carried(answer), [waiting])
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT head FROM compact_gold_receipt_head").fetchone()[0], self.core.tip)
+
+    def test_any_other_header_failure_is_still_an_observation_error(self):
+        self.stage(*self.add(1))
+        self.collect()
+        self.move_to(B1, {A2: -1, A1: -1, ROOT: 2, B1: 1})
+        self.core.header_failure = CoreError("Work queue depth exceeded", -32603)
+        with self.assertRaises(CoreObservationError):
+            self.collect()
 
     def test_older_receipts_stay_ahead_of_newer_ones(self):
         old = self.add(5)

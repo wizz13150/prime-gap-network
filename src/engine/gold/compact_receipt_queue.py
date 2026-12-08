@@ -72,10 +72,24 @@ class CompactReceiptQueue:
                 raise CoreObservationError("Active compact receipt storage unavailable") from error
         return {"schema":"PGN_LIGHT_COMPACT_RECEIPTS_V1",**head,"staged":[request for request,_ in entries]}
 
+    def _header(self,block):
+        """The header of block, or None when this Core never held it (-5)."""
+        try:
+            return self.gateway.rpc.call("getblockheader",[block])
+        except Exception as exc:
+            if getattr(exc,"code",None) == -5:
+                return None
+            raise CoreObservationError("Core read getblockheader failed") from None
+
     def _from_disconnected(self,head,old):
         recovered = {}
         while old and old != head:
-            header = self.gateway._call("getblockheader",[old])
+            header = self._header(old)
+            if header is None:
+                # The remembered head belongs to a chain this Core never held, as after a
+                # chain rebuild: it carries no receipt to take back. Raising here refused
+                # every collection, and with it every Gold block (WIZZ, 8 Dec, 8 hours).
+                break
             if header["confirmations"] >= 0:
                 break
             for request,entry in self._native(head,"block",old):
