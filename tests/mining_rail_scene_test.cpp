@@ -163,12 +163,76 @@ void stopFreezesTheScene(){
  scene.run(200);
  require(rail()>railStopped+.1&&flow()>flowStopped+.1,"A resumed scene did not move again");
 }
+// The right-hand reports follow the chain: a block as soon as the report is in
+// a block, green and leaving as soon as its audits pass. No staged delay.
+void reportsBecomeBlocksAtOnce(){
+ const QString request(64,'c'),ticket(64,'a');
+ for(const bool straightToAudited:{false,true}){
+  Scene scene;int stage=straightToAudited?2:0,reads=0;
+  scene.rail->bindTicketLookup([&](const QString& id,auto done){
+   ++reads;QJsonObject state;
+   if(stage>=1)state.insert("reports",QJsonArray{QJsonObject{{"request_id",id},{"block",QString(64,'d')},{"report_root",QString(64,'e')}}});
+   if(stage>=2)state.insert("audits",QJsonArray{QJsonObject{{"request_id",id},{"audited",true},{"details_root",QString(64,'9')}}});
+   done(state,{});
+  });
+  const auto delivery=[&]{
+   for(const auto& item:scene.rail->property("pgn_ticket_deliveries").toJsonArray())
+    if(item.toObject().value("request_id")==request)return item.toObject();
+   return QJsonObject{};
+  };
+  const auto token=[&]{
+   for(const auto& item:scene.rail->property("pgn_ticket_work_tokens").toJsonArray())
+    if(item.toObject().value("request_id")==request)return item.toObject();
+   return QJsonObject{};
+  };
+  const auto until=[&](const char* key,int limit){
+   QElapsedTimer waited;waited.start();
+   while(waited.elapsed()<limit&&!delivery().value(key).toBool())scene.run(30);
+   return waited.elapsed();
+  };
+  auto ready=searchFrame();ready.insert("request_id",request);ready.insert("phase","Report ready");
+  scene.rail->present(searchFrame());scene.rail->present(ready);
+  if(straightToAudited){
+   // Inclusion and audits seen in the same reading: one reply starts everything.
+   const auto waited=until("visual_started",4000);
+   require(delivery().value("audited").toBool()&&delivery().value("block_shape").toBool()&&delivery().value("visual_started").toBool(),
+           "An audited report did not turn into a leaving block");
+   require(waited<1500&&reads==1,"An audited report waited for a staged delay or a second reading");
+   continue;
+  }
+  scene.run(400);
+  require(!token().isEmpty()&&token().value("morph").toDouble()==0.&&!delivery().value("block_shape").toBool(),
+          "A report that is in no block is already drawn as a block");
+  stage=1;
+  auto waited=until("block_shape",4000);
+  require(delivery().value("confirmed").toBool()&&delivery().value("block_shape").toBool(),"A report in a block stayed a rosette");
+  require(waited<2500,"The block shape waited for more than the next chain reading");
+  require(!delivery().value("audited").toBool()&&!delivery().value("visual_started").toBool(),"Inclusion in a block was shown as passed audits");
+  scene.run(900);
+  require(token().value("morph").toDouble()==1.&&token().value("report_included").toBool()&&!token().value("audited").toBool(),
+          "The report in a block did not finish becoming a block");
+  // A chain reading that no longer holds the report takes the block back.
+  stage=0;
+  {QElapsedTimer clock;clock.start();while(clock.elapsed()<4000&&delivery().value("block_shape").toBool())scene.run(30);}
+  require(!delivery().value("block_shape").toBool()&&!delivery().value("confirmed").toBool(),"A report that left the chain kept its block");
+  scene.paint();
+  require(token().value("morph").toDouble()==0.,"A report that left the chain is still drawn as a block");
+  stage=1;until("block_shape",4000);scene.run(900);
+  require(token().value("morph").toDouble()==1.,"A report back in a block did not become a block again");
+  stage=2;const int before=reads;
+  waited=until("visual_started",4000);
+  require(delivery().value("audited").toBool()&&delivery().value("visual_started").toBool(),"Passed audits did not turn the block green");
+  require(waited<2500&&reads==before+1,"The green block waited for a staged delay or a second reading");
+  scene.paint();
+  require(token().value("audited").toBool()&&token().value("morph").toDouble()==1.,"The leaving block lost its shape");
+ }
+}
 }
 int main(int argc,char** argv){
  QApplication app(argc,argv);
  try{
   heroRow();plainTask();problemKeepsItsSentence();
-  lensKeepsHalos();stopFreezesTheScene();
+  lensKeepsHalos();stopFreezesTheScene();reportsBecomeBlocksAtOnce();
  }catch(const std::exception& error){std::cerr<<"FAIL mining rail scene after "<<checks<<" checks: "<<error.what()<<"\n";return 1;}
  std::cout<<"PASS mining rail scene: "<<checks<<" checks\n";return 0;
 }

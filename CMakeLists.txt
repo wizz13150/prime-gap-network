@@ -1822,7 +1822,7 @@ target_include_directories(pgn-mining-rail-scene-test PRIVATE src)
 target_compile_features(pgn-mining-rail-scene-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-mining-rail-scene-test PRIVATE Qt6::Widgets)
 add_test(NAME mining-rail-scene COMMAND pgn-mining-rail-scene-test)
-set_tests_properties(mining-rail-scene PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "presentation;no-gpu")
+set_tests_properties(mining-rail-scene PROPERTIES TIMEOUT 90 ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "presentation;no-gpu")
 
 # Finite runtime queries must not call UI callbacks during owner destruction.
 add_executable(pgn-local-runtime-query-lifecycle-test tests/local_runtime_query_lifecycle_test.cpp)

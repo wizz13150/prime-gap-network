@@ -74,6 +74,9 @@ constexpr qint64 RosetteHoldMs = 650;
 constexpr qint64 RosetteExitMs = 1850;
 constexpr double RosetteRestOffset = 8.;
 constexpr qint64 RosetteValidationMs = RosetteMorphMs + RosetteHoldMs + RosetteExitMs;
+// A report that is not yet audited is read again every second, within the
+// global budget of one Core query per second, so the scene follows the chain.
+constexpr qint64 LandingPollMs = 1000;
 QString resourceLabel(const QString& source){
  if(source=="GPU")return source;
  return QString("CPU %1 #%2").arg(source.section('/',1,1),source.section('/',2,2));
@@ -226,15 +229,16 @@ protected:
    const auto& entry=*queue[slot];
    const bool validating=leaving!=rail_->landings_.cend()&& &entry==&*leaving;
    const QPointF holding=queueFront-QPointF(slot*29,0);
-   const double age=validating?double(now-entry.visualAt):0.;
-   const double merge=ease(age/double(RosetteMorphMs));
+   // The rosette becomes a block the moment its report is seen in a block.
+   const double merge=entry.blockAt>=0?ease((now-entry.blockAt)/double(RosetteMorphMs)):0.;
    const double blue=validating?ease((push-.36)/.64):0.;
    const QPointF position=holding+QPointF(push*29,RosetteRestOffset*(1.-merge));
    const auto visualKey=reportVisualKey(entry.request,entry.ticket);
    const double scale=reportVisualScale(visualKey);
    const double opacity=validating?1.-ease((push-.76)/.24):1.;
+   // Green as soon as the audits pass, even while an earlier block still leaves.
    const QColor state=validating?blend(QColor("#95ffca"),QColor("#58c8ff"),blue):
-                      entry.confirmed?QColor("#69c9e4"):QColor("#b4cec8");
+                      entry.audited?QColor("#95ffca"):entry.confirmed?QColor("#69c9e4"):QColor("#b4cec8");
    painter.save();
    painter.setOpacity(opacity);
    if(blue>0.){
@@ -892,11 +896,11 @@ void MiningTicketProgress::pollAuditVerdicts() {
 
 void MiningTicketProgress::bindTicketLookup(TicketLookup lookup){
  lookup_=std::move(lookup);++lookupGeneration_;++activeLookup_;lookupBusy_=false;nextLookupAt_=0;
- for(auto& entry:landings_){entry.checking=false;entry.nextCheck=0;entry.confirmed=entry.audited=false;entry.approvedAt=entry.visualAt=-1;entry.animatedBlock.clear();flow_.revokeReport(entry.ticket);}
+ for(auto& entry:landings_){entry.checking=false;entry.nextCheck=0;entry.confirmed=entry.audited=false;entry.approvedAt=entry.visualAt=entry.blockAt=-1;entry.animatedBlock.clear();flow_.revokeReport(entry.ticket);}
  setProperty("pgn_ticket_landing_confirmed",false);setProperty("pgn_ticket_landing_audited",false);
 }
 bool MiningTicketProgress::workMarksActive(qint64 now)const{
- for(const auto& entry:landings_)if((entry.complete&&now-entry.born<RosetteCollectMs)||(entry.audited&&entry.visualAt>=0&&now<entry.visualAt+RosetteValidationMs))return true;
+ for(const auto& entry:landings_)if((entry.complete&&now-entry.born<RosetteCollectMs)||(entry.blockAt>=0&&now<entry.blockAt+RosetteMorphMs)||(entry.audited&&entry.visualAt>=0&&now<entry.visualAt+RosetteValidationMs))return true;
  return false;
 }
 void MiningTicketProgress::pollLandings(){
@@ -907,7 +911,7 @@ void MiningTicketProgress::pollLandings(){
  if(next==landings_.end()||next->nextCheck>now)return;
  {
   auto& entry=*next;
-  entry.checking=true;entry.nextCheck=now+(entry.audited?30000:5000);nextLookupAt_=now+1000;
+  entry.checking=true;entry.nextCheck=now+(entry.audited?30000:LandingPollMs);nextLookupAt_=now+1000;
   lookupBusy_=true;
   // A queued animation uses a new active-branch proof at departure.
   const bool verifyDeparture=entry.audited&&entry.visualAt<0&&entry.approvedAt>=0&&now>=entry.approvedAt;
@@ -925,37 +929,41 @@ void MiningTicketProgress::pollLandings(){
    }
    const auto evidence=ticketFlowEvidence(request,ticket,state,error);
    const auto observedAt=weak->clock_.elapsed();
-   const bool previouslyConfirmed=at->confirmed;
    at->checking=false;at->confirmed=evidence.included;at->block=evidence.block;
    if(evidence.included&&!at->complete){at->complete=true;at->born=observedAt;}
+   if(!evidence.included)at->blockAt=-1;
+   else if(at->blockAt<0)at->blockAt=observedAt;
    if(evidence.audited&&!at->animatedBlock.isEmpty()&&at->animatedBlock!=evidence.block){
     at->visualAt=-1;
     at->animatedBlock.clear();
     at->audited=false;
    }
    if(evidence.audited&&!at->audited&&at->visualAt<0){
-    at->approvedAt=std::max(observedAt,at->born+RosetteCollectMs);
-    if(!previouslyConfirmed)at->approvedAt=std::max(at->approvedAt,observedAt+RosetteCollectMs);
+    // No staged delay: the block turns green and leaves when the audits
+    // pass. Only one block leaves at a time, so a later one waits its turn
+    // and proves its branch again at departure.
+    at->approvedAt=observedAt;
     for(const auto& other:weak->landings_)
      if(&other!=&*at&&other.audited)
-       at->approvedAt=std::max(at->approvedAt,(other.visualAt>=0?other.visualAt:other.approvedAt)+RosetteValidationMs);
-      at->nextCheck=std::min(at->nextCheck,at->approvedAt);
-     }
-     if(!evidence.audited){
-      at->approvedAt=-1;
-      if(at->visualAt>=0)at->visualAt=std::min(at->visualAt,observedAt-RosetteValidationMs);
-      at->nextCheck=std::min(at->nextCheck,observedAt+5000);
-     }else if(verifyDeparture){
-      qint64 waitUntil=observedAt;
-      for(const auto& other:weak->landings_)
-       if(&other!=&*at&&other.audited&&other.visualAt>=0)
-        waitUntil=std::max(waitUntil,other.visualAt+RosetteValidationMs);
-      if(waitUntil==observedAt){at->visualAt=observedAt;at->animatedBlock=evidence.block;}
-      else at->nextCheck=waitUntil;
-     }
-     at->audited=evidence.audited;
+      at->approvedAt=std::max(at->approvedAt,(other.visualAt>=0?other.visualAt:other.approvedAt)+RosetteValidationMs);
+    if(at->approvedAt==observedAt){at->visualAt=observedAt;at->animatedBlock=evidence.block;}
+    else at->nextCheck=at->approvedAt;
+   }
+   if(!evidence.audited){
+    at->approvedAt=-1;
+    if(at->visualAt>=0)at->visualAt=std::min(at->visualAt,observedAt-RosetteValidationMs);
+    at->nextCheck=std::min(at->nextCheck,observedAt+LandingPollMs);
+   }else if(verifyDeparture){
+    qint64 waitUntil=observedAt;
+    for(const auto& other:weak->landings_)
+     if(&other!=&*at&&other.audited&&other.visualAt>=0)
+      waitUntil=std::max(waitUntil,other.visualAt+RosetteValidationMs);
+    if(waitUntil==observedAt){at->visualAt=observedAt;at->animatedBlock=evidence.block;}
+    else at->nextCheck=waitUntil;
+   }
+   at->audited=evidence.audited;
    if(evidence.included)weak->flow_.confirmReport(ticket,weak->clock_.elapsed());else weak->flow_.revokeReport(ticket);
-   QJsonArray deliveries;for(const auto& item:weak->landings_)deliveries.append(QJsonObject{{"ticket_id",item.ticket},{"request_id",item.request},{"confirmed",item.confirmed},{"audited",item.audited},{"block",item.block},{"visual_started",item.visualAt>=0}});weak->setProperty("pgn_ticket_deliveries",deliveries);
+   QJsonArray deliveries;for(const auto& item:weak->landings_)deliveries.append(QJsonObject{{"ticket_id",item.ticket},{"request_id",item.request},{"confirmed",item.confirmed},{"audited",item.audited},{"block",item.block},{"block_shape",item.blockAt>=0},{"visual_started",item.visualAt>=0}});weak->setProperty("pgn_ticket_deliveries",deliveries);
    weak->setProperty("pgn_ticket_landing_confirmed",evidence.included);weak->setProperty("pgn_ticket_landing_audited",evidence.audited);weak->setProperty("pgn_ticket_landing_error",error.left(160));
    weak->update();if(weak->overlay_)weak->overlay_->update();
   });
