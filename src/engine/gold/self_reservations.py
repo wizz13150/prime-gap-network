@@ -12,6 +12,12 @@ Rules (plan-81/ETAPE3-SANS-EMETTEUR.md, section 2):
    digest. Every node computes the same winner whatever the arrival order.
 5. One live reservation per owner. A received piece issued more than SKEW seconds
    before its reception cannot displace a known reservation (no backdating).
+6. Node-local, not consensus: once the owner's report for its live range is staged, that ticket
+   is spent for this owner. Its reservation is dropped at once and the range is never drawn
+   again by this owner (8 Dec 2026, bench 8 "sansgold": a ticket without Gold kept its miner on
+   the same, already computed ticket, first until E, then for good, as the draw favours the
+   oldest range and a ticket id depends only on its range). A Gold or report of that ticket
+   loses nothing: it carries its own signed lease, which is all Core checks.
 """
 
 from base64 import b64decode
@@ -243,15 +249,29 @@ class SelfReservations:
             VALUES (?,?,?,?,?,?,?,?,0)""", (piece.genesis, piece.owner, str(piece.range), piece.request,
                                              piece.deadline, piece.generation, piece.signature, now))
 
+    def spent(self, owner):
+        """Ranges this owner already reported on (rule 6): its staged compact reports, kept by the
+        Gold settlement in the same database. None of them is drawn again for this owner."""
+        if owner is None:
+            return set()
+        with closing(sqlite3.connect(self.path)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='compact_gold_reports'").fetchone() is None:
+                return set()
+            rows = db.execute("SELECT range_hex FROM compact_gold_reports WHERE genesis=? AND actor_script=?",
+                              (self.genesis, owner)).fetchall()
+        return {int(value, 16) for value, in rows}
+
     def draw(self, window, now=None, *, owner=None):
         """A range among the 100 lowest free ones, minus the live reservations of others.
 
         Two equal-chance draws, the older (lower) range kept: the "pouce" draw Alex chose for the
-        issuer on 7 Dec 2026 (tirage_mode.py), so old tickets keep a slightly better chance here too."""
+        issuer on 7 Dec 2026 (tirage_mode.py), so old tickets keep a slightly better chance here too.
+        A range the owner already reported on is not free for it (rule 6)."""
         if not isinstance(window, (list, tuple)) or any(type(value) is not int for value in window):
             raise ValueError("Expected the chain window as range numbers")
         taken = {number for number, piece in self.live(now).items() if piece.owner != owner}
-        pool = [number for number in sorted(set(window))[:POOL] if number not in taken]
+        spent = self.spent(owner)
+        pool = [number for number in sorted(set(window) - spent)[:POOL] if number not in taken]
         return min(self.rng.choice(pool), self.rng.choice(pool)) if pool else None
 
     def reserve(self, signer, window, request_for, now=None):
@@ -260,7 +280,8 @@ class SelfReservations:
         The same piece, with the same hour E, is returned until E. A reservation that
         lost its range to an earlier one is dropped and a new range is drawn. So is one
         whose range left the chain window: a Gold claimed it on this branch (most often
-        this node's own), so the ticket is spent and the next one is a new piece.
+        this node's own), so the ticket is spent and the next one is a new piece. So is one whose
+        report this node already staged (rule 6): the miner moves on to a new ticket at once.
         """
         now = self._now(now)
         if signer.chain != self.genesis:
@@ -269,7 +290,7 @@ class SelfReservations:
         live = self.live(now)
         own = next((piece for piece in live.values() if piece.owner == owner), None)
         if own is not None:
-            if own.range in set(window):
+            if own.range in set(window) and own.range not in self.spent(owner):
                 return own
             with closing(sqlite3.connect(self.path)) as db, db:
                 db.execute("DELETE FROM self_reservations WHERE genesis=? AND owner=? AND range=?",
