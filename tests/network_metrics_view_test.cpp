@@ -28,6 +28,8 @@ int main(int argc,char** argv){
     require(home->findChild<QPushButton*>("pgn-network-metrics-span-604800")->isChecked()&&
             !home->findChild<QPushButton*>("pgn-network-metrics-span-3600"),
             "Wallet period controls lost the seven-day default or expose one hour");
+    require(!home->findChild<QPushButton*>("pgn-wallet-network-chart-smooth")->isChecked(),
+            "The chart must open on measured values, with smoothing off");
     QJsonArray points;for(int i=0;i<3;++i)points.append(QJsonObject{{"time",1793550000+i*300},{"height",i+1},
         {"gold_count",i},{"hash",QString(64,QChar(u'a'+i))},{"merit_target_q16",28*65536+i*137},{"window_seconds",600},{"reported_positions","600000000000000"},{"audited_positions","200000000000000"}});
     QJsonObject snapshot{{"height",3},{"bestblockhash",QString(64,'c')},{"points",points}};
@@ -127,8 +129,8 @@ int main(int argc,char** argv){
         const auto origin=walletChart->mapTo(home,QPoint());
         for(int y=int(plot.top());y<=plot.bottom();++y)for(int x=int(plot.left()+4);x<plot.right()-4;++x){
             const auto color=image.pixelColor(origin+QPoint(x,y));
-            if(color.green()>170&&color.green()-color.red()>65&&color.green()>color.blue())++ratePixels;
-            if(color.red()>200&&color.green()>150&&color.green()-color.blue()>70)++meritPixels;
+            if(color.green()>110&&color.green()-color.red()>50&&color.green()>color.blue())++ratePixels;
+            if(color.red()>130&&color.green()>100&&color.green()-color.blue()>50)++meritPixels;
         }
         require(ratePixels>30&&meritPixels>30,"Both exact-source curves must paint in the shared plot");
         const auto middle=plot.center();
@@ -136,8 +138,11 @@ int main(int argc,char** argv){
         const auto hover=walletChart->property("pgn_network_chart_hover").toJsonObject();
         require(hover["sample_index"].toInt()==1&&hover["reported_positions"]==points[1].toObject()["reported_positions"],
                 "Wallet hover did not retain an actual observation");
-        require(walletChart->toolTip().contains("Smoothed estimate")&&walletChart->toolTip().contains("Exact target")&&walletChart->toolTip().contains("Audited:"),
-                "Wallet tooltip conflates exact and smoothed values");
+        require(!walletChart->toolTip().contains("Smoothed estimate")&&walletChart->toolTip().contains("Measured:")&&walletChart->toolTip().contains("Exact target")&&walletChart->toolTip().contains("Audited:"),
+                "Wallet tooltip must show the measurement alone while smoothing is off");
+        const auto drawn=walletChart->property("pgn_network_chart_geometry").toJsonArray()[0].toObject();
+        require(drawn["raw_points"].toInt()==3&&drawn["smoothed_points"].toInt()==0,
+                "Every measured sample must be drawn as its own point, and no estimate by default");
         if(argc>1)require(image.save(QString::fromLocal8Bit(argv[1])+QString("/wallet-%1.png").arg(width)),"Wallet render receipt failed");
     }
     const auto plot=plotFor();
@@ -175,14 +180,35 @@ int main(int argc,char** argv){
     noisySnapshot.insert("span_seconds",3600);noisySnapshot.insert("window_seconds",600);
     hub.refresh();answer(noisySnapshot);draw(home);
     mouse(QEvent::MouseMove,plotFor().center(),Qt::NoButton,Qt::NoButton);
+    const auto measured=walletChart->property("pgn_network_chart_hover").toJsonObject();
+    require(measured["reported_positions"]=="1200000000000000"&&measured["visible_rate"].toDouble()==2e12&&!measured.contains("smoothed_rate"),
+            "The one-sample spike must be shown at its measured value by default");
+    const auto drawnPoints=[&]{return walletChart->property("pgn_network_chart_geometry").toJsonArray()[0].toObject();};
+    require(drawnPoints()["raw_points"].toInt()==21&&drawnPoints()["smoothed_points"].toInt()==0,"Measured points are missing");
+    const auto rawBounds=bounds();
+    home->findChild<QPushButton*>("pgn-wallet-network-chart-smooth")->click();
+    const auto smoothedImage=draw(home);
+    mouse(QEvent::MouseMove,plotFor().center(),Qt::NoButton,Qt::NoButton);
     const auto filtered=walletChart->property("pgn_network_chart_hover").toJsonObject();
-    require(filtered["reported_positions"]=="1200000000000000"&&filtered["visible_rate"].toDouble()>1.0e12&&filtered["visible_rate"].toDouble()<1.1e12,
-            "Elapsed-time filter does not correctly attenuate the one-sample reporting spike");
+    require(filtered["visible_rate"].toDouble()==2e12&&filtered["smoothed_rate"].toDouble()>1.0e12&&filtered["smoothed_rate"].toDouble()<1.1e12,
+            "Smoothing must add an attenuated estimate beside the measurement, never replace it");
+    require(walletChart->toolTip().contains("Measured:")&&walletChart->toolTip().contains("Smoothed estimate"),
+            "Wallet tooltip conflates exact and smoothed values");
+    require(drawnPoints()["raw_points"].toInt()==21&&drawnPoints()["smoothed_points"].toInt()==21&&bounds()==rawBounds,
+            "Smoothing removed measured points or moved their scale");
+    {
+        // The spike itself stays on screen under the dashed estimate.
+        const auto plot=plotFor();const auto axis=bounds();const auto origin=walletChart->mapTo(home,QPoint());
+        const double y=plot.bottom()-(2e12-axis[2].toDouble())*plot.height()/(axis[3].toDouble()-axis[2].toDouble());
+        const auto pixel=smoothedImage.pixelColor(origin+QPointF(plot.center().x(),y).toPoint());
+        require(pixel.green()>170&&pixel.green()-pixel.red()>65,"The measured spike is not painted while smoothing is on");
+    }
     home->findChild<QPushButton*>("pgn-wallet-network-chart-smooth")->click();
     draw(home);
     mouse(QEvent::MouseMove,plotFor().center(),Qt::NoButton,Qt::NoButton);
-    require(walletChart->property("pgn_network_chart_hover").toJsonObject()["visible_rate"].toDouble()==2e12,
-            "Unchecking Smooth did not restore the original reported rate");
+    require(walletChart->property("pgn_network_chart_hover").toJsonObject()["visible_rate"].toDouble()==2e12
+            &&!walletChart->property("pgn_network_chart_hover").toJsonObject().contains("smoothed_rate"),
+            "Unchecking Smooth did not remove the estimate");
     auto* week = home->findChild<QPushButton*>("pgn-network-metrics-span-604800");
     auto* homeDay = home->findChild<QPushButton*>("pgn-network-metrics-span-86400");
     homeDay->click();

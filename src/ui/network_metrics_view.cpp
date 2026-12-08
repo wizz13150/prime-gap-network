@@ -274,11 +274,15 @@ protected:
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(plot);
 
-        QPainterPath rates, targets;
-        std::vector<QPointF> rateDots;
+        // Measured samples are the picture: every one is a dot, joined by a thin
+        // line. The smoothed estimate, when asked for, is a separate dashed line
+        // drawn over them and never takes their place.
+        QPainterPath rates, smoothed, targets;
+        std::vector<QPointF> rateDots, targetDots;
         bool hasPreviousRate = false;
         QPointF previousTarget;
         bool hasPreviousTarget = false;
+        qint64 smoothedPoints = 0;
         for (const auto& sample : samples_) {
             const double x = mapX(sample.timeMs);
             const QPointF target(x, mapY(sample.target, axis.merit));
@@ -287,30 +291,52 @@ protected:
                 targets.lineTo(x, previousTarget.y());
                 targets.lineTo(target);
             }
+            targetDots.push_back(target);
             previousTarget = target;
             hasPreviousTarget = true;
-            const auto rate = viewRate(sample);
-            if (!rate) {
+            if (!sample.rate) {
                 hasPreviousRate = false;
                 continue;
             }
-            const QPointF point(x, mapY(*rate, axis.rate));
-            if (hasPreviousRate && sample.rateContinues) rates.lineTo(point);
-            else {
-                rates.moveTo(point);
-                rateDots.push_back(point);
+            const QPointF point(x, mapY(*sample.rate, axis.rate));
+            const bool joined = hasPreviousRate && sample.rateContinues;
+            if (joined) rates.lineTo(point);
+            else rates.moveTo(point);
+            rateDots.push_back(point);
+            if (smooth_ && sample.smoothed) {
+                const QPointF estimate(x, mapY(*sample.smoothed, axis.rate));
+                if (joined) smoothed.lineTo(estimate);
+                else smoothed.moveTo(estimate);
+                ++smoothedPoints;
             }
             hasPreviousRate = true;
         }
 
         painter.save();
-        painter.setClipRect(plot.adjusted(-1, -1, 1, 1));
-        painter.setPen(QPen(meritColor(), 1.65));
+        painter.setClipRect(plot.adjusted(-4, -4, 4, 4));
+        // Dots shrink when samples crowd together, but never vanish.
+        const double spacing = plot.width() / std::max<double>(1., double(samples_.size()));
+        const double radius = std::clamp(spacing * .38, 1.25, 2.6);
+        auto meritLine = meritColor(), rateLine = rateColor();
+        meritLine.setAlphaF(.7);
+        rateLine.setAlphaF(.7);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(meritLine, 1.2));
         painter.drawPath(targets);
-        if (samples_.size() == 1) painter.drawEllipse(previousTarget, 2.5, 2.5);
-        painter.setPen(QPen(rateColor(), 1.85));
+        painter.setPen(QPen(rateLine, 1.2));
         painter.drawPath(rates);
-        for (const auto& dot : rateDots) painter.drawEllipse(dot, 1.65, 1.65);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(meritColor());
+        for (const auto& dot : targetDots) painter.drawEllipse(dot, radius, radius);
+        painter.setBrush(rateColor());
+        for (const auto& dot : rateDots) painter.drawEllipse(dot, radius, radius);
+        if (smooth_) {
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(smoothColor(), 1.4, Qt::DashLine));
+            painter.drawPath(smoothed);
+        }
+        rawPoints_ = qint64(rateDots.size());
+        smoothedPoints_ = smoothedPoints;
         if (hover_) {
             const auto& sample = samples_[*hover_];
             const double x = mapX(sample.timeMs);
@@ -319,18 +345,24 @@ protected:
             painter.setBrush(QColor("#061b22"));
             painter.setPen(QPen(meritColor(), 2));
             painter.drawEllipse(QPointF(x, mapY(sample.target, axis.merit)), 3.5, 3.5);
-            if (const auto rate = viewRate(sample)) {
+            if (sample.rate) {
                 painter.setPen(QPen(rateColor(), 2));
-                painter.drawEllipse(QPointF(x, mapY(*rate, axis.rate)), 3.5, 3.5);
+                painter.drawEllipse(QPointF(x, mapY(*sample.rate, axis.rate)), 3.5, 3.5);
             }
         }
         painter.restore();
+        if (smooth_) {
+            painter.setPen(smoothColor());
+            painter.drawText(card.adjusted(12, 6, -12, 0), Qt::AlignHCenter | Qt::AlignTop,
+                             QString("- - %1 min average, computed").arg(filterSeconds_ / 60., 0, 'g', 2));
+        }
 
         setProperty("pgn_rate_plot_bounds", QVariantList{time.minTimeMs, time.maxTimeMs, axis.rate.low, axis.rate.high});
         setProperty("pgn_merit_plot_bounds", QVariantList{time.minTimeMs, time.maxTimeMs, axis.merit.low, axis.merit.high});
         setProperty("pgn_network_chart_time_ticks", displayedTicks);
         QJsonObject geometry{{"x", plot.x()}, {"y", plot.y()}, {"width", plot.width()}, {"height", plot.height()},
                              {"horizontal_ticks", qint64(displayedTicks.size())}, {"samples", qint64(samples_.size())},
+                             {"raw_points", rawPoints_}, {"smoothed_points", smoothedPoints_},
                              {"axis_font_px", 11}, {"left_axis", "Reported network hashrate (positions/s)"},
                              {"right_axis", "Target difficulty (merit)"}};
         setProperty("pgn_network_chart_geometry", QJsonArray{geometry});
@@ -399,7 +431,9 @@ protected:
                                                        source.value("window_seconds").toInteger());
         auto observation = source;
         observation.insert("sample_index", qint64(index));
-        if (const auto rate = viewRate(*next)) observation.insert("visible_rate", *rate);
+        // visible_rate is always the measurement; the estimate is published beside it.
+        if (next->rate) observation.insert("visible_rate", *next->rate);
+        if (smooth_ && next->smoothed) observation.insert("smoothed_rate", *next->smoothed);
         setProperty("pgn_network_chart_hover", observation);
         setToolTip(tip);
         update();
@@ -465,6 +499,7 @@ private:
 
     static QColor rateColor() { return QColor("#65e6c2"); }
     static QColor meritColor() { return QColor("#ffd166"); }
+    static QColor smoothColor() { return QColor("#e8fffb"); }
     static QString interactionTip() { return "Scroll to zoom around the pointer. Drag left or right to pan."; }
 
     QRectF plotRect() const
@@ -490,15 +525,14 @@ private:
         return view;
     }
 
-    std::optional<double> viewRate(const Sample& sample) const { return smooth_ ? sample.smoothed : sample.rate; }
-
     Axes verticalAxes(double pixels) const
     {
         // Keep the scale steady throughout a drag. A release commits exactly the frame on screen.
         const int intervals = std::clamp(int(pixels / 23.), 3, 10);
         double rate = 0., low = samples_.front().target, high = low;
         for (const auto& sample : samples_) {
-            if (const auto value = viewRate(sample)) rate = std::max(rate, *value);
+            // The scale follows the measurements, so toggling the estimate never moves them.
+            if (sample.rate) rate = std::max(rate, *sample.rate);
             low = std::min(low, sample.target);
             high = std::max(high, sample.target);
         }
@@ -559,7 +593,8 @@ private:
     Qt::MouseButton dragButton_{Qt::NoButton};
     qint64 displayedSpan_{};
     double filterSeconds_{600.};
-    bool dragging_{}, smooth_{true};
+    qint64 rawPoints_{}, smoothedPoints_{};
+    bool dragging_{}, smooth_{};
 };
 
 class NetworkMetricsView final:public QWidget {
@@ -587,9 +622,9 @@ public:
         {
             auto* smooth = new HorizonGraphToggleButton("Smooth");
             smooth->setFixedSize(62, 22);
-            smooth->setChecked(true);
+            smooth->setChecked(false);
             smooth->setObjectName("pgn-wallet-network-chart-smooth");
-            smooth->setToolTip("Smooth reported rate in chain time. Uncheck to view measured samples.");
+            smooth->setToolTip("Add a dashed average over the measured points. The points themselves never change.");
             connect(smooth, &QPushButton::toggled, combined_, [this](bool on) { combined_->setSmoothed(on); });
             row->addWidget(smooth);
 

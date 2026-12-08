@@ -35,6 +35,15 @@ PUBLICATION_QUOTE_FIELDS = {
 }
 
 
+def network_metrics_window(span):
+    """Seconds each of the 256 samples measures: the step between samples, never under ten minutes.
+
+    Same rule as networkMetricsWindowSeconds in src/wallet/network_metrics_snapshot.h. A 600 s window
+    on the 2 372 s step of a seven-day history saw one quarter of the reported work.
+    """
+    return max(600, (span + 254) // 255)
+
+
 class PlannedWorkGateway(LightGateway):
     def __init__(self, rpc, expected_genesis, *, report_database=None, atomic_reads=True, initial_plan=None,
                  approved_report_batch=None, archive_free_gold=False, plan_renewal=False, rosettes=False,
@@ -511,7 +520,7 @@ class PlannedWorkGateway(LightGateway):
 
     def _network_metrics(self, expected_head, span):
         head = self._ready_head(expected_head, "network metrics")
-        metrics = self._call("getpgnnetworkmetrics", [256, span, 600])
+        metrics = self._call("getpgnnetworkmetrics", [256, span, network_metrics_window(span)])
         _wire(type(metrics) is dict and metrics.get("schema") == "PGN_NETWORK_METRICS_V1"
               and metrics.get("genesis") == self.genesis, "native network metrics")
         if metrics.get("bestblockhash") != head["head_hash"] or metrics.get("height") != head["head_height"]:
