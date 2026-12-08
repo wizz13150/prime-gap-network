@@ -79,7 +79,8 @@ public:
                 && capabilities.contains("--protected-work-state");
             window_->setProperty("pgn_owned_work_supported", ownedWorkSupported_);
             probeComplete_ = true;
-            if (!ownedWorkSupported_) probeAgainLater();
+            // A clean "no" is an answer (an older engine); only a probe that failed is tried again.
+            if (exit != QProcess::NormalExit || code != 0) probeAgainLater();
             refresh();
         });
         connect(&probe_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {

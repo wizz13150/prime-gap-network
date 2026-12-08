@@ -357,6 +357,8 @@ private:
         const QSignalBlocker blocked(m_toggle);
         m_toggle->setChecked(true);
         m_toggle->setText(QStringLiteral("Stop Light Miner"));
+        // A failure countdown from before the wait must not write over it.
+        m_countdown.stop();
         m_restart.start(preparingCheckMs);
         if (m_summary->text() != reason) {
             m_summary->setText(reason);

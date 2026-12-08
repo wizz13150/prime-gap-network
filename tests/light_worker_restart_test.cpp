@@ -288,6 +288,27 @@ int main(int argc, char** argv)
         stop(*run, "preparing");
     }
     {
+        // A failure, then this node is not ready at the next try: the old countdown never writes over the wait.
+        auto run = prepare("engine", 1, 60, 400);
+        run->worker->preparingCheckMs = 40;
+        bool ready = false;
+        run->worker->beforeLaunch = [&](QProcessEnvironment&) {
+            if (run->launches() == 0) return QString{};
+            return ready ? QString{} : QStringLiteral("Preparing this node's gateway");
+        };
+        run->worker->start();
+        check(wait([&] { return run->worker->preparing(); }), "failure then preparing: no wait");
+        bool steady = true;
+        wait([&] {
+            steady = steady && run->status.text() == "Preparing this node's gateway";
+            return false;
+        }, 1500);
+        check(steady, "failure then preparing: an old countdown wrote over the wait, \"" + run->status.text() + '"');
+        ready = true;
+        check(wait([&] { return run->computing == 1; }), "failure then preparing: mining did not start once ready");
+        stop(*run, "failure then preparing");
+    }
+    {
         auto run = prepare("engine", 0);
         run->worker->preparingCheckMs = 40;
         run->worker->beforeLaunch = [](QProcessEnvironment&) { return QStringLiteral("Preparing this node's gateway"); };
