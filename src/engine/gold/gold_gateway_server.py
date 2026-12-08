@@ -32,6 +32,7 @@ from light_work_client import LightWorkClient, WorkConnectionError, certificate_
 from native_work_transport import (IDENTITY_SCHEMA, REQUEST_ID, ReplyRouter, call_work_peer, connection_session,
                                    dispatch_work_frame, verify_work_peer, work_identity_challenge, work_overloaded)
 from neighbour_relay import NeighbourRelay
+from relay_reports import register_report_kinds
 from work_relay import is_relay_frame
 from pgn_session import atomic_bytes
 from loopback_http import _Handler
@@ -612,6 +613,7 @@ class GoldGatewayServer(HTTPServer):
                 router = ReplyRouter(rpc)
                 router.start()
                 self.relay = NeighbourRelay(rpc, router, self.gateway.relay_active_work)
+                register_report_kinds(self.relay, self.gateway)  # reports and audit offers (relay_reports)
                 self.relay.start()
             discovery = Thread(target=self._discover_work_peers, args=(stop,), name="gold-work-peers", daemon=True)
             discovery.start()
