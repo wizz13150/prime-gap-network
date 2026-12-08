@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 import re
 from secrets import token_hex
+import threading
 from time import monotonic
 
 from loopback_http import POST_OPERATIONS, _distinct_object, _reject_constant, work_operation_result
@@ -85,6 +86,176 @@ def work_identity_challenge(genesis, head, epoch, issuer, request_id, session):
     return scoped_audit_challenge(genesis, sha256(transcript).hexdigest(), head, issuer)
 
 
+class _Waiter:
+    __slots__ = ("event", "message")
+
+    def __init__(self):
+        self.event = threading.Event()
+        self.message = None
+
+    def __call__(self, message):
+        self.message = message
+        self.event.set()
+
+
+class ReplyRouter:
+    """The single reader of replies to this node's own Work offers.
+
+    Core keeps one reply queue per node; a reader that polls it unfiltered takes
+    every reply. So while a router runs, it is the only one to poll replies:
+    one thread waits in the Core (pgnworkpoll(True, 250)) and hands each reply
+    to whoever registered its (peer, id) beforehand: call_work_peer, or the
+    neighbour relay for its own exchanges. A reply nobody registered (a late
+    one, or a stranger's) is counted, then dropped. Registrations end after
+    their lifetime, so a lost reply never leaks memory.
+
+    One router per engine process, hence per Core: while it runs, call_work_peer
+    goes through it; otherwise call_work_peer polls its own reply as before.
+    """
+    POLL_MS = 250
+    LIFETIME = 16.0  # Core exchange lifetime (15 s) plus a margin
+
+    def __init__(self, rpc, *, clock=monotonic):
+        self.rpc, self.clock = rpc, clock
+        self._waiting = {}  # (peer, id) -> (callback, expires)
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = None
+        self._next_sweep = 0.0
+        self.stats = dict.fromkeys(("delivered", "unclaimed", "expired", "bad_reply", "errors"), 0)
+
+    # ------------------------------------------------------------ registration
+    def expect(self, peer, identity, callback, lifetime=None):
+        """Register (peer, id) before its offer is sent; callback(message) gets the reply once."""
+        key = (peer, identity)
+        expires = self.clock() + (self.LIFETIME if lifetime is None else lifetime)
+        with self._lock:
+            if key in self._waiting:
+                raise ValueError("This Work exchange is already awaited")
+            self._waiting[key] = (callback, expires)
+
+    def forget(self, peer, identity):
+        with self._lock:
+            self._waiting.pop((peer, identity), None)
+
+    def pending(self):
+        with self._lock:
+            return len(self._waiting)
+
+    # ------------------------------------------------------------ polling
+    def route(self, message):
+        """Hand one polled reply to its registrant. Returns True when someone took it."""
+        if (type(message) is not dict or set(message) != {"peer", "id", "payload"}
+                or type(message["peer"]) is not int or type(message["id"]) is not str):
+            with self._lock:
+                self.stats["bad_reply"] += 1
+            return False
+        with self._lock:
+            entry = self._waiting.pop((message["peer"], message["id"]), None)
+            self.stats["unclaimed" if entry is None else "delivered"] += 1
+        if entry is None:
+            return False
+        try:
+            entry[0](message)
+        except Exception:
+            with self._lock:
+                self.stats["errors"] += 1
+        return True
+
+    def sweep(self, now=None):
+        now = self.clock() if now is None else now
+        with self._lock:
+            for key in [key for key, (_, expires) in self._waiting.items() if expires <= now]:
+                del self._waiting[key]
+                self.stats["expired"] += 1
+
+    def poll_once(self):
+        """One wait in the Core, at most POLL_MS. Returns False when the Core has no Work API."""
+        started = monotonic()
+        now = self.clock()
+        if now >= self._next_sweep:
+            self._next_sweep = now + 1.0
+            self.sweep(now)
+        try:
+            message = self.rpc.call("pgnworkpoll", [True, self.POLL_MS])
+        except Exception as error:
+            if getattr(error, "code", None) == -32601:
+                return False
+            with self._lock:
+                self.stats["errors"] += 1
+            self._stop.wait(.25)
+            return True
+        if message is None or type(message) is not dict:
+            # Disabled or older Core builds can return an empty poll immediately.
+            self._stop.wait(max(0, self.POLL_MS / 1000 - (monotonic() - started)))
+            return True
+        self.route(message)
+        return True
+
+    def _run(self):
+        global _ROUTER
+        try:
+            while not self._stop.is_set() and self.poll_once():
+                pass
+        finally:
+            with _ROUTER_LOCK:
+                if _ROUTER is self:
+                    _ROUTER = None
+
+    def start(self):
+        """Start the polling thread and make call_work_peer use this router."""
+        global _ROUTER
+        with _ROUTER_LOCK:
+            if _ROUTER is not None and _ROUTER is not self:
+                raise RuntimeError("Another Work reply router is already running")
+            _ROUTER = self
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="gold-work-replies", daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout=3.0):
+        global _ROUTER
+        with _ROUTER_LOCK:
+            if _ROUTER is self:
+                _ROUTER = None
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout)
+            self._thread = None
+
+
+_ROUTER = None
+_ROUTER_LOCK = threading.Lock()
+
+
+def active_router():
+    """The running reply router of this process, or None."""
+    return _ROUTER
+
+
+def _await_reply(rpc, peer, identity, frame, timeout):
+    router = _ROUTER
+    if router is None:
+        if rpc.call("pgnworksend", [peer, identity, False, frame]) is not True:
+            raise TimeoutError("Work peer is unavailable")
+        until = monotonic() + timeout
+        while (remaining := until - monotonic()) > 0:
+            reply = rpc.call("pgnworkpoll", [True, min(250, max(1, int(remaining * 1000))), peer, identity])
+            if reply is not None:
+                return reply
+        return None
+    waiter = _Waiter()
+    # Registered before sending: a fast reply cannot reach the router first and be dropped.
+    router.expect(peer, identity, waiter, lifetime=max(timeout, 0) + ReplyRouter.LIFETIME)
+    try:
+        if rpc.call("pgnworksend", [peer, identity, False, frame]) is not True:
+            raise TimeoutError("Work peer is unavailable")
+        waiter.event.wait(max(timeout, 0))
+        return waiter.message
+    finally:
+        router.forget(peer, identity)
+
+
 def call_work_peer(rpc, peer, route, payload, *, timeout=1.5, identity=None):
     identity = token_hex(16) if identity is None else identity
     if not isinstance(identity, str) or REQUEST_ID.fullmatch(identity) is None:
@@ -93,13 +264,8 @@ def call_work_peer(rpc, peer, route, payload, *, timeout=1.5, identity=None):
                        ensure_ascii=True, separators=(",", ":"), allow_nan=False)
     if len(frame) > MAX_FRAME:
         raise ValueError("Work request exceeds the native peer limit")
-    if rpc.call("pgnworksend", [peer, identity, False, frame]) is not True:
-        raise TimeoutError("Work peer is unavailable")
-    until = monotonic() + timeout
-    while (remaining := until - monotonic()) > 0:
-        reply = rpc.call("pgnworkpoll", [True, min(250, max(1, int(remaining * 1000))), peer, identity])
-        if reply is None:
-            continue
+    reply = _await_reply(rpc, peer, identity, frame, timeout)
+    if reply is not None:
         if (type(reply) is not dict or set(reply) != {"peer", "id", "payload"} or reply["peer"] != peer
                 or reply["id"] != identity or not isinstance(reply["payload"], str)
                 or len(reply["payload"].encode("utf-8")) > MAX_FRAME):

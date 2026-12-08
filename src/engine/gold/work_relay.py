@@ -33,8 +33,10 @@ Transport rules honoured (pgn/work_transport.h): at most 4 exchanges in flight
 per neighbour and per direction, 32 per direction, 15 s lifetime; a received
 offer keeps its slot until it is answered, an own offer until its reply is
 polled. Hence: every offer is answered immediately, own replies are polled
-immediately, at most 4 own offers per neighbour are outstanding, and a full
-neighbour never blocks the others (its work stays queued, the others go on).
+immediately, at most max_per_peer (4 by default) own offers per neighbour are
+outstanding, and a full neighbour never blocks the others (its work stays
+queued, the others go on). A relay sharing the Core with other Work exchanges
+(the engine) takes a lower max_per_peer, so those always find a free slot.
 
 Memory is bounded: an LRU of seen hashes, caps on stored pieces and bytes and
 on pieces waiting for a verdict, and per-neighbour caps on the announce queue,
@@ -160,9 +162,13 @@ class _Peer:
 class WorkRelay:
     def __init__(self, transport, verify, *, on_piece=None, clock=time.monotonic,
                  max_pieces=4096, max_bytes=32 << 20, max_seen=65536,
-                 max_known=16384, max_queue=8192, max_pending=1024, max_pending_bytes=8 << 20):
+                 max_known=16384, max_queue=8192, max_pending=1024, max_pending_bytes=8 << 20,
+                 max_per_peer=MAX_PER_PEER):
         if max_seen < max_pieces:
             raise ValueError("max_seen must cover max_pieces")
+        if type(max_per_peer) is not int or not 1 <= max_per_peer <= MAX_PER_PEER:
+            raise ValueError(f"max_per_peer must be 1 to {MAX_PER_PEER}")
+        self.max_per_peer = max_per_peer  # own offers in flight per neighbour; the rest is left to the engine
         self.transport = transport
         self.verify = verify
         self.on_piece = on_piece
@@ -431,7 +437,7 @@ class WorkRelay:
                 return
             self._rr = (self._rr + 1) % len(peers)
             for peer, state in peers[self._rr:] + peers[:self._rr]:
-                while len(state.outstanding) < MAX_PER_PEER and state.blocked_until <= now:
+                while len(state.outstanding) < self.max_per_peer and state.blocked_until <= now:
                     built = self._build_get(peer, state, now) or self._build_inv(state)
                     if built is None:
                         break

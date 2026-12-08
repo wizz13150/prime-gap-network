@@ -29,8 +29,10 @@ from light_gateway import CoreObservationError, HeadChanged, InvalidScope, _hash
 from light_wallet_worker import Wallet, WalletError
 from light_wallet_gateway import LightWalletGateway
 from light_work_client import LightWorkClient, WorkConnectionError, certificate_key_pin
-from native_work_transport import (IDENTITY_SCHEMA, REQUEST_ID, call_work_peer, connection_session, dispatch_work_frame,
-                                   verify_work_peer, work_identity_challenge, work_overloaded)
+from native_work_transport import (IDENTITY_SCHEMA, REQUEST_ID, ReplyRouter, call_work_peer, connection_session,
+                                   dispatch_work_frame, verify_work_peer, work_identity_challenge, work_overloaded)
+from neighbour_relay import NeighbourRelay
+from work_relay import is_relay_frame
 from pgn_session import atomic_bytes
 from loopback_http import _Handler
 from gold_plan_approvals import FirstGoldLeaseHandover
@@ -404,6 +406,14 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
             return active.page(payload["after"])
         return active.receive(payload)
 
+    def relay_active_work(self):
+        """The signed Work frontier of the accepted head for the neighbour relay, or None."""
+        assignments = self.ticket_assignments
+        if assignments is None or not assignments.signed_active_frontier:
+            return None
+        observed = self._ready_head(None, "neighbour relay")
+        return assignments.active_epoch(self, observed["head_hash"], self.gold_lease_epoch_at(observed))
+
     def sync_signed_active_work(self):
         assignments = self.ticket_assignments
         if assignments is None or not assignments.signed_active_frontier:
@@ -563,6 +573,8 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
 class GoldGatewayServer(HTTPServer):
     request_queue_size = 128
     audit_deadline_poll_seconds = 1.0
+    neighbour_relay = True  # plan 81: tickets also travel neighbour to neighbour, beside the gateway path
+    relay = None
 
     def __init__(self, gateway, tls, port, workers, *, public_authority=None, peer_listener=False):
         if peer_listener and public_authority is None:
@@ -592,7 +604,15 @@ class GoldGatewayServer(HTTPServer):
         maintenance.start()
         discovery = None
         native_work = None
+        router = None
         if self.gateway.work_signer is not None:
+            if self.neighbour_relay:
+                # One reader per direction: the router takes every reply, _poll_native_work every offer.
+                rpc = self.gateway.work_signer.rpc
+                router = ReplyRouter(rpc)
+                router.start()
+                self.relay = NeighbourRelay(rpc, router, self.gateway.relay_active_work)
+                self.relay.start()
             discovery = Thread(target=self._discover_work_peers, args=(stop,), name="gold-work-peers", daemon=True)
             discovery.start()
             native_work = Thread(target=self._poll_native_work, args=(stop,), name="gold-native-work", daemon=True)
@@ -610,6 +630,11 @@ class GoldGatewayServer(HTTPServer):
                 discovery.join(timeout=3)
             if native_work is not None:
                 native_work.join(timeout=3)
+            if self.relay is not None:
+                self.relay.stop()
+                self.relay = None
+            if router is not None:
+                router.stop()
 
     def _poll_native_work(self, stop):
         rpc = self.gateway.work_signer.rpc
@@ -632,6 +657,16 @@ class GoldGatewayServer(HTTPServer):
             peer, identity, payload = frame["peer"], frame["id"], frame["payload"]
             if (type(peer) is not int or peer < 0 or type(identity) is not str
                     or REQUEST_ID.fullmatch(identity) is None or type(payload) is not str):
+                continue
+            relay = self.relay
+            if relay is not None and is_relay_frame(payload):
+                # An ack or an in-memory read: answered here, at once, without a gateway slot.
+                try:
+                    answer = relay.offer(peer, identity, payload)
+                except Exception:
+                    logging.getLogger(__name__).exception("Neighbour relay offer failed")
+                    continue
+                self._send_native_work(rpc, peer, identity, answer.encode("ascii"))
                 continue
             if not self.slots.acquire(blocking=False):
                 self._send_native_work(rpc, peer, identity, work_overloaded(identity))
@@ -775,6 +810,8 @@ def main(argv=None):
     parser.add_argument("--gold-plan-renewal", action="store_true")
     parser.add_argument("--gold-rosettes", action="store_true")
     parser.add_argument("--peer-listener", action="store_true")
+    parser.add_argument("--no-neighbour-relay", action="store_true",
+                        help="Do not relay signed tickets to direct Core neighbours (gateway path only)")
     parser.add_argument("--gold-publication-quotes", action="store_true",
                         help="Request candidate block targets from a compatible native Core")
     parser.add_argument("--early-audit-wallet")
@@ -909,6 +946,7 @@ def main(argv=None):
         gateway.advertised_work = "https://" + config.public_authority, certificate_key_pin(certificate)
     with GoldGatewayServer(gateway, tls, config.port, config.workers,
                            public_authority=config.public_authority, peer_listener=config.peer_listener) as server:
+        server.neighbour_relay = not config.no_neighbour_relay
         if config.owned:
             def until_owner_closes():
                 if sys.stdin.buffer.readline(32) in (b"", b"stop\n"):
