@@ -244,6 +244,53 @@ class Probe(unittest.TestCase):
                                                          actors=(ACTOR,), verify=verify))
 
 
+class ProbePacing(unittest.TestCase):
+    """Hostile-peer audit M1: a neighbour's port 30330 is not knocked on every two seconds."""
+
+    def setUp(self):
+        from gold_gateway_server import GoldGateway, PROBE_KEEP_SECONDS, PROBE_RETRY_SECONDS
+        self.gateway = GoldGateway.__new__(GoldGateway)
+        self.keep, self.retry = PROBE_KEEP_SECONDS, PROBE_RETRY_SECONDS
+        self.calls = []
+
+    def probe(self, result):
+        def run():
+            self.calls.append(result)
+            if isinstance(result, Exception):
+                raise result
+            return result
+        return run
+
+    def test_a_silent_host_is_asked_again_only_after_the_retry_delay(self):
+        paced = self.gateway._paced_probe
+        self.assertIsNone(paced("10.0.0.1", "head-a", self.probe(None), now=100.0))
+        self.assertIsNone(paced("10.0.0.1", "head-b", self.probe("found"), now=100.0 + self.retry - 1))
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(paced("10.0.0.1", "head-b", self.probe("found"), now=100.0 + self.retry), "found")
+        self.assertEqual(len(self.calls), 2)
+
+    def test_a_refused_connection_counts_as_silent(self):
+        paced = self.gateway._paced_probe
+        self.assertIsNone(paced("10.0.0.2", "head-a", self.probe(ConnectionRefusedError()), now=0.0))
+        self.assertIsNone(paced("10.0.0.2", "head-a", self.probe("found"), now=10.0))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_a_found_peer_is_kept_for_its_head_and_checked_again_later(self):
+        paced = self.gateway._paced_probe
+        self.assertEqual(paced("10.0.0.3", "head-a", self.probe("peer"), now=0.0), "peer")
+        self.assertEqual(paced("10.0.0.3", "head-a", self.probe("other"), now=self.keep - 1), "peer")
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(paced("10.0.0.3", "head-b", self.probe("peer-b"), now=self.keep - 1), "peer-b")
+        self.assertEqual(paced("10.0.0.3", "head-b", self.probe("again"), now=2 * self.keep), "again")
+        self.assertEqual(len(self.calls), 3)
+
+    def test_memory_stays_bounded(self):
+        from gold_gateway_server import PROBE_MEMORY
+        for index in range(PROBE_MEMORY * 3):
+            self.gateway._paced_probe("10.1.%d.%d" % divmod(index, 256), "head", self.probe(None), now=float(index))
+        self.assertLessEqual(len(self.gateway._work_probes), PROBE_MEMORY)
+
+
 class DiscoveryThread(unittest.TestCase):
     def test_the_thread_survives_any_error(self):
         from gold_gateway_server import GoldGatewayServer

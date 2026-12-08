@@ -42,6 +42,15 @@ from open_ticket_assignments import OpenTicketAssignments
 from planned_work_gateway import PlannedWorkGateway
 
 
+# Work peer discovery runs every two seconds. A host that answered nothing useful is asked again
+# only after ten minutes, and a found peer is re-checked once a minute or at a new head: without
+# this, each node knocked on port 30330 of every Core neighbour every two seconds, which wastes up
+# to a second per closed port and looks like a port scan (hostile-peer audit, M1).
+PROBE_RETRY_SECONDS = 600.0
+PROBE_KEEP_SECONDS = 60.0
+PROBE_MEMORY = 256
+
+
 class GoldGateway(PlannedWorkGateway, LightWalletGateway):
     """Serve Gold coordination and wallet routes from one verified branch."""
     advertised_work = None
@@ -495,6 +504,23 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
     def work_identity(self, head, anchor, signer):
         return signed_identity(self.genesis, head, anchor, signer.script, *self.advertised_work, signer.sign)
 
+    def _paced_probe(self, host, key, probe, now=None):
+        """The probe result for host, asking the host again only when its last answer is due."""
+        now = monotonic() if now is None else now
+        probes = self.__dict__.setdefault("_work_probes", {})
+        known = probes.get(host)
+        if known is not None and now < known[0] and (known[2] is None or known[1] == key):
+            return known[2]
+        try:
+            work = probe()
+        except (OSError, ValueError, CoreObservationError):
+            work = None
+        if len(probes) >= PROBE_MEMORY and host not in probes:
+            for stale in [name for name, entry in probes.items() if entry[0] <= now] or [next(iter(probes))]:
+                del probes[stale]
+        probes[host] = (now + (PROBE_RETRY_SECONDS if work is None else PROBE_KEEP_SECONDS), key, work)
+        return work
+
     def discover_native_work(self):
         signer = self.work_signer
         head = self._head()
@@ -503,6 +529,10 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
         metadata, plan = self.gold_plan_at(head)
         epoch = self.gold_lease_epoch_at(head)
         scope, actors = (metadata["anchor"], plan.actors) if epoch is None else (epoch.identity, epoch.issuers)
+        if not actors:
+            # No key may sign a Work identity (an issuer-free chain): no probe can succeed.
+            self.native_work_peers = head["head_hash"], []
+            return
         peers = signer.rpc.call("getpeerinfo", [])
         hosts = set()
         discovered = []
@@ -515,11 +545,9 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
             if not host or host in hosts:
                 continue
             hosts.add(host)
-            try:
-                work = probe_native_work_peer(host, DEFAULT_WORK_PORT, genesis=self.genesis, head=head["head_hash"], anchor=scope,
-                                              actors=actors, verify=signer.verify)
-            except (OSError, ValueError, CoreObservationError):
-                continue
+            work = self._paced_probe(host, (head["head_hash"], scope, tuple(actors)), lambda: probe_native_work_peer(
+                host, DEFAULT_WORK_PORT, genesis=self.genesis, head=head["head_hash"], anchor=scope,
+                actors=actors, verify=signer.verify))
             if work is not None:
                 (origin, pin), pem = work
                 discovered.append(dict(origin=origin, pin=pin, certificate=pem))
