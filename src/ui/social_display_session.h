@@ -1,6 +1,7 @@
 #pragma once
 #include "social/social_display_consent.h"
 #include "social/social_automatic_name.h"
+#include "social/social_name_availability.h"
 #include "ui/social_name_link_dialog.h"
 #include "ui/social_view.h"
 #include <QMessageBox>
@@ -14,6 +15,18 @@ class SocialDisplaySession final:public QObject {
  QPointer<SocialView> view_;social::NativeDisplayResolver resolver_;
  social::CurrentDisplayConsent consent_,automaticConsent_;social::AutomaticPublicName automaticName_;QPointer<SocialNameLinkDialog> dialog_;
  QTimer refresh_{this};quint64 openGeneration_{};bool opening_{};QString pendingKey_,miningAddress_;
+ social::PublicNameAvailability* availability_{};
+ // The automatic publication asks, just before sending a first name, whether a ranked
+ // miner already shows it. Without guardNames nothing is compared.
+ social::NameLinkServices guarded(social::NameLinkServices services){
+  const QPointer<SocialDisplaySession> weak(this);
+  return social::guardNameSubmission(std::move(services),
+   [weak](QString name,QSet<QString> own,std::function<void(social::NameVerdict)> done){
+    if(weak&&weak->availability_)weak->availability_->check(name,own,std::move(done));
+    else done({social::NameAvailability::Free,{},0,false});
+   },
+   [weak](QString name){if(weak&&weak->nameTaken)weak->nameTaken(std::move(name));});
+ }
  void finishOpen(){opening_=false;pendingKey_.clear();if(view_)view_->unsetCursor();}
  void requestOpen(QString key,quint64 generation,int remaining){
   if(!view_||!view_->isVisible()){finishOpen();return;}
@@ -58,7 +71,7 @@ class SocialDisplaySession final:public QObject {
  }
 public:
  SocialDisplaySession(social::PublicDisplayRpc rpc,social::NameLinkWalletSigner signer,social::Identity identity,QString recovery,SocialView* view,QObject* parent):
- QObject(parent),rpc_(std::move(rpc)),identity_(std::move(identity)),recovery_(std::move(recovery)),view_(view),resolver_(rpc_,identity_,this),consent_(rpc_,signer,identity_,this),automaticConsent_(rpc_,std::move(signer),identity_,this),automaticName_(rpc_,automaticConsent_.services(),identity_,recovery_+".automatic",this){
+ QObject(parent),rpc_(std::move(rpc)),identity_(std::move(identity)),recovery_(std::move(recovery)),view_(view),resolver_(rpc_,identity_,this),consent_(rpc_,signer,identity_,this),automaticConsent_(rpc_,std::move(signer),identity_,this),automaticName_(rpc_,guarded(automaticConsent_.services()),identity_,recovery_+".automatic",this){
   resolver_.restoreChatNames();
   consent_.changed=[this]{if(view_)view_->refreshPublicNames();};
   automaticConsent_.changed=[this]{if(view_)view_->refreshPublicNames();};
@@ -81,6 +94,16 @@ public:
   resolver_.readOperatorNames(std::move(period),std::move(operators),std::move(done),std::move(readCurrentTip));
  }
  std::function<void(QString)> linkActivity;
+ // pages: the all-time leaderboard of this node. From then on a name already shown by a
+ // ranked miner is not sent, and nameTaken is told so the agreement can be withdrawn.
+ void guardNames(social::LeaderboardPageReader pages){
+  if(availability_)availability_->deleteLater();
+  availability_=new social::PublicNameAvailability(identity_,std::move(pages),
+   [this](social::LeaderboardPeriod period,QStringList operators,social::LeaderboardNamesReply done){
+    resolver_.readOperatorNames(std::move(period),std::move(operators),std::move(done));
+   },this);
+ }
+ std::function<void(QString)> nameTaken;
  // Every outcome of the automatic public name, "checking" included.
  std::function<void(QString,QString)> nameStatus;
  // The name the network shows for this profile, empty when it shows none.

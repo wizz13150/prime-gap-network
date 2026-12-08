@@ -4,6 +4,11 @@
 #include "app/horizon_c3_executor.h"
 #include "app/horizon_gold_gateway.h"
 #include "app/horizon_startup_role.h"
+#include "app/horizon_first_run.h"
+#include "app/horizon_first_run_core.h"
+#include "ui/first_run_overlay.h"
+#include "wallet/existing_wallet_discovery.h"
+#include "wallet/managed_core_profile.h"
 #include "app/horizon_light_configuration.h"
 #include "app/horizon_light_social.h"
 #include "app/horizon_light_status.h"
@@ -535,8 +540,79 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    QObject::connect(socket,&QLocalSocket::readyRead,&app,activate);QObject::connect(socket,&QLocalSocket::disconnected,socket,&QObject::deleteLater);if(socket->canReadLine())QTimer::singleShot(0,socket,activate);
   }
  });
+ // First-start assistant (app/horizon_first_run.h). Only on the very first start of a new
+ // installation, before the role is read and before anything is created or started: it
+ // writes the role file and the settings that the normal start below then reads. Its
+ // window stays up, on its last screen, until the main window is shown.
+ std::unique_ptr<pgn::ui::FirstRunWindow> firstRunWindow;
+ QStringList firstRunNotices;
+ {
+  QSettings settings;
+  const auto coreRuntime=pgn::wallet::coreRuntimeDirectory(root,testnetMode);
+  pgn::app::FirstRunLaunch launch;
+  launch.arguments=startupArguments;launch.roleChoiceOffered=goldOnlyTestnet;launch.developerLegacy=startup.developerLegacy;
+  launch.dataMovedOrReset=resetRun.has_value()||(migration&&migration->state!=pgn::app::HorizonMigrationOutcome::State::NothingToDo);
+  launch.homeAvailable=!pgn::app::horizonHome().isEmpty();
+  launch.disabledByEnvironment=qEnvironmentVariableIsSet(pgn::app::firstRunDisableVariable);
+  const auto traces=pgn::app::inspectFirstRunTraces(settings,pgn::app::firstRunPlaces(pgn::app::mutableDataRoot(root),coreRuntime));
+  if(pgn::app::beginFirstRun(settings,traces,launch)==pgn::app::FirstRunDecision::Show){
+   const auto bundleRoot=pgn::wallet::managedCoreBundleRoot(root,applicationDirectory);
+   pgn::ui::FirstRunContext context;
+   context.findings=pgn::app::inspectFirstRunData(pgn::wallet::legacyCoreDataDirectory(installedGenesis),testnetMode);
+   context.defaultCorpusFolder=pgn::app::defaultExtraCorpusDirectory();
+   context.validateCorpusFolder=[](const QString& folder){return pgn::app::validateExtraCorpusDirectory(folder);};
+   context.validateCoreFolder=[testnetMode,bundleRoot](const QString& folder){return pgn::app::inspectExistingCoreFolder(folder,testnetMode,bundleRoot).error;};
+   context.probeHardware=[root](QObject* owner,std::function<void(pgn::ui::FirstRunHardware)> done){
+    const auto host=QDir(root).filePath("EngineRuntime/network/horizon-engine-host"
+#ifdef _WIN32
+                                        ".exe"
+#endif
+                                        );
+    if(!QFileInfo(host).isFile()){done({});return;}
+    pgn::engine::localRuntimeQuery(owner,host,{"--hardware"},{},[done](QJsonObject value,QString){
+     pgn::ui::FirstRunHardware hardware;
+     if(const auto sample=pgn::engine::localHardwareSnapshot(value))for(const auto& gpu:sample->devices){
+      bool counted=false;const auto bytes=gpu.memoryTotalBytes.toULongLong(&counted);
+      hardware.graphicsCards.append(counted&&bytes?QStringLiteral("%1 · %2 GB").arg(gpu.name).arg(qRound(double(bytes)/1073741824.0)):gpu.name);
+     }
+     done(hardware);
+    });
+   };
+   startupWindow.finish();
+   firstRunWindow=std::make_unique<pgn::ui::FirstRunWindow>(std::move(context));
+   new HorizonNativeFrameTheme(firstRunWindow.get());
+   scopeWindow=firstRunWindow.get();
+   std::optional<std::pair<pgn::ui::FirstRunResult,pgn::app::FirstRunAnswers>> outcome;
+   QEventLoop waiting;
+   firstRunWindow->card()->onDone=[&outcome,&waiting](pgn::ui::FirstRunResult result,pgn::app::FirstRunAnswers answers){
+    outcome.emplace(result,std::move(answers));waiting.quit();
+   };
+   firstRunWindow->show();firstRunWindow->raise();firstRunWindow->activateWindow();
+   waiting.exec();
+   const auto firstRolePath=pgn::app::horizonRoleFile(pgn::app::mutableDataRoot(root));
+   pgn::app::FirstRunHooks hooks;
+   hooks.adoptCoreFolder=[testnetMode,bundleRoot,coreRuntime](const QString& folder)->QString{
+    const auto chosen=pgn::app::inspectExistingCoreFolder(folder,testnetMode,bundleRoot);
+    if(!chosen.error.isEmpty())return chosen.error;
+    const auto bundle=pgn::wallet::readCoreBundle(bundleRoot,testnetMode?QStringLiteral("test"):QStringLiteral("main"));
+    if(!bundle.error.isEmpty())return bundle.error;
+    return pgn::wallet::publishWalletSetup(coreRuntime,pgn::wallet::selectedWalletDeployment(bundle.deployment,{QDir::cleanPath(folder),chosen.walletName,true},bundleRoot));
+   };
+   // A closed assistant, or Horizon asked to quit while it was open: the defaults, and it never returns.
+   const bool completed=outcome&&outcome->first==pgn::ui::FirstRunResult::Completed;
+   firstRunNotices=(completed?pgn::app::applyFirstRun(outcome->second,settings,firstRolePath,QStringLiteral("completed"),hooks)
+                             :pgn::app::closeFirstRun(settings,firstRolePath)).warnings;
+   if(!outcome)return 0;
+   for(const auto& notice:firstRunNotices){std::cerr<<"First start: "<<notice.toStdString()<<"\n";firstRunWindow->card()->addLaunchNotice(notice);}
+   startupWindow.mirror=[card=QPointer<pgn::ui::FirstRunCard>(firstRunWindow->card())](const QString& step){if(card)card->setLaunchStep(step);};
+   startupWindow.finished=[&firstRunWindow]{firstRunWindow.reset();};
+   app.processEvents(QEventLoop::ExcludeUserInputEvents);
+  }
+ }
  // Testers' flight recorder. It must outlive the window it observes.
  pgn::app::HorizonDiagnostics flightRecorder(pgn::app::mutableDataRoot(root),testnetMode);
+ if(firstRunWindow)pgn::diagnostics::recordEvent("first_run",{{"outcome",QSettings().value(pgn::app::first_run_key::outcome).toString()},
+   {"notices",QJsonArray::fromStringList(firstRunNotices)}});
  const auto rolePath=pgn::app::horizonRoleFile(pgn::app::mutableDataRoot(root));
  const bool issuerFreeChain=goldOnlyTestnet&&pgn::app::issuerFreeGenesis(installedGenesis);
  const auto startupRole=pgn::app::readStartupRole(goldOnlyTestnet,issuerFreeChain,rolePath);
@@ -1031,7 +1107,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       canvas->property("pgn_update_gpu_intents").toJsonObject());
  };
  // After every applied mining request: the marker holds exactly what is requested now.
- const auto recordMiningRequested=[&captureMiningUpdate,data=pgn::app::mutableDataRoot(root),installedGenesis](const char* by){
+ // First start: "Start mining as soon as Horizon is ready" (app/horizon_first_run.h). The wish
+ // ends with the first mining request, whoever makes it: Horizon never insists against the user.
+ const auto firstRunMining=std::make_shared<pgn::app::FirstRunAutoMining>(QSettings());
+ const auto recordMiningRequested=[&captureMiningUpdate,firstRunMining,data=pgn::app::mutableDataRoot(root),installedGenesis](const char* by){
+  if(firstRunMining->pending()){QSettings settings;firstRunMining->settle(settings);}
   try{pgn::update::recordMiningRequested(data,installedGenesis,captureMiningUpdate?captureMiningUpdate():QJsonArray{});}
   catch(const std::exception& error){
    pgn::diagnostics::recordEvent("mining_request_marker_error",{{"by",by},{"error",QString::fromUtf8(error.what())}});
@@ -1351,6 +1431,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    *displayConnection=new pgn::ui::SocialDisplaySession(displayRpc,displaySigner,service->identity(),pgn::app::mutableDataRoot(root)+"/social/"+genesis+"/"+script+"/public-consent.json",socialWeak.data(),service);
    (*displayConnection)->nameStatus=[](QString state,QString detail){pgn::app::recordPublicNameStatus("public_name",state,detail);};
    (*displayConnection)->nameShown=[](QString label){QSettings settings;pgn::ui::observePublicNameOnNetwork(settings,label);};
+   // Just before a first name is sent: no ranked miner may already show it (social_name_availability.h).
+   (*displayConnection)->guardNames(service->leaderboard);
+   (*displayConnection)->nameTaken=[](QString name){
+    QSettings settings;pgn::ui::refusePublicNameAsTaken(settings,name);
+    pgn::app::recordPublicNameStatus("public_name","name_taken",name);
+   };
    if(!profileSlot.isEmpty()){
     const auto identity=service->identity();
     auto* binding=new pgn::app::ProfileActivityBinding(portableProfile,identity,displayRpc,
@@ -2308,10 +2394,18 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
                                      ".exe"
 #endif
                                      );
+   const auto localWorkKey=QDir(state).filePath(QStringLiteral(
+#ifdef Q_OS_WIN
+       "work-key.dpapi"
+#else
+       "work-key.secret-ref"
+#endif
+   ));
+   const std::function<bool()> firstRunWallet=[localWorkKey,needsLocalWallet=!pairedWallet]{return !needsLocalWallet||QFileInfo(localWorkKey).isFile();};
    const auto scanInProgress=std::make_shared<bool>(false);
    auto* hardwareTimer=new QTimer(lightWorker);
    hardwareTimer->setInterval(5000);
-   const auto readHardware=[localHost,usesPairedGpu=paired.has_value(),scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption]{
+   const auto readHardware=[localHost,usesPairedGpu=paired.has_value(),scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet]{
     if(*scanInProgress)return;
     const auto paired=usesPairedGpu?pgn::app::horizonC3Executor(state,installedGenesis):std::nullopt;
     if(usesPairedGpu&&!paired){
@@ -2326,7 +2420,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     }
     *scanInProgress=true;
     pgn::engine::localRuntimeQuery(lightWorker,hardware.program,hardware.arguments,{},
-     [paired,remotelyConfigured,scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption](QJsonObject value,QString error){
+     [paired,remotelyConfigured,scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet](QJsonObject value,QString error){
       *scanInProgress=false;
       auto sample=pgn::engine::localHardwareSnapshot(value);
       if(!sample){
@@ -2387,6 +2481,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
         return choice.value("kind")=="gpu"&&choice.value("device").toString().compare(device->deviceId,Qt::CaseInsensitive)==0;
        });
        if(saved&&resumeWindow->elapsed()<=120000)requestLightMining(true,resumeAfterInterruption?"resume after interruption":"resume after update");
+       // The first-start wish: as soon as the GPU is ready and a receiving address exists.
+       else if(firstRunMining->pending()&&!lightWorker->running()&&firstRunWallet()&&
+               firstRunMining->due(QDateTime::currentMSecsSinceEpoch()))requestLightMining(true,"first start");
       }else{
        if(!lightWorker->running()&&!lightWorker->reconnecting()){
         canvas->setProperty("pgn_controlled_source_devices",QStringList{});
@@ -2401,13 +2498,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    };
    QObject::connect(hardwareTimer,&QTimer::timeout,lightWorker,readHardware);
    hardwareTimer->start();QTimer::singleShot(0,lightWorker,readHardware);
-   const auto localWorkKey=QDir(state).filePath(QStringLiteral(
-#ifdef Q_OS_WIN
-       "work-key.dpapi"
-#else
-       "work-key.secret-ref"
-#endif
-   ));
    pgn::ui::bindMiningResourceControls(canvas,[canvas,lightWorker,device,pendingControl,requestLightMining,
        localWorkKey,needsLocalWallet=!pairedWallet,major,walletButton,toolsButton,inspectWallet]
        (const QString& deviceId,const QString& id,bool on,int){
