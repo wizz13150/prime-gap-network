@@ -66,6 +66,7 @@ public:
             if (error != QProcess::FailedToStart) return;
             binding_ = {};
             noteQuickExit();
+            noteStartFailure(process_.errorString());
         });
         // The gateway's own output used to go to the null device, so its errors left no trace (review CO,
         // 7 Dec 2026). It now goes to gateway.log in its state folder, rolled over at 10 MB before each start.
@@ -122,6 +123,17 @@ private:
         QTimer::singleShot(GoldGatewayProbeRetryMs, this, [this] {
             if (!ownedWorkSupported_ && probe_.state() == QProcess::NotRunning) startProbe();
         });
+    }
+
+    // A start that fails leaves its reason in the flight log (audit S1, 8 Dec 2026): before, the state
+    // stayed "waiting_for_core" with no cause, which hid the missing folder until a Sandbox run.
+    // The user's home folder is never written there.
+    void noteStartFailure(QString reason) {
+        reason.replace(QDir::homePath(), QStringLiteral("~"));
+        reason.replace(QDir::toNativeSeparators(QDir::homePath()), QStringLiteral("~"));
+        window_->setProperty("pgn_gold_gateway_exit", QJsonObject{{"failed_to_start", true}, {"reason", reason.left(200)},
+            {"utc", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}, {"quick_exits", quickExits_},
+            {"retry_in_ms", std::max<qint64>(0, retryAtMs_ - clock_.elapsed())}});
     }
 
     void noteQuickExit() {
@@ -201,6 +213,7 @@ private:
             if (!arguments) return;
             if (!prepareGoldGatewayDirectory(owner->directory_)) {
                 owner->noteQuickExit();
+                owner->noteStartFailure(QStringLiteral("The gateway folder could not be created"));
                 return;
             }
             owner->process_.setArguments(*arguments + QStringList{"--rpc-port", QString::number(port), "--cookie", cookie});
