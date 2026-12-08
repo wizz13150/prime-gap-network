@@ -10,7 +10,9 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir tem
  qputenv("APPDATA",(temp.path()+"/roaming").toUtf8());qputenv("XDG_DATA_HOME",(temp.path()+"/xdg").toUtf8());
  const auto root=temp.path()+"/PGN",exe=root+"/Core/pgn-core",genesis=QString(64,'a');put(exe,"INERT CORE NEVER EXECUTED");
  const QJsonObject bundle{{"product","PGN Core"},{"chain","test"},{"frontend","daemon"},{"executable",exe},{"executable_sha256",QString(64,'b')},{"genesis_hash",genesis},{"rpc_port",30101},{"peer_port",30102},{"peers",QJsonArray{}}};
- const auto data=defaultCoreDataDirectory(genesis),wallet=data+"/testnet/wallets/Any_User-7/wallet.dat";auto result=discoverDefaultExistingWallet(bundle,root);
+ qputenv("PGN_HORIZON_HOME",(temp.path()+"/home").toUtf8());
+ // Task 82: an existing wallet is looked for where Beta 69 and earlier put it.
+ const auto data=legacyCoreDataDirectory(genesis),wallet=data+"/testnet/wallets/Any_User-7/wallet.dat";auto result=discoverDefaultExistingWallet(bundle,root);
  need(!result.found&&!QFileInfo::exists(data),"absent wallet stays absent without creating directories");
  const QByteArray bytes=QByteArray("SQLite format 3\0",16)+"INERT WALLET FIXTURE";put(wallet,bytes);
  result=discoverDefaultExistingWallet(bundle,root);need(result.found&&result.setup.error.isEmpty(),"single existing standard wallet found");auto profile=CoreProfile::fromJson(result.setup.profile);

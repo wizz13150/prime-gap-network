@@ -9,7 +9,10 @@ struct ExistingWalletDiscovery {WalletSetupDeployment setup;QString notice;bool 
 inline ExistingWalletDiscovery discoverDefaultExistingWallet(const QJsonObject& bundle,const QString& applicationRoot){
  ExistingWalletDiscovery result;const auto genesis=bundle.value("genesis_hash").toString();const auto chain=bundle.value("chain").toString();
  if(!QRegularExpression("^[0-9a-fA-F]{64}$").match(genesis).hasMatch()||(chain!="test"&&chain!="main")){result.notice="The verified Core network is unavailable.";return result;}
- const auto data=defaultCoreDataDirectory(genesis);const auto network=data+(chain=="test"?"/testnet":QString{});const auto wallets=network+"/wallets";
+ // Task 82: a node set up by Beta 69 or earlier kept chain and wallet together
+ // in the old suggested folder. Reopen it there; the first-launch move then
+ // copies both into the Horizon home.
+ const auto data=legacyCoreDataDirectory(genesis);const auto network=data+(chain=="test"?"/testnet":QString{});const auto wallets=network+"/wallets";
  if(!QFileInfo(data).exists())return result;
  for(const auto& path:{data,network,wallets})if(QFileInfo(path).isSymLink()){result.notice="An existing wallet folder uses a redirected path. Choose the folder to reopen explicitly.";return result;}
  if(!validateWalletLocation(data,applicationRoot).isEmpty())return result;

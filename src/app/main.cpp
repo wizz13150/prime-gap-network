@@ -21,6 +21,14 @@
 #include "ui/number_lens_view.h"
 #include "app/horizon_update_selector.h"
 #include "app/horizon_ui_lease.h"
+#include "app/horizon_home.h"
+#include "app/horizon_migration.h"
+#include "app/horizon_child_job.h"
+#include "app/horizon_reset_request.h"
+#include <QDialogButtonBox>
+#include <QFrame>
+#include <cstdlib>
+#include <string_view>
 #include "update/update_paths.h"
 #include "update/component_update_service.h"
 #include "update/mining_update_resume.h"
@@ -224,6 +232,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
 #endif
  pgn::ui::AuditAnimationView::registerLocalRenderer();
  QApplication app(argc,argv);QCoreApplication::setOrganizationName("PGN");QCoreApplication::setApplicationName("PGN Horizon");
+ // Task 82: settings live in an ini file in the Horizon home, not in the
+ // registry or ~/.config. Before the first QSettings below.
+ if(const auto settingsError=pgn::app::installHorizonSettings();!settingsError.isEmpty())std::cerr<<settingsError.toStdString()<<"\n";
  QApplication::setWindowIcon(QIcon(":/frontier/app-icon.png"));
  pgn::ui::StartupWindow startupWindow(app.arguments().contains("--start-minimized"));
  QElapsedTimer startupElapsed;startupElapsed.start();
@@ -381,7 +392,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      receipt.insert("pgn_update_shutdown_error",inspectCanvas->window()->property("pgn_update_shutdown_error").toString());
      for(const auto* name:{"pgn_native_small_icon","pgn_native_large_icon","pgn_update_resume_error"})receipt.insert(name,QJsonValue::fromVariant(inspectCanvas->window()->property(name)));
      receipt.insert("pgn_update_resume_pending",QJsonValue::fromVariant(inspectCanvas->property("pgn_update_resume_pending")));
-     for(const auto* name:{"pgn_update_application_root","pgn_update_data_root","pgn_update_core_runtime_directory","pgn_update_genesis","pgn_update_explicit_root"})receipt.insert(name,QJsonValue::fromVariant(inspectCanvas->window()->property(name)));
+     for(const auto* name:{"pgn_update_application_root","pgn_update_data_root","pgn_update_core_runtime_directory","pgn_update_genesis","pgn_update_explicit_root","pgn_horizon_home","pgn_migration_state","pgn_migration_message","pgn_child_job","pgn_reset_state","pgn_reset_message"})receipt.insert(name,QJsonValue::fromVariant(inspectCanvas->window()->property(name)));
     for(const auto* name:{"pgn_wallet_connected","pgn_wallet_height","pgn_wallet_genesis","pgn_wallet_observed_utc"})
      receipt.insert(QString::fromLatin1(name),QJsonValue::fromVariant(inspectCanvas->property(name)));
     if(inspectWallet)for(const auto* name:{"pgn_core_link_state","pgn_core_link_detail","pgn_core_link_transitions","pgn_wallet_frontend_loaded","pgn_wallet_frontend_error","pgn_wallet_genuine_page_count","pgn_wallet_embedded","pgn_wallet_embedded_pid","pgn_network_block_rows","pgn_network_leases","pgn_network_height","pgn_network_selected_transactions","pgn_network_ticket_width"})
@@ -432,23 +443,74 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  if(!lifecycle.listen("pgn-horizon-"+QString::number(QCoreApplication::applicationPid())))return 6;
  const auto applicationDirectory=QCoreApplication::applicationDirPath();
  const auto startupArguments=QCoreApplication::arguments();
- const bool explicitLegacyRoot=startupArguments.size()>1&&!startupArguments[1].startsWith("--");
- const bool separateLegacyData=explicitLegacyRoot&&pgn::app::isManagedHorizonCohort(applicationDirectory);
- const QString root=separateLegacyData?applicationDirectory:pgn::app::resolveHorizonApplicationRoot(startupArguments,applicationDirectory);
+ const bool explicitLegacyArgument=startupArguments.size()>1&&!startupArguments[1].startsWith("--");
+ const bool separateLegacyArgument=explicitLegacyArgument&&pgn::app::isManagedHorizonCohort(applicationDirectory);
+ const QString root=separateLegacyArgument?applicationDirectory:pgn::app::resolveHorizonApplicationRoot(startupArguments,applicationDirectory);
  const auto installedTemplate=pgn::wallet::readCoreBundleTemplate(root);
  const auto startup=pgn::app::resolveHorizonStartup(startupArguments,installedTemplate);
  const bool testnetMode=startup.testnet;
  const auto installedGenesis=installedTemplate?pgn::wallet::coreTemplateGenesis(*installedTemplate,testnetMode):QString{};
  const bool goldOnlyTestnet=testnetMode&&installedGenesis==QStringLiteral(PGN_GOLD_TESTNET_GENESIS);
- if(!pgn::app::bindMutableDataRoot(root,installedGenesis,explicitLegacyRoot,testnetMode,
-                                  separateLegacyData?startupArguments[1]:QString{})){std::cerr<<"User-data path binding unavailable\n";return 7;}
  const auto updateState=pgn::update::updateStateDirectory(installedGenesis);
  markStartup(2,"Verifying the selected application components");
- const auto updateSelection=updateState.isEmpty()?pgn::app::SelectedCohort{}:pgn::app::selectedUpdateCohort(applicationDirectory,updateState+"/installation",testnetMode?"testnet":"main",installedGenesis,startupArguments.contains("--update-healthcheck"));
+ const bool updateHealthcheck=startupArguments.contains("--update-healthcheck");
+ const auto updateSelection=updateState.isEmpty()?pgn::app::SelectedCohort{}:pgn::app::selectedUpdateCohort(applicationDirectory,updateState+"/installation",testnetMode?"testnet":"main",installedGenesis,updateHealthcheck);
  if(!updateSelection.executable.isEmpty()){
   if(QProcess::startDetached(updateSelection.executable,startupArguments.mid(1),QFileInfo(updateSelection.executable).absolutePath()))return 0;
   std::cerr<<"Selected update could not be launched; opening the previous client\n";
  }
+ // Task 82, step 5: this is the Horizon that stays. From here on, everything
+ // it starts ends with it, even if it crashes (horizon_child_job.h).
+ if(const auto jobError=pgn::app::bindChildrenToHorizon();!jobError.isEmpty())std::cerr<<jobError.toStdString()<<"\n";
+ // Task 82, step 4: first launch of Beta 70 copies the data that earlier
+ // versions left elsewhere into the Horizon home, verifies it and switches.
+ // Never during the updater's health check: it expects the previous paths.
+ bool explicitLegacyRoot=explicitLegacyArgument,separateLegacyData=separateLegacyArgument;
+ std::optional<pgn::app::HorizonMigrationOutcome> migration;
+ {
+  const auto legacyData=explicitLegacyArgument?QDir(pgn::app::cleanApplicationRoot(separateLegacyArgument?startupArguments[1]:root)).filePath("data"):QString{};
+  const auto developerProfile=root+(testnetMode?"/data/testnet/ui-runtime":"/data/runtime");
+  const bool developerDeployment=startup.developerLegacy||pgn::wallet::runtimeProfileMatches(developerProfile,installedGenesis,testnetMode);
+  const auto journal=pgn::app::horizonStateRoot()+"/migration/"+installedGenesis+".json";
+  if(pgn::app::horizonGenesis(installedGenesis)&&!developerDeployment&&!updateHealthcheck){
+   // The previous Horizon must not be running on the old data meanwhile.
+   std::optional<pgn::app::HorizonUiLease> oldLease;
+   if(!legacyData.isEmpty()&&QFileInfo(legacyData).isDir())oldLease.emplace(legacyData+"/.horizon-ui-"+installedGenesis+".lock");
+   const auto target=pgn::app::resolvedMutableDataRoot(root,installedGenesis,false,testnetMode);
+   bool targetFree=true;
+   if(QFileInfo::exists(target+"/.horizon-ui-"+installedGenesis+".lock")){
+    pgn::app::HorizonUiLease probe(target+"/.horizon-ui-"+installedGenesis+".lock");targetFree=probe.owned();
+   }
+   if((!oldLease||oldLease->owned())&&targetFree){
+    markStartup(2,"Moving your Horizon data into its PGN folder (first start of this version)");
+    app.processEvents(QEventLoop::ExcludeUserInputEvents);
+    pgn::app::HorizonMigrationRequest request;
+    request.genesis=installedGenesis;request.testnet=testnetMode;
+    request.oldDataRoot=legacyData;request.newDataRoot=target;
+    request.oldProfileDir=pgn::wallet::legacyCoreRuntimeDirectory(root,testnetMode);
+    request.newProfileDir=pgn::app::horizonCoreProfileDirectory(installedGenesis,testnetMode);
+    request.chainTarget=pgn::app::horizonChainDirectory(installedGenesis);
+    request.walletTarget=pgn::app::horizonWalletDirectory(installedGenesis);
+    request.journal=journal;
+    migration=pgn::app::runHorizonMigration(request);
+    if(!migration->message.isEmpty())std::cerr<<"Horizon data move: "<<migration->message.toStdString()<<"\n";
+   }
+  }
+  // Once the old explicit data folder was copied, a shortcut or the updater
+  // that still names it opens the copy in the Horizon home instead.
+  if(explicitLegacyArgument&&pgn::app::migratedFromDataRoot(journal,installedGenesis,legacyData)){explicitLegacyRoot=false;separateLegacyData=false;}
+ }
+ // Task 82: a "Reset Horizon data" requested in the previous session runs
+ // here, before the node or any engine starts. The wallet folder is kept.
+ std::optional<pgn::app::HorizonResetRun> resetRun;
+ if(!updateHealthcheck&&pgn::app::horizonResetPending(installedGenesis)){
+  markStartup(2,"Resetting Horizon data (your wallet is kept)");
+  app.processEvents(QEventLoop::ExcludeUserInputEvents);
+  resetRun=pgn::app::runPendingHorizonReset(installedGenesis,pgn::wallet::coreRuntimeDirectory(root,testnetMode),pgn::app::extraCorpusDirectory());
+  if(!resetRun->message.isEmpty())std::cerr<<resetRun->message.toStdString()<<"\n";
+ }
+ if(!pgn::app::bindMutableDataRoot(root,installedGenesis,explicitLegacyRoot,testnetMode,
+                                  separateLegacyData?startupArguments[1]:QString{})){std::cerr<<"User-data path binding unavailable\n";return 7;}
  // The instance identity follows the user's data/network, not the replaceable
  // executable directory. Old shortcuts must never open a second wallet owner.
  QLocalServer scopeLifecycle;scopeLifecycle.setSocketOptions(QLocalServer::UserAccessOption);
@@ -502,6 +564,25 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  window.setProperty("pgn_update_core_runtime_directory",pgn::wallet::coreRuntimeDirectory(root,testnetMode));
  window.setProperty("pgn_update_genesis",installedGenesis);
  window.setProperty("pgn_update_explicit_root",explicitLegacyRoot);
+ window.setProperty("pgn_horizon_home",pgn::app::horizonHome());
+ if(migration){
+  window.setProperty("pgn_migration_state",pgn::app::migrationStateName(migration->state));
+  window.setProperty("pgn_migration_message",migration->message);
+ }
+ if(resetRun){
+  static const char* const resetStates[]{"none","done","deferred","failed"};
+  window.setProperty("pgn_reset_state",QString::fromLatin1(resetStates[static_cast<int>(resetRun->state)]));
+  window.setProperty("pgn_reset_message",resetRun->message);
+ }
+ window.setProperty("pgn_child_job",
+#ifdef Q_OS_WIN
+  pgn::app::horizonChildJob()!=nullptr
+#elif defined(Q_OS_LINUX)
+  pgn::app::horizonWatchdogPid()!=0
+#else
+  false
+#endif
+ );
  struct CoreCloseDrain {qulonglong epoch{};bool pending{},ready{};};
  const auto coreClose=std::make_shared<CoreCloseDrain>();
  new pgn::ui::MiningWorkerCloseGuard(&window,[&window,&inspectWallet,&roleNotice,&restart,closeOwned,coreClose,roleTransition,useLocalCore,goldOnlyTestnet]{
@@ -1387,7 +1468,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      if(profile.value("product")=="PGN Core"&&QFileInfo(data).isAbsolute()&&(chain=="test"||chain=="main")){
       const QDir network(chain=="test"?QDir(data).filePath("testnet"):data);
       locations.insert("Core data",data);
-      locations.insert("Wallets",network.filePath("wallets"));
+      const auto walletFolder=profile.value("wallet_directory").toString();
+      locations.insert("Wallets",QFileInfo(walletFolder).isAbsolute()?QDir::cleanPath(walletFolder):network.filePath("wallets"));
       locations.insert("Blockchain",network.filePath("blocks"));
       locations.insert("Chain state",network.filePath("chainstate"));
       locations.insert("Ticket and audit history",network.filePath("chainstate-pgn-request-history"));
@@ -1437,6 +1519,41 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     return prepared;
    }));
   });
+  // Task 82: "Reset Horizon data". Records the request, then closes and
+  // restarts Horizon normally (mining and the node stop first); the reset
+  // itself runs at the next start, before anything is launched.
+  if(auto* frame=diagnostics->findChild<QFrame*>("pgn-diagnostics-storage"))if(auto* box=qobject_cast<QVBoxLayout*>(frame->layout())){
+   auto* resetRow=new QHBoxLayout;
+   auto* resetButton=new QPushButton("Reset Horizon data",frame);resetButton->setObjectName("pgn-diagnostics-reset-horizon");resetButton->setMinimumHeight(34);
+   resetRow->addWidget(resetButton);resetRow->addStretch();
+   auto* resetStatus=new QLabel(frame);resetStatus->setObjectName("pgn-diagnostics-reset-status");resetStatus->setTextFormat(Qt::PlainText);resetStatus->setWordWrap(true);
+   resetStatus->setText(window.property("pgn_reset_message").toString());resetStatus->setVisible(!resetStatus->text().isEmpty());
+   box->insertLayout(qMax(0,box->indexOf(frame->findChild<QLabel*>("pgn-diagnostics-storage-status"))+1),resetRow);
+   box->insertWidget(qMax(0,box->indexOf(frame->findChild<QLabel*>("pgn-diagnostics-storage-status"))+2),resetStatus);
+   QObject::connect(resetButton,&QPushButton::clicked,frame,[&window,&restart,frame,resetStatus,installedGenesis]{
+    QDialog confirm(frame);confirm.setWindowTitle("Reset Horizon data");confirm.setObjectName("pgn-reset-horizon-dialog");
+    auto* layout=new QVBoxLayout(&confirm);
+    auto* text=new QLabel("Horizon will close, then start again and delete its local chain, mining engine and cache data. "
+                          "The node downloads the chain again afterwards.\n\nYour wallet folder is never deleted.",&confirm);
+    text->setWordWrap(true);layout->addWidget(text);
+    auto* corpus=new QCheckBox("Also wipe extra corpus",&confirm);corpus->setObjectName("pgn-reset-horizon-extra-corpus");corpus->setChecked(false);layout->addWidget(corpus);
+    auto* buttons=new QDialogButtonBox(&confirm);
+    auto* accept=buttons->addButton("Reset and restart Horizon",QDialogButtonBox::DestructiveRole);
+    buttons->addButton(QDialogButtonBox::Cancel);buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
+    QObject::connect(accept,&QPushButton::clicked,&confirm,&QDialog::accept);
+    QObject::connect(buttons,&QDialogButtonBox::rejected,&confirm,&QDialog::reject);
+    layout->addWidget(buttons);
+    if(confirm.exec()!=QDialog::Accepted)return;
+    if(!pgn::app::requestHorizonReset(installedGenesis,corpus->isChecked())){
+     resetStatus->setText("The reset could not be recorded; nothing was changed.");resetStatus->show();return;
+    }
+    resetStatus->setText("Reset recorded. Horizon is closing and will start again.");resetStatus->show();
+    auto args=QCoreApplication::arguments().mid(1);
+    for(const auto& flag:{"--start-hidden","--start-minimized","--update-healthcheck","--resume-mining"})args.removeAll(QString::fromLatin1(flag));
+    restart=HorizonRestart{QCoreApplication::applicationFilePath(),std::move(args),QDir::currentPath()};
+    QTimer::singleShot(0,&window,[&window]{window.close();});
+   });
+  }
   tabs->addTab(diagnostics,"Diagnostics");
  }
  // Build the shared navigation after every page is present. The temporary
@@ -2813,11 +2930,17 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
 }
 
 int main(int argc,char** argv) {
+#ifdef Q_OS_LINUX
+ // Task 82: the watchdog started by bindChildrenToHorizon (no Qt, no window).
+ if(argc==4&&std::string_view(argv[1])=="--horizon-watchdog")
+  return pgn::app::runHorizonWatchdog(QByteArray(argv[2]),pid_t(std::atoll(argv[3])));
+#endif
  pgn::app::endCrashedProgramsAtOnce();
  std::optional<HorizonRestart> restart;
  const int status=runHorizon(argc,argv,restart);
  // runHorizon has released the UI scope lease, window and all owned resources.
- if(status==0&&restart&&!QProcess::startDetached(restart->program,restart->arguments,restart->workingDirectory)){
+ // The restarted Horizon must not be ended with this one (horizon_child_job.h).
+ if(status==0&&restart&&!pgn::app::startDetachedOutsideHorizonJob(restart->program,restart->arguments,restart->workingDirectory)){
   std::cerr<<"Could not restart Horizon. Open Horizon again to use the selected startup mode.\n";
   return 9;
  }

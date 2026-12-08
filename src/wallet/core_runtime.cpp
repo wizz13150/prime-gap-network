@@ -359,6 +359,12 @@ void CoreRuntime::startPreparedCore(){
   if(profile_.frontend=="qt")args.prepend("-min");
   args+=app::fullNodePeerArguments(gold,seedPort,profile_.rpcPort,profile_.peers,profile_.p2pLoopbackOnly);
   if(profile_.explicitWalletMode)args.append(profile_.walletDisabled?"-disablewallet=1":"-disablewallet=0");
+  // Task 82: the wallet folder sits beside the chain in the Horizon home.
+  // Core refuses a -walletdir that does not exist yet.
+  if(!profile_.walletDirectory.isEmpty()){
+   if(!QDir().mkpath(profile_.walletDirectory)){failStart("The wallet folder cannot be created; no client launched");return;}
+   args.append("-walletdir="+QDir::toNativeSeparators(QDir::cleanPath(profile_.walletDirectory)));
+  }
   launcher.setArguments(args);launcher.setWorkingDirectory(QFileInfo(profile_.executable).absolutePath());
 #ifdef Q_OS_WIN
   // lpApplicationName avoids CreateProcess's MAX_PATH module-name parsing.
@@ -1589,7 +1595,7 @@ void CoreRuntime::walletInitialized(const CoreEpoch& owner){
   if(!output.open(QIODevice::WriteOnly)||output.write(bytes)!=bytes.size()||!output.commit()){report("Wallet is retained; setup confirmation could not be committed");return;}
   profile_.createWallet=false;
  }
- if(!walletReady_){captureRecoveryBinding();recoveryClock_.start();walletReady_=true;if(!walletManager_->ready())walletManager_->activate(profile_.genesisHash,profile_.chain,profile_.dataDirectory,profile_.walletName,runtimeDirectory_+"/wallet-view.json");if(onReady)onReady(pid_);}
+ if(!walletReady_){captureRecoveryBinding();recoveryClock_.start();walletReady_=true;if(!walletManager_->ready())walletManager_->setWalletDirectory(profile_.walletDirectory),walletManager_->activate(profile_.genesisHash,profile_.chain,profile_.dataDirectory,profile_.walletName,runtimeDirectory_+"/wallet-view.json");if(onReady)onReady(pid_);}
 }
 void CoreRuntime::inspect(){
  if(!processAlive()||checking_||stopping_)return;checking_=true;
@@ -1614,7 +1620,7 @@ void CoreRuntime::inspect(){
     if(managedUpgradeRetry_.isValid()&&managedUpgradeRetry_.elapsed()<5000)return;
     restartAfterManagedUpgrade_=true;recoveryClock_.stop();stopOwned();return;
    }
-    if(!profile_.walletDisabled&&!walletManager_->ready())walletManager_->activate(profile_.genesisHash,profile_.chain,profile_.dataDirectory,profile_.walletName,runtimeDirectory_+"/wallet-view.json");
+    if(!profile_.walletDisabled&&!walletManager_->ready())walletManager_->setWalletDirectory(profile_.walletDirectory),walletManager_->activate(profile_.genesisHash,profile_.chain,profile_.dataDirectory,profile_.walletName,runtimeDirectory_+"/wallet-view.json");
     ensurePeerBootstrap();
     maybeApplyChainBootstrap(*projected.observation);
    if(!profile_.walletDisabled&&!walletReady_&&!walletChecking_)ensureWallet(ownerEpoch);

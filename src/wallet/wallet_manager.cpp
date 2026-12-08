@@ -16,7 +16,10 @@ QString validateNewWalletName(const QString& name){
  return pattern.match(name).hasMatch()?QString{}:QString("Use 1–64 letters, digits, underscores or hyphens. Paths are opened with Open wallet.");
 }
 WalletManager::WalletManager(WalletTransport transport,QObject* parent):QObject(parent),transport_(std::move(transport)){}
-QString WalletManager::walletDirectory()const{return QDir(dataDirectory_).filePath(chain_=="test"?"testnet/wallets":"wallets");}
+QString WalletManager::walletDirectory()const{
+ if(!walletDirectoryOverride_.isEmpty())return QDir::cleanPath(walletDirectoryOverride_);
+ return QDir(dataDirectory_).filePath(chain_=="test"?"testnet/wallets":"wallets");
+}
 bool WalletManager::isLoaded(const QString& name)const{for(const auto& row:wallets_)if(row.toObject().value("name")==name&&row.toObject().value("loaded").toBool())return true;return false;}
 void WalletManager::changed(const QString& message){message_=message;if(onChanged)onChanged();}
 void WalletManager::invalidate(){++epoch_;++displayGeneration_;ready_=busy_=selecting_=displayOperation_=false;restore_.reset();wallets_={};changed("Connect the verified PGN Core to manage wallets.");}

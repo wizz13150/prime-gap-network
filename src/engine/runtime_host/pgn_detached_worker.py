@@ -158,22 +158,23 @@ def boot_main(path):
 
         reader = threading.Thread(target=copy_output, name="PGN-worker-output")
         reader.start()
-        until = None
         while process.poll() is None:
+            # Task 82 (Alex, 7 Dec): when Horizon closes or crashes, the GPU
+            # stops at once. No grace period; unfinished work is recomputed.
+            # Output already written stays recoverable from the spool.
             if not parent_alive() and not orphan:
                 orphan = True
+                # Still name the stop request of the ticket in progress, so
+                # recovery finds the right ticket, then end the worker now.
                 from pgn_output_spool import bound_job_context
                 current_context = bound_job_context(root, token)
                 if current_context is not None:
                     stop = current_context['stop']
-                stop.write_text(
-                    "terminal closed: suspend at the next safe boundary\n", encoding="utf-8"
-                )
-                until = time.monotonic() + 90
+                stop.write_text("terminal closed: stopped at once\n", encoding="utf-8")
             if (
-                (root / "terminate.request").exists()
+                orphan
+                or (root / "terminate.request").exists()
                 or copy_error
-                or (until and time.monotonic() > until)
             ):
                 process.terminate()
                 break
@@ -316,9 +317,17 @@ class DetachedWindowsProcess:
             options = dict(stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                            env=env, close_fds=True)
             try:
-                self.controller = subprocess.Popen(
-                    entry, creationflags=0x01000000 | 0x8 | 0x200, **options)
-                self.controller_job_mode = "breakaway"
+                if os.environ.get("PGN_HORIZON_JOB") == "1":
+                    # Task 82: inside Horizon's kill-on-close job the controller
+                    # stays in it, so a Horizon crash ends it and its GPU child
+                    # at once (src/app/horizon_child_job.h).
+                    self.controller = subprocess.Popen(
+                        entry, creationflags=0x8 | 0x200, **options)
+                    self.controller_job_mode = "horizon-job"
+                else:
+                    self.controller = subprocess.Popen(
+                        entry, creationflags=0x01000000 | 0x8 | 0x200, **options)
+                    self.controller_job_mode = "breakaway"
             except OSError as error:
                 # Task Scheduler and other process hosts can forbid breakaway.
                 # Inherit their limits instead. The compute child still starts

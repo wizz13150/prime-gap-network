@@ -388,7 +388,7 @@ private:
   });
  }
  QString network()const{return testnet_?QString("test"):QString("main");}
- QString vaultRoot()const{return vaultDirectory_.isEmpty()?QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/vanity":vaultDirectory_;}
+ QString vaultRoot()const{return vaultDirectory_.isEmpty()?pgn::app::horizonStateRoot()+"/vanity":vaultDirectory_;}
  bool ensureStore(){if(!store_)store_=std::make_unique<pgn::wallet::VanityResultStore>(vaultRoot()+"/index");if(!store_->error().isEmpty()){state_->setText(store_->error());return false;}return true;}
  void loadResults(){
   updateKeyActions();if(!store_)return;const auto rows=store_->page(pageOffset_);if(!store_->pageError().isEmpty()){state_->setText(store_->pageError());return;}

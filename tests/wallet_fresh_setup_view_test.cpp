@@ -24,6 +24,7 @@ int main(int argc,char** argv){
  QTemporaryDir temp;if(!temp.isValid())return 2;
  // The suggested node folder follows the user profile: keep it inside this test.
  const auto userData=temp.filePath("suggested-profile");qputenv("APPDATA",QFile::encodeName(userData));qputenv("XDG_DATA_HOME",QFile::encodeName(userData));
+ qputenv("PGN_HORIZON_HOME",QFile::encodeName(userData)); // task 82: the suggested node folder is in the Horizon home
  QApplication app(argc,argv);QCoreApplication::setOrganizationName("PGN-TEST");QCoreApplication::setApplicationName("wallet-fresh-"+QUuid::createUuid().toString(QUuid::Id128));
  const auto root=temp.filePath("application"),data=temp.filePath("user-data/PGNCore");QDir().mkpath(root+"/Core");QFile executable(root+"/Core/pgn-core.exe");if(!executable.open(QIODevice::WriteOnly))return 3;const QByteArray fixture("INERT TEST FIXTURE NEVER EXECUTED");executable.write(fixture);executable.close();
  const QJsonObject deployment{{"product","PGN Core"},{"chain","test"},{"frontend","daemon"},{"executable","pgn-core.exe"},{"executable_sha256",QString::fromLatin1(QCryptographicHash::hash(fixture,QCryptographicHash::Sha256).toHex())},{"genesis_hash",QString(64,'b')},{"rpc_port",30101},{"peer_port",30102}};
@@ -41,11 +42,11 @@ int main(int argc,char** argv){
   if(profile.value("data_directory").toString()!=suggested||profile.value("wallet")!="PGN"||profile.value("create_wallet")!=true||!first->findChildren<QWizard*>().isEmpty())return 18;
   for(int i=0;i<40;++i){app.processEvents();QThread::msleep(5);}delete first;app.processEvents();
   // Only this run's own profile folder (unique PGN-TEST name) is removed, so the next part starts fresh.
-  if(!configuration.contains("PGN-TEST")||!QDir(configuration).removeRecursively())return 19;
+  if(!configuration.startsWith(QDir::cleanPath(userData))||!QDir(configuration).removeRecursively())return 19;
  }
  // A suggestion that cannot be used (here: inside the application folder) leaves the same usable
  // page with its reason, and nothing is created.
- qputenv("APPDATA",QFile::encodeName(root));qputenv("XDG_DATA_HOME",QFile::encodeName(root));
+ qputenv("APPDATA",QFile::encodeName(root));qputenv("XDG_DATA_HOME",QFile::encodeName(root));qputenv("PGN_HORIZON_HOME",QFile::encodeName(root));
  auto* view=pgn::ui::createWalletCoreView(root,{},true);view->setStyleSheet("QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());view->resize(850,650);view->show();app.processEvents();
  auto* pages=view->findChild<QStackedWidget*>("pgn-wallet-pages");auto* create=view->findChild<QPushButton*>("pgn-wallet-create-initial");auto* open=view->findChild<QPushButton*>("pgn-wallet-open-core");
  {QElapsedTimer refused;refused.start();auto* status=view->findChild<QLabel*>("pgn-wallet-management-status");
