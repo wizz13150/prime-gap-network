@@ -361,5 +361,32 @@ class OpenTicketAssignmentsHookTest(unittest.TestCase):
             self_reservations.rules_for = original
 
 
+class IssuerFreeWorkProfileTest(unittest.TestCase):
+    """The app launches its gateway with --provision-owned-work and never --common-owned-work."""
+
+    def profile(self, genesis, *extra):
+        from gold_gateway_server import issuer_free_work_profile
+        from types import SimpleNamespace
+        flags = set(extra)
+        config = SimpleNamespace(genesis=genesis, owned="owned" in flags, common_owned_work="common" in flags,
+                                 provision_owned_work="provision" in flags,
+                                 early_audit_wallet="horizon-work" if "wallet" in flags else None)
+        return issuer_free_work_profile(config).common_owned_work
+
+    def test_app_profile_signs_its_own_tickets_on_the_issuer_free_chain(self):
+        # Exactly the app's arguments: owned and provisioned, no common window asked.
+        self.assertTrue(self.profile(BETA71_GENESIS, "owned", "provision"))
+        self.assertTrue(self.profile(BETA71_GENESIS, "owned", "wallet"))
+        self.assertTrue(self.profile(BETA71_GENESIS, "owned", "provision", "common"))
+
+    def test_issuer_chains_and_foreign_gateways_are_unchanged(self):
+        for genesis in OLD_GENESES:
+            self.assertFalse(self.profile(genesis, "owned", "provision"))
+            self.assertTrue(self.profile(genesis, "owned", "provision", "common"))
+        # Not the app's own listener, or no Work identity: nothing is turned on.
+        self.assertFalse(self.profile(BETA71_GENESIS, "provision"))
+        self.assertFalse(self.profile(BETA71_GENESIS, "owned"))
+
+
 if __name__ == "__main__":
     unittest.main()

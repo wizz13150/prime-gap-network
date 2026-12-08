@@ -65,9 +65,19 @@ inline QJsonObject readGoldHostConfig(const QString& directory, const QString& g
 // Plan 81: the neighbour relay rides on Core's private Work transport, which Core keeps off by
 // default. A Gold full node that turns the relay on in serve.json must also open that transport,
 // or the engine finds no Work neighbours and the relay stays silent.
-inline QStringList fullNodeWorkTransportArguments(bool gold, const QJsonObject& config)
+// Plan 81: the issuer-free geneses (SELF_RESERVATION in gold_chain_rules.py). With no issuer, a node's
+// reservations and the open audit dialogue travel only neighbour to neighbour, so Core's Work
+// transport is part of the chain there, not an option of serve.json.
+inline bool issuerFreeGenesis(const QString& genesis)
 {
-    if (!gold || config.value("neighbour_relay") != QJsonValue(true)) return {};
+    return genesis.compare(QStringLiteral("1042aed3beff69a19b9aad347c404fb6a3ce7517b69df7f3a7ea67c1369254c5"),
+                           Qt::CaseInsensitive) == 0;
+}
+
+inline QStringList fullNodeWorkTransportArguments(bool gold, const QJsonObject& config, bool issuerFree = false)
+{
+    if (!gold) return {};
+    if (!issuerFree && config.value("neighbour_relay") != QJsonValue(true)) return {};
     return {QStringLiteral("-pgnworkp2p=1")};
 }
 

@@ -57,6 +57,16 @@ static void workTransport() {
     check(fullNodeWorkTransportArguments(true, QJsonObject{{"neighbour_relay", "true"}}).isEmpty(),
           "only a real true opens the transport");
     check(fullNodeWorkTransportArguments(false, on).isEmpty(), "a node off the Gold testnet never opens it");
+    // Issuer-free chain: the provisioned serve.json has no neighbour_relay, the transport opens anyway.
+    using pgn::app::issuerFreeGenesis;
+    check(issuerFreeGenesis(QString::fromLatin1(pgn::app::GoldTestnetGenesis))
+              && issuerFreeGenesis(QStringLiteral("1042AED3BEFF69A19B9AAD347C404FB6A3CE7517B69DF7F3A7EA67C1369254C5")),
+          "the Beta 71 testnet is the issuer-free genesis");
+    check(!issuerFreeGenesis(QStringLiteral("7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b"))
+              && !issuerFreeGenesis({}), "an issuer chain keeps its serve.json choice");
+    check(fullNodeWorkTransportArguments(true, {}, true) == QStringList{"-pgnworkp2p=1"},
+          "an issuer-free Gold full node always opens Core's Work transport");
+    check(fullNodeWorkTransportArguments(false, {}, true).isEmpty(), "but never off the Gold testnet");
 }
 
 static void profile(const QDir& folder) {

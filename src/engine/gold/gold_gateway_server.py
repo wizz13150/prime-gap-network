@@ -832,6 +832,22 @@ def provision_owned_work(config, rpc):
     return wallet_name, address
 
 
+def issuer_free_work_profile(config):
+    """On an issuer-free chain, the app's own Work profile signs its own tickets.
+
+    The app never passes --common-owned-work: it provisions its Work identity and stops there.
+    On an issuer chain that is right, the issuers sign. On an issuer-free chain no one else can
+    sign, so without this the node has no self signer and no ticket at all. Turn the common
+    Work window on for the application-owned profile, exactly as the benches run it. A gateway
+    that is not the app's own, or has no Work identity, is left as it was.
+    """
+    from gold_chain_rules import rules_for
+    if (rules_for(config.genesis).self_reservation and config.owned
+            and (config.early_audit_wallet or config.provision_owned_work)):
+        config.common_owned_work = True
+    return config
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--genesis", required=True)
@@ -860,7 +876,7 @@ def main(argv=None):
     parser.add_argument("--early-audit-wallet")
     parser.add_argument("--early-audit-address")
     parser.add_argument("--early-audit-peer", metavar=("ORIGIN", "TLS_PIN"), nargs=2, action="append", default=[])
-    config = parser.parse_args(argv)
+    config = issuer_free_work_profile(parser.parse_args(argv))
     if not 0 <= config.port < 65536 or not 1 <= config.workers <= 64:
         parser.error("Invalid local gateway port or worker count")
     if config.owned_ready_marker and not config.owned:
