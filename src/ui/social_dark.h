@@ -1,7 +1,9 @@
 #pragma once
+#include "social/social_bbcode.h"
 #include <QColor>
 #include <QCryptographicHash>
 #include <QString>
+#include <utility>
 namespace pgn::ui {
 // One palette for the whole Social tab. Values are Horizon's own
 // (render/horizon_workspace_style.h, merit_palette.h): the tab is a room of
@@ -32,6 +34,16 @@ constexpr QRgb MentionEdge=0xffe6bd64;
 inline QColor color(QRgb value){return QColor::fromRgba(value);}
 inline QColor color(QRgb value,int alpha){auto c=QColor::fromRgba(value);c.setAlpha(alpha);return c;}
 inline QString css(QRgb value){return QColor::fromRgba(value).name();}
+// Style sheets name palette entries as @Name; one place owns the values.
+inline QString qss(QString sheet){
+    // Longer names first: @TextSoft must not be read as @Text.
+    const std::pair<const char*,QRgb> names[]{{"BorderStrong",BorderStrong},{"AccentDeep",AccentDeep},{"AccentDim",AccentDim},
+        {"TextMuted",TextMuted},{"TextFaint",TextFaint},{"TextSoft",TextSoft},{"Selected",Selected},{"Surface",Surface},
+        {"Raised",Raised},{"Border",Border},{"Accent",Accent},{"Danger",Danger},{"Deep",Deep},{"Base",Base},{"Text",Text},{"Link",Link},{"Gold",Gold}};
+    for(const auto& name:names)sheet.replace(QLatin1Char('@')+QLatin1String(name.first),css(name.second));
+    return sheet;
+}
+inline social::bbcode::Theme bbcode(){return {color(TextSoft),color(Link),color(Surface)};}
 // Avatar discs: saturated mid tones that hold white initials on the dark base.
 inline QColor avatar(const QString& id){
     constexpr QRgb tones[]{0xff1f8a78,0xff2b7fb0,0xff6a62c4,0xffa9703a,0xff3f9156,0xffb0527e,0xff8a8f2e,0xff2f8f9c};

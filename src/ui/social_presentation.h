@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/social_dark.h"
 #include <QString>
 #include <QColor>
 #include <QCryptographicHash>
@@ -27,9 +28,6 @@ inline QString SocialAvatarInitials(const QString& id,const QString& profile={})
  name.remove(QRegularExpression(" · [0-9a-f]{8}…[0-9a-f]{6}$"));
  const auto words=name.split(' ',Qt::SkipEmptyParts);return (words.value(0).left(1)+(words.size()>1?words.last().left(1):QString{})).toUpper();
 }
-inline QColor SocialAvatarColor(const QString& id){
- const QColor palette[]{QColor("#b4cfcc"),QColor("#b8cadb"),QColor("#c9c4da"),QColor("#d6c6b3"),QColor("#bad0bc"),QColor("#d4bdc9")};
- const auto digest=QCryptographicHash::hash(id.toUtf8(),QCryptographicHash::Sha256);return palette[static_cast<quint8>(digest[0])%6];
-}
+inline QColor SocialAvatarColor(const QString& id){return SocialDark::avatar(id);}
 }
 

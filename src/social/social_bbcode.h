@@ -51,7 +51,10 @@ public:
     QVector<Node> parse(){return part({},0);}
     bool valid()const{return valid_;}
 };
-inline void write(QTextCursor& cursor,const QVector<Node>& nodes,QTextCharFormat format){
+// Ink for the three things the renderer colours itself. The default is the
+// legacy light reading surface; the chat passes its dark palette.
+struct Theme{QColor text{"#161616"},link{"#0f62fe"},code{"#f4f4f4"};};
+inline void write(QTextCursor& cursor,const QVector<Node>& nodes,QTextCharFormat format,const Theme& theme={}){
     for(const auto& node:nodes){
         if(node.tag.isEmpty()){cursor.insertText(node.text,format);continue;}
         auto changed=format;
@@ -60,28 +63,28 @@ inline void write(QTextCursor& cursor,const QVector<Node>& nodes,QTextCharFormat
         if(node.tag=="u")changed.setFontUnderline(true);
         if(node.tag=="s")changed.setFontStrikeOut(true);
         if(node.tag=="code"){
-            changed.setFontFamilies({"Consolas","monospace"});changed.setBackground(QColor("#f4f4f4"));
+            changed.setFontFamilies({"Consolas","monospace"});changed.setBackground(theme.code);
             cursor.insertText(node.text,changed);continue;
         }
         if(node.tag=="quote"){
             const auto previous=cursor.blockFormat();if(cursor.positionInBlock())cursor.insertBlock();
             auto block=previous;block.setLeftMargin(previous.leftMargin()+20);block.setTopMargin(5);block.setBottomMargin(5);cursor.setBlockFormat(block);
-            write(cursor,node.children,changed);cursor.insertBlock(previous,format);continue;
+            write(cursor,node.children,changed,theme);cursor.insertBlock(previous,format);continue;
         }
-        if(node.tag=="url"){changed.setForeground(QColor("#0f62fe"));changed.setFontUnderline(true);}
-        write(cursor,node.children,changed);
+        if(node.tag=="url"){changed.setForeground(theme.link);changed.setFontUnderline(true);}
+        write(cursor,node.children,changed,theme);
         if(node.tag=="url"){
             QString label;for(const auto& child:node.children)label+=child.text;
             if(label!=node.target)cursor.insertText(" ("+node.target+")",format);
         }
     }
 }
-inline bool render(QTextDocument& document,const QString& source,int sourceLimit=MaxSource){
-    document.clear();QTextCursor cursor(&document);QTextCharFormat format;format.setFont(document.defaultFont());format.setForeground(QColor("#161616"));
+inline bool render(QTextDocument& document,const QString& source,int sourceLimit=MaxSource,const Theme& theme={}){
+    document.clear();QTextCursor cursor(&document);QTextCharFormat format;format.setFont(document.defaultFont());format.setForeground(theme.text);
     sourceLimit=qBound(1,sourceLimit,16000);if(source.size()>sourceLimit){cursor.insertText(source.left(sourceLimit)+"\n[BBCode display limit reached]",format);return false;}
     Parser parser(source);const auto nodes=parser.parse();
     if(!parser.valid()){cursor.insertText(source,format);return false;}
-    write(cursor,nodes,format);return true;
+    write(cursor,nodes,format,theme);return true;
 }
 inline QString opening(const QString& tag){return tag=="url"?"[url=https://example.org]":"["+tag+"]";}
 } // namespace pgn::social::bbcode
