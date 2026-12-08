@@ -97,7 +97,9 @@ class LightAuditHandoff:
             if len({index for indices, _, _ in batches for index in indices}) != 10:
                 raise ValueError("The two auditors were assigned overlapping partitions")
             return raw, done, head, request_id, quote["audit_seed"], first["report_root"], batches
-        except (KeyError, OSError, TypeError, ValueError, WorkConnectionError):
+        # LookupError, not only KeyError: a gateway reply with a short list (audit_slots) raised
+        # IndexError, which escaped to the mining stream and stopped it.
+        except (LookupError, OSError, TypeError, ValueError, WorkConnectionError):
             self.on_error("The paired audit handoff is unavailable")
             return None
 
@@ -122,5 +124,5 @@ class LightAuditHandoff:
             }) + b"\n")
         except FileNotFoundError:
             return
-        except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, CalledProcessError):
+        except (LookupError, OSError, TypeError, ValueError, WorkConnectionError, CalledProcessError):
             self.on_error("The paired audit failed validation. The search can continue.")
