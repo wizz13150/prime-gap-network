@@ -270,7 +270,12 @@ def call_work_peer(rpc, peer, route, payload, *, timeout=1.5, identity=None):
                 or reply["id"] != identity or not isinstance(reply["payload"], str)
                 or len(reply["payload"].encode("utf-8")) > MAX_FRAME):
             raise ValueError("Work response does not belong to this peer request")
-        result = json.loads(reply["payload"], object_pairs_hook=_distinct_object, parse_constant=_reject_constant)
+        try:
+            result = json.loads(reply["payload"], object_pairs_hook=_distinct_object, parse_constant=_reject_constant)
+        except RecursionError:
+            # A peer's reply nested deep enough to exhaust the parser is refused like any other bad reply:
+            # callers catch ValueError, and a RecursionError would escape them.
+            raise ValueError("Invalid native Work response") from None
         if (type(result) is not dict or set(result) != {"id", "status", "payload"} or result["id"] != identity
                 or type(result["status"]) is not int or not 200 <= result["status"] < 600
                 or type(result["payload"]) is not dict):
