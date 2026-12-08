@@ -603,12 +603,14 @@ class PlannedWorkGateway(LightGateway):
             timing = times.get((lease["request"], lease.get("miner_script")))
             if timing is None:
                 continue
-            deadline, issued, chain_clock, proof, committed_root = timing
+            deadline, issued, chain_clock, proof, committed_roots = timing
+            if not isinstance(committed_roots, frozenset):
+                committed_roots = frozenset({committed_roots} - {None})
             owner_key = lease["request"], lease.get("miner_script")
             report_root = lease.get("report_root") or report_roots.get(owner_key)
             if chain_clock and report_root is not None:
                 report_key = (*owner_key, report_root)
-                if committed_root != report_root and reporting_proofs.get(report_key) != proof:
+                if report_root not in committed_roots and reporting_proofs.get(report_key) != proof:
                     block = confirmed_blocks.get(report_key)
                     if block is None or not self._confirmed_report_has_lease(block, report_key, proof):
                         continue

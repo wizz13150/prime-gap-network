@@ -501,6 +501,7 @@ class OpenTicketAssignments:
                 for start in range(0, len(requests), 100):
                     group = requests[start:start + 100]
                     placeholders = ",".join("?" for _ in group)
+                    accepted = self._accepted_report_roots(db, genesis, group) if display else {}
                     for table in TICKET_REGISTRIES:
                         fields = "t.request_id,t.owner,t.expires"
                         if display:
@@ -529,11 +530,37 @@ class OpenTicketAssignments:
                                 except (TypeError, ValueError, IndexError):
                                     continue
                                 deadline = int.from_bytes(bytes.fromhex(proof)[:8], "little") if chain_clock else expires
-                                value = deadline, issued, chain_clock, proof, report_root
+                                # Every report root known to come from this very lease.
+                                roots = frozenset({report_root} - {None}) | accepted.get((request, owner, proof),
+                                                                                       frozenset())
+                                value = deadline, issued, chain_clock, proof, roots
                             register.setdefault((request, owner), value)
         except sqlite3.Error as error:
             raise CoreObservationError("Ticket deadlines are temporarily unavailable") from error
         return register
+
+    @staticmethod
+    def _accepted_report_roots(db, genesis, requests):
+        """The report roots this issuer accepted under each of its submitted leases.
+
+        A settled ticket loses its report metadata (retire_early_metadata), but the issuer keeps the root
+        and arrival of every report it accepted (compact_gold_report_display_times). A report that arrived
+        after the lease was issued, from the lease's owner, belongs to that lease: its issue time stays known.
+        A report kept from an earlier lease of the same request arrived before this issue and is left out.
+        """
+        if not db.execute("""SELECT 1 FROM sqlite_master WHERE type='table'
+                             AND name='compact_gold_report_display_times'""").fetchone():
+            return {}
+        placeholders = ",".join("?" for _ in requests)
+        rows = db.execute(f"""SELECT t.request_id,t.owner,t.proof,d.report_root FROM work_epoch_leases t
+            JOIN compact_gold_report_display_times d
+            ON d.genesis=t.genesis AND d.request_id=t.request_id AND d.actor=t.owner
+            WHERE t.genesis=? AND t.request_id IN ({placeholders}) AND t.submitted=1
+            AND t.issued_time>0 AND d.received>=t.issued_time""", (genesis, *requests))
+        accepted = {}
+        for request, owner, proof, root in rows:
+            accepted[request, owner, proof] = accepted.get((request, owner, proof), frozenset()) | {root}
+        return accepted
 
     @staticmethod
     def ticket_duration(gateway, head, owner):
