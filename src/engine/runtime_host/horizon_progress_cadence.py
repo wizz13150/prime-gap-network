@@ -27,8 +27,8 @@ class ProgressCadence:
             self.last_ns=now_ns
             return True
         unchanged=fingerprint==self.last_fingerprint
-        # At most10changed frames/s, with backoff to the old2Hz rate when the
-        # measured presentation cost is high. Identical inputs keep a1Hz source
+        # At most 10 changed frames/s, with backoff to the old 2 Hz rate when the
+        # measured presentation cost is high. Identical inputs keep a 1 Hz source
         # heartbeat; their fresh source clock must not look disconnected.
         interval=1_000_000_000 if unchanged else max(100_000_000,min(500_000_000,self.cost_ns*50))
         if self.last_ns is not None and now_ns-self.last_ns<interval:return False

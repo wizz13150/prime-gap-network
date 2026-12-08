@@ -37,7 +37,7 @@ def replace_checkpoint(source,target):
    time.sleep(.02)
 def emit(value):
  data=json.dumps(value,separators=(',',':'))
- if len(data.encode())>32768:raise ValueError('Response exceeds32KiB')
+ if len(data.encode())>32768:raise ValueError('Response exceeds 32 KiB')
  print(data,flush=True)
 def validate_reply(r,task,cpu,simd,exact_anchors=False):
  ordinal,a,b,part,seq,gap=task
@@ -96,13 +96,13 @@ class Service:
  def persist(self):
   value=dict(schema='PGN_SHARED68_ORDERED_CHECKPOINT_V1',identity=self.identity(),request=self.request,probe=self.probe,committed=str(self.committed),counts=[str(c)for c in self.counts],compute_seconds=self.compute_seconds,result=self.result,completed_piece_count=self.completed_piece_count,best=self.best,candidate_tests=str(self.tests))
   value['sha256']=digest(value);data=json.dumps(value,separators=(',',':')).encode()
-  if len(data)>32768:raise ValueError('Checkpoint exceeds32KiB')
+  if len(data)>32768:raise ValueError('Checkpoint exceeds 32 KiB')
   tmp=self.cp.with_suffix('.pending')
   with open(tmp,'wb')as f:f.write(data);f.flush();os.fsync(f.fileno())
   replace_checkpoint(tmp,self.cp)
  def restore(self):
   if not self.cp.exists():return
-  if self.cp.stat().st_size>32768:raise ValueError('Checkpoint exceeds32KiB')
+  if self.cp.stat().st_size>32768:raise ValueError('Checkpoint exceeds 32 KiB')
   v=json.loads(self.cp.read_bytes());signature=v.pop('sha256',None)
   if digest(v)!=signature or v['identity']!=self.identity():raise ValueError('Checkpoint identity/integrity mismatch')
   if v['request']is None:return
@@ -335,7 +335,7 @@ class Service:
     while True:
      line=sys.stdin.readline(32769)
      if not line:self.commands.put(dict(id='eof',action='close',drain=True));return
-     if len(line)>32768 or not line.endswith('\n'):self.commands.put(dict(id=None,action='invalid',parse_error='Input line exceeds32KiB'));self.commands.put(dict(id='eof',action='close',drain=True));return
+     if len(line)>32768 or not line.endswith('\n'):self.commands.put(dict(id=None,action='invalid',parse_error='Input line exceeds 32 KiB'));self.commands.put(dict(id='eof',action='close',drain=True));return
      try:self.commands.put(json.loads(line))
      except Exception:self.commands.put(dict(id=None,action='invalid',parse_error='Invalid JSON'))
    except BaseException:self.commands.put(dict(id='eof',action='close',drain=True))

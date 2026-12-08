@@ -89,7 +89,7 @@ class MixedNormalSource:
             cost='CPU computation overlaps/repeats qualified GPU coverage; no performance gain established')
         folder=self.root/'tickets'/request['ticket_id'];folder.mkdir(parents=True,exist_ok=True)
         raw=json.dumps(receipt,sort_keys=True,separators=(',',':')).encode()+b'\n'
-        if len(raw)>32768:raise ValueError('Mixed CPU receipt exceeds32KiB')
+        if len(raw)>32768:raise ValueError('Mixed CPU receipt exceeds 32 KiB')
         atomic_bytes(folder/'cpu-cycle-evidence.json',raw)
         # Each resource retains at most32 completed/partial receipts. These are
         # evidence files owned by this lane, never user reports or checkpoints.
