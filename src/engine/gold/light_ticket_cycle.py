@@ -35,6 +35,8 @@ from ticket_intent import planned_report_intent
 HANDOFF_HEAD_FRESH_SECONDS = 1.0
 # How often a report that keeps failing checks that the network still gives its round the same ticket.
 ASSIGNMENT_CHECK_SECONDS = 60.0
+# A Gold follow-up with nothing to publish at the current head.
+_FOLLOWUP_QUIET = object()
 REPORT_SET_ASIDE = "A report could not be published yet. It is retried in the background and mining continues."
 REPORT_PUBLISHED_LATE = "A report set aside has been published."
 REPORT_FILED = "A report set aside reached its hour unpublished. It is filed on the disk."
@@ -1021,6 +1023,12 @@ class LightTicketCycle:
         if getattr(self.client, "gold_followup_head", None) != parent:
             return None
         from light_work_client import WorkConfirmedReportMismatch
+        # Everything a follow-up depends on (its settled report, which Golds are already
+        # claimed, the current target) is read at this head. A follow-up with nothing to do,
+        # or with data in error, is looked at again only on the next block, not every second.
+        quiet = self.__dict__.get("_gold_followups_quiet")
+        if quiet is None or quiet[0] != parent:
+            quiet = self.__dict__["_gold_followups_quiet"] = (parent, set())
 
         def publish(journal):
             if stopping():
@@ -1041,9 +1049,9 @@ class LightTicketCycle:
                 confirmed = self.client.settled_compact_report(parent, request, self.script)
             except WorkConfirmedReportMismatch:
                 # The hour of this ticket ran out here and another miner finished it.
-                return None
+                return _FOLLOWUP_QUIET
             if confirmed is None:
-                return None
+                return _FOLLOWUP_QUIET
             if confirmed["details_root"] != root:
                 raise ValueError("The audited report has a different Gold catalogue")
 
@@ -1107,17 +1115,26 @@ class LightTicketCycle:
                         return None
                     atomic_bytes(pending, canonical_bytes(submission) + b"\n", replace=False)
                     return self._recover_genesis_publication(pending)
-            return None
+            return None if stopping() else _FOLLOWUP_QUIET
 
         failure = None
         for journal in journals:
+            if journal.name in quiet[1]:
+                continue
             # One ticket in trouble must not hold the Golds of all the others.
             try:
                 receipt = publish(journal)
             except WorkHeadChanged:
                 raise
-            except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError) as error:
+            except WorkConnectionError as error:
+                # A network trouble may pass in a second: try again on this head.
                 failure, receipt = failure or error, None
+            except (KeyError, OSError, TypeError, ValueError, SubprocessError) as error:
+                failure, receipt = failure or error, None
+                quiet[1].add(journal.name)
+            if receipt is _FOLLOWUP_QUIET:
+                quiet[1].add(journal.name)
+                continue
             if receipt is not None or pending.is_file():
                 return receipt
         if failure is not None:

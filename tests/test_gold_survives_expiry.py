@@ -237,6 +237,60 @@ class MinerTest(unittest.TestCase):
         with self.assertRaises(client.WorkConnectionError):
             self.publish()
 
+    def count_settled_lookups(self):
+        calls = []
+        original = self.settled_report
+
+        def counted(parent, request, owner):
+            calls.append((parent, request))
+            return original(parent, request, owner)
+        self.miner.client.settled_compact_report = counted
+        return calls
+
+    def move_head(self, head):
+        self.miner._ready_head = lambda: head
+        self.miner.client.gold_followup_head = head
+
+    def test_quiet_follow_up_waits_for_the_next_block(self):
+        self.keep_golds_of("1" * 64)
+        self.settled["1" * 64] = None  # not settled yet: only a new block can change that
+        calls = self.count_settled_lookups()
+        for _ in range(5):
+            self.assertIsNone(self.publish())
+        self.assertEqual(len(calls), 1, "a follow-up with nothing to do is read again every second")
+        self.move_head(BLOCK)
+        self.assertIsNone(self.publish())
+        self.assertEqual(calls[-1], (BLOCK, "1" * 64), "the next block looks at it again")
+
+    def test_follow_up_in_error_is_reported_once_per_block(self):
+        self.keep_golds_of("1" * 64)
+        self.settled["1" * 64] = {"details_root": "9" * 64}  # another catalogue: a data error
+        calls = self.count_settled_lookups()
+        with self.assertRaises(ValueError):
+            self.publish()
+        self.assertIsNone(self.publish())
+        self.assertEqual(len(calls), 1)
+        self.move_head(BLOCK)
+        with self.assertRaises(ValueError):
+            self.publish()
+
+    def test_network_trouble_is_tried_again_at_once(self):
+        self.keep_golds_of("1" * 64)
+        self.settled["1" * 64] = client.WorkConnectionError("Work service returned HTTP 400")
+        calls = self.count_settled_lookups()
+        for _ in range(2):
+            with self.assertRaises(client.WorkConnectionError):
+                self.publish()
+        self.assertEqual(len(calls), 2, "a network trouble must not wait for the next block")
+
+    def test_quiet_follow_up_does_not_hold_a_new_one(self):
+        self.keep_golds_of("1" * 64)
+        self.settled["1" * 64] = None
+        self.assertIsNone(self.publish())
+        self.keep_golds_of("2" * 64)
+        self.assertIsNotNone(self.publish(), "a follow-up added on the same block is still published")
+        self.assertEqual(self.submitted, ["2" * 64])
+
     def publication(self, parent):
         self.pending.write_bytes(json.dumps({
             "genesis": GENESIS, "actor": OWNER, "parent": parent, "request_id": REQUEST, "ticket": REQUEST,
