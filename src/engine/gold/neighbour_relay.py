@@ -12,11 +12,13 @@ Work transport:
 The relay uses at most 2 of the Core's 4 exchanges per neighbour and 16 of its
 32 per direction: the engine's requests always find a free slot.
 
-Only one kind of piece travels for now: "ticket", a signed active Work grant
+The built-in kind is "ticket", a signed active Work grant
 (active_frontier.Grant), the same object the gateway path pulls from each
 neighbour every 2 s. A received ticket goes where a pulled one goes today:
 NativeActiveWork.receive. Every active ticket this node holds (issued here or
-received by either path) is published into the relay.
+received by either path) is published into the relay. Other kinds (reports,
+audits, Gold candidates, receipts and votes) each come from their own module
+through NeighbourRelay.add_kind.
 """
 
 from dataclasses import asdict
@@ -138,6 +140,7 @@ class NeighbourRelay:
         options.update(relay_options or {})
         self.relay = WorkRelay(self.transport, self.verify, on_piece=self.on_piece, **options)
         self.stats = dict.fromkeys(("offers", "replies", "tickets_in", "ticket_refused", "tickets_held", "errors"), 0)
+        self.kinds = {}  # other kinds of piece, by name: see add_kind
         self._stop = threading.Event()
         self._thread = None
         self._next_publish = 0.0
@@ -149,9 +152,26 @@ class NeighbourRelay:
         except Exception:
             return None
 
+    def add_kind(self, handler):
+        """Carry one more kind of piece. handler has .name, .verify(data) -> True/False/None/STALE,
+        .deliver(data) (raises when refused) and .pieces() -> iterable of bytes held locally.
+        Each kind lives in its own module (plan 81, section 16) and is registered by the engine."""
+        if handler.name == TICKET or handler.name in self.kinds:
+            raise ValueError("Kind already carried: %s" % handler.name)
+        self.kinds[handler.name] = handler
+        for key in ("in", "refused", "held"):
+            self.stats.setdefault("%s_%s" % (handler.name, key), 0)
+        return handler
+
     def verify(self, kind, data):
         if kind != TICKET:
-            return STALE  # a kind this version does not carry yet: never asked again, no strike
+            handler = self.kinds.get(kind)
+            if handler is None:
+                return STALE  # a kind this node does not carry: never asked again, no strike
+            try:
+                return handler.verify(data)
+            except Exception:
+                return None  # the check itself failed: judged again later, nobody is struck
         active = self._active()
         if active is None:
             return None
@@ -159,6 +179,14 @@ class NeighbourRelay:
 
     def on_piece(self, hexid, kind, data):
         if kind != TICKET:
+            handler = self.kinds.get(kind)
+            if handler is None:
+                return
+            try:
+                handler.deliver(data)
+                self.stats["%s_in" % kind] += 1
+            except Exception:
+                self.stats["%s_refused" % kind] += 1
             return
         try:
             active = self.current_active()
@@ -191,6 +219,21 @@ class NeighbourRelay:
         self.stats["tickets_held"] = count
         return count
 
+    def publish_kinds(self):
+        """Publish the pieces every other carried kind holds; the relay skips those it has already."""
+        total = 0
+        for name, handler in list(self.kinds.items()):
+            count = 0
+            try:
+                for data in handler.pieces():
+                    if self.relay.publish(name, bytes(data), flush=False) is not None:
+                        count += 1
+            except Exception:
+                self.stats["errors"] += 1
+            self.stats["%s_held" % name] = count
+            total += count
+        return total
+
     def step(self, wait=0.25):
         """One driver turn: own replies, a periodic publish sweep, maintenance, sending."""
         try:
@@ -216,6 +259,7 @@ class NeighbourRelay:
                 self.publish_tickets()
             except Exception:
                 self.stats["errors"] += 1
+            self.publish_kinds()
         self.relay.maintain()
         self.relay.flush()
         return handled

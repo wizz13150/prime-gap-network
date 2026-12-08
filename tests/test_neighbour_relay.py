@@ -502,6 +502,57 @@ class TicketVerdictTest(unittest.TestCase):
         self.assertEqual(relay.stats["tickets_in"], 1)
 
 
+class EchoKind:
+    """A carried kind for the registry tests: holds pieces, accepts those starting with b"ok"."""
+
+    def __init__(self, name="report"):
+        self.name, self.held, self.delivered = name, [], []
+
+    def verify(self, data):
+        if data.startswith(b"boom"):
+            raise RuntimeError("check failed")
+        return data.startswith(b"ok")
+
+    def deliver(self, data):
+        if data.startswith(b"okbad"):
+            raise ValueError("refused at delivery")
+        self.delivered.append(data)
+
+    def pieces(self):
+        return list(self.held)
+
+
+class KindRegistryTest(unittest.TestCase):
+    def test_a_registered_kind_is_judged_and_delivered(self):
+        relay = NeighbourRelay(FakeCore(), ReplyRouter(FakeCore()), lambda: None)
+        kind = relay.add_kind(EchoKind())
+        self.assertIs(relay.verify("report", b"ok1"), True)
+        self.assertIs(relay.verify("report", b"no"), False)
+        self.assertIsNone(relay.verify("report", b"boom"))  # a failing check strikes nobody
+        self.assertEqual(relay.verify("audit", b"ok"), STALE)  # still not carried
+        relay.on_piece("00", "report", b"ok1")
+        relay.on_piece("01", "report", b"okbad")
+        self.assertEqual(kind.delivered, [b"ok1"])
+        self.assertEqual((relay.stats["report_in"], relay.stats["report_refused"]), (1, 1))
+
+    def test_a_kind_is_registered_once_and_never_replaces_tickets(self):
+        relay = NeighbourRelay(FakeCore(), ReplyRouter(FakeCore()), lambda: None)
+        relay.add_kind(EchoKind())
+        with self.assertRaises(ValueError):
+            relay.add_kind(EchoKind())
+        with self.assertRaises(ValueError):
+            relay.add_kind(EchoKind("ticket"))
+
+    def test_held_pieces_are_published(self):
+        relay = NeighbourRelay(FakeCore(), ReplyRouter(FakeCore()), lambda: None)
+        kind = relay.add_kind(EchoKind())
+        kind.held = [b"ok-a", b"ok-b"]
+        kind.held.append(b"no-c")  # its own check refuses it: never announced
+        self.assertEqual(relay.publish_kinds(), 2)
+        self.assertEqual(relay.publish_kinds(), 2)  # already stored: counted, not sent again
+        self.assertEqual(relay.stats["report_held"], 2)
+
+
 class PairCore:
     """One node's Core linked to a single neighbour; messages are pumped by the test."""
 
