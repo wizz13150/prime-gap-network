@@ -101,7 +101,7 @@ def prepare(bundle,state_root,connection,hardware,*,rpc=None,module_checker=qual
 def main(argv=None):
  parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--bundle',required=True,type=Path);parser.add_argument('--state-root',required=True,type=Path);parser.add_argument('--cpu-only',action='store_true');args=parser.parse_args(argv)
  line=sys.stdin.readline(32769)
- if len(line)>32768:raise ValueError('Local Core context exceeds32KiB')
+ if len(line)>32768:raise ValueError('Local Core context exceeds 32 KiB')
  connection=json.loads(line)
  hardware=dict(schema='PGN_LOCAL_HARDWARE_V1',devices=[])if args.cpu_only else probe()
  result=prepare(args.bundle,args.state_root,connection,hardware,cpu_only=args.cpu_only)
