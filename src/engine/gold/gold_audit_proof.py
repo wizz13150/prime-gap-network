@@ -6,6 +6,7 @@ from hashlib import sha256
 from secrets import token_bytes
 import struct
 
+from gold_chain_rules import open_audit_seed, rules_for
 from horizon_gold_proof import canonical_hex, compact, push
 from report_commitment import audit_partitions, decimal
 from ticket_intent import _id, _script, _tagged_hash, scoped_audit_challenge
@@ -307,6 +308,10 @@ class EarlyGoldAudit:
                 or opening["report"] != identity or scope.digest("SEAL", nonce) != seal
                 or not verify(scope.challenger, scope.pledge(seal), pledge["pledge"])):
             raise ValueError("Early Gold audit opening differs from the authorized challenge")
+        if rules_for(report.chain).open_audits:
+            # Issuer-free chains: the anchor is the beacon after the claim, and the samples come from it,
+            # never from the challenger's nonce (Core GoldAuditSampleSeed).
+            return cls(report, scope, open_audit_seed(report.chain, scope.head, report.request, identity))
         return cls(report, scope, scope.digest("SEED", seal, identity, nonce))
 
     @property

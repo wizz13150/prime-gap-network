@@ -13,20 +13,55 @@ SELF_RESERVATION = "self_reservation"
 DRAWN_RECENT_WORK = "drawn_recent_work"
 
 
+# The auditor draw of DRAWN_RECENT_WORK, same names and values as Core: the only
+# place to retune it (window start, widening per block, ceiling, blocks of recent
+# work, bootstrap author count).
+AUDIT_WORK_BLOCKS = 288
+AUDIT_DRAW_START = 2
+AUDIT_DRAW_STEP = 2
+AUDIT_DRAW_LIMIT = 16
+AUDIT_BOOTSTRAP_AUTHORS = 8
+
+
+@dataclass(frozen=True)
+class GoldAuditDrawRules:
+    work_blocks: int = 0
+    start: int = 0
+    step: int = 0
+    limit: int = 0
+    bootstrap_authors: int = 0
+
+    def window(self, blocks_after_beacon):
+        """Ranks an answer may hold in the block blocks_after_beacon after the beacon (Core GoldAuditDrawWindow)."""
+        if type(blocks_after_beacon) is not int or blocks_after_beacon < 0:
+            raise ValueError("Expected a block count after the beacon")
+        return min(self.start + self.step * blocks_after_beacon, self.limit)
+
+
+OPEN_AUDIT_DRAW = GoldAuditDrawRules(AUDIT_WORK_BLOCKS, AUDIT_DRAW_START, AUDIT_DRAW_STEP, AUDIT_DRAW_LIMIT,
+                                     AUDIT_BOOTSTRAP_AUTHORS)
+
+
 @dataclass(frozen=True)
 class GoldChainRules:
     tickets: str = GENESIS_ISSUERS
     self_window: int = 0
     audits: str = GENESIS_ISSUERS
+    draw: GoldAuditDrawRules = GoldAuditDrawRules()
 
     @property
     def self_reservation(self):
         return self.tickets == SELF_RESERVATION and self.self_window > 0
 
+    @property
+    def open_audits(self):
+        """Core OpenGoldAudits: auditors drawn among recent work, no enrolled challenger."""
+        return self.self_reservation and self.audits == DRAWN_RECENT_WORK
+
 
 GENESIS_ISSUER_RULES = GoldChainRules()
 SELF_RESERVATION_WINDOW = 400
-SELF_RESERVATION_RULES = GoldChainRules(SELF_RESERVATION, SELF_RESERVATION_WINDOW, DRAWN_RECENT_WORK)
+SELF_RESERVATION_RULES = GoldChainRules(SELF_RESERVATION, SELF_RESERVATION_WINDOW, DRAWN_RECENT_WORK, OPEN_AUDIT_DRAW)
 
 # Same order and values as GoldChainRuleTable in Core.
 RULE_TABLE = (

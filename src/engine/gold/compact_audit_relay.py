@@ -13,6 +13,7 @@ from horizon_gold_proof import canonical_hex
 from horizon_gold_publications import Reader
 from light_gateway import CoreObservationError, DECIMAL, InvalidScope, SCRIPT, _hash, _validate_signature, _wire
 from lease_epoch import PRIVATE_FRESH_GOLD_GENESIS
+from open_audit_draw import draw_for
 from report_commitment import canonical_bytes
 
 
@@ -164,7 +165,7 @@ class CompactAuditRelay:
             raise InvalidScope("Open compact audit offer must name its report owner")
         if not early and len(job["salts"]) != inclusion.get("audit_centiles",5):
             raise InvalidScope("Gold audit offer uses a different centile profile")
-        if early and not available and not self._may_replace(head, job["auditor"]):
+        if early and not available and not self._may_replace(head, job["auditor"], inclusion):
             raise InvalidScope("Gold audit actor is outside the ticket plan")
         self._verify(inclusion["owner"],job["seed_block"],"offer",job,payload["signature"])
         identity = job_id(job)
@@ -211,9 +212,14 @@ class CompactAuditRelay:
         return {"schema":"PGN_LIGHT_COMPACT_AUDIT_V1",**head,"id":identity,"answer":answer,
                 "auditor":assigned if available else assigned or job["auditor"],"expires_at":expires}
 
-    def _may_replace(self, head, actor):
+    def _may_replace(self, head, actor, inclusion=None):
         g = self.gateway
         tip = head["head_hash"]
+        draw = draw_for(g)
+        if draw is not None:
+            # Issuer-free chains: only a drawn author other than the miner takes a slot.
+            return (inclusion is not None and actor != inclusion["owner"]
+                    and draw.may_answer(int(inclusion["range"]), tip, actor))
         plan = g._call("getpgngoldticketplan", [tip])
         _wire(isinstance(plan, dict) and plan.get("head_hash") == tip, "compact audit replacement plan tip")
         encoded = plan.get("plan")
@@ -777,6 +783,10 @@ class CompactAuditRelay:
             (self.gateway.genesis,job["request_id"],job["report_block"],job["seed_block"],now)).fetchone() is not None
 
     def _native_early_eligible(self,head,inclusion,actor,cache=None):
+        draw = draw_for(self.gateway)
+        if draw is not None:
+            # Issuer-free chains: the miner never audits its own Gold; the drawn authors do.
+            return actor != inclusion["owner"] and draw.may_answer(int(inclusion["range"]), head["head_hash"], actor)
         work = inclusion["work"]
         anchor = work["anchor"]
         if actor == inclusion["owner"] and work.get("assigned_ticket"):

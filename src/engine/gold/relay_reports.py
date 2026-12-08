@@ -349,7 +349,7 @@ class AuditKind:
             return False
         if not early and len(job["salts"]) != inclusion.get("audit_centiles", 5):
             return False
-        if early and not available and not relay._may_replace(head, job["auditor"]):
+        if early and not available and not relay._may_replace(head, job["auditor"], inclusion):
             return False
         try:
             relay._verify(inclusion["owner"], job["seed_block"], "offer", job, signature)
