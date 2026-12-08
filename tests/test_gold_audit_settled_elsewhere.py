@@ -22,8 +22,8 @@ for path in ("src/engine/gold", "src/engine/runtime_host",
 import compact_audit_worker as worker_module
 from compact_audit_worker import SUPERSEDED_ARCHIVE_DEPTH, CompactAuditHandoff, compact_report_path
 from gold_audit_proof import GoldReport
-from light_work_client import (LightWorkClient, WorkConfirmedForAnotherMiner, WorkConfirmedReportMismatch,
-                               WorkConnectionError)
+from light_work_client import (LightWorkClient, WorkConfirmedForAnotherMiner, WorkConfirmedOtherReport,
+                               WorkConfirmedReportMismatch, WorkConnectionError)
 from report_commitment import canonical_bytes
 
 GENESIS = "7f" * 32
@@ -34,6 +34,7 @@ SETTLED, PENDING = "51" * 32, "52" * 32
 ANCHOR = "4b" * 32
 LOOP = "Gold audit confirmation differs. Retained report waiting for retry."
 SET_ASIDE = "Gold ticket settled for its next holder. Local report set aside."
+OTHER = "Gold ticket settled with another report of this miner. Local copy set aside."
 
 
 def state_of(request, round_index):
@@ -190,6 +191,51 @@ class WorkerSetsTheCopyAside(unittest.TestCase):
         self.scan(NEXT_HEAD, 1)
         self.assertNotIn(SETTLED, self.handoff._confirmation_retries)
         self.assertTrue(compact_report_path(self.root, SETTLED).is_file())
+
+    def test_another_report_of_the_same_miner_stops_the_loop(self):
+        # 8 December (task VR): the chain kept another report of this same miner for the request.
+        self.gateway.confirmed[SETTLED] = settled_for(OWNER, HEAD_HEIGHT - 1)
+        planned = self.scan(HEAD, 120)
+        self.assertNotIn(LOOP, self.messages)
+        self.assertEqual(self.messages, [OTHER])
+        self.assertEqual(self.questions(SETTLED, HEAD), 1)  # one look at this head, nothing more
+        self.assertTrue(compact_report_path(self.root, SETTLED).is_file())  # shallow: kept for a reorg
+        self.assertTrue(planned and all(row == [PENDING] for row in planned))
+        self.gateway.head_height = HEAD_HEIGHT - 1 + SUPERSEDED_ARCHIVE_DEPTH
+        self.scan(NEXT_HEAD, 10)
+        active = compact_report_path(self.root, SETTLED)
+        archived = list(active.parent.glob(active.name + ".superseded-*"))
+        self.assertFalse(active.exists())
+        self.assertEqual([json.loads(path.read_bytes()) for path in archived], [self.states[SETTLED]])
+        self.scan("a3" * 32, 30)
+        self.assertEqual(self.questions(SETTLED, "a3" * 32), 0)
+
+    def test_long_disagreement_no_longer_restarts_at_each_block(self):
+        self.gateway.confirmed[SETTLED] = settled_for(OWNER, HEAD_HEIGHT - 1, challenge_anchor=None)
+        del self.gateway.confirmed[SETTLED]["challenge_anchor"]
+        self.scan(HEAD, 1500)
+        self.assertGreaterEqual(self.handoff._confirmation_retries[SETTLED][1], worker_module.CONFIRMATION_PATIENT_ATTEMPTS)
+        before = self.questions(SETTLED)
+        for index in range(20):  # 20 new blocks in 100 s: at most one more look
+            self.scan("%02x" % (0xc0 + index) * 32, 5)
+        self.assertLessEqual(self.questions(SETTLED) - before, 2)
+        self.assertTrue(compact_report_path(self.root, SETTLED).is_file())
+
+    def test_client_names_another_report_of_the_same_miner(self):
+        report = report_of(self.states[SETTLED])
+        self.gateway.confirmed[SETTLED] = settled_for(OWNER, HEAD_HEIGHT - 1)
+        lwc = LightWorkClient.__new__(LightWorkClient)
+        lwc.genesis, lwc._exchange = GENESIS, self.gateway
+        with self.assertRaises(WorkConfirmedOtherReport) as caught:
+            lwc.observe_compact_report(HEAD, report, early_anchor=ANCHOR)
+        self.assertEqual(caught.exception.head_height, HEAD_HEIGHT)
+        # A malformed confirmation of the same miner is never taken for a settled one.
+        broken = settled_for(OWNER, HEAD_HEIGHT - 1)
+        del broken["challenge_anchor"]
+        self.gateway.confirmed[SETTLED] = broken
+        with self.assertRaises(WorkConfirmedReportMismatch) as caught:
+            lwc.observe_compact_report(HEAD, report, early_anchor=ANCHOR)
+        self.assertNotIsInstance(caught.exception, WorkConfirmedOtherReport)
 
     def test_unrelated_gateway_error_still_surfaces(self):
         self.gateway.confirmed[SETTLED] = None

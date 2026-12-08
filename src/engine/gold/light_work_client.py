@@ -96,6 +96,19 @@ class WorkConfirmedForAnotherMiner(WorkConfirmedReportMismatch):
         self.confirmed, self.head_height = confirmed, head_height
 
 
+class WorkConfirmedOtherReport(WorkConfirmedReportMismatch):
+    """The chain settled this request for the same miner, with another report.
+
+    A well-formed confirmation whose report differs from the local copy (an earlier
+    or later version of the same ticket's work): nothing can confirm the local copy
+    on this branch any more, exactly as when the next holder finished it.
+    """
+
+    def __init__(self, message, *, confirmed=None, head_height=None):
+        super().__init__(message)
+        self.confirmed, self.head_height = confirmed, head_height
+
+
 class WorkAuditPoolUnavailable(WorkConnectionError):
     pass
 
@@ -1172,6 +1185,14 @@ class LightWorkClient:
                                                      early_anchor=confirmed.get("challenge_anchor"))
             raise WorkConfirmedForAnotherMiner("The Gold ticket was settled for another miner",
                                                confirmed=dict(confirmed), head_height=head_height)
+        if (type(confirmed) is dict and holder == owner
+                and (report_root is not None and confirmed.get("report_root") != report_root
+                     or details_root is not None and confirmed.get("details_root") != details_root)):
+            # Another report of this miner, checked by its own anchors: a malformed one stays a mismatch.
+            LightWorkClient._verify_confirmed_report(confirmed, head_height, owner,
+                                                     early_anchor=confirmed.get("challenge_anchor"))
+            raise WorkConfirmedOtherReport("The Gold ticket was settled with another report of this miner",
+                                           confirmed=dict(confirmed), head_height=head_height)
         try:
             if (confirmed["miner_script"] != owner
                     or report_root is not None and confirmed["report_root"] != report_root

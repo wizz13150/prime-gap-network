@@ -18,7 +18,8 @@ from gold_audit_proof import (CountCommitment, EarlyGoldAudit, GoldAudit, GoldRe
                               receipt_batch, rosette_batch, rosette_claim)
 from horizon_gold_proof import build
 from light_work_client import (LightWorkClient, WorkAuditAnswerRefused, WorkAuditPoolUnavailable,
-                               WorkConfirmedForAnotherMiner, WorkConfirmedReportMismatch, WorkConnectionError,
+                               WorkConfirmedForAnotherMiner, WorkConfirmedOtherReport, WorkConfirmedReportMismatch,
+                               WorkConnectionError,
                                WorkAuditOfferRejected, WorkPlanInactive, WorkReceiptRejected,
                                WorkServiceUnavailable)
 from merit_policy import minimum_gap_ratio
@@ -32,6 +33,10 @@ from ticket_intent import _script
 # folder once that confirmation is this many blocks deep. Until then it is only rechecked
 # once per new block, in case a reorganization drops the other confirmation.
 SUPERSEDED_ARCHIVE_DEPTH = 6
+# After this many disagreeing looks in a row, a new block no longer cuts the wait short.
+CONFIRMATION_PATIENT_ATTEMPTS = 10
+SETTLED_ELSEWHERE = "Gold ticket settled for its next holder. Local report set aside."
+OTHER_REPORT = "Gold ticket settled with another report of this miner. Local copy set aside."
 # A confirmation that fails the local checks is retried after 2 s, then twice as late at each
 # failure on the same head, up to this bound. A new head is always checked at once.
 CONFIRMATION_RETRY_LIMIT = 300.0
@@ -193,7 +198,8 @@ class CompactAuditHandoff:
                 continue
             with self._files:
                 retry = self._confirmation_retries.get(report.request)
-            if retry is not None and retry[0] == head and monotonic() < retry[2]:
+            if (retry is not None and (retry[0] == head or retry[1] >= CONFIRMATION_PATIENT_ATTEMPTS)
+                    and monotonic() < retry[2]):
                 continue
             pledge = state.get("early_pledge")
             try:
@@ -207,6 +213,12 @@ class CompactAuditHandoff:
             except WorkServiceUnavailable:
                 raise
             except WorkConnectionError as observation_error:
+                if isinstance(observation_error, WorkConfirmedOtherReport):
+                    # The chain kept another report of this miner for this request: look again at
+                    # the next block only (a reorg), then set the copy aside once deep enough.
+                    settled_conflicts.add(report.request)
+                    self._set_aside(path, state, report, observation_error, message=OTHER_REPORT)
+                    continue
                 try:
                     confirmed = self.client.settled_compact_report(head, report.request, report.owner)
                 except WorkConfirmedForAnotherMiner as elsewhere:
@@ -1295,7 +1307,7 @@ class CompactAuditHandoff:
                 self._confirmation_retries.popitem(last=False)
         self.status("Gold audit confirmation differs. Retained report waiting for retry.")
 
-    def _set_aside(self, path, state, report, elsewhere):
+    def _set_aside(self, path, state, report, elsewhere, *, message=SETTLED_ELSEWHERE):
         """Stop working on a report whose request the chain settled for another miner.
 
         The report is never deleted: once the other confirmation is deep enough, the file
@@ -1309,7 +1321,7 @@ class CompactAuditHandoff:
             while len(self._set_aside_announced) > 256:
                 self._set_aside_announced.popitem(last=False)
         if announce:
-            self.status("Gold ticket settled for its next holder. Local report set aside.")
+            self.status(message)
         if (type(confirmed) is not dict or type(head_height) is not int or type(confirmed.get("height")) is not int
                 or head_height - confirmed["height"] < SUPERSEDED_ARCHIVE_DEPTH):
             return
