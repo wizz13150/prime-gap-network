@@ -42,11 +42,14 @@ from open_ticket_assignments import OpenTicketAssignments
 from planned_work_gateway import PlannedWorkGateway
 
 
-# Work peer discovery runs every two seconds. A host that answered nothing useful is asked again
-# only after ten minutes, and a found peer is re-checked once a minute or at a new head: without
-# this, each node knocked on port 30330 of every Core neighbour every two seconds, which wastes up
-# to a second per closed port and looks like a port scan (hostile-peer audit, M1).
+# Work peer discovery runs every two seconds. A host whose port 30330 cannot be reached is asked
+# again only after ten minutes; a host that answered with an identity we could not verify (often
+# a peer one block behind, or whose gateway is still starting) after ten seconds; a found peer is
+# re-checked once a minute or at a new head. Without this, each node knocked on port 30330 of
+# every Core neighbour every two seconds, which wastes up to a second per closed port and looks
+# like a port scan (hostile-peer audit, M1).
 PROBE_RETRY_SECONDS = 600.0
+PROBE_UNVERIFIED_SECONDS = 10.0
 PROBE_KEEP_SECONDS = 60.0
 PROBE_MEMORY = 256
 
@@ -511,20 +514,31 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
         known = probes.get(host)
         if known is not None and now < known[0] and (known[2] is None or known[1] == key):
             return known[2]
+        delay = PROBE_KEEP_SECONDS
         try:
             work = probe()
-        except (OSError, ValueError, CoreObservationError):
-            work = None
+            if work is None:
+                delay = PROBE_UNVERIFIED_SECONDS
+        except OSError:  # refused, unreachable or timed out: nothing listens there
+            work, delay = None, PROBE_RETRY_SECONDS
+        except (ValueError, CoreObservationError):
+            work, delay = None, PROBE_UNVERIFIED_SECONDS
         if len(probes) >= PROBE_MEMORY and host not in probes:
             for stale in [name for name, entry in probes.items() if entry[0] <= now] or [next(iter(probes))]:
                 del probes[stale]
-        probes[host] = (now + (PROBE_RETRY_SECONDS if work is None else PROBE_KEEP_SECONDS), key, work)
+        probes[host] = (now + delay, key, work)
         return work
 
     def discover_native_work(self):
         signer = self.work_signer
         head = self._head()
         if signer is None or not head["ready"]:
+            return
+        from gold_chain_rules import rules_for
+        if rules_for(self.genesis).self_reservation:
+            # Issuer-free chain: a gateway serves only its own miner and Work travels over the Core
+            # transport, so a neighbour's port 30330 has nothing to offer.
+            self.native_work_peers = head["head_hash"], []
             return
         metadata, plan = self.gold_plan_at(head)
         epoch = self.gold_lease_epoch_at(head)

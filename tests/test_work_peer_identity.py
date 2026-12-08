@@ -248,9 +248,9 @@ class ProbePacing(unittest.TestCase):
     """Hostile-peer audit M1: a neighbour's port 30330 is not knocked on every two seconds."""
 
     def setUp(self):
-        from gold_gateway_server import GoldGateway, PROBE_KEEP_SECONDS, PROBE_RETRY_SECONDS
+        from gold_gateway_server import GoldGateway, PROBE_KEEP_SECONDS, PROBE_RETRY_SECONDS, PROBE_UNVERIFIED_SECONDS
         self.gateway = GoldGateway.__new__(GoldGateway)
-        self.keep, self.retry = PROBE_KEEP_SECONDS, PROBE_RETRY_SECONDS
+        self.keep, self.retry, self.unverified = PROBE_KEEP_SECONDS, PROBE_RETRY_SECONDS, PROBE_UNVERIFIED_SECONDS
         self.calls = []
 
     def probe(self, result):
@@ -261,19 +261,25 @@ class ProbePacing(unittest.TestCase):
             return result
         return run
 
-    def test_a_silent_host_is_asked_again_only_after_the_retry_delay(self):
+    def test_a_closed_port_is_asked_again_only_after_the_retry_delay(self):
         paced = self.gateway._paced_probe
-        self.assertIsNone(paced("10.0.0.1", "head-a", self.probe(None), now=100.0))
-        self.assertIsNone(paced("10.0.0.1", "head-b", self.probe("found"), now=100.0 + self.retry - 1))
-        self.assertEqual(len(self.calls), 1)
-        self.assertEqual(paced("10.0.0.1", "head-b", self.probe("found"), now=100.0 + self.retry), "found")
-        self.assertEqual(len(self.calls), 2)
+        for index, error in enumerate((ConnectionRefusedError(), TimeoutError(), OSError("unreachable"))):
+            host = "10.0.0.%d" % (index + 1)
+            self.assertIsNone(paced(host, "head-a", self.probe(error), now=100.0))
+            self.assertIsNone(paced(host, "head-b", self.probe("found"), now=100.0 + self.retry - 1))
+            self.assertEqual(paced(host, "head-b", self.probe("found"), now=100.0 + self.retry), "found")
+        self.assertEqual(len(self.calls), 6)
 
-    def test_a_refused_connection_counts_as_silent(self):
+    def test_an_unverified_answer_is_asked_again_soon(self):
+        """A found peer one block behind fails once at the new head; it must come back in seconds."""
         paced = self.gateway._paced_probe
-        self.assertIsNone(paced("10.0.0.2", "head-a", self.probe(ConnectionRefusedError()), now=0.0))
-        self.assertIsNone(paced("10.0.0.2", "head-a", self.probe("found"), now=10.0))
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(paced("10.0.0.4", "head-a", self.probe("peer"), now=0.0), "peer")
+        self.assertIsNone(paced("10.0.0.4", "head-b", self.probe(None), now=1.0))
+        self.assertIsNone(paced("10.0.0.4", "head-b", self.probe("peer-b"), now=1.0 + self.unverified - 1))
+        self.assertEqual(paced("10.0.0.4", "head-b", self.probe("peer-b"), now=1.0 + self.unverified), "peer-b")
+        self.assertIsNone(paced("10.0.0.5", "head-a", self.probe(ValueError("bad reply")), now=0.0))
+        self.assertEqual(paced("10.0.0.5", "head-a", self.probe("peer"), now=self.unverified), "peer")
+        self.assertLess(self.unverified, self.retry)
 
     def test_a_found_peer_is_kept_for_its_head_and_checked_again_later(self):
         paced = self.gateway._paced_probe
@@ -283,6 +289,20 @@ class ProbePacing(unittest.TestCase):
         self.assertEqual(paced("10.0.0.3", "head-b", self.probe("peer-b"), now=self.keep - 1), "peer-b")
         self.assertEqual(paced("10.0.0.3", "head-b", self.probe("again"), now=2 * self.keep), "again")
         self.assertEqual(len(self.calls), 3)
+
+    def test_an_issuer_free_chain_probes_nobody(self):
+        from gold_chain_rules import RULE_TABLE
+        free = [genesis for genesis, rules in RULE_TABLE if rules.self_reservation][0]
+        gateway = self.gateway
+        gateway.genesis = free
+        gateway.work_signer = object()
+        gateway._head = lambda: {"ready": True, "head_hash": "ab" * 32}
+
+        def never(*args, **kwargs):
+            raise AssertionError("no plan read and no probe on an issuer-free chain")
+        gateway.gold_plan_at = never
+        gateway.discover_native_work()
+        self.assertEqual(gateway.native_work_peers, ("ab" * 32, []))
 
     def test_memory_stays_bounded(self):
         from gold_gateway_server import PROBE_MEMORY
