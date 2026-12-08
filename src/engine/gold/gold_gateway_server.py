@@ -856,6 +856,9 @@ def protected_key_to_await(config):
     key once, at start. On a fresh Horizon the key is created later, from the Wallet tab: until then
     the node would sign for its internal wallet, and its own miner would never get a ticket. The
     caller restarts once the key exists; the app starts its gateway again by itself.
+
+    Call it BEFORE trying to open the key: a key created while the gateway starts would otherwise
+    be seen as present by this check but missed by the opening, and nothing would restart.
     """
     from gold_chain_rules import rules_for
     from light_wallet_worker import protected_key_path
@@ -863,6 +866,25 @@ def protected_key_to_await(config):
         return None
     vault = protected_key_path(config.protected_work_state)
     return None if vault.is_file() else vault
+
+
+def restart_when_present(path, restart, stop, interval=5.0):
+    """Call restart() once path exists (at most once), checking now and then every interval; return when stop is set.
+
+    A failed check is written to the log and tried again: the watcher never dies in silence.
+    """
+    while True:
+        try:
+            present = path.is_file()
+        except OSError as error:
+            present = False
+            logging.warning("The Light Miner's protected key cannot be checked: %s", error)
+        if present:
+            logging.warning("The Light Miner's protected key now exists: restarting to sign this node's tickets")
+            restart()
+            return
+        if stop.wait(interval):
+            return
 
 
 def main(argv=None):
@@ -936,6 +958,7 @@ def main(argv=None):
             parser.error("The selected Core does not support rosette settlement")
     database = config.state_root / "publications.sqlite"
     early = authority = epoch_authority = ticket_assignments = open_audit_options = None
+    awaited = protected_key_to_await(config)  # before the opening below (see protected_key_to_await)
     if config.early_audit_wallet:
         help_text = rpc.call("help", ["getpgnscientifictemplate"])
         if not isinstance(help_text, str) or "early_gold_audits" not in help_text:
@@ -951,7 +974,8 @@ def main(argv=None):
                 try:
                     epoch_authority = CoreEarlyAuditIssuer(rpc, protected, config.genesis)
                 except (WalletError, CoreObservationError):
-                    logging.warning("The protected Work identity could not be opened")
+                    logging.warning("The protected Work identity could not be opened: this node will sign for its "
+                                    "internal wallet, and its Light Miner gets no ticket until the next restart")
         work_help = rpc.call("help", ["pgnpreviewticketlane"])
         if isinstance(work_help,str) and "assigned_ticket" in work_help:
             branch_availability = re.search(r"\bbranch_availability\b", work_help) is not None
@@ -1047,20 +1071,16 @@ def main(argv=None):
                     server.shutdown()
 
             Thread(target=until_owner_closes, daemon=True).start()
-        awaited = protected_key_to_await(config)
+        served = Event()
         if awaited is not None:
-            def restart_with_protected_key():
-                pause = Event()
-                while not awaited.is_file():
-                    pause.wait(5)
-                logging.warning("The Light Miner's protected key now exists: restarting to sign this node's tickets")
-                server.shutdown()
-
-            Thread(target=restart_with_protected_key, daemon=True).start()
+            Thread(target=restart_when_present, args=(awaited, server.shutdown, served),
+                   name="protected-key-watch", daemon=True).start()
         if config.owned_ready_marker:
             print("PGN_OWNED_WORK_READY_V1", flush=True)
         try:
             server.serve_forever(poll_interval=.2)
         except KeyboardInterrupt:
             pass
+        finally:
+            served.set()
     return 0

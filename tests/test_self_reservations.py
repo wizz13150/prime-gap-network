@@ -412,6 +412,67 @@ class ProtectedKeyAwaitTest(unittest.TestCase):
             self.assertIsNone(self.awaited(BETA71_GENESIS, state, owned=False))
             self.assertIsNone(self.awaited(BETA71_GENESIS, None))
 
+    def test_watcher_restarts_once_the_key_appears(self):
+        from gold_gateway_server import restart_when_present
+        from threading import Event, Thread
+        with tempfile.TemporaryDirectory() as folder:
+            key = Path(folder) / "work-key.dpapi"
+            restarted, stop = Event(), Event()
+            watcher = Thread(target=restart_when_present, args=(key, restarted.set, stop, 0.01))
+            watcher.start()
+            self.assertFalse(restarted.wait(0.1))
+            key.write_bytes(b"placeholder")  # created while the gateway already serves
+            self.assertTrue(restarted.wait(2))
+            watcher.join(2)
+            self.assertFalse(watcher.is_alive())
+
+    def test_watcher_ends_with_the_server_and_survives_a_failed_check(self):
+        from gold_gateway_server import restart_when_present
+        from threading import Event, Thread
+        calls = []
+
+        class Unreadable:
+            def is_file(self):
+                calls.append(1)
+                raise PermissionError("denied")
+
+        restarted, stop = Event(), Event()
+        watcher = Thread(target=restart_when_present, args=(Unreadable(), restarted.set, stop, 0.01))
+        with self.assertLogs(level="WARNING"):
+            watcher.start()
+            from time import monotonic
+            deadline = monotonic() + 2
+            while len(calls) < 3:
+                if monotonic() > deadline:
+                    self.fail("The watcher stopped checking after a failed check")
+                stop.wait(0.01)
+        stop.set()
+        watcher.join(2)
+        self.assertFalse(watcher.is_alive())
+        self.assertFalse(restarted.is_set())
+
+    def test_decision_comes_before_the_key_is_opened(self):
+        # A key created while the gateway starts must still trigger the restart: main decides to wait
+        # before it tries to open the key, never after.
+        import inspect
+        from gold_gateway_server import main
+        source = inspect.getsource(main)
+        self.assertLess(source.index("awaited = protected_key_to_await(config)"),
+                        source.index("protected = Wallet(config.protected_work_state"))
+
+
+class IssuerFreeGenesisAgreementTest(unittest.TestCase):
+    """The app's list of issuer-free chains and the engine's rule table must name the same geneses."""
+
+    def test_app_and_engine_agree(self):
+        import re
+        header = (SOURCE / "src/app/horizon_gold_host_config.h").read_text(encoding="utf-8")
+        body = header[header.index("inline bool issuerFreeGenesis"):]
+        body = body[:body.index("}")]
+        in_app = set(re.findall(r"[0-9a-f]{64}", body))
+        in_engine = {genesis for genesis, rules in RULE_TABLE if rules.self_reservation}
+        self.assertEqual(in_app, in_engine)
+
 
 if __name__ == "__main__":
     unittest.main()
