@@ -25,7 +25,7 @@ class PhysicalBindingRecoveryTests(unittest.TestCase):
         flow.cycles=SimpleNamespace(value={'cycles':[dict(stage='prepared',hold='',work={'request_id':cycle})]},
             extra_audit_cycle=lambda ident:None,bound_audit=native,pending=native)
         flow.audit_lanes=[SimpleNamespace(folder=Path(folder)),SimpleNamespace(folder=Path(folder))]
-        flow.cycle_audit_positions={};flow.gpu=SimpleNamespace(wake=lambda:None)
+        flow.cycle_audit_positions={};flow.gpu=SimpleNamespace(wake=lambda:None,condition=threading.Condition())
         return flow,journal,cycle,audit
 
     def test_restart_recovers_binding_before_reserving_an_extra(self):
