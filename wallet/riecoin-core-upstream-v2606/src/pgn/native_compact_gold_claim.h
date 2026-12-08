@@ -2,8 +2,11 @@
 #pragma once
 
 #include "native_compact_gold_audit_batch.h"
+#include "native_compact_gold_early_facts.h"
+#include <pgn/gold_chain_rules.h>
 #include <pgn/native_gold_lease_epoch.h>
 #include <pgn/native_gold_lease_policy.h>
+#include <pgn/native_gold_self_reservation.h>
 
 namespace pgn::core::compact_gold_audit {
 
@@ -23,6 +26,12 @@ struct GoldClaim {
 inline bool VerifyAssignedGoldClaim(const GoldClaim& claim,
     const audit_opening_candidate::VerifiedTicketLanes& plan, const GoldLeasePolicy* policy, ScriptWorkBudget budget)
 {
+    // Issuer-free chains: no lease policy, no issuer roster, one canonical round.
+    // Every other genesis continues below exactly as before.
+    if (const auto rules = GoldChainRulesFor(plan.Chain()); rules.SelfReservation()) {
+        return claim.lease && claim.round == 0 && plan.RequestIdentity(claim.range) == claim.request &&
+            VerifyGoldSelfReservation(plan.Chain(), rules, claim.request, claim.range, claim.owner, *claim.lease, budget);
+    }
     if (policy && policy->epoch.anchor != plan.Anchor()) policy = nullptr;
     if (policy && !policy->Authorizes(plan.Actors())) return false;
     if (!claim.lease) return (!policy || policy->KeepsLegacyLane(plan.LaneIndex(claim.owner))) &&
@@ -138,6 +147,14 @@ inline std::optional<uint64_t> GoldPhysicalRange(const RangePoolDefinition& doma
     return index.convert_to<uint64_t>();
 }
 
+// The same "closed" as the common Work window of getpgngoldticketplan:
+// a Gold was claimed on the range, or its audit was recorded.
+inline bool GoldRangeClosedOnBranch(const CCoinsView& view, const uint256& chain, uint64_t range)
+{
+    return view.GetPgnFact(GoldPhysicalClaimKey(chain, range)).has_value() ||
+        view.GetPgnFact(EarlyGoldAuditRangeKey(chain, range)).has_value();
+}
+
 inline bool VerifyGoldClaim(const GoldClaim& claim, const CCoinsView& view, const CBlockIndex& parent,
     const audit_opening_candidate::VerifiedTicketLanes& plan, const ChainRangePolicy& policy,
     const Hash& report_batch_root, const GoldLeasePolicy* leases, ScriptWorkBudget budget)
@@ -146,6 +163,10 @@ inline bool VerifyGoldClaim(const GoldClaim& claim, const CCoinsView& view, cons
         int64_t(parent.nHeight)+1 > plan.LastReportHeight() ||
         plan.RequestIdentity(claim.range) != claim.request ||
         view.GetPgnFact(GoldPhysicalClaimKey(policy.Chain(),claim.range))) return false;
+    if (const auto rules = GoldChainRulesFor(policy.Chain()); rules.SelfReservation() &&
+        !GoldRangeInSelfWindow(plan.FirstOrdinaryRange(), claim.range, rules.self_window, [&](uint64_t range) {
+            return GoldRangeClosedOnBranch(view, policy.Chain(), range);
+        })) return false;
     if (!VerifyAssignedGoldClaim(claim,plan,leases,budget)) return false;
     const ReportScope scope{ToHash(policy.Chain()),ToHash(claim.request)};
     return VerifyReportCommitment(claim.proof,scope,report_batch_root,parent.GetBlockHash(),claim.owner,budget);

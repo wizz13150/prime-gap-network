@@ -36,8 +36,12 @@ inline bool EarlyAuditMatchesPlan(const CCoinsView& view, const CBlockIndex& par
         anchor.GetBlockHash() != receipt.challenge_anchor) return false;
 
     const auto& report = receipt.report;
-    const auto reference = report.lease ? report.lease->epoch : std::nullopt;
+    // Issuer-free chains have no lease epoch: the plan is read by request. Their
+    // challenger rule is not written yet (GoldClaimChallenger refuses without a policy).
+    const bool self_reservation = GoldChainRulesFor(policy.Chain()).SelfReservation();
+    const auto reference = report.lease && !self_reservation ? report.lease->epoch : std::nullopt;
     const auto read_lease_policy = [&](const CBlockIndex& target) {
+        if (self_reservation) return GoldLeasePolicyState{true, {}};
         return reference
             ? ReadGoldLeasePolicyByIdentityAt(view, parent, target, reference->identity, history, policy, archive, signatures)
             : ReadGoldLeasePolicyAt(view, parent, target, history, policy, archive, signatures);

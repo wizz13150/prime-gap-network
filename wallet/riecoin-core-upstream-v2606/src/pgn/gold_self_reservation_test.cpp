@@ -1,0 +1,221 @@
+// Issuer-free Gold tickets (task 81, step 3): genesis rule table and self-reservation.
+// Public scalar fixtures and native BIP322 only; no wallet, chain or network.
+#include <pgn/native_compact_gold_claim.h>
+#include <pgn/native_compact_gold_early_scope.h>
+#include <pgn/gold_chain_rules.h>
+#include <pgn/native_gold_self_reservation.h>
+#include <common/signmessage.h>
+#include <key.h>
+#include <script/sign.h>
+#include <script/signingprovider.h>
+#include <script/solver.h>
+#include <streams.h>
+#include <util/strencodings.h>
+#include <util/translation.h>
+#include <array>
+#include <cstring>
+#include <iostream>
+#include <set>
+#include <stdexcept>
+
+extern const TranslateFn G_TRANSLATION_FUN=[](const char* text){return std::string(text);};
+using namespace pgn::core;
+using namespace pgn::core::compact_gold_audit;
+
+static void Need(bool ok, const char* message)
+{
+    if (!ok) throw std::runtime_error(message);
+}
+
+static std::vector<unsigned char> Sign(const std::string& challenge, const CKey& key)
+{
+    auto status = MessageVerificationResult::ERR_INVALID;
+    const auto pair = BIP322Txs::Create(WitnessV0KeyHash(key.GetPubKey()), challenge, status);
+    Need(pair.has_value(), "Native signing preparation");
+    CMutableTransaction tx{pair->m_to_sign};
+    FillableSigningProvider provider;
+    provider.AddKey(key);
+    SignatureData data;
+    Need(ProduceSignature(provider, MutableTransactionSignatureCreator(tx, 0, pair->m_to_spend.vout[0].nValue,
+        SignOptions{SIGHASH_ALL}), pair->m_to_spend.vout[0].scriptPubKey, data), "Native fixture signing");
+    UpdateInput(tx.vin[0], data);
+    DataStream wire;
+    wire << tx.vin[0].scriptWitness.stack;
+    std::vector<unsigned char> result(wire.size());
+    std::memcpy(result.data(), wire.data(), wire.size());
+    return result;
+}
+
+static CKey Key(unsigned char last)
+{
+    std::array<unsigned char, 32> bytes{};
+    bytes.back() = last;
+    CKey key;
+    key.Set(bytes.begin(), bytes.end(), true);
+    return key;
+}
+
+static const ScriptWorkBudget Budget{128, 4096};
+
+struct Fixture {
+    uint256 chain{*uint256::FromHex("a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1")};
+    uint256 request{*uint256::FromHex("b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2")};
+    uint64_t range{7};
+    uint64_t deadline{1796447577};
+    std::array<unsigned char, 16> generation{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+};
+
+static GoldClaimLease SelfLease(const Fixture& f, const CKey& signer, const CScript& owner, const CScript& issuer,
+    const uint256& identity, uint64_t ordinal)
+{
+    GoldClaimLease lease;
+    lease.deadline = f.deadline;
+    lease.issuer = issuer;
+    lease.generation = f.generation;
+    lease.epoch = GoldLeaseEpochReference{identity, ordinal};
+    const GoldTicketAssignment assignment{f.request, f.range, f.deadline, owner, issuer, f.generation};
+    const auto challenge = ScriptWorkChallenge(GoldTicketAssignmentContext(f.chain, identity, assignment), issuer, Budget);
+    Need(challenge.has_value(), "Self reservation challenge");
+    lease.signature = Sign(*challenge, signer);
+    return lease;
+}
+
+static void RuleTable()
+{
+    std::set<uint256> seen;
+    for (const auto& entry : GoldChainRuleTable) {
+        const auto genesis = uint256::FromHex(entry.genesis);
+        Need(genesis.has_value() && !genesis->IsNull(), "Rule table genesis is a canonical hash");
+        Need(seen.insert(*genesis).second, "Rule table lists each genesis once");
+    }
+    // Every chain that already ran keeps the issuer rules, byte for byte.
+    for (const auto* old : {
+             "0ccd1f2349ed75f9cf4d0279871a204e107683e5baa1dd6641c4e6f08a25a17d",
+             "7c588b74c90e113ed32fcbe2f0ad9407e3b1d90ebe67b421cce2b35c2948e21f",
+             "2f1be60321fada24bfbdfb47a53569c427cf96b18deac635165114ec74233b60",
+             "710b38654faa9f45a759ef589e818839dcc775ceebe16f7830a306ed6f8fd314",
+             "2a3185e952adac47d6b3859f89ebf5972bfa12ff62a5944f1d61659e2ae1d62b",
+             "42cb3b161536136ae224564dbbf02f760c8f79866f7bf4da5e28c7db338b0dbc",
+             "7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b"}) {
+        const auto rules = GoldChainRulesFor(*uint256::FromHex(old));
+        Need(rules == GenesisIssuerGoldRules && !rules.SelfReservation(), "An old genesis keeps the issuer rules");
+    }
+    Need(GoldChainRulesFor(Fixture{}.chain) == GenesisIssuerGoldRules, "An unknown genesis keeps the issuer rules");
+    Need(GoldChainRulesFor(uint256{}) == GenesisIssuerGoldRules, "A null chain keeps the issuer rules");
+    Need(SelfReservationGoldRules.SelfReservation() && SelfReservationGoldRules.self_window == 400,
+         "Self reservation window");
+    Need(!GoldChainRules{GoldTicketRule::SelfReservation, 0, GoldAuditRule::GenesisIssuers}.SelfReservation(),
+         "A zero window never activates self reservation");
+}
+
+static void SelfReservation()
+{
+    const Fixture f;
+    const auto owner_key = Key(1), other_key = Key(2);
+    const auto owner = GetScriptForDestination(WitnessV0KeyHash(owner_key.GetPubKey()));
+    const auto other = GetScriptForDestination(WitnessV0KeyHash(other_key.GetPubKey()));
+    Need(HexStr(owner) == "0014751e76e8199196d454941c45d1b3a323f1433bd6", "Scalar one owner script");
+    const auto identity = GoldSelfReservationIdentity(f.chain);
+    // The engine (self_reservations.py) signs exactly this message; both sides pin it.
+    Need(identity.GetHex() == "e1bbdac529fa716a9b36833d3a9615d164f65d2abda0c75f40ce55e8e387a406",
+         "Self reservation identity matches the engine");
+    const GoldTicketAssignment pinned{f.request, f.range, f.deadline, owner, owner, f.generation};
+    Need(ScriptWorkChallenge(GoldTicketAssignmentContext(f.chain, identity, pinned), owner, Budget) ==
+         std::optional<std::string>{"PGN/UNAPPROVED/SCRIPT-WORK/1:0aa23b20c4ab5826355308e8b34234131fb071a5bef28bfeff23b99d1ca9911d"},
+         "Self reservation challenge matches the engine");
+
+    const auto rules = SelfReservationGoldRules;
+    const auto good = SelfLease(f, owner_key, owner, owner, identity, f.range);
+    Need(VerifyGoldSelfReservation(f.chain, rules, f.request, f.range, owner, good, Budget), "Owner-signed reservation");
+
+    // The old rule is untouched: on an issuer chain the same piece is refused.
+    Need(!VerifyGoldSelfReservation(f.chain, GenesisIssuerGoldRules, f.request, f.range, owner, good, Budget),
+         "Issuer rules refuse a self reservation");
+    const GoldTicketAssignment self_assignment{f.request, f.range, f.deadline, owner, owner, f.generation};
+    const std::array<CScript, 1> issuers{other};
+    Need(!VerifyGoldTicketAssignment(f.chain, identity, std::numeric_limits<uint64_t>::max(), issuers,
+         self_assignment, good.signature, Budget), "A non-issuer owner still cannot sign on an issuer chain");
+    const auto issued = SelfLease(f, other_key, owner, other, identity, f.range);
+    const GoldTicketAssignment issuer_assignment{f.request, f.range, f.deadline, owner, other, f.generation};
+    Need(VerifyGoldTicketAssignment(f.chain, identity, std::numeric_limits<uint64_t>::max(), issuers,
+         issuer_assignment, issued.signature, Budget), "An issuer signature still verifies on an issuer chain");
+
+    // Self reservations: only the owner signs, bound to this genesis and range.
+    Need(!VerifyGoldSelfReservation(f.chain, rules, f.request, f.range, owner, issued, Budget),
+         "Another signer cannot reserve for the owner");
+    auto forged = issued;
+    forged.issuer = owner;
+    Need(!VerifyGoldSelfReservation(f.chain, rules, f.request, f.range, owner, forged, Budget),
+         "Another key's signature under the owner's name");
+    Need(!VerifyGoldSelfReservation(f.chain, rules, f.request, f.range, other, good, Budget),
+         "A reservation cannot be claimed by another owner");
+    auto other_chain = f.chain;
+    other_chain.begin()[0] ^= 1;
+    Need(!VerifyGoldSelfReservation(other_chain, rules, f.request, f.range, owner, good, Budget),
+         "A reservation cannot be replayed on another genesis");
+    auto wrong_identity = good;
+    wrong_identity.epoch->identity = GoldSelfReservationIdentity(other_chain);
+    Need(!VerifyGoldSelfReservation(f.chain, rules, f.request, f.range, owner, wrong_identity, Budget),
+         "Self reservation identity is bound to the genesis");
+    auto wrong_ordinal = good;
+    wrong_ordinal.epoch->ordinal = f.range + 1;
+    Need(!VerifyGoldSelfReservation(f.chain, rules, f.request, f.range, owner, wrong_ordinal, Budget),
+         "The ordinal is the range itself");
+    Need(!VerifyGoldSelfReservation(f.chain, rules, f.request, f.range + 1, owner, good, Budget),
+         "The signed range cannot be moved");
+    auto moved_deadline = good;
+    moved_deadline.deadline += 3600;
+    Need(!VerifyGoldSelfReservation(f.chain, rules, f.request, f.range, owner, moved_deadline, Budget),
+         "The signed hour cannot be moved");
+    auto other_request = f.request;
+    other_request.begin()[5] ^= 1;
+    Need(!VerifyGoldSelfReservation(f.chain, rules, other_request, f.range, owner, good, Budget),
+         "The signed request cannot change");
+    auto no_epoch = good;
+    no_epoch.epoch.reset();
+    Need(!VerifyGoldSelfReservation(f.chain, rules, f.request, f.range, owner, no_epoch, Budget),
+         "A self reservation names its identity");
+    Fixture zero_generation;
+    zero_generation.generation = {};
+    const auto unsalted = SelfLease(zero_generation, owner_key, owner, owner, identity, f.range);
+    Need(!VerifyGoldSelfReservation(f.chain, rules, f.request, f.range, owner, unsalted, Budget),
+         "A reservation needs a nonzero generation");
+}
+
+static void Window()
+{
+    const std::set<uint64_t> closed{10, 12, 20};
+    const auto is_closed = [&](uint64_t range) { return closed.contains(range); };
+    // Free ranges from 10: 11, 13, 14, 15, ...
+    Need(GoldRangeInSelfWindow(10, 11, 3, is_closed), "Lowest free range");
+    Need(GoldRangeInSelfWindow(10, 13, 3, is_closed), "Second free range");
+    Need(GoldRangeInSelfWindow(10, 14, 3, is_closed), "Third free range");
+    Need(!GoldRangeInSelfWindow(10, 15, 3, is_closed), "Fourth free range is outside a window of three");
+    Need(!GoldRangeInSelfWindow(10, 12, 3, is_closed), "A closed range is never in the window");
+    Need(!GoldRangeInSelfWindow(10, 9, 3, is_closed), "Below the first range");
+    Need(!GoldRangeInSelfWindow(10, 11, 0, is_closed), "Empty window");
+    Need(!GoldRangeInSelfWindow(10, std::numeric_limits<uint64_t>::max(), 3, is_closed),
+         "A far range stops after the window, without scanning the whole domain");
+    // Closing lower ranges only moves the window up: a range never leaves it by waiting.
+    const std::set<uint64_t> later{10, 11, 12, 13, 20};
+    Need(GoldRangeInSelfWindow(10, 15, 3, [&](uint64_t range) { return later.contains(range); }),
+         "The window follows the closed ranges");
+    Need(GoldRangeInSelfWindow(0, 399, GoldSelfReservationWindow, [](uint64_t) { return false; }) &&
+         !GoldRangeInSelfWindow(0, 400, GoldSelfReservationWindow, [](uint64_t) { return false; }),
+         "Chain window is the 400 lowest free ranges");
+}
+
+int main()
+{
+    ECC_Context ecc;
+    try {
+        RuleTable();
+        SelfReservation();
+        Window();
+    } catch (const std::exception& error) {
+        std::cerr << "FAIL: " << error.what() << '\n';
+        return 1;
+    }
+    std::cout << "gold self reservation: ok\n";
+    return 0;
+}
