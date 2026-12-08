@@ -71,7 +71,7 @@ static void workTransport() {
               && fullNodePortMappingArguments(true, false) == QStringList{"-natpmp=0"}
               && fullNodePortMappingArguments(false, true) == QStringList{"-natpmp=0"},
           "only a direct node of the issuer-free chain keeps the Core's port mapping, and a proxy still turns it off");
-    check(fullNodePeerArguments(true, 0, 31570, {"82.66.203.169:31569"}, false)
+    check(pgn::app::fullNodePeerArguments(true, 0, 31570, {"82.66.203.169:31569"}, false)
               == QStringList({"-listen=1", "-discover=1", "-addnode=82.66.203.169:31569"}),
           "a Beta 71 node listens, tells its address and adds its first contact");
     check(issuerFreeGenesis(QString::fromLatin1(pgn::app::GoldTestnetGenesis))
