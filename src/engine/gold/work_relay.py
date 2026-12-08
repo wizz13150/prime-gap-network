@@ -1,0 +1,694 @@
+"""Neighbour-to-neighbour relay of signed pieces over Core's native Work transport.
+
+Plan 81 (sections 14 and 15): no HTTPS gateway and no public relay. Every full
+node relays signed pieces (tickets, reports, audits, receipts) to its direct
+Core neighbours only, through the `-pgnworkp2p` request/response transport,
+with an inv/getdata exchange:
+
+  inv  (offer)  many piece hashes and sizes in one frame; answered at once
+                with an ack, so the slot is freed without waiting.
+  get  (offer)  the hashes this node lacks; answered at once with the pieces
+                that fit in one 64 KB reply ("data"), the hashes that did not
+                fit ("r": ask again now) and the hashes sent to this neighbour
+                less than one exchange lifetime ago ("w": ask again later).
+
+A piece is identified by sha256(kind || 0x00 || bytes): the kind is bound to
+the identity, so a neighbour cannot make a valid piece fail as another kind
+and poison its hash. A received piece is checked by the caller-supplied
+verify(kind, bytes) before it is stored or announced. verify answers True
+(valid), False (invalid: the hash is never requested again and the sender gets
+a strike), STALE (valid once but out of time, e.g. an expired ticket hour:
+refused the same way, without a strike) or None (cannot judge now, e.g. it refers to a block not received
+yet: the piece is kept aside and checked again after 1, 2, 4 ... 32 s, then
+dropped quietly; no strike). An exception in verify counts as None.
+
+Every hash is announced at most once to each neighbour and requested from at
+most one neighbour at a time. Its bytes go to a given neighbour once, again
+only if that neighbour asks after a full exchange lifetime (lost reply), and
+at most 3 times. A requested hash that does not come back is asked from the
+other neighbours that know it; it never silently vanishes. A neighbour with
+8 strikes within the last hour is not listened to until they age out.
+
+Transport rules honoured (pgn/work_transport.h): at most 4 exchanges in flight
+per neighbour and per direction, 32 per direction, 15 s lifetime; a received
+offer keeps its slot until it is answered, an own offer until its reply is
+polled. Hence: every offer is answered immediately, own replies are polled
+immediately, at most 4 own offers per neighbour are outstanding, and a full
+neighbour never blocks the others (its work stays queued, the others go on).
+
+Memory is bounded: an LRU of seen hashes, caps on stored pieces and bytes and
+on pieces waiting for a verdict, and per-neighbour caps on the announce queue,
+the wanted list, the remembered hashes and the strikes.
+
+Pure stdlib. The transport is injected; it needs:
+  peers() -> iterable of peer ids
+  send(peer, id, reply, payload) -> bool         (pgnworksend)
+  poll(reply, wait_ms, peer=None, id=None) -> {"peer", "id", "payload"} | None   (pgnworkpoll)
+Drive it either with step() from an existing loop (one thread, no wait), or
+with start()/stop(), which run two pollers blocking in the Core for up to
+250 ms each (one for offers, one for own replies) instead of tight polling.
+"""
+
+import base64
+import binascii
+from collections import OrderedDict, deque
+import hashlib
+import json
+import re
+from secrets import token_hex
+import threading
+import time
+
+
+SCHEMA = "pgnrelay1"
+MAX_FRAME = 64 * 1024          # Core MAX_PAYLOAD
+MAX_PIECE = 48000              # base64 of one piece plus framing fits one 64 KB reply
+MAX_PER_PEER = 4               # Core MAX_PER_PEER, own offers in flight per neighbour
+EXCHANGE_LIFETIME = 15.0       # Core EXCHANGE_LIFETIME, seconds
+MAX_WAIT_MS = 250              # Core MAX_WAIT
+INV_MAX = 800                  # hashes per inv frame (about 57 KB)
+GET_MAX = 512                  # hashes per get frame
+FULL_BACKOFF = 0.05            # seconds before trying a refusing neighbour again
+PEER_REFRESH = 1.0             # seconds between peer list reads
+INVALID_LIMIT = 8              # strikes within STRIKE_WINDOW after which a neighbour's announces are ignored
+STRIKE_WINDOW = 3600.0         # seconds a strike is remembered
+RESEND_LIMIT = 3               # sends of one piece to one neighbour, at least one lifetime apart
+RETRY_DELAYS = (1, 2, 4, 8, 16, 32)  # seconds before checking again a piece verify could not judge
+STALE = "stale"               # verify answer: valid once, now out of time; refused without a strike
+_FRAME_SLACK = 96              # JSON envelope of a data reply
+_KIND = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
+_HEX = re.compile(r"(?:[0-9a-f]{64})+\Z")
+_PREFIX = '{"v":"%s",' % SCHEMA
+_HAVE, _REJECTED = 1, 2
+
+
+def piece_id(kind, data):
+    """sha256(kind || 0x00 || bytes), 32 raw bytes."""
+    return hashlib.sha256(kind.encode("ascii") + b"\x00" + data).digest()
+
+
+def is_relay_frame(payload):
+    """True for a payload of this relay, so a shared Work poller can route it here."""
+    return isinstance(payload, str) and payload.startswith(_PREFIX)
+
+
+def _frame(kind, **fields):
+    text = json.dumps({"v": SCHEMA, "t": kind, **fields}, separators=(",", ":"), ensure_ascii=True)
+    if len(text) > MAX_FRAME:
+        raise AssertionError("relay frame exceeds the Work transport limit")
+    return text
+
+
+def _hashes(text, limit):
+    if not isinstance(text, str) or not text or _HEX.fullmatch(text) is None or len(text) > 64 * limit:
+        raise ValueError("bad hash list")
+    raw = bytes.fromhex(text)
+    return [raw[i:i + 32] for i in range(0, len(raw), 32)]
+
+
+def _check_piece(kind, data):
+    if not isinstance(kind, str) or _KIND.fullmatch(kind) is None:
+        raise ValueError("piece kind must match [a-z][a-z0-9_-]{0,31}")
+    if not isinstance(data, (bytes, bytearray)) or not 0 < len(data) <= MAX_PIECE:
+        raise ValueError(f"piece must hold 1 to {MAX_PIECE} bytes")
+
+
+def _b64_len(size):
+    return 4 * ((size + 2) // 3)
+
+
+class _Lru:
+    """Bounded mapping, oldest first; a write refreshes the key."""
+    __slots__ = ("cap", "items")
+
+    def __init__(self, cap):
+        self.cap = cap
+        self.items = OrderedDict()
+
+    def add(self, key, value=True):
+        self.items[key] = value
+        self.items.move_to_end(key)
+        while len(self.items) > self.cap:
+            self.items.popitem(last=False)
+
+    def get(self, key):
+        return self.items.get(key)
+
+    def discard(self, key):
+        self.items.pop(key, None)
+
+    def __contains__(self, key):
+        return key in self.items
+
+    def __len__(self):
+        return len(self.items)
+
+
+class _Peer:
+    __slots__ = ("known", "sent", "invq", "wanted", "outstanding", "blocked_until", "strikes")
+
+    def __init__(self, cap):
+        self.known = _Lru(cap)       # hashes this neighbour has or was told about
+        self.sent = _Lru(cap)        # hash -> (last send time, sends) of bytes to this neighbour
+        self.invq = OrderedDict()    # hashes to announce to it, oldest first
+        self.wanted = OrderedDict()  # hash -> (size, not before) it announced and we lack
+        self.outstanding = {}        # own exchange id -> (type, [(hash, size)], deadline)
+        self.blocked_until = 0.0
+        self.strikes = deque(maxlen=4 * INVALID_LIMIT)  # times of invalid pieces from it
+
+
+class WorkRelay:
+    def __init__(self, transport, verify, *, on_piece=None, clock=time.monotonic,
+                 max_pieces=4096, max_bytes=32 << 20, max_seen=65536,
+                 max_known=16384, max_queue=8192, max_pending=1024, max_pending_bytes=8 << 20):
+        if max_seen < max_pieces:
+            raise ValueError("max_seen must cover max_pieces")
+        self.transport = transport
+        self.verify = verify
+        self.on_piece = on_piece
+        self.clock = clock
+        self.max_pieces, self.max_bytes = max_pieces, max_bytes
+        self.max_known, self.max_queue = max_known, max_queue
+        self.max_pending, self.max_pending_bytes = max_pending, max_pending_bytes
+        self._store = OrderedDict()       # hash -> (kind, bytes), oldest first
+        self._store_bytes = 0
+        self._seen = _Lru(max_seen)       # hash -> _HAVE | _REJECTED
+        self._pending = OrderedDict()     # hash -> (kind, bytes, source, tries, next check): verdict not yet
+        self._pending_bytes = 0
+        self._in_flight = {}              # hash -> peer asked for it
+        self._peers = {}                  # peer id -> _Peer
+        self._next_refresh = 0.0
+        self._rr = 0
+        self._lock = threading.RLock()
+        self._stop = threading.Event()
+        self._threads = []
+        self.stats = dict.fromkeys((
+            "published", "received", "invalid", "duplicate", "unrequested", "bad_frame",
+            "inv_frames", "inv_hashes", "get_frames", "get_hashes", "data_frames", "data_pieces",
+            "resent", "resend_refused", "not_yet", "stale", "dropped_pending", "verify_error",
+            "full", "send_error", "expired", "dropped", "stray_reply", "peer_lost", "errors"), 0)
+
+    # ---------------------------------------------------------------- queries
+    def has(self, hexid):
+        return bytes.fromhex(hexid) in self._store
+
+    def get(self, hexid):
+        return self._store.get(bytes.fromhex(hexid))
+
+    def snapshot(self):
+        """Sizes of every bounded structure, for tests and the journal."""
+        with self._lock:
+            return dict(
+                pieces=len(self._store), bytes=self._store_bytes, seen=len(self._seen),
+                pending=len(self._pending), pending_bytes=self._pending_bytes,
+                in_flight=len(self._in_flight), peers=len(self._peers),
+                known=max((len(p.known) for p in self._peers.values()), default=0),
+                sent=max((len(p.sent) for p in self._peers.values()), default=0),
+                invq=max((len(p.invq) for p in self._peers.values()), default=0),
+                wanted=max((len(p.wanted) for p in self._peers.values()), default=0),
+                outstanding=max((len(p.outstanding) for p in self._peers.values()), default=0))
+
+    # ---------------------------------------------------------------- verdicts
+    def _judge(self, kind, data):
+        """verify() as True, False, STALE or None (cannot judge now); an exception counts as None.
+
+        STALE: the piece was valid but its time is over (an expired ticket hour). It is
+        refused like False, but the neighbour who relayed it in good faith gets no strike."""
+        try:
+            verdict = self.verify(kind, data)
+        except Exception:
+            with self._lock:
+                self.stats["verify_error"] += 1
+            return None
+        if verdict is None or verdict is STALE or verdict == STALE:
+            return None if verdict is None else STALE
+        return bool(verdict)
+
+    def _refuse(self, h, verdict, source, now):
+        """A piece judged False or STALE: never asked again; only False strikes the sender."""
+        self._seen.add(h, _REJECTED)
+        if verdict is False:
+            self.stats["invalid"] += 1
+            if source is not None:
+                self._strike(source, now)
+        else:
+            self.stats["stale"] += 1
+
+    def _strike(self, peer, now):
+        state = self._peers.get(peer)
+        if state is not None:
+            state.strikes.append(now)
+
+    @staticmethod
+    def _muted(state, now):
+        while state.strikes and state.strikes[0] <= now - STRIKE_WINDOW:
+            state.strikes.popleft()
+        return len(state.strikes) >= INVALID_LIMIT
+
+    def _hold(self, h, kind, data, source, tries, now):
+        """Keep a piece verify could not judge yet; check it again later, a bounded number of times."""
+        if tries >= len(RETRY_DELAYS):
+            self.stats["dropped_pending"] += 1
+            return
+        self._pending[h] = (kind, data, source, tries, now + RETRY_DELAYS[tries])
+        self._pending_bytes += len(data)
+        self.stats["not_yet"] += 1
+        while len(self._pending) > self.max_pending or self._pending_bytes > self.max_pending_bytes:
+            _, old = self._pending.popitem(last=False)
+            self._pending_bytes -= len(old[1])
+            self.stats["dropped_pending"] += 1
+
+    def _recheck_pending(self, now):
+        with self._lock:
+            due = [h for h, entry in self._pending.items() if entry[4] <= now]
+            entries = [(h, self._pending.pop(h)) for h in due]
+            for _, entry in entries:
+                self._pending_bytes -= len(entry[1])
+        if not entries:
+            return
+        verdicts = [(h, entry, self._judge(entry[0], entry[1])) for h, entry in entries]
+        delivered = []
+        with self._lock:
+            for h, (kind, data, source, tries, _), verdict in verdicts:
+                if h in self._store or h in self._seen:
+                    continue
+                if verdict is True:
+                    self._accept(h, kind, data, source=source)
+                    if source is None:
+                        self.stats["published"] += 1
+                    else:
+                        self.stats["received"] += 1
+                        delivered.append((h, kind, data))
+                elif verdict is False or verdict == STALE:
+                    self._refuse(h, verdict, source, now)
+                else:
+                    self._hold(h, kind, data, source, tries + 1, now)
+        self._deliver(delivered)
+
+    def _deliver(self, delivered):
+        if self.on_piece is not None:
+            for h, kind, data in delivered:
+                self.on_piece(h.hex(), kind, data)
+
+    # ---------------------------------------------------------------- local pieces
+    def publish(self, kind, data, *, flush=True):
+        """Store a local piece and announce it to every neighbour.
+
+        Returns its hex id once stored, else None: invalid, or verify cannot judge it
+        yet (it is then kept aside and announced as soon as verify accepts it)."""
+        _check_piece(kind, data)
+        data = bytes(data)
+        h = piece_id(kind, data)
+        with self._lock:
+            if h in self._store:
+                return h.hex()
+            if self._seen.get(h) == _REJECTED or h in self._pending:
+                return None
+        verdict = self._judge(kind, data)
+        with self._lock:
+            if h in self._store:
+                return h.hex()
+            if verdict is False or verdict == STALE:
+                self._refuse(h, verdict, None, self.clock())
+                return None
+            if verdict is None:
+                if h not in self._pending:
+                    self._hold(h, kind, data, None, 0, self.clock())
+                return None
+            self._accept(h, kind, data, source=None)
+            self.stats["published"] += 1
+            if flush:
+                self.flush()
+        return h.hex()
+
+    def _accept(self, h, kind, data, source):
+        self._store[h] = (kind, data)
+        self._store_bytes += len(data)
+        self._seen.add(h, _HAVE)
+        while len(self._store) > self.max_pieces or self._store_bytes > self.max_bytes:
+            _, (_, old) = self._store.popitem(last=False)
+            self._store_bytes -= len(old)
+        for peer, state in self._peers.items():
+            if peer != source:
+                self._announce(state, h)
+
+    def _announce(self, state, h):
+        if h in state.known or h in state.invq:
+            return
+        state.invq[h] = None
+        if len(state.invq) > self.max_queue:
+            state.invq.popitem(last=False)
+            self.stats["dropped"] += 1
+
+    def _want(self, state, h, size, not_before=0.0, front=False):
+        state.wanted[h] = (size, not_before)
+        if front:
+            state.wanted.move_to_end(h, last=False)
+        while len(state.wanted) > self.max_queue:
+            state.wanted.popitem(last=front)  # drop the oldest, or the tail when re-inserting at the front
+            self.stats["dropped"] += 1
+
+    def _requeue(self, h, size, exclude):
+        """A requested hash did not come back: ask the other neighbours that know it."""
+        if h in self._store or h in self._seen or h in self._pending:
+            return
+        for peer, state in self._peers.items():
+            if peer != exclude and h in state.known and h not in state.wanted:
+                self._want(state, h, size)
+
+    # ---------------------------------------------------------------- neighbours
+    def _peer(self, peer):
+        state = self._peers.get(peer)
+        if state is None:
+            state = self._peers[peer] = _Peer(self.max_known)
+            for h in self._store:  # a new neighbour learns what we hold
+                self._announce(state, h)
+        return state
+
+    def refresh_peers(self):
+        try:
+            current = set(self.transport.peers())
+        except Exception:
+            self.stats["errors"] += 1
+            return
+        with self._lock:
+            for peer in list(self._peers):
+                if peer not in current:
+                    self._lose(peer)
+            for peer in current:
+                self._peer(peer)
+
+    def _lose(self, peer):
+        state = self._peers.pop(peer)
+        for kind, items, _ in state.outstanding.values():
+            if kind == "get":
+                for h, size in items:
+                    if self._in_flight.get(h) == peer:
+                        del self._in_flight[h]
+                    self._requeue(h, size, exclude=peer)
+        self.stats["peer_lost"] += 1
+
+    def maintain(self, now=None):
+        now = self.clock() if now is None else now
+        if now >= self._next_refresh:
+            self._next_refresh = now + PEER_REFRESH
+            self.refresh_peers()
+        with self._lock:
+            for peer, state in list(self._peers.items()):
+                for xid in [x for x, entry in state.outstanding.items() if entry[2] <= now]:
+                    kind, items, _ = state.outstanding.pop(xid)
+                    self.stats["expired"] += 1
+                    self._undo(peer, state, kind, items)
+                    if kind == "get":
+                        for h, size in items:
+                            self._requeue(h, size, exclude=peer)
+        self._recheck_pending(now)
+
+    def _undo(self, peer, state, kind, items):
+        """An own offer was refused or expired unanswered: its work goes back to the queues."""
+        if kind == "inv":
+            for h, _ in reversed(items):
+                state.known.discard(h)
+                state.invq[h] = None
+                state.invq.move_to_end(h, last=False)
+            while len(state.invq) > self.max_queue:
+                state.invq.popitem(last=True)
+                self.stats["dropped"] += 1
+        else:
+            for h, size in reversed(items):
+                if self._in_flight.get(h) == peer:
+                    del self._in_flight[h]
+                if h not in self._store and h not in self._seen and h not in self._pending:
+                    self._want(state, h, size, front=True)
+
+    # ---------------------------------------------------------------- sending
+    def flush(self, now=None):
+        """Send what can be sent now; a full neighbour is skipped, never waited for."""
+        now = self.clock() if now is None else now
+        with self._lock:
+            peers = list(self._peers.items())
+            if not peers:
+                return
+            self._rr = (self._rr + 1) % len(peers)
+            for peer, state in peers[self._rr:] + peers[:self._rr]:
+                while len(state.outstanding) < MAX_PER_PEER and state.blocked_until <= now:
+                    built = self._build_get(peer, state, now) or self._build_inv(state)
+                    if built is None:
+                        break
+                    kind, items, payload = built
+                    xid = token_hex(16)
+                    try:
+                        sent = self.transport.send(peer, xid, False, payload) is True
+                    except Exception:
+                        sent = False
+                        self.stats["send_error"] += 1
+                    if not sent:
+                        self.stats["full"] += 1
+                        self._undo(peer, state, kind, items)
+                        state.blocked_until = now + FULL_BACKOFF
+                        break
+                    state.outstanding[xid] = (kind, items, now + EXCHANGE_LIFETIME)
+                    self.stats[kind + "_frames"] += 1
+                    self.stats[kind + "_hashes"] += len(items)
+
+    def _build_get(self, peer, state, now):
+        items, budget, scanned = [], MAX_FRAME - _FRAME_SLACK, 0
+        for h, (size, not_before) in list(state.wanted.items()):
+            scanned += 1
+            if scanned > 4 * GET_MAX:
+                break
+            if h in self._store or h in self._seen:
+                del state.wanted[h]
+                continue
+            if h in self._in_flight or h in self._pending or not_before > now:
+                continue  # asked elsewhere, waiting for a verdict, or not yet: kept as a fallback
+            cost = 32 + 8 + _b64_len(size)
+            if items and cost > budget:
+                break
+            del state.wanted[h]
+            items.append((h, size))
+            budget -= cost
+            if len(items) >= GET_MAX:
+                break
+        if not items:
+            return None
+        for h, _ in items:
+            self._in_flight[h] = peer
+        return "get", items, _frame("get", h="".join(h.hex() for h, _ in items))
+
+    def _build_inv(self, state):
+        items = []
+        while state.invq and len(items) < INV_MAX:
+            h, _ = state.invq.popitem(last=False)
+            piece = self._store.get(h)
+            if piece is None or h in state.known:
+                continue  # evicted, or the neighbour has it already
+            items.append((h, len(piece[1])))
+        if not items:
+            return None
+        for h, _ in items:
+            state.known.add(h)
+        return "inv", items, _frame("inv", h="".join(h.hex() for h, _ in items), s=[s for _, s in items])
+
+    # ---------------------------------------------------------------- receiving
+    def handle_offer(self, peer, xid, payload):
+        """Answer a neighbour's offer at once. Returns the reply payload to send with reply=True."""
+        now = self.clock()
+        with self._lock:
+            state = self._peer(peer)
+            try:
+                frame = json.loads(payload)
+                if type(frame) is not dict or frame.get("v") != SCHEMA:
+                    raise ValueError("not a relay frame")
+                kind = frame.get("t")
+                if kind == "inv":
+                    return self._on_inv(state, frame, now)
+                if kind == "get":
+                    return self._on_get(state, frame, now)
+                raise ValueError("unknown relay frame")
+            except (ValueError, TypeError, KeyError, RecursionError):
+                self.stats["bad_frame"] += 1
+                return _frame("ack", e="bad")
+
+    def _on_inv(self, state, frame, now):
+        hashes = _hashes(frame["h"], INV_MAX)
+        sizes = frame["s"]
+        if (type(sizes) is not list or len(sizes) != len(hashes)
+                or any(type(s) is not int or not 0 < s <= MAX_PIECE for s in sizes)):
+            raise ValueError("bad sizes")
+        if not self._muted(state, now):
+            for h, size in zip(hashes, sizes):
+                state.known.add(h)
+                state.invq.pop(h, None)
+                if h in self._store or h in self._seen or h in state.wanted:
+                    continue
+                self._want(state, h, size)
+        return _frame("ack")
+
+    def _on_get(self, state, frame, now):
+        parts, rest, later, budget = [], [], [], MAX_FRAME - _FRAME_SLACK
+        for h in _hashes(frame["h"], GET_MAX):
+            piece = self._store.get(h)
+            if piece is None:
+                continue
+            last = state.sent.get(h)
+            if last is not None:
+                if last[1] >= RESEND_LIMIT:
+                    self.stats["resend_refused"] += 1
+                    continue
+                if now - last[0] < EXCHANGE_LIFETIME:
+                    later.append(h)  # our reply may still be on its way: ask again later
+                    continue
+            kind, data = piece
+            cost = len(kind) + _b64_len(len(data)) + 8
+            if cost > budget:
+                rest.append(h)  # did not fit: the neighbour asks again
+                continue
+            parts.append([kind, base64.b64encode(data).decode("ascii")])
+            budget -= cost
+            state.sent.add(h, (now, 1 if last is None else last[1] + 1))
+            state.known.add(h)
+            if last is not None:
+                self.stats["resent"] += 1
+        self.stats["data_frames"] += 1
+        self.stats["data_pieces"] += len(parts)
+        return _frame("data", p=parts, r="".join(h.hex() for h in rest), w="".join(h.hex() for h in later))
+
+    def handle_reply(self, peer, xid, payload):
+        """Take the reply to an own offer. Returns False if it does not belong to this relay."""
+        now = self.clock()
+        with self._lock:
+            state = self._peers.get(peer)
+            entry = state.outstanding.pop(xid, None) if state is not None else None
+            if entry is None:
+                self.stats["stray_reply"] += 1
+                return False
+            kind, items, _ = entry
+            if kind == "inv":
+                return True
+            sizes = dict(items)
+            candidates, again, later = [], set(), set()
+            try:
+                frame = json.loads(payload)
+                if type(frame) is not dict or frame.get("v") != SCHEMA or frame.get("t") != "data":
+                    raise ValueError("not a data reply")
+                parts = frame["p"]
+                if type(parts) is not list:
+                    raise ValueError("bad parts")
+                for part in parts:
+                    if type(part) is not list or len(part) != 2:
+                        raise ValueError("bad part")
+                    piece_kind, text = part
+                    if not isinstance(text, str):
+                        raise ValueError("bad part")
+                    data = base64.b64decode(text.encode("ascii"), validate=True)
+                    _check_piece(piece_kind, data)
+                    h = piece_id(piece_kind, data)
+                    if h not in sizes:
+                        self.stats["unrequested"] += 1
+                        continue
+                    state.known.add(h)
+                    if h in self._store or h in self._seen or h in self._pending:
+                        self.stats["duplicate"] += 1
+                        continue
+                    candidates.append((h, piece_kind, data))
+                for field, target in (("r", again), ("w", later)):
+                    text = frame.get(field, "")
+                    target.update(h for h in (_hashes(text, GET_MAX) if text else []) if h in sizes)
+            except (ValueError, TypeError, KeyError, RecursionError, binascii.Error, UnicodeError):
+                self.stats["bad_frame"] += 1
+        # Verification may be costly: done outside the lock, the hashes stay in flight meanwhile.
+        verdicts = []
+        try:
+            for h, piece_kind, data in candidates:
+                verdicts.append((h, piece_kind, data, self._judge(piece_kind, data)))
+        finally:
+            delivered = self._settle(peer, sizes, verdicts, again, later, now)
+        self._deliver(delivered)
+        return True
+
+    def _settle(self, peer, sizes, verdicts, again, later, now):
+        """Store the verdicts of a data reply and always release every requested hash."""
+        delivered, answered = [], set()
+        with self._lock:
+            for h, piece_kind, data, verdict in verdicts:
+                answered.add(h)
+                if h in self._store or h in self._seen or h in self._pending:
+                    self.stats["duplicate"] += 1
+                elif verdict is True:
+                    self._accept(h, piece_kind, data, source=peer)
+                    self.stats["received"] += 1
+                    delivered.append((h, piece_kind, data))
+                elif verdict is False or verdict == STALE:
+                    self._refuse(h, verdict, peer, now)
+                else:
+                    self._hold(h, piece_kind, data, peer, 0, now)
+            state = self._peers.get(peer)
+            for h, size in sizes.items():
+                if self._in_flight.get(h) == peer:
+                    del self._in_flight[h]
+                if h in answered or h in self._store or h in self._seen or h in self._pending:
+                    continue
+                if h in again and state is not None:
+                    self._want(state, h, size, front=True)
+                    continue
+                if h in later and state is not None:
+                    self._want(state, h, size, not_before=now + EXCHANGE_LIFETIME)
+                self._requeue(h, size, exclude=peer)
+        return delivered
+
+    # ---------------------------------------------------------------- drivers
+    def step(self, max_messages=64):
+        """One non-blocking turn: own replies, then offers, then sending."""
+        self.maintain()
+        handled = 0
+        for reply in (True, False):
+            while handled < max_messages:
+                message = self.transport.poll(reply, 0)
+                if message is None:
+                    break
+                handled += 1
+                self._dispatch(reply, message)
+        self.flush()
+        return handled
+
+    def _dispatch(self, reply, message):
+        peer, xid, payload = message["peer"], message["id"], message["payload"]
+        if reply:
+            self.handle_reply(peer, xid, payload)
+        else:
+            answer = self.handle_offer(peer, xid, payload)
+            try:
+                self.transport.send(peer, xid, True, answer)
+            except Exception:
+                self.stats["send_error"] += 1
+
+    def start(self):
+        """Two pollers waiting in the Core (offers, own replies), 250 ms at most each."""
+        self._stop.clear()
+        self.refresh_peers()
+        self._threads = [threading.Thread(target=self._pump, args=(reply,), daemon=True,
+                                          name="work-relay-" + ("replies" if reply else "offers"))
+                         for reply in (True, False)]
+        for thread in self._threads:
+            thread.start()
+
+    def stop(self, timeout=2.0):
+        self._stop.set()
+        for thread in self._threads:
+            thread.join(timeout)
+        self._threads = []
+
+    def _pump(self, reply):
+        while not self._stop.is_set():
+            try:
+                message = self.transport.poll(reply, MAX_WAIT_MS)
+                if message is not None:
+                    self._dispatch(reply, message)
+                if not reply:
+                    self.maintain()
+                self.flush()
+            except Exception:
+                with self._lock:
+                    self.stats["errors"] += 1
+                self._stop.wait(0.2)
