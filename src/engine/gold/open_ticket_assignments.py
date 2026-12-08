@@ -23,6 +23,8 @@ from light_gateway import (ActorOrRoundNotAssigned, CoreObservationError, HeadCh
                            RoundAlreadyAudited, TicketAssignmentRejected,
                            TicketPlanInactive, _hash, _uint, _validate_signature, _wire)
 from native_active_work import NativeActiveWork
+from gold_chain_rules import rules_for
+from self_reservations import SelfReservations
 from ticket_intent import _script, assigned_ticket_challenge, early_ticket_challenge, scoped_audit_challenge
 
 
@@ -750,6 +752,34 @@ class OpenTicketAssignments:
         return next((key for key in (self.epoch_issuer, self.epoch_fallback_issuer)
                      if key is not None and key.chain == epoch.genesis
                      and key.script in epoch.issuers and epoch.share(key.script)), None)
+
+    def self_signer(self, genesis):
+        """On an issuer-free chain, the node's own Work identity signs for itself, and only for itself.
+
+        No issuer list is read: every full node of such a chain is equal. On every other
+        genesis this returns None and the issuer rules below apply unchanged.
+        """
+        if not rules_for(genesis).self_reservation:
+            return None
+        return next((key for key in (self.epoch_issuer, self.epoch_fallback_issuer)
+                     if key is not None and key.chain == genesis), None)
+
+    @lru_cache(maxsize=3)
+    def self_store(self, genesis):
+        signer = self.self_signer(genesis)
+        if signer is None:
+            return None
+        return SelfReservations(self.database, genesis, signer.verify, clock=self.clock)
+
+    def accept_self(self, genesis, window, request_for, now=None):
+        """The node's own reservation on an issuer-free chain (same piece and hour until E)."""
+        store = self.self_store(genesis)
+        if store is None:
+            raise CoreObservationError("This chain keeps its issuer rules or has no local Work identity")
+        piece = store.reserve(self.self_signer(genesis), window, request_for, now)
+        if piece is None:
+            raise CoreObservationError("issuer_work_window_unavailable")
+        return piece
 
     @lru_cache(maxsize=3)
     def epoch_store(self, epoch):

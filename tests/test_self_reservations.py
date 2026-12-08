@@ -6,6 +6,8 @@
 4. Two nodes on one range: the same winner everywhere, whatever the arrival order.
 5. The hour cannot be moved, an owner holds one range, no backdating, no forgery.
 6. The draw is equal-chance over the pool and skips the live reservations of others.
+7. OpenTicketAssignments: on an old genesis nothing changes; on an issuer-free one
+   the node's own identity signs for itself without being in any issuer list.
 """
 from collections import Counter
 from hashlib import sha256
@@ -193,6 +195,40 @@ class SelfReservationTest(unittest.TestCase):
         # Expired reservations go back to the pool at E, not before.
         self.assertNotIn(2000, {store.draw(window[:4], NOW + HOUR - 1) for _ in range(50)})
         self.assertIn(2000, {store.draw(window[:4], NOW + HOUR) for _ in range(200)})
+
+
+class OpenTicketAssignmentsHookTest(unittest.TestCase):
+    def test_hook(self):
+        from open_ticket_assignments import OpenTicketAssignments
+        import self_reservations
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = os.path.join(folder.name, "gateway.sqlite")
+        local = Signer(OWNER_ONE, chain=OLD_GENESES[-1])
+        tickets = OpenTicketAssignments(path, local, epoch_issuer=local, clock=lambda: NOW)
+        # Old genesis: no self signer; the issuer rule (epoch_signer) still needs the issuer list.
+        self.assertIsNone(tickets.self_signer(OLD_GENESES[-1]))
+        self.assertIsNone(tickets.self_store(OLD_GENESES[-1]))
+        epoch = type("Epoch", (), dict(genesis=OLD_GENESES[-1], issuers=("0014" + "33" * 20,),
+                                       share=lambda self, script: 1))()
+        self.assertIsNone(tickets.epoch_signer(epoch))
+        # Issuer-free genesis: the node's own identity signs, without being in any list.
+        original = self_reservations.rules_for
+        import open_ticket_assignments
+        open_ticket_assignments.rules_for = lambda genesis: SELF_RESERVATION_RULES
+        self_reservations.rules_for = lambda genesis: SELF_RESERVATION_RULES
+        try:
+            own = Signer(OWNER_ONE)
+            tickets = OpenTicketAssignments(path, own, epoch_issuer=own, clock=lambda: NOW)
+            self.assertIs(tickets.self_signer(CHAIN), own)
+            reserved = tickets.accept_self(CHAIN, list(range(10, 20)), request_for)
+            self.assertEqual(reserved.owner, OWNER_ONE)
+            self.assertEqual(reserved.deadline, NOW + HOUR)
+            self.assertEqual(tickets.accept_self(CHAIN, list(range(10, 20)), request_for), reserved)
+            self.assertIsNone(tickets.self_signer("a2" * 32))
+        finally:
+            open_ticket_assignments.rules_for = original
+            self_reservations.rules_for = original
 
 
 if __name__ == "__main__":
