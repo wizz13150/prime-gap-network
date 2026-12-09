@@ -1,4 +1,5 @@
 #pragma once
+#include "diagnostics/redaction.h"
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
@@ -18,7 +19,9 @@ inline QString diagnosticStatusText(QString text){
  text.replace(QRegularExpression("(?i)(?:authorization|cookie|password|secret|private[ _-]?key)\\s*[:=][^\\r\\n]*"),"<redacted>");
  text.replace(QRegularExpression("(?i)[a-z]:[\\\\/][^\\r\\n\\\"<>|]*"),"<local path>");
  text.replace(QRegularExpression("/(?:home|Users|tmp|var)/[^\\r\\n\\\"<>|]*"),"<local path>");
- return text;
+ // Diagnostic study of 9 Dec 2026, step 9 (finding L): then the same Redactor as the report (IP addresses,
+ // e-mails, keys, long hexadecimal values, addresses).
+ return pgn::diagnostics::sharedRedactor().text(text);
 }
 inline QJsonObject diagnosticPublicationMaintenance(const QJsonObject& source){
  QJsonObject safe;

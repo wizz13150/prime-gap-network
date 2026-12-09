@@ -22,6 +22,9 @@ void bindWalletStartupAttention(QWidget*,std::function<void(QString)>);
 void bindWalletUpdates(QWidget*,std::function<void()>);
 void readWalletLocalConnection(QWidget*,std::function<void(QJsonObject,QString)>);
 QJsonArray walletCoreRpcDiagnosticHistory(QWidget*);
+// Diagnostic study of 9 Dec 2026, step 7a: the state of the wallets in counts and yes/no only, never a wallet
+// name, a path or an amount. Empty when the view has no wallet manager.
+QJsonObject walletCoreDiagnosticWallets(QWidget*);
 QMap<QString,QString> walletStorageDirectories(QWidget*);
 void stopWalletCoreForUpdate(QWidget*,std::function<void(QString)>);
 void stopWalletCoreForClose(QWidget*,std::function<void(QString)>);

@@ -142,14 +142,14 @@ public:
    }
   });
   maintenance->setStyleSheet("QFrame#pgn-diagnostics-storage{background:#071e26;border:1px solid #28515b;border-radius:8px;}");
-  const int storagePanelIndex=box->count();
   box->addWidget(maintenance);
   box->addStretch(1);
-  connect(&storageScan_,&QFutureWatcher<DiagnosticStorageInventory>::finished,this,[this,box,storagePanelIndex]{
+  // By what they are, not by position: Horizon adds its danger zone right under the storage panel.
+  connect(&storageScan_,&QFutureWatcher<DiagnosticStorageInventory>::finished,this,[this,box,maintenance]{
    showFolderInventory();
    const bool hasInventory=!storageTree_->isHidden();
-   box->setStretch(storagePanelIndex,hasInventory?1:0);
-   box->setStretch(storagePanelIndex+1,hasInventory?0:1);
+   box->setStretch(box->indexOf(maintenance),hasInventory?1:0);
+   box->setStretch(box->count()-1,hasInventory?0:1);
   });
   connect(inspectStorage_,&QPushButton::clicked,this,[this]{analyzeFolders();storage("inspect_storage");});connect(cleanStorage_,&QPushButton::clicked,this,[this]{storage("clean_storage");});
   timer_.setInterval(1000);connect(&timer_,&QTimer::timeout,this,[this]{capture();});

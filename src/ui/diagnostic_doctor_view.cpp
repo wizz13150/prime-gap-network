@@ -1,0 +1,363 @@
+#include "ui/diagnostic_doctor_view.h"
+#include "ui/diagnostic_doctor_model.h"
+#include "ui/panel_style.h"
+
+#include <QDateTime>
+#include <QFrame>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPainter>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QToolButton>
+#include <QVBoxLayout>
+
+namespace pgn::ui {
+namespace {
+
+using pgn::diagnostics::countChecks;
+
+const QList<CheckGroup> groups{CheckGroup::System, CheckGroup::Network, CheckGroup::Chain, CheckGroup::Wallet,
+                               CheckGroup::Engine, CheckGroup::Tickets, CheckGroup::Gpu, CheckGroup::Updater};
+
+// Stable object-name keys, whatever the displayed group names become.
+QString groupKey(CheckGroup g)
+{
+    switch (g) {
+    case CheckGroup::System: return QStringLiteral("system");
+    case CheckGroup::Network: return QStringLiteral("network");
+    case CheckGroup::Chain: return QStringLiteral("chain");
+    case CheckGroup::Wallet: return QStringLiteral("wallet");
+    case CheckGroup::Engine: return QStringLiteral("engine");
+    case CheckGroup::Tickets: return QStringLiteral("tickets");
+    case CheckGroup::Gpu: return QStringLiteral("gpu");
+    case CheckGroup::Updater: return QStringLiteral("updates");
+    }
+    return {};
+}
+
+// The ring of counts: one arc per state, in the order OK, to watch, problem, waiting, not measured.
+class Ring final : public QWidget {
+public:
+    explicit Ring(QWidget* parent) : QWidget(parent) { setFixedSize(96, 96); }
+    void set(const pgn::diagnostics::CheckCounts& n, const QString& centre)
+    {
+        counts = n;
+        text = centre;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRectF box(8, 8, width() - 16, height() - 16);
+        const QList<QPair<int, QColor>> parts{{counts.ok, QColor("#69efc5")}, {counts.watch, QColor("#ffad4a")},
+                                              {counts.problem, QColor("#ff6474")}, {counts.waiting, QColor("#9fc9d0")},
+                                              {counts.notMeasured, QColor("#3c5a60")}};
+        int total = 0;
+        for (const auto& part : parts) total += part.first;
+        p.setPen(QPen(QColor("#174b56"), 9));
+        p.drawEllipse(box);
+        if (total) {
+            int start = 90 * 16;
+            for (const auto& part : parts) {
+                if (!part.first) continue;
+                const int span = -int(360.0 * 16 * part.first / total);
+                p.setPen(QPen(part.second, 9, Qt::SolidLine, Qt::FlatCap));
+                p.drawArc(box, start, span);
+                start += span;
+            }
+        }
+        p.setPen(QColor("#e8fffb"));
+        QFont f = font();
+        f.setPointSize(13);
+        f.setBold(true);
+        p.setFont(f);
+        p.drawText(rect(), Qt::AlignCenter, text);
+    }
+
+private:
+    pgn::diagnostics::CheckCounts counts;
+    QString text;
+};
+
+class Doctor final : public QWidget {
+public:
+    explicit Doctor(QWidget* parent) : QWidget(parent)
+    {
+        setObjectName("pgn-doctor");
+        setStyleSheet(dataPanelStyle() +
+                      "QFrame#pgn-doctor-hero{background:#061b22;border:1px solid #174b56;border-radius:12px;}"
+                      "QFrame[pgnDoctorGroup=\"true\"]{background:#061b22;border:1px solid #174b56;border-radius:10px;}"
+                      "QFrame[pgnDoctorStrip=\"true\"]{background:#0a2830;border:1px solid #174b56;border-radius:8px;}"
+                      "QToolButton{background:transparent;color:#e8fffb;border:0;font-weight:600;text-align:left;padding:4px;}"
+                      "QLabel#pgn-doctor-title{color:#e8fffb;font-size:20px;font-weight:700;}"
+                      "QLabel#pgn-doctor-caption{font-size:11px;font-weight:700;letter-spacing:1px;}"
+                      "QLabel#pgn-doctor-meta{color:#8fb9bd;}");
+        auto* outer = new QVBoxLayout(this);
+        outer->setContentsMargins(0, 0, 0, 0);
+        auto* scroll = new QScrollArea(this);
+        scroll->setObjectName("pgn-doctor-scroll");
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        outer->addWidget(scroll);
+        auto* page = new QWidget;
+        scroll->setWidget(page);
+        auto* box = new QVBoxLayout(page);
+        box->setContentsMargins(14, 14, 14, 14);
+        box->setSpacing(12);
+
+        hero = new QFrame;
+        hero->setObjectName("pgn-doctor-hero");
+        auto* heroBox = new QHBoxLayout(hero);
+        heroBox->setContentsMargins(16, 14, 16, 14);
+        ring = new Ring(hero);
+        ring->setObjectName("pgn-doctor-ring");
+        ring->setAttribute(Qt::WA_TranslucentBackground);
+        ring->setStyleSheet("background:transparent;");  // no dark square around the ring
+        heroBox->addWidget(ring, 0, Qt::AlignTop);
+        auto* words = new QVBoxLayout;
+        caption = label("pgn-doctor-caption");
+        title = label("pgn-doctor-title");
+        sentence = label("pgn-doctor-sentence");
+        meta = label("pgn-doctor-meta");
+        for (auto* l : {caption, title, sentence, meta}) words->addWidget(l);
+        auto* acts = new QHBoxLayout;
+        primary = button("pgn-doctor-primary", "");
+        run = button("pgn-doctor-run", "Run all checks again");
+        copy = button("pgn-doctor-copy", "Copy report for Discord");
+        for (auto* b : {primary, run, copy}) acts->addWidget(b);
+        acts->addStretch();
+        words->addLayout(acts);
+        notice = label("pgn-doctor-notice");
+        notice->setStyleSheet("color:#69efc5;font-size:11px;");
+        notice->hide();
+        words->addWidget(notice);
+        heroBox->addLayout(words, 1);
+        box->addWidget(hero);
+        connect(primary, &QPushButton::clicked, this, [this] { act(primaryAction); });
+        connect(run, &QPushButton::clicked, this, [this] { if (runAgain) runAgain(); });
+        connect(copy, &QPushButton::clicked, this, [this] { if (copyReport) copyReport(); });
+
+        auto* strip = new QHBoxLayout;
+        strip->setSpacing(6);
+        for (auto g : groups) {
+            auto* cell = new QFrame;
+            cell->setProperty("pgnDoctorStrip", true);
+            cell->setObjectName("pgn-doctor-strip-" + groupKey(g));
+            auto* l = new QVBoxLayout(cell);
+            l->setContentsMargins(8, 5, 8, 5);
+            auto* name = new QLabel(pgn::diagnostics::checkGroupName(g));
+            name->setStyleSheet("color:#8fb9bd;font-size:11px;");
+            auto* value = new QLabel;
+            value->setObjectName("pgn-doctor-strip-value-" + groupKey(g));
+            l->addWidget(name);
+            l->addWidget(value);
+            stripValues.insert(g, value);
+            strip->addWidget(cell, 1);
+        }
+        box->addLayout(strip);
+
+        auto* columns = new QGridLayout;
+        columns->setSpacing(12);
+        for (int i = 0; i < groups.size(); ++i) {
+            const auto g = groups[i];
+            auto* frame = new QFrame;
+            frame->setProperty("pgnDoctorGroup", true);
+            frame->setObjectName("pgn-doctor-group-" + groupKey(g));
+            auto* l = new QVBoxLayout(frame);
+            l->setContentsMargins(10, 6, 10, 8);
+            auto* head = new QToolButton;
+            head->setObjectName("pgn-doctor-group-head-" + groupKey(g));
+            head->setCheckable(true);
+            head->setToolButtonStyle(Qt::ToolButtonTextOnly);
+            auto* body = new QWidget;
+            body->setObjectName("pgn-doctor-group-body-" + groupKey(g));
+            auto* rows = new QVBoxLayout(body);
+            rows->setContentsMargins(0, 0, 0, 0);
+            rows->setSpacing(6);
+            l->addWidget(head);
+            l->addWidget(body);
+            connect(head, &QToolButton::toggled, body, [this, g, body](bool open) {
+                body->setVisible(open);
+                if (!painting) chosen.insert(g, open);
+            });
+            heads.insert(g, head);
+            bodies.insert(g, body);
+            columns->addWidget(frame, i / 2, i % 2, Qt::AlignTop);
+        }
+        box->addLayout(columns);
+        box->addStretch();
+        present({}, {}, 0);
+    }
+
+    void refresh() { present(checks, lastRole, lastCheckedAt); }
+
+    void present(const QList<Check>& list, const QString& role, qint64 checkedAt)
+    {
+        checks = list;
+        lastRole = role;
+        lastCheckedAt = checkedAt;
+        const auto n = countChecks(list);
+        const auto h = doctorHeadline(list);
+        const QHash<QString, QString> tones{{"green", "#69efc5"}, {"amber", "#ffad4a"}, {"red", "#ff6474"}, {"grey", "#c0c0c0"}};
+        caption->setText(h.caption.toUpper());
+        caption->setStyleSheet("color:" + tones.value(h.tone) + ";");
+        title->setText(h.title);
+        sentence->setText(h.sentence);
+        meta->setText(doctorMeta(list, role, checkedAt, QDateTime::currentMSecsSinceEpoch()));
+        ring->set(n, n.problem ? QString::number(n.problem) + " ✕" : QStringLiteral("%1 ✓").arg(n.ok));
+        setProperty("pgn_doctor_tone", h.tone);
+        setProperty("pgn_doctor_title", h.title);
+        setProperty("pgn_doctor_problems", n.problem);
+        primaryAction = h.action;
+        primary->setText(doctorActionLabel(h.action));
+        primary->setVisible(!h.action.isEmpty() && actions.contains(h.action));
+        run->setVisible(bool(runAgain));
+        copy->setVisible(bool(copyReport));
+
+        painting = true;
+        for (auto g : groups) {
+            stripValues[g]->setText(doctorGroupSummary(list, g));
+            auto* body = bodies[g];
+            qDeleteAll(body->findChildren<QFrame*>(QString(), Qt::FindDirectChildrenOnly));
+            int ok = 0, all = 0;
+            bool trouble = false;
+            for (const auto& c : list) {
+                if (c.group != g) continue;
+                ++all;
+                ok += c.state == CheckState::Ok;
+                trouble |= c.state == CheckState::Problem || c.state == CheckState::Watch || c.state == CheckState::Waiting;
+                body->layout()->addWidget(row(c));
+            }
+            heads[g]->setText(QStringLiteral("%1   %2").arg(pgn::diagnostics::checkGroupName(g), doctorGroupSummary(list, g)));
+            // Open where something is not right, unless the reader chose otherwise.
+            const bool open = chosen.contains(g) ? chosen.value(g) : trouble || all == 0;
+            heads[g]->setChecked(open);
+            body->setVisible(open);
+            Q_UNUSED(ok);
+        }
+        painting = false;
+    }
+
+    QMap<QString, std::function<void()>> actions;
+    std::function<void()> runAgain, copyReport;
+    QLabel* notice{};
+
+private:
+    QLabel* label(const char* name)
+    {
+        auto* l = new QLabel;
+        l->setObjectName(name);
+        l->setWordWrap(true);
+        l->setTextFormat(Qt::PlainText);
+        return l;
+    }
+    QPushButton* button(const char* name, const QString& text)
+    {
+        auto* b = new QPushButton(text);
+        b->setObjectName(name);
+        return b;
+    }
+    void act(const QString& id)
+    {
+        const auto it = actions.find(id);
+        if (it != actions.end() && *it) (*it)();
+    }
+
+    QFrame* row(const Check& c)
+    {
+        auto* frame = new QFrame;
+        frame->setObjectName("pgn-doctor-check-" + c.id);
+        frame->setProperty("pgn_state", QString::fromLatin1(pgn::diagnostics::checkStateName(c.state)));
+        auto* line = new QHBoxLayout(frame);
+        line->setContentsMargins(0, 2, 0, 2);
+        auto* symbol = new QLabel(doctorSymbol(c.state));
+        symbol->setFixedWidth(16);
+        symbol->setStyleSheet("color:" + doctorColor(c.state) + ";font-weight:700;");
+        auto* id = new QLabel(c.id);
+        id->setFixedWidth(52);
+        id->setStyleSheet("color:#7d9aa0;font-size:11px;");
+        auto* words = new QVBoxLayout;
+        auto* what = label("");
+        what->setText(c.title);
+        what->setStyleSheet("color:#e8fffb;");
+        auto* evidence = label("");
+        evidence->setObjectName("pgn-doctor-evidence-" + c.id);
+        QString text = doctorText(c.evidence);
+        if (c.state == CheckState::Waiting && !c.dependsOn.isEmpty())
+            text += (text.isEmpty() ? QString{} : QStringLiteral(" ")) +
+                    QStringLiteral("Consequence of %1: fix it first; this line then checks itself again.").arg(c.dependsOn);
+        evidence->setText(text);
+        evidence->setStyleSheet("color:#a8cfd2;font-size:11px;");
+        words->addWidget(what);
+        words->addWidget(evidence);
+        if (!c.action.isEmpty() && actions.contains(c.action)) {
+            auto* actionButton = new QPushButton(doctorActionLabel(c.action));
+            actionButton->setObjectName("pgn-doctor-action-" + c.id);
+            const auto actionId = c.action;
+            connect(actionButton, &QPushButton::clicked, this, [this, actionId] { act(actionId); });
+            auto* buttons = new QHBoxLayout;
+            buttons->addWidget(actionButton);
+            buttons->addStretch();
+            words->addLayout(buttons);
+        }
+        line->addWidget(symbol, 0, Qt::AlignTop);
+        line->addWidget(id, 0, Qt::AlignTop);
+        line->addLayout(words, 1);
+        return frame;
+    }
+
+    QFrame* hero{};
+    Ring* ring{};
+    QLabel *caption{}, *title{}, *sentence{}, *meta{};
+    QPushButton *primary{}, *run{}, *copy{};
+    QString primaryAction;
+    QMap<CheckGroup, QLabel*> stripValues;
+    QMap<CheckGroup, QToolButton*> heads;
+    QMap<CheckGroup, QWidget*> bodies;
+    QMap<CheckGroup, bool> chosen;
+    bool painting = false;
+    QList<Check> checks;
+    QString lastRole;
+    qint64 lastCheckedAt = 0;
+};
+
+} // namespace
+
+QWidget* createDiagnosticDoctorView(QWidget* parent) { return new Doctor(parent); }
+
+void presentDiagnosticChecks(QWidget* view, const QList<pgn::diagnostics::Check>& checks, const QString& role, qint64 checkedAtMs)
+{
+    if (auto* d = dynamic_cast<Doctor*>(view)) d->present(checks, role, checkedAtMs);
+}
+
+void setDiagnosticDoctorActions(QWidget* view, const QMap<QString, std::function<void()>>& actions)
+{
+    if (auto* d = dynamic_cast<Doctor*>(view)) {
+        d->actions = actions;
+        d->refresh();
+    }
+}
+
+void setDiagnosticDoctorNotice(QWidget* view, const QString& text)
+{
+    if (auto* d = dynamic_cast<Doctor*>(view)) {
+        d->notice->setText(text);
+        d->notice->setVisible(!text.isEmpty());
+    }
+}
+
+void setDiagnosticDoctorCallbacks(QWidget* view, std::function<void()> runAgain, std::function<void()> copyReport)
+{
+    if (auto* d = dynamic_cast<Doctor*>(view)) {
+        d->runAgain = std::move(runAgain);
+        d->copyReport = std::move(copyReport);
+        d->refresh();
+    }
+}
+
+} // namespace pgn::ui

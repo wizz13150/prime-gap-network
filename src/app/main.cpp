@@ -69,6 +69,10 @@
 #include "ui/mining_startup_status.h"
 #include "ui/mining_control_binding.h"
 #include "ui/mining_process_diagnostics.h"
+#include "ui/diagnostic_doctor_view.h"
+#include "ui/diagnostic_timeline_view.h"
+#include <QDesktopServices>
+#include <QUrl>
 #include "ui/startup_window.h"
 #include <QSplitter>
 #include <QProcess>
@@ -367,6 +371,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     receipt.insert("mining_control",pgn::ui::diagnosticMiningStartup(inspectCanvas));
     {const auto packet=inspectCanvas->property("pgn_network_ticket_frame").toJsonObject();receipt.insert("mining_cycle_evidence",QJsonObject{{"ticket_id",packet.value("ticket_id")},{"request_id",packet.value("request_id")},{"work_role",packet.value("work_role")},{"audit_service",packet.value("audit_service")}});}
     if(auto* capture=inspectCanvas->window()->findChild<QWidget*>("pgn-test-diagnostics"))receipt.insert("diagnostic_capture",QJsonObject{{"samples",capture->property("pgn_capture_samples").toInt()},{"bytes",capture->property("pgn_capture_bytes").toInt()},{"saved",QJsonValue::fromVariant(capture->property("pgn_capture_saved"))},{"status",capture->property("pgn_capture_status").toString()}});
+    // Step 8 of the diagnostic study: the reset sits alone in the danger zone; and what the Health page says.
+    if(auto* reset=inspectCanvas->window()->findChild<QWidget*>("pgn-diagnostics-reset-horizon"))receipt.insert("reset_in_danger_zone",reset->parentWidget()&&reset->parentWidget()->objectName()=="pgn-diagnostics-danger");
+    if(auto* doctor=inspectCanvas->window()->findChild<QWidget*>("pgn-doctor"))receipt.insert("diagnostic_health",QJsonObject{{"tone",doctor->property("pgn_doctor_tone").toString()},{"title",doctor->property("pgn_doctor_title").toString()},{"problems",doctor->property("pgn_doctor_problems").toInt()}});
     if(auto* summary=inspectCanvas->window()->findChild<QWidget*>("pgn-session-statistics"))receipt.insert("mining_network_summary",summary->property("pgn_network_summary").toJsonObject());
     for(const auto* name:{"pgn_cpu_validation_result","pgn_cpu_validation_result_saved","pgn_cpu_audit_network_status","pgn_worker_stream_state","pgn_worker_stream_pid","pgn_worker_reconnect_count","pgn_network_desired_on","pgn_worker_stream_bytes","pgn_worker_stream_packets","pgn_worker_stream_phase","pgn_worker_stream_notice","pgn_worker_stream_error","pgn_total_expanded","pgn_total_gpu_state","pgn_total_cpu_state","pgn_cpu_inventory_error","pgn_cpu_card_metrics","pgn_cpu_footer_geometry","pgn_gauge_label_rects","pgn_cpu_memory_pages","pgn_cpu_control_devices"})receipt.insert(QString::fromLatin1(name),QJsonValue::fromVariant(inspectCanvas->property(name)));
     if(inspectRuntimeStatus)receipt.insert("pgn_runtime_status",inspectRuntimeStatus->text());
@@ -1520,7 +1527,22 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     {"ticket",select(canvas->property("pgn_network_ticket_frame").toJsonObject(),{"ticket_number","ticket_id","work_role","phase","bits","start","end","positions","positions_total","current","minimum_gap","speed_rate","average_rate","compute_tests_rate","source_age_ns","network_notice"})}};
   };
   auto* diagnostics=pgn::ui::createDiagnosticCaptureView(exporter,diagnosticSample);
-  flightRecorder.attach({&window,canvas,inspectWallet,diagnostics,diagnosticSample,root,lightState,installedGenesis,useLocalCore,lightEnvironment});
+  // Diagnostic study of 9 Dec 2026, step 3: the checks first ("Health"); the recording, export, storage and
+  // reset stay whole in "Advanced tools".
+  auto* diagnosticsPage=new QWidget;diagnosticsPage->setObjectName("pgn-diagnostics-page");
+  auto* diagnosticsSections=new QTabWidget(diagnosticsPage);diagnosticsSections->setObjectName("pgn-diagnostics-sections");
+  auto* doctor=pgn::ui::createDiagnosticDoctorView();auto* timelinePage=pgn::ui::createDiagnosticTimelineView();diagnosticsSections->addTab(doctor,"Health");diagnosticsSections->addTab(timelinePage,"Timeline");diagnosticsSections->addTab(diagnostics,"Advanced tools");
+  {auto* box=new QVBoxLayout(diagnosticsPage);box->setContentsMargins(0,0,0,0);box->addWidget(diagnosticsSections);}
+  // Step 6: only safe actions, each an existing path of Horizon; a button shows only on a measured problem.
+  {QMap<QString,std::function<void()>> doctorActions{
+    {"open_wallet",[major,walletButton,toolsButton]{major->setCurrentIndex(1);walletButton->setChecked(true);toolsButton->show();}},
+    {"analyze_storage",[diagnosticsSections,diagnostics]{diagnosticsSections->setCurrentWidget(diagnostics);if(auto* inspect=diagnostics->findChild<QPushButton*>("pgn-diagnostics-storage-inspect");inspect&&inspect->isEnabled())inspect->click();}},
+    {"open_danger_zone",[diagnosticsSections,diagnostics]{diagnosticsSections->setCurrentWidget(diagnostics);if(auto* reset=diagnostics->findChild<QWidget*>("pgn-diagnostics-reset-horizon"))reset->setFocus();}}};
+#ifdef Q_OS_WIN
+   doctorActions.insert("open_date_time",[]{QDesktopServices::openUrl(QUrl("ms-settings:dateandtime"));});
+#endif
+   pgn::ui::setDiagnosticDoctorActions(doctor,doctorActions);}
+  {pgn::app::HorizonDiagnosticsSources sources{&window,canvas,inspectWallet,diagnostics,diagnosticSample,root,lightState,installedGenesis,useLocalCore,lightEnvironment};sources.doctor=doctor;sources.timeline=timelinePage;flightRecorder.attach(std::move(sources));}
   pgn::ui::setDiagnosticContextProvider(diagnostics,[&startupHistory,&window,inspectWallet,updateState,updateSelection,lightState,goldOnlyTestnet,root]{
    const auto linkHistory=[inspectWallet](const char* property){
     static const QRegularExpression networkError(R"(Core RPC read failed \(([0-9]{1,3})\))");
@@ -1645,14 +1667,23 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // Task 82: "Reset Horizon data". Records the request, then closes and
   // restarts Horizon normally (mining and the node stop first); the reset
   // itself runs at the next start, before anything is launched.
-  if(auto* frame=diagnostics->findChild<QFrame*>("pgn-diagnostics-storage"))if(auto* box=qobject_cast<QVBoxLayout*>(frame->layout())){
+  // Diagnostic study of 9 Dec 2026, step 8 (finding F): the reset no longer sits among the cleanup buttons with the
+  // same look; it has its own block under the storage cleanup, with a red border and a plain warning.
+  if(auto* storage=diagnostics->findChild<QFrame*>("pgn-diagnostics-storage"))if(auto* outer=qobject_cast<QVBoxLayout*>(diagnostics->layout())){
+   auto* frame=new QFrame(diagnostics);frame->setObjectName("pgn-diagnostics-danger");
+   frame->setStyleSheet("QFrame#pgn-diagnostics-danger{background:#1f0a10;border:1px solid #ff6474;border-radius:8px;}");
+   auto* box=new QVBoxLayout(frame);box->setContentsMargins(14,12,14,12);box->setSpacing(10);
+   auto* dangerTitle=new QLabel("Danger zone",frame);dangerTitle->setObjectName("pgn-diagnostics-danger-title");dangerTitle->setStyleSheet("font-size:15px;font-weight:600;color:#ff8a96;");box->addWidget(dangerTitle);
+   auto* dangerText=new QLabel("Reset deletes the local chain, the mining engine and the cache data; the wallet folder is never deleted, and the node downloads the chain again afterwards. It asks for a confirmation first.",frame);
+   dangerText->setObjectName("pgn-diagnostics-danger-text");dangerText->setWordWrap(true);box->addWidget(dangerText);
+   outer->insertWidget(outer->indexOf(storage)+1,frame);
    auto* resetRow=new QHBoxLayout;
    auto* resetButton=new QPushButton("Reset Horizon data",frame);resetButton->setObjectName("pgn-diagnostics-reset-horizon");resetButton->setMinimumHeight(34);
    resetRow->addWidget(resetButton);resetRow->addStretch();
    auto* resetStatus=new QLabel(frame);resetStatus->setObjectName("pgn-diagnostics-reset-status");resetStatus->setTextFormat(Qt::PlainText);resetStatus->setWordWrap(true);
    resetStatus->setText(window.property("pgn_reset_message").toString());resetStatus->setVisible(!resetStatus->text().isEmpty());
-   box->insertLayout(qMax(0,box->indexOf(frame->findChild<QLabel*>("pgn-diagnostics-storage-status"))+1),resetRow);
-   box->insertWidget(qMax(0,box->indexOf(frame->findChild<QLabel*>("pgn-diagnostics-storage-status"))+2),resetStatus);
+   box->addLayout(resetRow);
+   box->addWidget(resetStatus);
    QObject::connect(resetButton,&QPushButton::clicked,frame,[&window,&restart,frame,resetStatus,installedGenesis]{
     QDialog confirm(frame);confirm.setWindowTitle("Reset Horizon data");confirm.setObjectName("pgn-reset-horizon-dialog");
     auto* layout=new QVBoxLayout(&confirm);
@@ -1677,7 +1708,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     QTimer::singleShot(0,&window,[&window]{window.close();});
    });
   }
-  tabs->addTab(diagnostics,"Diagnostics");
+  tabs->addTab(diagnosticsPage,"Diagnostics");
  }
  // Build the shared navigation after every page is present. The temporary
  // testnet recorder has its own page and remains idle until explicitly started.
@@ -1711,7 +1742,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   const QStringList communityActions{"FIRSTOPEN","OUR","RESET","ZONE100","MININGZONE","EXACTINVALID","EXACTVALID"};
   const bool communityAction=section.startsWith("Community-")&&communityActions.contains(section.mid(10));
   const QStringList reservationActions{"Reservations","Reservations-Robert","Reservations-Benxy","Reservations-Wizz"};
-   if(!statisticsAction&&!cpuAction.hasMatch()&&!resizeAction&&!lensAction&&!miningGraphAction&&!recordsAction&&!communityAction&&!reservationActions.contains(section)&&!QStringList{"Social","SocialMiners","Mining","MiningMaximize","MiningOn","MiningOff","MiningExpand","MiningCollapse","MiningStatus","MiningTotalExpand","MiningTotalCollapse","MiningGroupGpuOn","MiningGroupGpuOff","MiningGroupCpuOn","MiningGroupCpuOff","Community","TicketFirst","TicketDomain","TicketActive","CommunityStatus","PublicRegister","NumberLens","NumberLensStatus","Benchmark","BenchmarkMeasure","BenchmarkStatus","Wallet","Audits","AuditsRegistry","Difficulty","Diagnostics","DiagnosticsStart","DiagnosticsStop","DiagnosticsExport","Vanity","VanityCheck","VanityStatus","VanityGenerateCPU","Network","NetworkInspectFirst","Configuration"}.contains(section))return QJsonObject{{"error","Unknown owned QA section"}};
+   if(!statisticsAction&&!cpuAction.hasMatch()&&!resizeAction&&!lensAction&&!miningGraphAction&&!recordsAction&&!communityAction&&!reservationActions.contains(section)&&!QStringList{"Social","SocialMiners","Mining","MiningMaximize","MiningOn","MiningOff","MiningExpand","MiningCollapse","MiningStatus","MiningTotalExpand","MiningTotalCollapse","MiningGroupGpuOn","MiningGroupGpuOff","MiningGroupCpuOn","MiningGroupCpuOff","Community","TicketFirst","TicketDomain","TicketActive","CommunityStatus","PublicRegister","NumberLens","NumberLensStatus","Benchmark","BenchmarkMeasure","BenchmarkStatus","Wallet","Audits","AuditsRegistry","Difficulty","Diagnostics","DiagnosticsStart","DiagnosticsStop","DiagnosticsExport","DiagnosticsHealth","DiagnosticsRun","DiagnosticsCopy","DiagnosticsTimeline","Vanity","VanityCheck","VanityStatus","VanityGenerateCPU","Network","NetworkInspectFirst","Configuration"}.contains(section))return QJsonObject{{"error","Unknown owned QA section"}};
 
   if(resizeAction){window.showNormal();window.resize(resizeMatch.captured(1).toInt(),resizeMatch.captured(2).toInt());}
 
@@ -1807,7 +1838,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(section=="Difficulty")pgn::ui::showWalletNetworkChart(inspectWallet);
    }
    else{major->setCurrentIndex(0);pgn->setChecked(true);toolsButton->show();if(section!="Configuration")engineConfiguration->window()->hide();if(cpuAction.hasMatch()||section.startsWith("MiningTotal")||section.startsWith("MiningGroup")||section=="Mining"||section=="MiningMaximize"||section=="MiningOn"||section=="MiningOff"||section=="MiningExpand"||section=="MiningCollapse"||miningGraphAction||resizeAction||recordsAction)tabs->setCurrentWidget(miningPage);else if(section=="Community"||section=="TicketFirst"||section=="TicketDomain"||section=="TicketActive"||communityAction)tabs->setCurrentWidget(community);else if(section=="NumberLens"||lensAction)tabs->setCurrentWidget(lens);else if(section=="Benchmark"||section=="BenchmarkMeasure")tabs->setCurrentWidget(benchmark);
-   else if(section.startsWith("Diagnostics")){auto* capture=window.findChild<QWidget*>("pgn-test-diagnostics");if(!capture)return QJsonObject{{"error","Testnet diagnostics are unavailable"}};tabs->setCurrentWidget(capture);if(section=="DiagnosticsStart"||section=="DiagnosticsStop"){const auto name=section=="DiagnosticsStart"?"pgn-diagnostics-start":"pgn-diagnostics-stop";if(auto* button=capture->findChild<QPushButton*>(name))button->click();}else if(section=="DiagnosticsExport"){QDir().mkpath(root+"/evidence");pgn::ui::saveDiagnosticCapture(capture,root+"/evidence/diagnostic-"+QString::number(QCoreApplication::applicationPid())+".zip");}}
+   else if(section.startsWith("Diagnostics")){auto* capture=window.findChild<QWidget*>("pgn-test-diagnostics");auto* page=window.findChild<QWidget*>("pgn-diagnostics-page");auto* sections=window.findChild<QTabWidget*>("pgn-diagnostics-sections");if(!capture||!page||!sections)return QJsonObject{{"error","Testnet diagnostics are unavailable"}};tabs->setCurrentWidget(page);if(section=="DiagnosticsTimeline")sections->setCurrentWidget(window.findChild<QWidget*>("pgn-timeline"));else if(section=="DiagnosticsHealth"||section=="DiagnosticsRun"||section=="DiagnosticsCopy"){auto* health=window.findChild<QWidget*>("pgn-doctor");sections->setCurrentWidget(health);const auto name=section=="DiagnosticsRun"?"pgn-doctor-run":section=="DiagnosticsCopy"?"pgn-doctor-copy":"";if(*name)if(auto* button=health->findChild<QPushButton*>(name))button->click();}else sections->setCurrentWidget(capture);if(section=="DiagnosticsStart"||section=="DiagnosticsStop"){const auto name=section=="DiagnosticsStart"?"pgn-diagnostics-start":"pgn-diagnostics-stop";if(auto* button=capture->findChild<QPushButton*>(name))button->click();}else if(section=="DiagnosticsExport"){QDir().mkpath(root+"/evidence");pgn::ui::saveDiagnosticCapture(capture,root+"/evidence/diagnostic-"+QString::number(QCoreApplication::applicationPid())+".zip");}}
    else if(auto* dialog=qobject_cast<QDialog*>(engineConfiguration->parentWidget())){dialog->show();dialog->raise();}}
   if(section=="AuditsRegistry"){auto* toggle=window.findChild<QToolButton*>("pgn-audit-registry-toggle");if(!toggle)return QJsonObject{{"error","Audit registry control is unavailable"}};if(!toggle->isChecked())toggle->click();}
   if(section.startsWith("MiningTotal")||section.startsWith("MiningGroup")){QRectF target;bool click=false;if(section.startsWith("MiningTotal")){target=canvas->property("pgn_total_expand_rectangle").toRectF();click=canvas->property("pgn_total_expanded").toBool()!=(section=="MiningTotalExpand");}else{const QString kind=section.contains("Gpu")?"gpu":"cpu";const QByteArray prefix=("pgn_total_"+kind).toLatin1();target=canvas->property((prefix+"_toggle_rect").constData()).toRectF();const auto state=canvas->property((prefix+"_state").constData()).toString();if(state=="unavailable"||state=="pending"||state.isEmpty())return QJsonObject{{"error","Group control is not ready"}};click=state!=(section.endsWith("On")?"on":"off");if(state=="mixed"&&!section.endsWith("On"))return QJsonObject{{"error","A mixed group starts all devices on its first click; request On before Off"}};}if(target.isEmpty())return QJsonObject{{"error","Total card is not rendered"}};if(click){const auto point=target.center();QMouseEvent press(QEvent::MouseButtonPress,point,canvas->mapToGlobal(point.toPoint()),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QCoreApplication::sendEvent(canvas,&press);QMouseEvent release(QEvent::MouseButtonRelease,point,canvas->mapToGlobal(point.toPoint()),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QCoreApplication::sendEvent(canvas,&release);}}

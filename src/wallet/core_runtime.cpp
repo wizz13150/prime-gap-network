@@ -825,15 +825,21 @@ void CoreRuntime::rpcWire(const QString& method,const QByteArray& params,std::fu
   if(method=="getpeerinfo"&&result.isArray()){
    const auto peers=result.toArray();
    if(peers.size()<=512){
-    qint64 highest=-1;int activeDownloads=0;
+    qint64 highest=-1;int activeDownloads=0,inbound=0;QList<qint64> offsets;
     for(const auto& row:peers){
      const auto peer=row.toObject();
      const auto height=peer.value("pgn_announced_height").toInteger(-1);
      if(height>highest)highest=height;
      if(peer.value("pgn_syncing").toBool()||!peer.value("inflight").toArray().isEmpty())++activeDownloads;
+     // Diagnostic study of 9 Dec 2026, step 7b, without a new call: the listening port (NET-04) and the clock as
+     // the Core's peers see it (SYS-01).
+     inbound+=peer.value("inbound").toBool();
+     if(peer.value("timeoffset").isDouble())offsets.append(peer.value("timeoffset").toInteger());
     }
     event.insert("peers",peers.size());
     event.insert("peers_downloading",activeDownloads);
+    event.insert("peers_inbound",inbound);
+    if(!offsets.isEmpty()){std::sort(offsets.begin(),offsets.end());event.insert("peer_time_offset_s",offsets[offsets.size()/2]);}
     if(highest>=0)event.insert("highest_peer_height",highest);
    }
   }

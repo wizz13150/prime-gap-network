@@ -5,21 +5,28 @@ MAX_INPUT=2*1024*1024
 MAX_SAMPLES=1800
 FORBIDDEN=('cookie','password','secret','private','signature','nonce','counts','answers','report','scopes','best','recent','wif','authorization','seed','token','credential','api_key','apikey')
 
-def clean(value,depth=0):
+# A private or unsupported field is removed, never exported, and counted: one badly named new field no longer
+# makes the whole capture fail (diagnostic study of 9 Dec 2026, finding L). Malformed input is still refused.
+NATIVE_KEY=re.compile(r'(?i)(?<![a-z0-9])prv[0-9a-f]{64}(?![0-9a-f])')
+
+def clean(value,depth=0,removed=None):
+ if removed is None:removed=[0]
  if depth>12:raise ValueError('Diagnostic nesting exceeds its bound')
  if isinstance(value,dict):
   if len(value)>128:raise ValueError('Diagnostic object exceeds its bound')
   result={}
   for key,item in value.items():
-   if not isinstance(key,str)or len(key)>80 or any(word in key.lower()for word in FORBIDDEN):raise ValueError('Private or unsupported diagnostic field refused')
-   result[key]=clean(item,depth+1)
+   if not isinstance(key,str)or len(key)>80 or any(word in key.lower()for word in FORBIDDEN):
+    removed[0]+=1;continue
+   result[key]=clean(item,depth+1,removed)
   return result
  if isinstance(value,list):
   if len(value)>(MAX_SAMPLES if depth==1 else 256):raise ValueError('Diagnostic list exceeds its bound')
-  return[clean(item,depth+1)for item in value]
+  return[clean(item,depth+1,removed)for item in value]
  if isinstance(value,str):
   if len(value)>2048:raise ValueError('Diagnostic text exceeds its bound')
-  if re.search(r'(?i)(?<![a-z0-9])prv[0-9a-f]{64}(?![0-9a-f])',value):raise ValueError('Native private key in diagnostic text refused')
+  if NATIVE_KEY.search(value):
+   removed[0]+=1;value=NATIVE_KEY.sub('<removed>',value)
   value=re.sub(r'(?i)[a-z]:[\\/]Users[\\/][^\\/\s]+',r'<user>',value)
   value=re.sub(r'/(?:home|Users)/[^/\s]+','<user>',value)
   value=re.sub(r'(?i)(?:authorization|cookie|password|secret|private.key)\s*[:=][^\r\n]*','<redacted>',value)
@@ -39,7 +46,9 @@ def export(raw,locations=None):
   context.pop('local_paths',None)
   if locations is not None:
    context['installation']=inspect_installations(locations,context.get('observed_core_pid'))
- safe=clean(value);encoded=json.dumps(safe,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf8')
+ removed=[0];safe=clean(value,0,removed)
+ if removed[0]:safe['removed_fields']=removed[0]
+ encoded=json.dumps(safe,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf8')
  if len(encoded)>MAX_INPUT:raise ValueError('Sanitized diagnostic capture exceeds its bound')
  stream=io.BytesIO()
  with zipfile.ZipFile(stream,'w',zipfile.ZIP_DEFLATED,compresslevel=6)as archive:

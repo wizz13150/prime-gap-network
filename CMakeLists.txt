@@ -534,6 +534,9 @@ add_library(pgn-diagnostics STATIC
     src/diagnostics/miner_inventory.cpp
     src/diagnostics/system_inventory.cpp
     src/diagnostics/summary.cpp
+    src/diagnostics/checks.cpp
+    src/diagnostics/discord_report.cpp
+    src/diagnostics/timeline.cpp
     src/diagnostics/zip_archive.cpp
     src/diagnostics/report.cpp)
 target_include_directories(pgn-diagnostics PUBLIC src)
@@ -552,11 +555,27 @@ add_executable(pgn-gateway-identity-test tests/gateway_identity_test.cpp)
 target_link_libraries(pgn-gateway-identity-test PRIVATE pgn-diagnostics)
 add_test(NAME gateway-identity COMMAND pgn-gateway-identity-test)
 set_tests_properties(gateway-identity PROPERTIES TIMEOUT 30 LABELS "diagnostics;network;no-gpu")
+# Diagnostic study of 9 Dec 2026, step 3: the doctor view, offscreen.
+add_executable(pgn-diagnostic-doctor-view-test tests/diagnostic_doctor_view_test.cpp src/ui/diagnostic_doctor_view.cpp)
+target_include_directories(pgn-diagnostic-doctor-view-test PRIVATE src)
+target_link_libraries(pgn-diagnostic-doctor-view-test PRIVATE pgn-diagnostics Qt6::Widgets)
+add_test(NAME diagnostic-doctor-view COMMAND pgn-diagnostic-doctor-view-test)
+set_tests_properties(diagnostic-doctor-view PROPERTIES TIMEOUT 60 LABELS "diagnostics;no-gpu" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+add_executable(pgn-diagnostic-timeline-view-test tests/diagnostic_timeline_view_test.cpp src/ui/diagnostic_timeline_view.cpp)
+target_include_directories(pgn-diagnostic-timeline-view-test PRIVATE src)
+target_link_libraries(pgn-diagnostic-timeline-view-test PRIVATE pgn-diagnostics Qt6::Widgets)
+add_test(NAME diagnostic-timeline-view COMMAND pgn-diagnostic-timeline-view-test)
+set_tests_properties(diagnostic-timeline-view PROPERTIES TIMEOUT 60 LABELS "diagnostics;no-gpu" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_executable(pgn-diagnostic-capture-test tests/diagnostic_capture_view_test.cpp src/ui/diagnostic_capture_view.cpp)
 target_include_directories(pgn-diagnostic-capture-test PRIVATE src)
-target_link_libraries(pgn-diagnostic-capture-test PRIVATE Qt6::Core Qt6::Widgets Qt6::Concurrent)
+target_link_libraries(pgn-diagnostic-capture-test PRIVATE pgn-diagnostics Qt6::Core Qt6::Widgets Qt6::Concurrent)
 add_test(NAME diagnostic-report COMMAND pgn-diagnostic-capture-test --report-only)
 set_tests_properties(diagnostic-report PROPERTIES TIMEOUT 60 LABELS "diagnostics;no-gpu" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+# Diagnostic study of 9 Dec 2026, step 0: the storage controls had a test that CTest never ran.
+add_test(NAME diagnostic-storage COMMAND pgn-diagnostic-capture-test --storage-controls-only)
+set_tests_properties(diagnostic-storage PROPERTIES TIMEOUT 90 LABELS "diagnostics;no-gpu" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+# The full mode (one argument: an installed application root) and --packaged-startup-probe start the engine host's
+# exporter: from a build folder it answers 'Diagnostic exporter could not start'. They stay manual, on an installation.
 target_include_directories(pgn-peer-bootstrap-test PRIVATE src)
 target_link_libraries(pgn-peer-bootstrap-test PRIVATE Qt6::Core Qt6::Network Qt6::Widgets)
 add_test(NAME peer-bootstrap COMMAND pgn-peer-bootstrap-test)
@@ -828,7 +847,7 @@ add_executable(pgn-canvas-smoke tests/canvas_smoke.cpp)
 target_link_libraries(pgn-canvas-smoke PRIVATE pgn-mining-ui)
 add_test(NAME canvas-smoke COMMAND pgn-canvas-smoke)
 set_tests_properties(canvas-smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-add_executable(PGN-Horizon WIN32 src/app/main.cpp src/mining/native_bridge.cpp src/mining/cpu_controller_client.cpp assets/pgn.qrc)
+add_executable(PGN-Horizon WIN32 src/app/main.cpp src/mining/native_bridge.cpp src/mining/cpu_controller_client.cpp src/ui/diagnostic_doctor_view.cpp src/ui/diagnostic_timeline_view.cpp assets/pgn.qrc)
 # main.cpp is one very large file: GCC needs 2.7 GB for it by default, which a 16 GB PC with a
 # browser open does not always have. Collecting the compiler's memory more often keeps the peak
 # near 1.7 GB; only the compile time changes, never the object code.

@@ -1,6 +1,12 @@
 #pragma once
 
 #include "app/horizon_light_configuration.h"
+#include "diagnostics/checks.h"
+#include "diagnostics/system_inventory.h"
+#include "diagnostics/discord_report.h"
+#include "ui/diagnostic_doctor_view.h"
+#include "diagnostics/timeline.h"
+#include "ui/diagnostic_timeline_view.h"
 #include "diagnostics/clock_watch.h"
 #include "diagnostics/flight_observer.h"
 #include "diagnostics/flight_recorder.h"
@@ -20,6 +26,10 @@
 #include <QPointer>
 #include <QSet>
 #include <QStorageInfo>
+
+#include <algorithm>
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QTimer>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -39,6 +49,8 @@ struct HorizonDiagnosticsSources {
     QString genesis;
     bool fullNode = false;
     QProcessEnvironment lightEnvironment;
+    QWidget* doctor = nullptr;
+    QWidget* timeline = nullptr;  // the Timeline page (step 4)  // the Health page of the Diagnostic tab (study of 9 Dec 2026, step 3)
 };
 
 // Connects the running application to the diagnostics library. Construct it
@@ -101,6 +113,8 @@ public:
         timer->setInterval(int(intervalMs));
         connect(timer, &QTimer::timeout, timer, [this] { tick(); });
         timer->start();
+        if (sources_.timeline) ui::setDiagnosticTimelineRefresh(sources_.timeline, [this] { runTimeline(); });
+        if (sources_.doctor) ui::setDiagnosticDoctorCallbacks(sources_.doctor, [this] { runDoctor(); }, [this] { copyReport(); });
         ui::setDiagnosticReport(sources_.view, [this](const QJsonObject& capture, const QByteArray& archive, const QString& error,
                                                      ui::DiagnosticReportDone done) { report(capture, archive, error, std::move(done)); });
     }
@@ -196,7 +210,17 @@ private:
             probe_->probe(nodes(), sources_.genesis, {}, [this](const QJsonArray& results) {
                 probing_ = false;
                 observer_->nodes(results);
+                lastNodes_ = results;
             });
+        }
+        // The checks run only while someone looks at them (and on "Run all checks again").
+        if (sources_.doctor && sources_.doctor->isVisible() && elapsed >= nextCheck_) {
+            nextCheck_ = elapsed + 15000;
+            runDoctor();
+        }
+        if (sources_.timeline && sources_.timeline->isVisible() && elapsed >= nextTimeline_) {
+            nextTimeline_ = elapsed + 30000;
+            runTimeline();
         }
         if (elapsed >= nextLook_ && !looking_) {
             nextLook_ = elapsed + 60000;
@@ -207,6 +231,8 @@ private:
     struct DiskView {
         qint64 freeBytes = -1;
         QJsonObject miner, update;
+        QJsonArray disks;  // every useful volume once (step 7e)
+        QJsonObject antivirus;  // step 7d, every ten minutes
     };
 
     // Free space, the names and dates in the miner's folder and the last update; off the
@@ -219,7 +245,13 @@ private:
             watcher->deleteLater();
             looking_ = false;
             const auto view = watcher->result();
-            if (view.miner.value("available").toBool()) observer_->minerFolder(view.miner);
+            if (view.freeBytes >= 0) freeBytes_ = view.freeBytes;
+            if (!view.disks.isEmpty()) disks_ = view.disks;
+            if (!view.antivirus.isEmpty()) antivirus_ = view.antivirus;
+            if (view.miner.value("available").toBool()) {
+                observer_->minerFolder(view.miner);
+                lastMinerFailure_ = view.miner.value("last_failure").toObject();
+            }
             if (!view.update.isEmpty()) recorder_->transition("update", view.update);
             int level = 0;
             for (const qint64 limit : {20, 10, 5, 2, 1})
@@ -228,9 +260,26 @@ private:
             diskLevel_ = level;
             recorder_->record("disk_space", {{"free_gb", double(view.freeBytes / 10000000) / 100}});
         });
-        watcher->setFuture(QtConcurrent::run([path = dataRoot_, miner = sources_.minerState, genesis = sources_.genesis] {
+        const bool antivirus = QDateTime::currentMSecsSinceEpoch() >= nextAntivirus_;
+        if (antivirus) nextAntivirus_ = QDateTime::currentMSecsSinceEpoch() + 10 * 60000;
+        watcher->setFuture(QtConcurrent::run([path = dataRoot_, miner = sources_.minerState, genesis = sources_.genesis, antivirus] {
             DiskView view{QStorageInfo(path).bytesAvailable(),
-                          diagnostics::minerListing(miner, QDateTime::currentMSecsSinceEpoch()), {}};
+                          diagnostics::minerListing(miner, QDateTime::currentMSecsSinceEpoch()), {}, {}, {}};
+            if (antivirus) view.antivirus = diagnostics::antivirusDetections(48);
+            // Plan step 7e: each volume Horizon writes to, once, named by what it holds (never by its path).
+            QList<QPair<QString, QString>> volumes;  // root -> labels
+            for (const auto& [label, folder] : QList<QPair<QString, QString>>{{"Horizon data", path},
+                                                                          {"Horizon programs", QCoreApplication::applicationDirPath()},
+                                                                          {"Mining engine", miner}}) {
+                if (folder.isEmpty()) continue;
+                const QStorageInfo volume(folder);
+                if (!volume.isValid() || !volume.isReady()) continue;
+                auto known = std::find_if(volumes.begin(), volumes.end(), [&](const auto& v) { return v.first == volume.rootPath(); });
+                if (known == volumes.end()) volumes.append({volume.rootPath(), label});
+                else known->second += " + " + label;
+            }
+            for (const auto& [root, label] : volumes)
+                view.disks.append(QJsonObject{{"label", label}, {"free_gb", double(QStorageInfo(root).bytesAvailable() / 10000000) / 100}});
             // Routine checks every few minutes are not news; everything else is.
             for (const auto& value : update::componentUpdateDiagnosticHistory(genesis)) {
                 const auto event = value.toObject();
@@ -239,6 +288,97 @@ private:
             }
             return view;
         }));
+    }
+
+    // Plan step 2: the same document as status.json, from what Horizon already holds. No file of the engine
+    // is opened and no network call is added: the sample, the observer, the last test of the nodes, the free
+    // space measured every minute, the last miner failure (names and dates only), the recorder.
+    QJsonObject liveReport(qint64 now) const
+    {
+        auto sample = sources_.sample();
+        sample.insert("live", live());
+        sample.insert("observed_utc", QDateTime::fromMSecsSinceEpoch(now).toUTC().toString(Qt::ISODateWithMs));
+        QJsonObject report{{"schema", "PGN_DIAGNOSTIC_LIVE_V1"},
+                           {"generated", QDateTime::fromMSecsSinceEpoch(now).toUTC().toString(Qt::ISODateWithMs)},
+                           {"role", sources_.fullNode ? "Full Node" : "Light Miner"},
+                           {"sample", sample},
+                           {"context", QJsonObject{{"startup", QJsonArray{QJsonObject{{"stage", 1}, {"observed_utc", startedUtc_}}}},
+                                                   {"core_rpc_history", ui::walletCoreRpcDiagnosticHistory(sources_.wallet)}}},
+                           {"observer", observer_->snapshot(now)},
+                           {"recorder", recorder_->status()}};
+        if (!lastNodes_.isEmpty()) report.insert("nodes", lastNodes_);
+        if (!disks_.isEmpty()) report.insert("disks", disks_);
+        if (!antivirus_.isEmpty()) report.insert("antivirus", antivirus_);
+        else if (freeBytes_ >= 0) report.insert("disks", QJsonArray{QJsonObject{{"label", "Horizon data"}, {"free_gb", double(freeBytes_ / 10000000) / 100}}});
+        if (!lastMinerFailure_.isEmpty()) report.insert("miner", QJsonObject{{"last_failure", lastMinerFailure_}});
+        if (sources_.fullNode) {
+            const auto wallets = ui::walletCoreDiagnosticWallets(sources_.wallet);
+            if (!wallets.isEmpty()) report.insert("wallets", wallets);
+        }
+        return diagnostics::sharedRedactor().object(report);
+    }
+
+    void runDoctor()
+    {
+        if (!recorder_ || !sources_.doctor || checking_) return;
+        checking_ = true;
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        const auto report = liveReport(now);
+        const QString role = sources_.fullNode ? "Full Node" : "Light Miner";
+        auto* watcher = new QFutureWatcher<DoctorRun>(sources_.doctor);
+        connect(watcher, &QFutureWatcher<DoctorRun>::finished, watcher, [this, watcher, role, now] {
+            watcher->deleteLater();
+            checking_ = false;
+            const auto run = watcher->result();
+            discordText_ = run.discord;
+            // Recorded only when the counts change: the timeline shows when a problem appeared and went.
+            const auto n = diagnostics::countChecks(run.checks);
+            recorder_->transition("checks", {{"problem", n.problem}, {"watch", n.watch}, {"ok", n.ok}, {"not_measured", n.notMeasured},
+                                             {"waiting", n.waiting}});
+            ui::presentDiagnosticChecks(sources_.doctor, run.checks, role, now);
+        });
+        // The history is read off the interface thread, a day at most; the text for Discord is made with it.
+        watcher->setFuture(QtConcurrent::run([report, recorder = recorder_] {
+            const auto events = recorder->history(1024 * 1024).events;
+            DoctorRun run;
+            run.checks = diagnostics::runChecks(report, events);
+            run.discord = diagnostics::discordReport(run.checks, report, events);
+            return run;
+        }));
+    }
+
+    // Step 4: the events of the last day, newest first, and the three tracks; read off the interface thread.
+    void runTimeline()
+    {
+        if (!recorder_ || !sources_.timeline || reading_) return;
+        reading_ = true;
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        using Read = QPair<QList<diagnostics::TimelineEntry>, diagnostics::TimelineTracks>;
+        auto* watcher = new QFutureWatcher<Read>(sources_.timeline);
+        connect(watcher, &QFutureWatcher<Read>::finished, watcher, [this, watcher, now] {
+            watcher->deleteLater();
+            reading_ = false;
+            const auto read = watcher->result();
+            ui::presentDiagnosticTimeline(sources_.timeline, read.first, read.second, now);
+        });
+        watcher->setFuture(QtConcurrent::run([recorder = recorder_, now] {
+            const auto events = recorder->history(1024 * 1024).events;
+            return Read{diagnostics::timeline(events), diagnostics::timelineTracks(events, now)};
+        }));
+    }
+
+    // Step 5: the text of the last run, to paste on Discord. Horizon sends nothing itself.
+    void copyReport()
+    {
+        if (!sources_.doctor) return;
+        if (discordText_.isEmpty()) {
+            ui::setDiagnosticDoctorNotice(sources_.doctor, "The checks have not run yet: press Run all checks again, then copy.");
+            return;
+        }
+        QGuiApplication::clipboard()->setText(discordText_);
+        ui::setDiagnosticDoctorNotice(sources_.doctor, QStringLiteral("Copied: %1 characters, one Discord message. Nothing was sent: paste it where you ask for help.")
+                                                           .arg(discordText_.size()));
+        sources_.doctor->setProperty("pgn_doctor_copied", discordText_);
     }
 
     // The manual samples show the mining program too.
@@ -353,8 +493,18 @@ private:
     HorizonDiagnosticsSources sources_;
     diagnostics::NodeProbe* probe_ = nullptr;
     diagnostics::ClockWatch clocks_{intervalMs};
-    qint64 nextProbe_ = 0, nextLook_ = 0;
-    bool probing_ = false, looking_ = false;
+    qint64 nextProbe_ = 0, nextLook_ = 0, nextCheck_ = 0, nextTimeline_ = 0, freeBytes_ = -1;
+    bool probing_ = false, looking_ = false, checking_ = false, reading_ = false;
+    struct DoctorRun {
+        QList<diagnostics::Check> checks;
+        QString discord;
+    };
+    QString discordText_;
+    QJsonArray lastNodes_, disks_;
+    QJsonObject antivirus_;
+    qint64 nextAntivirus_ = 0;
+    QJsonObject lastMinerFailure_;
+    const QString startedUtc_ = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
     int diskLevel_ = 0;
 };
 
