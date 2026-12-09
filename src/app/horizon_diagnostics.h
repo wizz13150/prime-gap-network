@@ -25,6 +25,8 @@
 #include <QPointer>
 #include <QSet>
 #include <QStorageInfo>
+
+#include <algorithm>
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QTimer>
@@ -228,6 +230,7 @@ private:
     struct DiskView {
         qint64 freeBytes = -1;
         QJsonObject miner, update;
+        QJsonArray disks;  // every useful volume once (step 7e)
     };
 
     // Free space, the names and dates in the miner's folder and the last update; off the
@@ -241,6 +244,7 @@ private:
             looking_ = false;
             const auto view = watcher->result();
             if (view.freeBytes >= 0) freeBytes_ = view.freeBytes;
+            if (!view.disks.isEmpty()) disks_ = view.disks;
             if (view.miner.value("available").toBool()) {
                 observer_->minerFolder(view.miner);
                 lastMinerFailure_ = view.miner.value("last_failure").toObject();
@@ -255,7 +259,21 @@ private:
         });
         watcher->setFuture(QtConcurrent::run([path = dataRoot_, miner = sources_.minerState, genesis = sources_.genesis] {
             DiskView view{QStorageInfo(path).bytesAvailable(),
-                          diagnostics::minerListing(miner, QDateTime::currentMSecsSinceEpoch()), {}};
+                          diagnostics::minerListing(miner, QDateTime::currentMSecsSinceEpoch()), {}, {}};
+            // Plan step 7e: each volume Horizon writes to, once, named by what it holds (never by its path).
+            QList<QPair<QString, QString>> volumes;  // root -> labels
+            for (const auto& [label, folder] : QList<QPair<QString, QString>>{{"Horizon data", path},
+                                                                          {"Horizon programs", QCoreApplication::applicationDirPath()},
+                                                                          {"Mining engine", miner}}) {
+                if (folder.isEmpty()) continue;
+                const QStorageInfo volume(folder);
+                if (!volume.isValid() || !volume.isReady()) continue;
+                auto known = std::find_if(volumes.begin(), volumes.end(), [&](const auto& v) { return v.first == volume.rootPath(); });
+                if (known == volumes.end()) volumes.append({volume.rootPath(), label});
+                else known->second += " + " + label;
+            }
+            for (const auto& [root, label] : volumes)
+                view.disks.append(QJsonObject{{"label", label}, {"free_gb", double(QStorageInfo(root).bytesAvailable() / 10000000) / 100}});
             // Routine checks every few minutes are not news; everything else is.
             for (const auto& value : update::componentUpdateDiagnosticHistory(genesis)) {
                 const auto event = value.toObject();
@@ -282,7 +300,8 @@ private:
                            {"observer", observer_->snapshot(now)},
                            {"recorder", recorder_->status()}};
         if (!lastNodes_.isEmpty()) report.insert("nodes", lastNodes_);
-        if (freeBytes_ >= 0) report.insert("disks", QJsonArray{QJsonObject{{"label", "Horizon data"}, {"free_gb", double(freeBytes_ / 10000000) / 100}}});
+        if (!disks_.isEmpty()) report.insert("disks", disks_);
+        else if (freeBytes_ >= 0) report.insert("disks", QJsonArray{QJsonObject{{"label", "Horizon data"}, {"free_gb", double(freeBytes_ / 10000000) / 100}}});
         if (!lastMinerFailure_.isEmpty()) report.insert("miner", QJsonObject{{"last_failure", lastMinerFailure_}});
         return diagnostics::sharedRedactor().object(report);
     }
@@ -469,7 +488,7 @@ private:
         QString discord;
     };
     QString discordText_;
-    QJsonArray lastNodes_;
+    QJsonArray lastNodes_, disks_;
     QJsonObject lastMinerFailure_;
     const QString startedUtc_ = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
     int diskLevel_ = 0;

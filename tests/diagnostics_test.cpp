@@ -1367,6 +1367,14 @@ int main(int argc, char** argv)
     summaries();
     checks();
     discordText();
+    {
+        // Step 7e: several volumes; the line names the fullest by what it holds.
+        auto report = testerReport();
+        report["disks"] = QJsonArray{QJsonObject{{"label", "Horizon data + Horizon programs"}, {"free_gb", 120.0}},
+                                     QJsonObject{{"label", "Mining engine"}, {"free_gb", 3.2}}};
+        const auto disk = checkOf(runChecks(report, {}), "SYS-02");
+        CHECK(disk.state == CheckState::Watch && disk.evidence.startsWith("Lowest free space: 3.2 GB (Mining engine) on 2 disk(s)"));
+    }
     timelineText();
     archives();
     minerFolder();

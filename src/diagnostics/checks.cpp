@@ -122,11 +122,19 @@ private:
             add("SYS-02", Group::System, "Disk space", State::NotMeasured, "No disk was measured.");
         } else {
             double lowest = 1e9;
-            for (const auto& value : disks) lowest = qMin(lowest, value.toObject().value("free_gb").toDouble(1e9));
+            QString fullest;  // what the fullest volume holds ("Mining engine"), never its path
+            for (const auto& value : disks) {
+                const auto free = value.toObject().value("free_gb").toDouble(1e9);
+                if (free < lowest) {
+                    lowest = free;
+                    fullest = value.toObject().value("label").toString();
+                }
+            }
             const auto state = lowest < diskProblemGb ? State::Problem : lowest < diskWatchGb ? State::Watch : State::Ok;
             add("SYS-02", Group::System, "Disk space", state,
-                QStringLiteral("Lowest free space: %1 GB on %2 disk(s); watch under %3 GB, problem under %4 GB.")
-                    .arg(lowest, 0, 'f', 1).arg(disks.size()).arg(diskWatchGb).arg(diskProblemGb),
+                QStringLiteral("Lowest free space: %1 GB%2 on %3 disk(s); watch under %4 GB, problem under %5 GB.")
+                    .arg(lowest, 0, 'f', 1).arg(fullest.isEmpty() || disks.size() < 2 ? QString{} : " (" + fullest + ')')
+                    .arg(disks.size()).arg(diskWatchGb).arg(diskProblemGb),
                 here, "analyze_storage");
         }
 
