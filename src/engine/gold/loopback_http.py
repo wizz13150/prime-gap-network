@@ -235,7 +235,29 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _error(self, status, error, allow=None):
+        self._drain_unread_body()
         self._send_json(status, {"schema": "PGN_LIGHT_ERROR_V1", "error": error}, allow)
+
+    def _drain_unread_body(self):
+        """Read a small declared body that nobody read yet, before answering.
+
+        A refusal sent before the body (unknown route, wrong method, a capability this node lacks, a bad Host)
+        closed the connection with the request bytes still unread: Windows then resets it, and the client saw
+        "connection aborted" (WinError 10053) instead of the refusal. A door's client takes that for a network
+        fault, not for "this node is no door" (9 Dec 2026, test_light_door). Bounded: at most the largest body a
+        route accepts, within the socket timeout already set; anything else is left as it was."""
+        if getattr(self, "_body_consumed", True):
+            return
+        self._body_consumed = True
+        try:
+            lengths = self.headers.get_all("Content-Length", []) if self.headers is not None else []
+            if len(lengths) != 1 or CONTENT_LENGTH.fullmatch(lengths[0]) is None or len(lengths[0]) > 7:
+                return
+            size = int(lengths[0])
+            if 0 < size <= MAX_OPENING_BODY_BYTES:
+                self.rfile.read(size)
+        except Exception:
+            pass
 
     def send_error(self, code, message=None, explain=None):
         self._error(code, "invalid_http_request")
@@ -246,6 +268,7 @@ class _Handler(BaseHTTPRequestHandler):
         return self.client_address[0] == "127.0.0.1" and not getattr(self.server, "public_door", False)
 
     def _route(self):
+        self._body_consumed = False
         target = self.requestline.split()
         if len(target) != 3 or self.headers.defects:
             self._error(HTTPStatus.BAD_REQUEST, "invalid_http_request")
@@ -326,6 +349,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "body_too_large")
             return None
         size = int(size)
+        self._body_consumed = True
         try:
             # For a bounded request, consuming the declared bytes before a
             # rejection keeps Windows from aborting an unread TCP connection.
