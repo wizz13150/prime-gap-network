@@ -28,7 +28,7 @@ from open_gold_audits import OpenGoldAuditOpening
 from gold_chain_rules import rules_for
 from pgn_session import atomic_bytes
 from report_commitment import canonical_bytes, hash_text
-from ticket_intent import CHALLENGE_TAG, _script
+from ticket_intent import _script
 
 
 def error_detail(error):
@@ -851,21 +851,6 @@ class CompactAuditHandoff:
             path.unlink()
         self.status("Gold audit settled in a block")
 
-    def _vote_audit_payment(self, head, payment):
-        """Sign the audit payment approval this miner's node asks for (relay_open_audits adds it to the work
-        reply when this miner's key is one of the plan's actors) and post the vote back. Only an approval
-        challenge is signed; a failed vote is retried at the next round and never stops an audit."""
-        challenge = payment.get("challenge") if type(payment) is dict else None
-        if (type(challenge) is not str or not challenge.startswith(CHALLENGE_TAG + ":")
-                or len(challenge) != len(CHALLENGE_TAG) + 65):
-            return
-        try:
-            self.client.exchange_audit_payment_vote(head, {self.cycle.script: self.cycle.sign(challenge)})
-        except (OSError, RuntimeError, ValueError, KeyError, TypeError):
-            self.status("Audit payment vote will retry")
-            return
-        self.status("Audit payment approved by this miner")
-
     def _mark_open(self, request, mark):
         self._open_marks[request] = mark
         self._open_marks.move_to_end(request)
@@ -891,7 +876,6 @@ class CompactAuditHandoff:
                 self._open_asked.move_to_end(request)
             while len(self._open_asked) > 4096:
                 self._open_asked.popitem(last=False)
-            self._vote_audit_payment(head, work.get("payment"))
             challenger = work.get("challenger")
             for request in work.get("settled", ()):
                 if request in held:

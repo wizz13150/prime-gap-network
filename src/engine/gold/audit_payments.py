@@ -130,16 +130,6 @@ class AuditPayments:
                 logging.warning("This node could not sign the audit payment: %s", error)
         return current
 
-    def challenge_for(self, actor, head_hash):
-        """The approval this node asks of a light miner whose key is one of the plan's actors, at this exact head.
-        On the issuer-free chain the actors are the miners' keys, which no node wallet holds: without the
-        miner's own signature no payment ever gathered its votes (WIZZ, 9 Dec 2026: 0 of 2)."""
-        current = self.round
-        if (current is None or current.staged or current.proposal is None or current.head["head_hash"] != head_hash
-                or actor not in current.actors or actor in current.votes):
-            return None
-        return current.challenge(actor)
-
     def exchange(self, payload):
         """Trade votes with a node at the same head."""
         if (type(payload) is not dict or set(payload) != {"head_hash", "votes"} or not _hash(payload["head_hash"])

@@ -1145,17 +1145,6 @@ class LightWorkClient:
             raise WorkConnectionError("Open audit reply differs from its requested head")
         return result
 
-    def exchange_audit_payment_vote(self, head_hash, votes):
-        """POST /v1/audit-payment-votes to the full node of this miner: this miner's own approval of the audit
-        payment its node computed at that head (issuer-free chains, where the plan's actors are the miners)."""
-        _id(head_hash)
-        endpoint = self._owned_work or self._preferred
-        result = self._exchange_at(endpoint, "POST", "/v1/audit-payment-votes", "PGN_AUDIT_PAYMENT_VOTES_V1",
-                                   dict(head_hash=head_hash, votes=votes))
-        if result.get("head_hash") != head_hash:
-            raise WorkConnectionError("Audit payment reply differs from its requested head")
-        return result
-
     def mirror_early_audit(self, scope, nonce, pledge=None, *, report=None, owner_signature=None, attestation=None,
                            ticket=None, deadline=None):
         payload = dict(chain=scope.chain, anchor=scope.head, request=scope.request,

@@ -727,7 +727,6 @@ class GoldGatewayServer(_PooledTlsServer):
             from audit_payments import AuditPayments
             payments = AuditPayments(self.gateway)
             self.gateway.audit_payment_votes = payments.exchange
-            self.gateway.audit_payments = payments  # relay_open_audits asks the light miner for its vote
             if self.relay is not None:  # plan 81: Gold candidates, receipts and votes travel too
                 from relay_gold import add_gold_kinds
                 add_gold_kinds(self.relay, self.gateway, payments)
