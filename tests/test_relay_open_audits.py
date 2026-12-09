@@ -92,6 +92,7 @@ class FakeCore:
         self.beacon = True
         self.audited = set()
         self.bootstrap = False
+        self.solo = False
         self.drawn = {AUDITOR, OTHER}
         self.ranked = [AUDITOR, OTHER, OUTSIDER]
         self.opening_refusal = None
@@ -116,14 +117,14 @@ class FakeCore:
                 raise CoreRpcError(-25, "The accepted tip changed")
             request = self.ranges[number]
             identity = report(request, number).identity[::-1].hex()
-            out = dict(request_id=request, report_id=identity, owner=OWNER, bootstrap=self.bootstrap,
+            out = dict(request_id=request, report_id=identity, owner=OWNER, bootstrap=self.bootstrap, solo=self.solo,
                        audited=number in self.audited, start=str(START), end=str(END),
                        target_numerator="6", target_denominator="1", entries=3, ranked=[])
             if self.beacon:
                 out.update(beacon=BEACON, seed=open_audit_seed(CHAIN, BEACON, request, identity), window=2,
                            ranked=list(self.ranked))
                 if len(params) > 2:
-                    out["drawn"] = params[2] in self.drawn or (self.bootstrap and params[2] != OWNER)
+                    out["drawn"] = params[2] in self.drawn or (self.bootstrap and (self.solo or params[2] != OWNER))
             return out
         if method == "pgnpreviewearlyaudit":
             if len(params) == 6:
@@ -265,6 +266,14 @@ class RelayOpenAuditsTest(unittest.TestCase):
         self.assertEqual(answer.pieces(), [good])
         self.assertIs(answer.verify(AnswerKind.encode(CHAIN, self.opening, OWNER, self.answers(OWNER))), False,
                       "the miner never answers")
+        self.core.bootstrap = self.core.solo = True
+        self.core.mine()  # a new head: the draw is read again
+        self.assertIs(answer.verify(AnswerKind.encode(CHAIN, self.opening, OWNER, self.answers(OWNER))), True,
+                      "under the solo bootstrap the miner's own answers travel (9 Dec 2026)")
+        self.assertIs(answer.verify(AnswerKind.encode(CHAIN, self.opening, CHALLENGER, self.answers(CHALLENGER))),
+                      False, "the challenger never answers, even solo")
+        self.core.bootstrap = self.core.solo = False
+        self.core.mine()
         wrong = [[c + 1 for c in self.answers(OTHER)[0]["counts"]], self.answers(OTHER)[1]["counts"]]
         dissent = AnswerKind.encode(CHAIN, self.opening, OTHER, self.answers(OTHER, counts=wrong))
         self.assertEqual(answer.verify(dissent), STALE, "a signed dissent is kept aside, no strike")

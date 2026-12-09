@@ -727,8 +727,18 @@ class AnswerKind:
         opening = held[0]
         if item["beacon"] != opening.beacon:
             return STALE  # an answer to another branch's beacon
-        if actor in (opening.report.owner, opening.challenger):
+        if actor == opening.challenger:
             return False
+        if actor == opening.report.owner:
+            # The miner's own answers travel only under the solo bootstrap, as this node's Core draw says.
+            try:
+                solo = service.draw(opening.report.range_number)
+            except CoreRpcError as error:
+                return service._core_verdict(error)
+            if solo is None:
+                return None
+            if solo.get("solo") is not True:
+                return False
         kept = service.answers.get(request, {})
         if actor in kept and kept[actor][1] == bytes(data):
             return True
