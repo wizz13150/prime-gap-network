@@ -1,5 +1,6 @@
 // Number Lens null models: reproducible, calibrated, able to find a real signal, honest about many looks.
 #include "science/null_models.h"
+#include "science/order_nulls.h"
 
 #include <cmath>
 #include <iostream>
@@ -106,6 +107,27 @@ void manyLooks()
     require(near(m[0].adjustedP, 0.02, 1e-12) && near(m[1].adjustedP, 0.04, 1e-12) && std::isnan(m[2].adjustedP),
             "Holm step-down, unmeasurable looks left out");
 }
+
+// Numerical and chain order: the page's formula, and the shuffle null on it.
+void chainOrder()
+{
+    require(orders::spearman({1, 2, 3, 4, 5}) == 1, "same order: rho 1");
+    require(orders::spearman({5, 4, 3, 2, 1}) == -1, "reverse order: rho -1");
+    // Ties keep number-line order: blocks {7, 7, 3} rank as positions 1, 2, 0. d = (0-1, 1-2, 2-0) -> sum d^2 = 6.
+    require(near(orders::spearman({7, 7, 3}), 1 - 6.0 * 6 / (3 * 8), 1e-12), "ties broken by number-line order, as the page does");
+    require(std::isnan(orders::spearman({1, 2})), "fewer than 3 reports: no correlation");
+    require(orders::decimalLess("999", "1000") && !orders::decimalLess("1000", "999") && orders::decimalLess("1001", "1002"), "exact decimal order");
+    std::vector<double> inOrder;
+    for (int i = 0; i < 300; ++i) inOrder.push_back(10 + i / 3);  // three reports per block, in number-line order
+    const auto strong = orders::test(inOrder, 999, 1);
+    require(strong.sigmas > 3 && strong.atFloor, "revealed in number-line order: far from chance");
+    Rng rng(9);
+    std::vector<double> random;
+    for (int i = 0; i < 300; ++i) random.push_back(double(10 + rng.below(100)));
+    const auto quiet = orders::test(random, 999, 2);
+    require(std::abs(quiet.sigmas) < 3, "blocks at random: within chance, sigmas " + std::to_string(quiet.sigmas));
+    require(std::isnan(orders::test({1, 2}).sigmas), "too few reports: no sigma");
+}
 }  // namespace
 
 int main()
@@ -117,6 +139,7 @@ int main()
         calibrated();
         findsSignal();
         manyLooks();
+        chainOrder();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << "\n";
         return 1;
