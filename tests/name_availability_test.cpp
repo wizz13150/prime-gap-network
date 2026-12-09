@@ -247,9 +247,9 @@ void beforeSending(const QString& folder)
          own.contains(social::activityProfileId(identity.subject)), "the check is told which rows are this miner's own");
 
     asked = 0;
-    need(run("unknown", NameAvailability::Unknown, asked, taken, detail, own) == 0 && asked == 1 && taken.isEmpty() &&
-         confirmed() == "Wizz_31" && detail.startsWith(social::publicNameUncheckedReason) && detail.contains("node not ready"),
-         "without a check nothing is sent, and the agreement waits for the next try");
+    need(run("unknown", NameAvailability::Unknown, asked, taken, detail, own) == 1 && asked == 1 && taken.isEmpty() &&
+         confirmed() == "Wizz_31",
+         "an unreadable ranking does not block the name: it is sent, as before the check existed");
 
     asked = 0;
     detail.clear();

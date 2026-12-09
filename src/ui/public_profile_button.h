@@ -58,17 +58,11 @@ public:
                           : QStringLiteral("PROFILE · %1").arg(name));
         setAccessibleName(pending ? QStringLiteral("Public profile, %1, not published").arg(name)
                                   : QStringLiteral("Public profile, %1").arg(label_));
-        refreshToolTip();
+        setToolTip(pending ? QStringLiteral("\"%1\" is saved on this device only. Open the profile and press Save to publish it.").arg(name)
+                           : QStringLiteral("Choose the public name credited with your discoveries. A pseudonym is welcome."));
         updateGeometry();
         update();
     }
-    // Horizon found the name on another miner just before sending it: nothing was published.
-    void setNameTaken(bool taken) {
-        if (taken == taken_) return;
-        taken_ = taken;
-        refreshToolTip();
-    }
-    bool nameTaken() const { return taken_; }
     bool namePending() const { return pending_; }
 
     QSize sizeHint() const override {
@@ -133,12 +127,7 @@ private:
     QString label_, name_;
     QString initials_;
     QColor avatar_;
-    bool chosen_{}, pending_{}, taken_{};
-    void refreshToolTip() {
-        setToolTip(taken_ ? QStringLiteral("\"%1\" is already used by another miner. Open the profile and choose another name.").arg(name_)
-                   : pending_ ? QStringLiteral("\"%1\" is saved on this device only. Open the profile and press Save to publish it.").arg(name_)
-                              : QStringLiteral("Choose the public name credited with your discoveries. A pseudonym is welcome."));
-    }
+    bool chosen_{}, pending_{};
 };
 
 // The profile window has a fixed width, so every field knows its size before the window opens:
@@ -703,8 +692,6 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
             state->setText(QStringLiteral("\"%1\" is already used by another miner · not published. Choose another name.").arg(name));
             state->setStyleSheet("color:#ffbd69");
         }
-        button->setNameTaken(taken);
-        button->setProperty("pgn_public_name_taken",taken);
         button->setProperty("pgn_public_name",name);
         button->setProperty("pgn_public_name_network_confirmed",false);
     };

@@ -165,14 +165,11 @@ inline NameLinkServices guardNameSubmission(NameLinkServices services, NameAvail
         QSet<QString> own{packet.statement["operator_id"].toString(), activityProfileId(intent.socialScript)};
         if (!intent.nativeScript.isEmpty()) own.insert(activityProfileId(intent.nativeScript));
         check(name, own, [submit, taken, intent, source, done, name](NameVerdict verdict) {
-            if (verdict.state == NameAvailability::Free) { submit(intent, source, done); return; }
-            if (verdict.state == NameAvailability::Taken) {
-                if (taken) taken(name);
-                done({}, QString::fromLatin1(publicNameTakenReason));
-                return;
-            }
-            done({}, verdict.detail.isEmpty() ? QString::fromLatin1(publicNameUncheckedReason)
-                                              : QString::fromLatin1(publicNameUncheckedReason) + QStringLiteral(" (") + verdict.detail.left(200) + QStringLiteral(")"));
+            // The check is a courtesy: only a name known to be taken is held back. An unreadable ranking
+            // (node syncing, service absent) publishes as before this check existed, never blocks it.
+            if (verdict.state != NameAvailability::Taken) { submit(intent, source, done); return; }
+            if (taken) taken(name);
+            done({}, QString::fromLatin1(publicNameTakenReason));
         });
     };
     return services;

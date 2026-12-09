@@ -560,6 +560,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    pgn::ui::FirstRunContext context;
    context.findings=pgn::app::inspectFirstRunData(pgn::wallet::legacyCoreDataDirectory(installedGenesis),testnetMode);
    context.defaultCorpusFolder=pgn::app::defaultExtraCorpusDirectory();
+   // The same rule as readStartupRole below: no Light Miner on an issuer-free chain yet.
+   if(goldOnlyTestnet&&pgn::app::issuerFreeGenesis(installedGenesis))
+    context.lightMinerUnavailable=QString::fromLatin1(pgn::app::issuerFreeLightUnavailable);
    context.validateCorpusFolder=[](const QString& folder){return pgn::app::validateExtraCorpusDirectory(folder);};
    context.validateCoreFolder=[testnetMode,bundleRoot](const QString& folder){return pgn::app::inspectExistingCoreFolder(folder,testnetMode,bundleRoot).error;};
    context.probeHardware=[root](QObject* owner,std::function<void(pgn::ui::FirstRunHardware)> done){

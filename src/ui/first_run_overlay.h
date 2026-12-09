@@ -59,6 +59,9 @@ struct FirstRunContext {
     std::function<QString(const QString&)> validateCoreFolder;    // an empty text accepts the folder
     std::function<QString(QWidget*, const QString&, const QString&)> pickFolder;  // title, start folder
     std::function<void(QObject*, std::function<void(FirstRunHardware)>)> probeHardware;
+    // Not empty when this chain cannot run a Light Miner yet (readStartupRole would start a Full Node
+    // anyway): the Light Miner card is shown, disabled, with this reason, and never chosen.
+    QString lightMinerUnavailable;
     bool animations{true};
 };
 
@@ -685,8 +688,10 @@ protected:
             if (pager_->current() > 0) goTo(pager_->current() - 1);
         } else if ((key == Qt::Key_Left || key == Qt::Key_Right) && !typing && pager_->current() == 0) {
             auto* target = key == Qt::Key_Left ? full_ : light_;
-            target->setChecked(true);
-            target->setFocus();
+            if (target->isEnabled()) {  // a card the chain refuses is never chosen, not even by keyboard
+                target->setChecked(true);
+                target->setFocus();
+            }
         } else {
             QFrame::keyPressEvent(event);
             return;
@@ -853,6 +858,12 @@ private:
         light_->setTexts(QStringLiteral("Mine in a few seconds. Nothing to download: a full node hands you the work."),
                          {QStringLiteral("Wallet created for you"), QStringLiteral("Tiny disk use"),
                           QStringLiteral("Relies on a full node being reachable")});
+        if (!context_.lightMinerUnavailable.isEmpty()) {
+            light_->setTexts(context_.lightMinerUnavailable, {QStringLiteral("Not available on this testnet yet")});
+            light_->setEnabled(false);
+            light_->setToolTip(context_.lightMinerUnavailable);
+            light_->setAccessibleDescription(context_.lightMinerUnavailable);
+        }
         cards->addWidget(light_, 7);
         content->addLayout(cards, 1);
 

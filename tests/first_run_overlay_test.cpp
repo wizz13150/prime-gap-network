@@ -79,9 +79,11 @@ struct Assistant {
     QString nextFolder, folderError;  // what the folder dialog returns, and what validation says
     QStringList asked;
 
-    explicit Assistant(pgn::app::FirstRunFindings findings = {}, QSize size = {1380, 970}, bool probe = false)
+    explicit Assistant(pgn::app::FirstRunFindings findings = {}, QSize size = {1380, 970}, bool probe = false,
+                       QString lightUnavailable = {})
     {
         FirstRunContext context;
+        context.lightMinerUnavailable = lightUnavailable;
         if (findings.home.isEmpty()) findings.home = "C:/Users/you/AppData/Local/PGN";
         context.findings = findings;
         context.defaultCorpusFolder = "C:/Users/you/AppData/Local/PGN/extra-corpus";
@@ -175,6 +177,23 @@ void roles()
     need(a.light->isChecked(), "Right selects Light Miner");
     press(a.light, Qt::Key_Space);
     need(a.light->isChecked(), "a chosen card cannot be unchecked into no choice at all");
+}
+
+// Fable audit A1 (9 Dec 2026): on a chain where readStartupRole starts a Full Node anyway, the Light
+// Miner card says why and cannot be chosen, by mouse or keyboard.
+void issuerFreeChain()
+{
+    const QString why = QString::fromLatin1(pgn::app::issuerFreeLightUnavailable);
+    Assistant a({}, {1380, 970}, false, why);
+    need(!a.light->isEnabled() && a.full->isChecked(), "the Light Miner card is disabled, Full Node chosen");
+    need(a.light->toolTip() == why, "the card says why");
+    a.light->click();
+    need(a.full->isChecked() && !a.light->isChecked(), "a click does not choose it");
+    press(a.card, Qt::Key_Right);
+    need(a.full->isChecked() && !a.light->isChecked(), "the keyboard does not choose it");
+    need(a.card->answers().role == HorizonRole::FullNode, "the answer stays Full Node");
+    Assistant open;
+    need(open.light->isEnabled(), "without a reason the card stays available");
 }
 
 void navigation()
@@ -545,6 +564,7 @@ int main(int argc, char** argv)
     try {
         opening();
         roles();
+        issuerFreeChain();
         navigation();
         names();
         data();
