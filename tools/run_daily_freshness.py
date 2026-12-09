@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 
-CHANNEL='updates/gold-testnet-1042aed3beff69a1/metadata'
+CHANNEL='updates/gold-testnet-27fef3c54116e76f/metadata'
 GIT_ENV=dict(GIT_TERMINAL_PROMPT='0',GCM_INTERACTIVE='never')
 
 

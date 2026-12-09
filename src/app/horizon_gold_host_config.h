@@ -15,7 +15,7 @@
 namespace pgn::app {
 
 inline constexpr auto GoldTestnetGenesis =
-    "1042aed3beff69a19b9aad347c404fb6a3ce7517b69df7f3a7ea67c1369254c5";
+    "27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2";
 
 // Every Gold Full Node accepts and discovers peers. A host that only listens
 // behind its local TLS relay keeps that listener and its configured peers.
@@ -101,8 +101,11 @@ inline QJsonObject readGoldHostConfig(const QString& directory, const QString& g
 // transport is part of the chain there, not an option of serve.json.
 inline bool issuerFreeGenesis(const QString& genesis)
 {
-    return genesis.compare(QStringLiteral("1042aed3beff69a19b9aad347c404fb6a3ce7517b69df7f3a7ea67c1369254c5"),
-                           Qt::CaseInsensitive) == 0;
+    for (const auto* listed : {"1042aed3beff69a19b9aad347c404fb6a3ce7517b69df7f3a7ea67c1369254c5",
+                               "27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2"}) {
+        if (genesis.compare(QLatin1String(listed), Qt::CaseInsensitive) == 0) return true;
+    }
+    return false;
 }
 
 // An issuer-free chain is found like Bitcoin: a node with an empty address book tries the first

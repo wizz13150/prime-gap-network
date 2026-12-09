@@ -32,7 +32,7 @@ void need(bool condition, const std::string& why)
     if (!condition) throw std::runtime_error(why);
 }
 
-const QString genesis = QStringLiteral("1042aed3beff69a19b9aad347c404fb6a3ce7517b69df7f3a7ea67c1369254c5");
+const QString genesis = QStringLiteral("27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2");
 const QString otherGenesis(64, 'e');
 
 void touch(const QString& path)
@@ -106,7 +106,7 @@ void newInstallation()
         need(!firstRunDone(*settings), "deciding writes nothing");
     }
     // Empty folders created by an installer or an earlier glance are not a use.
-    for (const auto* folder : {"chain", "wallet", "wallet/1042aed3beff69a1"}) QDir(horizonHome()).mkpath(QString::fromLatin1(folder));
+    for (const auto* folder : {"chain", "wallet", "wallet/27fef3c54116e76f"}) QDir(horizonHome()).mkpath(QString::fromLatin1(folder));
     for (const auto* folder : {"node/testnet", "engine", "updates/installation/cohorts", "cache"})
         QDir(horizonStateRoot()).mkpath(QString::fromLatin1(folder));
     touch(horizonStateRoot() + "/updates/installation/current.json");

@@ -86,4 +86,52 @@ inline std::optional<uint64_t> DecodeGoldSelfClosedCount(const uint256& work)
     return closed;
 }
 
+// Frontier rule (GoldChainRules::self_reach > 0): what a branch needs to bound a claim in O(1).
+struct GoldSelfFrontier {
+    uint64_t closed{0};          // ranges the Golds of the branch have closed
+    std::optional<uint64_t> top; // the highest of them; none before the first Gold
+    bool operator==(const GoldSelfFrontier&) const = default;
+};
+
+// True when `range` is free and at most `reach` above the highest range a Gold closed (before the
+// first Gold: among the first `reach` ranges). A range at or below the top stays admitted for ever,
+// so a Gold never invalidates the ticket another miner is computing. The caller passes whether
+// `range` is closed (one lookup).
+inline bool GoldRangeInReach(uint64_t first, uint64_t range, uint32_t reach, const GoldSelfFrontier& frontier,
+    bool range_closed)
+{
+    if (!reach || range < first || range_closed) return false;
+    if (!frontier.top) return range - first < reach;
+    return range <= *frontier.top || range - *frontier.top <= reach;
+}
+
+// Where the ranges a node draws from begin: half a window below the top, so that the ranges searched
+// without a Gold long ago leave the list and the free ranges above the top always enter it.
+inline uint64_t GoldSelfDrawStart(uint64_t first, uint32_t width, const GoldSelfFrontier& frontier)
+{
+    const uint64_t below = width / 2;
+    if (!frontier.top || *frontier.top < first || *frontier.top - first < below) return first;
+    return *frontier.top - below + 1;
+}
+
+// The same fact as the closed count, one version later: the count and the top (stored plus one, zero: none).
+inline uint256 EncodeGoldSelfFrontier(const GoldSelfFrontier& frontier)
+{
+    std::array<unsigned char, 32> bytes{};
+    bytes[0] = 2;
+    WriteLE64(bytes.data() + 1, frontier.closed);
+    WriteLE64(bytes.data() + 9, frontier.top ? *frontier.top + 1 : 0);
+    return uint256{bytes};
+}
+
+inline std::optional<GoldSelfFrontier> DecodeGoldSelfFrontier(const uint256& work)
+{
+    if (work.begin()[0] != 2) return {};
+    const uint64_t above = ReadLE64(work.begin() + 9);
+    GoldSelfFrontier frontier{ReadLE64(work.begin() + 1), above ? std::optional<uint64_t>{above - 1} : std::nullopt};
+    // A top needs a closed range, a closed range has a top, and the top is never the last number.
+    if (bool(frontier.closed) != bool(frontier.top) || EncodeGoldSelfFrontier(frontier) != work) return {};
+    return frontier;
+}
+
 } // namespace pgn::core::compact_gold_audit

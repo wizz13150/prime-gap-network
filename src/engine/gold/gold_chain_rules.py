@@ -48,6 +48,12 @@ class GoldChainRules:
     self_window: int = 0
     audits: str = GENESIS_ISSUERS
     draw: GoldAuditDrawRules = GoldAuditDrawRules()
+    # Core self_reach. 0: a range is among the self_window lowest free ranges. > 0: any free range at
+    # most self_reach above the highest range a Gold closed (the window follows the highest Gold).
+    self_reach: int = 0
+    # Core ledger_audit_pay. False: the audit pay is signed by the actors of the genesis ticket plan.
+    # True: Core computes it alone from the audits the Gold blocks carry; no node signs or votes.
+    ledger_audit_pay: bool = False
 
     @property
     def self_reservation(self):
@@ -62,6 +68,10 @@ class GoldChainRules:
 GENESIS_ISSUER_RULES = GoldChainRules()
 SELF_RESERVATION_WINDOW = 400
 SELF_RESERVATION_RULES = GoldChainRules(SELF_RESERVATION, SELF_RESERVATION_WINDOW, DRAWN_RECENT_WORK, OPEN_AUDIT_DRAW)
+SELF_RESERVATION_REACH = 65536
+# The issuer-free rules without their two stops (Core FrontierGoldRules).
+FRONTIER_RULES = GoldChainRules(SELF_RESERVATION, SELF_RESERVATION_WINDOW, DRAWN_RECENT_WORK, OPEN_AUDIT_DRAW,
+                                SELF_RESERVATION_REACH, True)
 
 # Same order and values as GoldChainRuleTable in Core.
 RULE_TABLE = (
@@ -75,6 +85,8 @@ RULE_TABLE = (
     ("7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b", GENESIS_ISSUER_RULES),
     # Gold Testnet 2026-12-08 "sans emetteur" (Beta 71): the first issuer-free chain.
     ("1042aed3beff69a19b9aad347c404fb6a3ce7517b69df7f3a7ea67c1369254c5", SELF_RESERVATION_RULES),
+    # Gold Testnet 2026-12-10 "audits payes": the window follows the highest Gold, Core pays the audits alone.
+    ("27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2", FRONTIER_RULES),
 )
 
 

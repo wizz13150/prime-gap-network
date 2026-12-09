@@ -92,6 +92,30 @@ RPCMethod getpgngoldticketplan()
                 result.pushKV("ticket_rule","self_reservation");
                 result.pushKV("self_window",uint64_t(rules.self_window));
                 result.pushKV("self_reservation_identity",GoldSelfReservationIdentity(chain).GetHex());
+                if (rules.self_reach) {
+                    // Frontier rule: a claim is valid on any free range at most self_reach above the highest
+                    // Gold. The list is what a node draws from: self_window free ranges, in order, from half
+                    // a window below the highest Gold, so the free ranges above it are always in the list.
+                    const auto frontier=GoldSelfFrontierAt(view,chain,tip);
+                    if (!frontier) throw JSONRPCError(RPC_MISC_ERROR,"Gold self-reservation frontier is unavailable");
+                    result.pushKV("self_reach",uint64_t(rules.self_reach));
+                    result.pushKV("self_closed_count",frontier->closed);
+                    if (frontier->top) result.pushKV("self_top",std::to_string(*frontier->top));
+                    if (wants_window) {
+                        UniValue window{UniValue::VARR};
+                        uint64_t free_ranges{0};
+                        for (auto range=GoldSelfDrawStart(plan->first_range,rules.self_window,*frontier);
+                             free_ranges<rules.self_window && range<std::numeric_limits<uint64_t>::max(); ++range) {
+                            const bool closed=GoldRangeClosedOnBranch(view,chain,range);
+                            if (closed) continue;
+                            if (!GoldRangeInReach(plan->first_range,range,rules.self_reach,*frontier,closed)) break;
+                            ++free_ranges;
+                            if (!after_range || range>*after_range) window.push_back(std::to_string(range));
+                        }
+                        result.pushKV("self_reservation_window",std::move(window));
+                    }
+                    return result;
+                }
                 // C7: the count block validation uses for an O(1) window, when it applies at this tip.
                 if (const auto closed=GoldSelfClosedCountAt(view,chain,tip)) result.pushKV("self_closed_count",*closed);
                 if (wants_window) {

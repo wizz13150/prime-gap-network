@@ -207,7 +207,7 @@ RPCMethod pgnpreviewticketlane()
                 range = lease->epoch ? std::optional{lease->epoch->ordinal} : std::nullopt;
                 if (!range || *range >= range_end || round != 0 ||
                     !compact_gold_audit::GoldSelfWindowAdmits(view, chain, tip, lanes->FirstOrdinaryRange(),
-                        rules.self_window, *range) ||
+                        rules, *range) ||
                     !compact_gold_audit::VerifyGoldSelfReservation(chain, rules, lanes->RequestIdentity(*range), *range,
                         actor, *lease, budget.signature))
                     throw JSONRPCError(RPC_VERIFY_ERROR,"Self reservation rejected");

@@ -4,6 +4,7 @@
 #include <hash.h>
 #include <logging.h>
 #include <pgn/audit_payout_frontier.h>
+#include <pgn/gold_chain_rules.h>
 #include <pgn/native_audit_settlement.h>
 #include <pgn/native_compact_gold_genesis.h>
 #include <pgn/gold_testnet_scope.h>
@@ -24,6 +25,9 @@ inline uint256 Commitment(uint64_t gold_count, const std::vector<CTxOut>& paymen
 
 inline bool UsesCertifiedSettlement(const ChainMonetaryPolicy& policy, const CBlockIndex& parent)
 {
+    // Ledger audit pay: no page is signed. Every node recomputes the pay of a period from the audits
+    // the Gold blocks carry (PrepareNativeAuditSettlement), so it is paid whoever is online.
+    if (GoldChainRulesFor(policy.Chain()).ledger_audit_pay) return false;
     if (UsesGoldTestnet(policy.Chain())) return true;
     static const auto genesis = uint256::FromHex("7c588b74c90e113ed32fcbe2f0ad9407e3b1d90ebe67b421cce2b35c2948e21f");
     return genesis && policy.Chain() == *genesis && parent.nHeight >= 10;

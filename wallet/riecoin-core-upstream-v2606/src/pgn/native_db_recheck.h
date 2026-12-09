@@ -18,7 +18,18 @@
 #include <logging.h>
 #include <undo.h>
 #include <pgn/native_compact_gold_kzg_carrier_preview.h>
+#include <pgn/native_early_gold_accepted_history.h>
 namespace pgn::core {
+// The settlement context of a recheck, with the reader of the audits the Gold blocks carry when the
+// archive knows its block source (it does in a node; a fixture without blocks has none).
+inline NativeAuditSettlementContext NativeRecheckAuditContext(const CCoinsView& view,
+    const NativeRequestHistoryArchive& archive, const NativeBlockScienceBudget& budget)
+{
+    NativeAuditSettlementContext context{archive, budget.policy, budget.schedule, budget.signature};
+    if (const auto* manager = archive.BlockSource())
+        context.add_early_audits = AcceptedEarlyGoldAuditReader(*manager, view, archive);
+    return context;
+}
 inline bool AppendNativeEarlyGoldFacts(FactHistoryStep& step, const CCoinsView& view,
     const CBlock& block, const NativeBlockScienceBudget& budget)
 {
@@ -115,7 +126,7 @@ inline std::optional<NativeRecheckedBlock> PrepareNativeBlockForwardAtParent(
     }
     const auto policy=ReadChainMonetaryPolicy(parent_view,*index.pprev,archive,science_budget.schedule.archive,bootstrap_budget.policy);
     if(!policy.policy){LogError("Native recheck at height %d: monetary policy",index.nHeight);return {};}
-    const NativeAuditSettlementContext audit_context{archive,science_budget.policy,science_budget.schedule,science_budget.signature};
+    const auto audit_context=NativeRecheckAuditContext(parent_view,archive,science_budget);
     if(out.science){
         const auto plan=PrepareNativeScienceMonetaryPlan(parent_view,*index.pprev,block,*out.science,*policy.policy,&audit_context);
         if(!plan){LogError("Native recheck at height %d: Gold monetary transition",index.nHeight);return {};}
@@ -269,7 +280,7 @@ inline VerifyDBResult VerifyNativeDatabase(Chainstate& chainstate,const Consensu
                 // when no spend view is requested or its memory budget is met.
                 if(block.vtx.size()==1&&checked->science){
                     const auto money_policy=ReadChainMonetaryPolicy(metadata,*parent,*archive,science->schedule.archive,bootstrap->policy);
-                    const NativeAuditSettlementContext audit_context{*archive,science->policy,science->schedule,science->signature};
+                    const auto audit_context=NativeRecheckAuditContext(metadata,*archive,*science);
                     const auto plan=money_policy.policy?PrepareNativeScienceMonetaryPlan(metadata,*parent,block,*checked->science,*money_policy.policy,&audit_context):std::nullopt;
                     if(!plan||!VerifyNativeScienceCoinbase(*plan,block,0))return held("native coinbase-only payout mismatch");
                 }

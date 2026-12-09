@@ -107,7 +107,18 @@ static void RuleTable()
     // The Beta 71 testnet is the one issuer-free genesis, with exactly the rules of the 81 branch.
     Need(GoldChainRulesFor(*uint256::FromHex("1042aed3beff69a19b9aad347c404fb6a3ce7517b69df7f3a7ea67c1369254c5")) == SelfReservationGoldRules,
          "The Beta 71 testnet has self reservation and drawn audits");
-    Need(GoldChainRuleTable.size() == 9, "Eight issuer geneses and the Beta 71 testnet");
+    // The 10 December testnet: the same issuer-free rules, the window follows the highest Gold and
+    // the audit pay needs no signature. The Beta 71 testnet keeps its own rules, byte for byte.
+    const auto frontier = GoldChainRulesFor(*uint256::FromHex("27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2"));
+    Need(frontier == FrontierGoldRules && frontier.SelfReservation() && frontier.self_reach == 65536 &&
+         frontier.ledger_audit_pay, "The 10 December testnet has the frontier rules");
+    Need(frontier.tickets == SelfReservationGoldRules.tickets && frontier.self_window == SelfReservationGoldRules.self_window &&
+         frontier.audits == SelfReservationGoldRules.audits && frontier.draw == SelfReservationGoldRules.draw,
+         "The frontier rules change nothing else");
+    Need(!SelfReservationGoldRules.self_reach && !SelfReservationGoldRules.ledger_audit_pay &&
+         !GenesisIssuerGoldRules.self_reach && !GenesisIssuerGoldRules.ledger_audit_pay,
+         "Every chain that already ran keeps its window and its audit pay");
+    Need(GoldChainRuleTable.size() == 10, "Eight issuer geneses, the Beta 71 testnet and the 10 December testnet");
     Need(GoldChainRulesFor(Fixture{}.chain) == GenesisIssuerGoldRules, "An unknown genesis keeps the issuer rules");
     Need(GoldChainRulesFor(uint256{}) == GenesisIssuerGoldRules, "A null chain keeps the issuer rules");
     Need(SelfReservationGoldRules.SelfReservation() && SelfReservationGoldRules.self_window == 400,
@@ -211,6 +222,132 @@ static void Window()
     Need(GoldRangeInSelfWindow(0, 399, GoldSelfReservationWindow, [](uint64_t) { return false; }) &&
          !GoldRangeInSelfWindow(0, 400, GoldSelfReservationWindow, [](uint64_t) { return false; }),
          "Chain window is the 400 lowest free ranges");
+}
+
+// A miner alone on a chain where one range in four holds a Gold. It searches the lowest range it has
+// not searched among those `listed` gives, as the engine does. Returns the Golds found before no
+// listed range is left to search (the chain has stopped), or `goal`.
+template <typename Listed>
+static uint64_t MineAlone(uint64_t goal, Listed listed)
+{
+    std::set<uint64_t> closed, searched;
+    while (closed.size() < goal) {
+        std::optional<uint64_t> next;
+        for (const auto range : listed(closed)) {
+            if (!searched.contains(range)) {
+                next = range;
+                break;
+            }
+        }
+        if (!next) break;
+        searched.insert(*next);
+        if (*next % 4 == 3) closed.insert(*next);
+    }
+    return closed.size();
+}
+
+static void Frontier()
+{
+    const uint32_t reach = 8;
+    const GoldSelfFrontier none{};
+    // Before the first Gold: the first `reach` ranges.
+    Need(GoldRangeInReach(10, 10, reach, none, false) && GoldRangeInReach(10, 17, reach, none, false),
+         "Before the first Gold the first ranges are open");
+    Need(!GoldRangeInReach(10, 18, reach, none, false), "Before the first Gold the reach starts at the first range");
+    Need(!GoldRangeInReach(10, 9, reach, none, false), "Below the first range");
+    Need(!GoldRangeInReach(10, 12, reach, none, true), "A closed range is never admitted");
+    Need(!GoldRangeInReach(10, 12, 0, none, false), "No reach, no frontier rule");
+    // After a Gold on range 30: any free range up to 38, however old.
+    const GoldSelfFrontier top30{5, 30};
+    Need(GoldRangeInReach(10, 38, reach, top30, false) && !GoldRangeInReach(10, 39, reach, top30, false),
+         "The reach is counted from the highest Gold");
+    Need(GoldRangeInReach(10, 10, reach, top30, false) && GoldRangeInReach(10, 29, reach, top30, false),
+         "A free range below the highest Gold stays admitted");
+    Need(!GoldRangeInReach(10, 30, reach, top30, true), "The highest Gold's own range is closed");
+    // A higher Gold never takes a range away: the ticket another miner is computing stays valid.
+    const GoldSelfFrontier top31{6, 31}, top38{6, 38};
+    for (uint64_t range = 10; range <= 38; ++range) {
+        if (!GoldRangeInReach(10, range, reach, top30, false)) continue;
+        Need(GoldRangeInReach(10, range, reach, top31, false) && GoldRangeInReach(10, range, reach, top38, false),
+             "A Gold never invalidates another ticket");
+    }
+    const auto last = std::numeric_limits<uint64_t>::max();
+    Need(GoldRangeInReach(0, last, reach, GoldSelfFrontier{1, last - 3}, false) &&
+         !GoldRangeInReach(0, last, reach, GoldSelfFrontier{1, last - 9}, false), "No overflow at the end of the numbers");
+
+    // Every claim the lowest-free window admits is admitted with the same width as reach: no ticket
+    // valid under the Beta 71 rule is lost. Checked on closed sets a chain can reach (each Gold inside
+    // the lowest-free window of its time).
+    std::set<uint64_t> closed;
+    GoldSelfFrontier state;
+    const auto is_closed = [&](uint64_t range) { return closed.contains(range); };
+    uint64_t seed = 12345;
+    for (int gold = 0; gold < 300; ++gold) {
+        std::vector<uint64_t> window;
+        for (uint64_t range = 10; window.size() < 5; ++range) {
+            if (!closed.contains(range)) window.push_back(range);
+        }
+        for (uint64_t range = 10; range <= window.back() + 2; ++range) {
+            Need(!GoldRangeInSelfWindow(10, range, 5, is_closed) || GoldRangeInReach(10, range, 5, state, is_closed(range)),
+                 "The frontier rule admits every range of the lowest-free window");
+        }
+        seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        const auto claimed = window[(seed >> 33) % window.size()];
+        closed.insert(claimed);
+        ++state.closed;
+        if (!state.top || *state.top < claimed) state.top = claimed;
+    }
+
+    // The list a node draws from: `width` free ranges from half a window below the top.
+    Need(GoldSelfDrawStart(10, 400, none) == 10, "The draw starts at the first range before a Gold");
+    Need(GoldSelfDrawStart(10, 400, GoldSelfFrontier{1, 209}) == 10 && GoldSelfDrawStart(10, 400, GoldSelfFrontier{1, 210}) == 11,
+         "The draw starts half a window below the highest Gold");
+    Need(GoldSelfDrawStart(0, 400, GoldSelfFrontier{1, last}) == last - 199, "No overflow at the end of the numbers");
+
+    // The stop of 9 December 2026, and its end. With the lowest-free window a ticket without Gold keeps
+    // its range free for ever: the window fills with searched ranges and no ticket is left.
+    const uint32_t width = 400;
+    const auto lowest_free = [&](const std::set<uint64_t>& done) {
+        std::vector<uint64_t> list;
+        for (uint64_t range = 0; list.size() < width; ++range) {
+            if (!done.contains(range)) list.push_back(range);
+        }
+        return list;
+    };
+    const auto stopped = MineAlone(5000, lowest_free);
+    Need(stopped > 0 && stopped < 5000, "The lowest-free window stops the chain");
+    // With the frontier rule the list always holds the ranges above the highest Gold: the chain goes on,
+    // and every range the miner takes from the list is a claim the chain admits.
+    const auto from_frontier = [&](const std::set<uint64_t>& done) {
+        GoldSelfFrontier now{done.size(), done.empty() ? std::nullopt : std::optional{*done.rbegin()}};
+        std::vector<uint64_t> list;
+        for (auto range = GoldSelfDrawStart(0, width, now); list.size() < width; ++range) {
+            if (done.contains(range)) continue;
+            Need(GoldRangeInReach(0, range, GoldSelfReservationReach, now, false), "A listed range is a valid claim");
+            list.push_back(range);
+        }
+        return list;
+    };
+    Need(MineAlone(5000, from_frontier) == 5000, "The frontier rule never stops the chain");
+
+    // The fact a Gold block records.
+    for (const auto& value : {GoldSelfFrontier{}, GoldSelfFrontier{1, 0}, GoldSelfFrontier{7, 123456789},
+                              GoldSelfFrontier{last, last - 1}}) {
+        Need(DecodeGoldSelfFrontier(EncodeGoldSelfFrontier(value)) == std::optional{value}, "Frontier fact round trip");
+        Need(!EncodeGoldSelfFrontier(value).IsNull(), "A frontier fact is never null");
+        Need(!DecodeGoldSelfClosedCount(EncodeGoldSelfFrontier(value)), "A frontier fact is not a Beta 71 count");
+    }
+    Need(!DecodeGoldSelfFrontier(EncodeGoldSelfClosedCount(7)), "A Beta 71 count is not a frontier fact");
+    auto padded = EncodeGoldSelfFrontier(GoldSelfFrontier{7, 9});
+    padded.begin()[31] = 1;
+    Need(!DecodeGoldSelfFrontier(padded), "A frontier fact has one encoding");
+    std::array<unsigned char, 32> raw{};
+    raw[0] = 2;
+    raw[1] = 3; // three closed ranges and no top
+    Need(!DecodeGoldSelfFrontier(uint256{raw}), "Closed ranges need a top");
+    raw[1] = 0;
+    raw[9] = 5; // a top and no closed range
+    Need(!DecodeGoldSelfFrontier(uint256{raw}), "A top needs a closed range");
 }
 
 static CScript Author(unsigned char tag)
@@ -457,6 +594,7 @@ int main()
         SelfReservation();
         Window();
         CountedWindow();
+        Frontier();
         OpenAudits();
         DrawRules();
         LeaseWire();

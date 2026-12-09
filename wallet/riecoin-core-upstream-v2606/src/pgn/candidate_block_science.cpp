@@ -429,7 +429,24 @@ FactHistoryStep PrepareNativeBlockScienceForward(const CCoinsView& view,const CB
             if (prior) throw std::logic_error("Gold physical range already used");
             forward.forward.changes.push_back({claim,{},FactClaim{candidate.m_source,proposed.GetBlockHash()}});
         }
-        if (GoldChainRulesFor(chain).SelfReservation()) {
+        if (const auto rules = GoldChainRulesFor(chain); rules.SelfReservation() && rules.self_reach) {
+            // Frontier rule: each Gold block records the ranges its branch has closed and the highest
+            // of them, so the next claim is bounded in O(1). Keyed by the block: undo drops the key.
+            const auto frontier = compact_gold_audit::GoldSelfFrontierAt(view, chain, parent);
+            if (!frontier) throw std::logic_error("Gold self-reservation frontier is unreadable");
+            const auto key = compact_gold_audit::GoldSelfClosedCountKey(chain, proposed.GetBlockHash());
+            if (view.GetPgnFact(key)) throw std::logic_error("Duplicate Gold self-reservation frontier");
+            auto next = *frontier;
+            if (!reservation.AuditedGoldOpening()) {
+                if (next.closed == std::numeric_limits<uint64_t>::max() ||
+                    *range == std::numeric_limits<uint64_t>::max())
+                    throw std::logic_error("Gold self-reservation frontier overflow");
+                ++next.closed;
+                if (!next.top || *next.top < *range) next.top = *range;
+            }
+            forward.forward.changes.push_back({key, {}, FactClaim{
+                compact_gold_audit::EncodeGoldSelfFrontier(next), proposed.GetBlockHash()}});
+        } else if (rules.SelfReservation()) {
             // C7: each Gold block of an issuer-free chain records the ranges its branch has closed,
             // so the next claim checks its window in O(1). Without the parent's count (a successor
             // plan, or a parent that recorded none) nothing is written and claims walk the window.

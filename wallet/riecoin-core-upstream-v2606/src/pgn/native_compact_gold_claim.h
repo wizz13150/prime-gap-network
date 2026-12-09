@@ -172,15 +172,39 @@ inline std::optional<uint64_t> GoldSelfClosedCountAt(const CCoinsView& view, con
     return DecodeGoldSelfClosedCount(closed->work);
 }
 
-// The window of an issuer-free claim at `parent`: O(1) with the count (C7), else range by range.
-// Both give the same answer; the count only removes the walk over the closed ranges.
+// Frontier rule: the closed count and the highest closed range of the branch at `parent`. Every Gold
+// block of such a chain records them (candidate_block_science.cpp); a block without Gold records
+// nothing and the walk passes it. Such blocks exist only before the first Gold, and the walk ends at
+// the first fact it meets. No value: the block index or a fact of the branch is broken.
+inline std::optional<GoldSelfFrontier> GoldSelfFrontierAt(const CCoinsView& view, const uint256& chain,
+    const CBlockIndex& parent)
+{
+    for (const auto* index = &parent; index; index = index->pprev) {
+        if (!index->phashBlock) return {};
+        const auto& hash = index->GetBlockHash();
+        if (index->nHeight == 0) return hash == chain ? std::optional{GoldSelfFrontier{}} : std::nullopt;
+        const auto fact = view.GetPgnFact(GoldSelfClosedCountKey(chain, hash));
+        if (!fact) continue;
+        return fact->block == hash ? DecodeGoldSelfFrontier(fact->work) : std::nullopt;
+    }
+    return {};
+}
+
+// The window of an issuer-free claim at `parent`.
+// Frontier rule (rules.self_reach): the range is free and within reach of the highest Gold, in O(1).
+// Otherwise the lowest free ranges: O(1) with the count (C7), else range by range. Both give the same
+// answer; the count only removes the walk over the closed ranges.
 inline bool GoldSelfWindowAdmits(const CCoinsView& view, const uint256& chain, const CBlockIndex& parent,
-    uint64_t first, uint32_t width, uint64_t range)
+    uint64_t first, const GoldChainRules& rules, uint64_t range)
 {
     const auto is_closed = [&](uint64_t value) { return GoldRangeClosedOnBranch(view, chain, value); };
+    if (rules.self_reach) {
+        const auto frontier = GoldSelfFrontierAt(view, chain, parent);
+        return frontier && GoldRangeInReach(first, range, rules.self_reach, *frontier, is_closed(range));
+    }
     if (const auto closed = GoldSelfClosedCountAt(view, chain, parent))
-        return GoldRangeInCountedSelfWindow(first, range, width, *closed, is_closed(range));
-    return GoldRangeInSelfWindow(first, range, width, is_closed);
+        return GoldRangeInCountedSelfWindow(first, range, rules.self_window, *closed, is_closed(range));
+    return GoldRangeInSelfWindow(first, range, rules.self_window, is_closed);
 }
 
 inline bool VerifyGoldClaim(const GoldClaim& claim, const CCoinsView& view, const CBlockIndex& parent,
@@ -192,7 +216,7 @@ inline bool VerifyGoldClaim(const GoldClaim& claim, const CCoinsView& view, cons
         plan.RequestIdentity(claim.range) != claim.request ||
         view.GetPgnFact(GoldPhysicalClaimKey(policy.Chain(),claim.range))) return false;
     if (const auto rules = GoldChainRulesFor(policy.Chain()); rules.SelfReservation() &&
-        !GoldSelfWindowAdmits(view, policy.Chain(), parent, plan.FirstOrdinaryRange(), rules.self_window,
+        !GoldSelfWindowAdmits(view, policy.Chain(), parent, plan.FirstOrdinaryRange(), rules,
                               claim.range)) return false;
     if (!VerifyAssignedGoldClaim(claim,plan,leases,budget)) return false;
     const ReportScope scope{ToHash(policy.Chain()),ToHash(claim.request)};

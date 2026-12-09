@@ -14,6 +14,7 @@ import sys
 from time import monotonic
 
 from audit_payment_coordinator import active_actors, native_proposal, prepare_at_head
+from gold_chain_rules import rules_for
 from light_gateway import CoreObservationError, HeadChanged, InvalidScope, _hash, _validate_signature
 from light_work_client import LightWorkClient
 from native_work_transport import call_work_peer
@@ -100,6 +101,10 @@ class AuditPayments:
                     logging.warning("Audit payment will retry: %s", problem)
 
     def refresh(self):
+        if rules_for(self.gateway.genesis).ledger_audit_pay:
+            # Core computes the audit pay alone from the audits the Gold blocks carry and adds it to the
+            # Gold block it builds: no vote to gather, nothing to stage. A miner alone is paid.
+            return
         head = self.gateway._head()
         if not head["ready"]:
             return

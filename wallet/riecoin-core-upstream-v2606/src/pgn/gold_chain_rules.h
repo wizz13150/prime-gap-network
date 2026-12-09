@@ -54,6 +54,18 @@ struct GoldChainRules {
     uint32_t self_window{0};
     GoldAuditRule audits{GoldAuditRule::GenesisIssuers};
     GoldAuditDrawRules draw{};
+    // Where a self-reserved range may lie.
+    // 0: among the self_window lowest free ranges (chain 1042aed3). A ticket without Gold leaves its range
+    //    free for ever, so that window fills with searched ranges and the chain stops (9 Dec 2026).
+    // > 0: any free range at most self_reach above the highest range a Gold closed on the branch.
+    //    Every claim the first rule admits is admitted here; the ranges above the highest Gold are always new.
+    uint32_t self_reach{0};
+    // Who decides the audit pay of a period.
+    // false: the pay pages are signed by more than 2/3 of the actors of the genesis ticket plan
+    //    (native_certified_audit_settlement.h). On 1042aed3 those actors are two keys nobody holds: nothing is paid.
+    // true: every node recomputes the pay from the audits the Gold blocks carry (native_audit_settlement.h).
+    //    Nobody signs, and a miner alone is paid.
+    bool ledger_audit_pay{false};
 
     constexpr bool SelfReservation() const
     {
@@ -66,6 +78,14 @@ inline constexpr GoldChainRules GenesisIssuerGoldRules{};
 inline constexpr uint32_t GoldSelfReservationWindow{400};
 inline constexpr GoldChainRules SelfReservationGoldRules{
     GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::DrawnRecentWork, OpenGoldAuditDraw};
+// The reach of a self reservation above the highest Gold. A chain stops only if this many ranges in a row
+// hold no Gold: with one Gold every R ranges the odds are exp(-reach/R) per Gold, nil up to R of a few thousand.
+inline constexpr uint32_t GoldSelfReservationReach{65536};
+// The issuer-free rules without their two stops: the range window follows the highest Gold, and the audit
+// pay needs no signature. Tickets, reservations, audits and their draw are those of SelfReservationGoldRules.
+inline constexpr GoldChainRules FrontierGoldRules{
+    GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::DrawnRecentWork, OpenGoldAuditDraw,
+    GoldSelfReservationReach, true};
 
 struct GoldChainRuleEntry {
     std::string_view genesis;
@@ -86,6 +106,8 @@ inline constexpr std::array GoldChainRuleTable{
     GoldChainRuleEntry{"7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b", GenesisIssuerGoldRules},
     // Gold Testnet 2026-12-08 "sans emetteur" (Beta 71): the first issuer-free chain.
     GoldChainRuleEntry{"1042aed3beff69a19b9aad347c404fb6a3ce7517b69df7f3a7ea67c1369254c5", SelfReservationGoldRules},
+    // Gold Testnet 2026-12-10 "audits payes": the issuer-free chain without its two stops (FrontierGoldRules).
+    GoldChainRuleEntry{"27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2", FrontierGoldRules},
 };
 
 inline GoldChainRules GoldChainRulesFor(const uint256& chain)

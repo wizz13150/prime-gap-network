@@ -55,6 +55,18 @@ inline bool AppendAcceptedEarlyGoldAudits(const ChainstateManager& manager, cons
  return true;
 }
 
+// The settlement of a ledger-audit-pay chain reads the audits of its period with this reader.
+// Every place that prepares or rechecks a Gold block's pay passes it: a place without it would
+// recompute another pay and refuse a valid block.
+inline auto AcceptedEarlyGoldAuditReader(const ChainstateManager& manager, const CCoinsView& coins,
+    const NativeRequestHistoryArchive& history)
+{
+    return [&manager, &coins, &history](const CBlockIndex& parent, int32_t first, int32_t last,
+                                        NativeAuditLedger& ledger) {
+        return AppendAcceptedEarlyGoldAudits(manager, coins, history, parent, first, last, ledger);
+    };
+}
+
 inline bool AppendRosetteAuditSources(const CCoinsView& view,const CBlockIndex& tip,
     const NativeRequestHistoryArchive& history,const std::vector<GoldRosetteClaimProof>& claims,
     NativeAuditLedger& ledger)

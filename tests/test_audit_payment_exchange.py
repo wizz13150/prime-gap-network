@@ -65,6 +65,30 @@ class Payments(unittest.TestCase):
 
     # Answering other nodes.
 
+    def test_a_chain_whose_core_pays_alone_gathers_no_vote(self):
+        # 10 December 2026 testnet (ledger_audit_pay): Core computes the pay and adds it to the Gold
+        # block. The node asks Core nothing, signs nothing, asks no peer and stages no payment file.
+        frontier = "27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2"
+        asked = []
+        gateway = self.payments.gateway
+        gateway.genesis = frontier
+        gateway._head = lambda: asked.append("head") or HEAD
+        gateway._call = lambda *call: asked.append(call)
+        self.peer_list.append(lambda payload: asked.append(payload))
+        self.payments.round = None
+        self.payments.refresh()
+        self.assertEqual(asked, [])
+        self.assertIsNone(self.payments.round)
+        self.assertFalse(self.payments.path.exists())
+        # On the Beta 71 chain the same node still opens its round.
+        gateway.genesis = "1042aed3beff69a19b9aad347c404fb6a3ce7517b69df7f3a7ea67c1369254c5"
+        audit_payments_native = audit_payments.native_proposal
+        audit_payments.native_proposal = lambda call, head: None
+        self.addCleanup(setattr, audit_payments, "native_proposal", audit_payments_native)
+        self.payments.refresh()
+        self.assertEqual(asked, ["head"])
+        self.assertTrue(self.payments.round is not None and self.payments.round.staged)
+
     def test_malformed_exchanges_are_refused(self):
         for payload in (None, [], {"head_hash": HEAD["head_hash"]}, {"votes": {}},
                         {"head_hash": "x", "votes": {}}, {"head_hash": HEAD["head_hash"], "votes": []},

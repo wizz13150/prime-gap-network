@@ -855,7 +855,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     set_source_files_properties(src/app/main.cpp PROPERTIES
         COMPILE_OPTIONS "--param=ggc-min-expand=10;--param=ggc-min-heapsize=32768")
 endif()
-set(PGN_GOLD_TESTNET_GENESIS "1042aed3beff69a19b9aad347c404fb6a3ce7517b69df7f3a7ea67c1369254c5"
+set(PGN_GOLD_TESTNET_GENESIS "27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2"
     CACHE STRING "Gold-only testnet genesis supported by this Horizon build")
 string(LENGTH "${PGN_GOLD_TESTNET_GENESIS}" gold_testnet_genesis_length)
 if(NOT gold_testnet_genesis_length EQUAL 64 OR NOT PGN_GOLD_TESTNET_GENESIS MATCHES "^[0-9a-f]+$"

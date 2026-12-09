@@ -22,7 +22,8 @@ import unittest
 sys.dont_write_bytecode = True
 SOURCE = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(SOURCE / "src/engine/gold"), str(SOURCE / "src/engine/runtime_host"), str(SOURCE / "src/protocol")]
-from gold_chain_rules import (GENESIS_ISSUER_RULES, RULE_TABLE, SELF_RESERVATION_RULES, open_audit_seed, rules_for)
+from gold_chain_rules import (FRONTIER_RULES, GENESIS_ISSUER_RULES, RULE_TABLE, SELF_RESERVATION_RULES,
+                              open_audit_seed, rules_for)
 from self_reservations import (HOUR, POOL, SKEW, STALE, SelfReservation, SelfReservations,
                                reservation_challenge, self_reservation_identity)
 
@@ -41,6 +42,7 @@ OLD_GENESES = (
     "7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b",
 )
 BETA71_GENESIS = "1042aed3beff69a19b9aad347c404fb6a3ce7517b69df7f3a7ea67c1369254c5"
+FRONTIER_GENESIS = "27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2"
 NOW = 1_800_000_000
 
 
@@ -81,7 +83,19 @@ class SelfReservationTest(unittest.TestCase):
         return SelfReservations(path, CHAIN, fake_verify, rules=SELF_RESERVATION_RULES, clock=lambda: NOW, rng=rng)
 
     def test_old_geneses_keep_issuer_rules(self):
-        self.assertEqual(tuple(genesis for genesis, _ in RULE_TABLE), OLD_GENESES + (BETA71_GENESIS,))
+        self.assertEqual(tuple(genesis for genesis, _ in RULE_TABLE),
+                         OLD_GENESES + (BETA71_GENESIS, FRONTIER_GENESIS))
+        # The 10 December testnet: the same issuer-free rules; the window follows the highest Gold and
+        # Core pays the audits alone. The Beta 71 testnet keeps its rules.
+        frontier = rules_for(FRONTIER_GENESIS)
+        self.assertEqual(frontier, FRONTIER_RULES)
+        self.assertEqual((frontier.self_reach, frontier.ledger_audit_pay), (65536, True))
+        self.assertEqual((frontier.tickets, frontier.self_window, frontier.audits, frontier.draw),
+                         (SELF_RESERVATION_RULES.tickets, SELF_RESERVATION_RULES.self_window,
+                          SELF_RESERVATION_RULES.audits, SELF_RESERVATION_RULES.draw))
+        self.assertTrue(frontier.self_reservation and frontier.open_audits)
+        self.assertEqual((SELF_RESERVATION_RULES.self_reach, SELF_RESERVATION_RULES.ledger_audit_pay), (0, False))
+        self.assertEqual((GENESIS_ISSUER_RULES.self_reach, GENESIS_ISSUER_RULES.ledger_audit_pay), (0, False))
         # The Beta 71 testnet is the one issuer-free genesis, with exactly the rules of the 81 branch.
         self.assertEqual(rules_for(BETA71_GENESIS), SELF_RESERVATION_RULES)
         self.assertTrue(rules_for(BETA71_GENESIS).open_audits)
