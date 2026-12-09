@@ -334,8 +334,9 @@ int main(int argc,char** argv){
         require(geometry()["merit_source"].toString()=="samples"&&geometry()["merit_values_in_view"].toInt()==133,
                 "Without an archive the difficulty band must show the Core's samples");
         require(geometry()["upper_axis"].toString().contains("difficulty")&&geometry()["lower_axis"].toString().contains("hashrate")
-                &&band("merit_band").bottom()<band("rate_band").top()&&band("merit_band").left()==band("rate_band").left()
-                &&band("merit_band").width()==band("rate_band").width(),"The two bands must be stacked on one time axis");
+                &&band("merit_band")==band("rate_band")&&geometry()["left_axis"].toString().contains("hashrate")
+                &&geometry()["right_axis"].toString().contains("difficulty"),
+                "One plot as before 9 Dec 2026: the rate on the left axis, the difficulty on the right axis");
         require(geometry()["axis_font_px"].toInt()>=12,"Chart text must be at least 12 px");
         for(auto* label:full->findChildren<QLabel*>()){label->ensurePolished();require(QFontInfo(label->font()).pixelSize()>=12,"Chart caption must be at least 12 px");}
         for(auto* button:full->findChildren<QPushButton*>()){button->ensurePolished();require(QFontInfo(button->font()).pixelSize()>=12,"Chart buttons must be at least 12 px");}

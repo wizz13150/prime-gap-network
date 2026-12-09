@@ -174,13 +174,14 @@ NetworkSeriesChart::Layout NetworkSeriesChart::layout() const
 {
     Layout out;
     out.card = QRectF(rect()).adjusted(1, 1, -1, -1);
-    const double left = std::round(out.card.left() + 74.), right = std::round(out.card.right() - 18.);
-    const double top = std::round(out.card.top() + 26.), gap = 24.;
+    // One plot, as before 9 Dec 2026 (Alex): the search rate on the left axis, the difficulty on the right axis.
+    const double left = std::round(out.card.left() + 74.), right = std::round(out.card.right() - 74.);
+    const double top = std::round(out.card.top() + 26.);
     const bool strip = out.card.height() >= 250.;
     const double bottom = std::round(out.card.bottom() - (strip ? 62. : 28.));
-    const double height = std::max(1., std::floor((bottom - top - gap) / 2.));
+    const double height = std::max(1., bottom - top);
     out.merit = QRectF(left, top, std::max(1., right - left), height);
-    out.rate = QRectF(left, top + height + gap, std::max(1., right - left), height);
+    out.rate = out.merit;
     if (strip) out.overview = QRectF(left, out.rate.bottom() + 28., std::max(1., right - left), 26.);
     return out;
 }
@@ -344,13 +345,16 @@ void NetworkSeriesChart::paintBand(QPainter& painter, const QRectF& band, const 
         const double value = (first + tick) * axis.step;
         const double y = mapY(value);
         if (y < band.top() - .1) continue;
+        // Both series share the plot: the rate (left axis) draws the grid, the difficulty (right axis) only its ticks.
         painter.setPen(gridColor());
-        painter.drawLine(QPointF(band.left(), y), QPointF(band.right(), y));
+        if (rateLabels) painter.drawLine(QPointF(band.left(), y), QPointF(band.right(), y));
+        else painter.drawLine(QPointF(band.right(), y), QPointF(band.right() + 4., y));
         if (lastY - y < 17.9) continue; // labels never touch; grid lines stay
-        painter.setPen(textColor());
+        painter.setPen(colour);
         const auto label = !rateLabels ? QString::number(value, 'f', precision)
             : value == 0. ? QString("0") : NetworkRateText(value).remove(" pos/s").remove("≈ ");
-        painter.drawText(QRectF(band.left() - 72., y - 9., 66., 18.), Qt::AlignRight | Qt::AlignVCenter, label);
+        if (rateLabels) painter.drawText(QRectF(band.left() - 72., y - 9., 66., 18.), Qt::AlignRight | Qt::AlignVCenter, label);
+        else painter.drawText(QRectF(band.right() + 8., y - 9., 64., 18.), Qt::AlignLeft | Qt::AlignVCenter, label);
         lastY = y;
     }
 
@@ -429,25 +433,33 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
     const auto rateData = rateColumns(time, pixels, true);
     const auto meritShown = valuesInView(meritData, pixels), rateShown = valuesInView(rateData, pixels);
 
-    // Titles say what each band is and how many real values it is showing.
+    // The title says what each axis shows and how many real values it is showing.
     const QFont text = ChartTextFont(TextPx), strong = ChartTextFont(TextPx, true);
     const QFontMetricsF metrics(text);
-    const auto title = [&](double y, const QColor& colour, const QString& name, const QString& detail) {
+    // One title line: the left axis' series on the left, the right axis' series on the right, each in its colour.
+    {
+        const double y = area.merit.top() - 21.;
+        const bool wide = bands.width() >= 620.;
+        const QString rateName = "◀ Network search rate · positions/s";
+        const QString meritName = "Difficulty · merit target ▶";
+        const QString rateDetail = !wide ? QString{}
+            : QString("  %1 measured%2").arg(QLocale::c().toString(qulonglong(rateShown)),
+                smooth_ ? QString(" · dashed: %1 min average").arg(filterSeconds_ / 60., 0, 'g', 2) : QString{});
+        const QString meritDetail = !wide ? QString{}
+            : blockDifficulty() ? QString("every block · %1 in view  ").arg(QLocale::c().toString(qulonglong(meritShown)))
+                                : QString("%1 Core samples in view  ").arg(QLocale::c().toString(qulonglong(meritShown)));
+        const QFontMetricsF strongMetrics(strong);
+        const QRectF line(area.card.left() + 12., y, area.card.width() - 24., 18.);
         painter.setFont(strong);
-        painter.setPen(colour);
-        painter.drawText(QRectF(bands.left(), y, bands.width(), 18.), Qt::AlignLeft | Qt::AlignVCenter, name);
+        painter.setPen(rateColor());
+        painter.drawText(line, Qt::AlignLeft | Qt::AlignVCenter, rateName);
+        painter.setPen(meritColor());
+        painter.drawText(line, Qt::AlignRight | Qt::AlignVCenter, meritName);
         painter.setFont(text);
         painter.setPen(quietColor());
-        painter.drawText(QRectF(bands.left(), y, bands.width(), 18.), Qt::AlignRight | Qt::AlignVCenter, detail);
-    };
-    title(area.merit.top() - 21., meritColor(), "Difficulty · merit target",
-          bands.width() < 420. ? QString{}
-          : blockDifficulty() ? QString("every block · %1 in view").arg(QLocale::c().toString(qulonglong(meritShown)))
-                              : QString("%1 Core samples in view").arg(QLocale::c().toString(qulonglong(meritShown))));
-    title(area.rate.top() - 21., rateColor(), "Network search rate · positions per second",
-          bands.width() < 420. ? QString{}
-          : QString("%1 measured samples in view%2").arg(QLocale::c().toString(qulonglong(rateShown)),
-                smooth_ ? QString(" · dashed: %1 min average, computed").arg(filterSeconds_ / 60., 0, 'g', 2) : QString{}));
+        painter.drawText(line.adjusted(strongMetrics.horizontalAdvance(rateName), 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, rateDetail);
+        painter.drawText(line.adjusted(0, 0, -strongMetrics.horizontalAdvance(meritName), 0), Qt::AlignRight | Qt::AlignVCenter, meritDetail);
+    }
 
     // One time axis for both bands.
     const auto date = [](double value) { return QDateTime::fromMSecsSinceEpoch(qRound64(value)); };
@@ -597,6 +609,8 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
     geometry.insert("axis_font_px", TextPx);
     geometry.insert("upper_axis", "Target difficulty (merit)");
     geometry.insert("lower_axis", "Reported network hashrate (positions/s)");
+    geometry.insert("left_axis", "Reported network hashrate (positions/s)");
+    geometry.insert("right_axis", "Target difficulty (merit)");
     setProperty("pgn_network_chart_geometry", QJsonArray{geometry});
 
     paintHover(painter, area, time, merit, rate);
