@@ -1374,11 +1374,11 @@ int main(int argc, char** argv)
                                   "<EventData><Data Name='Threat Name'>Trojan:Win32/Wacatac.B!ml</Data><Data Name='Path'>%2</Data>"
                                   "</EventData></Event>").arg(id).arg(path);
         };
-        auto found = defenderDetection(event(1116, "file:_C:\Users\someone\PGN\bundle\light\pgn-light-worker.exe; process:_pid:42"));
+        auto found = defenderDetection(event(1116, "file:_C:\\Users\\someone\\PGN\\bundle\\light\\pgn-light-worker.exe; process:_pid:42"));
         CHECK(found.value("program") == "pgn-light-worker.exe" && found.value("id") == 1116 && found.value("utc") == "2026-12-09T04:12:33Z");
         CHECK(found.value("threat") == "Trojan:Win32/Wacatac.B!ml" && !QJsonDocument(found).toJson().contains("someone"));
-        CHECK(defenderDetection(event(1116, "file:_C:\Games\other.exe")).isEmpty());
-        CHECK(defenderDetection(event(5007, "file:_C:\PGN\pgn-core.exe")).isEmpty());
+        CHECK(defenderDetection(event(1116, "file:_C:\\Games\\other.exe")).isEmpty());
+        CHECK(defenderDetection(event(5007, "file:_C:\\PGN\\pgn-core.exe")).isEmpty());
         auto report = testerReport();
         CHECK(checkOf(runChecks(report, {}), "SYS-04").state == CheckState::NotMeasured);
         report["antivirus"] = QJsonObject{{"read", false}};
