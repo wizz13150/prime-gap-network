@@ -13,6 +13,7 @@
 #include "science/residue_maps_json.h"
 #include "science/merit_series_json.h"
 #include "science/consecutive_gaps_json.h"
+#include "science/gap_spacing_json.h"
 #include "science/rhythms_json.h"
 #include "science/your_gaps_json.h"
 #include "science/delay_nulls_json.h"
@@ -84,7 +85,8 @@ protected:
         else if (event == "refresh-own") readOwnExtremes();
         else if (event == "champions") analyseChampions(message.value("ln_x").toDouble(std::nan("")));
         else if (event == "rhythms-sieve") analyseSieveRhythms();
-        else if (event == "consecutive") analyseConsecutive(message.value("height").toString());  // Start here: only the reports of this computer
+        else if (event == "consecutive") analyseConsecutive(message.value("height").toString());
+        else if (event == "spacing-sieve") analyseSieveSpacing();  // Start here: only the reports of this computer
     }
 
     // Extremes per ticket: read both sources, analyse each on a worker thread.
@@ -195,6 +197,26 @@ protected:
     QHash<QString, QJsonObject> consecutive_;
     QSet<QString> consecutiveBusy_;
 
+    // Spacing of large gaps on the exact sieve: computed once on request (well under a second), then kept.
+    void analyseSieveSpacing() {
+        if (!sieveSpacing_.isEmpty()) {
+            present(sieveSpacing_);
+            return;
+        }
+        if (sieveSpacingBusy_) return;
+        sieveSpacingBusy_ = true;
+        auto* watcher = new QFutureWatcher<QJsonObject>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+            sieveSpacing_ = watcher->result();
+            sieveSpacingBusy_ = false;
+            watcher->deleteLater();
+            present(sieveSpacing_);
+        });
+        watcher->setFuture(QtConcurrent::run([] { return science::spacingSievePacket(); }));
+    }
+    QJsonObject sieveSpacing_;
+    bool sieveSpacingBusy_ = false;
+
     // Distribution matrix: the page sends the table it draws.
     void analyseTableNulls(const QJsonObject& message) {
         auto request = science::tableRequest(message);
@@ -235,8 +257,8 @@ protected:
     }
 
     // Extremes per ticket and, from the same gaps, the Gap length histogram, the Residue maps, Merit over your
-    // tickets and Your gaps at a glance (study of 9 Dec 2026, step 9); from the reports' 100 counts, Rhythms along a
-    // ticket (step 10).
+    // tickets and Your gaps at a glance (study of 9 Dec 2026, step 9), and Spacing of large gaps (step 11); from the
+    // reports' 100 counts, Rhythms along a ticket (step 10).
     void analyseExtremes(const QString& source, science::ExtremeInput input) {
         // The rhythms take a few seconds (a thousand shuffled worlds): their own job, so the others do not wait.
         auto* rhythms = new QFutureWatcher<QJsonObject>(this);
@@ -253,7 +275,7 @@ protected:
             only.error = error;
             return science::rhythmsFor(source, only);
         }));
-        using Packets = std::array<QJsonObject, 5>;
+        using Packets = std::array<QJsonObject, 6>;
         auto* watcher = new QFutureWatcher<Packets>(this);
         connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
             for (const auto& packet : watcher->result()) present(packet);
@@ -261,7 +283,7 @@ protected:
         });
         watcher->setFuture(QtConcurrent::run([source, input = std::move(input)] {
             return Packets{science::extremesFor(source, input), science::lengthsFor(source, input), science::residuesFor(source, input),
-                           science::meritsFor(source, input), science::glanceFor(source, input)};
+                           science::meritsFor(source, input), science::glanceFor(source, input), science::spacingFor(source, input)};
         }));
     }
 

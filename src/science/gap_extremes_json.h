@@ -52,6 +52,8 @@ struct ExtremeInput {
     std::vector<std::vector<double>> positional;
     // For each row of `positional`, how many integers coprime to 30030 each hundredth holds (empty when unknown).
     std::vector<std::vector<double>> positionalWheel;
+    // For each ticket of `tickets`, where its listed gaps sit, as fractions of the ticket, for Spacing of large gaps.
+    std::vector<std::vector<double>> placements;
 };
 
 namespace extremes_detail {
@@ -186,6 +188,11 @@ inline ExtremeInput chainExtremeInput(const PublishedGapSnapshot& snapshot, cons
         input.topMerits.push_back(group.logLower > 0 ? group.gaps.front() / group.logLower : extremes::NaN);
         input.topLowers.push_back(group.topLower);
         input.pairs.insert(input.pairs.end(), group.pairs.begin(), group.pairs.end());
+        std::vector<double> placed;
+        const cpp_int ticketStart = base + index * unit;
+        for (const auto& [lower, length] : group.pairs)
+            placed.push_back(cpp_int(cpp_int(lower.toStdString()) - ticketStart).convert_to<double>() / unit.convert_to<double>());
+        input.placements.push_back(std::move(placed));
         logSum += group.logLower;
     }
     if (!input.tickets.empty()) input.lnX = logSum / double(input.tickets.size());
@@ -246,6 +253,14 @@ inline ExtremeInput ownExtremeInput(const OwnReportScan& scan)
         pairs += int(report.best.size());
         for (const auto& gap : report.best)
             if (decimal(gap.lower)) input.pairs.emplace_back(gap.lower, quint64(gap.gap));
+        {
+            std::vector<double> placed;
+            const cpp_int start(report.start.toStdString()), positions(report.positions.toStdString());
+            for (const auto& gap : report.best)
+                if (decimal(gap.lower) && positions > 0)
+                    placed.push_back(cpp_int(cpp_int(gap.lower.toStdString()) - start).convert_to<double>() / positions.convert_to<double>());
+            input.placements.push_back(std::move(placed));
+        }
         const double logTop = logOf(cpp_int(top->lower.toStdString()));
         logSum += logTop;
         input.topMerits.push_back(logTop > 0 ? double(top->gap) / logTop : extremes::NaN);
