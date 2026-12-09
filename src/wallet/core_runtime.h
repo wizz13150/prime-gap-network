@@ -51,6 +51,9 @@ public:
  // widen the audit signer or general wallet RPC allowlists for this purpose.
  void signSocialEnvelope(const QString& address,const QString& genesis,const QString& signingScript,const QByteArray& canonicalMessage,std::function<void(QJsonValue,QString)>);
  void readSocialIdentity(std::function<void(QJsonObject,QString)>);
+ // The owned address under the label "Horizon Public Name", created once: the native side of the public name of a
+ // node that does not mine. Same checks as the Social identity.
+ void readPublicNameIdentity(std::function<void(QJsonObject,QString)>);
  void verifySocialEnvelope(const QString& genesis,const QString& signingScript,const QByteArray& canonicalMessage,const QString& signature,std::function<void(bool,QString)>);
  // Scoped display-link consent, independent of the audit/message signer.
  void socialDisplayRequest(const QString&,const QJsonArray&,std::function<void(QJsonValue,QString)>);
@@ -106,6 +109,7 @@ public:
  std::function<void()> onStopped;
  std::function<void(const std::optional<ChainObservation>&)> onObservation;
 private:
+ void readLabelIdentity(const QString& label,std::function<void(QJsonObject,QString)>);
  friend struct CoreRuntimeRecoveryTest;
  struct RecoveryStorage {
   QByteArray dataId,runtimeId,blocksId,dataDevice,runtimeDevice,blocksDevice;

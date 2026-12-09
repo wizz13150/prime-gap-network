@@ -921,12 +921,16 @@ void CoreRuntime::signAuditChallenge(const QString& address,const QString& chall
   consume(value,error);
  },true);
 }
-void CoreRuntime::readSocialIdentity(std::function<void(QJsonObject,QString)> consume){
+void CoreRuntime::readSocialIdentity(std::function<void(QJsonObject,QString)> consume){readLabelIdentity(QStringLiteral("Horizon Social"),std::move(consume));}
+// A Full Node that does not mine has no mining address: this owned address, under its own label, carries the
+// native side of its public name (9 Dec 2026: Alex's pseudo was never published on ALEX, which has no GPU).
+void CoreRuntime::readPublicNameIdentity(std::function<void(QJsonObject,QString)> consume){readLabelIdentity(QStringLiteral("Horizon Public Name"),std::move(consume));}
+void CoreRuntime::readLabelIdentity(const QString& label,std::function<void(QJsonObject,QString)> consume){
  const auto owner=epoch();const auto lifecycle=recovery_.generation();const auto binding=walletBinding();const auto genesis=profile_.genesisHash;
  const auto current=[this,owner,lifecycle,binding,genesis]{return owner.matches(epoch())&&lifecycle==recovery_.generation()&&binding==walletBinding()&&genesis==profile_.genesisHash&&connected_&&walletReady_&&!profile_.walletName.isEmpty()&&!stopping_&&!managedUpgradePending_&&recovery_.state()!=CoreRecoveryPolicy::State::Suppressed&&processAlive();};
  if(!current()){consume({},"Verified initialized wallet required for Social identity");return;}
  if(!socialRpcQueue_)socialRpcQueue_=new social::RpcQueue(this);
- const auto queued=socialRpcQueue_->enqueue("identity",[this,current,binding,genesis,consume](social::RpcQueue::Done done){
+ const auto queued=socialRpcQueue_->enqueue("identity/"+label,[this,label,current,binding,genesis,consume](social::RpcQueue::Done done){
   const auto finished=std::make_shared<bool>(false);
   const auto finish=[consume,done,finished](QJsonObject value,QString error){if(*finished)return;*finished=true;consume(value,error);done();};
   if(!current()){finish({},"Social wallet context changed");return;}
@@ -942,11 +946,11 @@ void CoreRuntime::readSocialIdentity(std::function<void(QJsonObject,QString)> co
   // A dedicated service-wallet label makes Social independent of the miner,
   // remote workers and their private keys. Lost creation replies are recovered
   // from the wallet label before another address can be created.
-  rpcWire("getaddressesbylabel",QJsonDocument(QJsonArray{"Horizon Social"}).toJson(QJsonDocument::Compact),[this,current,inspect,finish](CoreRpcResult result,QByteArray){
+  rpcWire("getaddressesbylabel",QJsonDocument(QJsonArray{label}).toJson(QJsonDocument::Compact),[this,label,current,inspect,finish](CoreRpcResult result,QByteArray){
    if(!current()){finish({},"Social wallet context changed");return;}
    if(!result.error.isEmpty()){
     if(!result.applicationError||result.applicationCode!=-11){finish({},result.error);return;}
-    rpc("getnewaddress",{"Horizon Social","bech32"},[current,inspect,finish](QJsonValue value,QString error){if(!current()){finish({},"Social wallet changed during identity creation; retry reads the retained address");return;}if(!error.isEmpty()||!value.isString()){finish({},"Social identity creation could not be confirmed; retry preserves the wallet");return;}inspect(value.toString());},true);
+    rpc("getnewaddress",{label,"bech32"},[current,inspect,finish](QJsonValue value,QString error){if(!current()){finish({},"Social wallet changed during identity creation; retry reads the retained address");return;}if(!error.isEmpty()||!value.isString()){finish({},"Social identity creation could not be confirmed; retry preserves the wallet");return;}inspect(value.toString());},true);
     return;
    }
    if(!result.value.isObject()||result.value.toObject().isEmpty()){finish({},"Social wallet label has no usable address");return;}

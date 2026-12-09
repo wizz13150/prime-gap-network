@@ -115,6 +115,12 @@ public:
   automaticName_.setPublicProfileName(confirmedSocialProfileName(profile));
   automaticName_.ensure(address);
  }
+ // A Full Node that does not mine: its own wallet address carries the public name; no mining activity is linked.
+ void ensureNodeName(const QString& address){
+  const QSettings profile;
+  automaticName_.setPublicProfileName(confirmedSocialProfileName(profile));
+  automaticName_.ensure(address);
+ }
  void open(QString key={}){
   if(!view_||!view_->isVisible()||(opening_&&pendingKey_==key))return;
   opening_=true;pendingKey_=key;view_->setCursor(Qt::BusyCursor);
