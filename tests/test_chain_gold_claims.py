@@ -83,5 +83,20 @@ class ChainGoldClaimsTest(unittest.TestCase):
         self.assertEqual([row["range"] for row in rows], [13, 5])
 
 
+    def test_each_report_is_dated_by_its_own_gold_block(self):
+        """Golds settled together all showed the time of their settlement block (Alex, 9 Dec 2026, 20 h 45)."""
+        import planned_work_gateway
+        claims = ChainGoldClaims(lambda *a: None)
+        claims._blocks = [(1, "h1", None), (2, "h2", 0), (3, "h3", 9), (4, "h4", 29)]
+        self.assertEqual(claims.gold_blocks(), {"1": (2, "h2"), "10": (3, "h3"), "30": (4, "h4")})
+        gateway = planned_work_gateway.PlannedWorkGateway.__new__(planned_work_gateway.PlannedWorkGateway)
+        gateway._chain_claims = claims
+        leases = [dict(request=r, ticket_number=n) for r, n in (("a", "1"), ("b", "10"), ("c", "30"), ("d", "77"))]
+        view = dict(state=dict(height=4, leases=leases),
+                    reports=[dict(request_id=r, commitment_height=4, commitment_block="h4") for r in "abcd"])
+        gateway._place_reports_on_gold_blocks(view)
+        self.assertEqual([(r["commitment_height"], r["commitment_block"]) for r in view["reports"]],
+                         [(2, "h2"), (3, "h3"), (4, "h4"), (4, "h4")])
+
 if __name__ == "__main__":
     unittest.main()

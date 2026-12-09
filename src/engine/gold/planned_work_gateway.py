@@ -613,6 +613,7 @@ class PlannedWorkGateway(LightGateway):
                 view["reports"] = []
                 view["audits"] = []
             self._append_chain_claims(view, claims_page, len(claims))
+            self._place_reports_on_gold_blocks(view)
             self._append_compact_pending_work(view, pending_page, len(pending))
             self._prepend_assigned_work(view, assigned_page, len(assigned))
             if pending_rank is not None:
@@ -871,6 +872,21 @@ class PlannedWorkGateway(LightGateway):
         state["leases"] = leases + state["leases"]
         view["reports"] = reports + view["reports"]
         view["audits"] = audits + view["audits"]
+
+    def _place_reports_on_gold_blocks(self, view):
+        """Each Gold's report was committed in its own Gold block, which dates its row in tab 02. Core gives an
+        audited Gold the block where its audits settled, so Golds settled together all showed the same time
+        (Alex, 9 Dec 2026, 20 h 45), and a claimed Gold had no commitment at all."""
+        claims = getattr(self, "_chain_claims", None)
+        if claims is None:
+            return
+        blocks = claims.gold_blocks()
+        tip = view["state"]["height"]
+        tickets = {lease.get("request"): str(lease.get("ticket_number")) for lease in view["state"]["leases"]}
+        for report in view["reports"]:
+            found = blocks.get(tickets.get(report.get("request_id")))
+            if found is not None and 0 < found[0] <= tip:
+                report["commitment_height"], report["commitment_block"] = found
 
     def _append_compact_pending_work(self, view, rows, pending_count):
         state = view["state"]

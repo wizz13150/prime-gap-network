@@ -106,3 +106,10 @@ class ChainGoldClaims:
                     break
             self._page = (head["head_hash"], rows)
             return [row for row in rows if row["draw"].get("request_id") not in exclude]
+
+    def gold_blocks(self):
+        """{ticket number: (height, block hash)} of the block where each ticket's Gold was claimed, as followed by
+        the last pending() call. Read from the blocks already followed: no Core call."""
+        with self._lock:
+            return {str(number + 1): (height, block_hash)
+                    for height, block_hash, number in self._blocks if number is not None}
