@@ -39,6 +39,7 @@
 #include <QResizeEvent>
 #include <QFontMetrics>
 #include <QHash>
+#include <QSet>
 #include <functional>
 #include <utility>
 namespace pgn::ui {
@@ -105,6 +106,24 @@ private:
     }
     using TicketNumberReader=std::function<void(const QString&,Result,std::function<void(QJsonObject)>)>;
     TicketNumberReader numberReader_;
+    // Header time (UTC seconds) of a ledger record of the verified chain, or -1.
+    using BlockTimeReader=std::function<void(qint64,std::function<void(qint64)>)>;
+    BlockTimeReader blockTimeReader_;
+    QHash<qint64,qint64> blockTimes_;
+    QSet<qint64> blockTimesPending_;
+    bool blockTimeRenderQueued_{};
+    // Reads the header time of each ledger record that bounds a shown ticket's issue, once.
+    void requestBlockTime(qint64 height){
+        if(height<=0||!blockTimeReader_||blockTimes_.contains(height)||blockTimesPending_.contains(height))return;
+        if(blockTimesPending_.size()>=16)return;
+        blockTimesPending_.insert(height);const QPointer<NetworkWorkView> self(this);
+        blockTimeReader_(height,[self,height](qint64 time){
+            if(!self)return;self->blockTimesPending_.remove(height);if(time<=0)return;
+            self->blockTimes_.insert(height,time);
+            if(self->blockTimeRenderQueued_)return;self->blockTimeRenderQueued_=true;
+            QTimer::singleShot(0,self,[self]{if(!self)return;self->blockTimeRenderQueued_=false;self->render();});
+        });
+    }
     WorkSearchIndicator* searchProgress_{};
     QJsonObject exactSnapshot_;
     QHash<QString,QJsonObject> exactTicketCache_;
@@ -256,7 +275,8 @@ private:
                !lease.value("miner_script").toString().contains(query,Qt::CaseInsensitive))continue;
             const int row=renderedRows++;if(row>=table_->rowCount())table_->insertRow(row);const auto label=lease.value("ticket_number").toString();
             QJsonObject reportRow;for(const auto& report:display.value("reports").toArray())if(report.toObject().value("request_id")==lease.value("request")){reportRow=report.toObject();break;}
-            const auto issuedCell=ticketIssuedPresentation(lease,reportRow);
+            requestBlockTime(ticketIssuedBoundRecord(lease,reportRow));
+            const auto issuedCell=ticketIssuedPresentation(lease,reportRow,QTimeZone::systemTimeZone(),blockTimes_);
             const auto& issued=issuedCell.text;
             const auto deadlineText=ticketExpiryText(lease,QTimeZone::systemTimeZone(),audited);
             const QStringList cells{label.isEmpty()?QStringLiteral("Ticket"):"Ticket "+label,lease.value("start").toString()+" → "+lease.value("end").toString(),QString{},QString{},audited?"Audits passed":submitted?"Report submitted":"Assigned",issued,deadlineText};
@@ -391,7 +411,7 @@ private:
                         field("Start · scientific / binary",coordinates.start.decimal+" · "+coordinates.start.binary);
                         field("End · scientific / binary",coordinates.end.decimal+" · "+coordinates.end.binary);
                     }else field("Owned interval","Unavailable");
-                    {const auto issued=ticketIssuedPresentation(lease,reports.isEmpty()?QJsonObject{}:reports.first().toObject());
+                    {const auto issued=ticketIssuedPresentation(lease,reports.isEmpty()?QJsonObject{}:reports.first().toObject(),QTimeZone::systemTimeZone(),guard->blockTimes_);
                      field(issued.heading,issued.text)->setToolTip(1,issued.tooltip);}
                     field(computeLeaseDeadlineHeading(lease),ticketDeadlineDetailText(lease));
                     if(const auto reported=lease.value("reported_time").toInteger();reported>0)
@@ -498,6 +518,7 @@ public:
         auditRefreshPending_=true;
     }
     void setTicketNumberReader(TicketNumberReader reader){numberReader_=std::move(reader);}
+    void setBlockTimeReader(BlockTimeReader reader){blockTimeReader_=std::move(reader);blockTimes_.clear();blockTimesPending_.clear();}
     void setTicketCacheAnchorValidator(std::function<bool(const QJsonObject&)> validator){
         ticketCacheAnchorValidator_=std::move(validator);
     }

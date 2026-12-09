@@ -68,6 +68,14 @@ int main(int argc,char** argv){
     require(committed.text=="By record 80"&&committed.heading=="Issued by ledger record"&&committed.tooltip.contains("committed"));
     const auto onlySettled=ticketIssuedPresentation(settled,{{"height",90}});
     require(onlySettled.text=="By record 90"&&onlySettled.tooltip.contains("settled"));
+    // Alex, 9 December 2026: on the issuer-free chain the cell shows the bounding record's block time, read from the chain.
+    require(ticketIssuedBoundRecord(settled,{{"commitment_height",80}})==80&&ticketIssuedBoundRecord(settled)==90);
+    require(ticketIssuedBoundRecord(issuedAt)==-1&&ticketIssuedBoundRecord({{"issued",12}})==-1&&ticketIssuedBoundRecord({})==-1);
+    const auto blockTimed=ticketIssuedPresentation(settled,{{"commitment_height",80}},QTimeZone(3600),{{80,1793520000},{90,1793523600}});
+    require(blockTimed.text=="2026-11-01 09:00"&&blockTimed.heading=="Issued by (block time, local)"&&blockTimed.tooltip.contains("ledger record 80")&&blockTimed.tooltip.contains("committed"));
+    require(ticketIssuedPresentation(settled,{{"commitment_height",80}},QTimeZone(3600),{{90,1793523600}}).text=="By record 80");
+    require(ticketIssuedPresentation(settled,{},QTimeZone(3600),{{90,1793523600}}).text=="2026-11-01 10:00");
+    require(ticketIssuedPresentation(settled,{},QTimeZone(3600),{{90,0}}).text=="By record 90");
     require(ticketIssuedPresentation({{"state","assigned"}}).text=="Unavailable");
     require(ticketIssuedPresentation({{"settlement_height","90"}}).text=="Unavailable");
     require(ticketIssuedPresentation({{"issued_time",0},{"settlement_height",0}}).text=="Unavailable");

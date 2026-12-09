@@ -1,5 +1,6 @@
 #pragma once
 #include <QDateTime>
+#include <QHash>
 #include <QJsonObject>
 #include <QTimeZone>
 namespace pgn::ui {
@@ -62,8 +63,23 @@ inline QString computeLeaseIssuedText(const QJsonObject& lease,const QTimeZone& 
 // which it was issued at the latest (where its report was committed, else where it settled), never an
 // invented time.
 struct TicketIssuedPresentation { QString heading, text, tooltip; };
+// The ledger record that bounds a ticket's issue when no issuer gave its time: where its report was
+// committed, else where it settled. -1 when neither is known.
+inline qint64 ticketIssuedBoundRecord(const QJsonObject& lease,const QJsonObject& report={}){
+    if(lease.value("issued_time").toInteger()>0||lease.value("issued").isDouble())return -1;
+    const auto record=[](const QJsonObject& row,const char* name){
+        const auto value=row.value(QLatin1String(name));
+        return value.isDouble()?value.toInteger(-1):qint64(-1);
+    };
+    const auto committed=record(report,"commitment_height");
+    if(committed>0)return committed;
+    const auto settled=record(lease,"settlement_height");
+    return settled>0?settled:-1;
+}
+// blockTimes: header times (UTC seconds) of ledger records already read from the verified chain.
 inline TicketIssuedPresentation ticketIssuedPresentation(const QJsonObject& lease,const QJsonObject& report={},
-                                                         const QTimeZone& zone=QTimeZone::systemTimeZone()){
+                                                         const QTimeZone& zone=QTimeZone::systemTimeZone(),
+                                                         const QHash<qint64,qint64>& blockTimes={}){
     if(const auto timestamp=lease.value("issued_time").toInteger();timestamp>0){
         const auto date=QDateTime::fromSecsSinceEpoch(timestamp,zone);
         return {QStringLiteral("Issued (local)"),date.toString("yyyy-MM-dd HH:mm"),
@@ -79,6 +95,13 @@ inline TicketIssuedPresentation ticketIssuedPresentation(const QJsonObject& leas
     qint64 bound=record(report,"commitment_height");
     auto where=QStringLiteral("its report was committed");
     if(bound<=0){bound=record(lease,"settlement_height");where=QStringLiteral("it settled");}
+    if(bound>0&&blockTimes.value(bound,-1)>0){
+        const auto date=QDateTime::fromSecsSinceEpoch(blockTimes.value(bound),zone);
+        return {QStringLiteral("Issued by (block time, local)"),date.toString("yyyy-MM-dd HH:mm"),
+                QStringLiteral("Issued by %1 at the latest: the time of ledger record %2, where %3.\n"
+                               "Only an issuer keeps the exact issue time, and no issuer gave it on this chain.")
+                    .arg(date.toString("yyyy-MM-dd HH:mm:ss")).arg(bound).arg(where)};
+    }
     if(bound>0)
         return {QStringLiteral("Issued by ledger record"),QStringLiteral("By record %1").arg(bound),
                 QStringLiteral("Its issue time is not on this page: only its issuer keeps it, and no issuer gave it.\n"
