@@ -873,8 +873,10 @@ class CompactAuditHandoff:
             jobs = []
             for job in work.get("answer", ()):
                 opening = OpenGoldAuditOpening.from_wire(job["opening"])
-                if opening.report.chain != self.client.genesis or opening.report.owner == self.cycle.script:
+                if opening.report.chain != self.client.genesis:
                     continue
+                if opening.report.owner == self.cycle.script and dict(job["work"]).get("solo") is not True:
+                    continue  # its own Gold only under the solo bootstrap, as its node says
                 jobs.append(OpenAuditJob(opening, dict(job["work"])))
             return tuple(jobs)
         except WorkServiceUnavailable:

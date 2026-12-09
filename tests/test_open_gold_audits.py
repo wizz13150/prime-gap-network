@@ -145,7 +145,7 @@ class OpenGoldAuditsTest(unittest.TestCase):
         chosen = choose_answers(self.opening, own, solo=True)
         self.assertEqual([a["actor"] for a in chosen], [OWNER, OWNER])
         two = own + answer(self.opening, AUDITOR, lambda i: COUNTS[i], sign)
-        self.assertEqual({a["actor"] for a in choose_answers(self.opening, two, solo=True)}, {OWNER})
+        self.assertEqual({a["actor"] for a in choose_answers(self.opening, two, solo=True)}, {AUDITOR})  # a third party first (audit 9 Dec)
         self.assertEqual({a["actor"] for a in choose_answers(self.opening, two)} if choose_answers(self.opening, two)
                          else set(), set())  # strict: the miner's answers do not count, one auditor is not enough
 

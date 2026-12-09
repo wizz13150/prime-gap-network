@@ -445,13 +445,19 @@ class OpenAuditService:
                 if (draw is None or draw.get("audited") or draw.get("request_id") != request
                         or not all(key in draw for key in WORK_FIELDS)):
                     continue
-                if actor == opening.report.owner:
-                    continue  # a Light Miner never answers its own Gold (the solo bootstrap covers full nodes only)
+                own = actor == opening.report.owner
+                if own and (served or draw.get("solo") is not True):
+                    # A Light Miner never answers its own Gold. The node's own miner does only under the solo
+                    # bootstrap (Core decides it: draw["solo"]); on a full node it is the only one that computes.
+                    continue
                 if served and not self._may_be_drawn(draw, actor):
                     continue
                 if not (self.draw(opening.report.range_number, actor) or {}).get("drawn"):
                     continue
-                answer.append(dict(opening=opening.to_wire(), work=_work_of(draw, request)))
+                work = _work_of(draw, request)
+                if own:
+                    work["solo"] = True  # compact_audit_worker answers its own Gold only when told so
+                answer.append(dict(opening=opening.to_wire(), work=work))
             for wire in reports:
                 report = report_from_wire(wire, self.genesis)
                 if report.owner != actor:
@@ -518,13 +524,23 @@ class OpenAuditService:
 
     def miner_answers(self, actor, request, answers):
         """The light miner's two signed answers (computed on its GPU by compact_audit_worker.answer_open_audit)."""
-        self._require_served(actor)
+        served = self._require_served(actor)
         held = self.openings.get(request) if type(request) is str else None
         if held is None:
             raise InvalidScope("No opening is held for this Gold")
         opening = held[0]
-        if actor in (opening.report.owner, opening.challenger):
-            raise InvalidScope("The miner and its challenger never answer")
+        if actor == opening.challenger:
+            raise InvalidScope("The challenger never answers")
+        if actor == opening.report.owner:
+            # Only this node's own miner, and only under the solo bootstrap; a Light Miner never.
+            if served:
+                raise InvalidScope("A Light Miner never answers its own Gold")
+            try:
+                solo = (self.draw(opening.report.range_number) or {}).get("solo") is True
+            except CoreRpcError as error:
+                raise CoreObservationError("Open audit draw unavailable") from error
+            if not solo:
+                raise InvalidScope("The miner answers its own Gold only under the solo bootstrap")
         if (type(answers) is not list or len(answers) != 2
                 or any(type(a) is not dict or a.keys() != {"slot", "counts", "signature"} for a in answers)
                 or [a["slot"] for a in answers] != [0, 1]

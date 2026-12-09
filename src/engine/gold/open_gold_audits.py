@@ -160,14 +160,19 @@ def choose_answers(opening, answers, solo=False):
     """Two answers, one per slot, from two distinct auditors, never the miner; None if not yet possible.
     solo (Core getpgngoldauditdraw "solo": a bootstrap draw from the solo height on): the miner may answer
     and one author may fill both slots, so a miner alone or two miners are audited (9 Dec 2026)."""
-    by_slot = [[a for a in answers if a["slot"] == slot and (solo or a["actor"] != opening.report.owner)]
+    owner = opening.report.owner
+    by_slot = [[a for a in answers if a["slot"] == slot and (solo or a["actor"] != owner)]
                for slot in range(SLOTS)]
-    for first in by_slot[0]:
-        for second in by_slot[1]:
-            if solo or first["actor"] != second["actor"]:
-                return [dict(actor=first["actor"], signature=first["signature"]),
-                        dict(actor=second["actor"], signature=second["signature"])]
-    return None
+    pairs = [(first, second) for first in by_slot[0] for second in by_slot[1]
+             if solo or first["actor"] != second["actor"]]
+    if not pairs:
+        return None
+    # Under solo, independent auditors first: two distinct third parties, then one third party, then the miner.
+    # Ties keep the order the answers arrived in (min is stable).
+    first, second = min(pairs, key=lambda pair: ((pair[0]["actor"] == owner) + (pair[1]["actor"] == owner),
+                                                 pair[0]["actor"] == pair[1]["actor"]))
+    return [dict(actor=first["actor"], signature=first["signature"]),
+            dict(actor=second["actor"], signature=second["signature"])]
 
 
 def qualify(call, opening, answers, solo=False):

@@ -137,7 +137,7 @@ class FakeCore:
                 return dict(answers_verified=True, compact_counts_opening_verified=True,
                             receipt_hex=params[7], challenge_anchor=BEACON)
             actors = {answer["actor"] for answer in params[6]}
-            if not actors <= self.drawn:
+            if not actors <= (self.drawn | ({OWNER} if self.bootstrap and self.solo else set())):
                 raise CoreRpcError(-25, "Early audit answers are not from two drawn authors")
             opening = open_gold_audits.OpenGoldAuditOpening(
                 report(), params[0], params[2], params[3], params[4], "-", params[5])
@@ -360,6 +360,54 @@ class RelayOpenAuditsTest(unittest.TestCase):
             self.assertIn(REQUEST, service.settled)
         for service in (miner, auditor, other, outsider):
             service.stop()
+
+    def test_lone_full_node_miner_audits_its_own_gold_under_solo(self):
+        """Audit of 9 Dec 2026: every full node of the issuer-free chain runs with handoff=True, so its own light
+        miner computes the answers. A miner alone must get its receipt under the solo bootstrap, and only then."""
+        miner, *_ = node(self.core, OWNER, challenger=FakeChallenger(), handoff=True)
+        self.addCleanup(miner.stop)
+        miner.own_gold(report(), FakeCountProof())
+        self.core.mine(beacon=True)
+        miner.step()
+        self.assertEqual(miner.stats["opened"], 1)
+        self.assertEqual(miner.miner_work(OWNER, [])["answer"], [], "no solo: the miner never answers its own Gold")
+        with self.assertRaisesRegex(relay_open_audits.InvalidScope, "only under the solo bootstrap"):
+            miner.miner_answers(OWNER, REQUEST, self.answers(OWNER))
+        self.core.bootstrap = self.core.solo = True
+        self.core.mine()
+        jobs = miner.miner_work(OWNER, [])["answer"]
+        self.assertEqual(len(jobs), 1, "solo: the node hands its own miner its own Gold")
+        self.assertIs(jobs[0]["work"]["solo"], True, "the worker is told it may answer its own Gold")
+        opening = open_gold_audits.OpenGoldAuditOpening.from_wire(jobs[0]["opening"])
+        answers = answer_open_audit(opening.audit, jobs[0]["work"], OWNER, run_jobs, lambda m: sign(OWNER, m))
+        miner.miner_answers(OWNER, REQUEST, [{k: a[k] for k in ("slot", "counts", "signature")} for a in answers])
+        miner.step()
+        self.assertEqual(miner.collect(), "ab" * 200, "a miner alone is audited and gets its receipt")
+        self.assertEqual(miner.miner_work(OWNER, [])["answer"], [], "answered once, never handed again")
+
+    def test_light_miner_never_answers_its_own_gold_even_solo(self):
+        node_service, *_ = node(self.core, AUDITOR, challenger=FakeChallenger(), handoff=True)
+        self.addCleanup(node_service.stop)
+        node_service.gateway.light_door = object()  # a door: OWNER is a Light Miner served by this node
+        _, opening_kind, _, _ = node(self.core, OTHER)
+        node_service.openings[REQUEST] = (self.opening, self.data)
+        self.core.bootstrap = self.core.solo = True
+        self.core.mine()
+        self.assertEqual(node_service.miner_work(OWNER, [])["answer"], [], "a Light Miner never gets its own Gold")
+        with self.assertRaisesRegex(relay_open_audits.InvalidScope, "Light Miner never answers its own Gold"):
+            node_service.miner_answers(OWNER, REQUEST, self.answers(OWNER))
+
+    def test_choose_answers_prefers_independent_auditors(self):
+        both = self.answers(AUDITOR) + self.answers(OWNER)
+        chosen = open_gold_audits.choose_answers(self.opening, self.answers(OWNER) + both, solo=True)
+        self.assertEqual([c["actor"] for c in chosen], [AUDITOR, AUDITOR],
+                         "one third party fills both slots before the miner does")
+        chosen = open_gold_audits.choose_answers(self.opening, self.answers(OWNER) + both + self.answers(OTHER),
+                                                 solo=True)
+        self.assertEqual({c["actor"] for c in chosen}, {AUDITOR, OTHER}, "two distinct third parties first")
+        chosen = open_gold_audits.choose_answers(self.opening, self.answers(OWNER), solo=True)
+        self.assertEqual([c["actor"] for c in chosen], [OWNER, OWNER], "the miner alone, as a last resort")
+        self.assertIsNone(open_gold_audits.choose_answers(self.opening, self.answers(OWNER)), "never without solo")
 
     def test_worker_answers_through_native_jobs(self):
         work = dict(ticket=REQUEST, start=str(START), end=str(END), target_numerator="6", target_denominator="1")
