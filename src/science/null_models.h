@@ -74,13 +74,15 @@ inline double quantile(double p)
 }
 
 // Two-sided p-value -> equivalent sigmas (|z| with P(|Z| >= z) = p).
+inline constexpr double SmallestP = 1e-300;  // about 37 sigma: smaller p-values underflow, they are not "more"
 inline double sigmasFromP(double p)
 {
+    if (p == 0) p = SmallestP;
     if (!(p > 0)) return NaN;
     if (p >= 1) return 0;
-    return quantile(1 - p / 2);
+    return -quantile(p / 2);  // the lower tail keeps its precision; 1 - p/2 rounds to 1 for tiny p
 }
-inline double pFromSigmas(double z) { return std::isfinite(z) ? std::min(1.0, 2 * upperTail(std::abs(z))) : NaN; }
+inline double pFromSigmas(double z) { return std::isfinite(z) ? std::clamp(2 * upperTail(std::abs(z)), SmallestP, 1.0) : NaN; }
 
 enum class Zone { None, Ordinary, WorthALook, Rare, CheckTwice };
 

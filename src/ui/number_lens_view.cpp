@@ -5,6 +5,7 @@
 #include "science/gap_extremes_json.h"
 #include "science/order_nulls_json.h"
 #include "science/table_nulls_json.h"
+#include "science/lag_nulls_json.h"
 #include "science/own_reports.h"
 #include "ui/number_lens_bridge.h"
 #include "wallet/disclosed_reports.h"
@@ -22,6 +23,8 @@
 #include <QStandardPaths>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <functional>
+#include <map>
 #include <utility>
 
 namespace pgn::ui {
@@ -56,6 +59,7 @@ protected:
         if (event == "refresh-atlas" || event == "viewport-atlas") refresh();
         else if (event == "refresh-disclosures") refreshDisclosures();
         else if (event == "nulls-table") analyseTableNulls(message);
+        else if (event == "nulls-lags") analyseLagNulls(message);
         else if (event == "export") saveExport(message.value("key").toString());
         else if (event == "open-link") openLink(message.value("url").toString());
         else if (event == "corpus-build") buildCorpus();
@@ -81,35 +85,42 @@ protected:
         present(extra);
     }
 
-    // Distribution matrix against chance: the page sends the table it draws. One job at a time; a newer
-    // table waits for it and replaces any older one still waiting.
+    // Null models that the page asks for: one job per view at a time, off the interface thread; a newer request
+    // for the same view waits for it and replaces any older one still waiting. Only answers for the current
+    // revealed reports are shown.
+    struct NullSlot {
+        bool busy = false;
+        std::function<QJsonObject()> waiting;
+    };
+    void runNullJob(const QString& view, std::function<QJsonObject()> job) {
+        auto& slot = nullJobs_[view];
+        if (slot.busy) {
+            slot.waiting = std::move(job);
+            return;
+        }
+        slot.busy = true;
+        auto* watcher = new QFutureWatcher<QJsonObject>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, view] {
+            const auto packet = watcher->result();
+            watcher->deleteLater();
+            auto& done = nullJobs_[view];
+            done.busy = false;
+            if (packet.value("generation").toInt() == generation_) present(packet);
+            if (done.waiting) runNullJob(view, std::exchange(done.waiting, {}));
+        });
+        watcher->setFuture(QtConcurrent::run(std::move(job)));
+    }
+    // Distribution matrix: the page sends the table it draws.
     void analyseTableNulls(const QJsonObject& message) {
         auto request = science::tableRequest(message);
         if (!request || request->generation != generation_) return;
-        if (tableBusy_) {
-            tableWaiting_ = std::move(*request);
-            return;
-        }
-        tableBusy_ = true;
-        auto* watcher = new QFutureWatcher<QJsonObject>(this);
-        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
-            const auto packet = watcher->result();
-            watcher->deleteLater();
-            tableBusy_ = false;
-            if (packet.value("generation").toInt() == generation_) present(packet);
-            if (auto next = std::exchange(tableWaiting_, std::nullopt)) {
-                QJsonObject again{{"generation", next->generation}, {"key", next->key}};
-                QJsonArray grid;
-                for (const auto& row : next->grid) {
-                    QJsonArray cells;
-                    for (auto n : row) cells.append(qint64(n));
-                    grid.append(cells);
-                }
-                again.insert("grid", grid);
-                analyseTableNulls(again);
-            }
-        });
-        watcher->setFuture(QtConcurrent::run([request = std::move(*request)] { return science::tableNullPacket(request); }));
+        runNullJob(QStringLiteral("matrix-live"), [request = std::move(*request)] { return science::tableNullPacket(request); });
+    }
+    // Recurrence fingerprint: the page sends the revealed / not revealed positions it draws.
+    void analyseLagNulls(const QJsonObject& message) {
+        auto request = science::lagRequest(message);
+        if (!request || request->generation != generation_) return;
+        runNullJob(QStringLiteral("fingerprint-live"), [request = std::move(*request)] { return science::lagNullPacket(request); });
     }
 
     // Numerical and chain order against chance: 999 worlds with the same blocks in a random order.
@@ -326,8 +337,7 @@ private:
     QJsonObject data_, snapshot_;
     QElapsedTimer attempted_, disclosed_;
     int generation_{};
-    bool tableBusy_ = false;
-    std::optional<science::TableRequest> tableWaiting_;
+    std::map<QString, NullSlot> nullJobs_;
     std::shared_ptr<wallet::RevealedCorpusBuild> corpus_;
     std::shared_ptr<science::PublishedGapIndex> gapIndex_;  // cached blocks: later reads start at the last one
     std::shared_ptr<science::OwnReportRead> ownRead_;

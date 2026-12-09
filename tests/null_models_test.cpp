@@ -2,6 +2,7 @@
 #include "science/null_models.h"
 #include "science/order_nulls.h"
 #include "science/table_nulls.h"
+#include "science/lag_nulls.h"
 
 #include <cmath>
 #include <iostream>
@@ -32,6 +33,7 @@ void normalScale()
     require(near(sigmasFromP(0.05), 1.959964, 1e-5), "p 0.05 is 1.96 sigma");
     require(near(sigmasFromP(0.0026998), 3.0, 1e-4), "p 0.0027 is 3 sigma");
     require(near(sigmasFromP(5.733e-7), 5.0, 1e-3), "p 5.7e-7 is 5 sigma");
+    require(sigmasFromP(1e-100) > 21 && sigmasFromP(1e-100) < 22 && near(std::log10(pFromSigmas(sigmasFromP(1e-100))), -100, 0.01) && std::isfinite(sigmasFromP(0)), "tiny p-values keep a finite sigma (1 - p/2 rounds to 1)");
     for (double z : {0.5, 1.0, 2.0, 3.5, 6.0}) require(near(sigmasFromP(pFromSigmas(z)), z, 1e-6), "round trip at " + std::to_string(z));
     require(zone(1.99) == Zone::Ordinary && zone(-2.0) == Zone::WorthALook && zone(3.0) == Zone::Rare && zone(-5.0) == Zone::CheckTwice,
             "the sigma ruler");
@@ -164,6 +166,28 @@ void tableChecks()
     const auto again = tables::test(planted, 999, 6);
     require(again.overall.p == found.overall.p && again.cells[3].mean == found.cells[3].mean, "same seed, same tables");
 }
+
+// Recurrence fingerprint: the page's shares, a planted period found, random placements quiet.
+void lagChecks()
+{
+    // 1 0 1 0 1 0: at k = 2 every revealed ticket with a partner two places on is followed by one -> 1.
+    const auto s = lags::shares({1, 0, 1, 0, 1, 0});
+    require(s.size() == 5 && near(s[0], 0, 1e-12) && near(s[1], 1, 1e-12), "shares as the page computes them");
+    require(lags::test({1, 1, 1}).lags.empty() && lags::test({1, 0}).lags.empty(), "nothing to compare: no answer");
+    // Every 16th position revealed, plus a little noise: k = 16 must stand out after 32 looks.
+    Rng rng(31);
+    std::vector<std::uint8_t> periodic(1024, 0);
+    for (std::size_t i = 0; i < periodic.size(); ++i) periodic[i] = (i % 16 == 3) || rng.below(40) == 0;
+    const auto found = lags::test(periodic, 499, 8);
+    require(found.lags.size() == 32, "32 distances");
+    require(found.lags[15].corrected.adjustedSigmas > 3, "planted period 16 found after 32 looks: " + std::to_string(found.lags[15].corrected.adjustedSigmas));
+    std::vector<std::uint8_t> random(1024, 0);
+    for (auto& v : random) v = rng.below(8) == 0;
+    const auto quiet = lags::test(random, 499, 9);
+    int loud = 0;
+    for (const auto& lag : quiet.lags) if (lag.corrected.zone != nulls::Zone::Ordinary && lag.corrected.zone != nulls::Zone::None) ++loud;
+    require(loud == 0, "random placement: no distance beyond chance after correction");
+}
 }  // namespace
 
 int main()
@@ -177,6 +201,7 @@ int main()
         manyLooks();
         chainOrder();
         tableChecks();
+        lagChecks();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << "\n";
         return 1;

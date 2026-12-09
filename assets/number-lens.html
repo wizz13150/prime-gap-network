@@ -855,6 +855,11 @@ show(location.hash.slice(1));
 
   // Null models computed by Horizon (src/science/order_nulls_json.h): the page only checks and draws them.
   lensChannels.nulls = packet => {
+    if (packet.view === "fingerprint-live" && packet.status === "ready" && typeof packet.key === "string" && Array.isArray(packet.lags)) {
+      live.lagNull = {key: packet.key, model: typeof packet.model === "string" ? packet.model.slice(0, 80) : "Shuffle", lags: packet.lags.slice(0, 64)};
+      window.pgnLiveViews?.();
+      return true;
+    }
     if (packet.view === "matrix-live" && packet.status === "ready" && typeof packet.key === "string" && Array.isArray(packet.cells) &&
         packet.overall && typeof packet.overall === "object") {
       live.matrixNull = {key: packet.key, model: typeof packet.model === "string" ? packet.model.slice(0, 80) : "Shuffle",
@@ -1045,19 +1050,53 @@ show(location.hash.slice(1));
       for (let i = 0; i + k < mask.length; i++) if (mask[i]) { base++; both += mask[i + k]; }
       lags.push([k, base ? both / base : 0]);
     }
+    // Against chance: Horizon places the same revealed tickets at random among the same positions, 999 times.
+    let maskText = "", hash = 2166136261;
+    for (const v of mask) { maskText += v ? "1" : "0"; hash = Math.imul(hash ^ (v ? 49 : 48), 16777619) >>> 0; }
+    const key = live.generation + ":" + mask.length + ":" + ones + ":" + hash.toString(16);
+    const chance = live.lagNull?.key === key ? live.lagNull : null;
+    if (!chance && window.chrome?.webview && live.lagAsked !== key && mask.length >= 3) { live.lagAsked = key; lensSend("nulls-lags", {generation: live.generation, key, mask: maskText}); }
+    const num = v => typeof v === "number" && Number.isFinite(v) ? v : null;
+    const zones = ["ordinary", "worth a look", "rare", "check twice"];
+    const signed = s => (s > 0 ? "+" : s < 0 ? "\u2212" : "") + Math.abs(s).toFixed(1) + " \u03c3";
+    const lagChance = new Map();
+    for (const row of chance?.lags || []) {
+      const s = num(row?.adjusted_sigmas), low = num(row?.low), high = num(row?.high);
+      if (Number.isInteger(row?.k) && s !== null && low !== null && high !== null && zones.includes(row.adjusted_zone)) lagChance.set(row.k, {s, low, high, zone: row.adjusted_zone});
+    }
     const W = 560, H = 230, x = k => 46 + (k - 1) * (W - 70) / 31, y = v => 200 - v * 170;
-    const bars = lags.map(([k, v]) => '<rect x="' + (x(k) - 5) + '" y="' + y(v) + '" width="10" height="' + (200 - y(v)) + '" fill="' + (k % 16 ? "#4a8d81" : "#ffad4a") + '"><title>Distance ' + k + ': ' + (v * 100).toFixed(1) + '%</title></rect>').join("");
+    const bands = [...lagChance].map(([k, c]) => '<rect x="' + (x(k) - 7) + '" y="' + y(c.high).toFixed(1) + '" width="14" height="' + Math.max(1.5, y(c.low) - y(c.high)).toFixed(1) +
+      '" fill="#5aa9e6" fill-opacity="0.28" stroke="#5aa9e6" stroke-opacity="0.6" stroke-dasharray="2 2"/>').join("");
+    const loud = [...lagChance].filter(([, c]) => c.zone !== "ordinary");
+    const marks = loud.map(([k, c]) => '<text class="axis" x="' + x(k) + '" y="' + (Math.min(y(c.high), y(lags[k - 1][1])) - 6).toFixed(1) + '" text-anchor="middle" style="fill:#f5c542">' + (c.s > 0 ? "\u25b2" : "\u25bc") + '</text>').join("");
+    const bars = lags.map(([k, v]) => {
+      const c = lagChance.get(k), gold = c && c.zone !== "ordinary";
+      const extra = c ? " · random worlds " + (c.low * 100).toFixed(1) + "% to " + (c.high * 100).toFixed(1) + "% · " + signed(c.s) + " after " + lagChance.size + " looks · " + c.zone : "";
+      return '<rect x="' + (x(k) - 5) + '" y="' + y(v) + '" width="10" height="' + (200 - y(v)) + '" fill="' + (k % 16 ? "#4a8d81" : "#ffad4a") + '"' +
+        (gold ? ' stroke="#f5c542" stroke-width="2"' : '') + '><title>Distance ' + k + ': ' + (v * 100).toFixed(1) + '%' + esc(extra) + '</title></rect>';
+    }).join("");
     const chart = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Share of revealed tickets with a revealed ticket at each distance">' +
       '<rect width="' + W + '" height="' + H + '" rx="6" fill="#081b20"/><path d="M46 30V200H' + (W - 20) + '" fill="none" stroke="#6c8e8d"/>' +
-      '<path d="M46 ' + y(share).toFixed(1) + 'H' + (W - 20) + '" stroke="#ffad4a" stroke-dasharray="4 4"/>' + bars +
+      '<path d="M46 ' + y(share).toFixed(1) + 'H' + (W - 20) + '" stroke="#ffad4a" stroke-dasharray="4 4"/>' + bands + bars + marks +
       '<text class="axis" x="46" y="222">1</text><text class="axis" x="' + x(16) + '" y="222" text-anchor="middle">16</text><text class="axis" x="' + x(32) + '" y="222" text-anchor="middle">32</text>' +
       '<text class="axis strong" x="46" y="20">Revealed again at distance k (tickets)</text><text class="chart-note" x="' + (W - 22) + '" y="' + (y(share) - 5).toFixed(1) + '" text-anchor="end">overall share ' + (share * 100).toFixed(1) + '%</text></svg>';
-    return tokens([[fmt.format(ones), "Revealed tickets shown"], [fmt.format(mask.length), "Ticket positions shown"], [(share * 100).toFixed(1) + "%", "Overall share revealed"]]) +
+    let strongest = null;
+    for (const [k, c] of lagChance) if (!strongest || Math.abs(c.s) > Math.abs(strongest[1].s)) strongest = [k, c];
+    const chanceTokens = strongest ? [["k = " + strongest[0] + " · " + signed(strongest[1].s), "Strongest distance against chance · " + strongest[1].zone],
+      [fmt.format(loud.length), "Distances beyond chance after " + lagChance.size + " looks"]] : [];
+    const verdict = !strongest ? "" : '<p class="live">' + esc(loud.length ?
+      "Beyond chance at " + loud.map(([k, c]) => "k = " + k + " (" + signed(c.s) + ")").join(", ") + ", after correcting for the " + lagChance.size + " distances looked at. Gold outlines and marks show them (\u25b2 more often, \u25bc less often than chance)." :
+      "Every distance stays within what chance gives, after correcting for the " + lagChance.size + " distances looked at.") + '</p>';
+    const chanceNote = strongest ? note("Chance here: " + esc(chance.model) + ". Blue boxes behind the bars hold 95% of 999 random placements of the same number of revealed tickets " +
+      "among the same positions (fixed seed). Distance from chance is measured in units of their spread, then corrected for the number of distances. " +
+      "Sigma ruler: under 2 ordinary · 2 to 3 worth a look · 3 to 5 rare · 5 and more check twice.") :
+      window.chrome?.webview ? note("Comparing with chance: Horizon is measuring random placements.") : "";
+    return tokens([[fmt.format(ones), "Revealed tickets shown"], [fmt.format(mask.length), "Ticket positions shown"], [(share * 100).toFixed(1) + "%", "Overall share revealed"], ...chanceTokens]) + verdict +
       '<div class="grid"><div class="plate"><div class="viz-scroll"><svg viewBox="0 0 ' + gridW + ' ' + gridH + '" role="img" aria-label="Revealed tickets, sixteen per row">' +
       '<rect width="' + gridW + '" height="' + gridH + '" rx="6" fill="#081b20"/><text class="axis" x="40" y="16">First ticket of the span → sixteen per row</text>' + cells + '</svg></div></div>' +
       '<div class="plate"><div class="viz-scroll">' + chart + '</div></div></div>' +
       note("Bars above the dashed line mean revealed tickets tend to come back at that distance. This shows how reports were revealed, " +
-        "not a property of prime gaps: the chain does not publish gap counts per ticket." + (total > shown ? " Only the first 4,096 ticket positions of the span are drawn." : "")) + footer();
+        "not a property of prime gaps: the chain does not publish gap counts per ticket." + (total > shown ? " Only the first 4,096 ticket positions of the span are drawn." : "")) + chanceNote + footer();
   }
 
   // Disclosure span: one ribbon and its largest breaks.
