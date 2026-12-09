@@ -211,7 +211,9 @@ int main(int argc, char** argv) {
         need(n.signatures == 2, "the saved consent is sent again without signing anew");
         n.dropSubmits = false;
         clock.restart();
-        while (clock.elapsed() < 600 && n.shown.isEmpty()) { name->ensure("Robert"); spin(5); }
+        // Wait for this publisher to see it, not only the network: the accepted submission
+        // reaches the publisher one event later (9 Dec 2026, the check ran one event too early).
+        while (clock.elapsed() < 600 && shown.isEmpty()) { name->ensure("Robert"); spin(5); }
         need(n.shown == "Robert" && shown == "Robert" && name->failures() == 0 && name->retryDelayMs() == 40,
              "once the network takes it, the wait starts over");
     }
