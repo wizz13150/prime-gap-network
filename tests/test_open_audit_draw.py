@@ -96,6 +96,13 @@ class OpenAuditDrawTest(unittest.TestCase):
         draw = OpenAuditDraw(FakeCore(core_draw("e5" * 32, drawn=True)), CHAIN)
         self.assertFalse(draw.may_answer(7, HEAD, OWNER))
 
+    def test_the_miner_answers_under_the_solo_bootstrap(self):
+        # Core says solo (a bootstrap draw from the solo height on): a miner alone is audited (9 Dec 2026).
+        solo = dict(core_draw("e5" * 32, drawn=True), bootstrap=True, solo=True)
+        self.assertTrue(OpenAuditDraw(FakeCore(solo), CHAIN).may_answer(7, HEAD, OWNER))
+        strict = dict(core_draw("e5" * 32, drawn=True), bootstrap=True, solo=False)
+        self.assertFalse(OpenAuditDraw(FakeCore(strict), CHAIN).may_answer(7, HEAD, OWNER))
+
     def test_undrawn_and_before_the_beacon(self):
         self.assertFalse(OpenAuditDraw(FakeCore(core_draw("e5" * 32, drawn=False)), CHAIN).may_answer(7, HEAD, OTHER))
         early = core_draw("e5" * 32, beacon=False)

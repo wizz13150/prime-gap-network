@@ -372,7 +372,9 @@ class OpenAuditService:
 
     def _answer_drawn(self, opening, draw):
         request = opening.report.request
-        if (self.answer is None or self.handoff or self.me in (opening.report.owner, opening.challenger)
+        # The miner answers its own Gold only under the solo bootstrap (Core decides it: draw["solo"]).
+        own = self.me == opening.report.owner and draw.get("solo") is not True
+        if (self.answer is None or self.handoff or own or self.me == opening.challenger
                 or self.me in self.answers.get(request, {}) or request in self._busy
                 or (request, self.me) in self.dissent):
             return
@@ -382,20 +384,22 @@ class OpenAuditService:
             return
         # The range and the target come from this node's own Core; the ticket id only names the native jobs.
         work = dict(ticket=request, start=draw["start"], end=draw["end"],
-                    target_numerator=draw["target_numerator"], target_denominator=draw["target_denominator"])
+                    target_numerator=draw["target_numerator"], target_denominator=draw["target_denominator"],
+                    solo=draw.get("solo") is True)
         with self._lock:
             self._busy.add(request)
         self._worker.submit(self._answer_one, opening, work)
 
-    def _qualify(self, opening):
+    def _qualify(self, opening, draw=None):
         request = opening.report.request
         if request in self.receipt_pieces:
             return
+        solo = (draw or {}).get("solo") is True
         answers = [answer for answers, _ in self.answers.get(request, {}).values() for answer in answers]
-        if len({answer["actor"] for answer in answers}) < 2:
+        if len({answer["actor"] for answer in answers}) < (1 if solo else 2):
             return
         try:
-            receipt = qualify(self.rpc.call, opening, answers)
+            receipt = qualify(self.rpc.call, opening, answers, solo)
         except (OpenGoldAuditError, CoreRpcError):
             return  # not two drawn authors at this head yet: the window widens with each block
         with self._lock:
@@ -434,13 +438,15 @@ class OpenAuditService:
             for request, (opening, _) in list(self.openings.items()):
                 if len(answer) >= MAX_MINER_JOBS:
                     break
-                if (actor in (opening.report.owner, opening.challenger) or actor in self.answers.get(request, {})
+                if (actor == opening.challenger or actor in self.answers.get(request, {})
                         or (request, actor) in self.dissent or request in self.settled):
                     continue
                 draw = self.draw(opening.report.range_number)
                 if (draw is None or draw.get("audited") or draw.get("request_id") != request
                         or not all(key in draw for key in WORK_FIELDS)):
                     continue
+                if actor == opening.report.owner:
+                    continue  # a Light Miner never answers its own Gold (the solo bootstrap covers full nodes only)
                 if served and not self._may_be_drawn(draw, actor):
                     continue
                 if not (self.draw(opening.report.range_number, actor) or {}).get("drawn"):
@@ -569,7 +575,7 @@ class OpenAuditService:
                 self._settle(request)
                 continue
             self._answer_drawn(opening, draw)
-            self._qualify(opening)
+            self._qualify(opening, draw)
         self._drop_settled()
 
     def _drop_settled(self):
@@ -721,8 +727,18 @@ class AnswerKind:
         opening = held[0]
         if item["beacon"] != opening.beacon:
             return STALE  # an answer to another branch's beacon
-        if actor in (opening.report.owner, opening.challenger):
+        if actor == opening.challenger:
             return False
+        if actor == opening.report.owner:
+            # The miner's own answers travel only under the solo bootstrap, as this node's Core draw says.
+            try:
+                solo = service.draw(opening.report.range_number)
+            except CoreRpcError as error:
+                return service._core_verdict(error)
+            if solo is None:
+                return None
+            if solo.get("solo") is not True:
+                return False
         kept = service.answers.get(request, {})
         if actor in kept and kept[actor][1] == bytes(data):
             return True

@@ -14,6 +14,10 @@
 //   (gold_chain_rules.h, OpenGoldAuditDraw).
 // - Bootstrap: while fewer than draw.bootstrap_authors distinct authors (other
 //   than the miner) are in the list, any two distinct non-miners answer.
+// - Solo bootstrap (claims from draw.rules.solo_from_height on): during the
+//   bootstrap the miner may answer too, and one author may give both answers,
+//   so a miner alone or two miners are audited (9 Dec 2026, Alex: the strict
+//   rule above left them with no audit at all).
 #pragma once
 
 #include <pgn/gold_chain_rules.h>
@@ -55,6 +59,7 @@ struct GoldWorkEntry {
 struct GoldAuditDraw {
     GoldAuditDrawRules rules{OpenGoldAuditDraw};
     bool bootstrap{true};
+    bool solo{false};  // Bootstrap with the solo rule: set by SetSoloBootstrap from the claim height.
     std::vector<CScript> ranked; // Entry authors in rank order (an author may repeat).
 };
 
@@ -80,6 +85,12 @@ inline GoldAuditDraw DrawGoldAuditors(std::span<const GoldWorkEntry> entries, co
     return draw;
 }
 
+// The solo rule depends on the height of the claim block, the same for every node judging this audit.
+inline void SetSoloBootstrap(GoldAuditDraw& draw, int32_t claim_height)
+{
+    draw.solo = draw.bootstrap && draw.rules.solo_from_height > 0 && claim_height >= draw.rules.solo_from_height;
+}
+
 inline uint32_t GoldAuditDrawWindow(uint32_t blocks_after_beacon, const GoldAuditDrawRules& rules = OpenGoldAuditDraw)
 {
     const uint64_t window = rules.start + uint64_t{rules.step} * blocks_after_beacon;
@@ -89,18 +100,21 @@ inline uint32_t GoldAuditDrawWindow(uint32_t blocks_after_beacon, const GoldAudi
 inline bool GoldAuditorDrawn(const GoldAuditDraw& draw, const CScript& actor, const CScript& owner,
                              uint32_t blocks_after_beacon)
 {
-    if (actor.empty() || actor.IsUnspendable() || actor == owner) return false;
+    if (actor.empty() || actor.IsUnspendable()) return false;
+    if (draw.solo) return true;
+    if (actor == owner) return false;
     if (draw.bootstrap) return true;
     const auto window = std::min<size_t>(GoldAuditDrawWindow(blocks_after_beacon, draw.rules), draw.ranked.size());
     return std::find(draw.ranked.begin(), draw.ranked.begin() + window, actor) != draw.ranked.begin() + window;
 }
 
-// Two answers, two distinct authors, neither the miner, both drawn.
+// Two answers, two distinct authors, neither the miner, both drawn; under the solo bootstrap, any two answers
+// (the miner's own included, or one author twice). The challenger is never the miner.
 inline bool GoldOpenAuditorsAllowed(const GoldAuditDraw& draw, const std::array<CScript, 2>& auditors,
                                     const CScript& challenger, const CScript& owner, uint32_t blocks_after_beacon)
 {
     return challenger != owner && !challenger.empty() && !challenger.IsUnspendable() &&
-        auditors[0] != auditors[1] &&
+        (auditors[0] != auditors[1] || draw.solo) &&
         GoldAuditorDrawn(draw, auditors[0], owner, blocks_after_beacon) &&
         GoldAuditorDrawn(draw, auditors[1], owner, blocks_after_beacon);
 }

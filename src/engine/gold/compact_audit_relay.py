@@ -790,8 +790,8 @@ class CompactAuditRelay:
     def _native_early_eligible(self,head,inclusion,actor,cache=None):
         draw = draw_for(self.gateway)
         if draw is not None:
-            # Issuer-free chains: the miner never audits its own Gold; the drawn authors do.
-            return actor != inclusion["owner"] and draw.may_answer(int(inclusion["range"]), head["head_hash"], actor)
+            # Issuer-free chains: the drawn authors answer; the miner only under the solo bootstrap (may_answer).
+            return draw.may_answer(int(inclusion["range"]), head["head_hash"], actor)
         work = inclusion["work"]
         anchor = work["anchor"]
         if actor == inclusion["owner"] and work.get("assigned_ticket"):

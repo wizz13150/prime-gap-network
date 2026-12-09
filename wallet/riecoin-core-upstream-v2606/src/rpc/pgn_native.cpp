@@ -1109,6 +1109,7 @@ RPCMethod getpgngoldauditdraw()
   {RPCResult::Type::STR_HEX,"beacon",true,"Block after the claim: the audit anchor"},
   {RPCResult::Type::STR_HEX,"seed",true,"Sample seed of every receipt anchored at the beacon"},
   {RPCResult::Type::BOOL,"bootstrap","Fewer than the bootstrap count of distinct non-miner authors"},
+  {RPCResult::Type::BOOL,"solo","Bootstrap under the solo rule: the miner may answer, one author may answer twice"},
   {RPCResult::Type::NUM,"window",true,"Ranks an answer in the next block may hold"},
   {RPCResult::Type::NUM,"entries","Drawable entries"},
   {RPCResult::Type::ARR,"ranked","Authors in rank order, up to the ceiling",{{RPCResult::Type::STR_HEX,"script","Author"}}},
@@ -1165,6 +1166,8 @@ RPCMethod getpgngoldauditdraw()
   // Once a receipt for this range is in a block, its audit is over: nobody answers or carries it again.
   result.pushKV("audited",view.GetPgnFact(EarlyGoldAuditRangeKey(chain,range)).has_value());
   result.pushKV("bootstrap",open->draw.bootstrap);
+  // Solo bootstrap (claims from solo_from_height on): the miner may answer its own Gold, one author twice.
+  result.pushKV("solo",open->draw.solo);
   result.pushKV("entries",uint64_t{open->draw.ranked.size()});
   if (beacon) {
     const auto blocks=uint32_t(tip.nHeight-beacon->nHeight);

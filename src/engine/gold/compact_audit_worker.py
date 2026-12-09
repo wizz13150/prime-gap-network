@@ -113,7 +113,8 @@ def answer_open_audit(audit, work, actor, run_jobs, sign, *, observe=None):
     """A drawn auditor's two answers to an issuer-free Gold audit (open_gold_audits): both slots, so the
     receipt needs only one other drawn author. work is read from the auditor's own Core
     (getpgngoldauditdraw), never from the miner."""
-    if actor == audit.report.owner:
+    # work["solo"] comes from the auditor's own Core draw (a bootstrap draw from the solo height on).
+    if actor == audit.report.owner and work.get("solo") is not True:
         raise ValueError("The miner never audits its own Gold")
     answers = []
     for slot in range(2):
