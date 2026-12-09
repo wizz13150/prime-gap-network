@@ -949,10 +949,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    };
    if(workGateway&&workGateway->ready()){
     workGateway->readWorkView("tickets",offset,id.isEmpty()?100:1,id,
-      [mayReadLocal,local,note,seenWorkPage,page=id.isEmpty(),consume=std::move(consume)](QJsonObject view,QString error)mutable{
+      [mayReadLocal,local,note,workGateway,seenWorkPage,page=id.isEmpty(),consume=std::move(consume)](QJsonObject view,QString error)mutable{
        if(error.isEmpty()&&page)*seenWorkPage=true;
        const bool fallBack=!error.isEmpty()&&mayReadLocal();
-       note(fallBack?"core":"gateway",error);
+       const auto detail=error.isEmpty()?QString{}:workGateway->workFailure();
+       note(fallBack?"core":"gateway",detail.isEmpty()?error:error+QStringLiteral(" (")+detail+QLatin1Char(')'));
        if(fallBack)local(std::move(consume));
        else consume(std::move(view),std::move(error));
       });

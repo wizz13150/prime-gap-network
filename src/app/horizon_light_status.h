@@ -91,6 +91,8 @@ public:
     bool ready() const { return m_issue.isEmpty() && m_ready; }
     QString verifiedTip() const { return ready() ? m_tip : QString{}; }
     QString issue() const { return m_issue; }
+    // Why the last work page of a node was not used, for the diagnostics. Empty after a usable page.
+    QString workFailure() const { return m_workFailure; }
     void observeNativeHead(qint64 height, const QString& hash)
     {
         if (m_request.url().isEmpty()) return;
@@ -411,6 +413,12 @@ private:
                  consume = std::move(consume)](QNetworkReply& reply, bool pinned) {
             const auto unavailable = QString::fromLatin1(workUnavailable);
             if (!pinned || !validResponse(reply, MaxAtlasBytes) || tip != m_tip || height != m_height) {
+                m_workFailure = QStringLiteral("answer refused: node identity %1, HTTP %2, %3, %4 bytes waiting, head %5")
+                    .arg(pinned ? "verified" : "not verified")
+                    .arg(reply.attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt())
+                    .arg(reply.error() == QNetworkReply::NoError ? QStringLiteral("no transport error") : reply.errorString())
+                    .arg(reply.bytesAvailable())
+                    .arg(tip == m_tip && height == m_height ? "unchanged" : "moved during the read");
                 consume({}, unavailable);
                 return;
             }
@@ -421,9 +429,15 @@ private:
                     result.value("ready") != true || result.value("head_hash") != tip ||
                     result.value("head_height").toInteger(-1) != height || state.value("bestblockhash") != tip ||
                     state.value("height").toInteger(-1) != height) {
+                m_workFailure = QStringLiteral("answer set aside: schema %1, ready %2, its head %3 at %4, page head %5 at %6, expected %7 at %8")
+                    .arg(result.value("schema").toString(), result.value("ready").toBool() ? "yes" : "no",
+                         result.value("head_hash").toString().left(12)).arg(result.value("head_height").toInteger(-1))
+                    .arg(state.value("bestblockhash").toString().left(12)).arg(state.value("height").toInteger(-1))
+                    .arg(tip.left(12)).arg(height);
                 consume({}, unavailable);
                 return;
             }
+            m_workFailure.clear();
             const auto error = wallet::validatePublicWorkSnapshot(view, m_genesis, kind, offset, limit, id);
             consume(error.isEmpty() ? view : QJsonObject{}, error);
         }, QJsonDocument(payload).toJson(QJsonDocument::Compact), order, 0);
@@ -741,6 +755,7 @@ private:
     bool m_ready{false};
     bool m_reading{false};
     QString m_issue{QStringLiteral("The C3 gateway is not configured.")};
+    QString m_workFailure;
 };
 
 } // namespace pgn::app
