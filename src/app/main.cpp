@@ -1426,14 +1426,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      const auto sign=[inspectWallet,current,owner,root,identity,side,script,source,done,pairedNameWallet,activity](const QString& walletScript){
      pgn::ui::signWalletDisplayLink(inspectWallet,walletScript,identity.genesis,side,script,source,[current,owner,root,identity,side,script,source,done,pairedNameWallet,activity](QString signature,QString error){
       if(!current()){done({},"The wallet connection changed; the name confirmation was discarded.");return;}
-#ifdef Q_OS_WIN
       if(error=="PGN_NATIVE_CONSENT_OTHER_WALLET"&&side==pgn::social::NameLinkSide::Native&&pairedNameWallet){
        pairedNameWallet(activity?"signProfileBinding":"signPublicName",{script,"operator",QString::fromUtf8(source)},[current,done](QJsonValue reply,QString failure){
         if(!current()){done({},"The wallet connection changed; the name confirmation was discarded.");return;}
         done(reply.toObject().value("signature").toString(),std::move(failure));
        });return;
       }
-#endif
       if(!activity&&error=="PGN_NATIVE_CONSENT_OTHER_WALLET"&&(side==pgn::social::NameLinkSide::Native||side==pgn::social::NameLinkSide::Transition)){
        pgn::ui::requestRemoteNameConsent(owner.data(),pgn::app::mutableDataRoot(root)+"/testnet/ui-runtime/worker-stream.json",identity,side,script,source,current,done);return;
       }
