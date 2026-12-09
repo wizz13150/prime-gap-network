@@ -41,6 +41,7 @@ from self_reservations import FULL, SKEW, SelfReservation, lane_request
 from work_relay import STALE
 
 RESERVATION = "reservation"
+SEARCHED = "searched"
 _FIELDS = frozenset({"genesis", "owner", "range", "request", "deadline", "generation", "signature"})
 DOOR_SCHEMA = "PGN_LIGHT_SELF_RESERVATION_V1"
 # Of the 100 ranges of the draw, one door keeps at most this many for owners without proven work.
@@ -278,6 +279,80 @@ class ReservationKind:
         return [self.encode(piece) for piece in store.live().values()]
 
 
+class SearchedKind:
+    """Free ranges already searched without a Gold, told from neighbour to neighbour.
+
+    One piece per node: the ranges of the chain window it holds a staged report for (its own tickets
+    and the reports it received) or was told about. A node that starts with an empty store learns them
+    from its first neighbour instead of computing them again (SelfReservations.hinted says why).
+    Nothing is signed and nothing needs to be: a piece only names ranges of the window, a node keeps at
+    most one window of them, and its draw falls back on them when nothing else is free. A neighbour that
+    lies can only make a node search other free ranges first."""
+
+    name = SEARCHED
+
+    def __init__(self, service):
+        self.service = service
+
+    @property
+    def genesis(self):
+        return self.service.gateway.genesis
+
+    def encode(self, ranges):
+        return encode_piece({"genesis": self.genesis, "ranges": [str(number) for number in sorted(ranges)]})
+
+    def _ranges(self, data):
+        ranges = decode_piece(data, self.genesis, frozenset({"genesis", "ranges"}))["ranges"]
+        if (type(ranges) is not list or not 0 < len(ranges) <= rules_for(self.genesis).self_window
+                or not all(_range_text(value) for value in ranges)):
+            raise ValueError("Malformed searched ranges")
+        numbers = [int(value) for value in ranges]
+        if any(low >= high for low, high in zip(numbers, numbers[1:])) or [str(n) for n in numbers] != ranges:
+            raise ValueError("Searched ranges are not canonical")
+        return numbers
+
+    def _window(self):
+        observed = self.service.window()
+        return None if observed is None else set(observed[2])
+
+    def _known(self, store, window):
+        return (store.spent(None) | store.hinted()) & window
+
+    def verify(self, data):
+        try:
+            numbers = self._ranges(data)
+        except (ValueError, TypeError):
+            return False
+        store = self.service.store
+        if store is None:
+            return STALE
+        try:
+            window = self._window()
+        except CoreObservationError:
+            return None
+        if window is None:
+            return None
+        # Nothing this node does not know already: refused without a strike, never asked again.
+        return True if set(numbers) & window - self._known(store, window) else STALE
+
+    def deliver(self, data):
+        store, window = self.service.store, self._window()
+        if store is None or window is None:
+            raise ValueError("The searched ranges were not kept")
+        store.learn(self._ranges(data), window)
+
+    def pieces(self):
+        store = self.service.store
+        if store is None:
+            return []
+        try:
+            window = self._window()
+        except CoreObservationError:
+            return []
+        known = set() if window is None else self._known(store, window)
+        return [self.encode(known)] if known else []
+
+
 def add_self_reservation_kind(relay, gateway):
     """Register the reservation kind on an issuer-free chain with a local Work identity; returns the
     service (also kept as gateway.self_reservations) or None on every other chain."""
@@ -289,4 +364,5 @@ def add_self_reservation_kind(relay, gateway):
     gateway.self_reservations = service
     if relay is not None:
         relay.add_kind(ReservationKind(service))
+        relay.add_kind(SearchedKind(service))
     return service

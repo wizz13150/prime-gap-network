@@ -352,6 +352,25 @@ class SelfReservationTest(unittest.TestCase):
         self.assertNotIn(2000, {store.draw(window[:4], NOW + HOUR - 1) for _ in range(50)})
         self.assertIn(2000, {store.draw(window[:4], NOW + HOUR) for _ in range(200)})
 
+    def test_draw_leaves_the_ranges_a_neighbour_searched_for_last(self):
+        """9 Dec 2026: WIZZ, its store empty after a reinstall, drew 28 tickets in a row among the lowest
+        free ranges, all searched long ago by the others, and the chain had no block for three hours."""
+        store = self.store(rng=random.Random(81))
+        window = list(range(2000, 2400))
+        self.assertEqual(store.hinted(), set())
+        # Told of the 150 lowest ranges, of one outside the window (ignored) and of nothing twice.
+        self.assertEqual(store.learn(window[:150] + [9999], window), 150)
+        self.assertEqual(store.learn(window[:150], window), 0)
+        self.assertEqual(store.hinted(), set(window[:150]))
+        drawn = {store.draw(window, NOW) for _ in range(2_000)}
+        self.assertTrue(drawn <= set(window[150:150 + POOL]) and len(drawn) > POOL // 2, sorted(drawn)[:5])
+        # Hearsay never empties the draw: when every free range is hinted, they are drawn as before.
+        self.assertEqual(store.learn(window[150:], window), 250)
+        self.assertTrue({store.draw(window, NOW) for _ in range(500)} <= set(window[:POOL]))
+        # A range that left the chain window (a Gold closed it) is forgotten: one window at most is kept.
+        self.assertEqual(store.learn([], window[10:]), 0)
+        self.assertEqual(store.hinted(), set(window[10:]))
+
 
 class OpenTicketAssignmentsHookTest(unittest.TestCase):
     def test_hook(self):

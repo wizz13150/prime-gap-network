@@ -149,6 +149,8 @@ class SelfReservations:
                 received INTEGER NOT NULL, local INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (genesis, owner, range, generation))""")
             db.execute("CREATE INDEX IF NOT EXISTS self_reservations_live ON self_reservations(genesis,deadline)")
+            db.execute("""CREATE TABLE IF NOT EXISTS searched_hints (
+                genesis TEXT NOT NULL, range TEXT NOT NULL, PRIMARY KEY (genesis, range))""")
 
     def _now(self, now):
         return int(self.clock()) if now is None else now
@@ -291,6 +293,32 @@ class SelfReservations:
         with closing(sqlite3.connect(self.path)) as db:
             return self._spent(db, owner)
 
+    def hinted(self):
+        """Free ranges a neighbour says were already searched without a Gold (relay kind "searched").
+
+        Why: a ticket without Gold leaves no trace on the chain, only the staged report each node keeps
+        (spent). A node whose store is empty (a new install, lost data) therefore drew among the lowest
+        free ranges, which the others had searched long ago: on 9 Dec 2026 WIZZ, reinstalled at 20:31,
+        computed 28 such tickets in a row and the chain had no block for three hours.
+        Hearsay, not evidence: the draw prefers the other ranges and falls back on these."""
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute("SELECT range FROM searched_hints WHERE genesis=?", (self.genesis,)).fetchall()
+        return {int(value) for value, in rows}
+
+    def learn(self, ranges, window):
+        """Keep the hinted ranges that are free in the chain window and drop those that left it, so the
+        table never holds more than one window. Returns how many are new."""
+        window = set(window)
+        with closing(sqlite3.connect(self.path, timeout=30)) as db, db:
+            known = {int(value) for value, in db.execute(
+                "SELECT range FROM searched_hints WHERE genesis=?", (self.genesis,)).fetchall()}
+            new = {number for number in ranges if number in window} - known
+            db.executemany("DELETE FROM searched_hints WHERE genesis=? AND range=?",
+                           [(self.genesis, str(number)) for number in known - window])
+            db.executemany("INSERT OR IGNORE INTO searched_hints VALUES (?,?)",
+                           [(self.genesis, str(number)) for number in new])
+        return len(new)
+
     def held(self, owner, now=None, *, open_ranges=None):
         """The live reservation this owner holds here (winner of its range, not spent, in the window), or None."""
         now = self._now(now)
@@ -368,13 +396,19 @@ class SelfReservations:
         Two equal-chance draws, the older (lower) range kept: the "pouce" draw Alex chose for the
         issuer on 7 Dec 2026 (tirage_mode.py), so old tickets keep a slightly better chance here too.
         A range any miner already reported on is not free (rule 6); exclude: more ranges the
-        owner says it already computed (a Light Miner that changed door)."""
+        owner says it already computed (a Light Miner that changed door).
+        Ranges a neighbour says were searched (hinted) are drawn only when no other is left."""
         if not isinstance(window, (list, tuple)) or any(type(value) is not int for value in window):
             raise ValueError("Expected the chain window as range numbers")
         taken = {number for number, piece in self.live(now).items() if piece.owner != owner}
         spent = self.spent(owner) | set(exclude)
-        pool = [number for number in sorted(set(window) - spent)[:POOL] if number not in taken]
-        return min(self.rng.choice(pool), self.rng.choice(pool)) if pool else None
+        free = sorted(set(window) - spent)
+        hinted = self.hinted()
+        for candidates in ([number for number in free if number not in hinted], free):
+            pool = [number for number in candidates[:POOL] if number not in taken]
+            if pool:
+                return min(self.rng.choice(pool), self.rng.choice(pool))
+        return None
 
     def reserve(self, signer, window, request_for, now=None):
         """The node's own live reservation; a new one only when it has none.

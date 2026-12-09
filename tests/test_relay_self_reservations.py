@@ -25,7 +25,7 @@ import self_reservations
 from gold_chain_rules import SELF_RESERVATION_RULES, rules_for
 from light_gateway import CoreObservationError
 from open_ticket_assignments import OpenTicketAssignments
-from relay_self_reservations import RESERVATION, add_self_reservation_kind
+from relay_self_reservations import RESERVATION, SEARCHED, add_self_reservation_kind
 from self_reservations import HOUR, SelfReservation, lane_request, reservation_challenge
 from work_relay import STALE
 
@@ -107,6 +107,50 @@ class RelaySelfReservationTest(unittest.TestCase):
         self.assertIsNone(add_self_reservation_kind(relay, gateway))
         self.assertEqual(relay.kinds, {})
         self.assertFalse(hasattr(gateway, "self_reservations"))
+
+    def test_searched_ranges_reach_a_node_with_an_empty_store(self):
+        """A ticket without Gold leaves no trace on the chain: a new node learns the searched ranges
+        from its neighbour, and draws its own tickets beside them."""
+        from contextlib import closing
+        import sqlite3
+        relays = [Relay(), Relay(), Relay()]
+        gates = [Gateway(self.folder, name, "0014" + digit * 20) for name, digit in (("a", "11"), ("b", "22"), ("c", "33"))]
+        a, b, c = (add_self_reservation_kind(relay, gate) for relay, gate in zip(relays, gates))
+        a_kind, b_kind, c_kind = (relay.kinds[SEARCHED] for relay in relays)
+        self.assertEqual(a_kind.pieces(), [])  # nothing searched yet: nothing to tell
+        with closing(sqlite3.connect(a.store.path)) as db, db:  # the table of PlannedGoldSettlement
+            db.execute("""CREATE TABLE compact_gold_reports (genesis TEXT NOT NULL, request_id TEXT NOT NULL,
+                plan_anchor TEXT NOT NULL, range_hex TEXT NOT NULL, round INTEGER NOT NULL, actor_script TEXT NOT NULL,
+                count_root TEXT NOT NULL, scientific_root TEXT NOT NULL, parent TEXT NOT NULL, signature TEXT NOT NULL)""")
+            db.executemany("INSERT INTO compact_gold_reports VALUES (?,?,?,?,?,?,?,?,?,?)",
+                           [(CHAIN, "%064x" % number, CHAIN, "%x" % number, 0, "0014" + "11" * 20, "", "", HEAD, "")
+                            for number in list(range(100, 250)) + [90]])  # 90: a range the chain closed since
+        pieces = a_kind.pieces()
+        self.assertEqual(len(pieces), 1)
+        self.assertEqual(json.loads(pieces[0]), {"genesis": CHAIN, "ranges": [str(n) for n in range(100, 250)]})
+        self.assertIs(a_kind.verify(pieces[0]), STALE)  # its own piece teaches it nothing
+        self.assertIs(b_kind.verify(pieces[0]), True)
+        b_kind.deliver(pieces[0])
+        self.assertIs(b_kind.verify(pieces[0]), STALE)  # known now: not asked again, nobody struck
+        self.assertEqual(b_kind.pieces(), pieces)       # and told further: A -> B -> C
+        self.assertIs(c_kind.verify(b_kind.pieces()[0]), True)
+        c_kind.deliver(b_kind.pieces()[0])
+        for _ in range(200):
+            self.assertGreaterEqual(c.store.draw(list(range(100, 500)), NOW), 250)
+        # Malformed or foreign pieces are refused with a strike; an unsorted or repeated list is not canonical.
+        for item in ({"genesis": OLD, "ranges": ["100"]}, {"genesis": CHAIN, "ranges": []},
+                     {"genesis": CHAIN, "ranges": ["101", "100"]}, {"genesis": CHAIN, "ranges": ["100", "100"]},
+                     {"genesis": CHAIN, "ranges": ["0100"]}, {"genesis": CHAIN, "ranges": [100]},
+                     {"genesis": CHAIN, "ranges": [str(n) for n in range(100, 501)]},
+                     {"genesis": CHAIN, "ranges": ["100"], "more": 1}):
+            data = json.dumps(item, sort_keys=True, separators=(",", ":")).encode("ascii")
+            self.assertIs(c_kind.verify(data), False, item)
+        # Ranges outside the window teach nothing; a head that is not ready cannot be judged yet.
+        outside = json.dumps({"genesis": CHAIN, "ranges": ["5", "9000"]}, sort_keys=True, separators=(",", ":")).encode()
+        self.assertIs(c_kind.verify(outside), STALE)
+        gates[2].ready = False
+        self.assertIsNone(c_kind.verify(pieces[0]))
+        self.assertEqual(c_kind.pieces(), [])
 
     def test_reserve_and_carry(self):
         a_gate, a, a_kind = self.node("a", "0014" + "11" * 20)
