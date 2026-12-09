@@ -561,6 +561,15 @@ private:
             *handshakePin = checkPin(*reply, endpoint, publicHandshake);
             if (handshakePin->has_value() && !**handshakePin) reply->abort();
         });
+        // A node's own gateway shows a certificate that the node made itself. Its key is pinned: the trust
+        // errors of that certificate, and only those, are skipped. Windows refuses a self-made certificate
+        // even when it is named as an authority, so every read of the node's own gateway failed there and
+        // tab 02 fell back to the Core view (WIZZ, 9 Dec 2026). Another key, host or date still fails.
+        if (m_privateAuthorities)
+            connect(reply, &QNetworkReply::sslErrors, reply, [reply, pin = endpoint.pin](const QList<QSslError>& errors) {
+                if (diagnostics::pinnedSelfSignedErrors(errors, reply->sslConfiguration().peerCertificate(), pin))
+                    reply->ignoreSslErrors(errors);
+            });
         reply->setReadBufferSize(limit + 1);
         QTimer::singleShot(3000, reply, [reply] { if (reply->isRunning()) reply->abort(); });
         connect(reply, &QIODevice::readyRead, this, [reply, limit] {
