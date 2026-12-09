@@ -12,6 +12,7 @@
 #include "science/jumping_champions_json.h"
 #include "science/residue_maps_json.h"
 #include "science/merit_series_json.h"
+#include "science/confidence_json.h"
 #include "science/consecutive_gaps_json.h"
 #include "science/gap_spacing_json.h"
 #include "science/rhythms_json.h"
@@ -90,7 +91,10 @@ protected:
         else if (event == "consecutive") analyseConsecutive(message.value("height").toString());
         else if (event == "spacing-sieve") analyseSieveSpacing();
         else if (event == "spirals") analyseSpirals(message.value("centre").toString());
-        else if (event == "shapes-sieve") analyseSieveShapes();  // Start here: only the reports of this computer
+        else if (event == "shapes-sieve") analyseSieveShapes();
+        else if (event == "lineup") analyseLineup(message.value("kind").toString(), message.value("seed").toString());
+        else if (event == "surprise") present(science::surpriseFor(message.value("looks").toArray()));
+        else if (event == "export-findings") saveFindings(message.value("findings").toArray());  // Start here: only the reports of this computer
     }
 
     // Extremes per ticket: read both sources, analyse each on a worker thread.
@@ -261,6 +265,16 @@ protected:
     }
     QJsonObject sieveShapes_;
     bool sieveShapesBusy_ = false;
+
+    // Spot the real data: a line-up of nine pictures, the real one placed by the page's random seed (under a second).
+    void analyseLineup(const QString& kind, const QString& seed) {
+        auto* watcher = new QFutureWatcher<QJsonObject>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+            present(watcher->result());
+            watcher->deleteLater();
+        });
+        watcher->setFuture(QtConcurrent::run([kind, seed] { return science::lineupFor(kind, seed); }));
+    }
 
     // Distribution matrix: the page sends the table it draws.
     void analyseTableNulls(const QJsonObject& message) {
@@ -514,6 +528,17 @@ private:
             return;
         }
         writeFile(key, *file);
+    }
+
+    // Findings notebook: the page's pinned findings, checked and cleaned before anything is written.
+    void saveFindings(const QJsonArray& findings) {
+        QString error;
+        const auto bytes = science::confidence::findingsFile(findings, &error);
+        if (!bytes) {
+            present({{"channel", "export"}, {"key", "findings"}, {"status", "failed"}, {"error", error}});
+            return;
+        }
+        writeFile("findings", {QStringLiteral("pgn-number-lens-findings.json"), QStringLiteral("application/json"), *bytes});
     }
 
     void writeFile(const QString& key, const number_lens::ExportFile& file) {

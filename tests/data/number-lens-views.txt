@@ -47,3 +47,6 @@ gap-spacing
 ulam-spirals
 ticket-map
 persistence-diagram
+spot-real
+surprise-board
+findings-notebook

@@ -3,10 +3,12 @@
 #include "science/confidence.h"
 #include "science/confidence_json.h"
 
+#include <QFile>
 #include <QJsonDocument>
 
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 
 using namespace pgn::science;
 namespace cf = pgn::science::confidence;
@@ -24,7 +26,7 @@ void need(bool ok, const char* why)
 bool near(double a, double b) { return std::abs(a - b) < 1e-12; }
 }  // namespace
 
-int main()
+int main(int argc, char** argv)
 {
     // The real picture's place: from the seed alone, every place about as often, not guessable from the seed's parity
     // or neighbours.
@@ -104,6 +106,10 @@ int main()
          "its fields kept");
     need(!f.contains("secret") && f.value("note").toString().size() == 2000, "unknown fields dropped, long notes cut");
 
+    if (argc == 3 && std::string(argv[1]) == "--json") {
+        QFile out(QString::fromLocal8Bit(argv[2]));
+        if (out.open(QIODevice::WriteOnly)) out.write(QJsonDocument(lineupFor("lengths", "77")).toJson(QJsonDocument::Compact));
+    }
     std::printf("PASS confidence: %d checks\n", checks);
     return 0;
 }
