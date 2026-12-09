@@ -1816,6 +1816,15 @@ show(location.hash.slice(1));
   }
   const previous = window.pgnLensChannel;
   window.pgnLensChannel = packet => packet?.channel === "extremes" ? receive(packet) : previous(packet);
+  document.addEventListener("pgn-pin", () => { if (!pane.hidden) draw(); });
+  // The maxima are sorted for the probability plot, so a ticket is found by the size of its largest gap: the pinned
+  // gap lights the point of that size (the first, if several tickets share it), and nothing when it is not plotted.
+  function pinMark(m, y, X, Y) {
+    const pin = window.pgnLensPin, i = pin && Number.isFinite(pin.gap) ? m.findIndex(v => v === pin.gap) : -1;
+    if (i < 0) return "";
+    return '<circle cx="' + X(y[i]) + '" cy="' + Y(m[i]) + '" r="7" fill="#ffd700" stroke="#081b20" stroke-width="2"><title>Pinned gap · ' + fixed(m[i], 0) +
+      "</title></circle>" + '<text class="axis" x="' + (X(y[i]) + 10) + '" y="' + (Y(m[i]) - 8) + '" fill="#ffe98a">Pinned · gap ' + fixed(m[i], 0) + "</text>";
+  }
   window.pgnExtremesShow = () => {
     send("refresh-extremes");
     draw();
@@ -1946,7 +1955,7 @@ show(location.hash.slice(1));
         svg += list(nullOf(p, key).simulated).map((v, i) => num(v) ? '<circle cx="' + X(y[i]) + '" cy="' + Y(v) + '" r="1.7" fill="' + color + '" opacity=".75"><title>' + name + ": " + fixed(v) + "</title></circle>" : "").join("");
     }
     svg += m.map((v, i) => '<circle class="chart-point" cx="' + X(y[i]) + '" cy="' + Y(v) + '" r="2.8" fill="' + colors.data + '"><title>Gap ' + fixed(v, 0) +
-      (num(p.ln_x) ? " · merit " + (v / p.ln_x).toFixed(2) : "") + "</title></circle>").join("") + "</svg>";
+      (num(p.ln_x) ? " · merit " + (v / p.ln_x).toFixed(2) : "") + "</title></circle>").join("") + pinMark(m, y, X, Y) + "</svg>";
     const keys = [[colors.data, "Largest gap of each ticket"], [colors.fit, "Gumbel fit" + (rank ? " (r = " + rank.r + ")" : "")],
       ["rgba(255,173,74,.35)", "95 % bootstrap band (r = 1)"], [colors.cramer, "Cramér prediction"]];
     if (nulls) keys.push([colors.cramer, "Simulated maxima · Cramér"], [colors.granville, "Granville model and its simulated maxima"]);
@@ -3971,7 +3980,7 @@ show(location.hash.slice(1));
     }
     say("live", text);
     try {
-      body.innerHTML = summary(p) + records(p) + rarity(p) + '<p class="meta">Click a gap in a table to pin it: it stays at the top of every view and lights up in Merit over your tickets.</p>' +
+      body.innerHTML = summary(p) + records(p) + rarity(p) + '<p class="meta">Click a gap in a table to pin it: it stays at the top of every view and lights up in Merit over your tickets and Extremes per ticket.</p>' +
         table("Most unusual tickets", p.unusual, p) + table("Highest merits", p.by_merit, p) + notes(p);
     } catch (error) {
       body.innerHTML = '<p class="live">This view could not be drawn: ' + esc(error.message) + "</p>";
