@@ -108,6 +108,19 @@ class NumberLensViews(unittest.TestCase):
         self.assertIn("barcode", self.routes)
         self.assertIn('id="native-start"', self.markup)
 
+    def test_every_view_drawn_by_horizon_says_how_to_read_it(self):
+        # Study step 4: What you see / What would be surprising / What can mislead. The volumes carry their own.
+        reading = self.catalogue["reading"]
+        for key, (group, view) in self.routes.items():
+            if key in ("start", "tools") or (len(view) > 4 and view[4]):
+                continue
+            with self.subTest(view=key):
+                self.assertIn(key, reading, "this view has no reading boxes")
+                self.assertEqual(len(reading[key]), 3)
+                for text in reading[key]:
+                    self.assertTrue(20 <= len(text) <= 300 and text.endswith("."), text)
+        self.assertEqual(sorted(set(reading) - set(self.routes)), [])
+
     def test_views_compared_with_chance_are_the_live_ones(self):
         compared = {key for key, entry in self.catalogue["views"].items() if len(entry) > 2 and entry[2]}
         self.assertEqual(compared, {"disclosure-span", "extremes-live", "fingerprint-live", "two-orders", "delays", "matrix-live"})
