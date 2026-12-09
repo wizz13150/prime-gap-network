@@ -25,8 +25,9 @@ struct MembersInput {
     QVector<AccessRole> roles;           // empty until roles exist on the network
 };
 inline QString miningStatus(qint64 blocksAgo){
-    if(blocksAgo<=0)return QString::fromUtf8("mining \u00b7 this block");
-    return QString::fromUtf8("mining \u00b7 %1 block%2 ago").arg(blocksAgo).arg(blocksAgo==1?QString():QString("s"));
+    // "mining \u00b7 this block" read as "mining right now" (Alex, 9 Dec 2026): the height is that of its last Gold.
+    if(blocksAgo<=0)return QStringLiteral("found the latest block");
+    return QStringLiteral("last Gold %1 block%2 ago").arg(blocksAgo).arg(blocksAgo==1?QString():QStringLiteral("s"));
 }
 inline QVector<MemberRow> memberRows(const MembersInput& in){
     struct Person { MemberRow row;int rolePosition{-1};QString role; };

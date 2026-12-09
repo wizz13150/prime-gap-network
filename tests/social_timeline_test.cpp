@@ -297,8 +297,8 @@ static void members(){
     check(rows.size()==7&&memberCount(rows)==4,"The column must list the three writers and the silent miner at work, under three titles");
     check(rows[0].heading&&rows[0].title=="Moderators"&&rows[0].count==1&&rows[1].id=="c","A role must come first, with its people");
     check(rows[2].heading&&rows[2].title=="Mining now"&&rows[2].count==2,"Miners with work in the last blocks must be grouped as mining now");
-    check(rows[3].id=="a"&&rows[3].self&&rows[3].mining&&rows[3].minerId==ada.id&&rows[3].status==QString::fromUtf8("mining · 10 blocks ago"),"The reader comes first in their group, with what the chain shows");
-    check(rows[4].id=="d"&&rows[4].name=="Dee"&&rows[4].mining&&rows[4].status==QString::fromUtf8("mining · this block"),"A miner at work who never wrote here must still be in the room");
+    check(rows[3].id=="a"&&rows[3].self&&rows[3].mining&&rows[3].minerId==ada.id&&rows[3].status==QStringLiteral("last Gold 10 blocks ago"),"The reader comes first in their group, with what the chain shows");
+    check(rows[4].id=="d"&&rows[4].name=="Dee"&&rows[4].mining&&rows[4].status==QStringLiteral("found the latest block"),"A miner at work who never wrote here must still be in the room");
     check(rows[5].heading&&rows[5].title=="In the conversation"&&rows[5].count==1,"Writers the chain does not show at work have their own group");
     check(rows[6].id=="b"&&!rows[6].mining&&rows[6].minerId==bo.id&&rows[6].status=="Last message 10:00 UTC","A writer known as a miner by one of their keys must be linked to that miner, without being called mining");
     in.tip=-1;check(memberRows(in)==rows,"Without the leaderboard height, the most recent recorded work stands for the tip");
