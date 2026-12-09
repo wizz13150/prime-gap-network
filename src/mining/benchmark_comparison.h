@@ -19,19 +19,19 @@
 
 namespace pgn::mining::bench {
 
-enum class Trial { Gpu, Cpu, Combined };
+enum class TrialKind { Gpu, Cpu, Combined };
 
-inline const char* trialName(Trial t)
+inline const char* trialName(TrialKind t)
 {
     switch (t) {
-    case Trial::Gpu: return "gpu";
-    case Trial::Cpu: return "cpu";
-    case Trial::Combined: return "combined";
+    case TrialKind::Gpu: return "gpu";
+    case TrialKind::Cpu: return "cpu";
+    case TrialKind::Combined: return "combined";
     }
     return "";
 }
 
-inline std::string trialWorkload(const std::string& workload, Trial t) { return workload + "/" + trialName(t); }
+inline std::string trialWorkload(const std::string& workload, TrialKind t) { return workload + "/" + trialName(t); }
 
 namespace comparison_detail {
 inline std::string lower(QString s) { return s.simplified().toLower().toStdString(); }
@@ -64,7 +64,7 @@ inline std::vector<BoardEntry> boardEntries(const QJsonObject& doc, bool current
     std::vector<BoardEntry> out;
     if (doc.contains("cpu")) {
         auto e = base;
-        e.workload = trialWorkload(workload, Trial::Cpu);
+        e.workload = trialWorkload(workload, TrialKind::Cpu);
         e.model = cpuModel;
         e.score = doc.value("cpu").toObject().value("score").toDouble();
         out.push_back(e);
@@ -73,7 +73,7 @@ inline std::vector<BoardEntry> boardEntries(const QJsonObject& doc, bool current
         const auto trial = t.toObject();
         const int index = trial.value("index").toInt();
         auto e = base;
-        e.workload = trialWorkload(workload, Trial::Gpu);
+        e.workload = trialWorkload(workload, TrialKind::Gpu);
         e.fingerprint += "#" + std::to_string(index);
         e.model = deviceModel(gpus.at(index).toObject());
         e.score = trial.value("score").toDouble();
@@ -81,7 +81,7 @@ inline std::vector<BoardEntry> boardEntries(const QJsonObject& doc, bool current
     }
     if (doc.contains("combined")) {
         auto e = base;
-        e.workload = trialWorkload(workload, Trial::Combined);
+        e.workload = trialWorkload(workload, TrialKind::Combined);
         std::string model = cpuModel;
         for (const auto g : gpus) model += " + " + deviceModel(g.toObject());
         e.model = model;
