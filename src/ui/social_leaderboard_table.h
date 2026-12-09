@@ -52,7 +52,10 @@ public:
                 p->drawText(badge,Qt::AlignCenter,QStringLiteral("You"));
             }
             small.setWeight(QFont::Normal);small.setPixelSize(11);p->setFont(small);p->setPen(D::color(D::TextFaint));
-            p->drawText(QRect(x,rect.top()+19,w,14),Qt::AlignVCenter,p->fontMetrics().elidedText(id,Qt::ElideMiddle,w));
+            // A miner shown by its key only read as anonymous with no reason (Alex, 9 Dec): say why.
+            const bool unnamed=name.startsWith(QStringLiteral("Miner "))&&!id.isEmpty()&&name.contains(id.left(8));
+            const auto detail=unnamed?QStringLiteral("No public name linked yet · ")+id:id;
+            p->drawText(QRect(x,rect.top()+19,w,14),Qt::AlignVCenter,p->fontMetrics().elidedText(detail,Qt::ElideMiddle,w));
             if(own){p->setPen(Qt::NoPen);p->setBrush(D::color(D::Accent));p->drawRoundedRect(QRect(rect.left()+1,rect.top()+7,3,22),1,1);}
         }else{
             // The profile and accessible description retain the exact values.
