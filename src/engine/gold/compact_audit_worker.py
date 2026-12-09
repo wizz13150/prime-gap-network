@@ -855,8 +855,6 @@ class CompactAuditHandoff:
         """Sign the audit payment approval this miner's node asks for (relay_open_audits adds it to the work
         reply when this miner's key is one of the plan's actors) and post the vote back. Only an approval
         challenge is signed; a failed vote is retried at the next round and never stops an audit."""
-        if getattr(self.client, "_owned_work", None) is None:
-            return  # never for another operator's node
         challenge = payment.get("challenge") if type(payment) is dict else None
         if (type(challenge) is not str or not challenge.startswith(CHALLENGE_TAG + ":")
                 or len(challenge) != len(CHALLENGE_TAG) + 65):
