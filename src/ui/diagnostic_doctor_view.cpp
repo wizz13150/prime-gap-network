@@ -116,6 +116,8 @@ public:
         heroBox->setContentsMargins(16, 14, 16, 14);
         ring = new Ring(hero);
         ring->setObjectName("pgn-doctor-ring");
+        ring->setAttribute(Qt::WA_TranslucentBackground);
+        ring->setStyleSheet("background:transparent;");  // no dark square around the ring
         heroBox->addWidget(ring, 0, Qt::AlignTop);
         auto* words = new QVBoxLayout;
         caption = label("pgn-doctor-caption");
