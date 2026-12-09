@@ -133,7 +133,9 @@ static void view(const QString& path){
     check(table->expandedOperator()=="op-a"&&!table->profileItems().isEmpty(),"The sheet did not survive a visit to the chat");
     click(table->viewport(),table->visualItemRect(table->item(1,0)).center());QApplication::processEvents();
     check(table->expandedOperator()=="op-b"&&has(table->profileItems(),"Bo")&&table->rowHeight(0)==ui::LeaderboardRowHeight,"Opening another row did not move the sheet");
-    click(table->viewport(),table->visualItemRect(table->item(1,0)).center());QApplication::processEvents();
+    // The row is now taller: its centre is on the sheet, which never folds. Click the row's own band.
+    {const auto band=table->visualItemRect(table->item(1,0));
+     click(table->viewport(),QPoint(band.center().x(),band.top()+ui::LeaderboardRowHeight/2));}QApplication::processEvents();
     check(table->expandedOperator().isEmpty()&&table->rowHeight(1)==ui::LeaderboardRowHeight,"A second click on the row did not fold the sheet");
 }
 int main(int argc,char** argv){
