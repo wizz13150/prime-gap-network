@@ -49,6 +49,16 @@ inline void ApplyFrontierNativeFrame(QWidget* window)
     setAttribute(handle, borderColorAttribute, &border, sizeof(border));
     setAttribute(handle, captionColorAttribute, &caption, sizeof(caption));
     setAttribute(handle, textColorAttribute, &text, sizeof(text));
+    // Windows 10 (WIZZ, 22H2, 9 Dec 2026) applies the dark caption only where it next repaints the frame:
+    // Alex saw a white title bar with only the title text dark. Make it recompute and repaint the whole frame
+    // once per native window, then on every call repaint it (no geometry change, so no new Qt event).
+    const auto frameKey = QByteArrayLiteral("pgn_dark_frame_hwnd");
+    if (window->property(frameKey.constData()).toULongLong() != reinterpret_cast<quintptr>(handle)) {
+        window->setProperty(frameKey.constData(), QVariant::fromValue<qulonglong>(reinterpret_cast<quintptr>(handle)));
+        SetWindowPos(handle, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+    RedrawWindow(handle, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE);
 #else
     Q_UNUSED(window);
 #endif

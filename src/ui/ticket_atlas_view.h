@@ -110,8 +110,9 @@ private:
         if(onViewportChanged)onViewportChanged();
     }
     void requestSoon(){debounce_.start();}
-    void fitActiveArea(bool recenter){
-        if(snapshot_.isEmpty())return;
+    // True when an active area was known (so the first framing is done), false when there is none yet.
+    bool fitActiveArea(bool recenter){
+        if(snapshot_.isEmpty())return false;
         auto bounds=activityBounds_;
         if(snapshot_.contains("observed_start")&&snapshot_.contains("observed_end")){
             const Int a=pgn::wallet::atlasInteger(snapshot_.value("observed_start"));
@@ -121,16 +122,17 @@ private:
                 else bounds=std::pair{a,b};
             }
         }
-        if(!bounds)return;
+        if(!bounds)return false;
         const Int origin=pgn::wallet::atlasInteger(snapshot_.value("range_origin"));
         const Int limit=pgn::wallet::atlasInteger(snapshot_.value("range_limit"));
         const Int a=std::max(bounds->first,origin),b=std::min(bounds->second,limit);
-        if(b<=a)return;
-        if(!recenter&&!first_.isEmpty()&&a>=first()&&b<=last())return;
+        if(b<=a)return false;
+        if(!recenter&&!first_.isEmpty()&&a>=first()&&b<=last())return true;
         // Clip here: viewport() keeps the width, so a margin past the first ticket would end up on the right.
         const Int margin=std::max(Int(1),Int((b-a)/100));
         viewport(std::max(origin,Int(a-margin)),std::min(limit,Int(b+margin)));
         requestSoon();
+        return true;
     }
     struct Scope{QString start,end;int bins;};
     // Each bin holds whole tickets, one when the view allows it, so a single missing
@@ -162,7 +164,9 @@ private:
                 else guard->viewport(guard->first(),guard->last());
                 guard->readFirst_=guard->first_;guard->readLast_=guard->last_;
                 guard->status_->setText(QString("%1 tickets in view · %2 tracked · %3 · wheel to zoom, drag to move").arg(value.value("visible_assignments").toInteger()).arg(value.value("tracked_assignments").toInteger()).arg(value.value("details_truncated").toBool()?QString("Coverage groups: click a color to inspect its tickets"):QString("Individual tickets: click to inspect")));
-                if(!guard->autoFocused_){guard->autoFocused_=true;guard->fitActiveArea(true);}
+                // Framed once an active area is known: before the table page arrives there is none, and the
+                // whole 68-95-bit domain stayed on screen (Alex, WIZZ, 9 Dec 2026).
+                if(!guard->autoFocused_){if(guard->followActive_)guard->autoFocused_=guard->fitActiveArea(true);}
                 else if(guard->followActive_)guard->fitActiveArea(false);
                 if(guard->readFirst_==guard->first_&&guard->readLast_==guard->last_)guard->startupWarm_=false;
             }
@@ -363,7 +367,8 @@ public:
             if(activityBounds_)activityBounds_=std::pair{std::min(a,activityBounds_->first),std::max(b,activityBounds_->second)};
             else activityBounds_=std::pair{a,b};
         }
-        if(followActive_)fitActiveArea(false);
+        if(!autoFocused_){if(followActive_)autoFocused_=fitActiveArea(true);}
+        else if(followActive_)fitActiveArea(false);
     }
     // rows: {request,start,end,ticket_number,stage} of the table page, stage from ticketStageForTicket.
     void setTableStages(const QJsonArray& rows,const QString& genesis){

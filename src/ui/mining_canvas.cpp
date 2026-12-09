@@ -276,8 +276,7 @@ public:
     {
         // Rendering is reused; previous engines, private laboratory profiles,
         // executable fingerprints, and wallet RPC are not part of this module.
-        // Match the teaser's expanded live-GPU card on a fresh installation.
-        m_collapsedDevices.insert(QStringLiteral("GPU-9b4a9af7-c0e9-a061-212b-9d31188a24ac"), false);
+        // Every device card opens small (Alex, 9 Dec 2026): the user's own choice, saved below, opens it.
         // The historical Horizon screen opens on chronology; the newer
         // Frontier scientific screen opens on physical gap length.  Both
         // meanings stay available through the explicit axis switch.

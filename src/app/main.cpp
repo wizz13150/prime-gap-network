@@ -2536,6 +2536,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        // The first-start wish: as soon as the GPU is ready and a receiving address exists.
        else if(firstRunMining->pending()&&!lightWorker->running()&&firstRunWallet()&&
                firstRunMining->due(QDateTime::currentMSecsSinceEpoch()))requestLightMining(true,"first start");
+       // Without a receiving address nothing can mine: say so on the ticket rail instead of a bare "Paused"
+       // (Alex, WIZZ, 9 Dec 2026: empty tables and no word of what was missing).
+       else if(!lightWorker->running()&&!firstRunWallet())
+        pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"needs_address","Set up a receiving address to start mining");
       }else{
        if(!lightWorker->running()&&!lightWorker->reconnecting()){
         canvas->setProperty("pgn_controlled_source_devices",QStringList{});
