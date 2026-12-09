@@ -11,6 +11,7 @@
 #include <QAbstractButton>
 #include "social/social_timeline.h"
 #include "social/social_members.h"
+#include "social/social_chain_cards.h"
 #include "ui/social_entry_delegate.h"
 #include "qt_offscreen_fixture.h"
 #include <QApplication>
@@ -168,6 +169,16 @@ static void pointer(){
     click(chat.viewport(),QPoint(line.left()+20,line.center().y()));settle();
     check(chat.currentItem()==chat.item(0)&&chat.viewport()->rect().intersects(chat.visualItemRect(chat.item(0))),"A click on the reply line did not show the original message");
     check(delegate->replyRect(option,chat.model()->index(5,0)).isNull(),"A message that answers nothing has a reply line");
+    // A chain card is drawn as a card, in its own colour.
+    social::ChainCard gold;gold.kind=social::ChainCard::Kind::Gold;gold.id="card:gold:x:1";gold.title="Gold found";gold.text="found a Gold";gold.minerId=QString(64,'7');gold.minerName="Wizz";gold.time=base.addSecs(100);
+    in.cards={gold};chat.setRows(social::timeline(in));settle();chat.scrollToTop();settle();
+    check(chat.count()==41&&chat.item(1)->data(Qt::UserRole).toString()=="card:gold:x:1"&&chat.item(1)->text().contains("Gold found")&&chat.item(1)->text().contains("Wizz"),"The card is not a row of the conversation");
+    index=chat.model()->index(1,0);option.rect=chat.visualRect(index);const QRect card=delegate->cardRect(option,index);
+    check(option.rect.height()==ui::SocialMessageMetrics::CardHeight+2*ui::SocialMessageMetrics::CardGap&&card.isValid()&&option.rect.contains(card),"A card row must be exactly the card and its air");
+    check(delegate->linkAt(option,index,card.center()).isEmpty()&&delegate->replyRect(option,index).isNull(),"A card has neither links nor a reply line");
+    {const QImage shot=chat.viewport()->grab().toImage();int golden=0,framed=0;
+     for(int y=card.top();y<=card.bottom();++y)for(int x=card.left();x<=card.right();++x){const QColor colour=shot.pixelColor(x,y);if(colour.red()>200&&colour.green()>170&&colour.blue()<90)++golden;if(colour!=shot.pixelColor(card.left()-6,card.center().y()))++framed;}
+     check(golden>80,"The Gold card is not drawn in gold");check(framed>card.width()*card.height()/2,"The card has no surface of its own");}
 }
 static void view(const QString& path){
     const social::Identity me{QString(64,'a'),"a"};
@@ -230,6 +241,44 @@ static void view(const QString& path){
     QAbstractButton* go=nullptr;for(auto* button:box->buttons())if(button->text().contains("Open"))go=button;
     check(go&&box->defaultButton()!=go,"Opening must be a deliberate choice, not the default button");go->click();settle();
     check(opened==QUrl("https://example.org/a?b=1"),"Agreeing did not open the link");
+}
+// The chain speaks in the channel: cards from two readings of the leaderboard.
+static void cards(){
+    using namespace social;
+    const auto miner=[](QChar c,QString name,int golds,int height,quint64 merit){Miner m;m.id=QString(64,c);m.name=name;m.acceptedGold.value=QString::number(golds);
+        m.lastActivityHeight.value=QString::number(height);if(merit)m.largestGapMerit=RecordedGapMerit{merit,merit>4000};m.largestRecordedGap.value="1200";return m;};
+    const auto reading=[](Window window,qint64 start,QVector<Miner> miners){Snapshot s;s.window=window;LeaderboardPeriod period;period.anchor=QString(64,'b');period.height=1000;
+        if(start>=0)period.utcStart=start;period.total=miners.size();s.leaderboardPeriod=period;s.miners=miners;return s;};
+    ChainCards chain;const QDateTime now=base.addSecs(500);
+    const auto a=reading(Window::Day,100,{miner('1',"Ada",2,990,3000),miner('2',"Bo",0,900,2500)});
+    check(!chain.observe(nullptr,a,now)&&chain.cards().isEmpty(),"A first reading has nothing to compare with: no card");
+    const auto b=reading(Window::Day,100,{miner('1',"Ada",2,990,3000),miner('2',"Bo",1,1001,2500)});
+    check(chain.observe(&a,b,now)&&chain.cards().size()==1,"A Gold counted between two readings must make one card");
+    {const auto card=chain.cards()[0];check(card.kind==ChainCard::Kind::Gold&&card.minerName=="Bo"&&card.minerId==QString(64,'2')&&card.title=="Gold found"
+        &&card.text.contains("found a Gold")&&card.text.contains("block 1001")&&card.id.startsWith("card:")&&card.time==now,"The Gold card does not say who and where");}
+    check(!chain.observe(&a,b,now)&&chain.cards().size()==1,"The same readings again must not repeat the card");
+    const auto allA=reading(Window::AllTime,-1,{miner('1',"Ada",20,990,3000),miner('2',"Bo",7,900,2500)});
+    const auto allB=reading(Window::AllTime,-1,{miner('1',"Ada",20,990,3000),miner('2',"Bo",8,1001,2500)});
+    check(!chain.observe(&allA,allB,now)&&chain.cards().size()==1,"The same Gold seen through another period must not make a second card");
+    auto c=b;c.miners[1].largestGapMerit=RecordedGapMerit{3142,false};
+    check(chain.observe(&b,c,now)&&chain.cards().size()==2,"A merit above the best of the period must make a record card");
+    {const auto card=chain.cards()[1];check(card.kind==ChainCard::Kind::MeritRecord&&card.minerName=="Bo"&&card.title.contains("today")&&card.text.contains("31.42")&&card.text.contains("30.00")&&card.text.contains("1200"),
+        "The record card does not give the merit, the gap and what was beaten");}
+    const auto nextDay=reading(Window::Day,200,{miner('2',"Bo",5,1100,9000)});
+    check(!chain.observe(&c,nextDay,now)&&chain.cards().size()==2,"Readings of two different days must not be compared");
+    auto taken=c;taken.miners[1].acceptedGold.value="0";
+    check(chain.observe(&c,taken,now)&&chain.cards().size()==1&&chain.cards()[0].kind==ChainCard::Kind::MeritRecord,"A Gold the chain took back must lose its card");
+    auto allC=allB;allC.miners.append(miner('3',"Cy",0,1002,0));allC.leaderboardPeriod->total=3;
+    check(chain.observe(&allB,allC,now)&&chain.cards().last().kind==ChainCard::Kind::NewMiner&&chain.cards().last().minerName=="Cy","A miner new to the whole leaderboard must be welcomed");
+    {ChainCards quiet;auto part=allC;part.leaderboardPeriod->total=500;auto more=part;more.miners.append(miner('4',"Di",0,1003,0));
+     check(!quiet.observe(&part,more,now),"A miner entering a partly loaded leaderboard is not a new miner");
+     auto empty=reading(Window::Day,300,{miner('1',"Ada",0,1,0)});auto first=empty;first.miners[0].largestGapMerit=RecordedGapMerit{900,false};
+     check(!quiet.observe(&empty,first,now),"The first merit of a period beats nothing: no record card");}
+    // In the conversation, a card stands alone between messages.
+    TimelineInput in;in.zone=QTimeZone::UTC;in.self="a";in.entries={entry(1,"b",0),entry(2,"b",600)};in.cards=chain.cards();
+    const auto rows=timeline(in);
+    check(rows.size()==4&&rows[1].kind==TimelineRow::Kind::Card&&rows[2].kind==TimelineRow::Kind::Card&&rows[1].groupStart&&rows[3].groupStart&&rows[1].cardTitle.startsWith("Merit record")&&rows[1].author=="Bo",
+          "Cards must sit at their time in the conversation, and the next message must show its author again");
 }
 // The column of people: groups, and presence read from the chain.
 static void members(){
@@ -320,7 +369,7 @@ int main(int argc,char** argv){
         if(!test::prepareOffscreen())return 2;
         QApplication app(argc,argv);app.setFont(QFont("Segoe UI",10));
         QTemporaryDir temp;check(temp.isValid(),"No temporary directory");
-        rows();members();widget();pointer();view(temp.path()+"/drafts.json");channels(temp.path()+"/channels/drafts.json");
+        rows();cards();members();widget();pointer();view(temp.path()+"/drafts.json");channels(temp.path()+"/channels/drafts.json");
         std::cout<<"social timeline: "<<checks<<" checks passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<"FAILED: "<<e.what()<<"\n";return 1;}
 }

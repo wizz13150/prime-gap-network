@@ -4,6 +4,7 @@
 #include <QUrl>
 #include "social/social_timeline.h"
 #include "social/social_members.h"
+#include "social/social_chain_cards.h"
 #include "social/social_leaderboard_names.h"
 #include <QWidget>
 #include <QTimer>
@@ -96,6 +97,7 @@ private:
     int unreadTotal_{};
     std::optional<QVector<social::Participant>> chatParticipants_;QVector<social::MemberRow> memberRows_;
     void renderMembers();           // people of the channel and miners at work, from data already loaded
+    social::ChainCards chainCards_;  // what the chain did while this Horizon watched
     QWidget* replyBar_{};QLabel* replyLabel_{};QString chatReplyId_;
     void confirmLink(const QString& url);
     QString firstNewId_; // first message that arrived while the reader was in the history

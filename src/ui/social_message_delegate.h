@@ -23,6 +23,8 @@ namespace SocialMessageMetrics {
 constexpr int AvatarLeft=16,Avatar=38,TextLeft=68,Right=28;
 constexpr int DayBand=40,NewBand=22,GroupTop=12,NameLine=22,GroupedTop=1,Bottom=2,NoteLine=18;
 constexpr int BodyPixels=15;
+constexpr int CardGap=6;          // air above and below a chain card
+constexpr int CardHeight=54;
 constexpr int ReplyLine=20;       // "answering …" above the name of a reply
 }
 class SocialMessageDelegate final:public QStyledItemDelegate {
@@ -72,6 +74,7 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
         if(row.dayStart){f.day=y;y+=M::DayBand;}
         if(row.firstNew){f.fresh=y;y+=M::NewBand;}
         f.head=y;
+        if(row.kind==social::TimelineRow::Kind::Card){f.body=y+M::CardGap;f.height=f.body+M::CardHeight+M::CardGap;return f;}
         if(row.groupStart){y+=M::GroupTop;if(!row.replyTo.isEmpty()){f.reply=y;y+=M::ReplyLine;}f.name=y;y+=M::NameLine;}
         else y+=M::GroupedTop;
         f.body=y;y+=layout(row,width).height;
@@ -92,8 +95,42 @@ public:
     }
     // The web address under a point of the row, if any.
     QString linkAt(const QStyleOptionViewItem& option,const QModelIndex& index,const QPoint& point)const{
-        const auto message=row(index);
+        const auto message=row(index);if(message.kind==social::TimelineRow::Kind::Card)return {};
         return layout(message,option.rect.width()).body->documentLayout()->anchorAt(point-bodyOrigin(option,index));
+    }
+    // Where a chain card is drawn inside its row.
+    QRect cardRect(const QStyleOptionViewItem& option,const QModelIndex& index)const{
+        const auto message=row(index);if(message.kind!=social::TimelineRow::Kind::Card)return {};
+        return {option.rect.left()+SocialMessageMetrics::AvatarLeft,option.rect.top()+frame(message,option.rect.width()).body,
+                qMin(620,option.rect.width()-SocialMessageMetrics::AvatarLeft-SocialMessageMetrics::Right),SocialMessageMetrics::CardHeight};
+    }
+    // A fact told by the chain: a framed card with its own colour and sign, never mistaken for a message.
+    void paintCard(QPainter* painter,const QRect& card,const social::TimelineRow& message,bool hover,const QDateTime& now,const QTimeZone& zone)const{
+        namespace D=SocialDark;using Kind=social::ChainCard::Kind;
+        const QRgb ink=message.cardKind==Kind::Gold?D::Gold:message.cardKind==Kind::MeritRecord?D::Accent:D::Link;
+        QPainterPath shape;shape.addRoundedRect(QRectF(card).adjusted(.5,.5,-.5,-.5),9,9);
+        painter->fillPath(shape,D::color(hover?D::Raised:D::Surface));painter->fillPath(shape,D::color(ink,18));
+        painter->setPen(QPen(D::color(ink,110),1));painter->setBrush(Qt::NoBrush);painter->drawPath(shape);
+        painter->save();painter->setClipPath(shape);painter->fillRect(QRect(card.left(),card.top(),4,card.height()),D::color(ink));painter->restore();
+        // The sign: a faceted Gold, a rising bar for a record, a plus for a newcomer.
+        const QPointF c(card.left()+30,card.center().y()+.5);painter->setPen(QPen(D::color(ink),1.8,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+        if(message.cardKind==Kind::Gold){QPolygonF gem;gem<<QPointF(c.x(),c.y()-11)<<QPointF(c.x()+10,c.y()-3)<<QPointF(c.x(),c.y()+11)<<QPointF(c.x()-10,c.y()-3);
+            painter->setBrush(D::color(ink,70));painter->drawPolygon(gem);painter->drawLine(QPointF(c.x()-10,c.y()-3),QPointF(c.x()+10,c.y()-3));}
+        else if(message.cardKind==Kind::MeritRecord){painter->setBrush(Qt::NoBrush);QPolygonF rise;rise<<QPointF(c.x()-10,c.y()+8)<<QPointF(c.x()-3,c.y()+1)<<QPointF(c.x()+2,c.y()+5)<<QPointF(c.x()+10,c.y()-8);
+            painter->drawPolyline(rise);painter->drawLine(QPointF(c.x()+10,c.y()-8),QPointF(c.x()+4,c.y()-8));painter->drawLine(QPointF(c.x()+10,c.y()-8),QPointF(c.x()+10,c.y()-2));}
+        else{painter->setBrush(Qt::NoBrush);painter->drawEllipse(c,10,10);painter->drawLine(QPointF(c.x()-5,c.y()),QPointF(c.x()+5,c.y()));painter->drawLine(QPointF(c.x(),c.y()-5),QPointF(c.x(),c.y()+5));}
+        const int left=card.left()+56,width=qMax(40,card.right()-left-12);
+        painter->setFont(face(11));painter->setPen(D::color(D::TextFaint));
+        const auto stamp=social::timelineStamp(message.time,now,zone);const int stampWidth=painter->fontMetrics().horizontalAdvance(stamp);
+        painter->drawText(QRect(card.right()-12-stampWidth,card.top()+8,stampWidth,16),Qt::AlignRight|Qt::AlignVCenter,stamp);
+        QFont title=face(11,QFont::Bold);title.setLetterSpacing(QFont::AbsoluteSpacing,.6);painter->setFont(title);painter->setPen(D::color(ink));
+        painter->drawText(QRect(left,card.top()+8,qMax(20,width-stampWidth-10),16),Qt::AlignLeft|Qt::AlignVCenter,painter->fontMetrics().elidedText(message.cardTitle.toUpper(),Qt::ElideRight,qMax(20,width-stampWidth-10)));
+        const auto who=SocialDisplayName(message.authorId,message.author);
+        painter->setFont(face(14,QFont::DemiBold));painter->setPen(D::color(D::Text));
+        const auto name=painter->fontMetrics().elidedText(who,Qt::ElideRight,width/2);const int used=painter->fontMetrics().horizontalAdvance(name)+7;
+        painter->drawText(QRect(left,card.top()+27,width,20),Qt::AlignLeft|Qt::AlignVCenter,name);
+        painter->setFont(face(14));painter->setPen(D::color(D::TextSoft));
+        painter->drawText(QRect(left+used,card.top()+27,qMax(0,width-used),20),Qt::AlignLeft|Qt::AlignVCenter,painter->fontMetrics().elidedText(message.body,Qt::ElideRight,qMax(0,width-used)));
     }
     // The "answering …" line of a reply; clicking it shows the original.
     QRect replyRect(const QStyleOptionViewItem& option,const QModelIndex& index)const{
@@ -108,6 +145,16 @@ public:
         const auto now=QDateTime::currentDateTime();const QTimeZone zone(QTimeZone::LocalTime);
         painter->save();painter->setRenderHint(QPainter::Antialiasing);
         painter->fillRect(r,D::color(D::Base));
+        if(message.kind==social::TimelineRow::Kind::Card){
+            if(message.dayStart){
+                painter->setFont(face(11,QFont::DemiBold));
+                const auto title=social::timelineDayLabel(message.time.toTimeZone(zone).date(),now.date());
+                const int label=painter->fontMetrics().horizontalAdvance(title)+24,center=r.center().x(),y=r.top()+f.day+M::DayBand/2;
+                painter->setPen(QPen(D::color(D::Border),1));painter->drawLine(r.left()+16,y,center-label/2-6,y);painter->drawLine(center+label/2+6,y,r.right()-16,y);
+                painter->setPen(D::color(D::TextMuted));painter->drawText(QRect(center-label/2,y-10,label,20),Qt::AlignCenter,title);
+            }
+            paintCard(painter,cardRect(option,index),message,hover,now,zone);painter->restore();return;
+        }
         const QRect content(r.left(),r.top()+f.head+(message.groupStart?M::GroupTop-4:0),r.width(),r.bottom()-(r.top()+f.head)-(message.groupStart?M::GroupTop-4:0)+1);
         if(message.mentionsMe){painter->fillRect(content,D::color(D::MentionFill));painter->fillRect(QRect(content.left(),content.top(),2,content.height()),D::color(D::MentionEdge));}
         else if(selected)painter->fillRect(content,D::color(D::Surface));

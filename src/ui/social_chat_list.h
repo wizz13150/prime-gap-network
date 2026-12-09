@@ -27,7 +27,8 @@ class SocialChatList final:public QListWidget {
     static void fill(QListWidgetItem* item,const social::TimelineRow& row){
         const auto name=SocialDisplayName(row.authorId,row.author);
         // The text is what search and assistive tools read; the delegate paints the row itself.
-        item->setText(name+QString::fromUtf8(" · ")+row.time.toUTC().toString("yyyy-MM-dd HH:mm 'UTC'")+"\n"+row.body);
+        if(row.kind==social::TimelineRow::Kind::Card)item->setText(row.cardTitle+QString::fromUtf8(" · ")+name+" "+row.body);
+        else item->setText(name+QString::fromUtf8(" · ")+row.time.toUTC().toString("yyyy-MM-dd HH:mm 'UTC'")+"\n"+row.body);
         item->setData(Qt::UserRole,row.id);item->setData(AuthorRole,name);item->setData(AuthorIdRole,row.authorId);item->setData(BodyRole,row.body);
         item->setData(MessageRowRole,QVariant::fromValue(row));
         item->setToolTip({});

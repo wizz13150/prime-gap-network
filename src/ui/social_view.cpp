@@ -368,7 +368,7 @@ void SocialView::setIdentity(social::Identity identity){
     if(identity_.valid()){loadError_=store_.load(identity_,drafts_);loadFailed_=!loadError_.isEmpty();const auto key=store_.path(identity_);if(pending_.contains(key)){drafts_=pending_.value(key);dirty_=true;}else if(pending_.size()>=64){loadFailed_=true;loadError_="Recover pending drafts before editing another identity.";}}
     for(auto& p:pages_){++p.generation;++p.threadGeneration;p.threadBusy=false;if(p.thread)p.thread->clear();p.loaded=p.busy=p.replyMode=false;p.entries.clear();p.miners.clear();p.selectedId.clear();p.nextCursor.clear();p.chatHistoryGeneration.clear();p.observedUtc={};p.leaderboardPeriod.reset();if(p.windowInfo){p.windowInfo->clear();p.windowInfo->setToolTip({});}
         if(p.list){QSignalBlocker block(p.list);p.list->clear();}if(p.detail)p.detail->clear();if(p.ranking)p.ranking->setRowCount(0);if(p.journey)p.journey->setCurrentIndex(0);}
-    leaderboardCache_={};
+    leaderboardCache_={};chainCards_.clear();
     leaderboardWaiters_={};
     leaderboardWarmAfter_={};
     leaderboardWindows_.clear();
@@ -485,6 +485,7 @@ void SocialView::renderChat(){
     social::TimelineInput input;input.entries=p.entries;input.self=identity_.subject;input.firstNewId=firstNewId_;
     input.selfNames={selfName_,selfName_.section(QString::fromUtf8(" \u00b7 "),0,0)};const auto channel=currentChannel();
     for(const auto& waiting:pendingMessages_)if(waiting.channel==channel)input.pending.append(waiting);
+    if(social::chainCardChannel(channel))input.cards=chainCards_.cards();
     if(!chat->setRows(social::timeline(input),[this]{filter(0);}))filter(0);
 }
 void SocialView::renderList(int i){
@@ -600,6 +601,8 @@ void SocialView::fetchLeaderboard(const social::ReadRequest& request,social::Ser
         if(error.isEmpty()){
             if(namesVerified)weak->updateCachedLeaderboardNames(snapshot.miners,request.window);
             auto& cache=weak->leaderboardCache_.at(index);
+            // Two readings of the same period show what the chain just did.
+            if(weak->chainCards_.observe(cache?&*cache:nullptr,snapshot)&&social::chainCardChannel(weak->currentChannel()))weak->renderChat();
             cache=snapshot;
             cache->access.reset();
             weak->saveLeaderboard(*cache);
@@ -1261,6 +1264,9 @@ void SocialView::contextMenu(int i,const QPoint& pos,bool reading,QString post){
     else if(i==2&&reading){target=p.thread;id=p.selectedId;const auto selected=post.isEmpty()?p.thread->selectedPost():post;for(const auto& entry:p.entries)if(entry.id==id){content=entry.body;member=entry.authorId;if(!selected.isEmpty()&&selected!=id)for(const auto& reply:entry.replies)if(reply.id==selected){parent=id;id=reply.id;content=reply.body;member=reply.authorId;replyTarget=true;}}}
     else{auto* item=reading?p.list->currentItem():p.list->itemAt(pos);if(!item)item=p.list->currentItem();if(!item)return;id=item->data(Qt::UserRole).toString();content=item->data(BodyRole).toString();member=item->data(AuthorIdRole).toString();if(reading)target=p.detail;}
     auto* menu=new QMenu(this);menu->setObjectName("pgn-social-context-"+QString::number(i));menu->setProperty("socialSurface",true);
+    if(i==0&&id.startsWith("card:")){ // a fact from the chain: nothing to answer, moderate or remove
+        const auto words=p.list->currentItem()?p.list->currentItem()->text():QString{};auto* copy=menu->addAction("Copy text");connect(copy,&QAction::triggered,this,[words]{QApplication::clipboard()->setText(words);});
+        connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);if(point.x()<0||point.y()<0)point={24,24};menu->popup(target->mapToGlobal(point));return;}
     if(i==0&&!reading&&!id.startsWith("pending:")){
         auto* reply=menu->addAction("Reply");connect(reply,&QAction::triggered,this,[this,id]{replyToMessage(id);});
         const auto name=p.list->currentItem()&&p.list->currentItem()->data(Qt::UserRole).toString()==id?p.list->currentItem()->data(AuthorRole).toString():QString{};

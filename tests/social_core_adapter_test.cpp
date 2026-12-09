@@ -112,7 +112,7 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir tem
   waitFor([]{return false;},400);assert(mine.signedCount==0&&mine.submitted==0&&mine.rows.size()==1);
   // Channels: one conversation each, on the channel name every message already signs.
   Snapshot general;reader.services().read({Section::Chat,context.identity},[&](Snapshot s,QString){general=s;});
-  assert(general.channel=="global"&&general.channels&&general.channels->size()==4&&(*general.channels)[0].name=="general"&&(*general.channels)[1].id=="mining");
+  assert(general.channel=="global"&&general.channels&&general.channels->size()==7&&(*general.channels)[0].name=="general"&&(*general.channels)[1].id=="mining"&&(*general.channels)[2].id=="records-golds");
   int inMining=0;const SendRequest dig{context.identity,"mining","33333333-3333-4333-8333-333333333333","Hashing"};
   reader.services().sendChat(dig,[&](SendResult r){if(r.outcome==SendOutcome::Posted&&r.channel=="mining")++inMining;});
   assert(inMining==1&&mine.rows.size()==2&&body(mine.rows[1].toObject().value("canonical_message").toString().toUtf8()).value("channel")=="mining");
