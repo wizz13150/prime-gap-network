@@ -28,11 +28,11 @@ TimelineEntry timelineEntry(const QJsonObject& event);
 // Newest first, without the heartbeats; at most `limit` entries.
 QList<TimelineEntry> timeline(const QJsonArray& history, int limit = 500);
 
-// Three tracks over the last `spanMs` (Core, Mining, Nodes): for each of `slots` equal slices, the worst tone
+// Three tracks over the last `spanMs` (Core, Mining, Nodes): for each of `slices` equal slices, the worst tone
 // seen, or -1 when Horizon was not observing (no event at all in the slice, heartbeats included).
 struct TimelineTracks {
     QList<int> core, mining, nodes;
 };
-TimelineTracks timelineTracks(const QJsonArray& history, qint64 nowMs, qint64 spanMs = 2 * 3600 * 1000, int slots = 48);
+TimelineTracks timelineTracks(const QJsonArray& history, qint64 nowMs, qint64 spanMs = 2 * 3600 * 1000, int slices = 48);
 
 } // namespace pgn::diagnostics

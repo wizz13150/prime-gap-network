@@ -274,19 +274,19 @@ QList<TimelineEntry> timeline(const QJsonArray& history, int limit)
     return result;
 }
 
-TimelineTracks timelineTracks(const QJsonArray& history, qint64 nowMs, qint64 spanMs, int slots)
+TimelineTracks timelineTracks(const QJsonArray& history, qint64 nowMs, qint64 spanMs, int slices)
 {
     TimelineTracks tracks;
-    tracks.core = tracks.mining = tracks.nodes = QList<int>(slots, -1);
+    tracks.core = tracks.mining = tracks.nodes = QList<int>(slices, -1);
     QList<int>* track[3] = {&tracks.core, &tracks.mining, &tracks.nodes};
     const auto start = nowMs - spanMs;
     QHash<QString, int> lasting[3];  // channel -> tone, carried from slice to slice
-    QList<bool> seen(slots, false);   // Horizon was observing: anything recorded, a heartbeat included
-    QList<int> worst[3] = {QList<int>(slots, 0), QList<int>(slots, 0), QList<int>(slots, 0)};
+    QList<bool> seen(slices, false);   // Horizon was observing: anything recorded, a heartbeat included
+    QList<int> worst[3] = {QList<int>(slices, 0), QList<int>(slices, 0), QList<int>(slices, 0)};
     int previous = -1;
     const auto carry = [&](int upTo) {
         // Lasting states fill every slice from the last event up to this one.
-        for (int s = qMax(0, previous); s <= upTo && s < slots; ++s)
+        for (int s = qMax(0, previous); s <= upTo && s < slices; ++s)
             for (int k = 0; k < 3; ++k)
                 for (const auto tone : std::as_const(lasting[k])) worst[k][s] = qMax(worst[k][s], tone);
     };
@@ -295,7 +295,7 @@ TimelineTracks timelineTracks(const QJsonArray& history, qint64 nowMs, qint64 sp
         const auto at = QDateTime::fromString(event.value("t").toString(), Qt::ISODateWithMs).toMSecsSinceEpoch();
         if (at > nowMs) continue;
         const auto kind = event.value("kind").toString();
-        const int slot = at < start ? -1 : qBound(0, int((at - start) * slots / spanMs), slots - 1);
+        const int slot = at < start ? -1 : qBound(0, int((at - start) * slices / spanMs), slices - 1);
         if (slot >= 0) {
             carry(slot);
             previous = slot;
@@ -309,7 +309,7 @@ TimelineTracks timelineTracks(const QJsonArray& history, qint64 nowMs, qint64 sp
         if (!channel.isEmpty()) lasting[k].insert(channel, int(entry.tone));
         if (slot >= 0) worst[k][slot] = qMax(worst[k][slot], int(entry.tone));
     }
-    for (int s = 0; s < slots; ++s) {
+    for (int s = 0; s < slices; ++s) {
         if (!seen[s]) continue;
         for (int k = 0; k < 3; ++k) (*track[k])[s] = worst[k][s];
     }
