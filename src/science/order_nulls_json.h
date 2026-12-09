@@ -21,7 +21,7 @@ inline QJsonValue finiteOrNull(double v) { return std::isfinite(v) ? QJsonValue(
 
 inline QJsonObject comparisonJson(const nulls::Comparison& c)
 {
-    return {{"observed", finiteOrNull(c.observed)}, {"worlds", c.worlds},     {"mean", finiteOrNull(c.mean)},
+    return {{"observed", finiteOrNull(c.observed)}, {"worlds", c.worlds},     {"mean", finiteOrNull(c.mean)}, {"spread", finiteOrNull(c.spread)},
             {"low", finiteOrNull(c.low)},           {"high", finiteOrNull(c.high)}, {"p", finiteOrNull(c.p)},
             {"sigmas", finiteOrNull(c.sigmas)},     {"floor_sigmas", finiteOrNull(c.floorSigmas)},
             {"at_floor", c.atFloor},                {"zone", QString::fromLatin1(nulls::zoneName(c.zone))}};

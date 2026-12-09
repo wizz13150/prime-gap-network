@@ -41,3 +41,5 @@ your-gaps
 fourier-spectrum
 autocorrelation
 recurrence-plot
+gap-after-gap
+three-gaps
