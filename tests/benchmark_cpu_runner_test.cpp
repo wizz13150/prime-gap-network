@@ -46,12 +46,15 @@ public:
             reply.insert("ok", false);
             reply.insert("error", QJsonObject{{"code", "REFUSED"}, {"message", "fixture refusal"}});
         } else if (action == "inventory") {
+            // Two cores with two threads each: mining takes 0 and 2 first, then the siblings 1 and 3.
             reply.insert("inventory", QJsonObject{{"cpu_name", "Fixture CPU 8000"}, {"maximum_workers", 3},
-                                                  {"available_cpus", QJsonArray{0, 1, 2, 3}}});
+                                                  {"available_cpus", QJsonArray{0, 1, 2, 3}},
+                                                  {"topology", QJsonArray{QJsonObject{{"cpus", QJsonArray{0, 1}}},
+                                                                          QJsonObject{{"cpus", QJsonArray{2, 3}}}}}});
+            if (!leftover.isEmpty()) status.insert("request_sha256", leftover);
         } else if (action == "probe") {
             const auto r = c.value("request").toObject();
-            lastStart = r.value("start").toString().toLongLong();
-            lastEnd = r.value("end").toString().toLongLong();
+            lastWidth = *sliceWidth(r.value("start").toString(), r.value("end").toString());
             ++probe;
             polls = 0;
             status.insert("request_sha256", QString(64, QChar('a' + probe % 6)));
@@ -66,11 +69,17 @@ public:
         } else if (action == "result") {
             QJsonArray list;
             for (const auto& n : probe - 1 < counts.size() ? counts[probe - 1] : QStringList{"1"}) list.append(n);
-            const auto done = probe - 1 < positions.size() ? positions[probe - 1] : lastEnd - lastStart;
+            const auto done = probe - 1 < positions.size() ? positions[probe - 1] : lastWidth;
             reply.insert("result", QJsonObject{{"state", "PROBE_COMPLETE"}, {"counts", list},
                                                {"completed_positions", QString::number(done)}});
+        } else if (action == "pause" && !leftover.isEmpty()) {
+            status.insert("request_sha256", leftover);
+            status.insert("result_ready", leftoverReady);
         } else if (action == "ack_result" || action == "discard") {
-            if (c.value("request_sha256").toString() != digest) {
+            if (!leftover.isEmpty() && c.value("request_sha256").toString() == leftover &&
+                (action == "ack_result") == leftoverReady) {
+                leftover.clear();
+            } else if (c.value("request_sha256").toString() != digest) {
                 reply.insert("ok", false);
                 reply.insert("error", QJsonObject{{"message", "fixture: digest mismatch"}});
             }
@@ -80,10 +89,12 @@ public:
         QTimer::singleShot(0, [this, out] { if (onLine) onLine(out); });
     }
     QJsonObject configured;
+    QString leftover;             // a probe left on disk by an earlier run
+    bool leftoverReady = false;
 
 private:
     int probe = 0, polls = 0;
-    qint64 lastStart = 0, lastEnd = 0;
+    qint64 lastWidth = 0;
     QString digest;
 };
 
@@ -91,8 +102,9 @@ CpuPlan plan(int passes = 5)
 {
     CpuPlan p;
     p.passes = passes;
-    // Two slices of 4 billion positions, each holding one known gap (the fixture checks widths, not primes).
-    p.slices = {CpuSlice{"1000000000000", "1004000000000", {"1"}}, CpuSlice{"2000000000000", "2004000000000", {"1"}}};
+    // Two slices of 4 billion positions above 2^67, around real gaps of the network (WIZZ, 9 Dec).
+    p.slices = {CpuSlice{"150039108777091726841", "150039108781091726841", {"1"}},
+                CpuSlice{"150039124622756713079", "150039124626756713079", {"1"}}};
     return p;
 }
 
@@ -135,7 +147,7 @@ int main(int argc, char** argv)
         for (const auto& p : o->passes) REQUIRE(std::abs(p.rate - 1e9) < 1);  // 4e9 positions in 4 s
         REQUIRE(std::abs(reports[0].rate - 2e9) < 1);       // the warm-up: 4e9 in 2 s
         REQUIRE(f->configured.value("threads").toInt() == 3);
-        REQUIRE(f->configured.value("affinity").toArray() == (QJsonArray{0, 1, 2}));
+        REQUIRE(f->configured.value("affinity").toArray() == (QJsonArray{0, 2, 1}));  // one per core, then a sibling
         REQUIRE(f->actions.first() == "inventory" && f->actions.last() == "close");
         REQUIRE(f->actions.count("probe") == 6 && f->actions.count("ack_result") == 6 && f->actions.count("pause") == 6);
         REQUIRE(f->stopped);
@@ -158,7 +170,7 @@ int main(int argc, char** argv)
     // 3. Fewer positions than the slice: also a wrong answer.
     {
         auto fake = std::make_unique<FakeController>();
-        fake->positions = {4000000000LL, 3999999999LL};
+        fake->positions = {4000000000LL, 3999999999LL};  // a real width above 2^63: the check must still run
         BenchmarkCpuRunner runner(std::move(fake));
         const auto o = run(runner, plan());
         REQUIRE(o && o->wrongAnswer);
@@ -227,6 +239,50 @@ int main(int argc, char** argv)
         runner.onFinished = [&](const CpuRunOutcome& x) { o = x; };
         runner.start(empty);
         REQUIRE(o && !o->error.isEmpty() && !f->started);
+    }
+
+    // 9. A probe left by an earlier run is dropped first, then the bench runs; the same runner runs twice.
+    {
+        auto fake = std::make_unique<FakeController>();
+        auto* f = fake.get();
+        f->leftover = QString(64, QChar('f'));
+        BenchmarkCpuRunner runner(std::move(fake));
+        auto o = run(runner, plan(3));
+        REQUIRE(o && o->error.isEmpty() && o->recovered && o->passes.size() == 3);
+        REQUIRE(f->actions.indexOf("discard") > 0 && f->actions.indexOf("discard") < f->actions.indexOf("probe"));
+        f->actions.clear();
+        o = run(runner, plan(3));
+        REQUIRE(o && o->error.isEmpty() && !o->recovered && o->passes.size() == 3 && f->actions.first() == "inventory");
+    }
+
+    // 10. Slices outside the controller's domain or too wide are refused before the engine starts.
+    {
+        REQUIRE(!sliceWidth("1000000000000", "1004000000000"));                     // below 2^67
+        REQUIRE(!sliceWidth("150039108777091726841", "150039108807091726841"));    // 30 billion positions
+        REQUIRE(!sliceWidth("150039108781091726841", "150039108777091726841"));    // reversed
+        REQUIRE(!sliceWidth("0150039108777091726841", "150039108781091726841"));   // not canonical
+        REQUIRE(sliceWidth("150039108777091726841", "150039108781091726841") == 4000000000LL);
+        auto fake = std::make_unique<FakeController>();
+        auto* f = fake.get();
+        BenchmarkCpuRunner runner(std::move(fake));
+        CpuPlan bad = plan();
+        bad.slices[1].end = "150039124656756713079";
+        std::optional<CpuRunOutcome> o;
+        runner.onFinished = [&](const CpuRunOutcome& x) { o = x; };
+        runner.start(bad);
+        REQUIRE(o && o->error.contains("invalid") && !f->started);
+    }
+
+    // 11. Cancel right after the probe is accepted: the probe is dropped, never left behind.
+    {
+        auto fake = std::make_unique<FakeController>();
+        auto* f = fake.get();
+        BenchmarkCpuRunner runner(std::move(fake));
+        BenchmarkCpuRunner* r = &runner;
+        runner.onPhase = [r](const QString& s) { if (s == "Warming up the processor") QTimer::singleShot(0, [r] { r->cancel(); }); };
+        const auto o = run(runner, plan());
+        REQUIRE(o && o->cancelled && f->actions.contains("discard") && f->actions.last() == "close");
+        REQUIRE(f->actions.count("probe") == 1);
     }
 
     std::cout << "benchmark-cpu-runner: all checks passed\n";
