@@ -58,6 +58,11 @@ class Surface final:public QWidget{
    QObject::connect(getRuntime_,&QPushButton::clicked,this,[]{QDesktopServices::openUrl(QUrl(QStringLiteral("https://developer.microsoft.com/microsoft-edge/webview2/")));});}
   placeGetRuntime();getRuntime_->show();
  }
+ // Past the version check the runtime is installed: only ERROR_FILE_NOT_FOUND still means it is missing (Fable, 9 Dec).
+ void startFailed(HRESULT hr){
+  if(hr==HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)){missingRuntime();return;}
+  fail(QStringLiteral("The Microsoft WebView2 Runtime could not start (0x%1). Restart Horizon; if this persists, reinstall the runtime.").arg(quint32(hr),8,16,QLatin1Char('0')));
+ }
  void fit(){if(controller_){RECT r{0,0,LONG(width()*devicePixelRatioF()),LONG(height()*devicePixelRatioF())};controller_->put_Bounds(r);controller_->put_IsVisible(isVisible()||prewarming_);}}
  HRESULT resourceResponse(ICoreWebView2WebResourceRequestedEventArgs* args,const QString& text){
   setProperty("pgn_audit3d_resource_requests",property("pgn_audit3d_resource_requests").toInt()+1);setProperty("pgn_audit3d_last_resource",text);
@@ -149,12 +154,12 @@ public:
   if(const auto version=reinterpret_cast<Version>(loader_.resolve("GetAvailableCoreWebView2BrowserVersionString"))){LPWSTR found{};const auto hr=version(nullptr,&found);const bool missing=FAILED(hr)||!found;if(found)CoTaskMemFree(found);if(missing){missingRuntime();return;}}
   const QPointer<Surface> guard(this);
   auto environment=new Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler,HRESULT,ICoreWebView2Environment*>([guard](HRESULT hr,auto* env){
-   if(!guard)return S_OK;if(FAILED(hr)||!env){guard->missingRuntime();return S_OK;}env->AddRef();guard->environment_=env;
+   if(!guard)return S_OK;if(FAILED(hr)||!env){guard->startFailed(hr);return S_OK;}env->AddRef();guard->environment_=env;
    auto controller=new Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,HRESULT,ICoreWebView2Controller*>([guard](HRESULT result,auto* value){
     if(!guard)return S_OK;if(FAILED(result)||!value){guard->fail("The 3D display could not be created");return S_OK;}value->AddRef();guard->controller_=value;value->get_CoreWebView2(&guard->web_);if(guard->web_)guard->configure();return S_OK;});
    const auto result=env->CreateCoreWebView2Controller(reinterpret_cast<HWND>(guard->winId()),controller);controller->Release();if(FAILED(result))guard->fail("The 3D display could not be initialized");return S_OK;
   });
-  const auto folder=profile_.toStdWString();const auto hr=create(nullptr,folder.c_str(),nullptr,environment);environment->Release();if(FAILED(hr))missingRuntime();
+  const auto folder=profile_.toStdWString();const auto hr=create(nullptr,folder.c_str(),nullptr,environment);environment->Release();if(FAILED(hr))startFailed(hr);
   QTimer::singleShot(20000,this,[guard]{if(guard&&!guard->loaded_&&guard->error_.isEmpty())guard->fail("The 3D renderer did not become ready; network work remains available");});
  }
  void suspend(){latest_={};if(web_&&!numberLens_)web_->ExecuteScript(L"window.pgnAuditSuspend?.()",nullptr);}

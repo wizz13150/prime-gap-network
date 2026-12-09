@@ -44,7 +44,7 @@ AuditAnimationView::AuditAnimationView(Reader reader,Projection projection,QWidg
  setObjectName("pgn-network-audit-animation");setMinimumHeight(220);impl_->reader=std::move(reader);impl_->projection=std::move(projection);
  auto* box=new QVBoxLayout(this);box->setContentsMargins(0,0,0,0);box->setSpacing(0);auto* line=new QHBoxLayout;line->setSpacing(10);
  auto* title=new QLabel("NETWORK AUDITS");title->setStyleSheet("color:#bce3e7;font:600 11px 'Segoe UI';");line->addWidget(title);
- impl_->status=new QLabel(QStringLiteral("Connecting to current audit activity\u2026"));impl_->status->setStyleSheet("color:#93b8c4;font:11px 'Segoe UI';");line->addWidget(impl_->status,1);
+ impl_->status=new QLabel(QStringLiteral("Connecting to current audit activity\u2026"));impl_->status->setStyleSheet("color:#93b8c4;font:11px 'Segoe UI';");impl_->status->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);line->addWidget(impl_->status,1);
  auto* previewButton=new QPushButton("Preview animation",this);impl_->previewButton=previewButton;previewButton->setEnabled(false);previewButton->setObjectName("pgn-preview-audit-animation");previewButton->hide();box->addLayout(line);
  connect(previewButton,&QPushButton::clicked,this,[this]{preview();});
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
