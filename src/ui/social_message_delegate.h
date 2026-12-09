@@ -51,7 +51,7 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
     // Web addresses become links that can be clicked, and "@name" stands out.
     // Done on the laid-out text, so the stored message is never rewritten.
     static void decorate(QTextDocument& document){
-        static const QRegularExpression address(R"(https?://[^\s<>\[\]()"]+)");
+        static const QRegularExpression address(R"re(https?://[^\s<>\[\]()"]+)re");
         static const QRegularExpression mention(R"((?<![\w@/])@[\p{L}\p{N}_.\-]{2,32})",QRegularExpression::UseUnicodePropertiesOption);
         const QString text=document.toPlainText();
         const auto mark=[&](int start,int length,const QTextCharFormat& format){QTextCursor cursor(&document);cursor.setPosition(start);cursor.setPosition(start+length,QTextCursor::KeepAnchor);cursor.mergeCharFormat(format);};
