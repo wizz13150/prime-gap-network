@@ -257,6 +257,8 @@ inline QString validate(const Snapshot& v,const ReadRequest& r,QDateTime now=QDa
                 ||e.author.size()>160||e.title.size()>160||e.body.trimmed().isEmpty()||e.body.size()>16000
                 ||e.authorId.size()>256||(r.section==Section::Chat&&e.body.size()>4000)||e.reference.size()>256||!e.createdUtc.isValid()||e.createdUtc>now.addSecs(60))
                 return "Invalid or duplicate social record.";
+            if(e.parents.size()>4||(r.section!=Section::Chat&&!e.parents.isEmpty()))return "Invalid reply reference.";
+            for(const auto& parent:e.parents)if(parent.isEmpty()||parent.size()>256||parent==e.id)return "Invalid reply reference.";
             if(r.section==Section::Forum&&(!categories().contains(e.category)||e.title.trimmed().isEmpty()))
                 return "Forum topics require a supported category and title.";
             if(!validReactions(e.reactions)||e.state.size()>40||e.nextReplyCursor.size()>256||(e.lastActivity.isValid()&&e.lastActivity>now.addSecs(60))||(e.replyCount&&!decimal.match(*e.replyCount).hasMatch()))return "Invalid forum metadata or reactions.";

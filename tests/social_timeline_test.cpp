@@ -59,6 +59,9 @@ static void rows(){
           &&social::timelineDayLabel(QDate(2025,12,30),QDate(2026,1,1))=="30 December 2025","Day labels are wrong");
     check(social::timelineStamp(base,base.addSecs(3600),QTimeZone(3600))=="Today at 11:00"&&social::timelineStamp(base,base.addDays(1),QTimeZone::UTC)=="Yesterday at 10:00","Message times must be local and relative");
 
+    {social::TimelineInput talk;talk.zone=QTimeZone::UTC;talk.self="a";for(int n=0;n<6;++n)talk.entries.append(entry(n,"b",n*200));
+     const auto rows=social::timeline(talk);
+     check(rows[0].groupStart&&!rows[1].groupStart&&!rows[2].groupStart&&!rows[3].groupStart&&rows[4].groupStart&&!rows[5].groupStart,"A monologue longer than ten minutes must show its author and time again");}
     // Replies and mentions.
     {social::TimelineInput r;r.zone=QTimeZone::UTC;r.self="a";r.selfNames={"Ada"};
      r.entries={entry(1,"a",0,"The [b]first[/b] words"),entry(2,"b",10,"An answer"),entry(3,"b",20,"Hello @ada, are you there?"),

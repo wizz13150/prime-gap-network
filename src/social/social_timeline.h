@@ -48,7 +48,8 @@ struct TimelineInput {
     QString firstNewId;                  // first message that arrived while reading history
     QTimeZone zone{QTimeZone::LocalTime};
 };
-constexpr int TimelineGroupSeconds=300;
+constexpr int TimelineGroupSeconds=300;       // silence that ends a group
+constexpr int TimelineGroupSpanSeconds=600;   // a long monologue shows its author and time again
 // Pending rows still worth showing. One leaves when the node shows its
 // message: by the id the node returned, or, after an answer that never came,
 // as the reader's own message with the same words sent around the same time.
@@ -124,14 +125,15 @@ inline QVector<TimelineRow> timeline(const TimelineInput& in){
         TimelineRow row;row.id="pending:"+p.requestId;row.authorId=in.self;row.author=in.selfNames.value(0);row.body=p.bbcode;row.time=p.createdUtc;
         row.own=true;row.delivery=p.delivery;row.deliveryNote=p.note;answer(row,p.parents);rows.append(row);
     }
-    const TimelineRow* previous=nullptr;
+    const TimelineRow* previous=nullptr;QDateTime opened;
     for(auto& row:rows){
         const auto day=row.time.toTimeZone(in.zone).date();
         row.dayStart=!previous||previous->time.toTimeZone(in.zone).date()!=day;
         row.firstNew=!in.firstNewId.isEmpty()&&row.id==in.firstNewId;
         row.groupStart=row.kind==TimelineRow::Kind::Card||!previous||previous->kind==TimelineRow::Kind::Card||row.dayStart||row.firstNew
             ||row.pinned||!row.replyTo.isEmpty()||previous->authorId!=row.authorId||previous->time.secsTo(row.time)>TimelineGroupSeconds
-            ||previous->time.secsTo(row.time)<0;
+            ||previous->time.secsTo(row.time)<0||opened.secsTo(row.time)>TimelineGroupSpanSeconds;
+        if(row.groupStart)opened=row.time;
         previous=&row;
     }
     return rows;
