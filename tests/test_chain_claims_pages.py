@@ -1,0 +1,107 @@
+"""Tab 02 pages: every Gold claimed in the chain shows once, past the first page and past 100 Golds.
+
+96a7e37 added the claimed Golds waiting for their audits to the first page only, in the room Core's audited
+Golds left: past 100 Golds (or 100 audited ones) the waiting Golds no longer showed (reviewer, 9 Dec 2026).
+They now take their place in the page order like the live tickets: Core's audited page is shifted by all of
+them, and the total counts them on every page.
+"""
+import os
+from pathlib import Path
+import sys
+import unittest
+
+SOURCE = Path(os.environ.get("PGN_GOLD_SOURCE") or Path(__file__).resolve().parents[1] / "src/engine/gold")
+sys.path[:0] = [str(SOURCE), str(SOURCE.parents[1] / "protocol"), str(SOURCE.parent / "runtime_host")]
+
+from planned_work_gateway import PlannedWorkGateway  # noqa: E402
+
+GENESIS, HEAD, HEIGHT = "7" * 64, "b" * 64, 200
+OWNER = "0014" + "2" * 40
+
+
+def request(n):
+    return "%064x" % (n + 1)
+
+
+class Claims:
+    """chain_gold_claims.ChainGoldClaims.pending, newest first."""
+
+    def __init__(self, count):
+        self.rows = [dict(height=HEIGHT - n, block="%064x" % (5000 + n), range=1000 - n,
+                          draw=dict(request_id=request(n), report_id="%064x" % (9000 + n), owner=OWNER,
+                                    start=str(10 * n + 10), end=str(10 * n + 20)))
+                     for n in range(count)]
+
+    def pending(self, head, exclude):
+        return [row for row in self.rows if row["draw"]["request_id"] not in exclude]
+
+
+class Batches:
+    def pending_work(self, head, newest_first):
+        return None, []
+
+
+class Gateway(PlannedWorkGateway):
+    def __init__(self, claims, audited):
+        self.genesis, self.archive_free_gold, self.audit_queue = GENESIS, True, None
+        self.ticket_assignments = None
+        self.gold_settlement = type("Settlement", (), {"batches": Batches()})()
+        self._chain_claims = Claims(claims)
+        self.audited = [request(10_000 + n) for n in range(audited)]
+
+    def _ready_head(self, expected, operation):
+        return dict(genesis=GENESIS, head_hash=HEAD, head_height=HEIGHT, ready=True)
+
+    def _scientific_coverage_at(self, head):
+        return None
+
+    def _next_unissued_tickets(self, head):
+        return None
+
+    def _call(self, method, params):
+        assert method == "getpgnworkview", method
+        kind, offset, limit, request_id = params
+        rows = self.audited[offset:offset + limit]
+        return dict(schema="PGN_WORK_VIEW_V1", kind=kind, request_id=request_id, offset=offset, limit=limit,
+                    state=dict(genesis=GENESIS, height=HEIGHT, bestblockhash=HEAD, active_lease_count=len(self.audited),
+                               leases=[dict(request=r, state="audits_passed") for r in rows]),
+                    reports=[dict(request_id=r) for r in rows], audits=[dict(request_id=r, audited=True) for r in rows])
+
+
+class Pages(unittest.TestCase):
+    def read_all(self, gateway, limit):
+        seen, offset = [], 0
+        while True:
+            page = gateway.work_view(dict(head_hash=HEAD, kind="tickets", offset=offset, limit=limit))["view"]
+            leases = page["state"]["leases"]
+            self.assertLessEqual(len(leases), limit)
+            self.assertEqual(len(leases), len(page["reports"]))
+            total = page["state"]["active_lease_count"]
+            seen += [lease["request"] for lease in leases]
+            offset += limit
+            if offset >= total:
+                return seen, total
+
+    def test_every_gold_once_across_pages(self):
+        gateway = Gateway(claims=130, audited=20)
+        seen, total = self.read_all(gateway, 100)
+        self.assertEqual(total, 150)
+        self.assertEqual(len(seen), 150)
+        self.assertEqual(len(set(seen)), 150, "no Gold twice")
+        self.assertEqual(seen[:130], [request(n) for n in range(130)], "waiting Golds first, newest first")
+        self.assertEqual(seen[130:], gateway.audited)
+
+    def test_waiting_golds_show_past_100_audited(self):
+        seen, total = self.read_all(Gateway(claims=5, audited=120), 100)
+        self.assertEqual(total, 125)
+        self.assertEqual(seen[:5], [request(n) for n in range(5)])
+        self.assertEqual(len(set(seen)), 125)
+
+    def test_small_pages(self):
+        gateway = Gateway(claims=7, audited=4)
+        seen, total = self.read_all(gateway, 3)
+        self.assertEqual((total, len(seen), len(set(seen))), (11, 11, 11))
+
+
+if __name__ == "__main__":
+    unittest.main()

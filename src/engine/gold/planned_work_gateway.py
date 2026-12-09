@@ -555,6 +555,7 @@ class PlannedWorkGateway(LightGateway):
         pending = []
         pending_rank = None
         assigned, assigned_page = [], []
+        claims, claims_page = [], []
         if self.archive_free_gold and self.audit_queue is None:
             request_id = payload.get("request_id")
             _, pending = self.gold_settlement.batches.pending_work(
@@ -578,13 +579,18 @@ class PlannedWorkGateway(LightGateway):
                     pending_rank = assigned_rank
                 pending = [row for row in pending if row[2].request == request_id]
                 assigned = [row for row in assigned if row[0] == request_id]
-            # Live tickets first, newest first: held without a report, then reported and not yet settled.
+            if payload["kind"] == "tickets" and request_id is None:
+                claims = self._chain_claim_rows(head, {row[2].request for row in pending} | {row[0] for row in assigned})
+            # Live tickets first, newest first: held without a report, then reported and not yet settled, then
+            # the Golds claimed in the chain and waiting for their audits, then Core's audited Golds.
             first, limit = payload["offset"], payload["limit"]
-            core_offset = max(0, core_offset - len(assigned) - len(pending))
+            core_offset = max(0, core_offset - len(assigned) - len(pending) - len(claims))
             assigned_page = assigned[first:first + limit]
             reported_first = max(0, first - len(assigned))
             pending_page = pending[reported_first:reported_first + limit - len(assigned_page)]
-            core_limit -= len(assigned_page) + len(pending_page)
+            claims_first = max(0, reported_first - len(pending))
+            claims_page = claims[claims_first:claims_first + limit - len(assigned_page) - len(pending_page)]
+            core_limit -= len(assigned_page) + len(pending_page) + len(claims_page)
         else:
             pending_page = []
         view = self._call("getpgnworkview", [payload["kind"], core_offset, max(1, core_limit),
@@ -606,10 +612,7 @@ class PlannedWorkGateway(LightGateway):
                 state["leases"] = []
                 view["reports"] = []
                 view["audits"] = []
-            if payload["kind"] == "tickets" and "request_id" not in payload and payload["offset"] == 0:
-                self._append_chain_claims(view, head, {row[2].request for row in pending_page}
-                                          | {row[0] for row in assigned_page},
-                                          payload["limit"] - len(pending_page) - len(assigned_page))
+            self._append_chain_claims(view, claims_page, len(claims))
             self._append_compact_pending_work(view, pending_page, len(pending))
             self._prepend_assigned_work(view, assigned_page, len(assigned))
             if pending_rank is not None:
@@ -827,25 +830,18 @@ class PlannedWorkGateway(LightGateway):
                                     "scientific_accepted": False, "source": "gateway_pending"})
             view["audits"].append({"request_id": request_id, "audited": False, "jobs": []})
 
-    def _append_chain_claims(self, view, head, exclude, limit):
-        """Golds claimed in the chain and still waiting for their audits, read by every full node from its
-        own Core (chain_gold_claims). Core's page lists only audited Golds: 3 rows for 80 Gold blocks on
-        9 Dec 2026. They go after the live tickets and before the audited ones, within the page bound."""
-        state = view["state"]
-        room = limit - max(len(state["leases"]), len(view["reports"]), len(view["audits"]))
-        if room <= 0:
-            return
+    def _chain_claim_rows(self, head, exclude):
+        """Golds claimed in the chain and still waiting for their audits, newest first, read by every full node
+        from its own Core (chain_gold_claims): [(lease, report, audit)]. Core's page lists only audited Golds:
+        3 rows for 80 Gold blocks on 9 Dec 2026. A failed read leaves the table as Core gives it."""
         if getattr(self, "_chain_claims", None) is None:
             self._chain_claims = ChainGoldClaims(self._call)
-        present = {lease.get("request") for lease in state["leases"]} | set(exclude)
         try:
-            claims = self._chain_claims.pending(head, present)
+            claims = self._chain_claims.pending(head, set(exclude))
         except (CoreObservationError, HeadChanged, KeyError, IndexError, TypeError, ValueError):
-            return  # the page stays as Core gives it; the next page reads the claims again
-        leases, reports, audits = [], [], []
+            return []
+        rows = []
         for row in claims:
-            if len(leases) >= room:
-                break
             draw = row["draw"]
             request, root, owner = draw.get("request_id"), draw.get("report_id"), draw.get("owner")
             start, end = str(draw.get("start", "")), str(draw.get("end", ""))
@@ -853,19 +849,28 @@ class PlannedWorkGateway(LightGateway):
                     or not DECIMAL.fullmatch(start) or not DECIMAL.fullmatch(end) or int(start) >= int(end)
                     or not 0 < row["height"] <= head["head_height"]):
                 continue
-            leases.append(dict(request=request, ticket_number=str(row["range"] + 1), start=start, end=end,
-                               miner_script=owner, report_root=root, state="submitted_pending_audits",
-                               ticket_in_block=True, source="chain_claim"))
-            reports.append(dict(request_id=request, report_root=root, miner_script=owner, block=row["block"],
-                                height=row["height"], scientific_accepted=False, source="chain_claim"))
-            audits.append(dict(request_id=request, audited=False, jobs=[]))
-        if not leases:
-            return
+            rows.append((dict(request=request, ticket_number=str(row["range"] + 1), start=start, end=end,
+                              miner_script=owner, report_root=root, state="submitted_pending_audits",
+                              ticket_in_block=True, source="chain_claim"),
+                         dict(request_id=request, report_root=root, miner_script=owner, block=row["block"],
+                              height=row["height"], scientific_accepted=False, source="chain_claim"),
+                         dict(request_id=request, audited=False, jobs=[])))
+        return rows
+
+    def _append_chain_claims(self, view, rows, count):
+        """This page's share of the claimed Golds (placed by work_view, which shifted Core's page by all of
+        them), before Core's audited Golds; the total counts every one so the pages follow each other."""
+        state = view["state"]
+        present = {lease.get("request") for lease in state["leases"]}
+        rows = [row for row in rows if row[0]["request"] not in present]
+        leases = [lease for lease, _, _ in rows]
+        reports = [report for _, report, _ in rows]
+        audits = [audit for _, _, audit in rows]
+        if _uint(state.get("active_lease_count"), 1 << 31):
+            state["active_lease_count"] += count  # on every page, even one without a claimed Gold
         state["leases"] = leases + state["leases"]
         view["reports"] = reports + view["reports"]
         view["audits"] = audits + view["audits"]
-        if _uint(state.get("active_lease_count"), 1 << 31):
-            state["active_lease_count"] += len(leases)
 
     def _append_compact_pending_work(self, view, rows, pending_count):
         state = view["state"]

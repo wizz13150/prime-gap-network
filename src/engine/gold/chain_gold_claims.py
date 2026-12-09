@@ -14,7 +14,7 @@ from threading import Lock
 from horizon_core_rpc import CoreRpcError
 
 CLAIM_TAGS = (b"PGN-GOLD-CLAIM-2", b"PGN-GOLD-CLAIM-1")
-MAX_CLAIM_ROWS = 100
+MAX_CLAIM_ROWS = 5000  # the pages of tab 02 count them all (planned_work_gateway); one draw read each
 
 
 def _pushes(script):
