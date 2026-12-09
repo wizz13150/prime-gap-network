@@ -386,23 +386,26 @@ public:
     verification->setFuture(QtConcurrent::run([root,testnet]{return pgn::wallet::readCoreBundle(root,testnet?QString("test"):QString("main"));}));
    };
   layout->addWidget(workspace,1);
-  auto* reloadHistory=new QPushButton("Refresh network graphs");reloadHistory->setObjectName("pgn-wallet-difficulty-reload");
-  headingRow->addWidget(reloadHistory);
+  // No "Refresh network graphs" button (Alex, 9 Dec: useless): the graphs refresh by themselves on a timer
+  // and each time their page is shown (NetworkMetricsHub).
   QComboBox* accountPicker=nullptr;
   if(protectedWallet){
    accountPicker=new QComboBox(header);
    accountPicker->setObjectName("pgn-wallet-account-picker");
    accountPicker->setAccessibleName("Wallet account provider");
-   accountPicker->addItems({"Core wallet","Protected wallet"});
+   // Two names nobody understood (Alex, 9 Dec): say which wallet each is.
+   accountPicker->addItems({"PGN Core wallet (this computer)","Mining wallet (your mining key)"});
+   accountPicker->setItemData(0,QStringLiteral("The wallet file of your own PGN Core: send, receive and history."),Qt::ToolTipRole);
+   accountPicker->setItemData(1,QStringLiteral("The address your mining key is paid to: mining rewards arrive here. "
+       "The key stays protected on this computer and never leaves it."),Qt::ToolTipRole);
    accountPicker->setCurrentIndex(hasProtectedWallet?1:0);
    headingRow->insertWidget(2,accountPicker);
   }
-  connect(reloadHistory,&QPushButton::clicked,this,[this]{metrics_->refresh();});
   placeholder_=new QLabel("Connecting the verified native wallet…",this);
   qobject_cast<QLabel*>(placeholder_)->setWordWrap(true);
   viewport_->addWidget(placeholder_,1);
   workspace->addTab(createVanityView(root,runtime_,{},testnet),"Vanity");
-  const auto contextualHeader=[heading,reloadHistory,manageWallets,workspace,walletPages,accountPicker](int){const int page=workspace->currentIndex();const bool managing=page==0&&walletPages->currentIndex()==1;heading->setText(managing?"Wallet management":"PGN WALLET");heading->setVisible(page==0);manageWallets->setVisible(page==0&&!managing);reloadHistory->setVisible(page==0&&!managing);if(accountPicker)accountPicker->setVisible(page==0&&!managing);};connect(workspace,&QTabWidget::currentChanged,this,contextualHeader);connect(walletPages,&QStackedWidget::currentChanged,this,contextualHeader);contextualHeader(workspace->currentIndex());
+  const auto contextualHeader=[heading,manageWallets,workspace,walletPages,accountPicker](int){const int page=workspace->currentIndex();const bool managing=page==0&&walletPages->currentIndex()==1;heading->setText(managing?"Wallet management":"PGN WALLET");heading->setVisible(page==0);manageWallets->setVisible(page==0&&!managing);if(accountPicker)accountPicker->setVisible(page==0&&!managing);};connect(workspace,&QTabWidget::currentChanged,this,contextualHeader);connect(walletPages,&QStackedWidget::currentChanged,this,contextualHeader);contextualHeader(workspace->currentIndex());
   auto* navigation=HorizonCoinNavigation(workspace,{
    {"01 WALLET","BALANCES + PAYMENTS"},{"02 NETWORK","BLOCKS + ACTIVITY"},
    {"03 VANITY","PERSONAL ADDRESS"}},this);
@@ -600,7 +603,7 @@ bool showProtectedWalletReceive(QWidget* widget){
  auto* picker=widget->findChild<QComboBox*>("pgn-wallet-account-picker");
  auto* panel=dynamic_cast<WalletAccountPanel*>(widget->findChild<QWidget*>("pgn-wallet-account"));
  if(!picker||!panel)return false;
- const auto protectedIndex=picker->findText("Protected wallet");
+ const auto protectedIndex=picker->count()>1?1:-1;
  if(protectedIndex<0)return false;
  if(auto* tabs=widget->findChild<QTabWidget*>("pgn-wallet-subtabs"))tabs->setCurrentIndex(0);
  if(auto* pages=widget->findChild<QStackedWidget*>("pgn-wallet-pages"))pages->setCurrentIndex(0);

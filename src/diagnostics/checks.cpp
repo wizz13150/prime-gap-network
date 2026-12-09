@@ -286,12 +286,21 @@ private:
             // reach does not help others join: all nodes are equal only if they are reachable (task 81, 9 Dec).
             // A closed port cannot be proven from here. On Windows, the button adds one firewall rule for the
             // port, valid across updates, through Windows' own elevation prompt.
+#ifdef Q_OS_WIN
+            const QString firewall = QStringLiteral("by the Windows Firewall (each update asks again; the button below adds one "
+                                                    "rule for port 31569 on every network, valid across updates) or ");
+            const QString action = QStringLiteral("allow_peer_port");
+#else
+            const QString firewall = QStringLiteral("by this computer's firewall or ");
+            const QString action;
+#endif
             add("NET-04", Group::Network, "Listening port 31569", State::Watch,
                 QStringLiteral("No incoming connection among %1 peer(s): other nodes cannot reach this one, so it does not "
-                               "help new nodes join. The port may be closed by the Windows Firewall (each update asks again) "
-                               "or by the router (it must allow port 31569, or UPnP / NAT-PMP). Mining still works.")
-                    .arg(core.value("peers").toInt()),
-                here, "allow_peer_port");
+                               "help new nodes join. The port may be closed %2by the router: open TCP port 31569 towards this "
+                               "computer in the router settings (port forwarding), or turn on NAT-PMP / PCP there. "
+                               "A phone connection usually cannot be opened. Mining still works.")
+                    .arg(core.value("peers").toInt()).arg(firewall),
+                here, action);
         }
         after("NET-04", {"CHN-01"});
 

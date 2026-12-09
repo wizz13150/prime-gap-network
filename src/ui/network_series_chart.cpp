@@ -601,6 +601,16 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
         painter.setBrush(veil);
         painter.setPen(QPen(view_ ? rateColor() : frameColor(), 1.));
         painter.drawRect(window.intersected(area.overview));
+        // Unexplained, this strip read as "an orange box under the graph" (Alex, 9 Dec): say what it is.
+        auto caption = font();
+        caption.setPixelSize(10);
+        painter.setFont(caption);
+        auto ink = frameColor();
+        ink.setAlphaF(.95);
+        painter.setPen(ink);
+        painter.drawText(area.overview.adjusted(6., 0., -6., 0.), Qt::AlignRight | Qt::AlignVCenter,
+                         view_ ? QStringLiteral("Whole period (difficulty) · drag the frame to move the view")
+                               : QStringLiteral("Whole period (difficulty) · zoom the graph with the wheel to move a frame here"));
     }
 
     setProperty("pgn_rate_plot_bounds", QVariantList{time.minTimeMs, time.maxTimeMs, rate.low, rate.high});
