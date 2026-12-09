@@ -840,7 +840,7 @@ add_executable(pgn-canvas-smoke tests/canvas_smoke.cpp)
 target_link_libraries(pgn-canvas-smoke PRIVATE pgn-mining-ui)
 add_test(NAME canvas-smoke COMMAND pgn-canvas-smoke)
 set_tests_properties(canvas-smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-add_executable(PGN-Horizon WIN32 src/app/main.cpp src/mining/native_bridge.cpp src/mining/cpu_controller_client.cpp assets/pgn.qrc)
+add_executable(PGN-Horizon WIN32 src/app/main.cpp src/mining/native_bridge.cpp src/mining/cpu_controller_client.cpp src/ui/diagnostic_doctor_view.cpp assets/pgn.qrc)
 # main.cpp is one very large file: GCC needs 2.7 GB for it by default, which a 16 GB PC with a
 # browser open does not always have. Collecting the compiler's memory more often keeps the peak
 # near 1.7 GB; only the compile time changes, never the object code.

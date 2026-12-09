@@ -1,6 +1,8 @@
 #pragma once
 
 #include "app/horizon_light_configuration.h"
+#include "diagnostics/checks.h"
+#include "ui/diagnostic_doctor_view.h"
 #include "diagnostics/clock_watch.h"
 #include "diagnostics/flight_observer.h"
 #include "diagnostics/flight_recorder.h"
@@ -39,6 +41,7 @@ struct HorizonDiagnosticsSources {
     QString genesis;
     bool fullNode = false;
     QProcessEnvironment lightEnvironment;
+    QWidget* doctor = nullptr;  // the Health page of the Diagnostic tab (study of 9 Dec 2026, step 3)
 };
 
 // Connects the running application to the diagnostics library. Construct it
@@ -101,6 +104,7 @@ public:
         timer->setInterval(int(intervalMs));
         connect(timer, &QTimer::timeout, timer, [this] { tick(); });
         timer->start();
+        if (sources_.doctor) ui::setDiagnosticDoctorCallbacks(sources_.doctor, [this] { runDoctor(); }, {});
         ui::setDiagnosticReport(sources_.view, [this](const QJsonObject& capture, const QByteArray& archive, const QString& error,
                                                      ui::DiagnosticReportDone done) { report(capture, archive, error, std::move(done)); });
     }
@@ -196,7 +200,13 @@ private:
             probe_->probe(nodes(), sources_.genesis, {}, [this](const QJsonArray& results) {
                 probing_ = false;
                 observer_->nodes(results);
+                lastNodes_ = results;
             });
+        }
+        // The checks run only while someone looks at them (and on "Run all checks again").
+        if (sources_.doctor && sources_.doctor->isVisible() && elapsed >= nextCheck_) {
+            nextCheck_ = elapsed + 15000;
+            runDoctor();
         }
         if (elapsed >= nextLook_ && !looking_) {
             nextLook_ = elapsed + 60000;
@@ -219,7 +229,11 @@ private:
             watcher->deleteLater();
             looking_ = false;
             const auto view = watcher->result();
-            if (view.miner.value("available").toBool()) observer_->minerFolder(view.miner);
+            if (view.freeBytes >= 0) freeBytes_ = view.freeBytes;
+            if (view.miner.value("available").toBool()) {
+                observer_->minerFolder(view.miner);
+                lastMinerFailure_ = view.miner.value("last_failure").toObject();
+            }
             if (!view.update.isEmpty()) recorder_->transition("update", view.update);
             int level = 0;
             for (const qint64 limit : {20, 10, 5, 2, 1})
@@ -238,6 +252,46 @@ private:
                     for (const auto* key : {"action", "event", "reason", "observed_utc"}) view.update.insert(key, event.value(key));
             }
             return view;
+        }));
+    }
+
+    // Plan step 2: the same document as status.json, from what Horizon already holds. No file of the engine
+    // is opened and no network call is added: the sample, the observer, the last test of the nodes, the free
+    // space measured every minute, the last miner failure (names and dates only), the recorder.
+    QJsonObject liveReport(qint64 now) const
+    {
+        auto sample = sources_.sample();
+        sample.insert("live", live());
+        sample.insert("observed_utc", QDateTime::fromMSecsSinceEpoch(now).toUTC().toString(Qt::ISODateWithMs));
+        QJsonObject report{{"schema", "PGN_DIAGNOSTIC_LIVE_V1"},
+                           {"generated", QDateTime::fromMSecsSinceEpoch(now).toUTC().toString(Qt::ISODateWithMs)},
+                           {"role", sources_.fullNode ? "Full Node" : "Light Miner"},
+                           {"sample", sample},
+                           {"context", QJsonObject{{"startup", QJsonArray{QJsonObject{{"stage", 1}, {"observed_utc", startedUtc_}}}}}},
+                           {"observer", observer_->snapshot(now)},
+                           {"recorder", recorder_->status()}};
+        if (!lastNodes_.isEmpty()) report.insert("nodes", lastNodes_);
+        if (freeBytes_ >= 0) report.insert("disks", QJsonArray{QJsonObject{{"label", "Horizon data"}, {"free_gb", double(freeBytes_ / 10000000) / 100}}});
+        if (!lastMinerFailure_.isEmpty()) report.insert("miner", QJsonObject{{"last_failure", lastMinerFailure_}});
+        return diagnostics::sharedRedactor().object(report);
+    }
+
+    void runDoctor()
+    {
+        if (!recorder_ || !sources_.doctor || checking_) return;
+        checking_ = true;
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        const auto report = liveReport(now);
+        const QString role = sources_.fullNode ? "Full Node" : "Light Miner";
+        auto* watcher = new QFutureWatcher<QList<diagnostics::Check>>(sources_.doctor);
+        connect(watcher, &QFutureWatcher<QList<diagnostics::Check>>::finished, watcher, [this, watcher, role, now] {
+            watcher->deleteLater();
+            checking_ = false;
+            ui::presentDiagnosticChecks(sources_.doctor, watcher->result(), role, now);
+        });
+        // The history is read off the interface thread, a day at most.
+        watcher->setFuture(QtConcurrent::run([report, recorder = recorder_] {
+            return diagnostics::runChecks(report, recorder->history(1024 * 1024).events);
         }));
     }
 
@@ -353,8 +407,11 @@ private:
     HorizonDiagnosticsSources sources_;
     diagnostics::NodeProbe* probe_ = nullptr;
     diagnostics::ClockWatch clocks_{intervalMs};
-    qint64 nextProbe_ = 0, nextLook_ = 0;
-    bool probing_ = false, looking_ = false;
+    qint64 nextProbe_ = 0, nextLook_ = 0, nextCheck_ = 0, freeBytes_ = -1;
+    bool probing_ = false, looking_ = false, checking_ = false;
+    QJsonArray lastNodes_;
+    QJsonObject lastMinerFailure_;
+    const QString startedUtc_ = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
     int diskLevel_ = 0;
 };
 
