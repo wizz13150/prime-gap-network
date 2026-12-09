@@ -1670,7 +1670,7 @@ show(location.hash.slice(1));
   window.pgnExtremesData = () => data;
   let chosen = false;
   let nulls = false;
-  const colors = {data: "#69efc5", fit: "#ffad4a", cramer: "#cfc3f5", granville: "#7fb8ff"};
+  const colors = {data: "#69efc5", fit: "#ffad4a", cramer: "#ff8fc7", granville: "#7fb8ff"};  // null models: pink and blue, dashed (lilac means lesson)
 
   function receive(p) {
     if (!p || (p.source !== "chain" && p.source !== "own") || typeof p.status !== "string") return false;
