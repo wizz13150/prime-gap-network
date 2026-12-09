@@ -58,6 +58,8 @@ MAX_SETTLED = 4096           # settled requests remembered by one node
 MAX_DISSENT = MAX_OPEN_AUDITS * MAX_AUTHORS  # neighbours' signed dissents remembered (hostile-peer audit, M2)
 MAX_MINER_JOBS = 4           # drawn audits handed to the light miner per request
 MAX_MINER_REPORTS = 8        # retained reports the light miner asks about per request
+MAX_DISSENTS = 4096          # differing counts remembered by one node (the oldest forgotten)
+MAX_DRAWS_PER_HEAD = 4096    # draws read from Core and kept for one head
 NOT_YET = ("The early audit anchor is outside the accepted chain", "The accepted tip changed")
 WORK_FIELDS = ("start", "end", "target_numerator", "target_denominator")
 ROUTE_SCHEMA = "PGN_LIGHT_OPEN_AUDIT_V1"
@@ -169,7 +171,8 @@ class OpenAuditService:
     the owner of a Gold this node mined (default: the Work identity). identity: the Work identity the chain
     draws (the light miner's script; default the gateway's work_signer). handoff: True when the light miner
     computes and signs (miner_work / miner_open / miner_answers, over the owned HTTP routes) instead of
-    `answer` here."""
+    `answer` here. A door (gateway.light_door, a full node that serves Light Miners) hands the same three
+    routes to any miner whose request is signed by its own key: each check below is made for that actor."""
 
     def __init__(self, gateway, *, challenger=None, answer=None, sign=None, count_helper=None, database=None,
                  identity=None, handoff=False):
@@ -240,6 +243,8 @@ class OpenAuditService:
             raise CoreRpcError(-1, "Malformed audit draw")
         with self._lock:
             if self._draws[0] == head:
+                if len(self._draws[1]) >= MAX_DRAWS_PER_HEAD:
+                    self._draws[1].clear()
                 self._draws[1][key] = result
         return result
 
@@ -334,21 +339,24 @@ class OpenAuditService:
             self._forget_own(request)
 
     # ------------------------------------------------------------------ auditor side
-    def _record_answers(self, opening, answers):
-        """This node's identity answered (here, or by its light miner): kept and relayed, or a dissent.
-        Returns True when kept, False for a dissent."""
+    def _record_answers(self, opening, answers, actor=None):
+        """A drawn identity answered through this node (itself, its light miner, or a Light Miner a door
+        serves): kept and relayed, or a dissent. Returns True when kept, False for a dissent."""
+        actor = self.me if actor is None else actor
         request = opening.report.request
         committed = opening.sampled_counts()
         counts = tuple(int(c) for answer in answers for c in answer["counts"])
         if counts != committed:
-            # This node counted differently: it says so in its log and never signs a receipt for it.
+            # This author counted differently: it says so in its log and never signs a receipt for it.
             with self._lock:  # verify() walks the table from the relay's thread
-                self.dissent[(request, self.me)] = counts
+                self.dissent[(request, actor)] = counts
+                while len(self.dissent) > MAX_DISSENTS:
+                    del self.dissent[next(iter(self.dissent))]
                 self.stats["dissent"] += 1
             return False
-        data = AnswerKind.encode(self.genesis, opening, self.me, answers)
+        data = AnswerKind.encode(self.genesis, opening, actor, answers)
         with self._lock:
-            self.answers.setdefault(request, {})[self.me] = (answers, data)
+            self.answers.setdefault(request, {})[actor] = (answers, data)
         self.stats["answered"] += 1
         return True
 
@@ -396,14 +404,29 @@ class OpenAuditService:
         self.stats["qualified"] += 1
 
     # ------------------------------------------------------------------ light miner (owned HTTP routes)
-    def _require_me(self, actor):
-        if actor != self.me:
+    def _require_served(self, actor):
+        """The miners this node hands open audits to: its own Work identity, and on a door any Light Miner.
+        Returns True for a miner other than the node's own. The caller (open_audit_route) already checked
+        that the request is signed by this actor; nothing else is taken on trust from it: its reports must
+        be its own, its opening is checked by Core, its answers are signed and it must be drawn."""
+        if actor == self.me:
+            return False
+        if getattr(self.gateway, "light_door", None) is None:
             raise InvalidScope("Open audits are handed to this node's own Work identity only")
+        if self.challenger is not None and actor == self.challenger.script:
+            raise InvalidScope("The challenger key never mines and never answers")
+        return True
+
+    @staticmethod
+    def _may_be_drawn(draw, actor):
+        """Read from the draw Core already gave for this range, without a Core call per stranger: the
+        authors it ranked, or everyone but the miner while the chain has too few authors (bootstrap)."""
+        return draw.get("bootstrap") is True or actor in (draw.get("ranked") or ())
 
     def miner_work(self, actor, reports):
         """What the light miner does next: the drawn audits it should answer (opening and work read from this
         node's Core) and, among the reports it still holds, its claimed Golds whose beacon exists (to open)."""
-        self._require_me(actor)
+        served = self._require_served(actor)
         if type(reports) is not list or len(reports) > MAX_MINER_REPORTS:
             raise InvalidScope("Expected at most %d retained reports" % MAX_MINER_REPORTS)
         answer, to_open, settled = [], [], []
@@ -417,6 +440,8 @@ class OpenAuditService:
                 draw = self.draw(opening.report.range_number)
                 if (draw is None or draw.get("audited") or draw.get("request_id") != request
                         or not all(key in draw for key in WORK_FIELDS)):
+                    continue
+                if served and not self._may_be_drawn(draw, actor):
                     continue
                 if not (self.draw(opening.report.range_number, actor) or {}).get("drawn"):
                     continue
@@ -443,7 +468,7 @@ class OpenAuditService:
     def miner_open(self, actor, wire):
         """The light miner's opening of its own claimed Gold: it chose the nonce, signed the acknowledgement and
         opened its counts; this node adds its challenger's pledge, has Core check it, then relays it."""
-        self._require_me(actor)
+        self._require_served(actor)
         if self.challenger is None:
             raise InvalidScope("This node holds no challenger key")
         if type(wire) is not dict or wire.keys() != {"report", "beacon", "nonce", "acknowledgement", "opening"}:
@@ -487,7 +512,7 @@ class OpenAuditService:
 
     def miner_answers(self, actor, request, answers):
         """The light miner's two signed answers (computed on its GPU by compact_audit_worker.answer_open_audit)."""
-        self._require_me(actor)
+        self._require_served(actor)
         held = self.openings.get(request) if type(request) is str else None
         if held is None:
             raise InvalidScope("No opening is held for this Gold")
@@ -511,7 +536,7 @@ class OpenAuditService:
                 raise InvalidScope("This author is not drawn at the current head")
         except CoreRpcError as error:
             raise CoreObservationError("Open audit draw unavailable") from error
-        kept = self._record_answers(opening, [dict(answer, actor=actor) for answer in answers])
+        kept = self._record_answers(opening, [dict(answer, actor=actor) for answer in answers], actor)
         return dict(request=request, accepted=kept)
 
     def _settle(self, request):

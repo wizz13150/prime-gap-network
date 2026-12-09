@@ -12,12 +12,19 @@ Rules (plan-81/ETAPE3-SANS-EMETTEUR.md, section 2):
    digest. Every node computes the same winner whatever the arrival order.
 5. One live reservation per owner. A received piece issued more than SKEW seconds
    before its reception cannot displace a known reservation (no backdating).
-6. Node-local, not consensus: once the owner's report for its live range is staged, that ticket
-   is spent for this owner. Its reservation is dropped at once and the range is never drawn
+6. Node-local, not consensus: once a report on a range is staged here, whoever made it, that
+   ticket is spent for every miner at this node (9 Dec 2026: two miners on range 38). Its reservation is dropped at once and the range is never drawn
    again by this owner (8 Dec 2026, bench 8 "sansgold": a ticket without Gold kept its miner on
    the same, already computed ticket, first until E, then for good, as the draw favours the
    oldest range and a ticket id depends only on its range). A Gold or report of that ticket
    loses nothing: it carries its own signed lease, which is all Core checks.
+   The same holds for another owner seen from here: once this node holds that owner's report for a
+   range, the owner's piece on that range no longer holds its one live range (its next piece is
+   accepted, the spent one is dropped), and a late piece for the spent range is STALE.
+7. Door, node-local (9 Dec 2026): a full node that serves Light Miners keeps the reservations they
+   sign and deposit (serve). The door never signs for them. It is stricter than the relay between
+   neighbours: no piece issued more than SKEW seconds ago, never a range another owner holds here
+   (first kept), and at most a fixed number of live reservations of owners without proven work.
 """
 
 from base64 import b64decode
@@ -39,6 +46,11 @@ HOUR = 3600
 SKEW = 120
 POOL = 100
 STALE = "stale"
+# The "local" column: how a stored piece reached this node.
+RECEIVED, OWN, SERVED, SERVED_PROVEN = 0, 1, 2, 3
+# Door refusals (serve): each is a word the Light Miner can act on.
+FORGED, EXPIRED, BACKDATED, AHEAD, TAKEN, HELD, FULL = (
+    "forged", "expired", "backdated", "ahead", "taken", "held", "full")
 
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _GENERATION = re.compile(r"[0-9a-f]{32}\Z")
@@ -180,7 +192,7 @@ class SelfReservations:
         if verdict is not True:
             return verdict
         with closing(sqlite3.connect(self.path)) as db:
-            return self._judge_known(piece, self._rows(db, now), now, open_ranges)
+            return self._judge_known(piece, self._rows(db, now), now, open_ranges, self._spent(db, piece.owner))
 
     def _judge_piece(self, piece, now):
         """The checks that need no stored piece (the signature is a Core call: kept out of any transaction)."""
@@ -194,12 +206,20 @@ class SelfReservations:
             return False
         return True
 
-    def _judge_known(self, piece, known, now, open_ranges):
-        """The verdict against the stored live pieces (read in the caller's transaction)."""
+    def _judge_known(self, piece, known, now, open_ranges, spent=frozenset()):
+        """The verdict against the stored live pieces (read in the caller's transaction).
+        spent: the ranges this node holds the piece owner's report for (rule 6)."""
         if any(other == piece for other in known):
+            return STALE
+        if piece.range in spent:
+            # The owner already reported on this range: its ticket is spent, whatever piece carries it.
             return STALE
         if open_ranges is not None:
             known = [other for other in known if other.range in open_ranges]
+        # Rule 6 seen from here: a reported ticket no longer holds its owner's one live range. Without
+        # this, a miner that finished early and took its next ticket was refused by every neighbour
+        # until the first hour ended, and the neighbour that relayed its new piece took a strike.
+        known = [other for other in known if other.owner != piece.owner or other.range not in spent]
         same_owner = [other for other in known if other.owner == piece.owner]
         # The hour cannot be moved: no second piece for the same range and owner before E.
         if any(other.range == piece.range for other in same_owner):
@@ -224,7 +244,8 @@ class SelfReservations:
         with closing(sqlite3.connect(self.path, timeout=30, isolation_level=None)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                verdict = self._judge_known(piece, self._rows(db, now), now, open_ranges)
+                verdict = self._judge_known(piece, self._rows(db, now), now, open_ranges,
+                                            self._spent(db, piece.owner))
                 if verdict is True:
                     self._keep(db, piece, now, open_ranges)
                 db.execute("COMMIT")
@@ -233,21 +254,30 @@ class SelfReservations:
                 raise
         return verdict
 
-    def _keep(self, db, piece, now, open_ranges):
-        """Keep a judged piece; the owner's spent tickets (their range left the window) give way to it.
+    def _keep(self, db, piece, now, open_ranges, origin=RECEIVED):
+        """Keep a judged piece; the owner's spent tickets (their range left the window, or this node holds
+        the owner's report for it) give way to it.
         Pieces past their hour E are dropped here too: judge treats them as unknown (STALE), so a node that
         keeps receiving never grows its table with dead reservations."""
         db.execute("DELETE FROM self_reservations WHERE genesis=? AND deadline<=?", (self.genesis, now))
-        if open_ranges is not None:
-            for number, in db.execute("SELECT DISTINCT range FROM self_reservations WHERE genesis=? AND owner=?",
-                                      (self.genesis, piece.owner)).fetchall():
-                if int(number) not in open_ranges:
-                    db.execute("DELETE FROM self_reservations WHERE genesis=? AND owner=? AND range=?",
-                               (self.genesis, piece.owner, number))
+        spent = self._spent(db, piece.owner)
+        for number, in db.execute("SELECT DISTINCT range FROM self_reservations WHERE genesis=? AND owner=?",
+                                  (self.genesis, piece.owner)).fetchall():
+            if int(number) in spent or (open_ranges is not None and int(number) not in open_ranges):
+                db.execute("DELETE FROM self_reservations WHERE genesis=? AND owner=? AND range=?",
+                           (self.genesis, piece.owner, number))
         db.execute("""INSERT OR IGNORE INTO self_reservations
             (genesis,owner,range,request,deadline,generation,signature,received,local)
-            VALUES (?,?,?,?,?,?,?,?,0)""", (piece.genesis, piece.owner, str(piece.range), piece.request,
-                                             piece.deadline, piece.generation, piece.signature, now))
+            VALUES (?,?,?,?,?,?,?,?,?)""", (piece.genesis, piece.owner, str(piece.range), piece.request,
+                                             piece.deadline, piece.generation, piece.signature, now, origin))
+
+    def _spent(self, db, owner):
+        """See spent(): every miner's staged report spends its range; owner no longer narrows."""
+        if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='compact_gold_reports'").fetchone() is None:
+            return set()
+        rows = db.execute("SELECT range_hex FROM compact_gold_reports WHERE genesis=?", (self.genesis,)).fetchall()
+        return {int(value, 16) for value, in rows}
 
     def spent(self, owner):
         """Ranges already reported on at this node (rule 6): the staged compact reports, kept by the
@@ -259,22 +289,90 @@ class SelfReservations:
         staged, and WIZZ's node kept serving it that range until E while its miner replayed the report
         (no new search, no block for 40 minutes). owner is kept for the callers; it no longer narrows."""
         with closing(sqlite3.connect(self.path)) as db:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='compact_gold_reports'").fetchone() is None:
-                return set()
-            rows = db.execute("SELECT range_hex FROM compact_gold_reports WHERE genesis=?",
-                              (self.genesis,)).fetchall()
-        return {int(value, 16) for value, in rows}
+            return self._spent(db, owner)
 
-    def draw(self, window, now=None, *, owner=None):
+    def held(self, owner, now=None, *, open_ranges=None):
+        """The live reservation this owner holds here (winner of its range, not spent, in the window), or None."""
+        now = self._now(now)
+        with closing(sqlite3.connect(self.path)) as db:
+            rows, spent = self._rows(db, now), self._spent(db, owner)
+        return next((piece for piece in self._winners(rows).values()
+                     if piece.owner == owner and piece.range not in spent
+                     and (open_ranges is None or piece.range in open_ranges)), None)
+
+    def _strangers(self, db, now, open_ranges):
+        """Live reservations deposited at this door by owners without proven work (the door's quota)."""
+        rows = db.execute("""SELECT owner,range FROM self_reservations
+            WHERE genesis=? AND deadline>? AND local=?""", (self.genesis, now, SERVED)).fetchall()
+        spent = {}
+        count = 0
+        for owner, number in rows:
+            if owner not in spent:
+                spent[owner] = self._spent(db, owner)
+            if int(number) not in spent[owner] and (open_ranges is None or int(number) in open_ranges):
+                count += 1
+        return count
+
+    def strangers(self, now=None, *, open_ranges=None):
+        with closing(sqlite3.connect(self.path)) as db:
+            return self._strangers(db, self._now(now), open_ranges)
+
+    def serve(self, piece, now=None, *, open_ranges, strangers, proven=False):
+        """Keep a reservation a Light Miner signed and deposited at this door (rule 7).
+
+        Returns True when the piece is held here (kept now, or already the winner of its range: a retry
+        or a restart deposits the same piece again), else the refusal: FORGED, EXPIRED, BACKDATED, AHEAD,
+        TAKEN (another owner holds the range here), HELD (the owner holds another live range, or tries
+        to move its hour), FULL (the door's quota of owners without proven work).
+        strangers: that quota. proven: the caller checked this owner's recent Gold on the chain."""
+        now = self._now(now)
+        if type(piece) is not SelfReservation or piece.genesis != self.genesis:
+            return FORGED
+        if piece.deadline <= now:
+            return EXPIRED
+        with closing(sqlite3.connect(self.path)) as db:
+            if self._winners(self._rows(db, now)).get(piece.range) == piece:
+                return True if piece.range not in self._spent(db, piece.owner) else EXPIRED
+        if piece.issued > now + SKEW:
+            return AHEAD
+        if piece.issued < now - SKEW:
+            # Stricter than the relay: a door never takes an old piece, so it cannot be used to
+            # displace a reservation with a backdated one (audit B2, second form).
+            return BACKDATED
+        if not self.verify(piece.owner, piece.signature, piece.challenge()):
+            return FORGED
+        with closing(sqlite3.connect(self.path, timeout=30, isolation_level=None)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                known = self._rows(db, now)
+                verdict = self._judge_known(piece, known, now, open_ranges, self._spent(db, piece.owner))
+                if verdict is STALE:
+                    verdict = EXPIRED
+                elif verdict is False:
+                    verdict = HELD
+                elif any(other.range == piece.range and other.owner != piece.owner for other in known):
+                    verdict = TAKEN  # first kept: a served piece never competes for a range
+                elif not proven and self._strangers(db, now, open_ranges) >= strangers:
+                    verdict = FULL
+                else:
+                    self._keep(db, piece, now, open_ranges, SERVED_PROVEN if proven else SERVED)
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+        return verdict
+
+    def draw(self, window, now=None, *, owner=None, exclude=()):
         """A range among the 100 lowest free ones, minus the live reservations of others.
 
         Two equal-chance draws, the older (lower) range kept: the "pouce" draw Alex chose for the
         issuer on 7 Dec 2026 (tirage_mode.py), so old tickets keep a slightly better chance here too.
-        A range any miner already reported on is not free (rule 6)."""
+        A range any miner already reported on is not free (rule 6); exclude: more ranges the
+        owner says it already computed (a Light Miner that changed door)."""
         if not isinstance(window, (list, tuple)) or any(type(value) is not int for value in window):
             raise ValueError("Expected the chain window as range numbers")
         taken = {number for number, piece in self.live(now).items() if piece.owner != owner}
-        spent = self.spent(owner)
+        spent = self.spent(owner) | set(exclude)
         pool = [number for number in sorted(set(window) - spent)[:POOL] if number not in taken]
         return min(self.rng.choice(pool), self.rng.choice(pool)) if pool else None
 

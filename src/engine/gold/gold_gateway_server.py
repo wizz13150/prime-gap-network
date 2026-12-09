@@ -36,7 +36,7 @@ from neighbour_relay import NeighbourRelay
 from relay_reports import register_report_kinds
 from work_relay import is_relay_frame
 from pgn_session import atomic_bytes
-from loopback_http import _Handler
+from loopback_http import LIGHT_DOOR_PUBLIC_ROUTES, _Handler
 from gold_plan_approvals import FirstGoldLeaseHandover
 from open_ticket_assignments import OpenTicketAssignments
 from planned_work_gateway import PlannedWorkGateway
@@ -90,6 +90,9 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
                 signer = self_signer
                 packet["work_issuer"] = signer.script
                 packet["work_issuer_ready"] = getattr(self, "self_reservations", None) is not None
+                if packet["work_issuer_ready"] and getattr(self, "light_door", None) is not None:
+                    # This node serves Light Miners: it keeps and relays the reservations they sign.
+                    packet["light_door"] = True
             if self.advertised_work is not None and packet["work_issuer_ready"]:
                 packet["work_identity"] = self.work_identity(head, identity_scope, signer)
         return packet
@@ -637,8 +640,50 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
         self._ready_head(head["head_hash"], "Gold Social")
         return {"schema": "PGN_LIGHT_SOCIAL_V1", **head, "result": result}
 
-class GoldGatewayServer(HTTPServer):
+def _public_dns_authority(authority):
+    host, separator, service_port = authority.partition(":")
+    labels = host.split(".")
+    return (separator == ":" and len(host) <= 253 and len(labels) >= 2
+            and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels)
+            and re.fullmatch(r"[1-9][0-9]{0,4}", service_port) is not None and int(service_port) <= 65535)
+
+
+class _PooledTlsServer(HTTPServer):
+    """A TLS listener with a bounded pool: a request beyond its slots is closed at once, never queued."""
     request_queue_size = 128
+
+    def _pool(self, workers, name):
+        self.slots = BoundedSemaphore(workers * 2)
+        self.executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix=name)
+
+    def process_request(self, request, address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            self.executor.submit(self._handle, request, address)
+        except RuntimeError:
+            self.shutdown_request(request)
+            self.slots.release()
+
+    def _handle(self, request, address):
+        try:
+            request.settimeout(2.0)
+            request = self.tls.wrap_socket(request, server_side=True)
+            self.finish_request(request, address)
+        except OSError:
+            pass
+        finally:
+            self.shutdown_request(request)
+            self.slots.release()
+
+    def server_close(self):
+        super().server_close()
+        if hasattr(self, "executor"):
+            self.executor.shutdown()
+
+
+class GoldGatewayServer(_PooledTlsServer):
     audit_deadline_poll_seconds = 1.0
     neighbour_relay = False  # plan 81: tickets also travel neighbour to neighbour (--neighbour-relay, off for now)
     relay = None
@@ -646,21 +691,15 @@ class GoldGatewayServer(HTTPServer):
     def __init__(self, gateway, tls, port, workers, *, public_authority=None, peer_listener=False):
         if peer_listener and public_authority is None:
             raise ValueError("A peer Work listener requires its advertised TLS authority")
-        if public_authority is not None:
-            host, separator, service_port = public_authority.partition(":")
-            labels = host.split(".")
-            if (separator != ":" or len(host) > 253 or len(labels) < 2 or
-                    any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels) or
-                    not re.fullmatch(r"[1-9][0-9]{0,4}", service_port) or int(service_port) > 65535):
-                raise ValueError("Expected a canonical public Gold DNS name and port")
+        if public_authority is not None and not _public_dns_authority(public_authority):
+            raise ValueError("Expected a canonical public Gold DNS name and port")
         self.gateway = gateway
         self.tls = tls
         super().__init__(("0.0.0.0" if peer_listener else "127.0.0.1", port), _Handler)
         self.accepted_hosts = {f"127.0.0.1:{self.server_port}"}
         if public_authority is not None:
             self.accepted_hosts.add(public_authority)
-        self.slots = BoundedSemaphore(workers * 2)
-        self.executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="gold-gateway")
+        self._pool(workers, "gold-gateway")
 
     def serve_forever(self, poll_interval=0.5):
         if self.gateway.ticket_assignments is None:
@@ -813,31 +852,28 @@ class GoldGatewayServer(HTTPServer):
             else:
                 last_error = None
 
-    def process_request(self, request, address):
-        if not self.slots.acquire(blocking=False):
-            self.shutdown_request(request)
-            return
-        try:
-            self.executor.submit(self._handle, request, address)
-        except RuntimeError:
-            self.shutdown_request(request)
-            self.slots.release()
+class LightDoorServer(_PooledTlsServer):
+    """The public listener of a full node that serves Light Miners (--light-door-port).
 
-    def _handle(self, request, address):
-        try:
-            request.settimeout(2.0)
-            request = self.tls.wrap_socket(request, server_side=True)
-            self.finish_request(request, address)
-        except OSError:
-            pass
-        finally:
-            self.shutdown_request(request)
-            self.slots.release()
+    It stays on 127.0.0.1: the public relay in front of it only passes bytes on. What makes it public is
+    here, in the gateway itself, not in the relay's configuration:
+      - its own short route table (loopback_http.LIGHT_DOOR_PUBLIC_ROUTES), body sizes bounded per route;
+      - nobody is "the local miner" on it, although every request arrives from 127.0.0.1;
+      - its own request slots, so strangers can never take those of the node's own miner and of its
+        Work peers, which stay on the main listener (audit I4).
+    """
+    public_door = True
+    public_routes = LIGHT_DOOR_PUBLIC_ROUTES
 
-    def server_close(self):
-        super().server_close()
-        if hasattr(self, "executor"):
-            self.executor.shutdown()
+    def __init__(self, gateway, tls, port, workers=8, *, public_authority=None):
+        if public_authority is not None and not _public_dns_authority(public_authority):
+            raise ValueError("Expected a canonical public door DNS name and port")
+        self.gateway, self.tls = gateway, tls
+        super().__init__(("127.0.0.1", port), _Handler)
+        self.accepted_hosts = {f"127.0.0.1:{self.server_port}"}
+        if public_authority is not None:
+            self.accepted_hosts.add(public_authority)
+        self._pool(workers, "light-door")
 
 
 def provision_owned_work(config, rpc):
@@ -966,7 +1002,37 @@ def main(argv=None):
     parser.add_argument("--early-audit-wallet")
     parser.add_argument("--early-audit-address")
     parser.add_argument("--early-audit-peer", metavar=("ORIGIN", "TLS_PIN"), nargs=2, action="append", default=[])
+    parser.add_argument("--light-door", action="store_true",
+                        help="Serve Light Miners on an issuer-free chain: keep and relay the reservations "
+                             "they sign. Off unless given")
+    parser.add_argument("--light-door-port", type=int,
+                        help="Local port of the door's public listener (short route table, its own slots); "
+                             "the public relay forwards to it")
+    parser.add_argument("--light-door-authority",
+                        help="Public DNS name and port Light Miners use to reach the door (their Host header)")
+    parser.add_argument("--light-door-strangers", type=int,
+                        help="Live reservations this door keeps for owners without proven work")
     config = issuer_free_work_profile(parser.parse_args(argv))
+    if not config.light_door and (config.light_door_port is not None or config.light_door_authority
+                                  or config.light_door_strangers is not None):
+        parser.error("The door settings require --light-door")
+    if config.light_door:
+        from gold_chain_rules import rules_for
+        from relay_self_reservations import DOOR_STRANGERS, LightDoor
+        if not rules_for(config.genesis).self_reservation:
+            parser.error("Only a full node of an issuer-free chain serves Light Miners")
+        if config.light_door_port is not None and (not 0 < config.light_door_port < 65536
+                                                   or config.light_door_port == config.port):
+            parser.error("The door needs its own local port")
+        if config.light_door_authority and config.light_door_port is None:
+            parser.error("A public door name requires --light-door-port")
+        try:
+            light_door = LightDoor(DOOR_STRANGERS if config.light_door_strangers is None
+                                   else config.light_door_strangers)
+        except ValueError as error:
+            parser.error(str(error))
+    else:
+        light_door = None
     if not 0 <= config.port < 65536 or not 1 <= config.workers <= 64:
         parser.error("Invalid local gateway port or worker count")
     if config.owned_ready_marker and not config.owned:
@@ -1096,6 +1162,10 @@ def main(argv=None):
                           early_audit_challenges=early, plan_signer=authority, ticket_assignments=ticket_assignments,
                           publication_quotes=config.gold_publication_quotes)
     gateway.work_signer = authority
+    if light_door is not None:
+        if ticket_assignments is None or ticket_assignments.self_signer(config.genesis) is None:
+            parser.error("A door needs this node's own Work identity")
+        gateway.light_door = light_door
     if open_audit_options is not None:
         gateway.open_audit_options = open_audit_options
     gateway.application_owned_work = config.owned
@@ -1126,6 +1196,11 @@ def main(argv=None):
         if awaited is not None:
             Thread(target=restart_when_present, args=(awaited, server.shutdown, served),
                    name="protected-key-watch", daemon=True).start()
+        door = None
+        if light_door is not None and config.light_door_port is not None:
+            door = LightDoorServer(gateway, tls, config.light_door_port,
+                                   public_authority=config.light_door_authority)
+            Thread(target=door.serve_forever, kwargs={"poll_interval": .2}, name="light-door", daemon=True).start()
         if config.owned_ready_marker:
             print("PGN_OWNED_WORK_READY_V1", flush=True)
         try:
@@ -1134,4 +1209,7 @@ def main(argv=None):
             pass
         finally:
             served.set()
+            if door is not None:
+                door.shutdown()
+                door.server_close()
     return 0

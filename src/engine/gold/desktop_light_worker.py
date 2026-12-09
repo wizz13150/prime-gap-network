@@ -65,6 +65,23 @@ def wait_for_engine_result(result, engine, command, stopping, hour_ends=None, cl
 _output = threading.Lock()
 
 
+def work_identity(work_wallet, client, profile, announce):
+    """The protected key this worker signs with.
+
+    A Light Miner alone on an issuer-free chain signs its own reservations: without a key it cannot ask
+    for a single ticket. On its first start the key is created here, by the same local provider and in
+    the same protected vault as the Wallet tab, and its address is shown with a reminder to back it up.
+    An existing key is never replaced, and a worker bound to a profile never creates one.
+    """
+    identity = work_wallet.identity()
+    if identity or profile or not client.door_dialogue:
+        return identity
+    identity = work_wallet.identity(create=True)
+    announce(f"A protected wallet was created for this Light Miner · {identity['address']} · "
+             "Back it up from Horizon's Wallet tab: the Gold it mines is paid to this address")
+    return identity
+
+
 def status(message, **packet):
     try:
         # Threads report too: one whole line at a time.
@@ -272,7 +289,7 @@ def main():
             pause.unlink(missing_ok=True)
 
         work_wallet = Wallet(state, args.bundle, client.genesis)
-        identity = work_wallet.identity()
+        identity = work_identity(work_wallet, client, profile, status)
         if not identity:
             status("Light Miner needs attention · Set up the protected wallet from Horizon's Wallet tab")
             return 1

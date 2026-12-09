@@ -8,10 +8,11 @@ import json
 import logging
 import os
 import re
+from secrets import token_hex
 import ssl
 import struct
 from threading import Lock
-from time import perf_counter
+from time import perf_counter, time
 from urllib.parse import urlsplit
 
 from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET
@@ -22,6 +23,7 @@ from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, 
                               validate_gold_publication_quote)
 from horizon_gold_proof import canonical_hex
 from pgn_session import atomic_bytes
+from self_reservations import HOUR, SKEW, SelfReservation, lane_request, reservation_challenge
 from ticket_intent import (_id, _script, _tagged_hash, audit_challenge, early_ticket_challenge,
                            genesis_audit_seed, planned_report_intent,
                            validate_report_challenge, validate_ticket_challenge)
@@ -34,6 +36,9 @@ ROUTED_WORK_ROUND_START = 1 << 31
 AUDIT_SCRIPT = re.compile(r"(?:[0-9a-f]{2}){1,520}")
 DECIMAL = re.compile(r"0|[1-9][0-9]{0,159}")
 MAX_BODY = 512 * 1024
+DOOR_SCHEMA = "PGN_LIGHT_SELF_RESERVATION_V1"
+# Ranges a Light Miner remembers as already computed, and names to a door so it never draws them again.
+DOOR_DONE_RANGES = 64
 
 
 def _planned_work_error_fields(reply):
@@ -130,6 +135,10 @@ class WorkHeadChanged(WorkServiceUnavailable):
 
 class WorkPlanChanged(WorkServiceUnavailable):
     pass
+
+
+class WorkClockDiffers(WorkServiceUnavailable):
+    """This computer's clock is too far from the full node's: a reservation signed now would be refused."""
 
 
 class WorkPlanInactive(WorkConnectionError):
@@ -274,6 +283,111 @@ def _note_key_change(host, port):
     logging.getLogger("light_work_client").warning("%s (%s)", KEY_CHANGED_MESSAGE, origin)
 
 
+class LightReservations:
+    """A Light Miner's own tickets, kept on its disk (issuer-free chain, no local node).
+
+    The miner signs its reservation itself, so the hour E = issue + 1 h is written in a piece only it can
+    make. The piece is kept here until E: after a restart, or with another full node, the miner goes on
+    with the same piece and the same hour. Nothing here is secret: a piece is public once relayed.
+    Also kept: the ranges already computed (never asked for again) and the range of the last Gold this
+    miner saw accepted (its proven work, which a full node checks on the chain).
+    """
+    SCHEMA = "PGN_LIGHT_RESERVATIONS_V1"
+    NAME = "light-reservations.json"
+
+    def __init__(self, folder, genesis, owner):
+        self.path = None if folder is None else folder / self.NAME
+        self.genesis, self.owner = genesis, owner
+        self.anchor = self.piece = self.gold = None
+        self.done = []       # range numbers as text, oldest first
+        self.requests = {}   # request id -> range, for the last few tickets
+        self._lock = Lock()
+        if self.path is not None and self.path.is_file():
+            self._load()
+
+    def _load(self):
+        try:
+            with self.path.open("rb") as source:
+                saved = json.loads(source.read(16385))
+            if (type(saved) is not dict or saved.get("schema") != self.SCHEMA or saved.get("genesis") != self.genesis
+                    or saved.get("owner") != self.owner):
+                return  # another chain or another key: its tickets are not this miner's
+            done, requests, gold = saved.get("done"), saved.get("requests"), saved.get("gold")
+            piece = saved.get("piece")
+            if piece is not None:
+                piece = SelfReservation.from_wire(piece)
+                if piece.genesis != self.genesis or piece.owner != self.owner or not SHA256_HEX.fullmatch(
+                        str(saved.get("anchor"))):
+                    raise ValueError("The saved reservation belongs to another miner")
+            if (type(done) is not list or any(type(item) is not str or not item.isdigit() for item in done)
+                    or type(requests) is not dict
+                    or any(not SHA256_HEX.fullmatch(key) or type(value) is not str or not value.isdigit()
+                           for key, value in requests.items())
+                    or (gold is not None and (type(gold) is not str or not gold.isdigit()))):
+                raise ValueError("Malformed saved reservations")
+        except (OSError, TypeError, ValueError) as error:
+            # Never guess a ticket from a damaged file. A live piece the full node still holds comes back
+            # with its next offer ("held"), with the hour it was signed for.
+            logging.getLogger(__name__).warning("The saved Light Miner reservations are unreadable: %s", error)
+            return
+        self.piece, self.anchor = piece, saved.get("anchor") if piece is not None else None
+        self.done, self.requests, self.gold = done[-DOOR_DONE_RANGES:], requests, gold
+
+    def _save(self):
+        if self.path is None:
+            return
+        document = dict(schema=self.SCHEMA, genesis=self.genesis, owner=self.owner, anchor=self.anchor,
+                        piece=None if self.piece is None else self.piece.wire(), done=self.done,
+                        requests=self.requests, gold=self.gold)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_bytes(self.path, json.dumps(document, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n")
+
+    def current(self, anchor, now):
+        """The live ticket of this plan, or None: no piece, past its hour, already computed, or another plan."""
+        with self._lock:
+            piece = self.piece
+            if (piece is None or self.anchor != anchor or piece.deadline <= now
+                    or str(piece.range) in self.done):
+                return None
+            return piece
+
+    def keep(self, piece, anchor):
+        """Written before the miner computes: the hour is the one in this piece, whatever happens next."""
+        with self._lock:
+            self.piece, self.anchor = piece, anchor
+            self.requests[piece.request] = str(piece.range)
+            while len(self.requests) > 16:
+                del self.requests[next(iter(self.requests))]
+            self._save()
+
+    def _spend(self, number):
+        if number not in self.done:
+            self.done = (self.done + [number])[-DOOR_DONE_RANGES:]
+        if self.piece is not None and str(self.piece.range) == number:
+            self.piece = self.anchor = None
+
+    def spend(self, number):
+        """This range is finished for this miner: its report is staged, or its range was closed by a Gold."""
+        with self._lock:
+            self._spend(str(number))
+            self._save()
+
+    def reported(self, request):
+        """The report of this ticket is staged at a full node: the miner takes its next ticket (rule 6)."""
+        with self._lock:
+            number = self.requests.get(request)
+            if number is not None and number not in self.done:
+                self._spend(number)
+                self._save()
+
+    def accepted_gold(self, request):
+        with self._lock:
+            number = self.requests.get(request)
+            if number is not None and number != self.gold:
+                self.gold = number
+                self._save()
+
+
 class LightWorkClient:
     @staticmethod
     def configured_fallbacks(profile=()):
@@ -352,6 +466,9 @@ class LightWorkClient:
         self._tls_context = ssl.create_default_context(cafile=ca_file) if ca_file else None
         self._tls_lock = Lock()
         self._work_route_lock = Lock()
+        self._ca_file = ca_file
+        self._door_lock = Lock()
+        self._door_tickets = None
         self._audit_worker_leases = {}
         self._audit_paired_batches = {}
         self._local_audit_progress = {}
@@ -360,6 +477,22 @@ class LightWorkClient:
     @property
     def preferred_gateway(self):
         return self._preferred
+
+    @property
+    def door_dialogue(self):
+        """True for a Light Miner alone on an issuer-free chain: no local node signs or relays for it, so it
+        signs its own reservations and deposits them at a full node that serves Light Miners (a door)."""
+        return self._owned_work is None and rules_for(self.genesis).self_reservation
+
+    def other_door_clients(self):
+        """One client per other configured full node, each bound to that node alone (see
+        LightTicketCycle.publish_compact: a Gold is confirmed at, or published through, every door)."""
+        if not self.door_dialogue:
+            return []
+        current = self._preferred
+        return [LightWorkClient(f"https://{host}:{port}", self.genesis, pin, timeout=self.timeout,
+                                ca_file=self._ca_file)
+                for host, port, pin in self._gateways if (host, port, pin) != current]
 
     @property
     def gold_followup_head(self):
@@ -898,6 +1031,8 @@ class LightWorkClient:
                 or assignment.get("request_id") != report.request or assignment.get("range") != str(report.range_number)
                 or result.get("count_root") != report.count_root or result.get("scientific_root") != report.scientific_root):
             raise WorkConnectionError("Compact report confirmation differs from the signed commitment")
+        if self._door_tickets is not None:
+            self._door_tickets.reported(report.request)
         if early_ack is not None:
             opening = result.get("early_audit")
             if (type(opening) is not dict or opening.keys() != {"anchor", "challenger", "nonce", "report"}
@@ -1284,6 +1419,8 @@ class LightWorkClient:
                 or result["head_height"] < height or not isinstance(result.get("block"), str)
                 or not SHA256_HEX.fullmatch(result["block"])):
             raise WorkConnectionError("Gold admission receipt differs from the signed request")
+        if self._door_tickets is not None:
+            self._door_tickets.accepted_gold(request_id)
         return result
 
     def submit_planned_audit_message(self, head_hash, request_id, phase, slot, message, *, batch_anchor=None):
@@ -1378,7 +1515,126 @@ class LightWorkClient:
         issuer, epoch = reference
         if self._owned_work is not None and issuer == report.owner:
             return self._owned_work
+        if issuer == report.owner and self.door_dialogue:
+            # A Light Miner's own reservation: there is no issuer to find. Any full node that serves
+            # Light Miners takes its report and its Gold (the usual gateway order applies).
+            return None
         return self._work_issuer_gateway(head_hash, epoch, issuer)
+
+    # ------------------------------------------------------------------ the door dialogue (Light Miner alone)
+    def _door_state(self, folder, owner):
+        tickets = self._door_tickets
+        if tickets is None or tickets.owner != owner:
+            tickets = self._door_tickets = LightReservations(folder, self.genesis, owner)
+        return tickets
+
+    def _door_exchange(self, gateway, route, payload, head_hash, key):
+        exchange = ("POST", route, DOOR_SCHEMA, payload)
+        if gateway is None:
+            reply, gateway = self._exchange_with_gateway(*exchange)
+        else:
+            reply = self._exchange_at(gateway, *exchange)
+        result = reply.get(key)
+        if not reply["ready"] or reply["head_hash"] != head_hash or type(result) is not dict:
+            raise WorkConnectionError("The full node answered the reservation at another head").at(gateway, route, 200)
+        return result, gateway
+
+    @staticmethod
+    def _door_clock(result, now):
+        """Compare this computer's clock with the full node's. A piece issued more than SKEW seconds away
+        from a node's clock is refused everywhere, so nothing is signed with a clock that far off."""
+        theirs = result.get("time")
+        if type(theirs) is not int or abs(theirs - now) > SKEW:
+            difference = "an unknown time" if type(theirs) is not int else f"{abs(theirs - now)} seconds"
+            raise WorkClockDiffers(f"This computer's clock differs from the network by {difference}. "
+                                   "Set the date and time of this computer to mine.")
+
+    def _door_offer(self, tickets, head_hash, anchor, owner, sign, now):
+        """Ask a full node for a free range, sign the reservation, deposit it. Returns (piece, gateway)."""
+        payload = dict(owner=owner, head_hash=head_hash, done=list(tickets.done))
+        if tickets.gold is not None:
+            payload["proven_range"] = tickets.gold
+        offer, gateway = self._door_exchange(None, "/v1/self-reservation-offer", payload, head_hash, "offer")
+
+        def refuse(message):
+            return WorkConnectionError(message).at(gateway, "/v1/self-reservation-offer", 200)
+
+        number = offer.get("range")
+        if (offer.get("anchor") != anchor or type(number) is not str or not number.isdigit() or len(number) > 20
+                or int(number) >= 1 << 64):
+            raise refuse("The full node offered a reservation of another plan")
+        # The request id is recomputed here: the miner signs what it derived, never what it was told.
+        request = lane_request(self.genesis, anchor, int(number))
+        if offer.get("request") != request:
+            raise refuse("The full node named a different request for the offered range")
+        self._door_clock(offer, now)
+        if "held" in offer:
+            # The full node still holds a live ticket of this miner. Its hour cannot be moved: go on with it.
+            try:
+                piece = SelfReservation.from_wire(offer["held"])
+                piece.lease_wire()
+            except (TypeError, ValueError) as error:
+                raise refuse("The full node returned a malformed held reservation") from error
+            if (piece.genesis != self.genesis or piece.owner != owner or piece.range != int(number)
+                    or piece.request != request or not now < piece.deadline <= now + HOUR + SKEW):
+                raise refuse("The full node returned a held reservation that is not this miner's ticket")
+            if number in tickets.done:
+                raise WorkServiceUnavailable("The full node has not received this miner's last report yet")
+            return piece, gateway
+        if number in tickets.done:
+            raise refuse("The full node offered a range this miner already computed")
+        generation, deadline = token_hex(16), now + HOUR
+        signature = sign(reservation_challenge(self.genesis, request, int(number), owner, generation, deadline))
+        try:
+            piece = SelfReservation(self.genesis, owner, int(number), request, deadline, generation, signature)
+            piece.lease_wire()
+        except (TypeError, ValueError) as error:
+            raise ValueError("The local key provider returned an invalid reservation signature") from error
+        self._door_deposit(tickets, piece, gateway, head_hash, now, fresh=True)
+        return piece, gateway
+
+    def _door_deposit(self, tickets, piece, gateway, head_hash, now, *, fresh):
+        """Deposit the signed piece. True when the ticket can be mined; False when its range is finished."""
+        payload = dict(head_hash=head_hash, reservation=piece.wire())
+        if tickets.gold is not None:
+            payload["proven_range"] = tickets.gold
+        result, gateway = self._door_exchange(gateway, "/v1/self-reservation", payload, head_hash, "reservation")
+        kept, refusal = result.get("kept"), result.get("refusal")
+        if kept is True and result.get("range") == str(piece.range) and result.get("deadline") == piece.deadline:
+            return True
+        if kept is not False or type(refusal) is not str:
+            raise WorkConnectionError("Unexpected reservation receipt").at(gateway, "/v1/self-reservation", 200)
+        if refusal in ("backdated", "ahead"):
+            self._door_clock(result, now)
+        if not fresh:
+            # A ticket already kept by a full node stays valid for the chain until its hour: another node
+            # that does not hold it (full, range taken there, piece too old for it) still serves its work.
+            # Only a closed range (a Gold claimed it) or a spent ticket ends it.
+            return refusal not in ("closed", "expired")
+        raise WorkServiceUnavailable(f"The full node did not keep the reservation ({refusal})")
+
+    def _door_planned_work(self, head, anchor, owner, sign, folder, options):
+        """The planned work of a Light Miner alone: its own signed reservation, kept by a full node, then the
+        range Core resolves for it. The hour is the one this miner signed."""
+        head_hash = head["head_hash"]
+        with self._door_lock:
+            tickets = self._door_state(folder, owner)
+            now = int(time())
+            gateway = None
+            piece = tickets.current(anchor, now)
+            if piece is not None and not self._door_deposit(tickets, piece, None, head_hash, now, fresh=False):
+                tickets.spend(piece.range)
+                piece = None
+            if piece is None:
+                piece, gateway = self._door_offer(tickets, head_hash, anchor, owner, sign, now)
+                tickets.keep(piece, anchor)
+        lease = piece.lease_wire()
+        quote = self.planned_work(anchor, owner, 0, head_hash, assigned_ticket=lease, gateway=gateway, **options)
+        if (quote.get("request_id") != piece.request or quote.get("range") != str(piece.range)
+                or quote.get("assigned_ticket") != lease or quote.get("issued_round") != 0):
+            raise WorkConnectionError("The full node returned a ticket other than the one this miner signed")
+        # The hour E written and signed in the piece; no full node can shorten or move it.
+        return dict(quote, ticket_hour_left=max(0, piece.deadline - int(time())))
 
     def _wire_round(self, round_index):
         """The round sent to the node. On an issuer-free chain a node keeps one live reservation per owner and
@@ -1437,6 +1693,13 @@ class LightWorkClient:
                     raise WorkServiceUnavailable("The active Gold ticket plan is unavailable")
                 if plan["anchor"] != anchor:
                     raise WorkPlanChanged("The active Gold ticket plan changed")
+            if (ticket_signer is not None and self.door_dialogue and "assigned_ticket" not in options
+                    and "previous_audit_lease" not in options):
+                if head.get("light_door") is not True:
+                    raise WorkServiceUnavailable("No full node that serves Light Miners is reachable")
+                quote = self._door_planned_work(head, anchor, actor_script, ticket_signer,
+                                                None if route_root is None else route_root.parent, options)
+                return (head["head_hash"], quote) if include_head else quote
             journal = None
             issuer = None
             authorization = {}

@@ -1089,6 +1089,15 @@ class PlannedWorkGateway(LightGateway):
             window = service.window()
             if window is None or window[0] != observed["head_hash"] or window[1] != payload["anchor"]:
                 raise HeadChanged("The self-reservation plan moved")
+            # The hour of a ticket starts when its reservation is signed, and nothing moves it afterwards.
+            # Only the miner holding this identity's key may start it: naming the node's script is not
+            # enough (audit I7: any peer could send it over /v1/planned-work and burn the node's hour).
+            authorization = payload["ticket_authorization"]
+            _validate_signature(authorization)
+            challenge = early_ticket_challenge(self.genesis, payload["anchor"], 0, observed["head_hash"],
+                                               signer.script)
+            if not signer.verify(signer.script, authorization, challenge):
+                raise InvalidScope("The self reservation requires its miner's signed request")
             self_piece = service.reserve()
             issued_round, assignment = 0, self_piece.lease_wire()
         elif assignment is None and self.ticket_assignments is not None and "ticket_authorization" in payload:
@@ -1225,6 +1234,25 @@ class PlannedWorkGateway(LightGateway):
             _wire(quote.get("audit_seed") == seed and type(quote.get("audit_slots")) is list
                   and len(quote["audit_slots"]) == 2, "signed audit quote")
         return {"schema": "PGN_LIGHT_PLANNED_WORK_V1", **head, "work": quote}
+
+    def _light_door(self, action, payload):
+        """The two door routes of a full node that serves Light Miners (relay_self_reservations).
+        Off unless this gateway carries a LightDoor: every other node answers as if the route did not exist."""
+        service = getattr(self, "self_reservations", None)
+        if service is None or getattr(self, "light_door", None) is None:
+            raise InvalidScope("This node does not serve Light Miners")
+        if type(payload) is not dict or not _hash(payload.get("head_hash")):
+            raise InvalidScope("Expected an exact head")
+        head = self._ready_head(payload["head_hash"], "Light Miner reservation")
+        from relay_self_reservations import DOOR_SCHEMA
+        result = service.offer(payload) if action == "offer" else service.deposit(payload)
+        return {"schema": DOOR_SCHEMA, **head, action: result}
+
+    def self_reservation_offer(self, payload):
+        return self._light_door("offer", payload)
+
+    def self_reservation(self, payload):
+        return self._light_door("reservation", payload)
 
     def planned_report(self, payload):
         if self.archive_free_gold:
