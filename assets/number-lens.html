@@ -855,6 +855,13 @@ show(location.hash.slice(1));
 
   // Null models computed by Horizon (src/science/order_nulls_json.h): the page only checks and draws them.
   lensChannels.nulls = packet => {
+    if (packet.view === "matrix-live" && packet.status === "ready" && typeof packet.key === "string" && Array.isArray(packet.cells) &&
+        packet.overall && typeof packet.overall === "object") {
+      live.matrixNull = {key: packet.key, model: typeof packet.model === "string" ? packet.model.slice(0, 80) : "Shuffle",
+        overall: packet.overall, cells: packet.cells.slice(0, 256), looks: Number.isInteger(packet.looks) ? packet.looks : packet.cells.length};
+      window.pgnLiveViews?.();
+      return true;
+    }
     if (packet.view !== "two-orders" || packet.status !== "ready" || !Number.isInteger(packet.generation) ||
         !packet.by || typeof packet.by !== "object") return false;
     live.nulls = {generation: packet.generation, model: typeof packet.model === "string" ? packet.model.slice(0, 80) : "Shuffle", by: packet.by};
@@ -1179,15 +1186,46 @@ show(location.hash.slice(1));
       grid[r][c]++;
     }
     const top = Math.max(1, ...grid.flat());
+    // Against chance: Horizon deals the reports' block ranges at random, keeping every row and column total.
+    const key = live.generation + ":" + lowB + ":" + width + ":" + JSON.stringify(grid);
+    const chance = live.matrixNull?.key === key ? live.matrixNull : null;
+    if (!chance && window.chrome?.webview && live.matrixAsked !== key) { live.matrixAsked = key; lensSend("nulls-table", {generation: live.generation, key, grid}); }
+    const num = v => typeof v === "number" && Number.isFinite(v) ? v : null;
+    const zones = ["ordinary", "worth a look", "rare", "check twice"];
+    const signed = s => (s > 0 ? "+" : s < 0 ? "\u2212" : "") + Math.abs(s).toFixed(1) + " \u03c3";
+    const cellChance = (r, c) => {
+      const cell = chance?.cells[r * C + c];
+      const s = num(cell?.adjusted_sigmas), low = num(cell?.low), high = num(cell?.high);
+      return s === null || low === null || high === null || !zones.includes(cell.adjusted_zone) ? null : {s, low, high, zone: cell.adjusted_zone};
+    };
+    let standout = 0;
     const bandStart = i => live.origin + spanN * BigInt(i) / BigInt(R);
     const head = '<tr><th scope="col">Number-line band</th>' + Array.from({length: C}, (_, c) =>
       '<th scope="col">Blocks ' + fmt.format(lowB + c * width) + '–' + fmt.format(lowB + (c + 1) * width - 1) + '</th>').join("") + '</tr>';
-    const body = grid.map((cols, r) => '<tr><th scope="row"><code>' + axisValue(bandStart(r)) + '</code></th>' + cols.map(n =>
-      '<td style="background:rgba(105,239,197,' + (n ? 0.12 + 0.6 * n / top : 0).toFixed(3) + ')">' + (n || "") + '</td>').join("") + '</tr>').join("");
-    return tokens([[fmt.format(live.rows.length), "Revealed reports"], [R + " × " + C, "Bands × block ranges"]]) +
+    const body = grid.map((cols, r) => '<tr><th scope="row"><code>' + axisValue(bandStart(r)) + '</code></th>' + cols.map((n, c) => {
+      const k = cellChance(r, c), loud = k && k.zone !== "ordinary";
+      if (loud) standout++;
+      const title = k ? ' title="' + esc(n + " reports · random worlds: " + k.low.toFixed(0) + " to " + k.high.toFixed(0) + " (95%) · " + signed(k.s) + " after " + chance.looks + " looks · " + k.zone) + '"' : "";
+      const mark = loud ? (k.s > 0 ? " \u25b2" : " \u25bc") : "";
+      return '<td' + title + ' style="background:rgba(105,239,197,' + (n ? 0.12 + 0.6 * n / top : 0).toFixed(3) + ')' +
+        (loud ? ';outline:2px solid #f5c542;outline-offset:-2px' : '') + '">' + (n || "") + mark + '</td>';
+    }).join("") + '</tr>').join("");
+
+    const overall = chance && zones.includes(chance.overall?.zone) ? num(chance.overall.sigmas) : null;
+    const chanceTokens = overall === null ? [] : [[(chance.overall.at_floor === true ? "at least " : "") + signed(overall), "Whole table against chance · " + chance.overall.zone],
+      [fmt.format(standout), "Cells beyond chance after " + chance.looks + " looks"]];
+    const verdict = overall === null ? "" : '<p class="live">' + esc((chance.overall.at_floor === true ? "At least " : "") + signed(overall) + " · " + chance.overall.zone + ". " +
+      (chance.overall.zone === "ordinary" ? "Where a report sits on the number line and when it was registered look unrelated." :
+        overall > 0 ? "Where a report sits on the number line and when it was registered are related beyond chance." :
+        "The table is more even than chance would make it.") +
+      (standout ? " Gold outlines mark the cells that stay beyond chance after correcting for the " + chance.looks + " cells looked at (\u25b2 more, \u25bc fewer)." : "")) + '</p>';
+    const chanceNote = overall !== null ? note("Chance here: " + esc(chance.model) + ". The reports' block ranges are dealt at random among them, 999 times with a fixed seed, " +
+      "so every random table keeps the same row and column totals. Hover a cell for its random range; its distance from chance is computed exactly for these totals, then corrected for the number of cells. Sigma ruler: under 2 ordinary · 2 to 3 worth a look · 3 to 5 rare · 5 and more check twice.") :
+      window.chrome?.webview ? note("Comparing with chance: Horizon is measuring random tables.") : "";
+    return tokens([[fmt.format(live.rows.length), "Revealed reports"], [R + " × " + C, "Bands × block ranges"], ...chanceTokens]) + verdict +
       '<div class="table-scroll heat"><table><thead>' + head + '</thead><tbody>' + body + '</tbody></table></div>' +
       note("Each row is one eighth of the span between the first and last report; each column one eighth of the registration blocks. " +
-        "The chain does not publish gap counts per report, so this matrix counts reports, not gaps.") + footer();
+        "The chain does not publish gap counts per report, so this matrix counts reports, not gaps.") + chanceNote + footer();
   }
 
   const views = {fingerprint, span, orders, cap, delays, matrix};

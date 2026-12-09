@@ -4,6 +4,7 @@
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
 #include "science/gap_extremes_json.h"
 #include "science/order_nulls_json.h"
+#include "science/table_nulls_json.h"
 #include "science/own_reports.h"
 #include "ui/number_lens_bridge.h"
 #include "wallet/disclosed_reports.h"
@@ -54,6 +55,7 @@ protected:
         const auto event = message.value("event").toString();
         if (event == "refresh-atlas" || event == "viewport-atlas") refresh();
         else if (event == "refresh-disclosures") refreshDisclosures();
+        else if (event == "nulls-table") analyseTableNulls(message);
         else if (event == "export") saveExport(message.value("key").toString());
         else if (event == "open-link") openLink(message.value("url").toString());
         else if (event == "corpus-build") buildCorpus();
@@ -77,6 +79,37 @@ protected:
         extra.insert("status", status);
         if (!error.isEmpty()) extra.insert("error", error.left(300));
         present(extra);
+    }
+
+    // Distribution matrix against chance: the page sends the table it draws. One job at a time; a newer
+    // table waits for it and replaces any older one still waiting.
+    void analyseTableNulls(const QJsonObject& message) {
+        auto request = science::tableRequest(message);
+        if (!request || request->generation != generation_) return;
+        if (tableBusy_) {
+            tableWaiting_ = std::move(*request);
+            return;
+        }
+        tableBusy_ = true;
+        auto* watcher = new QFutureWatcher<QJsonObject>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+            const auto packet = watcher->result();
+            watcher->deleteLater();
+            tableBusy_ = false;
+            if (packet.value("generation").toInt() == generation_) present(packet);
+            if (auto next = std::exchange(tableWaiting_, std::nullopt)) {
+                QJsonObject again{{"generation", next->generation}, {"key", next->key}};
+                QJsonArray grid;
+                for (const auto& row : next->grid) {
+                    QJsonArray cells;
+                    for (auto n : row) cells.append(qint64(n));
+                    grid.append(cells);
+                }
+                again.insert("grid", grid);
+                analyseTableNulls(again);
+            }
+        });
+        watcher->setFuture(QtConcurrent::run([request = std::move(*request)] { return science::tableNullPacket(request); }));
     }
 
     // Numerical and chain order against chance: 999 worlds with the same blocks in a random order.
@@ -293,6 +326,8 @@ private:
     QJsonObject data_, snapshot_;
     QElapsedTimer attempted_, disclosed_;
     int generation_{};
+    bool tableBusy_ = false;
+    std::optional<science::TableRequest> tableWaiting_;
     std::shared_ptr<wallet::RevealedCorpusBuild> corpus_;
     std::shared_ptr<science::PublishedGapIndex> gapIndex_;  // cached blocks: later reads start at the last one
     std::shared_ptr<science::OwnReportRead> ownRead_;

@@ -1,6 +1,7 @@
 // Number Lens null models: reproducible, calibrated, able to find a real signal, honest about many looks.
 #include "science/null_models.h"
 #include "science/order_nulls.h"
+#include "science/table_nulls.h"
 
 #include <cmath>
 #include <iostream>
@@ -128,6 +129,41 @@ void chainOrder()
     require(std::abs(quiet.sigmas) < 3, "blocks at random: within chance, sigmas " + std::to_string(quiet.sigmas));
     require(std::isnan(orders::test({1, 2}).sigmas), "too few reports: no sigma");
 }
+
+// Distribution matrix: chi-square, fixed margins, a planted cell found after correcting for 64 looks.
+void tableChecks()
+{
+    using tables::Grid;
+    require(near(tables::chiSquare(Grid{{10, 0}, {0, 10}}), 20, 1e-12), "chi-square of a perfect 2 x 2 diagonal is N");
+    require(near(tables::chiSquare(Grid{{5, 5}, {5, 5}}), 0, 1e-12), "even table: chi-square 0");
+    require(!tables::valid(Grid{}) && !tables::valid(Grid{{1, 2}, {3}}) && !tables::valid(Grid{{0, 0}}) && !tables::valid(Grid{{-1, 2}}),
+            "empty, ragged, all-zero and negative tables are refused");
+    require(tables::test(Grid{{1, 2}, {3}}).cells.empty(), "no answer for a refused table");
+    // Hypergeometric: 10 reports, 5 in the row, 5 in the column, all 5 in the cell: P = 1/252, two-sided 2/252.
+    require(near(tables::hypergeometricTwoSided(10, 5, 5, 5), 2.0 / 252, 1e-12), "exact cell p-value");
+    require(near(tables::hypergeometricTwoSided(10, 5, 5, 2), 1.0, 1e-12) || tables::hypergeometricTwoSided(10, 5, 5, 2) > 0.9, "a typical count is ordinary");
+    require(std::isnan(tables::hypergeometricTwoSided(10, 0, 5, 0)), "an empty row says nothing");
+    // Independent: every cell drawn from the same law.
+    Rng rng(21);
+    Grid even(8, std::vector<std::int64_t>(8, 0));
+    for (int i = 0; i < 1500; ++i) ++even[rng.below(8)][rng.below(8)];
+    const auto quiet = tables::test(even, 499, 5);
+    require(std::abs(quiet.overall.sigmas) < 3, "independent table within chance, sigmas " + std::to_string(quiet.overall.sigmas));
+    int loud = 0;
+    for (const auto& look : quiet.corrected) if (look.zone != nulls::Zone::Ordinary && look.zone != nulls::Zone::None) ++loud;
+    require(loud == 0, "no cell beyond chance after correction in an independent table");
+    // One planted cell: 60 extra reports in band 2, block range 5.
+    Grid planted = even;
+    planted[2][5] += 60;
+    const auto found = tables::test(planted, 999, 6);
+    require(found.overall.sigmas > 3, "planted cell moves the whole table beyond chance");
+    require(found.corrected[2 * 8 + 5].adjustedSigmas > 2 && found.corrected[2 * 8 + 5].zone != nulls::Zone::Ordinary,
+            "planted cell stays beyond chance after 64 looks");
+    // Same margins in every world, so the random tables always add up the same.
+    require(found.cells.size() == 64 && found.corrected.size() == 64, "one verdict per cell");
+    const auto again = tables::test(planted, 999, 6);
+    require(again.overall.p == found.overall.p && again.cells[3].mean == found.cells[3].mean, "same seed, same tables");
+}
 }  // namespace
 
 int main()
@@ -140,6 +176,7 @@ int main()
         findsSignal();
         manyLooks();
         chainOrder();
+        tableChecks();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << "\n";
         return 1;
