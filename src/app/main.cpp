@@ -1237,8 +1237,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  socialServices.sendChat=[socialConnection](auto request,auto done){if(*socialConnection)(*socialConnection)->services().sendChat(std::move(request),std::move(done));else done({request.identity,request.channel,request.requestId,pgn::social::SendOutcome::Uncertain,{},"Wallet connection changed; draft retained."});};
  const auto socialRoot=pgn::app::mutableDataRoot(root)+"/social";
  auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices));
- // Messages waiting in the Social tab are counted on its button.
- social->unreadTotalChanged=[socialButton](int waiting){socialButton->setText(waiting>0?QString("SOCIAL (%1)\nCOMMUNITY SPACE").arg(waiting>99?QString("99+"):QString::number(waiting)):QString("SOCIAL\nCOMMUNITY SPACE"));};
  *ownMiningAddress=[weak=QPointer<pgn::ui::SocialView>(social)](QString address){if(weak)weak->setOwnMiningAddress(address);};
  if(toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis)
   (*ownMiningAddress)(toolsButton->property("pgn_public_audit_address").toString());
