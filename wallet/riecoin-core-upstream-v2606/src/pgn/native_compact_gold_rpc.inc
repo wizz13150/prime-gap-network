@@ -6,7 +6,9 @@ RPCMethod getpgngoldticketplan()
          {"challenge_anchor",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Exact accepted ancestor for a pending audit"},
          {"lease_successor",RPCArg::Type::BOOL,RPCArg::Optional::OMITTED,"Derive the next bounded lease output for the current tip"},
          {"common_work_window",RPCArg::Type::BOOL,RPCArg::Optional::OMITTED,"Resolve a page of the current V4 window in physical order"},
-         {"common_after_range",RPCArg::Type::STR,RPCArg::Optional::OMITTED,"Exclusive physical range cursor for the same ready head"}},
+         {"common_after_range",RPCArg::Type::STR,RPCArg::Optional::OMITTED,"Exclusive physical range cursor for the same ready head"},
+         {"self_ranges",RPCArg::Type::ARR,RPCArg::Optional::OMITTED,"Ranges to judge with the claim rule of a frontier chain, at most 1024",
+             {{"range",RPCArg::Type::STR,RPCArg::Optional::OMITTED,"Zero-based physical range"}}}},
         RPCResult{RPCResult::Type::OBJ,"","Active Gold ticket plan",{
             {RPCResult::Type::STR_HEX,"head_hash","Accepted tip"},
             {RPCResult::Type::STR_HEX,"challenge_anchor",true,"Exact accepted ancestor selected for a pending audit"},
@@ -113,6 +115,22 @@ RPCMethod getpgngoldticketplan()
                             if (!after_range || range>*after_range) window.push_back(std::to_string(range));
                         }
                         result.pushKV("self_reservation_window",std::move(window));
+                    }
+                    if (!request.params[5].isNull()) {
+                        // The list above is where a node draws, not the rule: a free range below it stays
+                        // claimable. A node asks here about the ranges of the live tickets it knows, with the
+                        // function block validation uses, so a ticket is dropped only when a Gold closed its range.
+                        const auto& asked=request.params[5].get_array();
+                        if (asked.size()>1024) throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected at most 1024 ranges");
+                        UniValue admitted{UniValue::VARR};
+                        for (size_t index=0; index<asked.size(); ++index) {
+                            const auto& text=asked[index].get_str();
+                            const auto range=text.size()<=20 ? ToIntegral<uint64_t>(text) : std::nullopt;
+                            if (!range || std::to_string(*range)!=text)
+                                throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected exact range numbers");
+                            if (GoldSelfWindowAdmits(view,chain,tip,plan->first_range,rules,*range)) admitted.push_back(text);
+                        }
+                        result.pushKV("self_admitted",std::move(admitted));
                     }
                     return result;
                 }

@@ -49,6 +49,7 @@ DOOR_STRANGERS = 20
 MAX_DOOR_STRANGERS = 50
 # Ranges a Light Miner may name as already computed (it changed door, or this door restarted).
 MAX_DONE_RANGES = 64
+MAX_ADMITTED_QUERY = 1024  # ranges per getpgngoldticketplan question (Core refuses more)
 
 
 def _range_text(value):
@@ -86,6 +87,7 @@ class SelfReservationService:
     def __init__(self, gateway):
         self.gateway = gateway
         self._window = (None, None, ())  # head, plan anchor, ranges
+        self._admitted = (None, {})      # head, {range outside the list: Core admits a claim on it}
         self._lock = threading.Lock()
 
     @property
@@ -111,6 +113,43 @@ class SelfReservationService:
         with self._lock:
             self._window = current
         return current
+
+    def open_ranges(self, observed, *candidates):
+        """The ranges a Gold claim is still valid on at this head: the drawing list, and on a chain whose
+        window follows the highest Gold (gold_chain_rules, self_reach) the ranges below or above that
+        list that Core still admits, among the live reservations kept here and the candidates.
+
+        On such a chain the list starts half a window below the highest Gold and moves up with every
+        higher Gold, so a free range leaves it while its ticket is still valid: reading "not in the
+        list" as "closed by a Gold" made a node drop its own ticket mid-search and refuse its
+        neighbours'. Core answers with the rule block validation uses (getpgngoldticketplan,
+        self_ranges). On the other chains the list is the rule, and no question is asked."""
+        head, _, ranges = observed
+        listed = set(ranges)
+        if not rules_for(self.gateway.genesis).self_reach:
+            return listed
+        store = self.store
+        asked = {int(number) for number in candidates} - listed
+        if store is not None:
+            asked |= store.live_ranges() - listed
+        with self._lock:
+            if self._admitted[0] != head:
+                self._admitted = (head, {})
+            known = dict(self._admitted[1])
+        missing = sorted(asked - known.keys())
+        for first in range(0, len(missing), MAX_ADMITTED_QUERY):
+            page = [str(number) for number in missing[first:first + MAX_ADMITTED_QUERY]]
+            state = self.gateway._call("getpgngoldticketplan", [head, None, False, False, None, page])
+            admitted = state.get("self_admitted") if type(state) is dict else None
+            if (type(state) is not dict or state.get("head_hash") != head or type(admitted) is not list
+                    or any(type(value) is not str for value in admitted) or not set(admitted) <= set(page)):
+                raise CoreObservationError("The self-reservation window is unavailable")
+            known.update({int(number): number in admitted for number in page})
+        if missing:
+            with self._lock:
+                if self._admitted[0] == head:
+                    self._admitted[1].update(known)
+        return listed | {number for number in asked if known[number]}
 
     # ------------------------------------------------------------------ the door (served Light Miners)
     def _door(self, head_hash):
@@ -153,11 +192,12 @@ class SelfReservationService:
         door, store, (head, anchor, ranges) = self._door(payload["head_hash"])
         now = int(door.clock())
         offer = {"anchor": anchor, "time": now, "skew": SKEW}
-        held = store.held(owner, now, open_ranges=set(ranges))
+        open_ranges = self.open_ranges((head, anchor, ranges))
+        held = store.held(owner, now, open_ranges=open_ranges)
         if held is not None:
             # The hour of a live ticket cannot be moved: the owner goes on with the piece it signed.
             return {**offer, "range": str(held.range), "request": held.request, "held": held.wire()}
-        if (store.strangers(now, open_ranges=set(ranges)) >= door.strangers
+        if (store.strangers(now, open_ranges=open_ranges) >= door.strangers
                 and (proven_range is None or not door.proven(self.gateway, owner, proven_range, head))):
             raise CoreObservationError("light_door_full")
         number = store.draw(list(ranges), now, owner=owner, exclude={int(value) for value in payload["done"]})
@@ -185,10 +225,10 @@ class SelfReservationService:
             raise InvalidScope("The reservation names another plan or range")
         now = int(door.clock())
         result = {"time": now, "range": str(piece.range), "deadline": piece.deadline}
-        if piece.range not in ranges:
+        open_ranges = self.open_ranges((head, anchor, ranges), piece.range)
+        if piece.range not in open_ranges:
             # Closed by a Gold, or our view lags: the miner asks for a new offer.
             return {**result, "kept": False, "refusal": "closed"}
-        open_ranges = set(ranges)
         verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers)
         if verdict == FULL and proven_range is not None and door.proven(self.gateway, piece.owner, proven_range, head):
             # Core is asked about proven work only when the quota would refuse the owner.
@@ -205,7 +245,8 @@ class SelfReservationService:
         _, anchor, ranges = observed
         genesis = self.gateway.genesis
         return self.gateway.ticket_assignments.accept_self(
-            genesis, list(ranges), lambda number: lane_request(genesis, anchor, number), now)
+            genesis, list(ranges), lambda number: lane_request(genesis, anchor, number), now,
+            open_ranges=self.open_ranges(observed))
 
     def ticket(self, now=None):
         """This node's reservation resolved by Core as a Work range (pgnpreviewticketlane), at the head the
@@ -249,6 +290,7 @@ class ReservationKind:
             return STALE
         try:
             observed = self.service.window()
+            open_ranges = None if observed is None else self.service.open_ranges(observed, piece.range)
         except CoreObservationError:
             return None
         if observed is None:
@@ -256,19 +298,19 @@ class ReservationKind:
         _, anchor, ranges = observed
         if piece.request != lane_request(self.genesis, anchor, piece.range):
             return False
-        if piece.range not in ranges:
+        if piece.range not in open_ranges:
             return STALE
         if store.live().get(piece.range) == piece:
             # The winner this node holds (its own or one it kept): valid, and what it announces.
             # The relay never asks twice for a piece it stores, so this is the local publish path.
             return True
-        return store.judge(piece, open_ranges=set(ranges))
+        return store.judge(piece, open_ranges=open_ranges)
 
     def deliver(self, data):
         piece = self._piece(data)
         store = self.service.store
         observed = self.service.window() if store is not None else None
-        open_ranges = set(observed[2]) if observed is not None else None
+        open_ranges = self.service.open_ranges(observed, piece.range) if observed is not None else None
         if store is None or store.receive(piece, open_ranges=open_ranges) is not True:
             raise ValueError("The reservation was not kept")
 

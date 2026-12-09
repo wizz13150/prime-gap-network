@@ -772,12 +772,12 @@ class OpenTicketAssignments:
             return None
         return SelfReservations(self.database, genesis, signer.verify, clock=self.clock)
 
-    def accept_self(self, genesis, window, request_for, now=None):
+    def accept_self(self, genesis, window, request_for, now=None, *, open_ranges=None):
         """The node's own reservation on an issuer-free chain (same piece and hour until E)."""
         store = self.self_store(genesis)
         if store is None:
             raise CoreObservationError("This chain keeps its issuer rules or has no local Work identity")
-        piece = store.reserve(self.self_signer(genesis), window, request_for, now)
+        piece = store.reserve(self.self_signer(genesis), window, request_for, now, open_ranges=open_ranges)
         if piece is None:
             raise CoreObservationError("issuer_work_window_unavailable")
         return piece

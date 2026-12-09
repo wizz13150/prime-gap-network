@@ -28,7 +28,7 @@ sys.path[:0] = [str(SOURCE / "src/engine/gold"), str(SOURCE / "src/engine/runtim
 import open_ticket_assignments  # noqa: E402
 import relay_self_reservations  # noqa: E402
 import self_reservations  # noqa: E402
-from gold_chain_rules import SELF_RESERVATION_RULES, open_audit_seed, rules_for  # noqa: E402
+from gold_chain_rules import FRONTIER_RULES, SELF_RESERVATION_RULES, open_audit_seed, rules_for  # noqa: E402
 from horizon_core_rpc import CoreRpcError  # noqa: E402
 from light_gateway import CoreObservationError, HeadChanged, InvalidScope  # noqa: E402
 from loopback_http import (LIGHT_DOOR_OPERATIONS, LIGHT_DOOR_PUBLIC_ROUTES, MAX_BODY_BYTES, POST_OPERATIONS,  # noqa: E402
@@ -43,6 +43,7 @@ from self_reservations import HOUR, SKEW, SelfReservation, lane_request, reserva
 CHAIN = "a1" * 32
 HEAD = "c3" * 32
 ANCHOR = "d4" * 32
+HEAD_AFTER, HEAD_CLOSED = "c4" * 32, "c5" * 32
 NOW = 1_800_000_000
 NODE = "0014" + "aa" * 20
 MINER = "0014" + "11" * 20
@@ -163,6 +164,64 @@ class DoorCase(unittest.TestCase):
             db.execute("INSERT INTO compact_gold_reports VALUES (?,?,?,?,?,?,?,?,?,?)",
                        (CHAIN, lane_request(CHAIN, ANCHOR, number), ANCHOR, f"{number:016x}", 0, owner,
                         "0" * 64, "0" * 64, HEAD, "s"))
+
+
+class FrontierGateway(Gateway):
+    """Core on a chain whose list follows the highest Gold: it answers for the ranges asked outside the list."""
+    admitted = frozenset()
+
+    def _call(self, method, params):
+        if method == "getpgngoldticketplan" and len(params) == 6:
+            self.core_calls.append("self_ranges")
+            return {"head_hash": self.head,
+                    "self_admitted": [value for value in params[5] if int(value) in self.admitted]}
+        return super()._call(method, params)
+
+
+class FrontierDoor(DoorCase):
+    """Audit of 9 Dec 2026: a range that left the drawing list is not a range closed by a Gold."""
+
+    def setUp(self):
+        super().setUp()
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        frontier = lambda genesis: FRONTIER_RULES if genesis == CHAIN else rules_for(genesis)  # noqa: E731
+        import open_audit_draw
+        for module in (open_ticket_assignments, relay_self_reservations, self_reservations, open_audit_draw):
+            stack.enter_context(mock.patch.object(module, "rules_for", frontier))
+
+    def door(self, name, **options):
+        gateway = FrontierGateway(self.folder, name, **options)
+        service = add_self_reservation_kind(Relay(), gateway)
+        gateway.light_door = LightDoor(20, clock=lambda: NOW)
+        return gateway, service
+
+    def test_a_ticket_survives_a_higher_gold_of_another_miner(self):
+        door, service = self.door("door")
+        offer = self.offer(door)["offer"]
+        piece = signed(MINER, offer)
+        self.assertIs(self.deposit(door, piece)["reservation"]["kept"], True)
+        self.assertNotIn("self_ranges", door.core_calls)
+        # Another miner's Gold, 200 ranges above: the list moves up, the miner's range stays free below it.
+        other, _ = self.door("other", window=range(301, 701))
+        for gateway in (door, other):
+            gateway.head, gateway.window = HEAD_AFTER, [str(value) for value in range(301, 701)]
+            gateway.admitted = {piece.range}
+        again = door.self_reservation_offer({"owner": MINER, "head_hash": HEAD_AFTER, "done": []})["offer"]
+        self.assertEqual((again["range"], again["held"]["deadline"]), (str(piece.range), piece.deadline))
+        # Another full node, which never held it, still keeps it: the miner goes on with its search.
+        kept = other.self_reservation({"head_hash": HEAD_AFTER, "reservation": piece.wire()})["reservation"]
+        self.assertIs(kept["kept"], True)
+        # A Gold on that very range: now it is closed, and the miner gets a new offer in the list.
+        for gateway in (door, other):
+            gateway.head, gateway.admitted = HEAD_CLOSED, set()
+        fresh = self.door("fresh", window=range(301, 701))[0]
+        fresh.head = HEAD_CLOSED
+        refused = fresh.self_reservation({"head_hash": HEAD_CLOSED, "reservation": piece.wire()})["reservation"]
+        self.assertEqual((refused["kept"], refused["refusal"]), (False, "closed"))
+        new = door.self_reservation_offer({"owner": MINER, "head_hash": HEAD_CLOSED, "done": []})["offer"]
+        self.assertNotIn("held", new)
+        self.assertIn(int(new["range"]), range(301, 701))
 
 
 class Dialogue(DoorCase):

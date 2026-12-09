@@ -22,7 +22,7 @@ sys.path[:0] = [str(SOURCE / "src/engine/gold"), str(SOURCE / "src/engine/runtim
 import open_ticket_assignments
 import relay_self_reservations
 import self_reservations
-from gold_chain_rules import SELF_RESERVATION_RULES, rules_for
+from gold_chain_rules import FRONTIER_RULES, SELF_RESERVATION_RULES, rules_for
 from light_gateway import CoreObservationError
 from open_ticket_assignments import OpenTicketAssignments
 from relay_self_reservations import RESERVATION, SEARCHED, add_self_reservation_kind
@@ -65,6 +65,32 @@ class Gateway:
         self.calls += 1
         return {"head_hash": HEAD, "anchor": CHAIN, "ticket_rule": "self_reservation", "self_window": 400,
                 "self_reservation_window": list(self.window)}
+
+
+class FrontierGateway(Gateway):
+    """Core on a chain whose window follows the highest Gold: the drawing list moves up with every higher
+    Gold, and Core says which of the ranges asked outside it a claim is still valid on (self_ranges)."""
+
+    def __init__(self, *args, **options):
+        super().__init__(*args, **options)
+        self.head, self.admitted, self.questions = HEAD, set(), []
+
+    def _head(self):
+        return {"ready": self.ready, "head_hash": self.head}
+
+    def _call(self, method, params):
+        assert method == "getpgngoldticketplan" and params[0] == self.head
+        if params[1:] == [None, False, True]:
+            self.calls += 1
+            return {"head_hash": self.head, "anchor": CHAIN, "ticket_rule": "self_reservation", "self_window": 400,
+                    "self_reach": 65536, "self_reservation_window": list(self.window)}
+        assert params[1:5] == [None, False, False, None] and len(params) == 6
+        self.questions.append(list(params[5]))
+        return {"head_hash": self.head, "self_admitted": [value for value in params[5] if int(value) in self.admitted]}
+
+    def gold(self, head, window, admitted):
+        """A Gold block: a new head, the list Core gives there, the ranges outside it still claimable."""
+        self.head, self.window, self.admitted = head, [str(value) for value in window], set(admitted)
 
 
 class Relay:
@@ -199,6 +225,47 @@ class RelaySelfReservationTest(unittest.TestCase):
         _, b, _ = self.node("b2", "0014" + "22" * 20, window=[own.range, own.range + 1])
         b.store.receive(SelfReservation.from_wire(dict(json.loads(pieces[0]), genesis=CHAIN)), NOW)
         self.assertEqual(b.reserve(NOW).range, own.range + 1)
+
+    def test_a_range_that_left_the_list_is_not_a_closed_range(self):
+        """Audit of 9 Dec 2026: on a chain whose list follows the highest Gold, another miner's higher Gold
+        moves the list above a ticket that is still valid. The ticket was dropped mid-search."""
+        frontier = lambda genesis: FRONTIER_RULES if genesis == CHAIN else rules_for(genesis)  # noqa: E731
+        with ExitStack() as stack:
+            for module in (open_ticket_assignments, relay_self_reservations, self_reservations):
+                stack.enter_context(mock.patch.object(module, "rules_for", frontier))
+            gates = [FrontierGateway(self.folder, name, "0014" + digit * 20, window=range(900, 1300))
+                     for name, digit in (("fa", "11"), ("fb", "22"))]
+            (a, a_kind), (b, b_kind) = [(add_self_reservation_kind(relay, gate), relay.kinds[RESERVATION])
+                                        for gate, relay in ((gate, Relay()) for gate in gates)]
+            own = a.reserve(NOW)
+            self.assertIn(own.range, range(900, 1000))
+            piece = a_kind.pieces()[0]
+            self.assertEqual(gates[0].questions, [])  # every known range is in the list: Core is not asked
+            # A Gold on range 1300 by someone else: the list now starts at 1101, range own.range stays free.
+            for gate in gates:
+                gate.gold("d4" * 32, range(1101, 1501), {own.range})
+            self.assertEqual(a.reserve(NOW + 600), own, "the miner keeps its ticket and its hour")
+            self.assertEqual(a.reserve(NOW + 700), own)
+            self.assertEqual(gates[0].questions, [[str(own.range)]])  # asked once per head
+            self.assertIs(a_kind.verify(piece), True)  # still announced
+            self.assertIs(b_kind.verify(piece), True)  # and still kept by a neighbour that never saw it
+            b_kind.deliver(piece)
+            self.assertEqual(b.store.live(NOW)[own.range], own)
+            self.assertEqual(b.reserve(NOW).range // 100, 11)  # a new ticket is drawn in the list (1101..1200)
+            # Then a Gold closes that very range: now the ticket is spent, everywhere.
+            for gate in gates:
+                gate.gold("e5" * 32, range(1101, 1501), set())
+            self.assertIs(b_kind.verify(piece), STALE)
+            after = a.reserve(NOW + 800)
+            self.assertNotEqual(after.range, own.range)
+            self.assertIn(after.range, range(1101, 1501))
+            # Core that cannot answer for this head: nothing is judged, nothing is dropped.
+            gates[1].gold("f6" * 32, range(1101, 1501), set())
+            gates[1]._call = mock.Mock(side_effect=[
+                {"head_hash": "f6" * 32, "anchor": CHAIN, "ticket_rule": "self_reservation",
+                 "self_reservation_window": [str(value) for value in range(1101, 1501)]},
+                {"head_hash": "00" * 32, "self_admitted": []}])
+            self.assertIsNone(b_kind.verify(piece_bytes("0014" + "77" * 20, 950)))
 
     def test_checked_as_the_chain_checks_it(self):
         gateway, _, kind = self.node("judge", "0014" + "44" * 20)

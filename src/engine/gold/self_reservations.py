@@ -176,6 +176,12 @@ class SelfReservations:
                 best[piece.owner] = piece
         return {piece.range: piece for piece in best.values()}
 
+    def live_ranges(self, now=None):
+        """Every range a live reservation kept here names, winner or not."""
+        now = self._now(now)
+        with closing(sqlite3.connect(self.path)) as db:
+            return {piece.range for piece in self._rows(db, now)}
+
     def live(self, now=None):
         """The winning live reservation of each range."""
         now = self._now(now)
@@ -410,7 +416,7 @@ class SelfReservations:
                 return min(self.rng.choice(pool), self.rng.choice(pool))
         return None
 
-    def reserve(self, signer, window, request_for, now=None):
+    def reserve(self, signer, window, request_for, now=None, *, open_ranges=None):
         """The node's own live reservation; a new one only when it has none.
 
         The same piece, with the same hour E, is returned until E. A reservation that
@@ -418,6 +424,10 @@ class SelfReservations:
         whose range left the chain window: a Gold claimed it on this branch (most often
         this node's own), so the ticket is spent and the next one is a new piece. So is one whose
         report this node already staged (rule 6): the miner moves on to a new ticket at once.
+
+        window: the ranges a new ticket is drawn from. open_ranges: the ranges a claim is still valid on,
+        when the chain says more than the drawing list (relay_self_reservations.open_ranges); the
+        drawing list itself otherwise.
         """
         now = self._now(now)
         if signer.chain != self.genesis:
@@ -426,7 +436,7 @@ class SelfReservations:
         live = self.live(now)
         own = next((piece for piece in live.values() if piece.owner == owner), None)
         if own is not None:
-            if own.range in set(window) and own.range not in self.spent(owner):
+            if own.range in (set(window) if open_ranges is None else open_ranges) and own.range not in self.spent(owner):
                 return own
             with closing(sqlite3.connect(self.path)) as db, db:
                 db.execute("DELETE FROM self_reservations WHERE genesis=? AND owner=? AND range=?",
