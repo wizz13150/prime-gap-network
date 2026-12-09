@@ -7,6 +7,7 @@
 #include "science/table_nulls_json.h"
 #include "science/lag_nulls_json.h"
 #include "science/span_nulls_json.h"
+#include "science/delay_nulls_json.h"
 #include "science/own_reports.h"
 #include "ui/number_lens_bridge.h"
 #include "wallet/disclosed_reports.h"
@@ -62,6 +63,7 @@ protected:
         else if (event == "nulls-table") analyseTableNulls(message);
         else if (event == "nulls-lags") analyseLagNulls(message);
         else if (event == "nulls-span") analyseSpanNulls(message);
+        else if (event == "nulls-delays") analyseDelayNulls(message);
         else if (event == "export") saveExport(message.value("key").toString());
         else if (event == "open-link") openLink(message.value("url").toString());
         else if (event == "corpus-build") buildCorpus();
@@ -130,6 +132,13 @@ protected:
         auto request = science::spanRequest(message);
         if (!request || request->generation != generation_) return;
         runNullJob(QStringLiteral("disclosure-span"), [request = *request] { return science::spanNullPacket(request); });
+    }
+
+    // Disclosure delays: the page sends [registration height, delay] per settled report.
+    void analyseDelayNulls(const QJsonObject& message) {
+        auto request = science::delayRequest(message);
+        if (!request || request->generation != generation_) return;
+        runNullJob(QStringLiteral("delays"), [request = std::move(*request)] { return science::delayNullPacket(request); });
     }
 
     // Numerical and chain order against chance: 999 worlds with the same blocks in a random order.

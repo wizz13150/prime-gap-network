@@ -4,6 +4,7 @@
 #include "science/table_nulls.h"
 #include "science/lag_nulls.h"
 #include "science/span_nulls.h"
+#include "science/delay_nulls.h"
 
 #include <cmath>
 #include <iostream>
@@ -211,6 +212,29 @@ void spanChecks()
     require(std::abs(quiet.largest.sigmas) < 3 && std::abs(quiet.count.sigmas) < 3, "random work: an ordinary span");
     require(spans::worldsFor(200000) >= nulls::MinWorlds + 80 && spans::worldsFor(1000) == nulls::DefaultWorlds, "worlds follow the work budget");
 }
+
+// Disclosure delays: one value per block; a slow drift and slow/fast periods found, steady delays quiet.
+void delayChecks()
+{
+    const auto b = delays::byBlock({{10, 0}, {10, 2}, {12, 1}});
+    require(b.heights.size() == 2 && near(b.means[0], std::log(3.0) / 2, 1e-12) && near(b.means[1], std::log(2.0), 1e-12),
+            "one mean of log(1 + delay) per registration block");
+    require(delays::test({{1, 1}, {2, 1}, {3, 1}}).blocks == 3 && !std::isfinite(delays::test({{1, 1}, {2, 1}, {3, 1}}).drift.p), "too few blocks: no answer");
+    Rng rng(5);
+    std::vector<std::pair<std::int64_t, std::int64_t>> slower, steady, periods;
+    for (std::int64_t h = 0; h < 300; ++h)
+        for (int r = 0; r < 3; ++r) {
+            slower.emplace_back(h, std::int64_t(h / 30 + rng.below(4)));
+            steady.emplace_back(h, std::int64_t(rng.below(12)));
+            periods.emplace_back(h, std::int64_t(((h / 25) % 2 ? 8 : 1) + rng.below(3)));
+        }
+    const auto s = delays::test(slower, 499, 3);
+    require(s.blocks == 300 && s.driftLook.adjustedSigmas > 2.5, "audits that get slower: drift found");
+    const auto q = delays::test(steady, 499, 3);
+    require(std::abs(q.driftLook.adjustedSigmas) < 3 && std::abs(q.clusteringLook.adjustedSigmas) < 3, "steady delays: nothing beyond chance");
+    const auto p = delays::test(periods, 499, 3);
+    require(p.clusteringLook.adjustedSigmas > 2.5, "slow and fast periods: clustering found");
+}
 }  // namespace
 
 int main()
@@ -226,6 +250,7 @@ int main()
         tableChecks();
         lagChecks();
         spanChecks();
+        delayChecks();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << "\n";
         return 1;

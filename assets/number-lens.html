@@ -855,6 +855,12 @@ show(location.hash.slice(1));
 
   // Null models computed by Horizon (src/science/order_nulls_json.h): the page only checks and draws them.
   lensChannels.nulls = packet => {
+    if (packet.view === "delays" && packet.status === "ready" && typeof packet.key === "string" && packet.drift && packet.clustering) {
+      live.delayNull = {key: packet.key, model: typeof packet.model === "string" ? packet.model.slice(0, 80) : "Shuffle",
+        blocks: Number.isInteger(packet.blocks) ? packet.blocks : 0, drift: packet.drift, clustering: packet.clustering};
+      window.pgnLiveViews?.();
+      return true;
+    }
     if (packet.view === "disclosure-span" && packet.status === "ready" && typeof packet.key === "string" && packet.largest && packet.breaks) {
       live.spanNull = {key: packet.key, model: typeof packet.model === "string" ? packet.model.slice(0, 80) : "Random places", worlds: Number.isInteger(packet.worlds) ? packet.worlds : 0,
         largest: packet.largest, breaks: packet.breaks};
@@ -1105,6 +1111,26 @@ show(location.hash.slice(1));
         "not a property of prime gaps: the chain does not publish gap counts per ticket." + (total > shown ? " Only the first 4,096 ticket positions of the span are drawn." : "")) + chanceNote + footer();
   }
 
+  // One measure against random worlds: the blue box holds 95% of them, the gold line is the chain. Drawn at y 0..64.
+  function chanceRuler(label, observed, c, show) {
+    const lo = Math.min(c.low, observed, c.mean ?? c.low), hi = Math.max(c.high, observed, c.mean ?? c.high), pad = (hi - lo) * 0.08 || 1;
+    const X = v => 250 + (v - lo + pad) / (hi - lo + 2 * pad) * 690;
+    return '<text class="axis strong" x="20" y="22">' + esc(label) + '</text>' +
+      '<rect x="' + X(c.low).toFixed(1) + '" y="10" width="' + Math.max(2, X(c.high) - X(c.low)).toFixed(1) + '" height="18" fill="#5aa9e6" fill-opacity="0.3" stroke="#5aa9e6" stroke-opacity="0.7" stroke-dasharray="2 2"/>' +
+      '<path d="M' + X(observed).toFixed(1) + ' 4V34" stroke="#f5c542" stroke-width="3"/>' +
+      '<text class="axis" x="' + X(c.low).toFixed(1) + '" y="46" text-anchor="middle">' + show(c.low) + '</text>' +
+      '<text class="axis" x="' + X(c.high).toFixed(1) + '" y="46" text-anchor="middle">' + show(c.high) + '</text>' +
+      '<text class="axis" x="' + X(observed).toFixed(1) + '" y="60" text-anchor="middle" style="fill:#f5c542">' + show(observed) + ' observed</text>';
+  }
+  // Sigma token of a null packet row, or null when the row cannot be read.
+  function chanceRow(r) {
+    const n = v => typeof v === "number" && Number.isFinite(v) ? v : null;
+    return r && n(r.adjusted_sigmas) !== null && n(r.low) !== null && n(r.high) !== null && n(r.observed) !== null &&
+      ["ordinary", "worth a look", "rare", "check twice"].includes(r.adjusted_zone) ?
+      {s: r.adjusted_sigmas, low: r.low, high: r.high, observed: r.observed, mean: n(r.mean), zone: r.adjusted_zone, floor: r.at_floor === true} : null;
+  }
+  const chanceSigned = c => (c.floor ? (c.s < 0 ? "\u2264 " : "\u2265 ") : "") + (c.s > 0 ? "+" : c.s < 0 ? "\u2212" : "") + Math.abs(c.s).toFixed(1) + " \u03c3";
+
   // Disclosure span: one ribbon and its largest breaks.
   function span() {
     const span = live.end - live.origin;
@@ -1142,24 +1168,14 @@ show(location.hash.slice(1));
     const spanRow = r => r && spanNum(r.adjusted_sigmas) !== null && spanNum(r.low) !== null && spanNum(r.high) !== null && spanZones.includes(r.adjusted_zone) ?
       {s: r.adjusted_sigmas, low: r.low, high: r.high, mean: spanNum(r.mean), zone: r.adjusted_zone, floor: r.at_floor === true} : null;
     const big = spanRow(spanChance?.largest), many = spanRow(spanChance?.breaks);
-    const spanSigned = c => (c.floor ? "\u2265 " : "") + (c.s > 0 ? "+" : c.s < 0 ? "\u2212" : "") + Math.abs(c.s).toFixed(1) + " \u03c3";
+    const spanSigned = c => (c.floor ? (c.s < 0 ? "\u2264 " : "\u2265 ") : "") + (c.s > 0 ? "+" : c.s < 0 ? "\u2212" : "") + Math.abs(c.s).toFixed(1) + " \u03c3";
     const spanRange = c => fmt.format(Math.round(c.low)) + " to " + fmt.format(Math.round(c.high));
     const spanTokens = [];
     if (big) spanTokens.push([spanSigned(big), "Largest break against chance · " + big.zone + " · random worlds " + spanRange(big) + " ticket widths"]);
     if (many) spanTokens.push([spanSigned(many), "Number of breaks against chance · " + many.zone + " · random worlds " + spanRange(many)]);
-    const ruler = (label, observed, c) => {
-      const lo = Math.min(c.low, observed, c.mean ?? c.low), hi = Math.max(c.high, observed, c.mean ?? c.high), pad = (hi - lo) * 0.08 || 1;
-      const X = v => 250 + (v - lo + pad) / (hi - lo + 2 * pad) * 690;
-      return '<text class="axis strong" x="20" y="22">' + esc(label) + '</text>' +
-        '<rect x="' + X(c.low).toFixed(1) + '" y="10" width="' + Math.max(2, X(c.high) - X(c.low)).toFixed(1) + '" height="18" fill="#5aa9e6" fill-opacity="0.3" stroke="#5aa9e6" stroke-opacity="0.7" stroke-dasharray="2 2"/>' +
-        '<path d="M' + X(observed).toFixed(1) + ' 4V34" stroke="#f5c542" stroke-width="3"/>' +
-        '<text class="axis" x="' + X(c.low).toFixed(1) + '" y="46" text-anchor="middle">' + fmt.format(Math.round(c.low)) + '</text>' +
-        '<text class="axis" x="' + X(c.high).toFixed(1) + '" y="46" text-anchor="middle">' + fmt.format(Math.round(c.high)) + '</text>' +
-        '<text class="axis" x="' + X(observed).toFixed(1) + '" y="60" text-anchor="middle" style="fill:#f5c542">' + fmt.format(observed) + ' observed</text>';
-    };
     const rulers = big && many ? '<div class="plate"><div class="viz-scroll"><svg viewBox="0 0 980 150" role="img" aria-label="The span against random placements of the same revealed work">' +
-      '<rect width="980" height="150" rx="6" fill="#081b20"/><g transform="translate(0 8)">' + ruler("Largest break (ticket widths)", Number(largestCells), big) + '</g>' +
-      '<g transform="translate(0 78)">' + ruler("Number of breaks", wide.length, many) + '</g></svg></div></div>' : "";
+      '<rect width="980" height="150" rx="6" fill="#081b20"/><g transform="translate(0 8)">' + chanceRuler("Largest break (ticket widths)", Number(largestCells), big, v => fmt.format(Math.round(v))) + '</g>' +
+      '<g transform="translate(0 78)">' + chanceRuler("Number of breaks", wide.length, many, v => fmt.format(Math.round(v))) + '</g></svg></div></div>' : "";
     const loudSpan = [["largest break", big], ["number of breaks", many]].filter(([, c]) => c && c.zone !== "ordinary");
     const spanVerdict = !(big && many) ? "" : '<p class="live">' + esc(loudSpan.length ?
       "Beyond chance: " + loudSpan.map(([n, c]) => n + " " + spanSigned(c) + " (" + (c.s > 0 ? "more" : "less") + " than random placements)").join(", ") + ", after correcting for the 2 checks." :
@@ -1167,7 +1183,7 @@ show(location.hash.slice(1));
     const spanNote = big && many ? note("Chance here: " + esc(spanChance.model) + ". " + fmt.format(spanChance.worlds) + " random worlds (fixed seed) keep the first and last ticket of the span revealed and place the other " +
       fmt.format(coveredCells - 2n) + " revealed ticket widths at random in between. Blue boxes hold 95% of them, the gold line is the chain. " +
       "A large break is expected when miners work far apart: this is a check on how work is spread, not on prime gaps. " +
-      "Sigma ruler: under 2 ordinary · 2 to 3 worth a look · 3 to 5 rare · 5 and more check twice" + (big.floor || many.floor ? "; \u2265 means no random world went as far, the true distance may be larger." : ".")) :
+      "Sigma ruler: under 2 ordinary · 2 to 3 worth a look · 3 to 5 rare · 5 and more check twice" + (big.floor || many.floor ? "; \u2265 or \u2264 means no random world went as far, the true distance may be larger." : ".")) :
       window.chrome?.webview && coveredCells >= 2n ? note("Comparing with chance: Horizon is placing the same revealed work at random.") : "";
     return tokens([[fmt.format(live.rows.length), "Revealed reports"], [pct.toFixed(2) + "%", "Of the span covered"], [fmt.format(breaks.length), "Breaks between reports"],
       [fmt.format(live.cells), "Ticket widths in the span"], ...spanTokens]) + spanVerdict +
@@ -1253,11 +1269,43 @@ show(location.hash.slice(1));
     const svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Number of reports by disclosure delay in blocks">' +
       '<rect width="' + W + '" height="' + H + '" rx="6" fill="#081b20"/><path d="M40 210H950" stroke="#6c8e8d"/>' + bars +
       '<text class="axis strong" x="44" y="26">Reports by delay · blocks from registration to audit settlement</text></svg>';
+    // Against chance: one value per registration block (mean of log(1 + delay)); Horizon shuffles them 999 times.
+    const settledRows = live.rows.filter(row => row.settled !== null && row.settled >= row.registered);
+    let delayHash = 2166136261;
+    const pairs = settledRows.slice(0, 50000).map(row => {
+      delayHash = Math.imul(delayHash ^ row.registered, 16777619) >>> 0;
+      delayHash = Math.imul(delayHash ^ (row.settled - row.registered), 16777619) >>> 0;
+      return [row.registered, row.settled - row.registered];
+    });
+    const delayKey = live.generation + ":" + pairs.length + ":" + delayHash.toString(16);
+    const delayChance = live.delayNull?.key === delayKey ? live.delayNull : null;
+    if (!delayChance && window.chrome?.webview && live.delayAsked !== delayKey && pairs.length) {
+      live.delayAsked = delayKey;
+      lensSend("nulls-delays", {generation: live.generation, key: delayKey, pairs});
+    }
+    const drift = chanceRow(delayChance?.drift), clustering = chanceRow(delayChance?.clustering);
+    const delayTokens = [];
+    if (drift) delayTokens.push([chanceSigned(drift), "Drift over the chain against chance · " + drift.zone + " · r = " + drift.observed.toFixed(2)]);
+    if (clustering) delayTokens.push([chanceSigned(clustering), "Slow and fast periods against chance · " + clustering.zone + " · r = " + clustering.observed.toFixed(2)]);
+    const two = v => (v < 0 ? "\u2212" : "") + Math.abs(v).toFixed(2);
+    const delayRulers = drift && clustering ? '<div class="plate"><div class="viz-scroll"><svg viewBox="0 0 980 150" role="img" aria-label="Delays against the same block delays in random order">' +
+      '<rect width="980" height="150" rx="6" fill="#081b20"/><g transform="translate(0 8)">' + chanceRuler("Drift: height vs delay (r)", drift.observed, drift, two) + '</g>' +
+      '<g transform="translate(0 78)">' + chanceRuler("Next block alike (r)", clustering.observed, clustering, two) + '</g></svg></div></div>' : "";
+    const loudDelay = [[drift, drift && drift.s > 0 ? "audits get slower over the chain" : "audits get faster over the chain"],
+      [clustering, clustering && clustering.s > 0 ? "slow and fast periods follow each other" : "delays alternate more than chance"]].filter(([c]) => c && c.zone !== "ordinary");
+    const delayVerdict = !(drift && clustering) ? "" : '<p class="live">' + esc(loudDelay.length ?
+      "Beyond chance: " + loudDelay.map(([c, what]) => what + " (" + chanceSigned(c) + ")").join("; ") + ", after correcting for the 2 checks." :
+      "Delays look steady: no drift and no slow or fast periods beyond chance, after correcting for the 2 checks.") + '</p>';
+    const delayNote = drift && clustering ? note("Chance here: " + esc(delayChance.model) + ". Reports registered in the same block are often audited together, so each of the " +
+      fmt.format(delayChance.blocks) + " registration blocks counts once, by the mean of log(1 + delay) of its reports. 999 random orders of these values over the same heights (fixed seed); " +
+      "blue boxes hold 95% of them. Sigma ruler: under 2 ordinary · 2 to 3 worth a look · 3 to 5 rare · 5 and more check twice" +
+      (drift.floor || clustering.floor ? "; \u2265 or \u2264 means no random order went as far, the true distance may be larger." : ".")) :
+      window.chrome?.webview && pairs.length ? note("Comparing with chance: Horizon is shuffling the block delays.") : "";
     return tokens([[fmt.format(values.length), "Settled reports"], [fmt.format(median(values)), "Median delay (blocks)"],
       [fmt.format(quantile(values, 0.9)), "9 in 10 within (blocks)"], [fmt.format(values.length ? Math.max(...values) : 0), "Longest delay (blocks)"],
-      [fmt.format(live.meta.waiting || 0), "Still under audit"]]) +
-      '<div class="plate"><div class="viz-scroll">' + svg + '</div></div>' +
-      note("A delay of 0 means the report and both audits were settled in the same block. Reports still under audit are not in the chart.") + footer();
+      [fmt.format(live.meta.waiting || 0), "Still under audit"], ...delayTokens]) + delayVerdict +
+      '<div class="plate"><div class="viz-scroll">' + svg + '</div></div>' + delayRulers +
+      note("A delay of 0 means the report and both audits were settled in the same block. Reports still under audit are not in the chart.") + delayNote + footer();
   }
 
   // Distribution matrix: place on the number line against block of registration.
