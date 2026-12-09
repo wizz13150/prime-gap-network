@@ -12,6 +12,7 @@
 #include "diagnostics/system_inventory.h"
 #include "diagnostics/zip_archive.h"
 #include "diagnostics/summary_reader.h"
+#include "app/windows_firewall_peer_rule.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -1446,6 +1447,29 @@ int main(int argc, char** argv)
 #else
         CHECK(checkOf(list, "NET-04").action.isEmpty());
 #endif
+        {
+            // The elevated firewall command: cmd strips the first and last quote of the line, so it must be
+            // /s /c "<line>" (Fable, 9 Dec: the /c form lost netsh's quote and ran nothing).
+            const auto command = pgn::app::peerPortFirewallCommand(31569, "C:\\Windows\\System32");
+            CHECK(command.startsWith("/s /c \"\"C:\\Windows\\System32\\netsh.exe\" advfirewall"));
+            CHECK(command.endsWith("localport=31569 profile=any\""));
+#ifdef Q_OS_WIN
+            // Run for real with a harmless stand-in for netsh: "<system>\cmd.exe" /c echo, by its quoted full path.
+            wchar_t system[MAX_PATH]{};
+            const auto length = GetSystemDirectoryW(system, MAX_PATH);
+            const auto folder = QString::fromWCharArray(system, int(length));
+            auto line = pgn::app::peerPortFirewallCommand(31569, folder);
+            line.replace(QStringLiteral("\"%1\\netsh.exe\"").arg(folder), QStringLiteral("\"%1\\cmd.exe\" /c echo").arg(folder));
+            QProcess shell;
+            shell.setProgram(folder + "\\cmd.exe");
+            shell.setNativeArguments(line);
+            shell.setWorkingDirectory(folder);
+            shell.start();
+            CHECK(shell.waitForFinished(10000) && shell.exitCode() == 0);
+            CHECK(QString::fromLocal8Bit(shell.readAllStandardOutput()).contains(
+                "advfirewall firewall add rule name=\"PGN Horizon peers (TCP 31569)\" dir=in action=allow protocol=TCP localport=31569 profile=any"));
+#endif
+        }
         // No PGN node measured the clock: the Core's peers did.
         auto alone = withPeers(1, 200);
         alone.remove("nodes");

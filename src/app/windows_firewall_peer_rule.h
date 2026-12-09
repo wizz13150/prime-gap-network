@@ -29,8 +29,10 @@ inline QString peerPortFirewallCommand(int port, const QString& systemFolder)
 {
     const auto name = peerPortFirewallRuleName(port);
     const auto netsh = QStringLiteral("\"%1\\netsh.exe\"").arg(systemFolder);
-    return QStringLiteral("/c %3 advfirewall firewall delete rule name=\"%1\" >nul 2>&1 & "
-                          "%3 advfirewall firewall add rule name=\"%1\" dir=in action=allow protocol=TCP localport=%2 profile=any")
+    // /s /c "<whole line>": cmd then strips exactly the first and last quote, the two added here. Without /s, a
+    // line starting with a quote lost the quote of netsh's path and of the rule name, and nothing ran (Fable, 9 Dec).
+    return QStringLiteral("/s /c \"%3 advfirewall firewall delete rule name=\"%1\" >nul 2>&1 & "
+                          "%3 advfirewall firewall add rule name=\"%1\" dir=in action=allow protocol=TCP localport=%2 profile=any\"")
         .arg(name).arg(port).arg(netsh);
 }
 
