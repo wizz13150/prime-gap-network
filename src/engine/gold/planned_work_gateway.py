@@ -9,6 +9,7 @@ import struct
 from threading import Lock
 from time import monotonic, time
 
+from chain_gold_claims import ChainGoldClaims
 from compact_audit_relay import AUDIT_LEASE_SECONDS, CompactAuditRelay
 from genesis_audit_queue import GenesisAuditQueue
 from gold_audit_proof import EarlyAuditScope, MAX_GOLD_CLAIM_HEX
@@ -605,6 +606,10 @@ class PlannedWorkGateway(LightGateway):
                 state["leases"] = []
                 view["reports"] = []
                 view["audits"] = []
+            if payload["kind"] == "tickets" and "request_id" not in payload and payload["offset"] == 0:
+                self._append_chain_claims(view, head, {row[2].request for row in pending_page}
+                                          | {row[0] for row in assigned_page},
+                                          payload["limit"] - len(pending_page) - len(assigned_page))
             self._append_compact_pending_work(view, pending_page, len(pending))
             self._prepend_assigned_work(view, assigned_page, len(assigned))
             if pending_rank is not None:
@@ -821,6 +826,46 @@ class PlannedWorkGateway(LightGateway):
                                     "miner_script": owner, "state": "pending_independent_audits",
                                     "scientific_accepted": False, "source": "gateway_pending"})
             view["audits"].append({"request_id": request_id, "audited": False, "jobs": []})
+
+    def _append_chain_claims(self, view, head, exclude, limit):
+        """Golds claimed in the chain and still waiting for their audits, read by every full node from its
+        own Core (chain_gold_claims). Core's page lists only audited Golds: 3 rows for 80 Gold blocks on
+        9 Dec 2026. They go after the live tickets and before the audited ones, within the page bound."""
+        state = view["state"]
+        room = limit - max(len(state["leases"]), len(view["reports"]), len(view["audits"]))
+        if room <= 0:
+            return
+        if getattr(self, "_chain_claims", None) is None:
+            self._chain_claims = ChainGoldClaims(self._call)
+        present = {lease.get("request") for lease in state["leases"]} | set(exclude)
+        try:
+            claims = self._chain_claims.pending(head, present)
+        except (CoreObservationError, HeadChanged, KeyError, IndexError, TypeError, ValueError):
+            return  # the page stays as Core gives it; the next page reads the claims again
+        leases, reports, audits = [], [], []
+        for row in claims:
+            if len(leases) >= room:
+                break
+            draw = row["draw"]
+            request, root, owner = draw.get("request_id"), draw.get("report_id"), draw.get("owner")
+            start, end = str(draw.get("start", "")), str(draw.get("end", ""))
+            if (not _hash(request) or not _hash(root) or not isinstance(owner, str) or not SCRIPT.fullmatch(owner)
+                    or not DECIMAL.fullmatch(start) or not DECIMAL.fullmatch(end) or int(start) >= int(end)
+                    or not 0 < row["height"] <= head["head_height"]):
+                continue
+            leases.append(dict(request=request, ticket_number=str(row["range"] + 1), start=start, end=end,
+                               miner_script=owner, report_root=root, state="submitted_pending_audits",
+                               ticket_in_block=True, source="chain_claim"))
+            reports.append(dict(request_id=request, report_root=root, miner_script=owner, block=row["block"],
+                                height=row["height"], scientific_accepted=False, source="chain_claim"))
+            audits.append(dict(request_id=request, audited=False, jobs=[]))
+        if not leases:
+            return
+        state["leases"] = leases + state["leases"]
+        view["reports"] = reports + view["reports"]
+        view["audits"] = audits + view["audits"]
+        if _uint(state.get("active_lease_count"), 1 << 31):
+            state["active_lease_count"] += len(leases)
 
     def _append_compact_pending_work(self, view, rows, pending_count):
         state = view["state"]
