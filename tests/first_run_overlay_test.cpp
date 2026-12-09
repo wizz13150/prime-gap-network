@@ -20,8 +20,17 @@ using pgn::ui::FirstRunWindow;
 
 namespace {
 
+// Every failed check is listed, so one run shows them all; a missing control stops the run.
 int checks = 0;
+int failures = 0;
 void need(bool condition, const std::string& why)
+{
+    ++checks;
+    if (condition) return;
+    ++failures;
+    std::cerr << "first run overlay: FAILED: " << why << std::endl;
+}
+void must(bool condition, const std::string& why)
 {
     ++checks;
     if (!condition) throw std::runtime_error(why);
@@ -95,7 +104,7 @@ struct Assistant {
         name = card->findChild<QLineEdit*>("pgn-first-run-name");
         publish = card->findChild<QCheckBox*>("pgn-first-run-publish");
         autoMine = card->findChild<QCheckBox*>("pgn-first-run-automine");
-        need(card && full && light && corpus && next && back && dots && name && publish && autoMine, "every named control exists");
+        must(card && full && light && corpus && next && back && dots && name && publish && autoMine, "every named control exists");
         card->onDone = [this](FirstRunResult how, FirstRunAnswers what) {
             ++answered;
             result = how;
@@ -105,13 +114,13 @@ struct Assistant {
     QString text(const char* objectName) const
     {
         auto* label = card->findChild<QLabel*>(objectName);
-        need(label != nullptr, std::string("label ") + objectName);
+        must(label != nullptr, std::string("label ") + objectName);
         return label->text();
     }
     template <typename Widget> Widget* find(const char* objectName) const
     {
         auto* widget = card->findChild<Widget*>(objectName);
-        need(widget != nullptr, std::string("widget ") + objectName);
+        must(widget != nullptr, std::string("widget ") + objectName);
         return widget;
     }
     bool shown(const QWidget* widget) const { return widget->isVisibleTo(card); }
@@ -190,6 +199,8 @@ void navigation()
     click(a.dots, a.dots->dot(2).center().toPoint());
     need(a.card->page() == 2 && a.name->text() == "Wizz_31" && a.publish->isChecked(), "a dot returns to a page seen, answers kept");
     // Keyboard.
+    a.name->setFocus();
+    a.name->end(false);
     press(a.name, Qt::Key_Backspace);
     need(a.card->page() == 2 && a.name->text() == "Wizz_3", "Backspace in the field edits the name");
     a.name->insert("1");
@@ -544,6 +555,10 @@ int main(int argc, char** argv)
         std::cerr << "first run overlay: FAILED after " << checks << " checks: " << error.what() << '\n';
         return 1;
     }
-    std::cout << "first run overlay: " << checks << " checks passed\n";
+    if (failures) {
+        std::cerr << "first run overlay: " << failures << " of " << checks << " checks FAILED" << std::endl;
+        return 1;
+    }
+    std::cout << "first run overlay: " << checks << " checks passed" << std::endl;
     return 0;
 }
