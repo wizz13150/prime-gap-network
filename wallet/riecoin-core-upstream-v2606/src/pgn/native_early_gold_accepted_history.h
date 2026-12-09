@@ -44,7 +44,7 @@ inline bool AppendAcceptedEarlyGoldAudits(const ChainstateManager& manager, cons
   });
   if(!receipts)return false;
   for(const auto& receipt:*receipts){
-   const auto* challenge=manager.m_blockman.LookupBlockIndex(receipt.receipt.terms.challenge_anchor);
+   const auto* challenge=BranchIndex(*carrier,manager.m_blockman.LookupBlockIndex(receipt.receipt.terms.challenge_anchor));
    if (!challenge) return false;
    auto row=ProjectVerifiedEarlyReceipt(receipt.receipt.terms,receipt.proof,*policy.policy,*carrier,*challenge);
    const auto request=receipt.receipt.terms.report.request;
@@ -78,8 +78,8 @@ inline bool AppendRosetteAuditSources(const CCoinsView& view,const CBlockIndex& 
         if (ledger.contains(claim.request)) continue;
         const auto fact=view.GetPgnFact(compact_gold_audit::EarlyGoldAuditRequestKey(ledger.audit_chain,claim.request));
         if (!fact || !manager) return false;
-        const auto* carrier=manager->m_blockman.LookupBlockIndex(fact->block);
-        if (!carrier || tip.GetAncestor(carrier->nHeight)!=carrier) return false;
+        const auto* carrier=BranchIndex(tip,manager->m_blockman.LookupBlockIndex(fact->block));
+        if (!carrier) return false;
         carriers.insert(carrier->nHeight);
         sources.emplace(claim.request,*fact);
     }

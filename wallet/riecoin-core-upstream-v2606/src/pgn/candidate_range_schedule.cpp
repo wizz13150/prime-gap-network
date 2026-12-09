@@ -1,6 +1,7 @@
 #include <pgn/candidate_range_schedule.h>
 #include <pgn/native_compact_gold_claim.h>
 #include <pgn/candidate_range_reader.h>
+#include <pgn/branch_index.h>
 #include <pgn/native_report_audit.h>
 #include <coins.h>
 #include <chain.h>
@@ -143,8 +144,8 @@ CandidateReservationCheck DeriveNativeAuditedGoldFollowupReservation(const CCoin
     const auto physical=view.GetPgnFact(GoldPhysicalClaimKey(policy.Chain(),*range));
     const auto* source=history.BlockSource();
     if (!physical || !source) return {CandidateReservationVerdict::HistoryHeld,{},{}};
-    const auto* opening=source->m_blockman.LookupBlockIndex(physical->block);
-    const auto* challenge=source->m_blockman.LookupBlockIndex(report.commitment.parent);
+    const auto* opening=BranchIndex(parent,source->m_blockman.LookupBlockIndex(physical->block));
+    const auto* challenge=BranchIndex(parent,source->m_blockman.LookupBlockIndex(report.commitment.parent));
     const auto* carrier=parent.GetAncestor(report.height);
     if (!opening || !challenge || !carrier || parent.GetAncestor(opening->nHeight)!=opening ||
         parent.GetAncestor(challenge->nHeight)!=challenge ||

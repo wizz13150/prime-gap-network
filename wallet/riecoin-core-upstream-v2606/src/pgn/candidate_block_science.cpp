@@ -137,8 +137,8 @@ std::optional<NativeCandidateReservation> ReadAuditedGoldFollowup(const CCoinsVi
     const auto* manager=history.BlockSource();
     const auto fact=view.GetPgnFact(EarlyGoldAuditRequestKey(ranges.Chain(),request));
     if (!manager || !fact) return {};
-    const auto* carrier=manager->m_blockman.LookupBlockIndex(fact->block);
-    if (!carrier || parent.GetAncestor(carrier->nHeight)!=carrier) return {};
+    const auto* carrier=BranchIndex(parent,manager->m_blockman.LookupBlockIndex(fact->block));
+    if (!carrier) return {};
 
     NativeAuditLedger projected;
     projected.audit_chain=ledger.audit_chain;

@@ -3,6 +3,7 @@
 #include "native_report_audit.h"
 #include "native_compact_gold_early_facts.h"
 #include "native_compact_gold_early_scope.h"
+#include "branch_index.h"
 #include <validation.h>
 
 namespace pgn::core::compact_gold_audit::kzg_preview {
@@ -27,7 +28,8 @@ inline std::optional<VerifiedPrivateGoldReceipt> ReadPrivateGoldFixtureWitness(s
     const auto canonical=EncodeCompactEarlyReceipt(*receipt,limits);
     if (!canonical || !std::ranges::equal(*canonical,payload)) return {};
     const auto& terms=receipt->terms;
-    const auto* anchor=manager.m_blockman.LookupBlockIndex(terms.challenge_anchor);
+    // The anchor as the parent's own branch holds it: a side parent stands on copies (branch_index.h).
+    const auto* anchor=BranchIndex(parent,manager.m_blockman.LookupBlockIndex(terms.challenge_anchor));
     if (!anchor || !EarlyAuditMatchesPlan(view,parent,*anchor,history,ranges,policy.schedule.archive,
                                          policy.signature,terms,plans,
                                          OpenEarlyGoldAuditAnswers(chain,parent))) return {};
