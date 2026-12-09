@@ -607,6 +607,10 @@ void SocialView::fetchLeaderboard(const social::ReadRequest& request,social::Ser
             cache=snapshot;
             cache->access.reset();
             weak->saveLeaderboard(*cache);
+            if(index==static_cast<int>(social::Window::Day)&&weak->ownMinersListener_){
+                QVector<social::Miner> own;for(const auto& m:snapshot.miners)if(weak->ownLeaderboardRow(m))own.append(m);
+                weak->ownMinersListener_(own);
+            }
             if(weak->pages_[3].filter->currentIndex()==index){
                 if(!snapshot.leaderboardWindows.isEmpty())weak->leaderboardWindows_=snapshot.leaderboardWindows;
                 else if(weak->leaderboardWindows_.isEmpty())
@@ -777,6 +781,17 @@ static bool matchesLeaderboardOwner(const social::Miner& miner,const QString& op
     if(miner.publicIdentity&&miner.publicIdentity->signingScripts.contains(operatorOrScript))return true;
     const auto script=QByteArray::fromHex(operatorOrScript.toLatin1());
     return miner.id==QString::fromLatin1(QCryptographicHash::hash(script,QCryptographicHash::Sha256).toHex());
+}
+
+bool SocialView::ownLeaderboardRow(const social::Miner& m)const{
+    // Your row: the Social profile linked to it, or the identity this Horizon mines with.
+    return (!m.socialMemberId.isEmpty()&&m.socialMemberId==identity_.subject)||(!ownMiningScript_.isEmpty()&&matchesLeaderboardOwner(m,ownMiningScript_));
+}
+
+void SocialView::setOwnMinersListener(std::function<void(QVector<social::Miner>)> listener){
+    ownMinersListener_=std::move(listener);
+    const auto& today=leaderboardCache_.at(static_cast<size_t>(social::Window::Day));
+    if(ownMinersListener_&&today){QVector<social::Miner> own;for(const auto& m:today->miners)if(ownLeaderboardRow(m))own.append(m);ownMinersListener_(own);}
 }
 
 void SocialView::setOwnMiningAddress(const QString& address){
@@ -1050,8 +1065,7 @@ void SocialView::renderMiners(){
     }
     QHash<QString,social::MinerProfile> profiles;
     for(int row=0;row<values.size();++row){const auto& m=values[row];
-        // Your row: the Social profile linked to it, or the identity this Horizon mines with.
-        const bool own=(!m.socialMemberId.isEmpty()&&m.socialMemberId==identity_.subject)||(!ownMiningScript_.isEmpty()&&matchesLeaderboardOwner(m,ownMiningScript_));
+        const bool own=ownLeaderboardRow(m);
         for(int metric=0;metric<7;++metric){const int col=metric==6?11:metric;const auto raw=col?counter(m,col).value.value_or(QString::fromUtf8("—")):m.name;auto* item=new QTableWidgetItem(col?social::leaderboardNumber(raw):raw);if(!col){item->setData(Qt::UserRole,m.id);item->setData(AuthorIdRole,m.socialMemberId);}if(col)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setData(LeaderboardOwnRole,own);
             const qint64 rank=row+1+(sortColumn_==1&&sortDescending_?p.leaderboardRankOffset:0);
             item->setData(LeaderboardRankRole,rank);

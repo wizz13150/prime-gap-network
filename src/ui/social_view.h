@@ -28,6 +28,8 @@ public:
     void setLeaderboardOwnerReader(std::function<void(std::function<void(QString,QString)>)> reader);
     // The address this Horizon mines with: its leaderboard row is marked "You".
     void setOwnMiningAddress(const QString& address);
+    // Called with this person's rows each time today's leaderboard arrives (the Mining band).
+    void setOwnMinersListener(std::function<void(QVector<social::Miner>)> listener);
     void refreshPublicNames();
     void refresh();void selectSection(social::Section section);bool saveDrafts();
     void refreshExpiredLeaderboardWindow(qint64 nowMs=QDateTime::currentMSecsSinceEpoch());
@@ -71,6 +73,8 @@ private:
     quint64 leaderboardIdentityGeneration_{};
     QString leaderboardCacheDirectory_, leaderboardCacheGenesis_;
     QString ownMiningScript_;
+    std::function<void(QVector<social::Miner>)> ownMinersListener_;
+    bool ownLeaderboardRow(const social::Miner& miner)const;
     bool leaderboardWarmInFlight_{};
     int leaderboardStartupRetries_{};
     qint64 leaderboardCacheRevision_{};

@@ -60,6 +60,7 @@
 #include "ui/public_profile_control.h"
 #include "ui/mining_results_view.h"
 #include "ui/mining_ticket_progress.h"
+#include "ui/mining_own_miners.h"
 #include "ui/mining_worker_close_guard.h"
 #include "ui/mining_worker_close_attempt.h"
 #include "ui/mining_update_abort_resume.h"
@@ -894,6 +895,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   auto* tabs=new QTabWidget;auto* canvas=pgn::ui::createMiningCanvas();
   auto* miningPage=new QWidget;miningPage->setObjectName("pgn-mining-page");auto* miningLayout=new QVBoxLayout(miningPage);miningLayout->setContentsMargins(0,0,0,0);miningLayout->setSpacing(0);
   pgn::ui::configureMiningDashboard(canvas);miningLayout->addWidget(canvas);auto* ticketProgressRail=new pgn::ui::MiningTicketProgress;miningLayout->addWidget(ticketProgressRail);ticketProgressRail->bindSourceCanvas(canvas);
+  // GA (9 Dec 2026): this person's miners on the network today, from the Social leaderboard; empty until it arrives.
+  auto* ownMinersBand=new QLabel(miningPage);ownMinersBand->setObjectName("pgn-mining-own-miners");ownMinersBand->setWordWrap(true);ownMinersBand->setStyleSheet("font:12px 'Segoe UI';color:#9fb3c8;padding:6px 18px;");ownMinersBand->hide();miningLayout->addWidget(ownMinersBand);
   auto* testnetSummary=new QLabel("TESTNET · connecting to the mining engine",miningPage);testnetSummary->setObjectName("pgn-testnet-mining-summary");testnetSummary->setStyleSheet("font:12px monospace;color:#69efc5;padding:14px 18px;");testnetSummary->setWordWrap(true);auto* miningToggle=new QPushButton("Start mining",miningPage);miningToggle->setObjectName("pgn-testnet-mining-toggle");miningToggle->setCheckable(true);miningToggle->setMinimumHeight(36);miningToggle->hide();auto* testnetProgress=new QProgressBar(miningPage);testnetProgress->setObjectName("pgn-testnet-ticket-progress");testnetProgress->setRange(0,1000);testnetProgress->setFormat("Ticket progress · %p%");testnetSummary->hide();testnetProgress->hide();
   const auto legacyArchiveGenesis=explicitLegacyRoot&&goldOnlyTestnet?installedGenesis:QString{};
   auto* miningResults=pgn::ui::createMiningResultsView(root,nullptr,testnetMode,goldOnlyTestnet,legacyArchiveGenesis);ticketProgressRail->bindResultsView(miningResults);auto* resultScroll=new QScrollArea;resultScroll->setObjectName("pgn-mining-results-scroll");resultScroll->setWidgetResizable(true);resultScroll->setFrameShape(QFrame::NoFrame);resultScroll->setWidget(miningResults);
@@ -1732,6 +1735,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  auto* primaryGroup=new QButtonGroup(&window);primaryGroup->setExclusive(true);primaryGroup->addButton(pgn,0);primaryGroup->addButton(walletButton,1);primaryGroup->addButton(socialButton,2);
  QObject::connect(primaryGroup,&QButtonGroup::idClicked,major,[major,toolsButton](int id){major->setCurrentIndex(id);toolsButton->show();});
  pgn::ui::bindWalletStartupAttention(inspectWallet,[major,walletButton,toolsButton](QString){major->setCurrentIndex(1);walletButton->setChecked(true);toolsButton->show();});
+  if(auto* band=social?miningPage->findChild<QLabel*>("pgn-mining-own-miners"):nullptr)
+   social->setOwnMinersListener([band=QPointer<QLabel>(band)](QVector<pgn::social::Miner> own){
+    if(!band)return;band->setText(pgn::ui::ownMinersText(own,QDateTime::currentDateTimeUtc()));band->show();});
   showOwned=[&window,root,testnetMode,major,tabs,pgn,walletButton,socialButton,social,toolsButton,canvas,miningPage,records,community,lens,lensGraph,benchmark,engineConfiguration,networkWork,inspectWallet](const QString& section){
   if(section=="MiningCpuAuditValidation"||section=="MiningCpuAttachValidation")return QJsonObject{{"error","Standalone CPU audit execution is retired; CPU qualification uses the normal-ticket cycle"},{"network_accepted",false}};
    const auto resizeMatch=QRegularExpression("^Mining-([0-9]{3,4})x([0-9]{3,4})$").match(section);

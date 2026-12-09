@@ -1918,6 +1918,13 @@ target_compile_features(pgn-mining-status-line-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-mining-status-line-test PRIVATE Qt6::Widgets)
 add_test(NAME mining-status-line COMMAND pgn-mining-status-line-test)
 set_tests_properties(mining-status-line PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+# GA, 9 Dec 2026: the Mining band names this person's miners on the network today.
+add_executable(pgn-mining-own-miners-test tests/mining_own_miners_test.cpp)
+target_include_directories(pgn-mining-own-miners-test PRIVATE src)
+target_compile_features(pgn-mining-own-miners-test PRIVATE cxx_std_20)
+target_link_libraries(pgn-mining-own-miners-test PRIVATE Qt6::Core)
+add_test(NAME mining-own-miners COMMAND pgn-mining-own-miners-test)
+set_tests_properties(mining-own-miners PROPERTIES TIMEOUT 30 LABELS "no-gpu")
 
 # Ticket rail: hero percentage, state pill, named track slices and bright cursor.
 add_executable(pgn-mining-rail-scene-test tests/mining_rail_scene_test.cpp src/ui/mining_ticket_progress.cpp)

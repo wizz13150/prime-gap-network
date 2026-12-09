@@ -1,0 +1,41 @@
+#pragma once
+#include "social/social_data.h"
+
+#include <QDateTime>
+#include <QStringList>
+#include <algorithm>
+
+namespace pgn::ui {
+
+// The band under the ticket rail: this person's miners on the network today, read from the Social
+// leaderboard's "Today" rows that are theirs. No request of its own. Alex, 9 Dec 2026: the GPU that
+// mines is on another computer, and this window said 'awaiting assignment' as if nothing mined.
+inline QString ownMinerActivity(const QDateTime& last,const QDateTime& nowUtc)
+{
+ const qint64 s=std::max<qint64>(0,last.secsTo(nowUtc));
+ if(s<60)return QStringLiteral("active just now");
+ if(s<3600)return QStringLiteral("active %1 min ago").arg(s/60);
+ if(s<86400)return QStringLiteral("active %1 h ago").arg(s/3600);
+ return QStringLiteral("active %1 d ago").arg(s/86400);
+}
+
+inline QString ownMinersText(const QVector<social::Miner>& own,const QDateTime& nowUtc)
+{
+ if(own.isEmpty())
+  return QStringLiteral("Your miners on the network today: none linked to you yet. "
+                        "Link your public name in Social to see a miner on another computer here.");
+ QStringList parts;
+ for(const auto& m:own.mid(0,4)){
+  QStringList facts;
+  if(m.acceptedGold.value)
+   facts<<QStringLiteral("%1 Gold%2").arg(*m.acceptedGold.value,*m.acceptedGold.value==QStringLiteral("1")?QString{}:QStringLiteral("s"));
+  if(m.ticketsValidated.value)facts<<QStringLiteral("%1 tickets validated").arg(*m.ticketsValidated.value);
+  if(m.lastActivity.value)facts<<ownMinerActivity(*m.lastActivity.value,nowUtc);
+  const QString name=m.name.isEmpty()?QStringLiteral("Unnamed miner"):m.name;
+  parts<<(facts.isEmpty()?name:name+QStringLiteral(" · ")+facts.join(QStringLiteral(", ")));
+ }
+ if(own.size()>4)parts<<QStringLiteral("%1 more").arg(own.size()-4);
+ return QStringLiteral("Your miners on the network today: ")+parts.join(QStringLiteral("  |  "));
+}
+
+}
