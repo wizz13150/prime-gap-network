@@ -34,7 +34,8 @@ const document = {
 const window = {};
 const script = lines.slice(start, end + 1).join("\n").replace(/^.*?<script>/, "");
 const run = new Function("document", "window", "history", "location",
-  script + "\nreturn [...routes].map(([key, route]) => [key, route.group, route.view]);");
+  script + "\nreturn {routes: [...routes].map(([key, route]) => [key, route.group, route.view]), " +
+  "catalogue: typeof catalogue === 'undefined' ? null : catalogue};");
 process.stdout.write(JSON.stringify(run(document, window, {}, {hash: ""})));
 """
 
@@ -45,7 +46,9 @@ class NumberLensViews(unittest.TestCase):
     def setUpClass(cls):
         out = subprocess.run([NODE, "-e", HARNESS, str(PAGE)], capture_output=True, text=True, encoding="utf-8",
                              timeout=120, check=True).stdout
-        cls.routes = {key: (group, view) for key, group, view in json.loads(out)}
+        result = json.loads(out)
+        cls.routes = {key: (group, view) for key, group, view in result["routes"]}
+        cls.catalogue = result["catalogue"]
         text = PAGE.read_text(encoding="utf-8")
         lines = text.split("\n")
         payload = json.loads(next(line for line in lines if line.startswith('{"groups":')))
@@ -71,6 +74,28 @@ class NumberLensViews(unittest.TestCase):
                     self.assertIn(f'id="{section}"', document, f"volume {volume} has no section {section}")
                 else:
                     self.assertRegex(self.markup, rf'id="native-{re.escape(key)}"', "no native pane for this view")
+
+    def test_every_view_has_a_family_and_a_sentence(self):
+        # Study of 9 Dec 2026, step 2: one registry; the "All tools" catalogue lists every view from it.
+        self.assertIsNotNone(self.catalogue, "the view registry is missing")
+        families = {key for key, _ in self.catalogue["families"]}
+        views = self.catalogue["views"]
+        for key in self.routes:
+            if key == "tools":
+                continue
+            with self.subTest(view=key):
+                self.assertIn(key, views, "this view is missing from the All tools catalogue")
+                entry = views[key]
+                self.assertIn(entry[0], families, "unknown family")
+                self.assertTrue(10 <= len(entry[1]) <= 200 and entry[1].endswith("."), "one plain sentence is needed")
+        self.assertEqual(sorted(set(views) - set(self.routes)), [], "the registry names a view that is not a route")
+        for family in families:
+            with self.subTest(family=family):
+                self.assertTrue(any(entry[0] == family for entry in views.values()), "a family without views")
+
+    def test_views_compared_with_chance_are_the_live_ones(self):
+        compared = {key for key, entry in self.catalogue["views"].items() if len(entry) > 2 and entry[2]}
+        self.assertEqual(compared, {"disclosure-span", "extremes-live", "fingerprint-live", "two-orders", "delays", "matrix-live"})
 
     def test_volume_two_demonstrations_are_reachable_beside_the_live_views(self):
         for key in ("disclosure-span", "two-orders", "cap", "delays"):
