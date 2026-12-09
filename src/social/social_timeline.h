@@ -46,7 +46,7 @@ struct TimelineInput {
     QString self;                        // the reader's own author id
     QStringList selfNames;               // names a mention of the reader may use
     QString firstNewId;                  // first message that arrived while reading history
-    QTimeZone zone{QTimeZone::LocalTime};
+    QTimeZone zone{QTimeZone::systemTimeZone()};  // Qt 6.4 (Ubuntu 24.04) has no QTimeZone::LocalTime
 };
 constexpr int TimelineGroupSeconds=300;       // silence that ends a group
 constexpr int TimelineGroupSpanSeconds=600;   // a long monologue shows its author and time again

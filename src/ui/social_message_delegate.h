@@ -142,7 +142,7 @@ public:
         const auto message=row(index);const auto f=frame(message,option.rect.width());const auto& r=option.rect;
         const bool hover=option.state&QStyle::State_MouseOver,selected=option.state&QStyle::State_Selected;
         const bool waiting=message.delivery!=social::Delivery::Published;
-        const auto now=QDateTime::currentDateTime();const QTimeZone zone(QTimeZone::LocalTime);
+        const auto now=QDateTime::currentDateTime();const QTimeZone zone(QTimeZone::systemTimeZone());
         painter->save();painter->setRenderHint(QPainter::Antialiasing);
         painter->fillRect(r,D::color(D::Base));
         if(message.kind==social::TimelineRow::Kind::Card){

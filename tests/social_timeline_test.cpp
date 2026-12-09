@@ -28,14 +28,14 @@ using social::TimelineRow;
 static int checks=0;
 static void check(bool good,const QString& why){++checks;if(!good)throw std::runtime_error(why.toStdString());}
 static void settle(int ms=40){QEventLoop loop;QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();}
-static const QDateTime base(QDate(2026,12,8),QTime(10,0),QTimeZone::UTC);
+static const QDateTime base(QDate(2026,12,8),QTime(10,0),QTimeZone::utc());
 static social::Entry entry(int n,QString author,int seconds,QString body={}){
     social::Entry e;e.id=QString("m%1").arg(n,4,10,QChar('0'));e.authorId=author;e.author=author=="a"?"Ada":"Bo";e.createdUtc=base.addSecs(seconds);
     e.body=body.isEmpty()?QString("Synthetic message %1 with a few words.").arg(n):body;e.bbcode=true;return e;
 }
 static QVector<social::TimelineKey> keys(const QVector<TimelineRow>& rows){QVector<social::TimelineKey> out;for(const auto& row:rows)out.append({row.id,row.stamp()});return out;}
 static void rows(){
-    social::TimelineInput in;in.zone=QTimeZone::UTC;in.self="a";in.selfNames={"Ada"};
+    social::TimelineInput in;in.zone=QTimeZone::utc();in.self="a";in.selfNames={"Ada"};
     in.entries={entry(1,"a",0),entry(2,"a",60),entry(3,"a",60+301),entry(4,"b",400),entry(5,"b",430),entry(6,"b",86400+10)};
     auto t=social::timeline(in);
     check(t.size()==6&&t[0].groupStart&&t[0].dayStart&&t[0].own,"The first message must open a day and a group");
@@ -45,7 +45,7 @@ static void rows(){
     check(t[5].groupStart&&t[5].dayStart,"A new day must open a day and a group");
     in.zone=QTimeZone(14*3600);check(social::timeline(in)[5].dayStart&&!social::timeline(in)[4].dayStart,"Days must be cut in the reader's zone");
     in.zone=QTimeZone(-11*3600);check(social::timeline(in)[0].dayStart&&social::timeline(in)[5].dayStart,"Days must be cut in the reader's zone (west)");
-    in.zone=QTimeZone::UTC;
+    in.zone=QTimeZone::utc();
     in.firstNewId="m0005";t=social::timeline(in);
     check(t[4].firstNew&&t[4].groupStart&&!t[3].firstNew,"The NEW line must open its own group");
     in.firstNewId.clear();
@@ -57,13 +57,13 @@ static void rows(){
     check(social::timelineDayLabel(QDate(2026,12,8),QDate(2026,12,8))=="Today"&&social::timelineDayLabel(QDate(2026,12,7),QDate(2026,12,8))=="Yesterday"
           &&social::timelineDayLabel(QDate(2026,11,30),QDate(2026,12,8))=="30 November"&&social::timelineDayLabel(QDate(2025,12,31),QDate(2026,1,1))=="Yesterday"
           &&social::timelineDayLabel(QDate(2025,12,30),QDate(2026,1,1))=="30 December 2025","Day labels are wrong");
-    check(social::timelineStamp(base,base.addSecs(3600),QTimeZone(3600))=="Today at 11:00"&&social::timelineStamp(base,base.addDays(1),QTimeZone::UTC)=="Yesterday at 10:00","Message times must be local and relative");
+    check(social::timelineStamp(base,base.addSecs(3600),QTimeZone(3600))=="Today at 11:00"&&social::timelineStamp(base,base.addDays(1),QTimeZone::utc())=="Yesterday at 10:00","Message times must be local and relative");
 
-    {social::TimelineInput talk;talk.zone=QTimeZone::UTC;talk.self="a";for(int n=0;n<6;++n)talk.entries.append(entry(n,"b",n*200));
+    {social::TimelineInput talk;talk.zone=QTimeZone::utc();talk.self="a";for(int n=0;n<6;++n)talk.entries.append(entry(n,"b",n*200));
      const auto rows=social::timeline(talk);
      check(rows[0].groupStart&&!rows[1].groupStart&&!rows[2].groupStart&&!rows[3].groupStart&&rows[4].groupStart&&!rows[5].groupStart,"A monologue longer than ten minutes must show its author and time again");}
     // Replies and mentions.
-    {social::TimelineInput r;r.zone=QTimeZone::UTC;r.self="a";r.selfNames={"Ada"};
+    {social::TimelineInput r;r.zone=QTimeZone::utc();r.self="a";r.selfNames={"Ada"};
      r.entries={entry(1,"a",0,"The [b]first[/b] words"),entry(2,"b",10,"An answer"),entry(3,"b",20,"Hello @ada, are you there?"),
                 entry(4,"b",30,"mail ada@example.org or @adam"),entry(5,"b",40,"Lost thread"),entry(6,"a",50,"mine")};
      r.entries[1].parents={"m0001"};r.entries[4].parents={"gone"};r.entries[5].parents={"m0002"};
@@ -103,7 +103,7 @@ static void rows(){
 }
 static void widget(){
     ui::SocialChatList list;auto* delegate=new ui::SocialMessageDelegate(&list);list.setItemDelegate(delegate);list.resize(720,500);list.show();
-    social::TimelineInput in;in.zone=QTimeZone::UTC;in.self="a";
+    social::TimelineInput in;in.zone=QTimeZone::utc();in.self="a";
     for(int n=0;n<500;++n)in.entries.append(entry(n,n%7<4?"a":"b",n*40,n%5?QString{}:QString("A longer synthetic message %1 that must wrap over several lines of the conversation. ").arg(n).repeated(3)));
     QElapsedTimer clock;clock.start();
     check(list.setRows(social::timeline(in))&&list.count()==500,"The list did not take 500 rows");settle();
@@ -148,7 +148,7 @@ static void click(QWidget* target,const QPoint& point){
 // Links and reply lines answer the pointer.
 static void pointer(){
     ui::SocialChatList chat;auto* delegate=new ui::SocialMessageDelegate(&chat);chat.setMessageDelegate(delegate);chat.resize(720,400);chat.show();
-    social::TimelineInput in;in.zone=QTimeZone::UTC;in.self="a";
+    social::TimelineInput in;in.zone=QTimeZone::utc();in.self="a";
     in.entries={entry(1,"a",0,"Origin of the thread"),entry(2,"b",400,"See https://example.org/page?x=1, it is good. Ask @Ada")};
     for(int n=3;n<40;++n)in.entries.append(entry(n,"b",400+n*400));
     auto answer=entry(40,"b",400+40*400,"Answering the origin");answer.parents={"m0001"};in.entries.append(answer);
@@ -278,7 +278,7 @@ static void cards(){
      auto empty=reading(Window::Day,300,{miner('1',"Ada",0,1,0)});auto first=empty;first.miners[0].largestGapMerit=RecordedGapMerit{900,false};
      check(!quiet.observe(&empty,first,now),"The first merit of a period beats nothing: no record card");}
     // In the conversation, a card stands alone between messages.
-    TimelineInput in;in.zone=QTimeZone::UTC;in.self="a";in.entries={entry(1,"b",0),entry(2,"b",600)};in.cards=chain.cards();
+    TimelineInput in;in.zone=QTimeZone::utc();in.self="a";in.entries={entry(1,"b",0),entry(2,"b",600)};in.cards=chain.cards();
     const auto rows=timeline(in);
     check(rows.size()==4&&rows[1].kind==TimelineRow::Kind::Card&&rows[2].kind==TimelineRow::Kind::Card&&rows[1].groupStart&&rows[3].groupStart&&rows[1].cardTitle.startsWith("Merit record")&&rows[1].author=="Bo",
           "Cards must sit at their time in the conversation, and the next message must show its author again");
