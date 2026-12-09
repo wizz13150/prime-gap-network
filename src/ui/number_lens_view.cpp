@@ -12,6 +12,7 @@
 #include "science/jumping_champions_json.h"
 #include "science/residue_maps_json.h"
 #include "science/merit_series_json.h"
+#include "science/consecutive_gaps_json.h"
 #include "science/rhythms_json.h"
 #include "science/your_gaps_json.h"
 #include "science/delay_nulls_json.h"
@@ -26,7 +27,9 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QHash>
 #include <QPointer>
+#include <QSet>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QSaveFile>
 #include <QStandardPaths>
@@ -80,7 +83,8 @@ protected:
         else if (event == "refresh-extremes") refreshExtremes(message.value("force").toBool());
         else if (event == "refresh-own") readOwnExtremes();
         else if (event == "champions") analyseChampions(message.value("ln_x").toDouble(std::nan("")));
-        else if (event == "rhythms-sieve") analyseSieveRhythms();  // Start here: only the reports of this computer
+        else if (event == "rhythms-sieve") analyseSieveRhythms();
+        else if (event == "consecutive") analyseConsecutive(message.value("height").toString());  // Start here: only the reports of this computer
     }
 
     // Extremes per ticket: read both sources, analyse each on a worker thread.
@@ -167,6 +171,29 @@ protected:
     }
     QJsonObject sieveRhythms_;
     bool sieveRhythmsBusy_ = false;
+
+    // Gap after gap and Three gaps in a row: one window of the exact sieve per offered height, computed once on
+    // request and kept.
+    void analyseConsecutive(const QString& height) {
+        if (!science::consecutiveHeight(height)) return;
+        if (consecutive_.contains(height)) {
+            present(consecutive_.value(height));
+            return;
+        }
+        if (consecutiveBusy_.contains(height)) return;
+        consecutiveBusy_.insert(height);
+        present(QJsonObject{{"channel", "consecutive"}, {"source", "sieve"}, {"height", height}, {"status", "loading"}});
+        auto* watcher = new QFutureWatcher<QJsonObject>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, height] {
+            consecutive_.insert(height, watcher->result());
+            consecutiveBusy_.remove(height);
+            watcher->deleteLater();
+            present(consecutive_.value(height));
+        });
+        watcher->setFuture(QtConcurrent::run([height] { return science::consecutiveFor(height); }));
+    }
+    QHash<QString, QJsonObject> consecutive_;
+    QSet<QString> consecutiveBusy_;
 
     // Distribution matrix: the page sends the table it draws.
     void analyseTableNulls(const QJsonObject& message) {
