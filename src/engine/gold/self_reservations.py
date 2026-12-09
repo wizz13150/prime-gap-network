@@ -250,15 +250,21 @@ class SelfReservations:
                                              piece.deadline, piece.generation, piece.signature, now))
 
     def spent(self, owner):
-        """Ranges this owner already reported on (rule 6): its staged compact reports, kept by the
-        Gold settlement in the same database. None of them is drawn again for this owner."""
+        """Ranges already reported on at this node (rule 6): the staged compact reports, kept by the
+        Gold settlement in the same database, whoever reported them. None of them is drawn again.
+
+        A range has one request identity for every miner, and this node keeps one report per request:
+        once any miner's report on a range is staged here, no other miner's report on it can be. On
+        9 Dec 2026 WIZZ and Dejan both drew range 38; Dejan's report arrived first, WIZZ's could never be
+        staged, and WIZZ's node kept serving it that range until E while its miner replayed the report
+        (no new search, no block for 40 minutes). owner is kept for the callers; it no longer narrows."""
         if owner is None:
             return set()
         with closing(sqlite3.connect(self.path)) as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='compact_gold_reports'").fetchone() is None:
                 return set()
-            rows = db.execute("SELECT range_hex FROM compact_gold_reports WHERE genesis=? AND actor_script=?",
-                              (self.genesis, owner)).fetchall()
+            rows = db.execute("SELECT range_hex FROM compact_gold_reports WHERE genesis=?",
+                              (self.genesis,)).fetchall()
         return {int(value, 16) for value, in rows}
 
     def draw(self, window, now=None, *, owner=None):
@@ -266,7 +272,7 @@ class SelfReservations:
 
         Two equal-chance draws, the older (lower) range kept: the "pouce" draw Alex chose for the
         issuer on 7 Dec 2026 (tirage_mode.py), so old tickets keep a slightly better chance here too.
-        A range the owner already reported on is not free for it (rule 6)."""
+        A range any miner already reported on is not free (rule 6)."""
         if not isinstance(window, (list, tuple)) or any(type(value) is not int for value in window):
             raise ValueError("Expected the chain window as range numbers")
         taken = {number for number, piece in self.live(now).items() if piece.owner != owner}

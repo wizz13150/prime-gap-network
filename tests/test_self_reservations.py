@@ -172,7 +172,7 @@ class SelfReservationTest(unittest.TestCase):
                 plan_anchor TEXT NOT NULL, range_hex TEXT NOT NULL, round INTEGER NOT NULL, actor_script TEXT NOT NULL,
                 count_root TEXT NOT NULL, scientific_root TEXT NOT NULL, parent TEXT NOT NULL, signature TEXT NOT NULL,
                 PRIMARY KEY (genesis, request_id))""")
-            # Another owner's report on another range spends nothing for this owner.
+            # Another owner's report on another range: that range is spent, this owner's piece is not.
             db.execute("INSERT INTO compact_gold_reports VALUES (?,?,?,?,?,?,?,?,?,?)",
                        (CHAIN, "c3" * 32, "a" * 64, f"{1001:016x}", 0, OWNER_TWO, "0" * 64, "0" * 64, "0" * 64, "s"))
         self.assertEqual(store.reserve(signer, window, request_for, NOW + 60), first, "no report yet: same piece")
@@ -180,9 +180,9 @@ class SelfReservationTest(unittest.TestCase):
             db.execute("INSERT INTO compact_gold_reports VALUES (?,?,?,?,?,?,?,?,?,?)",
                        (CHAIN, first.request, "a" * 64, f"{first.range:016x}", 0, OWNER_ONE, "0" * 64, "0" * 64,
                         "0" * 64, "s"))
-        self.assertEqual(store.spent(OWNER_ONE), {1000})
+        self.assertEqual(store.spent(OWNER_ONE), {1000, 1001})
         second = store.reserve(signer, window, request_for, NOW + 120)
-        self.assertEqual(second.range, 1001, "a new ticket at once, before E")
+        self.assertEqual(second.range, 1002, "a new ticket at once, before E, past the range another miner reported")
         self.assertEqual(second.deadline, NOW + 120 + HOUR)
         self.assertNotIn(1000, store.live(NOW + 120))
         # Past both hours, the oldest range is still never drawn again for this owner.
@@ -190,8 +190,34 @@ class SelfReservationTest(unittest.TestCase):
         self.assertNotEqual(third.range, 1000)
         for _ in range(50):
             self.assertNotEqual(store.draw(window, NOW, owner=OWNER_ONE), 1000)
-        # Another owner may still draw it: the rule is local to the owner who reported it.
-        self.assertEqual(store.draw(window, NOW, owner=OWNER_TWO), 1000)
+        # Nor by another owner: this node keeps one report per range, so a second one could never be staged.
+        for _ in range(50):
+            self.assertNotEqual(store.draw(window, NOW, owner=OWNER_TWO), 1000)
+
+    def test_a_range_another_miner_reported_frees_this_miners_piece(self):
+        # 9 Dec 2026: WIZZ and Dejan both held range 38. Dejan's report was staged first; WIZZ's node must
+        # give WIZZ a new range at once instead of serving range 38 until E.
+        class Lowest:
+            def choice(self, pool):
+                return min(pool)
+        store = self.store(rng=Lowest())
+        signer = Signer(OWNER_ONE)
+        window = list(range(1000, 1500))
+        first = store.reserve(signer, window, request_for, NOW)
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(store.path)) as db, db:
+            db.execute("""CREATE TABLE compact_gold_reports (genesis TEXT NOT NULL, request_id TEXT NOT NULL,
+                plan_anchor TEXT NOT NULL, range_hex TEXT NOT NULL, round INTEGER NOT NULL, actor_script TEXT NOT NULL,
+                count_root TEXT NOT NULL, scientific_root TEXT NOT NULL, parent TEXT NOT NULL, signature TEXT NOT NULL,
+                PRIMARY KEY (genesis, request_id))""")
+            db.execute("INSERT INTO compact_gold_reports VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (CHAIN, first.request, "a" * 64, f"{first.range:016x}", 0, OWNER_TWO, "0" * 64, "0" * 64,
+                        "0" * 64, "s"))
+        second = store.reserve(signer, window, request_for, NOW + 60)
+        self.assertNotEqual(second.range, first.range)
+        self.assertEqual(second.deadline, NOW + 60 + HOUR)
+        self.assertNotIn(first.range, store.live(NOW + 60))
 
     def test_peers_forget_a_spent_ticket(self):
         # A peer still holds the owner's claimed range until E; once the range left the window, the
