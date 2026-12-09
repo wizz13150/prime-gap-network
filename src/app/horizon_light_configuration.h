@@ -134,6 +134,15 @@ inline QProcessEnvironment lightLaunchEnvironment(const QString& applicationRoot
     return environment;
 }
 
+// Plan 81 (I1): the package names a door for this chain, so a Light Miner alone has a full node to ask.
+// The same reading as the launch: a door that the Light Miner would not use does not count.
+[[nodiscard]] inline bool lightDoorPublished(const QString& applicationRoot, const QString& genesis,
+                                             const QString& installedRoot = {})
+{
+    return lightLaunchEnvironment(applicationRoot, genesis, {}, false, installedRoot)
+        .contains(QStringLiteral("PGN_HORIZON_LIGHT_ORIGIN"));
+}
+
 // True when the environment now names this node's own gateway, false when that gateway is not ready.
 [[nodiscard]] inline bool preferOwnedGoldWork(QProcessEnvironment& environment, const QString& directory,
                                               const QString& genesis)

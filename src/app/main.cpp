@@ -567,8 +567,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    pgn::ui::FirstRunContext context;
    context.findings=pgn::app::inspectFirstRunData(pgn::wallet::legacyCoreDataDirectory(installedGenesis),testnetMode);
    context.defaultCorpusFolder=pgn::app::defaultExtraCorpusDirectory();
-   // The same rule as readStartupRole below: no Light Miner on an issuer-free chain yet.
-   if(goldOnlyTestnet&&pgn::app::issuerFreeGenesis(installedGenesis))
+   // The same rule as readStartupRole below: no Light Miner on an issuer-free chain without a door.
+   if(goldOnlyTestnet&&pgn::app::issuerFreeGenesis(installedGenesis)
+      &&!pgn::app::lightDoorPublished(root,installedGenesis,applicationDirectory))
     context.lightMinerUnavailable=QString::fromLatin1(pgn::app::issuerFreeLightUnavailable);
    context.validateCorpusFolder=[](const QString& folder){return pgn::app::validateExtraCorpusDirectory(folder);};
    context.validateCoreFolder=[testnetMode,bundleRoot](const QString& folder){return pgn::app::inspectExistingCoreFolder(folder,testnetMode,bundleRoot).error;};
@@ -625,7 +626,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    {"notices",QJsonArray::fromStringList(firstRunNotices)}});
  const auto rolePath=pgn::app::horizonRoleFile(pgn::app::mutableDataRoot(root));
  const bool issuerFreeChain=goldOnlyTestnet&&pgn::app::issuerFreeGenesis(installedGenesis);
- const auto startupRole=pgn::app::readStartupRole(goldOnlyTestnet,issuerFreeChain,rolePath);
+ // Plan 81 (I1): a door named in the package for this chain lets a Light Miner work alone.
+ const bool lightDoors=issuerFreeChain&&pgn::app::lightDoorPublished(root,installedGenesis,applicationDirectory);
+ const auto startupRole=pgn::app::readStartupRole(goldOnlyTestnet,issuerFreeChain,rolePath,lightDoors);
  const bool useLocalCore=pgn::app::horizonRoleUsesLocalCore(startupRole.role);
  const auto roleTransition=std::make_shared<pgn::app::HorizonRoleTransition>(startupRole.role,rolePath);
  QLabel* roleNotice=nullptr;
@@ -1066,7 +1069,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        }
        QTimer::singleShot(0,&window,closeOwned);
        return true;
-      },roleNotice,top,issuerFreeChain?QString::fromLatin1(pgn::app::issuerFreeLightUnavailable):QString{}));
+      },roleNotice,top,issuerFreeChain&&!lightDoors?QString::fromLatin1(pgn::app::issuerFreeLightUnavailable):QString{}));
   // A Light Miner's full node is the one Horizon reads; its waits are measured like the miner's own.
   if(lightStatus)lightStatus->onExchange=[roleSelector](const pgn::ui::GatewayExchange& exchange){
    if(roleSelector)roleSelector->recordGatewayExchange(exchange);
