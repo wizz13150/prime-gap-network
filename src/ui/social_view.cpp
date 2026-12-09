@@ -6,6 +6,7 @@
 #include "social/social_timeline.h"
 #include "ui/social_channel_delegate.h"
 #include <utility>
+#include <QTextCharFormat>
 #include <QThreadPool>
 #include "ui/render/horizon_coin_navigation.h"
 #include "ui/render/horizon_workspace_style.h"
@@ -1220,7 +1221,7 @@ void SocialView::sendChat(){
     if(row==pendingMessages_.end()){pendingMessages_.append(social::PendingMessage{});row=pendingMessages_.end()-1;}
     row->requestId=requestId;row->channel=channel;row->bbcode=source;row->createdUtc=QDateTime::currentDateTimeUtc();
     row->delivery=social::Delivery::Sending;row->note.clear();row->publishedId.clear();row->seenReads=0;row->parents=parents;replyToMessage({});
-    p.draft->clear();p.sendNotice.clear();
+    p.draft->clear();p.draft->setCurrentCharFormat(QTextCharFormat());p.sendNotice.clear();
     static_cast<SocialChatList*>(p.list)->followPublished();renderChat();updateChatSend();
     const QPointer<SocialView> weak(this);const auto completed=std::make_shared<bool>(false);
     services_.sendChat(request,[weak,request,epoch,completed](social::SendResult result){
