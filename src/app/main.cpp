@@ -397,6 +397,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     }
     receipt.insert("pgn_startup_role",appWindow->property("pgn_startup_role").toString());
     receipt.insert("pgn_gold_gateway_state",appWindow->property("pgn_gold_gateway_state").toString());
+    // Tab 02: where its last page came from (this node's gateway or the Core's own view) and why.
+    receipt.insert("pgn_work_page_source",appWindow->property("pgn_work_page_source").toString());
+    receipt.insert("pgn_work_page_reason",appWindow->property("pgn_work_page_reason").toString());
     receipt.insert("pgn_light_worker_phase",inspectCanvas->property("pgn_worker_stream_phase").toString());
     if(const auto* footer=appWindow->findChild<QWidget*>("pgn-component-status-strip"))
      receipt.insert("pgn_component_footer_buttons",footer->findChildren<QToolButton*>().size());
@@ -926,9 +929,15 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  QWidget* community=nullptr;QTableWidget* testnetTickets=nullptr;
  pgn::ui::NetworkWorkView* networkWork=nullptr;pgn::ui::AuditAnimationView* auditAnimation=nullptr;
  if(testnetMode){
-  const auto workReader=[&inspectWallet,useLocalCore,goldOnlyTestnet,workGateway=goldOnlyTestnet?gatewayStatus:lightStatus,
+  const auto workReader=[&inspectWallet,&window,useLocalCore,goldOnlyTestnet,workGateway=goldOnlyTestnet?gatewayStatus:lightStatus,
                          seenWorkPage=std::make_shared<bool>(false)]
       (int offset,const QString& id,std::function<void(QJsonObject,QString)> consume){
+   // Said to the diagnostics: which source served the page, and why the gateway did not when it did not.
+   const auto note=[shell=QPointer<QWidget>(&window)](const char* source,const QString& reason){
+    if(!shell)return;
+    shell->setProperty("pgn_work_page_source",QString::fromLatin1(source));
+    shell->setProperty("pgn_work_page_reason",reason);
+   };
    const auto local=[&inspectWallet,offset,id](auto done){
     if(id.isEmpty())pgn::ui::readWalletTicketPage(inspectWallet,offset,std::move(done));
     else pgn::ui::readWalletTicketDetails(inspectWallet,id,std::move(done));
@@ -940,13 +949,21 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    };
    if(workGateway&&workGateway->ready()){
     workGateway->readWorkView("tickets",offset,id.isEmpty()?100:1,id,
-      [mayReadLocal,local,seenWorkPage,page=id.isEmpty(),consume=std::move(consume)](QJsonObject view,QString error)mutable{
+      [mayReadLocal,local,note,seenWorkPage,page=id.isEmpty(),consume=std::move(consume)](QJsonObject view,QString error)mutable{
        if(error.isEmpty()&&page)*seenWorkPage=true;
-       if(!error.isEmpty()&&mayReadLocal())local(std::move(consume));
+       const bool fallBack=!error.isEmpty()&&mayReadLocal();
+       note(fallBack?"core":"gateway",error);
+       if(fallBack)local(std::move(consume));
        else consume(std::move(view),std::move(error));
       });
-   }else if(mayReadLocal())local(std::move(consume));
-   else consume({},QStringLiteral("Verified network work is unavailable"));
+   }else if(mayReadLocal()){
+    note("core",!workGateway?QStringLiteral("no gateway status"):!workGateway->configured()?QStringLiteral("gateway not configured")
+         :workGateway->issue().isEmpty()?QStringLiteral("gateway has no verified head yet"):workGateway->issue());
+    local(std::move(consume));
+   }else{
+    note("none",QStringLiteral("gateway not ready"));
+    consume({},QStringLiteral("Verified network work is unavailable"));
+   }
   };
   networkWork=new pgn::ui::NetworkWorkView([workReader](int offset,auto consume){
    workReader(offset,{},std::move(consume));
