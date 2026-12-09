@@ -252,6 +252,11 @@ class RelaySelfReservationTest(unittest.TestCase):
             b_kind.deliver(piece)
             self.assertEqual(b.store.live(NOW)[own.range], own)
             self.assertEqual(b.reserve(NOW).range // 100, 11)  # a new ticket is drawn in the list (1101..1200)
+            # A forged piece outside the list is refused before Core is asked anything.
+            forged = dict(json.loads(piece_bytes("0014" + "88" * 20, 950)), signature="sig:" + "0" * 64)
+            asked = len(gates[1].questions)
+            self.assertIs(b_kind.verify(json.dumps(forged, sort_keys=True, separators=(",", ":")).encode()), False)
+            self.assertEqual(len(gates[1].questions), asked)
             # Then a Gold closes that very range: now the ticket is spent, everywhere.
             for gate in gates:
                 gate.gold("e5" * 32, range(1101, 1501), set())

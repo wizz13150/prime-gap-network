@@ -50,6 +50,7 @@ MAX_DOOR_STRANGERS = 50
 # Ranges a Light Miner may name as already computed (it changed door, or this door restarted).
 MAX_DONE_RANGES = 64
 MAX_ADMITTED_QUERY = 1024  # ranges per getpgngoldticketplan question (Core refuses more)
+MAX_ADMITTED_ANSWERS = 4096  # answers kept per head; past it nothing more is judged at this head
 
 
 def _range_text(value):
@@ -137,6 +138,8 @@ class SelfReservationService:
                 self._admitted = (head, {})
             known = dict(self._admitted[1])
         missing = sorted(asked - known.keys())
+        if len(known) + len(missing) > MAX_ADMITTED_ANSWERS:
+            raise CoreObservationError("Too many ranges outside the self-reservation window at this head")
         for first in range(0, len(missing), MAX_ADMITTED_QUERY):
             page = [str(number) for number in missing[first:first + MAX_ADMITTED_QUERY]]
             state = self.gateway._call("getpgngoldticketplan", [head, None, False, False, None, page])
@@ -290,7 +293,6 @@ class ReservationKind:
             return STALE
         try:
             observed = self.service.window()
-            open_ranges = None if observed is None else self.service.open_ranges(observed, piece.range)
         except CoreObservationError:
             return None
         if observed is None:
@@ -298,6 +300,16 @@ class ReservationKind:
         _, anchor, ranges = observed
         if piece.request != lane_request(self.genesis, anchor, piece.range):
             return False
+        if piece.range not in ranges:
+            # Outside the list: Core is asked only for a piece its owner really signed, so a neighbour
+            # cannot make this node question Core with forged range numbers.
+            authentic = store.authentic(piece)
+            if authentic is not True:
+                return authentic
+        try:
+            open_ranges = self.service.open_ranges(observed, piece.range)
+        except CoreObservationError:
+            return None
         if piece.range not in open_ranges:
             return STALE
         if store.live().get(piece.range) == piece:

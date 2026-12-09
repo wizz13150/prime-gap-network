@@ -202,6 +202,10 @@ class SelfReservations:
         with closing(sqlite3.connect(self.path)) as db:
             return self._judge_known(piece, self._rows(db, now), now, open_ranges, self._spent(db, piece.owner))
 
+    def authentic(self, piece, now=None):
+        """True when the piece alone is valid (chain, hour, its owner's signature); else the verdict of judge."""
+        return self._judge_piece(piece, self._now(now))
+
     def _judge_piece(self, piece, now):
         """The checks that need no stored piece (the signature is a Core call: kept out of any transaction)."""
         if type(piece) is not SelfReservation or piece.genesis != self.genesis:
