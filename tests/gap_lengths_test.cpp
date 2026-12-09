@@ -4,6 +4,9 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <string>
+#include <QFile>
+#include <QJsonDocument>
 
 using namespace pgn::science;
 
@@ -46,7 +49,7 @@ std::vector<extremes::Ticket> realTickets()
 }
 }  // namespace
 
-int main()
+int main(int argc, char** argv)
 {
     // The laws.
     const auto cramer = lengths::cramerLaw(14, 2000);
@@ -102,6 +105,10 @@ int main()
     input.tickets = tickets;
     input.lnX = std::log(1.5e6);
     const auto packet = lengthsFor("own", input, 39);
+    if (argc == 3 && std::string(argv[1]) == "--json") {  // the packet, for looking at the page with real primes
+        QFile out(QString::fromLocal8Bit(argv[2]));
+        if (out.open(QIODevice::WriteOnly)) out.write(QJsonDocument(lengthsFor("chain", input)).toJson(QJsonDocument::Compact));
+    }
     need(packet.value("channel") == "lengths" && packet.value("status") == "ready" && packet.value("label") == OwnReportLabel, "packet");
     need(packet.value("residues").toArray().size() == 6 && packet.value("bins").toArray().size() == int(r.bins.size()), "packet arrays");
     need(packet.value("six").toObject().value("granville").toDouble() > 0.4, "packet six");
