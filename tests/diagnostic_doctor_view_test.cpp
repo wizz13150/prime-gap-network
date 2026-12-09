@@ -5,6 +5,9 @@
 #include "ui/diagnostic_doctor_view.h"
 
 #include <QApplication>
+#include <QPixmap>
+#include <QDateTime>
+#include <QMap>
 #include <QLabel>
 #include <QPushButton>
 #include <QToolButton>
@@ -52,11 +55,53 @@ QList<Check> healthy()
             make("GPU-01", CheckGroup::Gpu, CheckState::Ok, "1 card(s): RTX 3080."),
             make("UPD-01", CheckGroup::Updater, CheckState::Ok, "ui 1.0.40.")};
 }
+// --png <file>: the Health page with a realistic run, to look at (no hardware, no network).
+int picture(const char* file)
+{
+    std::unique_ptr<QWidget> view(pgn::ui::createDiagnosticDoctorView());
+    const QList<Check> run{
+        make("SYS-01", CheckGroup::System, CheckState::Ok, "2 s late compared with the nodes (median of 2); watch from 15 s, problem from 120 s."),
+        make("SYS-02", CheckGroup::System, CheckState::Ok, "Lowest free space: 184.2 GB on 1 disk(s); watch under 5 GB, problem under 1 GB."),
+        make("SYS-04", CheckGroup::System, CheckState::NotMeasured, "Not measured by this version of Horizon yet."),
+        make("SYS-06", CheckGroup::System, CheckState::Ok, "Every event was saved."),
+        make("NET-01", CheckGroup::Network, CheckState::Ok, "2 of 2 node name(s) found."),
+        make("NET-02", CheckGroup::Network, CheckState::Ok, "2 node(s) answer with the expected key and certificate."),
+        make("NET-03", CheckGroup::Network, CheckState::Ok, "3 connection(s) to other computers; problem at 0."),
+        make("NET-04", CheckGroup::Network, CheckState::NotMeasured, "Not measured by this version of Horizon yet."),
+        make("NET-05", CheckGroup::Network, CheckState::Ok, "2 nodes answer on the same chain."),
+        make("CHN-01", CheckGroup::Chain, CheckState::Ok, "PGN Core answers (ready)."),
+        make("CHN-02", CheckGroup::Chain, CheckState::Ok, "PGN Core follows the expected chain."),
+        make("CHN-03", CheckGroup::Chain, CheckState::Ok, "PGN Core is up to date."),
+        make("CHN-04", CheckGroup::Chain, CheckState::Ok, "Height 18432, unchanged for 2 min; watch from 45 min."),
+        make("WAL-03", CheckGroup::Wallet, CheckState::Problem,
+             "The mining identity is not available: no receiving address. Mining waits for it; nothing is lost.", "open_wallet"),
+        make("ENG-01", CheckGroup::Engine, CheckState::Ok, "The engine was prepared (ready)."),
+        make("ENG-02", CheckGroup::Engine, CheckState::Waiting, "Mining cannot start: waiting for the wallet.", {}, "WAL-03"),
+        make("ENG-03", CheckGroup::Engine, CheckState::Waiting, "The engine is not running.", {}, "WAL-03"),
+        make("TIX-01", CheckGroup::Tickets, CheckState::Ok, "2 node(s) say they can issue tickets (said by the nodes, not tested)."),
+        make("TIX-03", CheckGroup::Tickets, CheckState::NotMeasured, "Not read yet: the miner's reports are read only on request."),
+        make("GPU-01", CheckGroup::Gpu, CheckState::Ok, "1 card(s): NVIDIA GeForce RTX 3080."),
+        make("GPU-04", CheckGroup::Gpu, CheckState::Watch, "hottest card 83 °C; 1 graphics driver incident(s) in two days, the last at 2026-12-08T21:14:03Z."),
+        make("UPD-01", CheckGroup::Updater, CheckState::Ok, "ui 1.0.73, core 1.0.73, gpu 1.0.73, cpu 1.0.73."),
+        make("UPD-04", CheckGroup::Updater, CheckState::Ok, "The nodes answer as this version expects.")};
+    const QMap<QString, QString> titles{{"SYS-01", "Clock"}, {"SYS-02", "Disk space"}, {"SYS-04", "Memory"}, {"SYS-06", "History saved"}, {"NET-01", "Node names"}, {"NET-02", "Secure connection to the nodes"}, {"NET-03", "Connections to other computers"}, {"NET-04", "Seed node"}, {"NET-05", "Nodes agree"}, {"CHN-01", "PGN Core answers"}, {"CHN-02", "Right chain"}, {"CHN-03", "Up to date"}, {"CHN-04", "The chain moves"}, {"WAL-03", "Mining identity"}, {"ENG-01", "Engine prepared"}, {"ENG-02", "Mining can start"}, {"ENG-03", "Engine computing"}, {"TIX-01", "Tickets offered"}, {"TIX-03", "Reports waiting"}, {"GPU-01", "Graphics cards"}, {"GPU-04", "Card temperature and driver"}, {"UPD-01", "Versions"}, {"UPD-04", "Nodes speak this version"}};
+    QList<Check> named;
+    for (auto c : run) { c.title = titles.value(c.id, c.title); c.measuredAt = QDateTime::currentMSecsSinceEpoch(); named << c; }
+    pgn::ui::setDiagnosticDoctorActions(view.get(), {{"open_wallet", [] {}}});
+    pgn::ui::setDiagnosticDoctorCallbacks(view.get(), [] {}, [] {});
+    pgn::ui::presentDiagnosticChecks(view.get(), named, "Full Node", QDateTime::currentMSecsSinceEpoch() - 12000);
+    view->resize(1180, 1280);
+    view->show();
+    QApplication::processEvents();
+    return view->grab().save(QString::fromLocal8Bit(file)) ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
+    if (argc == 3 && QByteArray(argv[1]) == "--png") return picture(argv[2]);
     try {
         std::unique_ptr<QWidget> view(pgn::ui::createDiagnosticDoctorView());
         auto* d = view.get();
