@@ -44,6 +44,8 @@ struct ExtremeInput {
     QString error;       // why nothing can be analysed
     // The exact lower prime and the length of every gap kept above, for Residue maps (study of 9 Dec 2026, step 9).
     std::vector<std::pair<QString, quint64>> pairs;
+    // The merit (gap / ln p) of each ticket's largest gap, in the order of `tickets`, for Merit over your tickets.
+    std::vector<double> topMerits;
 };
 
 namespace extremes_detail {
@@ -172,6 +174,7 @@ inline ExtremeInput chainExtremeInput(const PublishedGapSnapshot& snapshot, cons
         }
         std::sort(group.gaps.begin(), group.gaps.end(), std::greater<>());
         input.tickets.push_back({group.gaps, floor, double(group.first)});
+        input.topMerits.push_back(group.logLower > 0 ? group.gaps.front() / group.logLower : extremes::NaN);
         input.pairs.insert(input.pairs.end(), group.pairs.begin(), group.pairs.end());
         logSum += group.logLower;
     }
@@ -219,7 +222,9 @@ inline ExtremeInput ownExtremeInput(const OwnReportScan& scan)
         pairs += int(report.best.size());
         for (const auto& gap : report.best)
             if (decimal(gap.lower)) input.pairs.emplace_back(gap.lower, quint64(gap.gap));
-        logSum += logOf(cpp_int(top->lower.toStdString()));
+        const double logTop = logOf(cpp_int(top->lower.toStdString()));
+        logSum += logTop;
+        input.topMerits.push_back(logTop > 0 ? double(top->gap) / logTop : extremes::NaN);
         input.tickets.push_back(std::move(ticket));
     }
     if (!input.tickets.empty()) {
