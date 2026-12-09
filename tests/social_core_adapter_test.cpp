@@ -101,23 +101,28 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir tem
   for(int i=0;i<140;++i){auto r=request;r.requestId=QString("%1-1111-4111-8111-111111111111").arg(i,8,16,QChar('0'));r.bbcode=QString("Solo message %1").arg(i);service.services().sendChat(r,[&](SendResult result){if(result.outcome==SendOutcome::Posted)++count;else ++fail;});}
   assert(count==140&&fail==0&&alone.rows.size()==140);service.stop();QFile f(temp.filePath("alone.json"));assert(f.open(QIODevice::ReadOnly));assert(QJsonDocument::fromJson(f.readAll()).object().value("operations").toObject().size()==128);
  }
- // Reading someone else's message publishes nothing: no signed receipt goes
- // into the shared history, which is kept for the conversation itself.
+ // Reading someone else's message publishes one signed receipt, once per message: a second
+ // reader that already sees a receipt publishes none (the history is kept for the conversation).
  {
   Node theirs;CoreSocialContext writer{{theirs.genesis,other},"fixture-B",QString(32,'b'),"global","Isolated test"};
   CoreSocialService author(writer,theirs.crypto(),theirs.rpc(),temp.filePath("author.json"));author.start();int sent=0;
   author.services().sendChat({writer.identity,"global","22222222-2222-4222-8222-222222222222","Hello from the other miner"},[&](SendResult r){if(r.outcome==SendOutcome::Posted)++sent;});assert(sent==1&&theirs.rows.size()==1);author.stop();
   Node mine;mine.rows=theirs.rows;CoreSocialService reader(context,mine.crypto(),mine.rpc(),temp.filePath("reader.json"));reader.start();
   assert(waitFor([&]{bool seen=false;reader.services().read({Section::Chat,context.identity},[&](Snapshot s,QString e){seen=e.isEmpty()&&s.entries.size()==1&&s.entries[0].body=="Hello from the other miner";});return seen;}));
-  waitFor([]{return false;},400);assert(mine.signedCount==0&&mine.submitted==0&&mine.rows.size()==1);
+  assert(waitFor([&]{return mine.rows.size()==2;}));waitFor([]{return false;},400);assert(mine.signedCount==1&&mine.submitted==1&&mine.rows.size()==2);
+  assert(mine.rows[1].toObject().value("canonical_message").toString().startsWith("PGN/SOCIAL/RECEIPT/1\n"));
+  {Node second;second.rows=mine.rows;CoreSocialContext otherReader=context;otherReader.identity.subject=QString("0014")+QString(40,'c');
+   CoreSocialService late(otherReader,second.crypto(),second.rpc(),temp.filePath("late.json"));late.start();
+   assert(waitFor([&]{bool seen=false;late.services().read({Section::Chat,otherReader.identity},[&](Snapshot s,QString e){seen=e.isEmpty()&&s.entries.size()==1;});return seen;}));
+   waitFor([]{return false;},400);assert(second.submitted==0&&second.rows.size()==2);late.stop();}
   // Channels: one conversation each, on the channel name every message already signs.
   Snapshot general;reader.services().read({Section::Chat,context.identity},[&](Snapshot s,QString){general=s;});
   assert(general.channel=="global"&&general.channels&&general.channels->size()==7&&(*general.channels)[0].name=="general"&&(*general.channels)[1].id=="mining"&&(*general.channels)[2].id=="records-golds");
   int inMining=0;const SendRequest dig{context.identity,"mining","33333333-3333-4333-8333-333333333333","Hashing"};
   reader.services().sendChat(dig,[&](SendResult r){if(r.outcome==SendOutcome::Posted&&r.channel=="mining")++inMining;});
-  assert(inMining==1&&mine.rows.size()==2&&body(mine.rows[1].toObject().value("canonical_message").toString().toUtf8()).value("channel")=="mining");
+  assert(inMining==1&&mine.rows.size()==3&&body(mine.rows[2].toObject().value("canonical_message").toString().toUtf8()).value("channel")=="mining");
   bool refused=false;auto elsewhere=dig;elsewhere.channel="not-a-channel";elsewhere.requestId="44444444-4444-4444-8444-444444444444";
-  reader.services().sendChat(elsewhere,[&](SendResult r){refused=r.outcome==SendOutcome::Rejected;});assert(refused&&mine.rows.size()==2);
+  reader.services().sendChat(elsewhere,[&](SendResult r){refused=r.outcome==SendOutcome::Rejected;});assert(refused&&mine.rows.size()==3);
   ReadRequest ask{Section::Chat,context.identity};ask.channel="mining";Snapshot mining;
   assert(waitFor([&]{reader.services().read(ask,[&](Snapshot s,QString){mining=s;});return mining.entries.size()==1;}));
   assert(mining.channel=="mining"&&mining.entries[0].body=="Hashing"&&validate(mining,ask).isEmpty());

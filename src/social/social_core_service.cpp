@@ -35,6 +35,7 @@ struct CoreSocialService::Impl {
  struct Operation{QString digest;QByteArray message;QString signature;bool local{},confirmed{};QByteArray receipt;QString receiptSignature;bool rejected{},posted{};};
  struct Waiting{SendRequest request;std::function<void(SendResult)> done;QPointer<QTimer> timer;};
  QMap<QString,Record> records;QMap<QString,Operation> operations;QMap<QString,QVector<Waiting>> waiting;
+ QSet<QString> receipting;
  Impl(CoreSocialService* o,CoreSocialContext c,CoreSocialCrypto k,CoreSocialRpc r,QString p):owner(o),context(std::move(c)),crypto(std::move(k)),rpc(std::move(r)),path(std::move(p)){
   clock.setInterval(2000);QObject::connect(&clock,&QTimer::timeout,owner,[this]{poll();retry();pollNames();});
  }
@@ -146,12 +147,19 @@ struct CoreSocialService::Impl {
   auto* timer=new QTimer(owner);timer->setSingleShot(true);waiting[request.requestId].append({request,std::move(done),timer});
   QObject::connect(timer,&QTimer::timeout,owner,[this,id=request.requestId]{finish(id,SendOutcome::Uncertain,"Local publication not verified yet; retry keeps the same message.");});timer->start(12000);submitted(request.requestId);
  }
- // This node no longer answers each message it reads with a signed receipt.
- // A receipt told the author "one reader has it", nothing more, yet each
- // reader published one per message into the same bounded history as the
- // messages themselves: with N readers, N-1 receipts per message pushed the
- // conversation out of that history. Receipts from older versions are still
- // read and verified below, so their authors keep their "delivered" answer.
+ void receiptFor(const Record& record){
+  const auto& v=record.object;if(v.value("kind").toString()!="chat"||v.value("sender_script").toString()==context.identity.subject)return;
+  const auto id=v.value("event_id").toString();if(receipting.contains(id))return;
+  // One receipt per message is enough to tell its author "a reader has it". With N readers, one
+  // receipt each (N-1 per message) pushed the conversation out of the bounded history (9 Dec 2026):
+  // a reader that sees any receipt for this message, from anyone, publishes none.
+  for(const auto& old:records)if(old.message.startsWith("PGN/SOCIAL/RECEIPT/1\n")&&old.object.value("recipient_script")==v.value("sender_script")&&old.object.value("event_id")==v.value("event_id"))return;
+  // The receipt names the message's own channel: its author checks that they match.
+  receipting.insert(id);auto body=common(v.value("channel").toString());body.insert("event_id",id);body.insert("recipient_script",v.value("sender_script"));const auto message=envelope("PGN/SOCIAL/RECEIPT/1",body);const QPointer<CoreSocialService> weak(owner);const auto e=epoch;
+  crypto.sign(message,[weak,e,id,message](QString signature,QString failure){if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;if(!failure.isEmpty()||signature.isEmpty()){p.receipting.remove(id);return;}
+   p.rpc(CoreSocialCall::SubmitEvent,{QString::fromUtf8(message),signature},[weak,e,id](QJsonValue value,QString error){if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;const auto v=value.toObject();if(!error.isEmpty()||v.value("genesis").toString()!=p.context.identity.genesis||v.value("state").toString()=="rejected")p.receipting.remove(id);});
+  });
+ }
  // A successful RPC reply is not a delivery receipt. Clear the composer only
  // after the exact signed event is read back from authenticated native history.
  // posted is intentionally not loaded from a disk boolean; restart rechecks it.
@@ -185,11 +193,12 @@ struct CoreSocialService::Impl {
     p.reading=false;p.ready=false;p.report("Loading verified Social history…");return;
    }
    if(!failure.isEmpty()||v.value("genesis").toString()!=p.context.identity.genesis||!v.value("records").isArray()||v.value("records").toArray().size()>50||!hexField(v.value("generation").toString(),64)||v.value("next_cursor").toInteger(-1)<0){p.reading=false;p.ready=false;p.report(failure.isEmpty()?QString("Social history response is invalid."):failure);return;}
-   const auto gen=v.value("generation").toString();if(!p.generation.isEmpty()&&p.generation!=gen){p.records.clear();for(auto& op:p.operations)if(!op.confirmed){op.local=false;op.posted=false;}p.historyNotice="History source restarted with a new generation.";}
+   const auto gen=v.value("generation").toString();if(!p.generation.isEmpty()&&p.generation!=gen){p.records.clear();p.receipting.clear();for(auto& op:p.operations)if(!op.confirmed){op.local=false;op.posted=false;}p.historyNotice="History source restarted with a new generation.";}
    if(v.value("reset").toBool())p.historyNotice="Earlier history is outside this relay's retained window.";
    p.receive(v.value("records").toArray(),0,[weak,e,v,gen](QString error){if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;p.reading=false;if(!error.isEmpty()){p.ready=false;p.report(error);return;}
     const auto next=v.value("next_cursor").toInteger();const bool notify=!p.ready||p.generation!=gen||p.cursor!=next||!p.error.isEmpty();p.generation=gen;p.cursor=next;p.ready=true;p.error.clear();if(notify)p.changed();
     if(v.value("more").toBool())QTimer::singleShot(0,weak,[weak]{if(weak)weak->impl_->poll();});
+    else{for(const auto& r:p.records){const auto count=p.receipting.size();p.receiptFor(r);if(p.receipting.size()>count)break;}}
    });
   });
   rpc(CoreSocialCall::ReadPeers,{},[weak,e](QJsonValue value,QString failure){
