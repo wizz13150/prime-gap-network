@@ -502,7 +502,9 @@ public:
   }
   else QTimer::singleShot(0,runtime_,[this]{launchCore();});
  }
- ~WalletCoreView() override = default;
+ // The feed keeps a raw pointer to the store: it goes first, before the store (a member) and
+ // before runtime_ (a child), so no late Core answer can reach a destroyed store (audit W2).
+ ~WalletCoreView() override { delete difficultyFeed_; difficultyFeed_=nullptr; }
  void setOpenUpdates(std::function<void()> open){openUpdates_=std::move(open);}
  void setCoreClosing(bool closing){coreClosing_=closing;}
 private:
