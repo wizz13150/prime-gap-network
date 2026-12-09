@@ -514,7 +514,9 @@ void accessibility()
         const auto who = widget->objectName().isEmpty() ? std::string(widget->metaObject()->className()) : widget->objectName().toStdString();
         need(a.card->isAncestorOf(widget), who + ": Tab never leaves the card");
         need(!widget->accessibleName().trimmed().isEmpty(), who + " has an accessible name");
-        need(widget->focusPolicy() & Qt::TabFocus, who + " is reachable with Tab");
+        // Qt gives an exclusive pair one Tab stop, on the chosen card; the arrows reach the other.
+        need((widget->focusPolicy() & Qt::TabFocus) || (widget == a.light && !a.light->isChecked() && (a.full->focusPolicy() & Qt::TabFocus)),
+             who + " is reachable with Tab");
     }
     need(focusable >= 12, "the controls are focusable: " + std::to_string(focusable));
     need(!a.card->accessibleName().isEmpty() && a.card->accessibleDescription() == "Step 1 of 4, Your role", "the card announces its step");
