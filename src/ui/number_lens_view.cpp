@@ -12,6 +12,7 @@
 #include "science/jumping_champions_json.h"
 #include "science/residue_maps_json.h"
 #include "science/merit_series_json.h"
+#include "science/rhythms_json.h"
 #include "science/your_gaps_json.h"
 #include "science/delay_nulls_json.h"
 #include "science/own_reports.h"
@@ -185,8 +186,24 @@ protected:
     }
 
     // Extremes per ticket and, from the same gaps, the Gap length histogram, the Residue maps, Merit over your
-    // tickets and Your gaps at a glance (study of 9 Dec 2026, step 9).
+    // tickets and Your gaps at a glance (study of 9 Dec 2026, step 9); from the reports' 100 counts, Rhythms along a
+    // ticket (step 10).
     void analyseExtremes(const QString& source, science::ExtremeInput input) {
+        // The rhythms take a few seconds (a thousand shuffled worlds): their own job, so the others do not wait.
+        auto* rhythms = new QFutureWatcher<QJsonObject>(this);
+        connect(rhythms, &QFutureWatcherBase::finished, this, [this, rhythms] {
+            present(rhythms->result());
+            rhythms->deleteLater();
+        });
+        rhythms->setFuture(QtConcurrent::run([source, positional = std::move(input.positional), wheel = std::move(input.positionalWheel),
+                                              counts = input.counts, error = input.error] {
+            science::ExtremeInput only;
+            only.positional = positional;
+            only.positionalWheel = wheel;
+            only.counts = counts;
+            only.error = error;
+            return science::rhythmsFor(source, only);
+        }));
         using Packets = std::array<QJsonObject, 5>;
         auto* watcher = new QFutureWatcher<Packets>(this);
         connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {

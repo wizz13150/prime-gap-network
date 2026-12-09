@@ -13,6 +13,7 @@
 //    OwnReportLabel. They never leave this machine.
 
 #include "science/gap_extremes.h"
+#include "science/rhythms.h"
 #include "science/own_reports.h"
 #include "science/published_gaps.h"
 
@@ -47,6 +48,10 @@ struct ExtremeInput {
     // The merit (gap / ln p) of each ticket's largest gap, in the order of `tickets`, for Merit over your tickets.
     std::vector<double> topMerits;
     std::vector<QString> topLowers;  // the exact lower prime of each ticket's largest gap, same order
+    // The 100 positional counts of each own report (large gaps per hundredth of the ticket), for Rhythms (step 10).
+    std::vector<std::vector<double>> positional;
+    // For each row of `positional`, how many integers coprime to 30030 each hundredth holds (empty when unknown).
+    std::vector<std::vector<double>> positionalWheel;
 };
 
 namespace extremes_detail {
@@ -210,6 +215,17 @@ inline ExtremeInput ownExtremeInput(const OwnReportScan& scan)
     int mixed = 0, pairs = 0;
     double logSum = 0;
     for (const auto& report : scan.reports) {
+        if (report.counts.size() == 100) {
+            std::vector<double> row;
+            for (const auto& count : report.counts) row.push_back(count.toDouble());
+            input.positional.push_back(std::move(row));
+            std::vector<double> wheel;
+            if (decimal(report.start) && decimal(report.positions) && report.positions.size() <= 19) {
+                const auto startMod = cpp_int(report.start.toStdString()) % 30030;
+                wheel = rhythms::wheel(startMod.convert_to<std::uint64_t>(), report.positions.toULongLong());
+            }
+            input.positionalWheel.push_back(std::move(wheel));
+        }
         if (report.best.isEmpty() || !decimal(report.start) || !decimal(report.positions)) continue;
         if (width.isEmpty()) width = report.positions;
         if (report.positions != width) {
