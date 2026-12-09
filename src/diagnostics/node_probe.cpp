@@ -214,11 +214,15 @@ void NodeProbe::status(const std::shared_ptr<Run>& run, qsizetype index)
     elapsed.start();
     auto* reply = network_->get(request);
     const auto ignored = std::make_shared<bool>(false);
-    connect(reply, &QNetworkReply::sslErrors, reply, [run, index, reply](const QList<QSslError>& errors) {
+    connect(reply, &QNetworkReply::sslErrors, reply, [run, index, reply, pin = node.pin](const QList<QSslError>& errors) {
+        run->results[index].insert("certificate", certificateOf(reply->sslConfiguration().peerCertificate()));
         QJsonArray reasons;
         for (const auto& error : errors.first(qMin<qsizetype>(errors.size(), 4))) reasons.append(error.errorString());
-        run->results[index].insert("certificate_errors", reasons);
-        run->results[index].insert("certificate", certificateOf(reply->sslConfiguration().peerCertificate()));
+        // The node's own self-signed certificate, recognised by its pinned key, is not a refusal:
+        // acceptPinnedSelfSigned skips exactly these errors. They stay in the report, apart from the
+        // refusals (NET-02 said "not accepted" for this computer's own node on Windows, 9 Dec).
+        const bool pinned = pinnedSelfSignedErrors(errors, reply->sslConfiguration().peerCertificate(), pin);
+        run->results[index].insert(pinned ? "certificate_pinned_trust_errors" : "certificate_errors", reasons);
     });
     acceptPinnedSelfSigned(reply, node, ignored);
     connect(reply, &QNetworkReply::encrypted, reply, [run, index, reply, node, ignored] {

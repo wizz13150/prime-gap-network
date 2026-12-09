@@ -11,6 +11,7 @@
 #include "diagnostics/timeline.h"
 #include "diagnostics/system_inventory.h"
 #include "diagnostics/zip_archive.h"
+#include "diagnostics/summary_reader.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -1032,12 +1033,15 @@ void nodeTests()
     CHECK(!result.value("ok").toBool() && !result.value("certificate_errors").toArray().isEmpty());
     CHECK(asked.isEmpty());
     // The node's own self-signed certificate, without its authority (CO review, 7 Dec: "this computer"
-    // failed 44 times out of 46): its pinned key recognises it, and its trust errors stay recorded.
+    // failed 44 times out of 46): its pinned key recognises it, and its trust errors stay recorded,
+    // apart from the refusals: NET-02 must not call this certificate "not accepted" (9 Dec).
     // The same holds for the reports read after the status.
     statusLine = "200 OK";
     body = QJsonDocument(status).toJson();
     result = ask({unknown}, MinerIdentity{{}, "0014aa"}).at(0).toObject();
-    CHECK(!result.value("certificate_errors").toArray().isEmpty());
+    CHECK(!result.value("certificate_pinned_trust_errors").toArray().isEmpty());
+    CHECK(!result.contains("certificate_errors"));
+    CHECK(detail::Reader::nodeTrouble(result).cause != detail::Reader::Cause::Certificate);
     CHECK(result.value("ok").toBool() && result.value("identity_matches").toBool() && !result.contains("identity"));
     CHECK(result.contains("own_reports") && !result.contains("own_reports_error"));
     CHECK(asked == (QStringList{"GET /v1/status HTTP/1.1", "POST /v1/work-view HTTP/1.1"}));
