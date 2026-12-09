@@ -683,6 +683,8 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
  const double rate=frame_.value("eta_rate").toDouble();const auto eta=active&&rate>0&&std::isfinite(rate)&&total>0?std::optional<double>(std::max(0.,total-done)/rate):std::nullopt;
  const auto line=miningStatusLine(frame_,canvas_?canvas_->property("pgn_local_runtime_stage").toString():QString{},
                                   canvas_?canvas_->property("pgn_local_runtime_status").toString():QString{});
+ if(!frame_.contains("bits")&&!audit&&miningNoLocalGpu(line))
+  title.replace(QStringLiteral("Network work · awaiting assignment"),QStringLiteral("This computer does not mine · no NVIDIA GPU"));
  const bool attention=line.problem;
  const auto auditCompletion=auditCompletionStatus(frame_);
  const QString status=!line.text.isEmpty()?line.text:

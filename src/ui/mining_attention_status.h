@@ -152,6 +152,13 @@ struct MiningStatusLine {
  bool stopped{false};
 };
 
+// No NVIDIA GPU here: this computer runs a Full Node but cannot mine. Said plainly instead of
+// 'awaiting assignment', which read as a broken miner (Alex, 9 Dec 2026: the GPU mines on another PC).
+inline bool miningNoLocalGpu(const MiningStatusLine& line)
+{
+ return line.text==QLatin1String("NVIDIA driver not found")||line.text==QLatin1String("No compatible NVIDIA GPU");
+}
+
 // An empty line means an ordinary state, which keeps its ordinary short caption.
 inline MiningStatusLine miningStatusLine(const QJsonObject& frame,const QString& stage,const QString& startup)
 {

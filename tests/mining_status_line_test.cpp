@@ -196,6 +196,10 @@ int main(int argc, char** argv)
         check(miningLinkProblem("WIZZ", item.error) == item.line, QString("%1 -> %2").arg(item.error, miningLinkProblem("WIZZ", item.error)));
     const QString unknown = miningProblem(QString("A very long explanation that no rule knows. ").repeated(20));
     check(unknown.size() <= 72 && unknown.endsWith(QChar(0x2026)), "An unknown reason does not fit on one line");
+    // No NVIDIA GPU here: the rail says this computer does not mine; a driver that does not answer is not that case.
+    const auto noGpu = [](const char* startup) { return miningNoLocalGpu(miningStatusLine(QJsonObject{{"phase", "Paused"}}, "gpu_unavailable", startup)); };
+    check(noGpu("NVIDIA driver utility not found") && noGpu("No compatible NVIDIA GPU"), "No NVIDIA GPU: this computer does not mine");
+    check(!noGpu("NVIDIA hardware query failed") && !noGpu("Installed local runtime returned an invalid response"), "A GPU that fails is not 'no GPU'");
     std::cout << (failed ? "FAILED mining status line" : "PASS mining status line") << " · " << std::size(cases) << " states" << std::endl;
     return failed ? 1 : 0;
 }
