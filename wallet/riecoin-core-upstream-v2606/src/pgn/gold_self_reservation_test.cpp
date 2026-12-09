@@ -246,7 +246,7 @@ static uint64_t MineAlone(uint64_t goal, Listed listed)
     return closed.size();
 }
 
-static void Frontier()
+static void FrontierRule()
 {
     const uint32_t reach = 8;
     const GoldSelfFrontier none{};
@@ -594,7 +594,7 @@ int main()
         SelfReservation();
         Window();
         CountedWindow();
-        Frontier();
+        FrontierRule();
         OpenAudits();
         DrawRules();
         LeaseWire();

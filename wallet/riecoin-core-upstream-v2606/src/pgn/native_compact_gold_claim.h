@@ -173,9 +173,10 @@ inline std::optional<uint64_t> GoldSelfClosedCountAt(const CCoinsView& view, con
 }
 
 // Frontier rule: the closed count and the highest closed range of the branch at `parent`. Every Gold
-// block of such a chain records them (candidate_block_science.cpp); a block without Gold records
-// nothing and the walk passes it. Such blocks exist only before the first Gold, and the walk ends at
-// the first fact it meets. No value: the block index or a fact of the branch is broken.
+// block of such a chain records them (candidate_block_science.cpp), so the walk ends at `parent` itself
+// or at the genesis (nothing closed yet). The Gold Testnet accepts only Gold blocks after its genesis
+// (NativeGoldOnlyGenesisMarker); a block without Gold, where a chain allows one, records nothing and the
+// walk passes it. No value: the block index or a fact of the branch is broken.
 inline std::optional<GoldSelfFrontier> GoldSelfFrontierAt(const CCoinsView& view, const uint256& chain,
     const CBlockIndex& parent)
 {
