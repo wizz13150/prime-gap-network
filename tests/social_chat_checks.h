@@ -74,10 +74,10 @@ inline void run(const QString& path){
     expect(body()->toPlainText()=="Edited while pending","A confirmation erased what was being written");
     view->refresh();view->refresh();
     send()->click();const auto refused=pending.last();body()->setPlainText("Next thought");complete(refused,SendOutcome::Rejected,{},"Too long");
-    if(list()->count()!=1||shown(0).delivery!=Delivery::Failed||!shown(0).deliveryNote.contains("Too long")||shown(0).body!="Edited while pending"||body()->toPlainText()!="Next thought"){
+    if(list()->count()!=1||shown(0).delivery!=Delivery::Failed||!shown(0).deliveryNote.contains("Too long")||shown(0).body!=refused.request.bbcode||body()->toPlainText()!="Next thought"){
         std::fprintf(stderr,"refusal state: rows=%d box=[%s]\n",list()->count(),qPrintable(body()->toPlainText()));
         for(int i=0;i<list()->count();++i){const auto r=shown(i);std::fprintf(stderr,"  row %d delivery=%d own=%d body=[%s] note=[%s]\n",i,int(r.delivery),int(r.own),qPrintable(r.body),qPrintable(r.deliveryNote));}}
-    expect(body()->toPlainText()=="Next thought"&&list()->count()==1&&shown(0).delivery==Delivery::Failed&&shown(0).deliveryNote.contains("Too long")&&shown(0).body=="Edited while pending",
+    expect(body()->toPlainText()=="Next thought"&&list()->count()==1&&shown(0).delivery==Delivery::Failed&&shown(0).deliveryNote.contains("Too long")&&shown(0).body==refused.request.bbcode&&refused.request.bbcode.contains("Edited while pending"),
            "A refusal must mark its own message and leave the box alone");
     body()->setPlainText("Scoped source");send()->click();const auto stale=pending.last();view->setIdentity(b);body()->setPlainText("Other identity source");
     complete(stale,SendOutcome::Accepted,"stale-identity");expect(body()->toPlainText()=="Other identity source"&&list()->count()==0,"Old identity send modified the current identity");
