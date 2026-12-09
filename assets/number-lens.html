@@ -844,12 +844,21 @@ show(location.hash.slice(1));
     if (live.pending.pages !== pages) return false;
     live.pending.got.set(page, packet);
     if (live.pending.got.size === pages) {
-      try { accept(live.pending); }
+      try { accept(live.pending); live.generation = live.pending.generation; }
       catch (error) { live.status = "unavailable"; live.error = error.message; }
       live.pending = null;
       live.loading = false;
       changed();
     }
+    return true;
+  };
+
+  // Null models computed by Horizon (src/science/order_nulls_json.h): the page only checks and draws them.
+  lensChannels.nulls = packet => {
+    if (packet.view !== "two-orders" || packet.status !== "ready" || !Number.isInteger(packet.generation) ||
+        !packet.by || typeof packet.by !== "object") return false;
+    live.nulls = {generation: packet.generation, model: typeof packet.model === "string" ? packet.model.slice(0, 80) : "Shuffle", by: packet.by};
+    window.pgnLiveViews?.();
     return true;
   };
 
@@ -1093,9 +1102,37 @@ show(location.hash.slice(1));
       '<text class="axis strong" x="40" y="36">Number line · lowest start on the left</text><path d="M40 56H940" stroke="#6c8e8d"/>' +
       '<path d="' + path + '" stroke="#69efc5" stroke-opacity="' + (n > 2000 ? 0.12 : n > 300 ? 0.3 : 0.6) + '" fill="none"/>' +
       '<path d="M40 244H940" stroke="#6c8e8d"/><text class="axis strong" x="40" y="272">Chain · ' + (by === "settled" ? "audit settlement" : "registration") + ' block, earliest on the left</text></svg>';
-    return tokens([[fmt.format(n), "Reports drawn"], [rho.toFixed(3), "Rank correlation (Spearman)"]]) +
+    // Against chance: the same blocks dealt to the reports at random, measured the same way.
+    const num = v => typeof v === "number" && Number.isFinite(v) ? v : null;
+    const chance = live.nulls && live.nulls.generation === live.generation ? live.nulls.by?.[by] : null;
+    const zones = ["ordinary", "worth a look", "rare", "check twice"];
+    const sig = chance && chance.reports === n && zones.includes(chance.zone) ? num(chance.sigmas) : null;
+    const low = num(chance?.low), high = num(chance?.high), worlds = Number.isInteger(chance?.worlds) ? chance.worlds : 0;
+    let verdict = "", ruler = "", chanceTokens = [];
+    if (sig !== null && low !== null && high !== null) {
+      const shown = (sig > 0 ? "+" : sig < 0 ? "−" : "") + Math.abs(sig).toFixed(1) + " σ";
+      const floor = chance.at_floor === true ? "at least " : "";
+      chanceTokens = [[floor + shown, "Against chance · " + chance.zone], [low.toFixed(3) + " to " + high.toFixed(3), "95% of random worlds"]];
+      const sense = sig > 0 ? "Reports were revealed closer to number-line order than chance would give." :
+        sig < 0 ? "Reports were revealed further from number-line order than chance would give." : "The chain order looks like chance.";
+      verdict = '<p class="live">' + esc(floor + shown + " · " + chance.zone + ". " + (chance.zone === "ordinary" ? "Within what chance gives: the two orders may well be unrelated." : sense)) + '</p>' +
+        (chance.at_floor === true ? note("No random world out of " + fmt.format(worlds) + " came this far: the true distance from chance may be larger. More worlds would be needed to say more.") : "");
+      const rx = v => 40 + (Math.max(-1, Math.min(1, v)) + 1) / 2 * 900;
+      ruler = '<svg viewBox="0 0 980 74" role="img" aria-label="Observed correlation against the band of random worlds">' +
+        '<rect width="980" height="74" rx="6" fill="#081b20"/><path d="M40 40H940" stroke="#6c8e8d"/>' +
+        '<rect x="' + rx(low).toFixed(2) + '" y="28" width="' + Math.max(1.5, rx(high) - rx(low)).toFixed(2) + '" height="24" fill="#5aa9e6" fill-opacity="0.35" stroke="#5aa9e6" stroke-dasharray="3 2"/>' +
+        '<path d="M' + rx(rho).toFixed(2) + ' 20V60" stroke="#f5c542" stroke-width="2.5"/>' +
+        '<text class="axis" x="40" y="68">−1 · reverse order</text><text class="axis" x="490" y="68" text-anchor="middle">0 · unrelated</text>' +
+        '<text class="axis" x="940" y="68" text-anchor="end">1 · same order</text>' +
+        '<text class="axis strong" x="40" y="16">Gold line: this chain · blue band: 95% of ' + fmt.format(worlds) + ' random worlds</text></svg>';
+    }
+    const chanceNote = sig !== null ? note("Chance here: " + esc(live.nulls.model) + ". The same blocks are dealt to the reports at random, " + fmt.format(worlds) +
+      " times with a fixed seed, and measured the same way. Sigma ruler: under 2 ordinary · 2 to 3 worth a look · 3 to 5 rare · 5 and more check twice (look for a mistake first).") :
+      window.chrome?.webview ? note("Comparing with chance: Horizon is measuring random worlds.") : "";
+    return tokens([[fmt.format(n), "Reports drawn"], [rho.toFixed(3), "Rank correlation (Spearman)"], ...chanceTokens]) + verdict +
       '<div class="plate"><div class="viz-scroll">' + svg + '</div></div>' +
-      note("A correlation near 1 means reports were revealed in number-line order; near 0 means the two orders are unrelated. Ties in block height keep number-line order.") + footer();
+      (ruler ? '<div class="plate"><div class="viz-scroll">' + ruler + '</div></div>' : "") +
+      note("A correlation near 1 means reports were revealed in number-line order; near 0 means the two orders are unrelated. Ties in block height keep number-line order.") + chanceNote + footer();
   }
 
   // Retained-list ceiling: not measurable on this chain, and said so.

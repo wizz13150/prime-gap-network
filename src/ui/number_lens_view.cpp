@@ -3,6 +3,7 @@
 #include <QWidget>
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
 #include "science/gap_extremes_json.h"
+#include "science/order_nulls_json.h"
 #include "science/own_reports.h"
 #include "ui/number_lens_bridge.h"
 #include "wallet/disclosed_reports.h"
@@ -76,6 +77,18 @@ protected:
         extra.insert("status", status);
         if (!error.isEmpty()) extra.insert("error", error.left(300));
         present(extra);
+    }
+
+    // Numerical and chain order against chance: 999 worlds with the same blocks in a random order.
+    void analyseOrderNulls(QJsonObject snapshot, int generation) {
+        auto* watcher = new QFutureWatcher<QJsonObject>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation] {
+            if (generation == generation_) present(watcher->result());
+            watcher->deleteLater();
+        });
+        watcher->setFuture(QtConcurrent::run([snapshot = std::move(snapshot), generation] {
+            return science::orderNullPacket(snapshot, generation);
+        }));
     }
 
     void analyseExtremes(const QString& source, science::ExtremeInput input) {
@@ -182,6 +195,7 @@ protected:
             owner->snapshot_ = snapshot;
             const int generation = ++owner->generation_;
             for (const auto& packet : wallet::disclosurePackets(snapshot, generation)) owner->present(packet);
+            owner->analyseOrderNulls(snapshot, generation);
             if (std::exchange(owner->chainWaiting_, false)) owner->readChainExtremes();
         });
     }
