@@ -90,7 +90,7 @@ public:
     void replyToMessage(const QString& id);
     // Opens a web address once the reader agreed. Tests replace it; the default is the system browser.
     std::function<void(const QUrl&)> openLink;
-    // Messages waiting in channels other than the one being read.
+    // Messages waiting: every channel, except the one on screen at its latest message.
     int unreadTotal()const;
     std::function<void(int)> unreadTotalChanged;
 private:

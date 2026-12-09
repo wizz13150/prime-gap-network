@@ -1151,7 +1151,7 @@ void SocialView::renderChannels(const social::Snapshot& data){
     for(int row=0;row<channelData_.size();++row){const auto& channel=channelData_[row];auto* item=channels_->item(row);
         // A channel seen for the first time starts read: only what comes after counts.
         if(!drafts_.readMarks.contains(channel.id))markRead(channel.id,now);
-        const bool current=channel.id==data.channel;const int unread=current&&reading?0:channel.unread;if(!current)total+=unread;
+        const bool current=channel.id==data.channel;const int unread=current&&reading?0:channel.unread;total+=unread;
         const QString text="#  "+channel.name;if(item->text()!=text)item->setText(text);
         if(item->data(ChannelNameRole).toString()!=channel.name)item->setData(ChannelNameRole,channel.name);
         if(item->data(ChannelUnreadRole).toInt()!=unread)item->setData(ChannelUnreadRole,unread);
