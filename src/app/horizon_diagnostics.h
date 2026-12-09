@@ -2,6 +2,7 @@
 
 #include "app/horizon_light_configuration.h"
 #include "diagnostics/checks.h"
+#include "diagnostics/system_inventory.h"
 #include "diagnostics/discord_report.h"
 #include "ui/diagnostic_doctor_view.h"
 #include "diagnostics/timeline.h"
