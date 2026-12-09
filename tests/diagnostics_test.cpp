@@ -6,6 +6,7 @@
 #include "diagnostics/redaction.h"
 #include "diagnostics/report.h"
 #include "diagnostics/summary.h"
+#include "diagnostics/checks.h"
 #include "diagnostics/system_inventory.h"
 #include "diagnostics/zip_archive.h"
 
@@ -1087,6 +1088,161 @@ void completeReport()
     CHECK(files.value("README.txt").contains("WHAT IS NEVER INSIDE"));
 }
 
+// The checks of the Diagnostic tab (study of 9 Dec 2026, step 1): one data set per failure on Alex's list.
+Check checkOf(const QList<Check>& list, const QString& id)
+{
+    for (const auto& c : list)
+        if (c.id == id) return c;
+    return {};
+}
+
+int problems(const QList<Check>& list) { return countChecks(list).problem; }
+
+QJsonObject computing(QJsonObject report)
+{
+    auto sample = report.value("sample").toObject();
+    setTicket(sample, "Searching", "search", "301");
+    setGpuLoad(sample, 99);
+    report["sample"] = sample;
+    return report;
+}
+
+QJsonObject fullNode(QJsonObject report, const QJsonObject& network)
+{
+    report["role"] = "Full Node";
+    auto sample = report.value("sample").toObject();
+    auto net = sample.value("network").toObject();
+    for (auto item = network.begin(); item != network.end(); ++item) net.insert(item.key(), item.value());
+    sample["network"] = net;
+    report["sample"] = sample;
+    return report;
+}
+
+QJsonObject withControl(QJsonObject report, const QString& stage, const QString& detail)
+{
+    auto sample = report.value("sample").toObject();
+    auto control = sample.value("mining_control").toObject();
+    control["stage"] = stage;
+    control["detail"] = detail;
+    sample["mining_control"] = control;
+    report["sample"] = sample;
+    return report;
+}
+
+void checks()
+{
+    // Never green without a measurement.
+    const auto empty = runChecks({}, {});
+    CHECK(!empty.isEmpty() && countChecks(empty).ok == 0 && countChecks(empty).problem == 0);
+    for (const auto& c : empty) CHECK(c.action.isEmpty() && (c.state != CheckState::NotMeasured || c.measuredAt == 0));
+
+    // The tester's case: a Light Miner, ON, its GPU idle, nodes not tested.
+    auto list = runChecks(testerReport(), {});
+    CHECK(checkOf(list, "ENG-03").state == CheckState::Problem && checkOf(list, "ENG-03").evidence.contains("Mining is ON but the GPU is idle (0 %)"));
+    CHECK(checkOf(list, "ENG-03").evidence.contains("nodes were not tested"));
+    CHECK(checkOf(list, "NET-01").state == CheckState::NotMeasured && checkOf(list, "CHN-01").state == CheckState::NotApplicable);
+    CHECK(checkOf(list, "UPD-01").state == CheckState::Ok && checkOf(list, "UPD-01").evidence.contains("ui 1.0.40"));
+    CHECK(problems(list) == 1);
+    for (const auto& c : list) CHECK(c.state != CheckState::NotMeasured || c.action.isEmpty());
+
+    // PGN Core stopped: one red line, the rest waits for it.
+    auto report = fullNode(testerReport(), {{"core_state", "stopped"}, {"peers", 0}});
+    list = runChecks(report, {});
+    CHECK(problems(list) == 1 && checkOf(list, "CHN-01").state == CheckState::Problem && checkOf(list, "CHN-01").action == "start_core");
+    CHECK(checkOf(list, "NET-03").state == CheckState::Waiting && checkOf(list, "NET-03").dependsOn == "CHN-01");
+    CHECK(checkOf(list, "ENG-03").state == CheckState::Waiting && checkOf(list, "ENG-03").dependsOn == "CHN-01");
+    CHECK(checkOf(list, "NET-03").action.isEmpty());
+
+    // The wrong chain (finding G): not called a silent Core any more, here or in SUMMARY.txt.
+    report = computing(fullNode(testerReport(), {{"core_state", "rejected"}, {"peers", 4}, {"synchronizing", false}}));
+    list = runChecks(report, {});
+    CHECK(checkOf(list, "CHN-02").state == CheckState::Problem && checkOf(list, "CHN-02").evidence.contains("another chain"));
+    CHECK(checkOf(list, "CHN-01").state == CheckState::Ok && checkOf(list, "CHN-03").dependsOn == "CHN-02" && problems(list) == 1);
+    CHECK(findings(report, {}).problems.join('\n').contains("follows another chain"));
+    CHECK(!findings(report, {}).problems.join('\n').contains("does not answer Horizon"));
+
+    // No peers.
+    list = runChecks(computing(fullNode(testerReport(), {{"core_state", "ready"}, {"peers", 0}, {"synchronizing", false}})), {});
+    CHECK(checkOf(list, "NET-03").state == CheckState::Problem && checkOf(list, "NET-03").action == "reconnect_seed" && problems(list) == 1);
+
+    // Not synchronised: waiting, not a problem.
+    list = runChecks(computing(fullNode(testerReport(), {{"core_state", "ready"}, {"peers", 8}, {"synchronizing", true}})), {});
+    CHECK(checkOf(list, "CHN-03").state == CheckState::Waiting && checkOf(list, "CHN-03").dependsOn.isEmpty() && problems(list) == 0);
+    CHECK(checkOf(list, "ENG-03").state == CheckState::Ok && checkOf(list, "ENG-03").evidence.contains("ticket 301"));
+
+    // The wallet: no mining identity.
+    list = runChecks(withControl(testerReport(), "wallet_unavailable", "No receiving address"), {});
+    CHECK(checkOf(list, "WAL-03").state == CheckState::Problem && checkOf(list, "WAL-03").action == "open_wallet" && problems(list) == 1);
+    CHECK(checkOf(list, "ENG-02").dependsOn == "WAL-03" && checkOf(list, "ENG-03").dependsOn == "WAL-03");
+
+    // The engine cannot start.
+    list = runChecks(withControl(testerReport(), "prepare_failed", "Missing module"), {});
+    CHECK(checkOf(list, "ENG-02").state == CheckState::Problem && checkOf(list, "ENG-02").evidence.contains("Mining cannot start"));
+    CHECK(checkOf(list, "ENG-03").dependsOn == "ENG-02" && problems(list) == 1);
+
+    // No graphics card.
+    report = testerReport();
+    auto sample = report.value("sample").toObject();
+    sample["hardware"] = QJsonObject{{"devices", QJsonArray{}}, {"stale", false}};
+    report["sample"] = sample;
+    list = runChecks(report, {});
+    CHECK(checkOf(list, "GPU-01").state == CheckState::Problem && checkOf(list, "GPU-01").action == "detect_gpu");
+
+    // A ticket refused with HTTP 503: the network's side, nothing to change here; the idle GPU waits for it.
+    report = testerReport();
+    report["nodes"] = QJsonArray{node("a.example")};
+    report["miner"] = QJsonObject{{"last_failure", QJsonObject{{"type", "WorkNotAssigned"}, {"recorded", "2026-12-06T15:17:00Z"},
+                                                                {"node_request", QJsonObject{{"node", "a.example"}, {"http_status", 503}, {"request", "work"}}}}}};
+    list = runChecks(report, {});
+    CHECK(checkOf(list, "TIX-01").state == CheckState::Problem && checkOf(list, "TIX-01").cause == "the network");
+    CHECK(checkOf(list, "TIX-01").evidence.contains("HTTP 503") && checkOf(list, "TIX-01").evidence.contains("nothing to change"));
+    CHECK(checkOf(list, "ENG-03").state == CheckState::Waiting && checkOf(list, "ENG-03").dependsOn == "TIX-01" && problems(list) == 1);
+    // The same refusal with HTTP 403: the version.
+    auto refusal = report.value("miner").toObject();
+    auto failure = refusal.value("last_failure").toObject();
+    failure["node_request"] = QJsonObject{{"node", "a.example"}, {"http_status", 403}, {"request", "work"}};
+    refusal["last_failure"] = failure;
+    report["miner"] = refusal;
+    list = runChecks(report, {});
+    CHECK(checkOf(list, "TIX-01").cause == "the version" && checkOf(list, "TIX-01").action == "check_updates");
+
+    // An update left a component unidentified.
+    report = computing(testerReport());
+    sample = report.value("sample").toObject();
+    auto software = sample.value("software").toObject();
+    auto components = software.value("components").toArray();
+    auto cpu = components[3].toObject();
+    cpu["state"] = "unidentified";
+    components[3] = cpu;
+    software["components"] = components;
+    sample["software"] = software;
+    report["sample"] = sample;
+    list = runChecks(report, {});
+    CHECK(checkOf(list, "UPD-01").state == CheckState::Watch && checkOf(list, "UPD-01").evidence.contains("cpu"));
+
+    // The clock, against the nodes.
+    report = computing(testerReport());
+    report["nodes"] = QJsonArray{node("a.example", {{"node_clock_ahead_s", 200}}), node("b.example", {{"node_clock_ahead_s", 210}})};
+    list = runChecks(report, {});
+    CHECK(checkOf(list, "SYS-01").state == CheckState::Problem && checkOf(list, "SYS-01").action == "open_date_time");
+    report["nodes"] = QJsonArray{node("a.example", {{"node_clock_ahead_s", 20}}), node("b.example", {{"node_clock_ahead_s", 20}})};
+    CHECK(checkOf(runChecks(report, {}), "SYS-01").state == CheckState::Watch);
+    CHECK(checkOf(runChecks(report, {}), "NET-05").state == CheckState::Ok && checkOf(runChecks(report, {}), "TIX-01").state == CheckState::Ok);
+
+    // A full disk.
+    report = computing(testerReport());
+    report["disks"] = QJsonArray{QJsonObject{{"free_gb", 0.4}}, QJsonObject{{"free_gb", 120.0}}};
+    list = runChecks(report, {});
+    CHECK(checkOf(list, "SYS-02").state == CheckState::Problem && checkOf(list, "SYS-02").evidence.contains("0.4 GB"));
+    CHECK(checkOf(list, "SYS-02").action == "analyze_storage" && problems(list) == 1);
+
+    // Every check carries its id, group and title; a wait names what it waits for, except a Core still starting.
+    for (const auto& c : runChecks(fullNode(testerReport(), {{"core_state", "stopped"}}), {})) {
+        CHECK(!c.id.isEmpty() && !c.title.isEmpty() && !QString(checkGroupName(c.group)).isEmpty());
+        CHECK(c.state != CheckState::Waiting || !c.dependsOn.isEmpty());
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -1110,6 +1266,7 @@ int main(int argc, char** argv)
     clocks();
     observing();
     summaries();
+    checks();
     archives();
     minerFolder();
     nodeTests();

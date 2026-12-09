@@ -534,6 +534,7 @@ add_library(pgn-diagnostics STATIC
     src/diagnostics/miner_inventory.cpp
     src/diagnostics/system_inventory.cpp
     src/diagnostics/summary.cpp
+    src/diagnostics/checks.cpp
     src/diagnostics/zip_archive.cpp
     src/diagnostics/report.cpp)
 target_include_directories(pgn-diagnostics PUBLIC src)
