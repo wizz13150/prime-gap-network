@@ -70,6 +70,8 @@
 #include "ui/mining_control_binding.h"
 #include "ui/mining_process_diagnostics.h"
 #include "ui/diagnostic_doctor_view.h"
+#include <QDesktopServices>
+#include <QUrl>
 #include "ui/startup_window.h"
 #include <QSplitter>
 #include <QProcess>
@@ -1527,6 +1529,15 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   auto* diagnosticsSections=new QTabWidget(diagnosticsPage);diagnosticsSections->setObjectName("pgn-diagnostics-sections");
   auto* doctor=pgn::ui::createDiagnosticDoctorView();diagnosticsSections->addTab(doctor,"Health");diagnosticsSections->addTab(diagnostics,"Advanced tools");
   {auto* box=new QVBoxLayout(diagnosticsPage);box->setContentsMargins(0,0,0,0);box->addWidget(diagnosticsSections);}
+  // Step 6: only safe actions, each an existing path of Horizon; a button shows only on a measured problem.
+  {QMap<QString,std::function<void()>> doctorActions{
+    {"open_wallet",[major,walletButton,toolsButton]{major->setCurrentIndex(1);walletButton->setChecked(true);toolsButton->show();}},
+    {"analyze_storage",[diagnosticsSections,diagnostics]{diagnosticsSections->setCurrentWidget(diagnostics);if(auto* inspect=diagnostics->findChild<QPushButton*>("pgn-diagnostics-storage-inspect");inspect&&inspect->isEnabled())inspect->click();}},
+    {"open_danger_zone",[diagnosticsSections,diagnostics]{diagnosticsSections->setCurrentWidget(diagnostics);if(auto* reset=diagnostics->findChild<QWidget*>("pgn-diagnostics-reset-horizon"))reset->setFocus();}}};
+#ifdef Q_OS_WIN
+   doctorActions.insert("open_date_time",[]{QDesktopServices::openUrl(QUrl("ms-settings:dateandtime"));});
+#endif
+   pgn::ui::setDiagnosticDoctorActions(doctor,doctorActions);}
   {pgn::app::HorizonDiagnosticsSources sources{&window,canvas,inspectWallet,diagnostics,diagnosticSample,root,lightState,installedGenesis,useLocalCore,lightEnvironment};sources.doctor=doctor;flightRecorder.attach(std::move(sources));}
   pgn::ui::setDiagnosticContextProvider(diagnostics,[&startupHistory,&window,inspectWallet,updateState,updateSelection,lightState,goldOnlyTestnet,root]{
    const auto linkHistory=[inspectWallet](const char* property){
