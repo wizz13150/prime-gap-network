@@ -32,7 +32,7 @@ inline constexpr uint32_t GoldAuditBootstrapAuthors{8};
 // also lets the miner answer its own Gold and one author give both answers, as every chain before allowed: a
 // miner alone, or two miners, are audited again. The strict rule (two distinct non-miners) applies once the
 // recent work holds GoldAuditBootstrapAuthors distinct authors. Blocks below this height keep the 8 Dec rule.
-inline constexpr int32_t GoldAuditSoloFromHeight{200};
+inline constexpr int32_t GoldAuditSoloFromHeight{100};  // chain 1042aed3 at 63 on 9 Dec 12:00, ~3.6 blocks/h: ~22:00
 
 struct GoldAuditDrawRules {
     int32_t work_blocks{0};       // Gold claims read before the claim block.
