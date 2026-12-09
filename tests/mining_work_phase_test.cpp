@@ -35,9 +35,9 @@ int main(int argc,char** argv){
  // recovery. Its unelided reason must stay reachable, then clear on fresh work.
  const auto reason=QString("storage WAL budget <4096>\nCause: busy reader ")+QString(420,QChar('x'));
  frame.insert("phase","Needs attention");frame.insert("positions",frame.value("positions_total"));frame.insert("message",reason);view=render(frame);
- require(view.value("status").toString().contains("storage unavailable")&&!view.value("status").toString().contains("100%")&&view.value("remaining").toString().isEmpty(),"A failed completed computation showed success or a completion ETA");
+ require(view.value("status").toString().contains("Local results storage is full")&&!view.value("status").toString().contains("100%")&&view.value("remaining").toString().isEmpty(),"A failed completed computation showed success or a completion ETA");
  require(rail.toolTip().contains("&lt;4096&gt;")&&rail.toolTip().contains(QString(420,QChar('x')))&&!rail.toolTip().contains("<4096>"),"Full cause was lost or interpreted as markup");
- require(rail.accessibleDescription().contains("storage unavailable"),"Accessible failure explanation missing");
+ require(rail.accessibleDescription().contains("Local results storage is full"),"Accessible failure explanation missing");
  frame.insert("phase","Searching");frame.insert("positions","1000000000000");view=render(frame);
  require(rail.toolTip().isEmpty()&&rail.accessibleDescription().isEmpty()&&view.value("phase")=="Searching", "Historical failure leaked into recovered current work");
  std::cout<<"PASS: real-widget phases, truthful failure text/full cause/accessibility, recovery clears stale explanation\n";
