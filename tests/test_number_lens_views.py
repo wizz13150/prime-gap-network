@@ -81,7 +81,7 @@ class NumberLensViews(unittest.TestCase):
         families = {key for key, _ in self.catalogue["families"]}
         views = self.catalogue["views"]
         for key in self.routes:
-            if key == "tools":
+            if key in ("start", "tools"):  # the two pages that lead to the views
                 continue
             with self.subTest(view=key):
                 self.assertIn(key, views, "this view is missing from the All tools catalogue")
@@ -92,6 +92,21 @@ class NumberLensViews(unittest.TestCase):
         for family in families:
             with self.subTest(family=family):
                 self.assertTrue(any(entry[0] == family for entry in views.values()), "a family without views")
+
+    def test_every_question_is_a_path_through_existing_views(self):
+        questions = self.catalogue["questions"]
+        self.assertEqual(len(questions), 8)
+        for text, keys in questions:
+            with self.subTest(question=text):
+                self.assertTrue(text.endswith("?"))
+                self.assertTrue(2 <= len(keys) <= 3 and len(set(keys)) == len(keys))
+                for key in keys:
+                    self.assertIn(key, self.routes, "a question leads to a view that does not exist")
+
+    def test_start_here_is_the_default_and_barcode_still_works(self):
+        self.assertIn('routes.get(key) || routes.get("start")', self.markup)
+        self.assertIn("barcode", self.routes)
+        self.assertIn('id="native-start"', self.markup)
 
     def test_views_compared_with_chance_are_the_live_ones(self):
         compared = {key for key, entry in self.catalogue["views"].items() if len(entry) > 2 and entry[2]}

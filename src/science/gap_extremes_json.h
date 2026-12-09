@@ -17,6 +17,8 @@
 #include "science/published_gaps.h"
 
 #include <QJsonArray>
+
+#include <algorithm>
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
@@ -238,6 +240,7 @@ inline QJsonObject extremesPacket(const QString& source, const ExtremeInput& inp
     if (source == "own") packet.insert("label", OwnReportLabel);
     const auto idx = thin(a.maxima.size(), ExtremesMaxPlotPoints);
     packet.insert("thinned", idx.size() < a.maxima.size());
+    if (!a.maxima.empty()) packet.insert("largest_gap", *std::max_element(a.maxima.begin(), a.maxima.end()));
     packet.insert("maxima", pick(a.maxima, idx));
     packet.insert("reduced", pick(a.reduced, idx, 1e-4));
     packet.insert("cramer", QJsonObject{{"location", number(a.cramer.location)}, {"scale", number(a.cramer.scale)}});

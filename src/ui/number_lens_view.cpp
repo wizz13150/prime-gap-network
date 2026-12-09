@@ -71,6 +71,7 @@ protected:
         else if (event == "corpus-delete") deleteCorpus();
         else if (event == "corpus-folder" && corpusAvailable()) QDesktopServices::openUrl(QUrl::fromLocalFile(sources_.corpusFolder));
         else if (event == "refresh-extremes") refreshExtremes(message.value("force").toBool());
+        else if (event == "refresh-own") readOwnExtremes();  // Start here: only the reports of this computer
     }
 
     // Extremes per ticket: read both sources, analyse each on a worker thread.
