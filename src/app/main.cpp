@@ -30,6 +30,7 @@
 #include "app/horizon_migration.h"
 #include "app/horizon_child_job.h"
 #include "app/horizon_reset_request.h"
+#include "app/windows_firewall_peer_rule.h"
 #include <QDialogButtonBox>
 #include <QFrame>
 #include <algorithm>
@@ -1553,6 +1554,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     {"open_danger_zone",[diagnosticsSections,diagnostics]{diagnosticsSections->setCurrentWidget(diagnostics);if(auto* reset=diagnostics->findChild<QWidget*>("pgn-diagnostics-reset-horizon"))reset->setFocus();}}};
 #ifdef Q_OS_WIN
    doctorActions.insert("open_date_time",[]{QDesktopServices::openUrl(QUrl("ms-settings:dateandtime"));});
+   if(useLocalCore)doctorActions.insert("allow_peer_port",[]{pgn::app::requestPeerPortFirewallRule(31569);});
 #endif
    pgn::ui::setDiagnosticDoctorActions(doctor,doctorActions);}
   {pgn::app::HorizonDiagnosticsSources sources{&window,canvas,inspectWallet,diagnostics,diagnosticSample,root,lightState,installedGenesis,useLocalCore,lightEnvironment};sources.doctor=doctor;sources.timeline=timelinePage;flightRecorder.attach(std::move(sources));}

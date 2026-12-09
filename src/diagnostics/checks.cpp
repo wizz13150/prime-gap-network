@@ -282,11 +282,16 @@ private:
             add("NET-04", Group::Network, "Listening port 31569", State::Ok,
                 QStringLiteral("%1 incoming connection(s): other computers reach this one on port 31569.").arg(in));
         } else {
-            // Never a problem: outgoing connections are enough to mine. And a closed port cannot be proven from here.
+            // Not a problem for this computer: outgoing connections are enough to mine. But a node nobody can
+            // reach does not help others join: all nodes are equal only if they are reachable (task 81, 9 Dec).
+            // A closed port cannot be proven from here. On Windows, the button adds one firewall rule for the
+            // port, valid across updates, through Windows' own elevation prompt.
             add("NET-04", Group::Network, "Listening port 31569", State::Watch,
-                QStringLiteral("No incoming connection among %1 peer(s): the port may be closed by the router or the firewall. "
-                               "Outgoing connections are enough to mine.").arg(core.value("peers").toInt()),
-                here);
+                QStringLiteral("No incoming connection among %1 peer(s): other nodes cannot reach this one, so it does not "
+                               "help new nodes join. The port may be closed by the Windows Firewall (each update asks again) "
+                               "or by the router (it must allow port 31569, or UPnP / NAT-PMP). Mining still works.")
+                    .arg(core.value("peers").toInt()),
+                here, "allow_peer_port");
         }
         after("NET-04", {"CHN-01"});
 

@@ -34,7 +34,8 @@ inline QString doctorActionLabel(const QString& action)
         {"open_date_time", "Open date and time settings"}, {"analyze_storage", "Analyze storage"},
         {"open_wallet", "Open the Wallet tab"}, {"check_updates", "Check for updates now"},
         {"restart_engine", "Restart the mining engine"}, {"detect_gpu", "Detect the GPU again"},
-        {"open_versions", "Open the versions window"}, {"open_danger_zone", "Open the danger zone"}};
+        {"open_versions", "Open the versions window"}, {"open_danger_zone", "Open the danger zone"},
+        {"allow_peer_port", "Let other nodes reach this one (Windows Firewall)"}};
     return labels.value(action, action);
 }
 

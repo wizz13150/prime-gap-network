@@ -1440,7 +1440,7 @@ int main(int argc, char** argv)
         CHECK(checkOf(list, "NET-04").state == CheckState::Ok && checkOf(list, "NET-04").evidence.startsWith("2 incoming connection(s)"));
         CHECK(checkOf(list, "SYS-01").evidence.contains(", 3 s for PGN Core's peers"));
         list = runChecks(withPeers(0, QJsonValue{}), {});
-        CHECK(checkOf(list, "NET-04").state == CheckState::Watch && checkOf(list, "NET-04").evidence.contains("Outgoing connections are enough"));
+        CHECK(checkOf(list, "NET-04").state == CheckState::Watch && checkOf(list, "NET-04").evidence.contains("does not help new nodes join") && checkOf(list, "NET-04").action == "allow_peer_port");
         // No PGN node measured the clock: the Core's peers did.
         auto alone = withPeers(1, 200);
         alone.remove("nodes");
