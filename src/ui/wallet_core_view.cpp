@@ -677,6 +677,26 @@ QJsonArray walletCoreRpcDiagnosticHistory(QWidget* widget){
  if(auto* view=dynamic_cast<WalletCoreView*>(widget))return view->networkRuntime()->diagnosticRpcHistory();
  return {};
 }
+QJsonObject walletCoreDiagnosticWallets(QWidget* widget){
+ auto* view=dynamic_cast<WalletCoreView*>(widget);
+ auto* manager=view&&view->networkRuntime()?view->networkRuntime()->walletManager():nullptr;
+ if(!manager)return {};
+ QJsonObject result{{"ready",manager->ready()},{"busy",manager->busy()}};
+ if(!manager->ready())return result;
+ const auto service=manager->serviceWallet();
+ int loaded=0;bool listed=false;
+ const auto wallets=manager->wallets();
+ for(const auto& row:wallets){
+  loaded+=row.toObject().value("loaded").toBool();
+  listed=listed||(!service.isEmpty()&&row.toObject().value("name").toString()==service);
+ }
+ result.insert("listed",wallets.size());
+ result.insert("loaded",loaded);
+ result.insert("service_named",!service.isEmpty());
+ if(!service.isEmpty()){result.insert("service_loaded",manager->isLoaded(service));result.insert("service_listed",listed);}
+ result.insert("folder_exists",QFileInfo(manager->walletDirectory()).isDir());
+ return result;
+}
 static void stopVerifiedWalletCore(WalletCoreView* view,std::function<void(QString)> done,const QString& timeoutMessage){
  const QPointer<pgn::wallet::CoreRuntime> core(view->networkRuntime());
  core->suspendRecoveryForMaintenance();

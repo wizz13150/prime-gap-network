@@ -359,10 +359,37 @@ private:
 
     void wallet()
     {
-        add("WAL-01", Group::Wallet, "Service wallet loaded", light ? State::NotApplicable : State::NotMeasured,
-            light ? QStringLiteral("Light Miner: the key stays in its protected file.") : notYet());
-        add("WAL-02", Group::Wallet, "Wallet folder consistent", light ? State::NotApplicable : State::NotMeasured,
-            light ? QStringLiteral("Light Miner: no wallet folder.") : notYet());
+        // Step 7a: counts and yes/no from the wallet manager, never a name or a path.
+        const auto w = report.value("wallets").toObject();
+        if (light) {
+            add("WAL-01", Group::Wallet, "Service wallet loaded", State::NotApplicable, QStringLiteral("Light Miner: the key stays in its protected file."));
+            add("WAL-02", Group::Wallet, "Wallet folder consistent", State::NotApplicable, QStringLiteral("Light Miner: no wallet folder."));
+        } else if (w.isEmpty() || !w.value("ready").toBool()) {
+            const auto why = w.isEmpty() ? notYet() : QStringLiteral("PGN Core has not listed its wallets yet.");
+            add("WAL-01", Group::Wallet, "Service wallet loaded", State::NotMeasured, why);
+            add("WAL-02", Group::Wallet, "Wallet folder consistent", State::NotMeasured, why);
+        } else {
+            const auto loaded = w.value("loaded").toInt(), listed = w.value("listed").toInt();
+            if (!w.value("service_named").toBool())
+                add("WAL-01", Group::Wallet, "Service wallet loaded", State::Problem,
+                    QStringLiteral("No service wallet is chosen; %1 wallet(s) loaded.").arg(loaded), here, "open_wallet");
+            else if (!w.value("service_loaded").toBool())
+                add("WAL-01", Group::Wallet, "Service wallet loaded", State::Problem,
+                    QStringLiteral("The service wallet is not loaded in PGN Core; %1 other wallet(s) loaded.").arg(loaded), here, "open_wallet");
+            else
+                add("WAL-01", Group::Wallet, "Service wallet loaded", State::Ok, QStringLiteral("Loaded; %1 wallet(s) loaded in all.").arg(loaded));
+            if (!w.value("folder_exists").toBool())
+                add("WAL-02", Group::Wallet, "Wallet folder consistent", State::Problem,
+                    QStringLiteral("The wallet folder PGN Core uses does not exist on this computer."), here, "open_wallet");
+            else if (w.value("service_named").toBool() && !w.value("service_listed").toBool())
+                add("WAL-02", Group::Wallet, "Wallet folder consistent", State::Watch,
+                    QStringLiteral("The service wallet is not in the wallet folder PGN Core lists (%1 wallet(s) there).").arg(listed), here, "open_wallet");
+            else
+                add("WAL-02", Group::Wallet, "Wallet folder consistent", State::Ok,
+                    QStringLiteral("The folder exists and lists %1 wallet(s), the service wallet among them.").arg(listed));
+        }
+        after("WAL-01", {"CHN-01"});
+        after("WAL-02", {"CHN-01"});
         const auto stage = r.control.value("stage").toString();
         if (stage.isEmpty())
             add("WAL-03", Group::Wallet, "Mining identity available", State::NotMeasured, "Mining did not report its identity.");
@@ -371,6 +398,8 @@ private:
                 "The mining identity is not available: " + sentence(r.control.value("detail").toString()), here, "open_wallet");
         else
             add("WAL-03", Group::Wallet, "Mining identity available", State::Ok, QStringLiteral("Mining has its identity."));
+        // A service wallet that is not loaded is the cause; the missing identity is its consequence.
+        if (!light) after("WAL-03", {"WAL-01"});
     }
 
     void engine()

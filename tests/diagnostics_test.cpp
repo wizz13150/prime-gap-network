@@ -1368,6 +1368,31 @@ int main(int argc, char** argv)
     checks();
     discordText();
     {
+        // Step 7a: the wallets in counts and yes/no; the missing identity waits for the unloaded wallet.
+        auto report = computing(fullNode(testerReport(), {{"core_state", "ready"}, {"peers", 5}, {"synchronizing", false}}));
+        CHECK(checkOf(runChecks(report, {}), "WAL-01").state == CheckState::NotMeasured);
+        report["wallets"] = QJsonObject{{"ready", true}, {"listed", 2}, {"loaded", 1}, {"service_named", true}, {"service_loaded", true},
+                                        {"service_listed", true}, {"folder_exists", true}};
+        auto list = runChecks(report, {});
+        CHECK(checkOf(list, "WAL-01").state == CheckState::Ok && checkOf(list, "WAL-02").state == CheckState::Ok);
+        CHECK(checkOf(list, "WAL-02").evidence == "The folder exists and lists 2 wallet(s), the service wallet among them.");
+        auto unloaded = withControl(report, "waiting_wallet", "no receiving address");
+        auto wallets = unloaded.value("wallets").toObject();
+        wallets["service_loaded"] = false;
+        wallets["loaded"] = 0;
+        unloaded["wallets"] = wallets;
+        list = runChecks(unloaded, {});
+        CHECK(checkOf(list, "WAL-01").state == CheckState::Problem && checkOf(list, "WAL-01").action == "open_wallet");
+        CHECK(checkOf(list, "WAL-03").state == CheckState::Waiting && checkOf(list, "WAL-03").dependsOn == "WAL-01");
+        wallets["service_loaded"] = true;
+        wallets["service_listed"] = false;
+        wallets["folder_exists"] = false;
+        report["wallets"] = wallets;
+        CHECK(checkOf(runChecks(report, {}), "WAL-02").state == CheckState::Problem);
+        report["wallets"] = QJsonObject{{"ready", false}};
+        CHECK(checkOf(runChecks(report, {}), "WAL-02").evidence == "PGN Core has not listed its wallets yet.");
+    }
+    {
         // Step 7b: the listening port and the Core's view of the clock, from the getpeerinfo PGN Core already answers.
         auto report = computing(fullNode(testerReport(), {{"core_state", "ready"}, {"peers", 5}, {"synchronizing", false}}));
         report["nodes"] = QJsonArray{node("a.example", {{"node_clock_ahead_s", 2}})};

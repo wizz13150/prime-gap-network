@@ -304,6 +304,10 @@ private:
         if (!disks_.isEmpty()) report.insert("disks", disks_);
         else if (freeBytes_ >= 0) report.insert("disks", QJsonArray{QJsonObject{{"label", "Horizon data"}, {"free_gb", double(freeBytes_ / 10000000) / 100}}});
         if (!lastMinerFailure_.isEmpty()) report.insert("miner", QJsonObject{{"last_failure", lastMinerFailure_}});
+        if (sources_.fullNode) {
+            const auto wallets = ui::walletCoreDiagnosticWallets(sources_.wallet);
+            if (!wallets.isEmpty()) report.insert("wallets", wallets);
+        }
         return diagnostics::sharedRedactor().object(report);
     }
 
