@@ -66,7 +66,7 @@ class ChainGoldClaims:
         self.call = call
         self._lock = Lock()
         self._blocks = []        # [(height, hash, claimed range or None)], heights 1.. in order
-        self._audited = set()    # requests whose audits passed: final, never read again
+        self._audited = set()    # claim blocks whose Gold audits passed: final, their draw is never read again
         self._page = (None, [])  # (head hash, rows): one Core read of the draws per head
 
     def _follow(self, head_height):
@@ -90,19 +90,16 @@ class ChainGoldClaims:
             self._follow(head["head_height"])
             rows = []
             for height, block_hash, number in reversed(self._blocks):
-                if number is None:
-                    continue
+                if number is None or block_hash in self._audited:
+                    continue  # a reorg changes the block hash, so an audited block found again is the same Gold
                 try:
                     draw = self.call("getpgngoldauditdraw", [number, head["head_hash"]])
                 except CoreRpcError:
                     continue  # the claim is not readable at this head (Core moved): the next page reads it
                 if type(draw) is not dict or draw.get("claim_block") != block_hash:
                     continue
-                request = draw.get("request_id")
                 if draw.get("audited") is True:
-                    self._audited.add(request)
-                    continue
-                if request in self._audited:
+                    self._audited.add(block_hash)
                     continue
                 rows.append(dict(height=height, block=block_hash, range=number, draw=draw))
                 if len(rows) >= MAX_CLAIM_ROWS:

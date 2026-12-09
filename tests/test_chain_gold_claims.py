@@ -26,6 +26,7 @@ class FakeCore:
         self.blocks = []      # (hash, block)
         self.audited = set()
         self.reads = 0
+        self.draws = []
 
     def add(self, number):
         request = "%064x" % (len(self.blocks) + 1000)
@@ -38,6 +39,7 @@ class FakeCore:
             self.reads += 1
             return next(block for h, block, _, _ in self.blocks if h == args[0])
         if method == "getpgngoldauditdraw":
+            self.draws.append(args[0])
             for h, _, number, request in self.blocks:
                 if number == args[0]:
                     return dict(claim_block=h, request_id=request, audited=request in self.audited)
@@ -63,6 +65,10 @@ class ChainGoldClaimsTest(unittest.TestCase):
         rows = claims.pending(dict(head_hash="b", head_height=4))
         self.assertEqual([row["range"] for row in rows], [11, 7, 5], "an audited Gold leaves the list")
         self.assertEqual(core.reads, 4, "each block is read once")
+        core.draws.clear()
+        core.add(13)
+        claims.pending(dict(head_hash="d", head_height=5))
+        self.assertEqual(sorted(core.draws), [5, 7, 11, 13], "an audited Gold's draw is not read again")
         self.assertEqual([row["range"] for row in claims.pending(dict(head_hash="b", head_height=4),
                                                                 exclude={core.blocks[0][3]})], [11, 7])
 
