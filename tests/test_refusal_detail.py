@@ -16,6 +16,7 @@ from light_work_client import WorkConnectionError  # noqa: E402
 class GatewayLogsRefusals(unittest.TestCase):
     def setUp(self):
         loopback_http._refusals_logged.clear()
+        loopback_http._refusal_window.update(start=None, written=0, held=0)
 
     def test_invalid_scope_is_logged_once_with_its_cause(self):
         def open_audit_open(payload):
@@ -49,15 +50,73 @@ class GatewayLogsRefusals(unittest.TestCase):
         self.assertEqual(loopback_http._refusals_logged, {})
 
     def test_memory_is_bounded(self):
-        for index in range(loopback_http._REFUSAL_LOG_MEMORY + 10):
-            def route(payload, index=index):
-                raise InvalidScope("reason %d" % index)
-            with self.assertLogs(level="WARNING"):
-                loopback_http.work_operation_result(route, {})
+        lines = loopback_http._REFUSAL_LOG_LINES
+        loopback_http._REFUSAL_LOG_LINES = 10 ** 6
+        try:
+            for index in range(loopback_http._REFUSAL_LOG_MEMORY + 10):
+                def route(payload, index=index):
+                    raise InvalidScope("reason %d" % index)
+                with self.assertLogs(level="WARNING"):
+                    loopback_http.work_operation_result(route, {})
+        finally:
+            loopback_http._REFUSAL_LOG_LINES = lines
+        self.assertLessEqual(len(loopback_http._refusals_logged), loopback_http._REFUSAL_LOG_MEMORY)
+
+    def test_a_neighbour_cannot_flood_the_log(self):
+        # Audit L2: a reason with variable text is a new reason each time; the log keeps 30 lines in ten minutes.
+        with self.assertLogs(level="WARNING") as logs:
+            for index in range(200):
+                def route(payload, index=index):
+                    raise InvalidScope("Core refused the opening: line one\nline %d" % index)
+                status, body = loopback_http.work_operation_result(route, {})
+                self.assertEqual(body["error"], "invalid_scope")
+        self.assertEqual(len(logs.output), loopback_http._REFUSAL_LOG_LINES)
+        self.assertTrue(all("\n" not in line for line in logs.output))
+        self.assertEqual(loopback_http._refusal_window["held"], 200 - loopback_http._REFUSAL_LOG_LINES)
+        # The next window first says how many were held back.
+        loopback_http._refusal_window["start"] -= loopback_http._REFUSAL_LOG_SECONDS
+        with self.assertLogs(level="WARNING") as logs:
+            loopback_http.work_operation_result(lambda payload: (_ for _ in ()).throw(InvalidScope("later")), {})
+        self.assertIn("170 other distinct refusals", logs.output[0])
+
+    def test_a_failing_log_never_changes_the_answer(self):
+        # Audit L1: the HTTP thread and the native work thread share the log; it must never raise.
+        class Broken(InvalidScope):
+            def __str__(self):
+                raise RuntimeError("dictionary changed size during iteration")
+
+        def route(payload):
+            raise Broken()
+        status, body = loopback_http.work_operation_result(route, {})
+        self.assertEqual((status, body["error"]), (loopback_http.HTTPStatus.BAD_REQUEST, "invalid_scope"))
+
+    def test_two_threads_refusing_together_both_get_their_answer(self):
+        import threading
+        answers = []
+
+        def worker(offset):
+            for index in range(300):
+                def route(payload, index=index):
+                    raise InvalidScope("reason %d" % (offset + index))
+                answers.append(loopback_http.work_operation_result(route, {})[1]["error"])
+        threads = [threading.Thread(target=worker, args=(n * 1000,)) for n in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(answers, ["invalid_scope"] * 1200)
         self.assertLessEqual(len(loopback_http._refusals_logged), loopback_http._REFUSAL_LOG_MEMORY)
 
 
 class MinerDetail(unittest.TestCase):
+    def test_a_file_error_leaves_its_path_out(self):
+        # Audit L3: the path carries the Windows user name.
+        error = FileNotFoundError(2, "No such file or directory", "C:/Users/someone/AppData/Local/PGN/x.json")
+        detail = error_detail(error)
+        self.assertEqual(detail["error"], "FileNotFoundError")
+        self.assertNotIn("someone", detail["text"])
+        self.assertIn("No such file", detail["text"])
+
     def test_refused_exchange_names_route_and_status(self):
         error = WorkConnectionError("Open audit refused: invalid_scope").at(("127.0.0.1", 1, None),
                                                                            "/v1/open-audit-open", 400)

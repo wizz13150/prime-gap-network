@@ -34,7 +34,12 @@ from ticket_intent import _script
 def error_detail(error):
     """What went wrong, short and free of secrets: the error kind, the route and HTTP status of a refused
     exchange, and the first words of the message (a fixed text or a server error code)."""
-    detail = {"error": type(error).__name__, "text": str(error)[:240]}
+    if isinstance(error, OSError):
+        # str() of an OSError carries the file path, and with it the Windows user name.
+        text = " ".join(part for part in (str(error.errno or ""), error.strerror or "") if part)
+    else:
+        text = str(error)
+    detail = {"error": type(error).__name__, "text": " ".join(text.split())[:240]}
     observation = getattr(error, "observation", None)
     if isinstance(observation, dict):
         detail.update({key: observation[key] for key in ("route", "http_status") if key in observation})

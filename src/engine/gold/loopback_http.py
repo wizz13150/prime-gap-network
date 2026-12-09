@@ -6,6 +6,7 @@ from gzip import compress
 import json
 import logging
 import re
+import threading
 from time import monotonic
 
 from gold_audit_proof import MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES
@@ -69,25 +70,49 @@ def _reject_constant(_value):
 
 
 _refusals_logged = {}
+_refusal_lock = threading.Lock()
+_refusal_window = {"start": None, "written": 0, "held": 0}
 _REFUSAL_LOG_SECONDS = 600
 _REFUSAL_LOG_MEMORY = 64
+_REFUSAL_LOG_LINES = 30
+
+
+def _one_line(text, limit):
+    return " ".join(str(text).split())[:limit]
 
 
 def _log_refusal(operation, error):
-    """Why a route was refused, in the gateway log: once per distinct reason every ten minutes."""
-    name = getattr(operation, "__name__", type(operation).__name__)
-    reason = str(error)[:300]
-    cause = error.__cause__
-    if cause is not None:
-        reason += " (%s: %s)" % (type(cause).__name__, str(cause)[:200])
-    key = (name, type(error).__name__, reason)
-    now = monotonic()
-    if now - _refusals_logged.get(key, -_REFUSAL_LOG_SECONDS) < _REFUSAL_LOG_SECONDS:
-        return
-    if len(_refusals_logged) >= _REFUSAL_LOG_MEMORY:
-        _refusals_logged.pop(min(_refusals_logged, key=_refusals_logged.get))
-    _refusals_logged[key] = now
-    logging.warning("Refused %s: %s: %s", name, type(error).__name__, reason)
+    """Why a route was refused, in the gateway log: once per distinct reason every ten minutes, and at
+    most 30 lines in ten minutes (then one line with how many were held back). Never raises: a
+    diagnostic must not change the answer (the HTTP thread and the native work thread both call it)."""
+    try:
+        name = getattr(operation, "__name__", type(operation).__name__)
+        reason = _one_line(error, 300)
+        cause = error.__cause__
+        if cause is not None:
+            reason += " (%s: %s)" % (type(cause).__name__, _one_line(cause, 200))
+        key = (name, type(error).__name__, reason)
+        now = monotonic()
+        held = 0
+        with _refusal_lock:
+            window = _refusal_window
+            if window["start"] is None or now - window["start"] >= _REFUSAL_LOG_SECONDS:
+                held = window["held"]
+                window.update(start=now, written=0, held=0)
+            if now - _refusals_logged.get(key, -_REFUSAL_LOG_SECONDS) < _REFUSAL_LOG_SECONDS:
+                return
+            if window["written"] >= _REFUSAL_LOG_LINES:
+                window["held"] += 1
+                return
+            window["written"] += 1
+            if len(_refusals_logged) >= _REFUSAL_LOG_MEMORY:
+                _refusals_logged.pop(min(_refusals_logged, key=_refusals_logged.get))
+            _refusals_logged[key] = now
+        if held:
+            logging.warning("Refused: %d other distinct refusals were not written in the last ten minutes", held)
+        logging.warning("Refused %s: %s: %s", name, type(error).__name__, reason)
+    except Exception:
+        pass
 
 
 def work_operation_result(operation, *args):

@@ -42,7 +42,9 @@ def dispatch_work_frame(gateway, raw, expected_id, *, session_lookup=None):
     if route == STATUS_ROUTE and not payload:
         status, value = work_operation_result(gateway.status)
     elif route == IDENTITY_ROUTE and not payload and session_lookup is not None:
-        status, value = work_operation_result(lambda: gateway.native_work_identity(identity, session_lookup()))
+        def native_work_identity():
+            return gateway.native_work_identity(identity, session_lookup())
+        status, value = work_operation_result(native_work_identity)
     elif route == "/v1/owned-peer-audit-take" and hasattr(gateway, "native_peer_audit_take"):
         status, value = work_operation_result(gateway.native_peer_audit_take, payload)
     elif route == ACTIVE_GRANTS_ROUTE and hasattr(gateway, "native_peer_active_grants") and session_lookup is not None:

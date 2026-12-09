@@ -258,8 +258,6 @@ class SelfReservations:
         9 Dec 2026 WIZZ and Dejan both drew range 38; Dejan's report arrived first, WIZZ's could never be
         staged, and WIZZ's node kept serving it that range until E while its miner replayed the report
         (no new search, no block for 40 minutes). owner is kept for the callers; it no longer narrows."""
-        if owner is None:
-            return set()
         with closing(sqlite3.connect(self.path)) as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='compact_gold_reports'").fetchone() is None:
                 return set()
