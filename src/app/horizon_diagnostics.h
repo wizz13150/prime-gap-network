@@ -231,6 +231,7 @@ private:
         qint64 freeBytes = -1;
         QJsonObject miner, update;
         QJsonArray disks;  // every useful volume once (step 7e)
+        QJsonObject antivirus;  // step 7d, every ten minutes
     };
 
     // Free space, the names and dates in the miner's folder and the last update; off the
@@ -245,6 +246,7 @@ private:
             const auto view = watcher->result();
             if (view.freeBytes >= 0) freeBytes_ = view.freeBytes;
             if (!view.disks.isEmpty()) disks_ = view.disks;
+            if (!view.antivirus.isEmpty()) antivirus_ = view.antivirus;
             if (view.miner.value("available").toBool()) {
                 observer_->minerFolder(view.miner);
                 lastMinerFailure_ = view.miner.value("last_failure").toObject();
@@ -257,9 +259,12 @@ private:
             diskLevel_ = level;
             recorder_->record("disk_space", {{"free_gb", double(view.freeBytes / 10000000) / 100}});
         });
-        watcher->setFuture(QtConcurrent::run([path = dataRoot_, miner = sources_.minerState, genesis = sources_.genesis] {
+        const bool antivirus = QDateTime::currentMSecsSinceEpoch() >= nextAntivirus_;
+        if (antivirus) nextAntivirus_ = QDateTime::currentMSecsSinceEpoch() + 10 * 60000;
+        watcher->setFuture(QtConcurrent::run([path = dataRoot_, miner = sources_.minerState, genesis = sources_.genesis, antivirus] {
             DiskView view{QStorageInfo(path).bytesAvailable(),
-                          diagnostics::minerListing(miner, QDateTime::currentMSecsSinceEpoch()), {}, {}};
+                          diagnostics::minerListing(miner, QDateTime::currentMSecsSinceEpoch()), {}, {}, {}};
+            if (antivirus) view.antivirus = diagnostics::antivirusDetections(48);
             // Plan step 7e: each volume Horizon writes to, once, named by what it holds (never by its path).
             QList<QPair<QString, QString>> volumes;  // root -> labels
             for (const auto& [label, folder] : QList<QPair<QString, QString>>{{"Horizon data", path},
@@ -302,6 +307,7 @@ private:
                            {"recorder", recorder_->status()}};
         if (!lastNodes_.isEmpty()) report.insert("nodes", lastNodes_);
         if (!disks_.isEmpty()) report.insert("disks", disks_);
+        if (!antivirus_.isEmpty()) report.insert("antivirus", antivirus_);
         else if (freeBytes_ >= 0) report.insert("disks", QJsonArray{QJsonObject{{"label", "Horizon data"}, {"free_gb", double(freeBytes_ / 10000000) / 100}}});
         if (!lastMinerFailure_.isEmpty()) report.insert("miner", QJsonObject{{"last_failure", lastMinerFailure_}});
         if (sources_.fullNode) {
@@ -494,6 +500,8 @@ private:
     };
     QString discordText_;
     QJsonArray lastNodes_, disks_;
+    QJsonObject antivirus_;
+    qint64 nextAntivirus_ = 0;
     QJsonObject lastMinerFailure_;
     const QString startedUtc_ = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
     int diskLevel_ = 0;

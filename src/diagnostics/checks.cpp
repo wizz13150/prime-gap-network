@@ -170,7 +170,25 @@ private:
                 QStringLiteral("%1 MB left before the computer runs out of memory; watch under %2 MB.").arg(free).arg(memoryWatchMb), here);
         }
 
-        add("SYS-04", Group::System, "Antivirus", State::NotMeasured, notYet());
+        // Step 7d: Windows Defender's own log; another antivirus or a policy keeps it closed: not measured, never green.
+        const auto antivirus = report.value("antivirus").toObject();
+        if (!antivirus.value("read").toBool()) {
+            add("SYS-04", Group::System, "Antivirus", State::NotMeasured,
+                antivirus.isEmpty() ? QStringLiteral("Not read yet (Windows only).")
+                                    : QStringLiteral("The Windows Defender log could not be read (another antivirus, or a policy)."));
+        } else if (const auto found = antivirus.value("detections").toArray(); found.isEmpty()) {
+            add("SYS-04", Group::System, "Antivirus", State::Ok,
+                QStringLiteral("Windows Defender reported no PGN program in the last %1 h.").arg(antivirus.value("hours").toInt(48)));
+        } else {
+            const auto last = found.first().toObject();
+            // Horizon never turns anything off: the person decides, with the folder to allow shown in the help.
+            add("SYS-04", Group::System, "Antivirus", State::Problem,
+                QStringLiteral("Windows Defender %1 %2 at %3 UTC (%4); %5 report(s) in %6 h. PGN programs then go missing.")
+                    .arg(last.value("id").toInt() == 1117 ? "acted on" : "detected", last.value("program").toString(),
+                         last.value("utc").toString().mid(11, 5), last.value("threat").toString())
+                    .arg(found.size()).arg(antivirus.value("hours").toInt(48)),
+                here);
+        }
 
         if (history.isEmpty()) {
             add("SYS-05", Group::System, "Sleep and abrupt stops", State::NotMeasured, "No history recorded yet.");
@@ -399,7 +417,7 @@ private:
         else
             add("WAL-03", Group::Wallet, "Mining identity available", State::Ok, QStringLiteral("Mining has its identity."));
         // A service wallet that is not loaded is the cause; the missing identity is its consequence.
-        if (!light) after("WAL-03", {"WAL-01"});
+        if (!light && checks.last().state == State::Problem) after("WAL-03", {"WAL-01"});
     }
 
     void engine()
@@ -413,6 +431,8 @@ private:
                     " An antivirus may have removed it.", here, "check_updates");
         else
             add("ENG-01", Group::Engine, "Engine programs present", State::Ok, QStringLiteral("The engine was prepared (%1).").arg(stage));
+        // An antivirus that removed a PGN program is the cause; the missing engine is its consequence.
+        if (checks.last().state == State::Problem) after("ENG-01", {"SYS-04"});
 
         switch (verdict.kind) {
         case Reader::MiningVerdict::CannotStart:

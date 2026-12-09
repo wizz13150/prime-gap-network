@@ -1368,6 +1368,31 @@ int main(int argc, char** argv)
     checks();
     discordText();
     {
+        // Step 7d: Windows Defender's events, read as a pure function; the path never leaves, the program name does.
+        const auto event = [](int id, const QString& path) {
+            return QStringLiteral("<Event><System><EventID>%1</EventID><TimeCreated SystemTime='2026-12-09T04:12:33.1234567Z'/></System>"
+                                  "<EventData><Data Name='Threat Name'>Trojan:Win32/Wacatac.B!ml</Data><Data Name='Path'>%2</Data>"
+                                  "</EventData></Event>").arg(id).arg(path);
+        };
+        auto found = defenderDetection(event(1116, "file:_C:\Users\someone\PGN\bundle\light\pgn-light-worker.exe; process:_pid:42"));
+        CHECK(found.value("program") == "pgn-light-worker.exe" && found.value("id") == 1116 && found.value("utc") == "2026-12-09T04:12:33Z");
+        CHECK(found.value("threat") == "Trojan:Win32/Wacatac.B!ml" && !QJsonDocument(found).toJson().contains("someone"));
+        CHECK(defenderDetection(event(1116, "file:_C:\Games\other.exe")).isEmpty());
+        CHECK(defenderDetection(event(5007, "file:_C:\PGN\pgn-core.exe")).isEmpty());
+        auto report = testerReport();
+        CHECK(checkOf(runChecks(report, {}), "SYS-04").state == CheckState::NotMeasured);
+        report["antivirus"] = QJsonObject{{"read", false}};
+        CHECK(checkOf(runChecks(report, {}), "SYS-04").evidence.startsWith("The Windows Defender log could not be read"));
+        report["antivirus"] = QJsonObject{{"read", true}, {"hours", 48}, {"detections", QJsonArray{}}};
+        CHECK(checkOf(runChecks(report, {}), "SYS-04").state == CheckState::Ok);
+        report["antivirus"] = QJsonObject{{"read", true}, {"hours", 48}, {"detections", QJsonArray{found}}};
+        const auto sys = checkOf(runChecks(report, {}), "SYS-04");
+        CHECK(sys.state == CheckState::Problem && sys.evidence.startsWith("Windows Defender detected pgn-light-worker.exe at 04:12 UTC"));
+        CHECK(sys.action.isEmpty());
+        // An old detection never hides a healthy engine.
+        CHECK(checkOf(runChecks(report, {}), "ENG-01").state != CheckState::Waiting);
+    }
+    {
         // Step 7a: the wallets in counts and yes/no; the missing identity waits for the unloaded wallet.
         auto report = computing(fullNode(testerReport(), {{"core_state", "ready"}, {"peers", 5}, {"synchronizing", false}}));
         CHECK(checkOf(runChecks(report, {}), "WAL-01").state == CheckState::NotMeasured);

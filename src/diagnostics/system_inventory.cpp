@@ -196,6 +196,53 @@ QJsonArray fileInventory(const QMap<QString, QString>& files)
     return result;
 }
 
+QJsonObject defenderDetection(const QString& xml)
+{
+    static const QRegularExpression time("TimeCreated SystemTime=['\"]([^'\"]+)"), identifier("<EventID[^>]*>(\\d+)<"),
+        threat("<Data Name=['\"]Threat Name['\"]>([^<]{1,200})</Data>"), path("<Data Name=['\"]Path['\"]>([^<]{1,4000})</Data>");
+    const auto id = identifier.match(xml).captured(1).toInt();
+    if (id != 1116 && id != 1117) return {};
+    // "file:_C:\...\pgn-light-worker.exe; process:_pid:42,ProcessStart:..." : each item, its last component.
+    QString program;
+    for (const auto& item : path.match(xml).captured(1).split(';')) {
+        auto name = item.trimmed();
+        const auto cut = name.lastIndexOf(QRegularExpression("[\\\\/_:]"));
+        name = name.mid(cut + 1).trimmed();
+        if (pgnProgram(name)) {
+            program = name;
+            break;
+        }
+    }
+    if (program.isEmpty()) return {};
+    return {{"utc", time.match(xml).captured(1).left(19) + "Z"}, {"id", id}, {"program", program},
+            {"threat", threat.match(xml).captured(1).simplified().left(120)}};
+}
+
+QJsonObject antivirusDetections(int hours)
+{
+#ifdef Q_OS_WIN
+    const auto query = QStringLiteral("*[System[(EventID=1116 or EventID=1117) and TimeCreated[timediff(@SystemTime) <= %1]]]")
+                           .arg(qint64(hours) * 3600000);
+    const auto handle = EvtQuery(nullptr, L"Microsoft-Windows-Windows Defender/Operational",
+                                 reinterpret_cast<const wchar_t*>(query.utf16()), EvtQueryChannelPath | EvtQueryReverseDirection);
+    if (!handle) return {{"read", false}};
+    QJsonArray detections;
+    for (int read = 0; read < 200 && detections.size() < 10; ++read) {
+        EVT_HANDLE event = nullptr;
+        DWORD count = 0;
+        if (!EvtNext(handle, 1, &event, 1000, 0, &count)) break;
+        const auto found = defenderDetection(eventXml(event));
+        EvtClose(event);
+        if (!found.isEmpty()) detections.append(found);
+    }
+    EvtClose(handle);
+    return {{"read", true}, {"hours", hours}, {"detections", detections}};
+#else
+    Q_UNUSED(hours)
+    return {};
+#endif
+}
+
 QJsonArray systemIncidents(int hours)
 {
     QJsonArray result;
