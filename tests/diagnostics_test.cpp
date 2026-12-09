@@ -1049,7 +1049,12 @@ void nodeTests()
 void completeReport()
 {
     QTemporaryDir folder;
-    FlightRecorder recorder(options(folder.filePath("flight")));
+    // The GPU went idle five minutes ago: a real idle GPU, not a short pause, whatever second the report is
+    // built in (the report's time has no milliseconds; an event of this second made the test flaky).
+    auto flight = options(folder.filePath("flight"));
+    const auto idleAt = QDateTime::currentMSecsSinceEpoch() - 5 * 60000;
+    flight.now = [idleAt] { return idleAt; };
+    FlightRecorder recorder(flight);
     recorder.record("gpu", {{"state", "idle"}});
     CHECK(save(folder.filePath("debug.log"),
                "2026-12-06 peer 203.0.113.99 connected\n[my wallet] keypool added\n__cookie__:SECRETCOOKIE\n"));
@@ -1205,6 +1210,8 @@ void checks()
     report["miner"] = refusal;
     list = runChecks(report, {});
     CHECK(checkOf(list, "TIX-01").cause == "the version" && checkOf(list, "TIX-01").action == "check_updates");
+    // The live report knows the last failure only: the reports themselves are not measured, never green.
+    CHECK(checkOf(list, "TIX-03").state == CheckState::NotMeasured && checkOf(list, "TIX-04").state == CheckState::NotMeasured);
 
     // An update left a component unidentified.
     report = computing(testerReport());

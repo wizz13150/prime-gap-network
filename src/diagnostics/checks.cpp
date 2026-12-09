@@ -448,23 +448,28 @@ private:
             add("TIX-01", Group::Tickets, "The nodes issue tickets", State::NotMeasured, "The nodes were not tested yet.");
         after("TIX-01", {"NET-02", "NET-05"});
 
-        if (!report.contains("miner")) {
-            add("TIX-03", Group::Tickets, "Reports waiting", State::NotMeasured, "The miner's folder was not read.");
-            add("TIX-04", Group::Tickets, "Audits to deliver", State::NotMeasured, "The miner's folder was not read.");
+        // Read only on request (never while the engine writes them): a report without them has not measured them.
+        if (!r.miner.contains("pending_reports")) {
+            add("TIX-03", Group::Tickets, "Reports waiting", State::NotMeasured,
+                "Not read yet: the miner's reports are read only on request, never while the engine writes them.");
+        } else {
+            int old = 0;
+            qint64 oldest = 0;
+            const auto pending = r.miner.value("pending_reports").toArray();
+            for (const auto& value : pending) {
+                const auto age = value.toObject().value("age_min").toInteger();
+                oldest = qMax(oldest, age);
+                old += age >= reportOldMinutes;
+            }
+            add("TIX-03", Group::Tickets, "Reports waiting", old ? State::Watch : State::Ok,
+                QStringLiteral("%1 report(s) not final, the oldest %2 old; watch from %3 min.")
+                    .arg(pending.size()).arg(duration(oldest * minute)).arg(reportOldMinutes),
+                network);
+        }
+        if (!r.miner.contains("audits_waiting_for_delivery")) {
+            add("TIX-04", Group::Tickets, "Audits to deliver", State::NotMeasured, "Not read yet: read only on request.");
             return;
         }
-        int old = 0;
-        qint64 oldest = 0;
-        const auto pending = r.miner.value("pending_reports").toArray();
-        for (const auto& value : pending) {
-            const auto age = value.toObject().value("age_min").toInteger();
-            oldest = qMax(oldest, age);
-            old += age >= reportOldMinutes;
-        }
-        add("TIX-03", Group::Tickets, "Reports waiting", old ? State::Watch : State::Ok,
-            QStringLiteral("%1 report(s) not final, the oldest %2 old; watch from %3 min.")
-                .arg(pending.size()).arg(duration(oldest * minute)).arg(reportOldMinutes),
-            network);
         const auto waiting = r.miner.value("audits_waiting_for_delivery").toArray().size();
         add("TIX-04", Group::Tickets, "Audits to deliver", waiting ? State::Watch : State::Ok,
             QStringLiteral("%1 finished audit(s) wait to be delivered to a node.").arg(waiting), network);
