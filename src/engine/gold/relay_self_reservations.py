@@ -204,7 +204,9 @@ class SelfReservationService:
         door, store, (head, anchor, ranges) = self._door(payload["head_hash"])
         now = int(door.clock())
         offer = {"anchor": anchor, "time": now, "skew": SKEW}
-        open_ranges = self.open_ranges((head, anchor, ranges))
+        # The owner's live ticket is always judged: its hour cannot move, however many reservations are kept here.
+        own = store.own_range(owner, now)
+        open_ranges = self.open_ranges((head, anchor, ranges), *(() if own is None else (own,)))
         held = store.held(owner, now, open_ranges=open_ranges)
         if held is not None:
             # The hour of a live ticket cannot be moved: the owner goes on with the piece it signed.
