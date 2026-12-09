@@ -73,6 +73,7 @@ iframe{display:block;border:0;width:100%;min-width:0;min-height:180px;background
 .tool-tags i{font:650 .62rem var(--mono);font-style:normal;text-transform:uppercase;letter-spacing:.04em;border:1px solid #34535a;border-radius:4px;padding:1px 5px;color:#c7dfda}
 .tool-tags i[data-tag=live]{color:#69efc5;border-color:#2f7a64}.tool-tags i[data-tag=lesson]{color:#cfc3f5;border-color:#574777}
 .tool-tags i[data-tag=null]{color:#9cd0f5;border-color:#3d6f96}.tool-tags i[data-tag=model]{color:#f4c685;border-color:#77572c}
+.tool-tags i[data-tag=new]{color:#071418;background:#ffad4a;border-color:#ffad4a}
 .pane h2{margin:.15rem 0 .5rem;font-size:clamp(1.35rem,3vw,1.95rem);letter-spacing:-.026em}
 .pane h3{margin:.25rem 0 .55rem;font-size:1.05rem}
 .pane p{line-height:1.55}
@@ -513,8 +514,12 @@ function glyph(kind) {
   return `<svg viewBox="0 0 240 66" aria-hidden="true">${shapes[kind] || ""}</svg>`;
 }
 
+// The views added with Beta 74 (9 Dec 2026): the mockup marks them New and offers a 'New tools' filter.
+const newKeys = new Set(["gap-lengths","jumping-champions","residue-maps","merit-series","your-gaps","fourier-spectrum","autocorrelation",
+  "recurrence-plot","gap-after-gap","three-gaps","gap-spacing","ulam-spirals","ticket-map","persistence-diagram","spot-real","surprise-board","findings-notebook"]);
 function toolTags(key) {
   const route = routes.get(key), kind = route.view[3], tags = [];
+  if (newKeys.has(key)) tags.push(["new", "New"]);
   if (key === "findings-notebook") tags.push(["live", "This computer"]);
   else if (kind === "exact") tags.push(["exact", "Exact"]);
   else if (liveKeys.has(key) || key === "barcode") tags.push(["live", "Live chain"]);
@@ -528,7 +533,7 @@ function toolTags(key) {
 function paintCatalogue() {
   const host = byId("tools-catalogue");
   if (!host) return;
-  const filters = [["all", "All"], ["real", "Real data"], ["live", "Live chain"], ["null", "Compared with chance"], ["lesson", "Lessons"]];
+  const filters = [["all", "All"], ["real", "Real data"], ["live", "Live chain"], ["null", "Compared with chance"], ["lesson", "Lessons"], ["new", "New tools"]];
   const keep = key => {
     const tags = toolTags(key).map(t => t[0]);
     return catalogueFilter === "all" || (catalogueFilter === "real" ? !tags.includes("lesson") : tags.includes(catalogueFilter));
