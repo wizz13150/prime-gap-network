@@ -272,7 +272,7 @@ int main(int argc,char** argv){
   storageHold["phase"]="Needs attention";
   storageHold["message"]="Session index WAL budget reached";
   render(storageHold,"captures/real-storage-failure.png");
-  check(rail.property("pgn_ticket_work_presentation").toJsonObject().value("status").toString().contains("storage unavailable"),
+  check(rail.property("pgn_ticket_work_presentation").toJsonObject().value("status").toString()=="Local results storage is full",
         "An actionable storage failure was concealed as synchronization");
   for(const auto* phase:{"Searching","Reconnecting","Waiting for connection","Disconnected","Needs attention"}){
    auto stale=search;stale["phase"]=phase;stale["source_stale"]=true;
