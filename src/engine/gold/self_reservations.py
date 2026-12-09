@@ -176,6 +176,11 @@ class SelfReservations:
                 best[piece.owner] = piece
         return {piece.range: piece for piece in best.values()}
 
+    def own_range(self, owner, now=None):
+        """The range of the live reservation this owner holds here, or None."""
+        piece = next((piece for piece in self.live(now).values() if piece.owner == owner), None)
+        return None if piece is None else piece.range
+
     def live_ranges(self, now=None):
         """Every range a live reservation kept here names, winner or not."""
         now = self._now(now)

@@ -50,7 +50,7 @@ MAX_DOOR_STRANGERS = 50
 # Ranges a Light Miner may name as already computed (it changed door, or this door restarted).
 MAX_DONE_RANGES = 64
 MAX_ADMITTED_QUERY = 1024  # ranges per getpgngoldticketplan question (Core refuses more)
-MAX_ADMITTED_ANSWERS = 4096  # answers kept per head; past it nothing more is judged at this head
+MAX_ADMITTED_ANSWERS = 4096  # answers kept per head; past it only the ranges a call names are still asked
 
 
 def _range_text(value):
@@ -124,22 +124,27 @@ class SelfReservationService:
         higher Gold, so a free range leaves it while its ticket is still valid: reading "not in the
         list" as "closed by a Gold" made a node drop its own ticket mid-search and refuse its
         neighbours'. Core answers with the rule block validation uses (getpgngoldticketplan,
-        self_ranges). On the other chains the list is the rule, and no question is asked."""
+        self_ranges). On the other chains the list is the rule, and no question is asked.
+
+        The candidates (the range a call is about, this node's own ticket) are always judged. The other
+        reservations kept here are judged while the answers of this head fit MAX_ADMITTED_ANSWERS; past
+        it they read as not open at this head, which costs their owners a refresh and nobody a penalty.
+        Too many of them never stops the node (audit of 9 Dec 2026: an error here closed the door and
+        took the miner's own ticket away for as long as someone kept 4097 real reservations alive)."""
         head, _, ranges = observed
         listed = set(ranges)
         if not rules_for(self.gateway.genesis).self_reach:
             return listed
         store = self.store
         asked = {int(number) for number in candidates} - listed
-        if store is not None:
-            asked |= store.live_ranges() - listed
+        kept = set() if store is None else store.live_ranges() - listed - asked
         with self._lock:
             if self._admitted[0] != head:
                 self._admitted = (head, {})
             known = dict(self._admitted[1])
         missing = sorted(asked - known.keys())
-        if len(known) + len(missing) > MAX_ADMITTED_ANSWERS:
-            raise CoreObservationError("Too many ranges outside the self-reservation window at this head")
+        room = max(0, MAX_ADMITTED_ANSWERS - len(known) - len(missing))
+        missing += sorted(kept - known.keys())[:room]
         for first in range(0, len(missing), MAX_ADMITTED_QUERY):
             page = [str(number) for number in missing[first:first + MAX_ADMITTED_QUERY]]
             state = self.gateway._call("getpgngoldticketplan", [head, None, False, False, None, page])
@@ -151,8 +156,12 @@ class SelfReservationService:
         if missing:
             with self._lock:
                 if self._admitted[0] == head:
-                    self._admitted[1].update(known)
-        return listed | {number for number in asked if known[number]}
+                    cache = self._admitted[1]
+                    for number in missing:
+                        if len(cache) >= MAX_ADMITTED_ANSWERS:
+                            break
+                        cache[number] = known[number]
+        return listed | {number for number in asked | kept if known.get(number)}
 
     # ------------------------------------------------------------------ the door (served Light Miners)
     def _door(self, head_hash):
@@ -247,9 +256,12 @@ class SelfReservationService:
             raise CoreObservationError("The local head is not ready")
         _, anchor, ranges = observed
         genesis = self.gateway.genesis
-        return self.gateway.ticket_assignments.accept_self(
+        assignments, store = self.gateway.ticket_assignments, self.store
+        signer = assignments.self_signer(genesis)
+        own = None if store is None or signer is None else store.own_range(signer.script, now)
+        return assignments.accept_self(
             genesis, list(ranges), lambda number: lane_request(genesis, anchor, number), now,
-            open_ranges=self.open_ranges(observed))
+            open_ranges=self.open_ranges(observed, *(() if own is None else (own,))))
 
     def ticket(self, now=None):
         """This node's reservation resolved by Core as a Work range (pgnpreviewticketlane), at the head the

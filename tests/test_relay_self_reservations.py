@@ -272,6 +272,35 @@ class RelaySelfReservationTest(unittest.TestCase):
                 {"head_hash": "00" * 32, "self_admitted": []}])
             self.assertIsNone(b_kind.verify(piece_bytes("0014" + "77" * 20, 950)))
 
+    def test_too_many_kept_reservations_never_stop_the_node(self):
+        """Audit of 9 Dec 2026: past the answers kept per head the question was an error, on every path. Real
+        reservations kept alive on enough free ranges outside the list closed the door and took the miner's
+        own ticket away."""
+        frontier = lambda genesis: FRONTIER_RULES if genesis == CHAIN else rules_for(genesis)  # noqa: E731
+        with ExitStack() as stack:
+            for module in (open_ticket_assignments, relay_self_reservations, self_reservations):
+                stack.enter_context(mock.patch.object(module, "rules_for", frontier))
+            stack.enter_context(mock.patch.object(relay_self_reservations, "MAX_ADMITTED_ANSWERS", 3))
+            gate = FrontierGateway(self.folder, "fc", "0014" + "11" * 20, window=range(900, 1300))
+            relay = Relay()
+            service, kind = add_self_reservation_kind(relay, gate), relay.kinds[RESERVATION]
+            own = service.reserve(NOW)
+            others = {number: "0014" + f"{number - 900:02x}" * 20 for number in range(1000, 1008)}
+            for number, owner in others.items():
+                kind.deliver(piece_bytes(owner, number))
+            self.assertEqual(len(service.store.live(NOW)), 9)
+            # Someone's higher Gold moves the list above all nine; every one of them stays claimable.
+            gate.gold("d4" * 32, range(1301, 1701), {own.range, *others})
+            self.assertEqual(service.reserve(NOW + 60), own, "the miner keeps its ticket and its hour")
+            self.assertEqual(gate.questions[0][0], str(own.range))  # its own range is asked first
+            self.assertEqual(len(gate.questions[0]), 3)             # then the others while the answers fit
+            # A neighbour's piece is still judged on its own range, past the answers kept.
+            self.assertIs(kind.verify(piece_bytes(others[1007], 1007)), True)
+            self.assertIs(kind.verify(piece_bytes(others[1006], 1006)), True)
+            self.assertLessEqual(len(service._admitted[1]), 3)
+            self.assertEqual(service.reserve(NOW + 120), own)
+            self.assertEqual(service.open_ranges(service.window()) - set(range(1301, 1701)), {own.range, 1000, 1001})
+
     def test_checked_as_the_chain_checks_it(self):
         gateway, _, kind = self.node("judge", "0014" + "44" * 20)
         owner = "0014" + "55" * 20
