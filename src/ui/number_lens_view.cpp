@@ -7,6 +7,7 @@
 #include "science/table_nulls_json.h"
 #include "science/lag_nulls_json.h"
 #include "science/span_nulls_json.h"
+#include "science/gap_lengths_json.h"
 #include "science/delay_nulls_json.h"
 #include "science/own_reports.h"
 #include "ui/number_lens_bridge.h"
@@ -154,13 +155,19 @@ protected:
         }));
     }
 
+    // Extremes per ticket and, from the same gaps, the Gap length histogram (study of 9 Dec 2026, step 9).
     void analyseExtremes(const QString& source, science::ExtremeInput input) {
-        auto* watcher = new QFutureWatcher<QJsonObject>(this);
+        using Both = QPair<QJsonObject, QJsonObject>;
+        auto* watcher = new QFutureWatcher<Both>(this);
         connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
-            present(watcher->result());
+            const auto both = watcher->result();
+            present(both.first);
+            present(both.second);
             watcher->deleteLater();
         });
-        watcher->setFuture(QtConcurrent::run([source, input = std::move(input)] { return science::extremesFor(source, input); }));
+        watcher->setFuture(QtConcurrent::run([source, input = std::move(input)] {
+            return Both{science::extremesFor(source, input), science::lengthsFor(source, input)};
+        }));
     }
 
     void readOwnExtremes() {

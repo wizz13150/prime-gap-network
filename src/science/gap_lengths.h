@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <map>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -146,6 +147,7 @@ struct Result {
     double sixShare = NaN, sixGranville = NaN, sixCramer = NaN;  // share of multiples of 6
     double oddCramer = NaN;                                      // share of odd gaps Cramer expects
     double excess = NaN, excessGranville = NaN, excessCramer = NaN;  // mean gap - level
+    std::array<double, 6> residue{}, residueGranville{}, residueCramer{};  // share of the gaps by length mod 6
     nulls::Comparison six, meanExcess;
     std::vector<Bin> bins;
     QString error;
@@ -203,7 +205,8 @@ inline Result analyse(const std::vector<extremes::Ticket>& tickets, double lnX, 
         highest = std::max(highest, d.gap);
     }
     double sixG = 0, sixC = 0, oddC = 0, exG = 0, exC = 0, unused = 0;
-    const auto expect = [](const Law& law, int level, double weight, double& six, double& odd, double& excess) {
+    const auto expect = [](const Law& law, int level, double weight, double& six, double& odd, double& excess,
+                           std::array<double, 6>& residue) {
         const double all = law.atLeast(level);
         if (!(all > 0)) return;
         for (int h = level; h < int(law.p.size()); ++h) {
@@ -211,12 +214,14 @@ inline Result analyse(const std::vector<extremes::Ticket>& tickets, double lnX, 
             six += (h % 6 == 0) * w;
             odd += (h % 2 == 1) * w;
             excess += (h - level) * w;
+            residue[std::size_t(h % 6)] += w;
         }
     };
     for (const auto& [level, count] : levels) {
-        expect(granville, level, count, sixG, unused, exG);
-        expect(cramer, level, count, sixC, oddC, exC);
+        expect(granville, level, count, sixG, unused, exG, r.residueGranville);
+        expect(cramer, level, count, sixC, oddC, exC, r.residueCramer);
     }
+    for (const auto& d : draws) r.residue[std::size_t(d.gap % 6)] += 1;
     const double n = double(draws.size());
     r.sixShare = observedSix / n;
     r.sixGranville = sixG / n;
@@ -225,6 +230,11 @@ inline Result analyse(const std::vector<extremes::Ticket>& tickets, double lnX, 
     r.excess = observedExcess / n;
     r.excessGranville = exG / n;
     r.excessCramer = exC / n;
+    for (std::size_t k = 0; k < 6; ++k) {
+        r.residue[k] /= n;
+        r.residueGranville[k] /= n;
+        r.residueCramer[k] /= n;
+    }
 
     // Bins of 6 from the shortest gap.
     const int first = lowest - lowest % BinWidth;

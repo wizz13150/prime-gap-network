@@ -1,5 +1,6 @@
 // Number Lens, "Gap length histogram" (science/gap_lengths.h): the laws, the empty and short cases, real primes.
 #include "science/gap_lengths.h"
+#include "science/gap_lengths_json.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -86,8 +87,29 @@ int main()
         need(b.low <= b.high, "each bin has a band");
     }
     need(observed == r.gaps && std::abs(expected - r.gaps) < 0.02 * r.gaps, "the histogram holds every gap, and so does Granville");
+    // By residue mod 6: real gaps are all even; Granville sees it, Cramer does not.
+    need(r.residue[1] + r.residue[3] + r.residue[5] == 0 && r.residueGranville[1] + r.residueGranville[3] + r.residueGranville[5] < 1e-12,
+         "no odd gap, and Granville knows it");
+    need(std::abs(r.residueCramer[1] + r.residueCramer[3] + r.residueCramer[5] - r.oddCramer) < 1e-9, "Cramer's odd gaps, by residue");
+    need(std::abs(r.residue[0] - r.sixShare) < 1e-12 && std::abs(r.residueGranville[0] - r.sixGranville) < 1e-9, "residue 0 is the share of 6");
+    double total = 0;
+    for (const double s : r.residue) total += s;
+    need(std::abs(total - 1) < 1e-9, "the residues hold every gap");
+    // The data for the page (the same input as Extremes per ticket).
     const auto again = lengths::analyse(tickets, std::log(1.5e6), 199);
     need(again.six.p == r.six.p && again.meanExcess.sigmas == r.meanExcess.sigmas, "same seed, same worlds");
+    ExtremeInput input;
+    input.tickets = tickets;
+    input.lnX = std::log(1.5e6);
+    const auto packet = lengthsFor("own", input, 39);
+    need(packet.value("channel") == "lengths" && packet.value("status") == "ready" && packet.value("label") == OwnReportLabel, "packet");
+    need(packet.value("residues").toArray().size() == 6 && packet.value("bins").toArray().size() == int(r.bins.size()), "packet arrays");
+    need(packet.value("six").toObject().value("granville").toDouble() > 0.4, "packet six");
+    input.error = "The chain did not state its ticket grid.";
+    need(lengthsFor("chain", input).value("status") == "unavailable", "packet unavailable");
+    input.error.clear();
+    input.tickets.resize(2);
+    need(lengthsFor("chain", input).value("status") == "too_few", "packet too few");
     std::printf("PASS gap lengths: %d checks\n", checks);
     return 0;
 }
