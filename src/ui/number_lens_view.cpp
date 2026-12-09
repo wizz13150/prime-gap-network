@@ -8,7 +8,9 @@
 #include "science/lag_nulls_json.h"
 #include "science/span_nulls_json.h"
 #include "science/gap_lengths_json.h"
+#include <array>
 #include "science/jumping_champions_json.h"
+#include "science/residue_maps_json.h"
 #include "science/delay_nulls_json.h"
 #include "science/own_reports.h"
 #include "ui/number_lens_bridge.h"
@@ -180,18 +182,17 @@ protected:
         }));
     }
 
-    // Extremes per ticket and, from the same gaps, the Gap length histogram (study of 9 Dec 2026, step 9).
+    // Extremes per ticket and, from the same gaps, the Gap length histogram and the Residue maps (study of 9 Dec
+    // 2026, step 9).
     void analyseExtremes(const QString& source, science::ExtremeInput input) {
-        using Both = QPair<QJsonObject, QJsonObject>;
-        auto* watcher = new QFutureWatcher<Both>(this);
+        using Packets = std::array<QJsonObject, 3>;
+        auto* watcher = new QFutureWatcher<Packets>(this);
         connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
-            const auto both = watcher->result();
-            present(both.first);
-            present(both.second);
+            for (const auto& packet : watcher->result()) present(packet);
             watcher->deleteLater();
         });
         watcher->setFuture(QtConcurrent::run([source, input = std::move(input)] {
-            return Both{science::extremesFor(source, input), science::lengthsFor(source, input)};
+            return Packets{science::extremesFor(source, input), science::lengthsFor(source, input), science::residuesFor(source, input)};
         }));
     }
 

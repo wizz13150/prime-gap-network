@@ -42,6 +42,8 @@ struct ExtremeInput {
     QJsonObject counts;  // honest counters, shown as they are
     QString orderLabel;  // what "order" means for the windows
     QString error;       // why nothing can be analysed
+    // The exact lower prime and the length of every gap kept above, for Residue maps (study of 9 Dec 2026, step 9).
+    std::vector<std::pair<QString, quint64>> pairs;
 };
 
 namespace extremes_detail {
@@ -122,6 +124,7 @@ inline ExtremeInput chainExtremeInput(const PublishedGapSnapshot& snapshot, cons
     const cpp_int base(origin.toStdString()), unit(width.toStdString());
     struct Group {
         std::vector<double> gaps;
+        std::vector<std::pair<QString, quint64>> pairs;
         QSet<QString> lowers;
         int first = 0, last = 0;
         double logLower = 0;
@@ -145,6 +148,7 @@ inline ExtremeInput chainExtremeInput(const PublishedGapSnapshot& snapshot, cons
         if (group.gaps.empty() || double(gap.gap) > *std::max_element(group.gaps.begin(), group.gaps.end()))
             group.logLower = logOf(lower);
         group.gaps.push_back(double(gap.gap));
+        group.pairs.emplace_back(gap.lower, quint64(gap.gap));
         smallest = smallest == 0 ? gap.gap : std::min(smallest, gap.gap);
     }
     QSet<QString> revealed;
@@ -168,6 +172,7 @@ inline ExtremeInput chainExtremeInput(const PublishedGapSnapshot& snapshot, cons
         }
         std::sort(group.gaps.begin(), group.gaps.end(), std::greater<>());
         input.tickets.push_back({group.gaps, floor, double(group.first)});
+        input.pairs.insert(input.pairs.end(), group.pairs.begin(), group.pairs.end());
         logSum += group.logLower;
     }
     if (!input.tickets.empty()) input.lnX = logSum / double(input.tickets.size());
@@ -212,6 +217,8 @@ inline ExtremeInput ownExtremeInput(const OwnReportScan& scan)
         std::sort(ticket.gaps.begin(), ticket.gaps.end(), std::greater<>());
         ticket.order = cpp_int(report.start.toStdString()).convert_to<double>();
         pairs += int(report.best.size());
+        for (const auto& gap : report.best)
+            if (decimal(gap.lower)) input.pairs.emplace_back(gap.lower, quint64(gap.gap));
         logSum += logOf(cpp_int(top->lower.toStdString()));
         input.tickets.push_back(std::move(ticket));
     }
