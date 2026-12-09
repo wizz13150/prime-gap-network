@@ -101,5 +101,45 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir tem
   for(int i=0;i<140;++i){auto r=request;r.requestId=QString("%1-1111-4111-8111-111111111111").arg(i,8,16,QChar('0'));r.bbcode=QString("Solo message %1").arg(i);service.services().sendChat(r,[&](SendResult result){if(result.outcome==SendOutcome::Posted)++count;else ++fail;});}
   assert(count==140&&fail==0&&alone.rows.size()==140);service.stop();QFile f(temp.filePath("alone.json"));assert(f.open(QIODevice::ReadOnly));assert(QJsonDocument::fromJson(f.readAll()).object().value("operations").toObject().size()==128);
  }
+ // Reading someone else's message publishes one signed receipt, once per message: a second
+ // reader that already sees a receipt publishes none (the history is kept for the conversation).
+ {
+  Node theirs;CoreSocialContext writer{{theirs.genesis,other},"fixture-B",QString(32,'b'),"global","Isolated test"};
+  CoreSocialService author(writer,theirs.crypto(),theirs.rpc(),temp.filePath("author.json"));author.start();int sent=0;
+  author.services().sendChat({writer.identity,"global","22222222-2222-4222-8222-222222222222","Hello from the other miner"},[&](SendResult r){if(r.outcome==SendOutcome::Posted)++sent;});assert(sent==1&&theirs.rows.size()==1);author.stop();
+  Node mine;mine.rows=theirs.rows;CoreSocialService reader(context,mine.crypto(),mine.rpc(),temp.filePath("reader.json"));reader.start();
+  assert(waitFor([&]{bool seen=false;reader.services().read({Section::Chat,context.identity},[&](Snapshot s,QString e){seen=e.isEmpty()&&s.entries.size()==1&&s.entries[0].body=="Hello from the other miner";});return seen;}));
+  assert(waitFor([&]{return mine.rows.size()==2;}));waitFor([]{return false;},400);assert(mine.signedCount==1&&mine.submitted==1&&mine.rows.size()==2);
+  assert(mine.rows[1].toObject().value("canonical_message").toString().startsWith("PGN/SOCIAL/RECEIPT/1\n"));
+  {Node second;second.rows=mine.rows;CoreSocialContext otherReader=context;otherReader.identity.subject=QString("0014")+QString(40,'c');
+   CoreSocialService late(otherReader,second.crypto(),second.rpc(),temp.filePath("late.json"));late.start();
+   assert(waitFor([&]{bool seen=false;late.services().read({Section::Chat,otherReader.identity},[&](Snapshot s,QString e){seen=e.isEmpty()&&s.entries.size()==1;});return seen;}));
+   waitFor([]{return false;},400);assert(second.submitted==0&&second.rows.size()==2);late.stop();}
+  // Channels: one conversation each, on the channel name every message already signs.
+  Snapshot general;reader.services().read({Section::Chat,context.identity},[&](Snapshot s,QString){general=s;});
+  assert(general.channel=="global"&&general.channels&&general.channels->size()==7&&(*general.channels)[0].name=="general"&&(*general.channels)[1].id=="mining"&&(*general.channels)[2].id=="records-golds");
+  int inMining=0;const SendRequest dig{context.identity,"mining","33333333-3333-4333-8333-333333333333","Hashing"};
+  reader.services().sendChat(dig,[&](SendResult r){if(r.outcome==SendOutcome::Posted&&r.channel=="mining")++inMining;});
+  assert(inMining==1&&mine.rows.size()==3&&body(mine.rows[2].toObject().value("canonical_message").toString().toUtf8()).value("channel")=="mining");
+  bool refused=false;auto elsewhere=dig;elsewhere.channel="not-a-channel";elsewhere.requestId="44444444-4444-4444-8444-444444444444";
+  reader.services().sendChat(elsewhere,[&](SendResult r){refused=r.outcome==SendOutcome::Rejected;});assert(refused&&mine.rows.size()==3);
+  ReadRequest ask{Section::Chat,context.identity};ask.channel="mining";Snapshot mining;
+  assert(waitFor([&]{reader.services().read(ask,[&](Snapshot s,QString){mining=s;});return mining.entries.size()==1;}));
+  assert(mining.channel=="mining"&&mining.entries[0].body=="Hashing"&&validate(mining,ask).isEmpty());
+  reader.services().read({Section::Chat,context.identity},[&](Snapshot s,QString){general=s;});assert(general.entries.size()==1&&general.entries[0].body=="Hello from the other miner");
+  // Unread: messages from others after the reader's mark; none without a mark, never one's own.
+  assert((*general.channels)[0].unread==0&&(*general.channels)[1].unread==0);
+  ask.readMarks={{"global",1},{"mining",1}};reader.services().read(ask,[&](Snapshot s,QString){mining=s;});
+  assert((*mining.channels)[0].unread==1&&(*mining.channels)[1].unread==0);
+  ask.readMarks={{"global",QDateTime::currentMSecsSinceEpoch()+1000}};reader.services().read(ask,[&](Snapshot s,QString){mining=s;});assert((*mining.channels)[0].unread==0);
+  // A reply names the message it answers; the name travels inside the signed message.
+  const auto origin=general.entries[0].id;SendRequest answer{context.identity,"global","55555555-5555-4555-8555-555555555555","Welcome",{origin}};int answered=0;
+  reader.services().sendChat(answer,[&](SendResult r){if(r.outcome==SendOutcome::Posted)++answered;});assert(answered==1);
+  assert(waitFor([&]{reader.services().read({Section::Chat,context.identity},[&](Snapshot s,QString){general=s;});return general.entries.size()==2;}));
+  assert(general.entries[1].body=="Welcome"&&general.entries[1].parents==QStringList{origin}&&general.entries[0].parents.isEmpty());
+  auto wrongParent=answer;wrongParent.requestId="66666666-6666-4666-8666-666666666666";wrongParent.parents={"not-an-id"};bool parentRefused=false;
+  reader.services().sendChat(wrongParent,[&](SendResult r){parentRefused=r.outcome==SendOutcome::Rejected;});assert(parentRefused);
+  reader.stop();
+ }
  std::cout<<"{\"PASS\":true,\"scope\":\"Adapter protocol fixtures including native loading, definitive rejection and exact explicit retry; cryptography is separately tested, not simulated as a product proof\"}\n";
 }

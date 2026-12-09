@@ -2,7 +2,11 @@
 #include "social/social_numbers.h"
 #include "social/social_leaderboard_cache.h"
 #include "social/social_mining_operator.h"
+#include "social/social_miner_profile.h"
+#include "social/social_timeline.h"
+#include "ui/social_channel_delegate.h"
 #include <utility>
+#include <QTextCharFormat>
 #include <QThreadPool>
 #include "ui/render/horizon_coin_navigation.h"
 #include "ui/render/horizon_workspace_style.h"
@@ -53,6 +57,9 @@
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QTextDocumentFragment>
+#include <QCryptographicHash>
+#include <QDesktopServices>
+#include <QMessageBox>
 #include <algorithm>
 namespace pgn::ui {
 namespace {
@@ -123,7 +130,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             auto* toolbar=new QWidget;toolbar->setObjectName("pgn-social-ranking-toolbar");auto* cap=vertical(toolbar,16);cap->setSpacing(12);
             auto* title=text("Leaderboard");title->setObjectName("pgn-social-ranking-title");auto* titleRow=new QHBoxLayout;titleRow->setSpacing(12);titleRow->addWidget(title);titleRow->addStretch();titleRow->addWidget(p.windowInfo);cap->addLayout(titleRow);
             p.search->setPlaceholderText("Search loaded miners");p.search->setMaximumWidth(330);p.search->setMinimumWidth(230);tools->setStretchFactor(p.search,0);tools->insertStretch(1,1);p.refresh->setMinimumHeight(32);
-            p.search->addAction(SocialIcon(SocialGlyph::Search,QColor("#536f72")),QLineEdit::LeadingPosition);p.refresh->setIcon(SocialIcon(SocialGlyph::Refresh,QColor("#f1fbf7")));p.refresh->setIconSize({17,17});
+            p.search->addAction(SocialIcon(SocialGlyph::Search,SocialDark::color(SocialDark::TextMuted)),QLineEdit::LeadingPosition);p.refresh->setIcon(SocialIcon(SocialGlyph::Refresh,QColor("#f1fbf7")));p.refresh->setIconSize({17,17});
             p.refresh->setText({});p.refresh->setToolTip("Refresh leaderboard");p.refresh->setAccessibleName("Refresh leaderboard");
             p.refresh->setFixedSize(36,36);p.refresh->setStyleSheet("QPushButton{padding:0;}QPushButton:focus{padding:0;}");
             auto* me=new QPushButton("Me");me->setObjectName("pgn-social-me");me->setAccessibleName("Go to my miner");
@@ -133,12 +140,13 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         }else browseBox->addLayout(tools);
         p.dataSlot=i==3?new LeaderboardStack:new QStackedWidget;p.dataSlot->setObjectName(QString("pgn-social-data-slot-%1").arg(i));
         if(i==3){
-            p.ranking=new LeaderboardTable;p.ranking->setObjectName("pgn-social-miners");
+            auto* table=new LeaderboardTable;p.ranking=table;p.ranking->setObjectName("pgn-social-miners");
+            table->onProfileAction=[this](QString action,QString id){profileAction(action,id);};
             auto* header=new LeaderboardHeader(p.ranking);p.ranking->setHorizontalHeader(header);
             p.ranking->setHorizontalHeaderLabels({"Miner","Validated positions","Tickets reported","Tickets validated","Audits validated","Last activity · block","Quadrigantium","Gold","Silver","Bronze","Rust","Largest recorded gap"});
             header->setSectionResizeMode(0,QHeaderView::Stretch);const int widths[]{0,158,116,116,112,152};for(int col=1;col<6;++col){header->setSectionResizeMode(col,QHeaderView::Fixed);header->resizeSection(col,widths[col]);}
             p.ranking->setAccessibleName("Leaderboard of authenticated network activity. Rank among loaded rows for the selected sort.");
-            p.ranking->setStyleSheet("QTableWidget#pgn-social-miners{background:#f2f6f3;color:#203c43;border:0;border-radius:12px;padding:0;outline:0;}QTableWidget#pgn-social-miners::item{padding:0;border:0;}QTableWidget#pgn-social-miners QWidget{background:#f2f6f3;}QHeaderView{background:#e0ebe5;border:0;padding:0;}QScrollBar:vertical{background:#e1eaeb;width:8px;}QScrollBar::handle:vertical{background:#8ba6ab;min-height:24px;border-radius:4px;}");
+            p.ranking->setStyleSheet(SocialLeaderboardTableStyle());
             // Presentation only: the current authenticated snapshot supplies no
             // exhaustive per-operator tier totals. Never infer zero/medals.
             const MeritTier tiers[]{MeritTier::Gold,MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};
@@ -153,7 +161,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
              connect(p.filter,&QComboBox::currentIndexChanged,this,[this](int index){selectLeaderboardWindow(index);});
         }else{
         p.list=i==0?new SocialChatList:new QListWidget;p.list->setWordWrap(true);p.list->setMouseTracking(true);p.list->viewport()->setAttribute(Qt::WA_Hover,true);p.list->setObjectName(QString("pgn-social-list-%1").arg(i));p.list->setAccessibleName(i==0?"Global message chronology":i==1?"Publication feed":"Forum topics");
-            p.list->setItemDelegate(new SocialEntryDelegate(i,p.list));p.list->setMouseTracking(true);
+            if(i==0)static_cast<SocialChatList*>(p.list)->setMessageDelegate(new SocialMessageDelegate(p.list));else p.list->setItemDelegate(new SocialEntryDelegate(i,p.list));
             if(i==0)p.list->installEventFilter(this);if(i==2){p.list->viewport()->installEventFilter(this);p.list->setCursor(Qt::PointingHandCursor);}
             p.list->setSelectionMode(QAbstractItemView::SingleSelection);p.dataSlot->addWidget(p.list);
             if(i>0){connect(p.list,&QListWidget::itemActivated,this,[this,i]{openRead(i);});connect(p.list,&QListWidget::itemClicked,this,[this,i]{openRead(i);});}
@@ -164,14 +172,18 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         if(i==2){auto* headers=new QHBoxLayout;headers->setContentsMargins(24,4,12,4);headers->setSpacing(0);headers->addWidget(text("Topic"),1);for(const auto& spec:QList<QPair<QString,int>>{{"Participants",140},{"Replies",88},{"Activity",140},{"State",100}}){auto* label=text(spec.first);label->setFixedWidth(spec.second);headers->addWidget(label);}browseBox->addLayout(headers);}
         browseBox->addWidget(p.dataSlot,1);
         auto* pager=new QHBoxLayout;p.count=text({});p.count->setObjectName(QString("pgn-social-loaded-%1").arg(i));pager->addWidget(p.count,1);
-        if(i==0){auto* chat=static_cast<SocialChatList*>(p.list);auto* latest=new QPushButton("New messages · Jump to latest");latest->setObjectName("pgn-social-new-messages");latest->setAccessibleName("New messages. Jump to latest message");latest->hide();pager->addWidget(latest);chat->unseenChanged=[latest](bool unseen){latest->setVisible(unseen);};connect(latest,&QPushButton::clicked,chat,[this,chat]{chat->jumpToLatest();read(0);});}
+        if(i==0){auto* chat=static_cast<SocialChatList*>(p.list);
+            // The "new messages" pill floats over the conversation; reaching the latest message clears the NEW line.
+            connect(chat->newMessagesPill(),&QPushButton::clicked,chat,[this,chat]{chat->jumpToLatest();read(0);});
+            chat->linkActivated=[this](QString url){confirmLink(url);};
+            chat->unseenChanged=[this](bool unseen){if(unseen||firstNewId_.isEmpty())return;firstNewId_.clear();QTimer::singleShot(0,this,[this]{renderChat();});};}
         p.more=new QPushButton(i==0?"Older messages":i==1?"Older publications":i==2?"More topics":"Load more");p.more->setObjectName(QString("pgn-social-more-%1").arg(i));pager->addWidget(p.more);browseBox->addLayout(pager);
         connect(p.more,&QPushButton::clicked,this,[this,i]{read(i,true);});
         if(i==0){
             layout->setContentsMargins(0,0,0,0);auto* columns=new QHBoxLayout;columns->setSpacing(0);
             auto* rail=new QFrame;rail->setObjectName("pgn-social-channels-pane");rail->setFixedWidth(190);auto* railBox=vertical(rail,14);railBox->setSpacing(12);
             auto* heading=text("Network");heading->setProperty("heading",true);railBox->addWidget(heading);auto* caption=text("Text channels");caption->setProperty("caption",true);railBox->addWidget(caption);
-            channels_=new QListWidget;channels_->setObjectName("pgn-social-chat-channels");channels_->setAccessibleName("Text channels from the authenticated service");railBox->addWidget(channels_,1);
+            channels_=new QListWidget;channels_->setObjectName("pgn-social-chat-channels");channels_->setItemDelegate(new SocialChannelDelegate(channels_));channels_->setMouseTracking(true);channels_->setAccessibleName("Text channels from the authenticated service");railBox->addWidget(channels_,1);
             connect(channels_,&QListWidget::itemActivated,this,[this]{selectChannel();});connect(channels_,&QListWidget::itemClicked,this,[this]{selectChannel();});
             auto* access=new QPushButton("Roles && members");access->setObjectName("pgn-social-open-access");railBox->addWidget(access);connect(access,&QPushButton::clicked,this,[this]{openAccess();});columns->addWidget(rail);
             channels_->setContextMenuPolicy(Qt::CustomContextMenu);connect(channels_,&QListWidget::customContextMenuRequested,this,[this](QPoint pos){auto* item=channels_->itemAt(pos);if(!item)item=channels_->currentItem();if(!item)return;const QString id=item->data(Qt::UserRole).toString();auto* menu=new QMenu(this);menu->setProperty("socialSurface",true);auto* copy=menu->addAction("Copy channel ID");connect(copy,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});auto* permissions=menu->addAction("Channel permissions…");connect(permissions,&QAction::triggered,this,[this,id]{openAccess({},id);});connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(channels_->viewport()->mapToGlobal(pos));});
@@ -179,14 +191,12 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             auto* side=new QFrame;side->setObjectName("pgn-social-members-pane");side->setFixedWidth(204);membersPane_=side;auto* mb=vertical(side,14);memberCount_=text("Participants unavailable");memberCount_->setProperty("caption",true);mb->addWidget(memberCount_);
             members_=new QListWidget;members_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);members_->setTextElideMode(Qt::ElideRight);members_->setObjectName("pgn-social-chat-members");members_->setItemDelegate(new SocialMemberDelegate(members_));members_->setAccessibleName("Authenticated channel participants and reported presence");mb->addWidget(members_,1);
             connect(members_,&QListWidget::itemActivated,this,[this]{if(members_->currentItem())openAccess(members_->currentItem()->data(Qt::UserRole).toString());});
-            members_->setContextMenuPolicy(Qt::CustomContextMenu);connect(members_,&QListWidget::customContextMenuRequested,this,[this](QPoint pos){auto* item=members_->itemAt(pos);if(!item)item=members_->currentItem();if(!item||item->data(Qt::UserRole).toString().isEmpty())return;const auto id=item->data(Qt::UserRole).toString();auto* menu=new QMenu(this);menu->setProperty("socialSurface",true);auto* copy=menu->addAction("Copy full identity");connect(copy,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});auto* manage=menu->addAction("Roles & member actions…");connect(manage,&QAction::triggered,this,[this,id]{openAccess(id);});connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(members_->viewport()->mapToGlobal(pos.x()<0?QPoint(20,20):pos));});
+            members_->setContextMenuPolicy(Qt::CustomContextMenu);connect(members_,&QListWidget::customContextMenuRequested,this,[this](QPoint pos){auto* item=members_->itemAt(pos);if(!item)item=members_->currentItem();if(!item||item->data(Qt::UserRole).toString().isEmpty())return;const auto id=item->data(Qt::UserRole).toString();auto* menu=new QMenu(this);menu->setProperty("socialSurface",true);if(id!=identity_.subject){const auto name=item->text().section('\n',0,0);auto* mention=menu->addAction("Mention");connect(mention,&QAction::triggered,this,[this,name]{auto* editor=pages_[0].draft;if(!editor->isEnabled())return;editor->insertPlainText("@"+name+" ");editor->setFocus(Qt::OtherFocusReason);});}auto* copy=menu->addAction("Copy full identity");connect(copy,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});auto* manage=menu->addAction("Roles & member actions…");connect(manage,&QAction::triggered,this,[this,id]{openAccess(id);});connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(members_->viewport()->mapToGlobal(pos.x()<0?QPoint(20,20):pos));});
             columns->addWidget(side);layout->addLayout(columns,1);
         }
         else if(i==3){layout->setContentsMargins(24,20,24,20);layout->addWidget(browse,1);
-            page->setStyleSheet("QWidget#pgn-social-leaderboard-surface{background:#041319;}QWidget#pgn-social-ranking-content{background:transparent;}QLabel#pgn-social-ranking-title{font:600 24px 'Segoe UI';color:#e3f1ef;background:transparent;}QWidget#pgn-social-periods{background:#0b2c34;border:1px solid #244a53;border-radius:10px;}QWidget#pgn-social-periods QPushButton{font:600 12px 'Segoe UI';border:0;border-radius:7px;padding:0 20px;min-height:32px;color:#afc8ca;background:transparent;}QWidget#pgn-social-periods QPushButton:hover{background:#16434c;color:#eff8f7;}QWidget#pgn-social-periods QPushButton:checked{background:#dceae6;color:#214b44;}QWidget#pgn-social-periods QPushButton:pressed{background:#b9d8cd;color:#173e37;}QWidget#pgn-social-periods QPushButton:focus{border:2px solid #71aaa0;padding:0 18px;}QLineEdit#pgn-social-search-3{background:#12343c;border:1px solid #355e67;border-radius:8px;color:#e0eeed;min-height:24px;padding:5px 12px;}QLineEdit#pgn-social-search-3:focus{border:2px solid #74aaa2;padding:4px 11px;}QPushButton#pgn-social-refresh-3{background:#245e55;border:1px solid #3b7c70;border-radius:8px;color:#eff8f5;padding:0 20px;min-height:34px;font:600 12px 'Segoe UI';}QPushButton#pgn-social-refresh-3:hover{background:#2e7365;border-color:#609d8f;}QPushButton#pgn-social-refresh-3:pressed{background:#19493f;}QPushButton#pgn-social-refresh-3:focus{border:2px solid #97c5b8;padding:0 19px;}QPushButton#pgn-social-refresh-3:disabled{background:#17362f;color:#8ea9a3;border-color:#2a5149;}QLabel#pgn-social-loaded-3{font:12px 'Segoe UI';color:#8eabb2;}QLabel#pgn-social-miner-interval{font:12px 'Segoe UI';color:#a3bfc1;}");
-            // This page has legacy local rules, so the scoped refinement must
-            // also be applied here; a parent stylesheet cannot override them.
-            page->setStyleSheet(page->styleSheet()+SocialWorkspaceRefinement());
+            // This page carries its own rules: a parent stylesheet cannot override them.
+            page->setStyleSheet(SocialLeaderboardPageStyle()+SocialWorkspaceRefinement());
         }
         else{
             auto* create=new QPushButton(i==1?"New publication":"New topic");create->setObjectName(QString("pgn-social-new-%1").arg(i));tools->addWidget(create);
@@ -254,7 +264,12 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
     updateAccess();for(int i=0;i<3;++i)loadEditor(i);
 }
 QWidget* SocialView::makeComposer(int i){
-    auto& p=pages_[i];auto* compose=new QWidget;compose->setObjectName(QString("pgn-social-composer-%1").arg(i));auto* box=vertical(compose);QHBoxLayout* chatTools=nullptr;if(i==0){box->setContentsMargins(12,7,12,6);box->setSpacing(4);}
+    auto& p=pages_[i];auto* compose=new QWidget;compose->setObjectName(QString("pgn-social-composer-%1").arg(i));auto* box=vertical(compose);QHBoxLayout* chatTools=nullptr;if(i==0){box->setContentsMargins(12,7,12,6);box->setSpacing(4);
+        // Shown while the next message answers another one.
+        replyBar_=new QWidget;replyBar_->setObjectName("pgn-social-reply-bar");replyBar_->setAttribute(Qt::WA_StyledBackground);auto* row=new QHBoxLayout(replyBar_);row->setContentsMargins(9,3,4,3);row->setSpacing(6);
+        replyLabel_=new QLabel;replyLabel_->setObjectName("pgn-social-reply-target");replyLabel_->setTextFormat(Qt::PlainText);replyLabel_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);row->addWidget(replyLabel_,1);
+        auto* cancel=new QPushButton(QString::fromUtf8("\u2715"));cancel->setObjectName("pgn-social-reply-cancel");cancel->setAccessibleName("Cancel reply");cancel->setToolTip("Cancel reply");cancel->setFixedSize(22,22);cancel->setCursor(Qt::PointingHandCursor);row->addWidget(cancel);
+        connect(cancel,&QPushButton::clicked,this,[this]{replyToMessage({});});replyBar_->hide();box->addWidget(replyBar_);}
     if(i>0){auto* bar=new QHBoxLayout;auto* button=new QPushButton(i==1?"← Publications":"← Topic");button->setObjectName(QString("pgn-social-back-compose-%1").arg(i));bar->addWidget(button);
         p.composeContext=text(i==1?"New publication":"New topic");p.composeContext->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);bar->addWidget(p.composeContext,1);box->addLayout(bar);connect(button,&QPushButton::clicked,this,[this,i]{back(i);});
         if(i==2){p.categoryRow=new QWidget;auto* row=new QHBoxLayout(p.categoryRow);row->setContentsMargins(0,0,0,0);row->addWidget(text("Category"));p.category=new SocialComboBox;p.category->addItems(social::categories());p.category->setObjectName("pgn-social-topic-category");row->addWidget(p.category,1);box->addWidget(p.categoryRow);}
@@ -263,10 +278,10 @@ QWidget* SocialView::makeComposer(int i){
     }
     p.draft=i==0?new SocialComposeEdit:new QPlainTextEdit;p.draft->setTabChangesFocus(true);p.draft->setMinimumHeight(60);p.draft->setObjectName(QString("pgn-social-draft-body-%1").arg(i));p.draft->setAccessibleName(QString("%1 draft text").arg(names[i]));
     p.draft->setPlaceholderText(i==0?"Write a message":i==1?"Write your publication…":"Write a topic or reply…");
-    {auto palette=p.draft->palette();palette.setColor(QPalette::PlaceholderText,QColor("#526e78"));p.draft->setPalette(palette);}
+    {auto palette=p.draft->palette();palette.setColor(QPalette::PlaceholderText,SocialDark::color(SocialDark::TextFaint));p.draft->setPalette(palette);}
     if(i==0){
         auto* toolbar=new QHBoxLayout;chatTools=toolbar;toolbar->setSpacing(3);
-        for(const auto& tag:{"b","i","u","s"}){const QString name=tag;const QString label=name=="b"?"Bold":name=="i"?"Italic":name=="u"?"Underline":"Strikethrough";auto* button=new QPushButton(name.toUpper());button->setObjectName("pgn-social-format-"+name);button->setProperty("composeTool",true);button->setAccessibleName(label);button->setToolTip(label);button->setCheckable(true);button->setFixedSize(32,30);button->setText({});button->setIcon(SocialIcon(name=="b"?SocialGlyph::Bold:name=="i"?SocialGlyph::Italic:name=="u"?SocialGlyph::Underline:SocialGlyph::Strike,QColor("#385c5b")));button->setIconSize({18,18});auto font=button->font();font.setBold(name=="b");font.setItalic(name=="i");font.setUnderline(name=="u");font.setStrikeOut(name=="s");button->setFont(font);toolbar->addWidget(button);connect(button,&QPushButton::clicked,this,[this,name]{formatChat(name);});}
+        for(const auto& tag:{"b","i","u","s"}){const QString name=tag;const QString label=name=="b"?"Bold":name=="i"?"Italic":name=="u"?"Underline":"Strikethrough";auto* button=new QPushButton(name.toUpper());button->setObjectName("pgn-social-format-"+name);button->setProperty("composeTool",true);button->setAccessibleName(label);button->setToolTip(label);button->setCheckable(true);button->setFixedSize(32,30);button->setText({});button->setIcon(SocialIcon(name=="b"?SocialGlyph::Bold:name=="i"?SocialGlyph::Italic:name=="u"?SocialGlyph::Underline:SocialGlyph::Strike,SocialDark::color(SocialDark::TextMuted)));button->setIconSize({18,18});auto font=button->font();font.setBold(name=="b");font.setItalic(name=="i");font.setUnderline(name=="u");font.setStrikeOut(name=="s");button->setFont(font);toolbar->addWidget(button);connect(button,&QPushButton::clicked,this,[this,name]{formatChat(name);});}
         const auto sync=[this]{const auto f=pages_[0].draft->currentCharFormat();for(const auto& tag:QStringList{"b","i","u","s"}){auto* button=findChild<QPushButton*>("pgn-social-format-"+tag);if(button)button->setChecked(tag=="b"?f.fontWeight()>=QFont::DemiBold:tag=="i"?f.fontItalic():tag=="u"?f.fontUnderline():f.fontStrikeOut());}};
         static_cast<SocialComposeEdit*>(p.draft)->formatChanged=sync;connect(p.draft,&QPlainTextEdit::cursorPositionChanged,this,sync);connect(p.draft,&QPlainTextEdit::selectionChanged,this,sync);connect(p.draft,&QPlainTextEdit::textChanged,this,sync);
         toolbar->addStretch();
@@ -321,7 +336,7 @@ void SocialView::draftChanged(int i){
     else if(reply){const auto value=p.draft->toPlainText();if(value.isEmpty()){drafts_.replies.remove(replyId_);drafts_.replyTargets.remove(replyId_);}else if(drafts_.replies.contains(replyId_)||drafts_.replies.size()<8){drafts_.replies.insert(replyId_,value);drafts_.replyTargets.insert(replyId_,replyPostId_.isEmpty()?replyId_:replyPostId_);}}
     else{auto& d=drafts_.sections[i];d.body=i==0?static_cast<SocialComposeEdit*>(p.draft)->wireSource():p.draft->toPlainText();if(p.title)d.title=p.title->text();if(p.reference)d.reference=p.reference->text();if(p.category)d.category=p.category->currentText();}
     dirty_=true;p.counter->setText(QString("%1 / %2").arg(i==0?static_cast<SocialComposeEdit*>(p.draft)->wireSource().size():p.draft->toPlainText().size()).arg(limit));p.saved->setText("Saving locally…");autosave_.start();
-    if(i==0){if(!p.sending)p.sendNotice.clear();updateChatSend();}
+    if(i==0){p.sendNotice.clear();updateChatSend();}
 }
 bool SocialView::saveDrafts(){
     autosave_.stop();QString error=!identity_.valid()?"Select identity and network before saving.":loadFailed_?loadError_:store_.save(identity_,drafts_);
@@ -350,11 +365,11 @@ bool SocialView::restoreLeaderboard(){
 
 void SocialView::setIdentity(social::Identity identity){
     if(identity==identity_)return;if(dirty_)saveDrafts();autosave_.stop();++sendEpoch_;identity_=std::move(identity);drafts_={};dirty_=false;loadError_.clear();loadFailed_=false;replyId_.clear();pages_[0].canSend=pages_[0].sending=false;pages_[0].sendNotice.clear();pages_[0].sendWhy.clear();
-    static_cast<SocialChatList*>(pages_[0].list)->resetConversation();channel_.clear();channelData_.clear();channels_->clear();members_->clear();replyPostId_.clear();memberCount_->setText("Participants unavailable");channelTitle_->setText("Conversation");channelDescription_->clear();access_.reset();if(accessDialog_)delete accessDialog_;
+    static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();pendingMessages_.clear();selfName_.clear();replyToMessage({});channel_.clear();channelData_.clear();channels_->clear();members_->clear();memberRows_.clear();chatParticipants_.reset();replyPostId_.clear();memberCount_->setText("Participants unavailable");channelTitle_->setText("Conversation");channelDescription_->clear();access_.reset();if(accessDialog_)delete accessDialog_;
     if(identity_.valid()){loadError_=store_.load(identity_,drafts_);loadFailed_=!loadError_.isEmpty();const auto key=store_.path(identity_);if(pending_.contains(key)){drafts_=pending_.value(key);dirty_=true;}else if(pending_.size()>=64){loadFailed_=true;loadError_="Recover pending drafts before editing another identity.";}}
     for(auto& p:pages_){++p.generation;++p.threadGeneration;p.threadBusy=false;if(p.thread)p.thread->clear();p.loaded=p.busy=p.replyMode=false;p.entries.clear();p.miners.clear();p.selectedId.clear();p.nextCursor.clear();p.chatHistoryGeneration.clear();p.observedUtc={};p.leaderboardPeriod.reset();if(p.windowInfo){p.windowInfo->clear();p.windowInfo->setToolTip({});}
         if(p.list){QSignalBlocker block(p.list);p.list->clear();}if(p.detail)p.detail->clear();if(p.ranking)p.ranking->setRowCount(0);if(p.journey)p.journey->setCurrentIndex(0);}
-    leaderboardCache_={};
+    leaderboardCache_={};chainCards_.clear();
     leaderboardWaiters_={};
     leaderboardWarmAfter_={};
     leaderboardWindows_.clear();
@@ -466,7 +481,16 @@ void SocialView::readThread(){
     });
 }
 
+void SocialView::renderChat(){
+    auto& p=pages_[0];auto* chat=static_cast<SocialChatList*>(p.list);
+    social::TimelineInput input;input.entries=p.entries;input.self=identity_.subject;input.firstNewId=firstNewId_;
+    input.selfNames={selfName_,selfName_.section(QString::fromUtf8(" \u00b7 "),0,0)};const auto channel=currentChannel();
+    for(const auto& waiting:pendingMessages_)if(waiting.channel==channel)input.pending.append(waiting);
+    if(social::chainCardChannel(channel))input.cards=chainCards_.cards();
+    if(!chat->setRows(social::timeline(input),[this]{filter(0);}))filter(0);
+}
 void SocialView::renderList(int i){
+    if(i==0){renderChat();return;}
     auto& p=pages_[i];QString selected;const int row=p.list->currentRow();if(row>=0&&row<p.list->count())selected=p.list->item(row)->data(Qt::UserRole).toString();
     auto* chat=i==0?static_cast<SocialChatList*>(p.list):nullptr;if(chat)chat->beginUpdate();
     const int scroll=p.list->verticalScrollBar()->value();QSignalBlocker block(p.list);p.list->clear();
@@ -481,6 +505,12 @@ void SocialView::renderList(int i){
 void SocialView::filter(int i){
     auto& p=pages_[i];const auto query=p.search->text();int visible=0;
     if(i==3){for(int row=0;row<p.ranking->rowCount();++row){bool match=false;for(int col=0;col<4;++col)match|=p.ranking->item(row,col)->text().contains(query,Qt::CaseInsensitive);p.ranking->setRowHidden(row,!match);if(match)++visible;}p.ranking->updateGeometry();p.dataSlot->updateGeometry();}
+    else if(i==0){
+        // Rows are not only messages: read each row's own text. Hiding an
+        // already hidden row would still schedule a full layout, so compare first.
+        for(int row=0;row<p.list->count();++row){auto* item=p.list->item(row);const bool match=query.isEmpty()||item->text().contains(query,Qt::CaseInsensitive);
+            if(item->isHidden()==match)item->setHidden(!match);if(match)++visible;}
+    }
     else for(int row=0;row<p.entries.size();++row){const auto& e=p.entries[row];const bool match=(i!=2||e.category==forumCategories_->currentItem()->text())&&(e.title+" "+e.author+" "+e.body+" "+e.reference).contains(query,Qt::CaseInsensitive);p.list->item(row)->setHidden(!match);if(match)++visible;}
     const int total=i==3?p.miners.size():p.entries.size();
     const bool emptyRanking=i==3&&p.loaded&&!total;
@@ -572,6 +602,8 @@ void SocialView::fetchLeaderboard(const social::ReadRequest& request,social::Ser
         if(error.isEmpty()){
             if(namesVerified)weak->updateCachedLeaderboardNames(snapshot.miners,request.window);
             auto& cache=weak->leaderboardCache_.at(index);
+            // Two readings of the same period show what the chain just did.
+            if(weak->chainCards_.observe(cache?&*cache:nullptr,snapshot)&&social::chainCardChannel(weak->currentChannel()))weak->renderChat();
             cache=snapshot;
             cache->access.reset();
             weak->saveLeaderboard(*cache);
@@ -889,7 +921,7 @@ void SocialView::read(int i,bool more){
     p.more->setEnabled(false);
     if(i==3 && p.leaderboardSaved)pageState(i,"saved","Saved ranking · updating…", "Last verified "+stamp(p.observedUtc));
     else pageState(i,"loading",more?"Loading more "+QString(nouns[i])+"…":i==3&&p.loaded?"Updating ranking…":"Loading "+QString(nouns[i])+"…");
-    const social::ReadRequest request{static_cast<social::Section>(i),identity_,i==3?static_cast<social::Window>(p.filter->currentIndex()):social::Window::AllTime,more?p.nextCursor:QString{},more?qMin(100,LoadedLimit-total):100,i==0?channel_:QString{}};
+    const social::ReadRequest request{static_cast<social::Section>(i),identity_,i==3?static_cast<social::Window>(p.filter->currentIndex()):social::Window::AllTime,more?p.nextCursor:QString{},more?qMin(100,LoadedLimit-total):100,i==0?channel_:QString{},i==0?drafts_.readMarks:QMap<QString,qint64>{}};
     const QPointer<SocialView> weak(this);
     const auto receive=[weak,i,generation,request,more](social::Snapshot data,QString error,bool namesVerified=false){
         if(!weak)return;auto& p=weak->pages_[i];if(p.generation!=generation||!p.busy||weak->identity_!=request.identity)return;
@@ -945,7 +977,7 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
     if(i==0){pages_[0].canSend=data.chatSend&&data.chatSend->allowed;pages_[0].sendWhy=data.chatSend?data.chatSend->reason:QString{};if(!append)chatDirectory(data);updateChatSend();}
     auto& p=pages_[i];const bool continuous=i==0&&!data.chatHistoryGeneration.isEmpty()&&p.chatHistoryGeneration==data.chatHistoryGeneration;
     const auto previousCursor=p.nextCursor;const bool historyChanged=i==0&&p.loaded&&!data.chatHistoryGeneration.isEmpty()&&p.chatHistoryGeneration!=data.chatHistoryGeneration;
-    if(historyChanged){static_cast<SocialChatList*>(p.list)->resetConversation();p.entries.clear();}if(i==0)p.chatHistoryGeneration=data.chatHistoryGeneration;
+    if(historyChanged){static_cast<SocialChatList*>(p.list)->resetConversation();firstNewId_.clear();p.entries.clear();}if(i==0)p.chatHistoryGeneration=data.chatHistoryGeneration;
     p.loaded=true;p.observedUtc=data.observedUtc;p.nextCursor=data.nextCursor;
      if(i==3){p.leaderboardPeriod=data.leaderboardPeriod;
          const auto window=static_cast<social::Window>(p.filter->currentIndex());
@@ -958,8 +990,15 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
          renderMiners();}
     else{if(i==0&&p.loaded&&!append&&!p.entries.isEmpty()){
             QSet<QString> old;for(const auto& entry:p.entries)old.insert(entry.id);const auto& tail=p.entries.last();bool fresh=false,own=false;
-            for(const auto& entry:data.entries)if(!old.contains(entry.id)){fresh=true;own|=entry.authorId==identity_.subject&&(entry.createdUtc>tail.createdUtc||(entry.createdUtc==tail.createdUtc&&entry.id>tail.id));}
-            if(fresh)static_cast<SocialChatList*>(p.list)->newMessages(own);
+            QString firstFresh;QDateTime firstFreshTime;
+            for(const auto& entry:data.entries)if(!old.contains(entry.id)){fresh=true;
+                const bool newer=entry.createdUtc>tail.createdUtc||(entry.createdUtc==tail.createdUtc&&entry.id>tail.id),mine=entry.authorId==identity_.subject;
+                own|=mine&&newer;
+                if(newer&&!mine&&(firstFresh.isEmpty()||entry.createdUtc<firstFreshTime)){firstFresh=entry.id;firstFreshTime=entry.createdUtc;}}
+            if(fresh){auto* chat=static_cast<SocialChatList*>(p.list);
+                // Reading history: mark where the new messages begin.
+                if(!own&&!chat->followingLatest()&&firstNewId_.isEmpty())firstNewId_=firstFresh;
+                chat->newMessages(own);}
         }if(continuous&&!append){
             auto merged=p.entries;QSet<QString> ids;for(const auto& entry:merged)ids.insert(entry.id);for(const auto& entry:data.entries)if(!ids.contains(entry.id))merged.append(entry);
             auto* chat=static_cast<SocialChatList*>(p.list);
@@ -976,6 +1015,13 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
         std::stable_sort(p.entries.begin(),p.entries.end(),[i](const auto& a,const auto& b){const auto x=i==2&&a.lastActivity.isValid()?a.lastActivity:a.createdUtc,y=i==2&&b.lastActivity.isValid()?b.lastActivity:b.createdUtc;return x==y?a.id<b.id:i==0?x<y:x>y;});
         if(i==0&&p.entries.size()>LoadedLimit){p.entries.remove(0,p.entries.size()-LoadedLimit);p.nextCursor=p.entries.first().id;}
         if(i==0){const QSet<QString> removed(data.removedContent.begin(),data.removedContent.end()),pinned(data.pinnedContent.begin(),data.pinnedContent.end());p.entries.erase(std::remove_if(p.entries.begin(),p.entries.end(),[&](const auto& e){return removed.contains(e.id);}),p.entries.end());for(auto& e:p.entries)e.pinned=pinned.contains(e.id);}
+        if(i==0&&!append){
+            // A message sent from here leaves the waiting rows once the node shows it.
+            for(auto& waiting:pendingMessages_)if(!waiting.publishedId.isEmpty()&&waiting.channel==currentChannel())++waiting.seenReads;
+            pendingMessages_=social::unsettled(pendingMessages_,p.entries,identity_.subject,currentChannel());
+            // What is on screen has been read.
+            if(readingLatest()&&!p.entries.isEmpty()){qint64 latest=0;for(const auto& e:p.entries)latest=qMax(latest,e.createdUtc.toMSecsSinceEpoch());markRead(currentChannel(),latest);}
+        }
         renderList(i);if((p.detail||p.thread)&&!p.selectedId.isEmpty()){if(i==2&&!append){++p.threadGeneration;p.threadBusy=false;}showDetail(i,true);}}
     p.refresh->setEnabled(identity_.valid()&&bool(services_.read));
     const int total=i==3?p.miners.size():p.entries.size();p.more->setEnabled(!p.nextCursor.isEmpty()&&total<LoadedLimit);
@@ -984,6 +1030,7 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
     else pageState(i,total?"loaded":"empty",total||i==3?"Updated "+data.observedUtc.toUTC().toString("HH:mm")+" UTC":"Empty snapshot · "+data.observedUtc.toUTC().toString("HH:mm")+" UTC");
 }
 void SocialView::renderMiners(){
+    renderMembers(); // the same rows say who is mining
     auto& p=pages_[3];auto values=p.miners;const auto decimal=[](const QString& a,const QString& b){return a.size()!=b.size()?(a.size()<b.size()?-1:1):QString::compare(a,b);};
     const auto counter=[](const social::Miner& m,int col)->const social::Counter&{switch(col){case 1:return m.validatedSearchPositions;case 2:return m.ticketsReported;case 3:return m.ticketsValidated;case 4:return m.validatedAudits;case 11:return m.largestRecordedGap;default:return m.lastActivityHeight;}};
     std::stable_sort(values.begin(),values.end(),[this,&decimal,&counter](const auto& a,const auto& b){int compare=0;
@@ -992,11 +1039,23 @@ void SocialView::renderMiners(){
         return compare?(sortDescending_?compare>0:compare<0):a.id<b.id;});
     p.ranking->horizontalHeader()->setSortIndicator(sortColumn_,sortDescending_?Qt::DescendingOrder:Qt::AscendingOrder);
     p.ranking->setRowCount(values.size());
+    // The sheet under a row compares the miner with the loaded rows and, when
+    // already cached, with the other periods. Nothing is fetched for it.
+    social::MinerProfileContext profileContext{p.miners,p.leaderboardPeriod,{}};
+    for(const auto window:{social::Window::Day,social::Window::Week,social::Window::Month}){
+        const auto index=static_cast<size_t>(window);
+        if(static_cast<int>(index)==p.filter->currentIndex()||!leaderboardCache_[index])continue;
+        const QString label=window==social::Window::Day?"Today":window==social::Window::Week?"This week":"This month";
+        profileContext.otherPeriods.append({label,leaderboardCache_[index]->miners});
+    }
+    QHash<QString,social::MinerProfile> profiles;
     for(int row=0;row<values.size();++row){const auto& m=values[row];
         // Your row: the Social profile linked to it, or the identity this Horizon mines with.
         const bool own=(!m.socialMemberId.isEmpty()&&m.socialMemberId==identity_.subject)||(!ownMiningScript_.isEmpty()&&matchesLeaderboardOwner(m,ownMiningScript_));
         for(int metric=0;metric<7;++metric){const int col=metric==6?11:metric;const auto raw=col?counter(m,col).value.value_or(QString::fromUtf8("—")):m.name;auto* item=new QTableWidgetItem(col?social::leaderboardNumber(raw):raw);if(!col){item->setData(Qt::UserRole,m.id);item->setData(AuthorIdRole,m.socialMemberId);}if(col)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setData(LeaderboardOwnRole,own);
-            item->setData(LeaderboardRankRole,row+1+(sortColumn_==1&&sortDescending_?p.leaderboardRankOffset:0));
+            const qint64 rank=row+1+(sortColumn_==1&&sortDescending_?p.leaderboardRankOffset:0);
+            item->setData(LeaderboardRankRole,rank);
+            if(!col)profiles.insert(m.id,social::minerProfile(m,rank,own,profileContext));
             QString info;if(!col)info=QString(own?"You\n":"")+"Miner identity: "+m.id+"\nGenesis: "+(p.leaderboardSaved?leaderboardCacheGenesis_:identity_.genesis);
             else{const auto& source=counter(m,col).provenance;
                 const bool present=bool(counter(m,col).value);
@@ -1009,24 +1068,34 @@ void SocialView::renderMiners(){
                 item->setData(LeaderboardMeritAbove40Role,m.largestGapMerit->above40);
                 info.prepend("Merit: "+label+"\n");
             }
-            if(col==0){
-                const auto aliases=m.publicIdentity
-                    ?QString("Signing aliases: %1%2").arg(m.publicIdentity->signingScripts.size())
-                         .arg(m.publicIdentity->aliasesComplete?QString{}:QString("+"))
-                    :QString{};
-                const auto activity=m.lastActivityHeight.value?QString("Block %1").arg(*m.lastActivityHeight.value):QString("Unavailable");
-                const auto snapshot=p.leaderboardPeriod?QString("Snapshot block %1").arg(p.leaderboardPeriod->height):QString{};
-                const QStringList profileLines{"Public profile",m.name,aliases,"Last validated activity",activity,snapshot,
-                    "Validated search",m.validatedSearchPositions.value.value_or(QString("Unavailable")),"Exact positions"};
-                item->setData(LeaderboardProfileRole,profileLines);
-                info+="\n"+profileLines.join('\n');
-            }
             item->setToolTip(safeTip(info));item->setData(Qt::AccessibleDescriptionRole,info);p.ranking->setItem(row,col,item);}
         for(int col=6;col<11;++col){const auto& counted=m.rosettes[col-6];const auto raw=counted.value.value_or(QString::fromUtf8("—"));auto* item=new QTableWidgetItem(raw);item->setTextAlignment(Qt::AlignCenter);item->setData(LeaderboardOwnRole,own);
           const QString scope="Recorded discoveries from validated reports; not coin payments. Unique disclosed gaps per operator; only disclosed records (V1 best list limited to100/report). Q is independent of G/S/B/R.";
           const QString info=counted.value?("Exact recorded count: "+raw+"\n"+scope+"\n"+counted.provenance.source+"\nGenesis: "+counted.provenance.genesis):("Unavailable: "+m.rosetteReasons[col-6]+"\n"+scope);
           item->setToolTip(safeTip(info));item->setData(Qt::AccessibleDescriptionRole,info);p.ranking->setItem(row,col,item);}}
-    filter(3);static_cast<LeaderboardTable*>(p.ranking)->refreshExpandedProfile();
+    auto* table=static_cast<LeaderboardTable*>(p.ranking);
+    table->setProfiles(std::move(profiles),bool(services_.publicNameLink));
+    filter(3);table->refreshExpandedProfile();
+}
+void SocialView::profileAction(const QString& action,const QString& id){
+    const auto& rows=pages_[3].miners;
+    const auto miner=std::find_if(rows.begin(),rows.end(),[&](const auto& row){return row.id==id;});
+    if(miner==rows.end())return;
+    if(action=="copy-id"){QApplication::clipboard()->setText(id);pageState(3,pages_[3].state,"Miner ID copied");return;}
+    if(action=="link"){
+        if(services_.publicNameLink&&miner->publicIdentity)services_.publicNameLink(identity_,miner->publicIdentity->signingScripts);
+        return;
+    }
+    const auto name=SocialDisplayName(miner->socialMemberId.isEmpty()?miner->id:miner->socialMemberId,miner->name);
+    if(action=="messages"){tabs_->setCurrentIndex(0);pages_[0].search->setText(name);pages_[0].search->setFocus();return;}
+    if(action=="mention"){
+        tabs_->setCurrentIndex(0);auto* draft=pages_[0].draft;
+        if(!draft->isEnabled())return;
+        auto cursor=draft->textCursor();cursor.movePosition(QTextCursor::End);
+        const auto before=draft->toPlainText();
+        cursor.insertText((before.isEmpty()||before.back().isSpace()?QString{}:QString(" "))+"@"+name+" ");
+        draft->setTextCursor(cursor);draft->setFocus();
+    }
 }
 void SocialView::formatChat(QString tag){auto* editor=static_cast<SocialComposeEdit*>(pages_[0].draft);if(editor->isEnabled())editor->toggle(tag);}
 void SocialView::formatDraft(int i,QString tag){
@@ -1042,59 +1111,149 @@ void SocialView::formatDraft(int i,QString tag){
 
 void SocialView::chatDirectory(const social::Snapshot& data){
     QString selfName;if(data.participants)for(const auto& person:*data.participants)if(person.id==identity_.subject){selfName=person.name;break;}
-    account_->setText(SocialDisplayName(identity_.subject,selfName));
+    selfName_=selfName;account_->setText(SocialDisplayName(identity_.subject,selfName));
     channelTitle_->setProperty("channelId",data.channel);channelTitle_->setText("Conversation");channelDescription_->clear();
-    QSignalBlocker guard(channels_);channels_->clear();channelData_=data.channels.value_or(QVector<social::Channel>{});
-    for(const auto& channel:channelData_){auto* item=new QListWidgetItem("#  "+channel.name,channels_);item->setData(Qt::UserRole,channel.id);item->setToolTip(safeTip(channel.description));
-        if(channel.id==data.channel){channels_->setCurrentItem(item);channelTitle_->setText("# "+channel.name);channelDescription_->setText(channel.description);}}
+    renderChannels(data);
     channels_->setToolTip(data.channels?"Only channels supplied by the authenticated service.":"Channel directory unavailable.");
-    members_->clear();memberCount_->setText(data.participants?QString("Members · %1").arg(data.participants->size()):"Members unavailable");
-    if(!data.participants)return;
-    auto participants=*data.participants;
-    auto group=[this](const social::Participant& person){QString name="Members";int top=-1;if(access_)for(const auto& role:access_->roles)if(person.roleIds.contains(role.id)&&role.position>top){top=role.position;name=role.name;}return QPair<int,QString>{top,name};};
-    std::stable_sort(participants.begin(),participants.end(),[&](const auto& a,const auto& b){const auto x=group(a),y=group(b);return x.first!=y.first?x.first>y.first:QString::compare(a.name,b.name,Qt::CaseInsensitive)<0;});
-    QString last;for(const auto& person:participants){const auto role=group(person).second;if(role!=last){if(role!="Members"){auto* heading=new QListWidgetItem(role,members_);heading->setFlags(Qt::NoItemFlags);auto font=heading->font();font.setPixelSize(12);font.setWeight(QFont::DemiBold);heading->setFont(font);}last=role;}
-        const auto name=SocialDisplayName(person.id,person.name);auto* item=new QListWidgetItem(name+(person.presence.isEmpty()?QString{}:"\n"+person.presence),members_);item->setData(Qt::UserRole,person.id);item->setToolTip(safeTip(name+"\n"+person.id+(person.presence.isEmpty()?QString{}:"\n"+person.presence)));
-        QPixmap avatar(32,32);avatar.fill(Qt::transparent);QPainter painter(&avatar);painter.setRenderHint(QPainter::Antialiasing);painter.setPen(Qt::NoPen);painter.setBrush(SocialAvatarColor(person.id));painter.drawEllipse(avatar.rect());painter.setPen(QColor("#193f48"));QFont font("Segoe UI");font.setPixelSize(12);font.setWeight(QFont::DemiBold);painter.setFont(font);painter.drawText(avatar.rect(),Qt::AlignCenter,SocialAvatarInitials(person.id,name));item->setIcon(QIcon(avatar));}
-    members_->setIconSize({32,32});
+    chatParticipants_=data.participants;renderMembers();
 }
+void SocialView::renderMembers(){
+    social::MembersInput in;in.self=identity_.subject;if(chatParticipants_)in.participants=*chatParticipants_;if(access_)in.roles=access_->roles;
+    // The leaderboard already on screen, or any period already fetched, says who is mining.
+    if(!pages_[3].miners.isEmpty()){in.miners=pages_[3].miners;if(pages_[3].leaderboardPeriod)in.tip=pages_[3].leaderboardPeriod->height;}
+    else for(const auto& cached:leaderboardCache_)if(cached&&!cached->miners.isEmpty()){in.miners=cached->miners;if(cached->leaderboardPeriod)in.tip=cached->leaderboardPeriod->height;break;}
+    const auto rows=social::memberRows(in);const int people=social::memberCount(rows);
+    memberCount_->setText(chatParticipants_||people?QString::fromUtf8("Members \u00b7 %1").arg(people):QString("Members unavailable"));
+    if(rows==memberRows_&&members_->count()==rows.size())return; // nothing moved: keep the rows, the hover and the selection
+    const auto selected=members_->currentItem()?members_->currentItem()->data(Qt::UserRole).toString():QString{};
+    QSignalBlocker guard(members_);members_->clear();memberRows_=rows;
+    for(const auto& row:rows){
+        if(row.heading){auto* heading=new QListWidgetItem(QString::fromUtf8("%1 \u2014 %2").arg(row.title).arg(row.count),members_);heading->setFlags(Qt::NoItemFlags);continue;}
+        const auto name=SocialDisplayName(row.id,row.name);auto* item=new QListWidgetItem(name+(row.status.isEmpty()?QString{}:"\n"+row.status),members_);
+        item->setData(Qt::UserRole,row.id);item->setData(MemberMiningRole,row.mining);item->setData(MemberSelfRole,row.self);item->setData(MemberMinerRole,row.minerId);
+        item->setToolTip(safeTip(name+"\n"+row.id+(row.status.isEmpty()?QString{}:"\n"+row.status)));
+        if(row.id==selected&&!selected.isEmpty())members_->setCurrentItem(item);
+    }
+}
+bool SocialView::readingLatest()const{return isVisible()&&tabs_->currentIndex()==0&&static_cast<SocialChatList*>(pages_[0].list)->followingLatest();}
+int SocialView::unreadTotal()const{return unreadTotal_;}
+void SocialView::markRead(const QString& channel,qint64 ms){
+    if(channel.isEmpty()||ms<=drafts_.readMarks.value(channel,-1)||loadFailed_)return;
+    if(!drafts_.readMarks.contains(channel)&&drafts_.readMarks.size()>=64)return;
+    drafts_.readMarks[channel]=ms;dirty_=true;if(!autosave_.isActive())autosave_.start();
+}
+void SocialView::renderChannels(const social::Snapshot& data){
+    QSignalBlocker guard(channels_);channelData_=data.channels.value_or(QVector<social::Channel>{});
+    // Keep the rows when the directory is the same: only names and counts change.
+    bool same=channels_->count()==channelData_.size();
+    for(int row=0;same&&row<channelData_.size();++row)same=channels_->item(row)->data(Qt::UserRole).toString()==channelData_[row].id;
+    if(!same){channels_->clear();for(const auto& channel:channelData_){auto* item=new QListWidgetItem(channels_);item->setData(Qt::UserRole,channel.id);}}
+    const bool reading=readingLatest();const qint64 now=QDateTime::currentMSecsSinceEpoch();int total=0;
+    for(int row=0;row<channelData_.size();++row){const auto& channel=channelData_[row];auto* item=channels_->item(row);
+        // A channel seen for the first time starts read: only what comes after counts.
+        if(!drafts_.readMarks.contains(channel.id))markRead(channel.id,now);
+        const bool current=channel.id==data.channel;const int unread=current&&reading?0:channel.unread;total+=unread;
+        const QString text="#  "+channel.name;if(item->text()!=text)item->setText(text);
+        if(item->data(ChannelNameRole).toString()!=channel.name)item->setData(ChannelNameRole,channel.name);
+        if(item->data(ChannelUnreadRole).toInt()!=unread)item->setData(ChannelUnreadRole,unread);
+        item->setToolTip(safeTip(unread>0?QString("%1 · %2 new").arg(channel.description).arg(SocialUnreadLabel(unread)):channel.description));
+        if(current){if(channels_->currentItem()!=item)channels_->setCurrentItem(item);channelTitle_->setText("# "+channel.name);channelDescription_->setText(channel.description);}}
+    if(total!=unreadTotal_){unreadTotal_=total;if(unreadTotalChanged)unreadTotalChanged(total);}
+}
+void SocialView::replyToMessage(const QString& id){
+    if(!replyBar_)return;
+    const social::Entry* original=nullptr;for(const auto& entry:pages_[0].entries)if(entry.id==id&&!id.isEmpty()){original=&entry;break;}
+    if(!original){chatReplyId_.clear();replyBar_->hide();return;}
+    chatReplyId_=id;const auto text="Replying to "+SocialDisplayName(original->authorId,original->author)+QString::fromUtf8("  \u00b7  ")+social::timelineExcerpt(original->body,120);
+    replyLabel_->setText(text);replyLabel_->setToolTip(safeTip(text));replyBar_->show();if(pages_[0].draft->isEnabled())pages_[0].draft->setFocus(Qt::OtherFocusReason);
+}
+// A link never opens on a single click: the reader sees the whole address and the site first.
+void SocialView::confirmLink(const QString& url){
+    if(!social::bbcode::webUrl(url))return;
+    for(auto* open:window()->findChildren<QMessageBox*>("pgn-social-link-confirm"))open->close();
+    auto* box=new QMessageBox(QMessageBox::NoIcon,"Open link",QString("This link leaves Horizon and opens in your browser.\n\nSite: %1\n\n%2").arg(QUrl(url).host(),url.left(400)),QMessageBox::NoButton,window());
+    box->setObjectName("pgn-social-link-confirm");box->setTextFormat(Qt::PlainText);box->setAttribute(Qt::WA_DeleteOnClose);
+    auto* open=box->addButton("Open in browser",QMessageBox::AcceptRole);auto* copy=box->addButton("Copy link",QMessageBox::ActionRole);
+    box->setDefaultButton(box->addButton(QMessageBox::Cancel));
+    const QPointer<SocialView> weak(this);
+    connect(open,&QPushButton::clicked,box,[weak,url]{if(weak&&weak->openLink)weak->openLink(QUrl(url));else QDesktopServices::openUrl(QUrl(url));});
+    connect(copy,&QPushButton::clicked,box,[url]{QApplication::clipboard()->setText(url);});
+    box->open();
+}
+QString SocialView::currentChannel()const{return channel_.isEmpty()?channelTitle_->property("channelId").toString():channel_;}
 void SocialView::updateChatSend(){
-    auto& p=pages_[0];if(!p.send)return;const auto source=static_cast<SocialComposeEdit*>(p.draft)->wireSource();const QString channel=channel_.isEmpty()?channelTitle_->property("channelId").toString():channel_;
+    auto& p=pages_[0];if(!p.send)return;auto* editor=static_cast<SocialComposeEdit*>(p.draft);const auto source=editor->wireSource();const QString channel=currentChannel();
     const bool connected=bool(services_.sendChat)&&p.canSend&&identity_.valid()&&!channel.isEmpty()&&!loadFailed_;
-    const auto error=static_cast<SocialComposeEdit*>(p.draft)->wireError();p.send->setEnabled(connected&&!p.sending&&!source.trimmed().isEmpty()&&error.isEmpty());
+    // Sending never blocks the box: the message is already in the conversation, the next one can be written.
+    const auto error=editor->wireError();p.send->setEnabled(connected&&!source.trimmed().isEmpty()&&error.isEmpty());
     QString reason="Sending unavailable · no authenticated send service connected.";
     if(services_.sendChat){reason=!p.sendWhy.isEmpty()?p.sendWhy:"Sending unavailable · authenticated availability required.";
-        if(connected){reason=p.sendNotice.isEmpty()?"Enter to send · Shift+Enter for a new line":p.sendNotice;
-            if(p.sendNotice.isEmpty()&&drafts_.chatOperations.contains(channel)&&drafts_.chatOperations[channel].sourceHash==QString::fromLatin1(QCryptographicHash::hash(source.toUtf8(),QCryptographicHash::Sha256).toHex()))reason="Pending send recovered · Send retries the same operation.";}}
-    if(p.sending)reason="Publishing signed message…";
+        if(connected)reason=p.sendNotice.isEmpty()?"Enter to send · Shift+Enter for a new line":p.sendNotice;}
     if(!error.isEmpty())reason=error;
     p.reason->setText(reason.left(256));p.reason->setToolTip(safeTip(reason));
 }
 void SocialView::sendChat(){
     auto& p=pages_[0];if(!p.send->isEnabled()||!services_.sendChat)return;
-    const QString source=static_cast<SocialComposeEdit*>(p.draft)->wireSource(),channel=channel_.isEmpty()?channelTitle_->property("channelId").toString():channel_;
+    auto* editor=static_cast<SocialComposeEdit*>(p.draft);
+    const QString source=editor->wireSource(),channel=currentChannel();
     const QString hash=QString::fromLatin1(QCryptographicHash::hash(source.toUtf8(),QCryptographicHash::Sha256).toHex());
-    if(!drafts_.chatOperations.contains(channel)&&drafts_.chatOperations.size()>=16){p.sendNotice="Pending Chat operation limit reached.";updateChatSend();return;}
-    auto& operation=drafts_.chatOperations[channel];if(operation.sourceHash!=hash||operation.requestId.isEmpty())operation={QUuid::createUuid().toString(QUuid::WithoutBraces),hash};
-    dirty_=true;if(!saveDrafts()){p.sendNotice="Send paused · pending operation could not be saved.";updateChatSend();return;}
-    const social::SendRequest request{identity_,channel,operation.requestId,source};const auto epoch=sendEpoch_;if(window()->focusWidget()==p.send)p.draft->setFocus(Qt::OtherFocusReason);p.sending=true;p.sendNotice.clear();updateChatSend();
+    // A message that failed is retried as the same operation, and so is one
+    // saved before a restart. Anything else is new, even with the same words:
+    // saying "ok" twice is two messages.
+    QString requestId;
+    for(const auto& waiting:pendingMessages_)if(waiting.channel==channel&&waiting.delivery==social::Delivery::Failed&&waiting.bbcode==source){requestId=waiting.requestId;break;}
+    if(requestId.isEmpty()){
+        const auto saved=drafts_.chatOperations.value(channel);
+        const bool shown=std::any_of(pendingMessages_.cbegin(),pendingMessages_.cend(),[&](const auto& waiting){return waiting.requestId==saved.requestId;});
+        if(saved.sourceHash==hash&&!saved.requestId.isEmpty()&&!shown)requestId=saved.requestId;
+    }
+    if(requestId.isEmpty())requestId=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if(!drafts_.chatOperations.contains(channel)&&drafts_.chatOperations.size()>=16){p.sendNotice="Too many messages are waiting. Try again in a moment.";updateChatSend();return;}
+    drafts_.chatOperations[channel]={requestId,hash};
+    dirty_=true;if(!saveDrafts()){p.sendNotice="Not sent · the message could not be saved on this computer.";updateChatSend();return;}
+    // A retry answers what the first attempt answered.
+    QStringList parents;if(!chatReplyId_.isEmpty())parents={chatReplyId_};
+    else for(const auto& waiting:pendingMessages_)if(waiting.requestId==requestId){parents=waiting.parents;break;}
+    const social::SendRequest request{identity_,channel,requestId,source,parents};const auto epoch=sendEpoch_;
+    if(window()->focusWidget()==p.send)p.draft->setFocus(Qt::OtherFocusReason);
+    // Show it at once, marked as on its way, and free the box for the next message.
+    auto row=std::find_if(pendingMessages_.begin(),pendingMessages_.end(),[&](const auto& waiting){return waiting.requestId==requestId;});
+    if(row==pendingMessages_.end()){pendingMessages_.append(social::PendingMessage{});row=pendingMessages_.end()-1;}
+    row->requestId=requestId;row->channel=channel;row->bbcode=source;row->createdUtc=QDateTime::currentDateTimeUtc();
+    row->delivery=social::Delivery::Sending;row->note.clear();row->publishedId.clear();row->seenReads=0;row->parents=parents;replyToMessage({});
+    p.draft->clear();p.draft->setCurrentCharFormat(QTextCharFormat());p.sendNotice.clear();
+    static_cast<SocialChatList*>(p.list)->followPublished();renderChat();updateChatSend();
     const QPointer<SocialView> weak(this);const auto completed=std::make_shared<bool>(false);
     services_.sendChat(request,[weak,request,epoch,completed](social::SendResult result){
-        if(!weak||*completed||weak->sendEpoch_!=epoch||weak->identity_!=request.identity)return;*completed=true;auto& page=weak->pages_[0];page.sending=false;
-        if(result.identity!=request.identity||result.channel!=request.channel||result.requestId!=request.requestId){page.canSend=false;page.sendWhy="Send response scope mismatch · draft retained.";weak->updateChatSend();return;}
+        if(!weak||*completed||weak->sendEpoch_!=epoch||weak->identity_!=request.identity)return;*completed=true;auto& page=weak->pages_[0];
+        const auto waiting=[&]{return std::find_if(weak->pendingMessages_.begin(),weak->pendingMessages_.end(),[&](const auto& item){return item.requestId==request.requestId;});};
+        const auto failed=[&](const QString& note){
+            if(const auto row=waiting();row!=weak->pendingMessages_.end()){row->delivery=social::Delivery::Failed;row->note=note;}
+            // Hand the words back for a retry, unless something else is already being written.
+            auto* editor=static_cast<SocialComposeEdit*>(page.draft);
+            if(editor->isEnabled()&&editor->wireSource().isEmpty()&&weak->currentChannel()==request.channel){editor->setWireSource(request.bbcode);weak->draftChanged(0);}
+            if(weak->currentChannel()==request.channel)page.sendNotice=note;weak->renderChat();
+        };
+        if(result.identity!=request.identity||result.channel!=request.channel||result.requestId!=request.requestId){
+            failed("Not sent · the answer did not match this message.");
+            page.canSend=false;page.sendWhy="Send response scope mismatch · message kept.";weak->updateChatSend();return;}
         if((result.outcome==social::SendOutcome::Accepted||result.outcome==social::SendOutcome::Posted)&&!result.messageId.isEmpty()&&result.messageId.size()<=256){
             if(weak->drafts_.chatOperations.value(request.channel).requestId==request.requestId)weak->drafts_.chatOperations.remove(request.channel);
-            const bool unchanged=static_cast<SocialComposeEdit*>(page.draft)->wireSource()==request.bbcode;if(unchanged)page.draft->clear();weak->dirty_=true;weak->saveDrafts();page.sendNotice=unchanged?(result.reason.isEmpty()?"Sent · confirmation received":result.reason.left(180)):"Previous message published · current draft kept.";
-            if(page.send->hasFocus()||page.draft->hasFocus())page.draft->setFocus();static_cast<SocialChatList*>(page.list)->followPublished();++page.generation;page.busy=false;weak->read(0);
-        }else{page.sendNotice=result.outcome==social::SendOutcome::Rejected?"Send refused · "+result.reason.left(150):"Publication not confirmed · draft kept. Retry safely. "+result.reason.left(100);
-            weak->pageState(0,"error",page.sendNotice);if(result.reason.contains("401")){page.canSend=false;page.sendWhy=page.sendNotice;}}
+            if(const auto row=waiting();row!=weak->pendingMessages_.end()){row->delivery=social::Delivery::Published;row->publishedId=result.messageId;row->note.clear();row->seenReads=0;}
+            weak->dirty_=true;weak->saveDrafts();if(weak->currentChannel()==request.channel)page.sendNotice.clear();
+            if(page.send->hasFocus()||page.draft->hasFocus())page.draft->setFocus();
+            weak->renderChat();++page.generation;page.busy=false;weak->read(0);
+        }else{
+            failed(result.outcome==social::SendOutcome::Rejected?"Not sent · "+result.reason.left(150):"Not confirmed yet · Enter tries again. "+result.reason.left(100));
+            if(weak->currentChannel()==request.channel)weak->pageState(0,"error",page.sendNotice);
+            if(result.reason.contains("401")){page.canSend=false;page.sendWhy="Not sent · "+result.reason.left(150);}}
         weak->updateChatSend();
     });
 }
 void SocialView::selectChannel(){
     auto* item=channels_->currentItem();if(!item)return;const QString chosen=item->data(Qt::UserRole).toString();if(chosen.isEmpty()||chosen==channel_)return;
-    if(dirty_)saveDrafts();++sendEpoch_;static_cast<SocialChatList*>(pages_[0].list)->resetConversation();channel_=chosen;if(accessDialog_)delete accessDialog_;auto& p=pages_[0];p.canSend=p.sending=false;p.sendNotice.clear();++p.generation;p.loaded=p.busy=false;p.entries.clear();p.list->clear();p.nextCursor.clear();members_->clear();memberCount_->setText("Participants loading…");
-    p.chatHistoryGeneration.clear();channelTitle_->setText(item->text());loadEditor(0);read(0);
+    if(dirty_)saveDrafts();static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();replyToMessage({});channel_=chosen;if(accessDialog_)delete accessDialog_;auto& p=pages_[0];p.canSend=p.sending=false;p.sendNotice.clear();++p.generation;p.loaded=p.busy=false;p.entries.clear();p.list->clear();p.nextCursor.clear();members_->clear();memberRows_.clear();chatParticipants_.reset();memberCount_->setText("Participants loading…");
+    p.chatHistoryGeneration.clear();channelTitle_->setProperty("channelId",chosen);channelTitle_->setText(item->text());loadEditor(0);renderChat();read(0);
 }
 void SocialView::openAccess(QString member,QString channel){
     if(accessDialog_){accessDialog_->raise();accessDialog_->activateWindow();return;}
@@ -1106,6 +1265,15 @@ void SocialView::contextMenu(int i,const QPoint& pos,bool reading,QString post){
     else if(i==2&&reading){target=p.thread;id=p.selectedId;const auto selected=post.isEmpty()?p.thread->selectedPost():post;for(const auto& entry:p.entries)if(entry.id==id){content=entry.body;member=entry.authorId;if(!selected.isEmpty()&&selected!=id)for(const auto& reply:entry.replies)if(reply.id==selected){parent=id;id=reply.id;content=reply.body;member=reply.authorId;replyTarget=true;}}}
     else{auto* item=reading?p.list->currentItem():p.list->itemAt(pos);if(!item)item=p.list->currentItem();if(!item)return;id=item->data(Qt::UserRole).toString();content=item->data(BodyRole).toString();member=item->data(AuthorIdRole).toString();if(reading)target=p.detail;}
     auto* menu=new QMenu(this);menu->setObjectName("pgn-social-context-"+QString::number(i));menu->setProperty("socialSurface",true);
+    if(i==0&&id.startsWith("card:")){ // a fact from the chain: nothing to answer, moderate or remove
+        const auto words=p.list->currentItem()?p.list->currentItem()->text():QString{};auto* copy=menu->addAction("Copy text");connect(copy,&QAction::triggered,this,[words]{QApplication::clipboard()->setText(words);});
+        connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);if(point.x()<0||point.y()<0)point={24,24};menu->popup(target->mapToGlobal(point));return;}
+    if(i==0&&!reading&&!id.startsWith("pending:")){
+        auto* reply=menu->addAction("Reply");connect(reply,&QAction::triggered,this,[this,id]{replyToMessage(id);});
+        const auto name=p.list->currentItem()&&p.list->currentItem()->data(Qt::UserRole).toString()==id?p.list->currentItem()->data(AuthorRole).toString():QString{};
+        QString author=name;if(author.isEmpty())for(int row=0;row<p.list->count();++row)if(p.list->item(row)->data(Qt::UserRole).toString()==id){author=p.list->item(row)->data(AuthorRole).toString();break;}
+        if(!author.isEmpty()&&member!=identity_.subject){auto* mention=menu->addAction("Mention "+author.left(40));connect(mention,&QAction::triggered,this,[this,author]{auto* editor=pages_[0].draft;if(!editor->isEnabled())return;editor->insertPlainText("@"+author+" ");editor->setFocus(Qt::OtherFocusReason);});}
+        menu->addSeparator();}
     auto* copy=menu->addAction(i==3?"Copy miner name":"Copy source text");connect(copy,&QAction::triggered,this,[content]{QApplication::clipboard()->setText(content);});
     auto* copyId=menu->addAction(i==3?"Copy public miner ID":"Copy item ID");connect(copyId,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});
     if(i==3){QStringList keys;for(const auto& miner:p.miners)if(miner.id==id&&miner.publicIdentity){keys=miner.publicIdentity->signingScripts;break;}auto* link=menu->addAction("Link this Native identity to my Social key...");link->setEnabled(bool(services_.publicNameLink)&&!keys.isEmpty());connect(link,&QAction::triggered,this,[this,keys]{if(services_.publicNameLink)services_.publicNameLink(identity_,keys);});}

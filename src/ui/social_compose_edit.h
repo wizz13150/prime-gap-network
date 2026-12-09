@@ -1,5 +1,6 @@
 #pragma once
 #include "social/social_bbcode.h"
+#include "ui/social_dark.h"
 #include <QPlainTextEdit>
 #include <QShortcut>
 #include <QSignalBlocker>
@@ -31,7 +32,7 @@ public:
         for(const auto& binding:QList<QPair<QKeySequence,QString>>{{QKeySequence::Bold,"b"},{QKeySequence::Italic,"i"},{QKeySequence::Underline,"u"},{QKeySequence("Ctrl+Shift+X"),"s"}}){auto* shortcut=new QShortcut(binding.first,this);shortcut->setContext(Qt::WidgetShortcut);connect(shortcut,&QShortcut::activated,this,[this,tag=binding.second]{toggle(tag);});}
     }
     void setWireSource(const QString& source){
-        const QSignalBlocker block(this);social::bbcode::Document parsed;parsed.setDefaultFont(font());social::bbcode::render(parsed,source);
+        const QSignalBlocker block(this);social::bbcode::Document parsed;parsed.setDefaultFont(font());social::bbcode::render(parsed,source,social::bbcode::MaxSource,SocialDark::bbcode());
         clear();setCurrentCharFormat(QTextCharFormat{});QTextCursor cursor(document());cursor.insertFragment(QTextDocumentFragment(&parsed));cursor.setPosition(0);setTextCursor(cursor);original_=source;originalFingerprint_=fingerprint();document()->setModified(false);if(formatChanged)formatChanged();
     }
     QString wireSource()const{

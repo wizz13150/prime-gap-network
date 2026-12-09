@@ -1,6 +1,10 @@
 #pragma once
 #include "social/social_data.h"
 #include "social/social_drafts.h"
+#include <QUrl>
+#include "social/social_timeline.h"
+#include "social/social_members.h"
+#include "social/social_chain_cards.h"
 #include "social/social_leaderboard_names.h"
 #include <QWidget>
 #include <QTimer>
@@ -75,6 +79,28 @@ private:
     int sortColumn_{1};bool sortDescending_{true};
     QListWidget *channels_{},*members_{},*forumCategories_{};QWidget* membersPane_{};QLabel *channelTitle_{},*channelDescription_{},*memberCount_{};
     QTextBrowser* chatPreview_{};QStackedWidget* chatEditor_{};QPushButton* previewChat_{};
+    QVector<social::PendingMessage> pendingMessages_; // sent from here, not yet shown by the node
+    QString selfName_;
+    QString currentChannel()const;
+    bool readingLatest()const;      // the conversation is on screen, at its latest message
+    void markRead(const QString& channel,qint64 ms);
+    void renderChannels(const social::Snapshot&);
+public:
+    // Answer a loaded chat message: the next message sent names it as its parent. Empty cancels.
+    void replyToMessage(const QString& id);
+    // Opens a web address once the reader agreed. Tests replace it; the default is the system browser.
+    std::function<void(const QUrl&)> openLink;
+    // Messages waiting: every channel, except the one on screen at its latest message.
+    int unreadTotal()const;
+    std::function<void(int)> unreadTotalChanged;
+private:
+    int unreadTotal_{};
+    std::optional<QVector<social::Participant>> chatParticipants_;QVector<social::MemberRow> memberRows_;
+    void renderMembers();           // people of the channel and miners at work, from data already loaded
+    social::ChainCards chainCards_;  // what the chain did while this Horizon watched
+    QWidget* replyBar_{};QLabel* replyLabel_{};QString chatReplyId_;
+    void confirmLink(const QString& url);
+    QString firstNewId_; // first message that arrived while the reader was in the history
     QString channel_;QVector<social::Channel> channelData_;std::optional<social::AccessSnapshot> access_;
     QPointer<QDialog> accessDialog_;
     QWidget* makeComposer(int index);
@@ -84,7 +110,8 @@ private:
     void draftChanged(int index);void loadEditor(int index);
     void updateChatSend();void sendChat();
     void openRead(int index);void openComposer(int index,bool reply=false);void back(int index);void previewPublication(int index=1);
-    void showDetail(int index,bool preserveScroll=false);void filter(int index);void renderMiners();void renderList(int index);
+    void showDetail(int index,bool preserveScroll=false);void filter(int index);void renderMiners();void renderList(int index);void renderChat();
+    void profileAction(const QString& action,const QString& id);
     void selectLeaderboardWindow(int window,bool restoreSaved=true);
     bool restoreLeaderboard();
     void fetchLeaderboard(const social::ReadRequest& request,social::Services::Reply reply,bool retryExpired=true);

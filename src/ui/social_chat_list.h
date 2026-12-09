@@ -1,6 +1,11 @@
 #pragma once
+#include "social/social_timeline.h"
+#include "ui/social_message_delegate.h"
+#include "ui/social_entry_delegate.h"
 #include <QListWidget>
+#include <QPushButton>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QResizeEvent>
 #include <QScopedValueRollback>
 #include <QScrollBar>
@@ -16,6 +21,18 @@ namespace pgn::ui {
 // https://doc.qt.io/qt-6/qlistview.html#resizeMode-prop
 class SocialChatList final:public QListWidget {
     struct Bookmark {QString id;int top{};bool bottom{true};};
+    QVector<social::TimelineKey> keys_;
+    QPushButton* pill_{};
+    void placePill(){if(!pill_)return;pill_->adjustSize();pill_->move((width()-pill_->width())/2,height()-pill_->height()-12);pill_->raise();}
+    static void fill(QListWidgetItem* item,const social::TimelineRow& row){
+        const auto name=SocialDisplayName(row.authorId,row.author);
+        // The text is what search and assistive tools read; the delegate paints the row itself.
+        if(row.kind==social::TimelineRow::Kind::Card)item->setText(row.cardTitle+QString::fromUtf8(" · ")+name+" "+row.body);
+        else item->setText(name+QString::fromUtf8(" · ")+row.time.toUTC().toString("yyyy-MM-dd HH:mm 'UTC'")+"\n"+row.body);
+        item->setData(Qt::UserRole,row.id);item->setData(AuthorRole,name);item->setData(AuthorIdRole,row.authorId);item->setData(BodyRole,row.body);
+        item->setData(MessageRowRole,QVariant::fromValue(row));
+        item->setToolTip({});
+    }
     Bookmark desired_;bool updating_{},applying_{},pending_{},followNext_{},unseen_{};quint64 revision_{};
     Bookmark capture()const{
         Bookmark result;result.bottom=verticalScrollBar()->maximum()-verticalScrollBar()->value()<=2;
@@ -24,7 +41,7 @@ class SocialChatList final:public QListWidget {
         for(int row=0;row<count();++row){auto* entry=item(row);if(entry->isHidden())continue;const auto rect=visualItemRect(entry);if(rect.bottom()<0)continue;if(result.id.isEmpty()||rect.top()>=0){result.id=entry->data(Qt::UserRole).toString();result.top=rect.top();}if(rect.top()>=0)break;}
         return result;
     }
-    void unseen(bool value){if(unseen_==value)return;unseen_=value;if(unseenChanged)unseenChanged(value);}
+    void unseen(bool value){if(unseen_==value)return;unseen_=value;if(pill_){pill_->setVisible(value);placePill();}if(unseenChanged)unseenChanged(value);}
     void remember(){if(updating_||applying_||pending_)return;desired_=capture();if(desired_.bottom)unseen(false);}
     void apply(){
         QScopedValueRollback<bool> guard(applying_,true);doItemsLayout();
@@ -44,15 +61,38 @@ class SocialChatList final:public QListWidget {
             QTimer::singleShot(0,this,[this,token]{if(token!=revision_||!isVisible())return;apply();pending_=false;desired_=capture();if(desired_.bottom)unseen(false);});
         });
     }
+    SocialMessageDelegate* messages_{};QPoint pressed_;
+    QStyleOptionViewItem optionAt(const QModelIndex& index)const{QStyleOptionViewItem option;option.rect=visualRect(index);return option;}
+    QString linkAt(const QPoint& point)const{const auto index=indexAt(point);return messages_&&index.isValid()?messages_->linkAt(optionAt(index),index,point):QString{};}
+    QString replyAt(const QPoint& point)const{const auto index=indexAt(point);return messages_&&index.isValid()&&messages_->replyRect(optionAt(index),index).contains(point)?SocialMessageDelegate::row(index).replyTo:QString{};}
 protected:
-    void resizeEvent(QResizeEvent* event)override{QListWidget::resizeEvent(event);settle();}
+    void mouseMoveEvent(QMouseEvent* event)override{QListWidget::mouseMoveEvent(event);
+        const bool hand=!linkAt(event->pos()).isEmpty()||!replyAt(event->pos()).isEmpty();
+        if(hand!=(viewport()->cursor().shape()==Qt::PointingHandCursor))viewport()->setCursor(hand?Qt::PointingHandCursor:Qt::ArrowCursor);}
+    void mousePressEvent(QMouseEvent* event)override{pressed_=event->pos();QListWidget::mousePressEvent(event);}
+    void mouseReleaseEvent(QMouseEvent* event)override{QListWidget::mouseReleaseEvent(event);
+        if(event->button()!=Qt::LeftButton||(event->pos()-pressed_).manhattanLength()>4)return;
+        if(const auto url=linkAt(event->pos());!url.isEmpty()){if(linkActivated)linkActivated(url);return;}
+        if(const auto id=replyAt(event->pos());!id.isEmpty())showMessage(id);}
+    void resizeEvent(QResizeEvent* event)override{QListWidget::resizeEvent(event);placePill();settle();}
     void showEvent(QShowEvent* event)override{QListWidget::showEvent(event);settle();}
     void wheelEvent(QWheelEvent* event)override{++revision_;pending_=false;QListWidget::wheelEvent(event);remember();}
     void keyPressEvent(QKeyEvent* event)override{++revision_;pending_=false;QListWidget::keyPressEvent(event);remember();}
 public:
     std::function<void(bool)> unseenChanged;
+    std::function<void(QString)> linkActivated;   // a web address was clicked; the owner asks before opening it
+    // The delegate that draws messages also answers "what is under this point".
+    void setMessageDelegate(SocialMessageDelegate* delegate){messages_=delegate;setItemDelegate(delegate);}
+    // Bring a loaded message into view and select it. False when it is not loaded.
+    bool showMessage(const QString& id){
+        for(int row=0;row<count();++row){auto* entry=item(row);if(entry->isHidden()||entry->data(Qt::UserRole).toString()!=id)continue;
+            ++revision_;pending_=false;setCurrentItem(entry);scrollToItem(entry,QAbstractItemView::PositionAtCenter);remember();return true;}
+        return false;
+    }
     explicit SocialChatList(QWidget* parent=nullptr):QListWidget(parent){
         setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        // A track that is always there keeps the text width stable: no second layout when history outgrows the view.
+        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
         setResizeMode(QListView::Adjust);setLayoutMode(QListView::SinglePass);setUniformItemSizes(false);
         connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{remember();});
         connect(verticalScrollBar(),&QScrollBar::rangeChanged,this,[this]{if(!updating_&&!applying_)settle();});
@@ -65,6 +105,34 @@ public:
     void followPublished(){followNext_=true;}
     bool followingLatest()const{return desired_.bottom||followNext_;}
     void jumpToLatest(){desired_.bottom=true;followNext_=false;unseen(false);settle();}
-    void resetConversation(){++revision_;pending_=false;updating_=false;followNext_=false;desired_={};unseen(false);setProperty("pgn_chat_anchor_unavailable",false);}
+    void resetConversation(){++revision_;pending_=false;updating_=false;followNext_=false;desired_={};unseen(false);setProperty("pgn_chat_anchor_unavailable",false);
+        {QSignalBlocker block(this);clear();}keys_.clear();}
+    // The floating "new messages" pill, over the bottom of the conversation.
+    QPushButton* newMessagesPill(){
+        if(!pill_){pill_=new QPushButton(QString::fromUtf8("↓  New messages"),this);pill_->setObjectName("pgn-social-new-messages");
+            pill_->setAccessibleName("New messages. Jump to latest message");pill_->setCursor(Qt::PointingHandCursor);pill_->setFocusPolicy(Qt::NoFocus);pill_->hide();}
+        return pill_;
+    }
+    // Bring the widget to these rows by the smallest change: an arriving
+    // message inserts one item; an unchanged refresh touches nothing at all.
+    // inside() runs within the same scroll-preserving update, for work that
+    // also changes row geometry (the search filter). Returns whether anything changed.
+    bool setRows(const QVector<social::TimelineRow>& rows,const std::function<void()>& inside={}){
+        auto patch=keys_.size()==count()?social::timelinePatch(keys_,rows):social::TimelinePatch{true,{},{},{}};
+        if(patch.empty())return false;
+        beginUpdate();
+        {QSignalBlocker block(this);
+         if(patch.rebuild){
+             QString selected;if(currentItem())selected=currentItem()->data(Qt::UserRole).toString();
+             clear();keys_.clear();
+             for(const auto& row:rows){auto* item=new QListWidgetItem;fill(item,row);addItem(item);keys_.append({row.id,row.stamp()});if(row.id==selected&&!selected.isEmpty())setCurrentItem(item);}
+         }else{
+             for(const int index:patch.remove){delete takeItem(index);keys_.remove(index);}
+             for(const int index:patch.insert){auto* item=new QListWidgetItem;fill(item,rows[index]);insertItem(index,item);keys_.insert(index,{rows[index].id,rows[index].stamp()});}
+             for(const int index:patch.update){fill(item(index),rows[index]);keys_[index].stamp=rows[index].stamp();}
+         }}
+        if(inside)inside();
+        endUpdate();return true;
+    }
 };
 }
