@@ -38,6 +38,8 @@ int main(int argc,char** argv){
  if(profileValue("version")!="Unavailable"||profileValue("engine_artifact_sha256")!="Unavailable"||profileValue("number_bits")!="Unavailable")return 17;
  source.numberBits=68;pgn::ui::presentEngineTools(bench.get(),source);
  if(profileValue("number_bits")!="68"||profileValue("version")!="Unavailable")return 18;
+ auto* overview=bench->findChild<QTableWidget*>("pgn-benchmark-overview");
+ if(!overview||overview->rowCount()!=1||overview->item(0,0)->text()!="No measurement saved yet")return 91;
  if(!measure->isEnabled())return 2;measure->click();if(measure->isEnabled()||!cancel->isEnabled())return 3;
  source.raw["pgn_source_time_ns"]="30000000000";source.rowsCompleted="5900";source.raw["pgn_cumulative_tests"]="5825";source.cumulativeGapCandidates="20";
  pgn::ui::presentEngineTools(bench.get(),source);if(bench->property("pgn_benchmark_saved_count").toInt())return 4;
@@ -48,6 +50,8 @@ int main(int argc,char** argv){
  if(bench->property("pgn_benchmark_saved_count").toInt()!=1||!measure->isEnabled()||cancel->isEnabled())return 6;
  auto* measured=bench->findChild<QTableWidget*>("pgn-benchmark-history");
  if(measured->columnCount()!=8||measured->item(0,2)->text().split('\n').value(0)!="6000"||!measured->item(0,2)->text().contains("6.0000e3")||!measured->item(0,2)->text().contains("2^")||measured->rowHeight(0)<4*measured->fontMetrics().lineSpacing())return 27;
+ // The Overview says the saved measurement in plain words, and asks for two more before judging steadiness.
+ if(overview->rowCount()!=1||overview->item(0,2)->text()!="1"||overview->item(0,3)->text()!="200 positions per second"||!overview->item(0,4)->text().startsWith("Measure 2 more"))return 92;
 
  measure->click();source.runId="changed-run";source.raw["pgn_source_time_ns"]="62000000000";pgn::ui::presentEngineTools(bench.get(),source);
  if(bench->property("pgn_benchmark_saved_count").toInt()!=1||!bench->property("pgn_benchmark_error").toString().contains("identity"))return 7;

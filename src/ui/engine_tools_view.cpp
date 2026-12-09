@@ -1,5 +1,6 @@
 #include "app/horizon_user_paths.h"
 #include "ui/engine_tools_view.h"
+#include "ui/benchmark_overview.h"
 #include "ui/memory_benchmark_view.h"
 #include "ui/panel_style.h"
 #include "ui/position_formats.h"
@@ -113,11 +114,13 @@ public:
   auto* exportButton=new QPushButton(bench?"Export selected measurement…":"Export current profile…");exportButton->setObjectName("pgn-tools-export");actions->addWidget(exportButton);
   connect(exportButton,&QPushButton::clicked,this,[this]{exportSelected();});
   tabs_=new QTabWidget;tabs_->setObjectName("pgn-engine-tools-tabs");
+  // Overview first: the saved measurements in plain words (study of 9 Dec 2026, section 1).
+  if(bench){overview_=table(this,{"Card","Engine","Measurements","Typical rate","Steadiness","Latest"});overview_->setObjectName("pgn-benchmark-overview");tabs_->addTab(overview_,"Overview");}
   source_=table(this,{"Property","Actual source value"});source_->setObjectName("pgn-engine-source");tabs_->addTab(source_,"Source");
   if(bench){hardware_=table(this,{"Device","SM MHz","GPU%","Memory%","Power W","Temperature°C","Raw observed UTC"});hardware_->setObjectName("pgn-benchmark-hardware");tabs_->addTab(hardware_,"Hardware");
    history_=table(this,{"Observed UTC","GPU","Searched positions","Positions/s","Tests/s","Retained gaps","Source seconds","Scope"});history_->setObjectName("pgn-benchmark-history");tabs_->addTab(history_,"Measurements");
    memory_=createMemoryBenchmarkView(root_,this);tabs_->addTab(memory_,"Memory search");
-   box->addWidget(HorizonCoinNavigation(tabs_,{{"01 SOURCE","RUN + PARAMETERS"},{"02 HARDWARE","RAW DRIVER"},{"03 MEASUREMENTS","LOCAL EVIDENCE"},{"04 MEMORY SEARCH","CONTROLLED NATIVE WORK"}},this));history();
+   box->addWidget(HorizonCoinNavigation(tabs_,{{"00 OVERVIEW","IN PLAIN WORDS"},{"01 SOURCE","RUN + PARAMETERS"},{"02 HARDWARE","RAW DRIVER"},{"03 MEASUREMENTS","LOCAL EVIDENCE"},{"04 MEMORY SEARCH","CONTROLLED NATIVE WORK"}},this));history();
   }else{imported_=table(this,{"Property","Imported local profile"});imported_->setObjectName("pgn-engine-imported-profile");tabs_->addTab(imported_,"Imported profile");
    module_=table(this,{"Property","Module declaration / observation"});module_->setObjectName("pgn-engine-module-capabilities");tabs_->addTab(module_,"Module capabilities");
    stableRows(module_,{{"status","No module capabilities received"},{"applied","No application evidence received"}});
@@ -255,12 +258,15 @@ private:
  void history(){if(!bench_)return;history_->setRowCount(0);receipts_={};QDir directory(pgn::app::mutableDataRoot(root_)+"/runtime/benchmarks");const auto files=directory.entryInfoList({"*.json"},QDir::Files,QDir::Time);
   for(int n=0;n<std::min(int(files.size()),200);++n){QString error;const auto r=readSmall(files[n].absoluteFilePath(),error);if(r.value("schema")!="pgn-source-window-benchmark-v1")continue;receipts_.append(r);row(history_,{jsonText(r.value("observed_utc")),jsonText(r.value("profile").toObject().value("gpu_name")),positionText(positionFormats(r.value("positions").toString())),jsonText(r.value("positions_per_second")),jsonText(r.value("tests_per_second")),jsonText(r.value("retained_gaps")),jsonText(r.value("source_seconds")),"Local current-run window · not public"});}
   setProperty("pgn_benchmark_saved_count",receipts_.size());
+  auto overview=pgn::ui::benchmarkOverview(receipts_);
+  if(overview.isEmpty())overview.append({"No measurement saved yet","Press \"Measure current run · 30 s\" while mining","0","","",""});
+  stableRows(overview_,overview);setProperty("pgn_benchmark_overview_rows",int(overview.size()));
  }
  void exportSelected(){QJsonObject object;if(bench_){const int selected=history_->currentRow();if(selected<0||selected>=receipts_.size()){status_->setText("Select a saved measurement to export.");return;}object=receipts_[selected].toObject();}
   else{if(latest_.runId.isEmpty()){status_->setText("No source profile available to export.");return;}object={{"schema","pgn-source-profile-v1"},{"profile",profile(latest_)},{"applied",false}};}
   const QString path=QFileDialog::getSaveFileName(this,"Export exact PGN source evidence",{},"JSON(*.json)");if(path.isEmpty())return;QString error;if(!save(path,object,error)){status_->setText("Export failed: "+error);return;}status_->setText("Export saved. Runtime and mining are unchanged.");
  }
- QString root_;bool bench_;QLabel* status_{};QTableWidget *source_{},*hardware_{},*history_{},*imported_{},*module_{};QTabWidget* tabs_{};QWidget* memory_{};QPushButton *measure_{},*cancel_{};QTimer* timeout_{};
+ QString root_;bool bench_;QLabel* status_{};QTableWidget *overview_{},*source_{},*hardware_{},*history_{},*imported_{},*module_{};QTabWidget* tabs_{};QWidget* memory_{};QPushButton *measure_{},*cancel_{};QTimer* timeout_{};
  FrontierTelemetrySnapshot latest_;std::optional<Sample> first_;QJsonObject hardwareSnapshot_,firstHardware_,importedProfile_;QJsonArray receipts_;
  QComboBox* moduleSelector_{};QLabel* moduleStatus_{};QString moduleNextCursor_,moduleLatestPage_,moduleLastSelection_;QHash<QString,QString> modulePending_;std::function<void(const QJsonObject&)> moduleHandler_;
 };
