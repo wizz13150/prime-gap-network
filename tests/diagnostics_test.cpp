@@ -8,6 +8,7 @@
 #include "diagnostics/summary.h"
 #include "diagnostics/checks.h"
 #include "diagnostics/discord_report.h"
+#include "diagnostics/timeline.h"
 #include "diagnostics/system_inventory.h"
 #include "diagnostics/zip_archive.h"
 
@@ -1287,6 +1288,60 @@ void discordText()
     CHECK(publicText("card GPU-9b4a9af7-c0e9-a061-212b-9d31188a24ac") == "card <gpu>");
 }
 
+// The timeline (study of 9 Dec 2026, step 4): one sentence per kind, the tracks over two hours.
+void timelineText()
+{
+    const auto at = [](const char* t, const char* kind, const QJsonObject& d = {}) {
+        return QJsonObject{{"t", QString::fromLatin1(t)}, {"kind", QString::fromLatin1(kind)}, {"d", d}};
+    };
+    auto e = timelineEntry(at("2026-12-09T05:00:00.000Z", "mining_request_refused", {{"by", "device card"}, {"reason", "no receiving address"}}));
+    CHECK(e.sentence == "Mining ON was refused · by device card · reason: no receiving address");
+    CHECK(e.tone == TimelineTone::Problem && e.group == CheckGroup::Engine && e.detail.contains("no receiving address"));
+    e = timelineEntry(at("2026-12-09T05:00:00.000Z", "resumed_from_sleep", {{"slept_s", 1320}}));
+    CHECK(e.sentence == "The computer woke up after sleeping 22 min" && e.group == CheckGroup::System);
+    e = timelineEntry(at("2026-12-09T05:00:00.000Z", "chain_height", {{"height", 18430}, {"went_back_from", 18432}}));
+    CHECK(e.sentence == "The chain went back from 18 432 to 18 430" && e.tone == TimelineTone::Watch);
+    e = timelineEntry(at("2026-12-09T05:00:00.000Z", "chain_height", {{"height", 18433}, {"after_s", 150}}));
+    CHECK(e.sentence == "Chain height 18 433 (after 150 s)" && e.tone == TimelineTone::Normal);
+    e = timelineEntry(at("2026-12-09T05:00:00.000Z", "node", {{"host", "b.example"}, {"ok", false}, {"http_status", 503}}));
+    CHECK(e.sentence == "Node b.example does not answer · HTTP 503" && e.tone == TimelineTone::Problem && e.group == CheckGroup::Network);
+    e = timelineEntry(at("2026-12-09T05:00:00.000Z", "gpu", {{"device", "RTX 3080"}, {"state", "idle"}, {"percent", 2}}));
+    CHECK(e.sentence == "RTX 3080 went idle (2 %) while mining was ON" && e.group == CheckGroup::Gpu);
+    e = timelineEntry(at("2026-12-09T05:00:00.000Z", "nodes_agree", {{"same_height", true}, {"same_chain", false}}));
+    CHECK(e.sentence == "The nodes follow different chains" && e.tone == TimelineTone::Problem);
+    e = timelineEntry(at("2026-12-09T05:00:00.000Z", "checks", {{"problem", 1}, {"watch", 2}, {"ok", 20}}));
+    CHECK(e.sentence == "Checks: 1 problem(s), 2 to watch, 20 OK" && e.tone == TimelineTone::Problem);
+    // An unknown kind is shown as it is, cleaned.
+    e = timelineEntry(at("2026-12-09T05:00:00.000Z", "something_new", {{"peer", "203.0.113.99"}, {"cookie", "SECRET"}}));
+    CHECK(e.sentence == "something_new" && !e.detail.contains("203.0.113.99") && !e.detail.contains("SECRET"));
+    CHECK(timelineEntry(at("2026-12-09T05:00:00.000Z", "miner_message", {{"message", "peer 192.168.1.4 failed"}})).sentence.indexOf("192.168") < 0);
+
+    const QJsonArray history{at("2026-12-09T05:00:00.000Z", "session_start"), at("2026-12-09T05:01:00.000Z", "heartbeat"),
+                             at("2026-12-09T05:02:00.000Z", "disk_space", {{"free_gb", 3.2}})};
+    const auto list = timeline(history);
+    CHECK(list.size() == 2 && list[0].kind == "disk_space" && list[0].tone == TimelineTone::Watch && list[1].sentence == "Horizon started");
+    CHECK(timeline(history, 1).size() == 1);
+
+    // Tracks over 2 h in 48 slices of 2.5 min. Node a fails at 04:10 and stays failed while node b answers.
+    const auto now = QDateTime::fromString("2026-12-09T06:00:00.000Z", Qt::ISODateWithMs).toMSecsSinceEpoch();
+    QJsonArray events{at("2026-12-09T03:00:00.000Z", "core", {{"core_state", "ready"}, {"peers", 3}})};
+    for (int minute = 0; minute < 120; ++minute) {
+        if (minute >= 30 && minute < 40) continue;  // Horizon was not running.
+        const auto time = QDateTime::fromMSecsSinceEpoch(now - (120 - minute) * 60000).toUTC().toString(Qt::ISODateWithMs).toLatin1();
+        events.append(at(time.constData(), "heartbeat"));
+        if (minute == 10) events.append(at(time.constData(), "node", {{"host", "a.example"}, {"ok", false}}));
+        if (minute == 11) events.append(at(time.constData(), "node", {{"host", "b.example"}, {"ok", true}}));
+        if (minute == 60) events.append(at(time.constData(), "node", {{"host", "a.example"}, {"ok", true}}));
+        if (minute == 90) events.append(at(time.constData(), "mining_request_refused", {{"by", "test"}}));
+    }
+    const auto tracks = timelineTracks(events, now);
+    CHECK(tracks.core.size() == 48 && tracks.nodes.size() == 48);
+    CHECK(tracks.nodes[2] == 0 && tracks.nodes[4] == 2 && tracks.nodes[10] == 2);  // a.example failing, b answering
+    CHECK(tracks.nodes[12] == -1 && tracks.core[13] == -1);                              // not observing 04:30-04:40
+    CHECK(tracks.nodes[25] == 0 && tracks.core[25] == 0);                                // a.example back at 05:00
+    CHECK(tracks.mining[36] == 2 && tracks.mining[37] == 0);                             // a one-off refusal
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -1312,6 +1367,7 @@ int main(int argc, char** argv)
     summaries();
     checks();
     discordText();
+    timelineText();
     archives();
     minerFolder();
     nodeTests();

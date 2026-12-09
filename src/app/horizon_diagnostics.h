@@ -292,6 +292,10 @@ private:
             checking_ = false;
             const auto run = watcher->result();
             discordText_ = run.discord;
+            // Recorded only when the counts change: the timeline shows when a problem appeared and went.
+            const auto n = diagnostics::countChecks(run.checks);
+            recorder_->transition("checks", {{"problem", n.problem}, {"watch", n.watch}, {"ok", n.ok}, {"not_measured", n.notMeasured},
+                                             {"waiting", n.waiting}});
             ui::presentDiagnosticChecks(sources_.doctor, run.checks, role, now);
         });
         // The history is read off the interface thread, a day at most; the text for Discord is made with it.
