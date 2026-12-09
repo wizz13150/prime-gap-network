@@ -50,7 +50,7 @@ private:
  struct Hit {QString pair;QPointF point;};
  QVector<Hit> hits_;QString hovered_,pulsed_;QPointF pointer_;qint64 pulsedAt_{};
  struct Landing {QString ticket,request;bool checking{},confirmed{};qint64 nextCheck{};QString block,animatedBlock;
-     bool complete{},audited{};qint64 born{},approvedAt{-1},visualAt{-1};quint64 query{};};
+     bool complete{},audited{};qint64 born{},approvedAt{-1},visualAt{-1},blockAt{-1};quint64 query{};};
  QVector<Landing> landings_;TicketLookup lookup_;
  quint64 lookupGeneration_{},activeLookup_{};qint64 nextLookupAt_{};bool lookupBusy_{};
  bool workMarksActive(qint64)const;
@@ -65,6 +65,17 @@ private:
  quint64 auditBinding_{},legacyAuditGeneration_{};
  bool auditLookupBusy_{};
  QString reportTooltipAt(const QPointF& point)const;
+ // Seconds of motion: advances only while running, so a stop freezes the
+ // scene in place instead of resetting it to time zero.
+ struct MotionClock {
+  qint64 total{},last{-1};
+  double advance(qint64 now,bool running){
+   if(running&&last>=0)total+=std::max<qint64>(0,now-last);
+   last=running?now:-1;
+   return total/1000.;
+  }
+ };
+ MotionClock railBeat_,flowBeat_;
  QRectF bar()const;
  void ensureOverlay();
 };

@@ -50,6 +50,26 @@ QString miningArchivePath(const QString& root,bool testnet,const QString& legacy
     }
     return scoped;
 }
+constexpr int StatisticCountRole=Qt::UserRole+2,StatisticBarRole=Qt::UserRole+3;
+// A translucent bar behind each statistics count, starting right after the
+// threshold column. It takes the colour of its line; a zero count has no bar.
+class StatisticBarDelegate final:public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    void paint(QPainter* painter,const QStyleOptionViewItem& option,const QModelIndex& index)const override{
+        const double share=std::clamp(index.data(StatisticBarRole).toDouble(),0.,1.);
+        if(share>0){
+            const auto shade=index.data(Qt::ForegroundRole).value<QBrush>();
+            const bool plain=shade.style()==Qt::NoBrush;
+            QColor color=plain?QColor("#69efc5"):shade.color();color.setAlpha(plain?41:64);
+            const QRectF cell=QRectF(option.rect).adjusted(0,3,0,-3);
+            painter->save();painter->setRenderHint(QPainter::Antialiasing);painter->setPen(Qt::NoPen);painter->setBrush(color);
+            painter->drawRoundedRect(QRectF(cell.left(),cell.top(),std::max(2.,cell.width()*share),cell.height()),2,2);
+            painter->restore();
+        }
+        QStyledItemDelegate::paint(painter,option,index);
+    }
+};
 class MiningResultsView final:public QWidget {
     QString root_,run_,request_,genesis_,start_,end_,revision_,activeKey_,wantedKey_,selectionKey_;
     QStringList sessionRequests_,sessionRuns_;quint32 minimum_{};std::optional<double> target_;
@@ -71,8 +91,7 @@ class MiningResultsView final:public QWidget {
             // scroll is preferable to silently shrinking its text to six pixels.
             table->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
             table->horizontalHeader()->setStretchLastSection(false);
-            table->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);
-            table->horizontalHeader()->setSectionResizeMode(1,QHeaderView::ResizeToContents);
+            table->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
             table->setMinimumHeight(0);table->setVerticalScrollMode(QAbstractItemView::ScrollPerItem);
             const int h=table->viewport()->height(),count=std::max(1,table->rowCount());
             const int visible=std::max(1,std::min(count,h/18));const bool scrolling=table->rowCount()>visible;
@@ -82,6 +101,15 @@ class MiningResultsView final:public QWidget {
             // Each visible run spans the viewport exactly, including remainder
             // pixels. Item scrolling cannot expose a sliced row at either edge.
             for(int i=0;i<table->rowCount();++i){const int size=rowHeight+(scrolling&&i%visible<h%visible?1:0);table->setRowHeight(i,size);content+=size;for(int c=0;c<table->columnCount();++c)if(table->item(i,c))table->item(i,c)->setFont(font);}
+            // The count column takes every pixel the labels do not need, so the
+            // bars have room; it never shrinks below its widest count.
+            const QFontMetrics metrics(font);int labels=24,counts=24;
+            for(int i=0;i<table->rowCount();++i){
+                if(auto* item=table->item(i,0))labels=std::max(labels,metrics.horizontalAdvance(item->text())+14);
+                if(auto* item=table->item(i,1))counts=std::max(counts,metrics.horizontalAdvance(item->text())+14);
+            }
+            const int total=table->viewport()->width(),countWidth=std::clamp(total-labels,std::min(counts,total),std::max(counts,total));
+            table->setColumnWidth(1,countWidth);table->setColumnWidth(0,std::max(0,total-countWidth));
             height=std::max(height,table->horizontalHeader()->height()+content+4);
             overflow|=content>h;
         }
@@ -143,14 +171,26 @@ class MiningResultsView final:public QWidget {
     }
     void presentStatistics(const science::MiningResults& data,const QMap<quint32,qint64>& cumulative,bool mixed,std::optional<double> target,bool direct){
         QHash<QTableWidget*,int> nextRows;
-        const auto stat=[&nextRows](QTableWidget* table,const QString& title,qint64 n){
+        // A zero is always quiet, even on an award-tier line: a tier colour
+        // announces discoveries, and there are none to announce.
+        const auto stat=[&nextRows](QTableWidget* table,const QString& title,qint64 n,const QColor& tier=QColor(),const QString& tip=QString()){
             const int row=nextRows[table]++;if(table->rowCount()<=row)table->setRowCount(row+1);
             const QStringList text{title,QString::number(n)};
-            for(int column=0;column<2;++column){auto* item=table->item(row,column);if(!item){item=new QTableWidgetItem;table->setItem(row,column,item);}if(item->text()!=text[column])item->setText(text[column]);item->setForeground(n?QBrush{}:QBrush(QColor("#70918f")));item->setToolTip({});if(column==1)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);}
+            const QBrush shade=!n?QBrush(QColor("#70918f")):tier.isValid()?QBrush(tier):QBrush{};
+            for(int column=0;column<2;++column){
+                auto* item=table->item(row,column);if(!item){item=new QTableWidgetItem;table->setItem(row,column,item);}
+                if(item->text()!=text[column])item->setText(text[column]);
+                item->setForeground(shade);item->setToolTip(tip);
+                if(column==1){item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setData(StatisticCountRole,n);}
+            }
         };
         stat(gapStatistics_,"Larger gaps",data.points);
         if(direct){
-            for(auto it=cumulative.cbegin();it!=cumulative.cend();++it){stat(gapStatistics_,QString("≥ %1").arg(it.key()),it.value());bool ok=false;const double end=end_.toDouble(&ok);if(target&&ok&&end>1){const auto shade=meritColor(double(it.key())/std::log(end),target);const int row=nextRows.value(gapStatistics_)-1;for(int c=0;c<2;++c)gapStatistics_->item(row,c)->setForeground(shade);gapStatistics_->item(row,0)->setToolTip("Cumulative count: all these gaps meet at least the colored tier across the selected scope. Higher award tiers are included.");}}
+            bool ok=false;const double end=end_.toDouble(&ok);const bool tiered=target&&ok&&end>1;
+            for(auto it=cumulative.cbegin();it!=cumulative.cend();++it)
+                stat(gapStatistics_,QString("≥ %1").arg(it.key()),it.value(),
+                     tiered?meritColor(double(it.key())/std::log(end),target):QColor(),
+                     tiered?QStringLiteral("Cumulative count: all these gaps meet at least the colored tier across the selected scope. Higher award tiers are included."):QString());
         }else if(!data.gapSizes.isEmpty()){
             const auto base=minimum_?minimum_:data.gapSizes.firstKey();
             QVector<quint32> thresholds{base};for(quint64 n=(quint64(base)/100+1)*100;n<=std::max(quint32(1500),data.gapSizes.lastKey())&&thresholds.size()<16;n+=100)thresholds.append(quint32(n));
@@ -161,13 +201,25 @@ class MiningResultsView final:public QWidget {
             for(int band=first;band<=last&&band-first<64;++band){
                 const bool final=target&&double(band+1)>*target;
                 const auto label=QString("%1–%2").arg(band==first?QStringLiteral("min"):QString::number(band),final?QStringLiteral("target"):QString::number(band+1));
-                stat(meritStatistics_,mixed&&band==first?QString("Below target · %1").arg(label):label,data.meritBands.value(band));
-                if(target){const double tier=band>=*target-1?*target-1:band>=*target-2?*target-2:band>=*target-3?*target-3:-1;
-                    if(tier>=0){const auto row=nextRows.value(meritStatistics_)-1;for(int c=0;c<2;++c)meritStatistics_->item(row,c)->setForeground(meritColor(band,target));meritStatistics_->item(row,0)->setToolTip("Color indicates the minimum award tier guaranteed by the band lower bound; higher tiers may also occur inside the band.");}}
+                const bool tiered=target&&band>=*target-3;
+                stat(meritStatistics_,mixed&&band==first?QString("Below target · %1").arg(label):label,data.meritBands.value(band),
+                     tiered?meritColor(band,target):QColor(),
+                     tiered?QStringLiteral("Color indicates the minimum award tier guaranteed by the band lower bound; higher tiers may also occur inside the band."):QString());
             }
         }
-        if(target||mixed){stat(meritStatistics_,mixed?"Reached issued target":"≥ target",data.atOrAboveTarget);for(int c=0;c<2;++c)meritStatistics_->item(nextRows.value(meritStatistics_)-1,c)->setForeground(QColor("#ffd700"));meritStatistics_->item(nextRows.value(meritStatistics_)-1,0)->setToolTip(target?QString("Exact target: merit ≥ %1").arg(*target,0,'g',17):QString("Each result is compared with its original ticket target"));}
-        for(auto* table:{gapStatistics_,meritStatistics_})if(table->rowCount()!=nextRows.value(table))table->setRowCount(nextRows.value(table));
+        if(target||mixed)stat(meritStatistics_,mixed?"Reached issued target":"≥ target",data.atOrAboveTarget,QColor("#ffd700"),
+                              target?QString("Exact target: merit ≥ %1").arg(*target,0,'g',17):QString("Each result is compared with its original ticket target"));
+        for(auto* table:{gapStatistics_,meritStatistics_}){
+            if(table->rowCount()!=nextRows.value(table))table->setRowCount(nextRows.value(table));
+            // Mini-bars show the shape of the distribution. The scale is
+            // logarithmic, so one Gold stays visible next to hundreds of gaps.
+            qint64 largest=0;
+            for(int row=0;row<table->rowCount();++row)largest=std::max(largest,table->item(row,1)->data(StatisticCountRole).toLongLong());
+            for(int row=0;row<table->rowCount();++row){
+                const auto n=table->item(row,1)->data(StatisticCountRole).toLongLong();
+                table->item(row,1)->setData(StatisticBarRole,n>0&&largest>0?std::log1p(double(n))/std::log1p(double(largest)):0.);
+            }
+        }
         fitStatistics();
     }
     void presentStatisticsScope(){
@@ -227,7 +279,7 @@ public:
         const auto panel=[&](const QString& label,QTableWidget* t){auto* group=new QGroupBox;group->setStyleSheet("QGroupBox{margin-top:0;}");auto* layout=new QVBoxLayout(group);layout->setContentsMargins(6,4,6,6);layout->setSpacing(4);auto* header=new QWidget;auto* row=new QHBoxLayout(header);row->setContentsMargins(0,0,0,0);row->setSpacing(8);auto* title=new QLabel(label);title->setStyleSheet("color:#b5e5df;font-weight:600;font-size:10px;");row->addWidget(title,0,Qt::AlignTop);if(t==best_){bestHeader_=header;row->addWidget(legend_,1);}else{recentHeader_=header;row->addStretch();}layout->addWidget(header);layout->addWidget(t,1);QFont endpointFont("Consolas");endpointFont.setPixelSize(11);const int completeEndpoint=QFontMetrics(endpointFont).horizontalAdvance(QString(29,QChar('8')))+18;group->setMinimumWidth(std::max(170,completeEndpoint+16));group->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);group->setMinimumHeight(0);panels->addWidget(group);};
         best_=table({"Gap","Merit (≈)","Lower prime"},"pgn-results-best");recent_=table({"Gap","Merit (≈)","Lower prime"},"pgn-results-recent");gapStatistics_=table({"Gap size","Count"},"pgn-results-gap-statistics");meritStatistics_=table({"Merit band","Count"},"pgn-results-merit-statistics");
         for(auto* result:{best_,recent_})result->horizontalHeaderItem(1)->setToolTip("Rounded display of gap / ln(lower prime). Exact integer endpoints and gap sizes are retained; native verification decides acceptance.");
-        for(auto* table:{gapStatistics_,meritStatistics_}){table->setStyleSheet("QTableWidget::item{padding:0px 4px;}");table->viewport()->installEventFilter(this);table->horizontalHeader()->setMinimumSectionSize(24);table->horizontalHeader()->setStretchLastSection(false);table->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);table->horizontalHeader()->setSectionResizeMode(1,QHeaderView::ResizeToContents);}
+        for(auto* table:{gapStatistics_,meritStatistics_}){table->setStyleSheet("QTableWidget::item{padding:0px 4px;}");table->viewport()->installEventFilter(this);table->horizontalHeader()->setMinimumSectionSize(24);table->horizontalHeader()->setStretchLastSection(false);table->setItemDelegateForColumn(1,new StatisticBarDelegate(table));table->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);}
         for(auto* table:{best_,recent_}){table->setItemDelegateForColumn(0,new GapRosetteDelegate(table));table->viewport()->installEventFilter(this);table->verticalHeader()->setMinimumSectionSize(1);table->horizontalHeader()->setMinimumSectionSize(24);table->horizontalHeader()->setStretchLastSection(false);table->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);}
         for(auto* table:{best_,recent_,gapStatistics_,meritStatistics_}){table->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);}
         for(auto* table:{gapStatistics_,meritStatistics_})table->verticalScrollBar()->setStyleSheet(

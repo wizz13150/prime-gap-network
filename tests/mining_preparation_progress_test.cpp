@@ -272,7 +272,7 @@ int main(int argc,char** argv){
   storageHold["phase"]="Needs attention";
   storageHold["message"]="Session index WAL budget reached";
   render(storageHold,"captures/real-storage-failure.png");
-  check(rail.property("pgn_ticket_work_presentation").toJsonObject().value("status").toString().contains("storage unavailable"),
+  check(rail.property("pgn_ticket_work_presentation").toJsonObject().value("status").toString()=="Local results storage is full",
         "An actionable storage failure was concealed as synchronization");
   for(const auto* phase:{"Searching","Reconnecting","Waiting for connection","Disconnected","Needs attention"}){
    auto stale=search;stale["phase"]=phase;stale["source_stale"]=true;
@@ -297,7 +297,9 @@ int main(int argc,char** argv){
         "Connection wait changed retained work or claimed it was current");
   render(awaitingCore, "captures/connection-wait.png");
   check(!rail.property("pgn_ticket_progress_fraction").isValid() &&
-        rail.property("pgn_ticket_display_phase").toString() == "Waiting for connection",
+        // Since 19541c7 a wait with a reason is named on the status row.
+        rail.property("pgn_ticket_work_presentation").toJsonObject().value("problem").toBool() &&
+        rail.property("pgn_ticket_display_phase").toString().startsWith("Waiting for"),
         "Connection wait still presented active ticket progress");
   check(currentAssignmentPresentation(search)==search&&currentAssignmentPresentation(paused)==paused,"Valid searching or paused checkpoint changed");
   render(search,"captures/assignment-restored.png");check(rail.property("pgn_ticket_progress_fraction").isValid(),"Fresh verified assignment could not restore progress");
