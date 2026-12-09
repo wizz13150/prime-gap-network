@@ -31,6 +31,16 @@ from report_commitment import canonical_bytes, hash_text
 from ticket_intent import _script
 
 
+def error_detail(error):
+    """What went wrong, short and free of secrets: the error kind, the route and HTTP status of a refused
+    exchange, and the first words of the message (a fixed text or a server error code)."""
+    detail = {"error": type(error).__name__, "text": str(error)[:240]}
+    observation = getattr(error, "observation", None)
+    if isinstance(observation, dict):
+        detail.update({key: observation[key] for key in ("route", "http_status") if key in observation})
+    return detail
+
+
 # A report whose request the chain settled for another miner is set aside from the active
 # folder once that confirmation is this many blocks deep. Until then it is only rechecked
 # once per new block, in case a reorganization drops the other confirmation.
@@ -157,9 +167,11 @@ class AuditLookupRequest:
 
 class CompactAuditHandoff:
     def __init__(self, cycle, run_jobs, verify, status, observe=None, *, auditors=(), rosette_builder=None,
-                 worker_device=""):
+                 worker_device="", detailed_status=False):
         self.cycle, self.client = cycle, cycle.client
         self.run_jobs, self.verify, self.status, self.observe = run_jobs, verify, status, observe
+        # detailed_status: the status callable takes a detail= keyword (the desktop worker's JSON line).
+        self._detailed_status = detailed_status
         if auditors and (len(auditors) != 2 or len(set(auditors)) != 2):
             raise ValueError("Expected two distinct appointed Gold auditors")
         for auditor in auditors:
@@ -491,14 +503,14 @@ class CompactAuditHandoff:
                     raise
                 unreachable.add(issuer)
                 offer_waiting = True
-            except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError):
-                attention = True
+            except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError) as error:
+                attention = error
         if receipt_waiting and not cancelled():
             self.status("Gold audit receipt waiting for retry")
         if offer_waiting and not cancelled():
             self.status("Audit offer waiting for the relay")
-        if attention and not cancelled():
-            self.status("Gold audit needs attention")
+        if attention is not False and not cancelled():
+            self._attention("Gold audit needs attention", attention)
         ranked = sorted(local, key=lambda key: audit_draw_key(head, self.cycle.script, *key))
         return {key: local[key] for key in ranked[:2 * MAX_PENDING_REPORTS]}
 
@@ -648,9 +660,9 @@ class CompactAuditHandoff:
             return head, local, list(self._retained_slots(local))
         except WorkServiceUnavailable:
             return None
-        except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError):
+        except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError) as error:
             if not cancelled():
-                self.status("Gold audit needs attention")
+                self._attention("Gold audit needs attention", error)
             return None
 
     def take_gold_batch(self, cancelled, limit, prepared, *, expected_head=None):
@@ -687,15 +699,15 @@ class CompactAuditHandoff:
                 batch = self._take_many(head, limit - len(grants), available, slots=offered, gateway=gateway)
             except WorkServiceUnavailable:
                 continue
-            except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError):
-                attention = True
+            except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError) as error:
+                attention = error
                 continue
             fresh = [(grant.audit.report if isinstance(grant, RemoteCompactAudit) else grant.report[2], grant)
                      for grant in batch]
             grants.extend(grant for report, grant in fresh if report.request not in reserved)
             reserved.update(report.request for report, _ in fresh)
-        if attention and not grants and not cancelled():
-            self.status("Gold audit needs attention")
+        if attention is not False and not grants and not cancelled():
+            self._attention("Gold audit needs attention", attention)
         return tuple(grants)
 
     def prepare_audits(self, cancelled, limit):
@@ -721,9 +733,9 @@ class CompactAuditHandoff:
                 warned = False
             except WorkServiceUnavailable:
                 pass
-            except (KeyError,OSError,TypeError,ValueError,WorkConnectionError,SubprocessError):
+            except (KeyError,OSError,TypeError,ValueError,WorkConnectionError,SubprocessError) as error:
                 if not warned and not cancelled():
-                    self.status("Gold audit needs attention")
+                    self._attention("Gold audit needs attention", error)
                     warned = True
             if prepared:
                 return tuple(prepared)
@@ -855,9 +867,16 @@ class CompactAuditHandoff:
             return tuple(jobs)
         except WorkServiceUnavailable:
             return ()
-        except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError):
-            self.status("Open Gold audit needs attention")
+        except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError) as error:
+            self._attention("Open Gold audit needs attention", error)
             return ()
+
+    def _attention(self, message, error):
+        """A status that needs attention, with what went wrong when the status line can carry it."""
+        if self._detailed_status:
+            self.status(message, detail=error_detail(error))
+        else:
+            self.status(message)
 
     def _open_own_gold(self, head, state, report, beacon, challenger):
         nonce = token_hex(32)

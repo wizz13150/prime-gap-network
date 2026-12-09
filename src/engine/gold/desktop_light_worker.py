@@ -371,7 +371,7 @@ def main():
                 if not count_helper.is_file() or not builder.is_file():
                     raise ValueError("The recovery report requires its verified native proof helpers")
                 cycle = LightTicketCycle(client, **context, verify=local_verify, count_proof_helper=count_helper)
-                handoff = CompactAuditHandoff(cycle, None, local_verify, status, worker_device=gpu)
+                handoff = CompactAuditHandoff(cycle, None, local_verify, status, worker_device=gpu, detailed_status=True)
                 cycle.stage_recovery_report(anchor, assignment, ticket, settings["report_root"], builder, handoff)
                 status("Recovery report submitted for audit")
             elif kind == "planned_ticket":
@@ -402,7 +402,7 @@ def main():
                         local_verify, status, observe=progress.monitor_audit,
                         auditors=settings.get("gold_auditors") or (),
                         rosette_builder=builder if network.get("gold_rosettes") is True else None,
-                        worker_device=gpu,
+                        worker_device=gpu, detailed_status=True,
                     )
                     publication_lock = threading.Lock()
 
@@ -518,7 +518,8 @@ def main():
             elif kind == "planned_audit" and client.status().get("archive_free_gold") is True:
                 cycle = LightTicketCycle(client, **context)
                 handoff = CompactAuditHandoff(cycle,lambda jobs:run_jobs(jobs,"Light Miner calculating a Gold audit"),
-                                              local_verify,status,observe=progress.monitor_audit,worker_device=gpu)
+                                              local_verify,status,observe=progress.monitor_audit,worker_device=gpu,
+                                              detailed_status=True)
                 while not stopping.is_set():
                     assignment = handoff.prepare_until(stopping.is_set)
                     if assignment is not None:

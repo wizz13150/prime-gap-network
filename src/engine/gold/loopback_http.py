@@ -4,7 +4,9 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from gzip import compress
 import json
+import logging
 import re
+from time import monotonic
 
 from gold_audit_proof import MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES
 from gold_publication import MAX_PROOF_HEX
@@ -66,10 +68,33 @@ def _reject_constant(_value):
     raise ValueError("Non-JSON number")
 
 
+_refusals_logged = {}
+_REFUSAL_LOG_SECONDS = 600
+_REFUSAL_LOG_MEMORY = 64
+
+
+def _log_refusal(operation, error):
+    """Why a route was refused, in the gateway log: once per distinct reason every ten minutes."""
+    name = getattr(operation, "__name__", type(operation).__name__)
+    reason = str(error)[:300]
+    cause = error.__cause__
+    if cause is not None:
+        reason += " (%s: %s)" % (type(cause).__name__, str(cause)[:200])
+    key = (name, type(error).__name__, reason)
+    now = monotonic()
+    if now - _refusals_logged.get(key, -_REFUSAL_LOG_SECONDS) < _REFUSAL_LOG_SECONDS:
+        return
+    if len(_refusals_logged) >= _REFUSAL_LOG_MEMORY:
+        _refusals_logged.pop(min(_refusals_logged, key=_refusals_logged.get))
+    _refusals_logged[key] = now
+    logging.warning("Refused %s: %s: %s", name, type(error).__name__, reason)
+
+
 def work_operation_result(operation, *args):
     try:
         return HTTPStatus.OK, operation(*args)
-    except InvalidScope:
+    except InvalidScope as refused:
+        _log_refusal(operation, refused)
         status, error = HTTPStatus.BAD_REQUEST, "invalid_scope"
     except HeadChanged:
         status, error = HTTPStatus.CONFLICT, "head_changed"
@@ -83,6 +108,7 @@ def work_operation_result(operation, *args):
         if rejected.args == ("work_route_retired",):
             return HTTPStatus.GONE, {"schema": "PGN_LIGHT_ERROR_V1", "error": "work_route_retired", **rejected.retired_work_route}
         else:
+            _log_refusal(operation, rejected)
             status, error = HTTPStatus.SERVICE_UNAVAILABLE, "core_observation_unavailable"
     return status, {"schema": "PGN_LIGHT_ERROR_V1", "error": error}
 
