@@ -4,6 +4,7 @@
 #include "science/merit_series_json.h"
 
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 
 #include <cmath>
@@ -113,8 +114,16 @@ int main(int argc, char** argv)
     for (const auto& [o, m] : realTickets()) {
         input.tickets.push_back({{m}, std::nan(""), o});
         input.topMerits.push_back(m);
+        input.topLowers.push_back(QString::number(o, 'g', 17));  // a stand-in prime that names its point
     }
     const auto packet = meritsFor("own", input, 49);
+    {
+        const auto points = packet.value("points").toArray(), lowers = packet.value("lowers").toArray();
+        bool same = lowers.size() == points.size();
+        for (int i = 0; same && i < points.size(); ++i)
+            same = lowers[i].toString() == QString::number(points[i].toArray()[0].toDouble(), 'g', 17);
+        need(same, "each point carries the lower prime of its own gap");
+    }
     if (argc == 3 && std::string(argv[1]) == "--json") {  // for looking at the page with real primes
         QFile out(QString::fromLocal8Bit(argv[2]));
         if (out.open(QIODevice::WriteOnly)) out.write(QJsonDocument(meritsFor("chain", input)).toJson(QJsonDocument::Compact));
@@ -123,6 +132,8 @@ int main(int argc, char** argv)
     need(packet.value("stats").toObject().keys().size() == 4 && packet.value("order_label") == "Position on the number line", "packet stats");
     input.tickets.resize(3);
     input.topMerits.resize(3);
+    input.topLowers.resize(3);
+    need(meritsFor("chain", input).value("lowers").toArray().size() == 3, "lowers with too few tickets");
     need(meritsFor("chain", input).value("status") == "too_few" && meritsFor("chain", input).value("points").toArray().size() == 3, "packet too few");
     input.error = "The chain did not state its ticket grid.";
     need(meritsFor("chain", input).value("status") == "unavailable", "packet unavailable");
