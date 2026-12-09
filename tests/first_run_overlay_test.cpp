@@ -91,7 +91,7 @@ struct Assistant {
         corpus = card->findChild<QCheckBox*>("pgn-first-run-corpus");
         next = card->findChild<QPushButton*>("pgn-first-run-next");
         back = card->findChild<QPushButton*>("pgn-first-run-back");
-        dots = card->findChild<pgn::ui::FirstRunDots*>("pgn-first-run-dots");
+        dots = static_cast<pgn::ui::FirstRunDots*>(card->findChild<QWidget*>("pgn-first-run-dots"));
         name = card->findChild<QLineEdit*>("pgn-first-run-name");
         publish = card->findChild<QCheckBox*>("pgn-first-run-publish");
         autoMine = card->findChild<QCheckBox*>("pgn-first-run-automine");
