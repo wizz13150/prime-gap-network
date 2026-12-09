@@ -119,7 +119,7 @@ class SameRequestNeverTwice(unittest.TestCase):
 
 class Backoff(unittest.TestCase):
     def planned(self):
-        report = SimpleNamespace(request="c" * 64)
+        report = SimpleNamespace(chain="ab" * 32, request="c" * 64)
         return Path("state.json"), {"report_root": "f" * 64}, report, {"inclusion": True}
 
     def run_offers(self, error, rounds, step):
@@ -147,6 +147,21 @@ class Backoff(unittest.TestCase):
         self.assertEqual(gaps[:4], [5.0, 10.0, 20.0, 40.0])
         self.assertEqual(max(gaps), worker.OFFER_RETRY_CEILING_SECONDS)
         self.assertLess(len(tries), 30, "an offer went out every 5 s")
+
+    def test_an_issuer_free_chain_sends_no_seed_offer(self):
+        # Its reports keep an early proof and no salts: the seed offer only raised KeyError('salts'), printed as
+        # "Gold audit needs attention" a few times an hour on WIZZ (9 Dec 2026). Open audits do that work.
+        audit, tries = handoff(), []
+        audit._ready = lambda path, inclusion, report: None
+        audit._local_answers = lambda path, inclusion: [None, None]
+        audit._open_audit_slots = lambda planned, head: tries.append(planned) or True
+        path, state, _, inclusion = self.planned()
+        free = SimpleNamespace(chain="1042aed3beff69a19b9aad347c404fb6a3ce7517b69df7f3a7ea67c1369254c5",
+                               request="c" * 64)
+        self.assertEqual(audit._missing_local_slots((path, state, free, inclusion), HEAD), ())
+        self.assertEqual(tries, [])
+        self.assertEqual(audit._missing_local_slots(self.planned(), HEAD), ())
+        self.assertEqual(len(tries), 1, "an issuer chain still offers")
 
     def test_refused_offer_does_not_raise_nor_hold_the_others(self):
         audit, tries = self.run_offers(client.WorkAuditOfferRejected("invalid scope"), 3, 5.0)

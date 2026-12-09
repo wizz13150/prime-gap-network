@@ -538,6 +538,12 @@ class CompactAuditHandoff:
             offer = self._offer
         if self._offer_closed(state):
             return ()  # settled, or past its hour: decided once, kept on the disk, never offered again
+        if rules_for(report.chain).open_audits:
+            # An issuer-free chain audits through the open dialogue (open_audit_round): a receipt it built is
+            # shared just above, and the seed offer below has nothing to offer. Its reports keep an early proof
+            # and no salts, so the offer only raised KeyError('salts'), printed as "Gold audit needs attention"
+            # a few times an hour on WIZZ with nothing actually wrong (9 Dec 2026).
+            return ()
         key = self._offer_key(planned)
         backoff = self.__dict__.setdefault("_offer_backoff", {})
         due, delay = backoff.get(key, (0.0, 0.0))
