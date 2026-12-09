@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdio>
 #include "ui/social_view.h"
 #include "ui/social_chat_list.h"
 #include "ui/social_compose_edit.h"
@@ -73,6 +74,11 @@ inline void run(const QString& path){
     expect(body()->toPlainText()=="Edited while pending","A confirmation erased what was being written");
     view->refresh();view->refresh();
     send()->click();const auto refused=pending.last();body()->setPlainText("Next thought");complete(refused,SendOutcome::Rejected,{},"Too long");
+    if(list()->count()!=1||shown(0).delivery!=Delivery::Failed||!shown(0).deliveryNote.contains("Too long")||shown(0).body!="Edited while pending"||body()->toPlainText()!="Next thought"){
+        std::fprintf(stderr,"refusal state: rows=%d box=[%s]
+",list()->count(),qPrintable(body()->toPlainText()));
+        for(int i=0;i<list()->count();++i){const auto r=shown(i);std::fprintf(stderr,"  row %d delivery=%d own=%d body=[%s] note=[%s]
+",i,int(r.delivery),int(r.own),qPrintable(r.body),qPrintable(r.deliveryNote));}}
     expect(body()->toPlainText()=="Next thought"&&list()->count()==1&&shown(0).delivery==Delivery::Failed&&shown(0).deliveryNote.contains("Too long")&&shown(0).body=="Edited while pending",
            "A refusal must mark its own message and leave the box alone");
     body()->setPlainText("Scoped source");send()->click();const auto stale=pending.last();view->setIdentity(b);body()->setPlainText("Other identity source");
