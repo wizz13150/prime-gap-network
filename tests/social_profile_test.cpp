@@ -64,10 +64,9 @@ static void model(){
 
     const QRect panel(0,36,1200,ui::MinerProfilePanelHeight);
     const auto items=ui::MinerProfilePanel::layout(p,panel,true);
-    check(has(items,"Ada")&&has(items,QString::fromUtf8("Rank #1 · You"))&&has(items,"750")&&has(items,"75.0 % of loaded rows")
-          &&has(items,"9 / 12")&&has(items,"75 % of reported")&&has(items,"Block 16640")&&has(items,"12 blocks ago")
-          &&has(items,"1234")&&has(items,"merit 31.25")&&has(items,"2+ signing keys")&&has(items,"Today 40")&&has(items,"op-a"),
-          "The sheet does not show the miner's data");
+    for(const auto& expected:{QString("Ada"),QString::fromUtf8("Rank #1 · You"),QString("750"),QString("75.0 % of loaded rows"),QString("9 / 12"),QString("75 % of reported"),
+                              "Block "+social::profileNumber("16640"),QString("12 blocks ago"),QString("1234"),QString("merit 31.25"),QString("2+ signing keys"),QString("Today 40"),QString("op-a")})
+        check(has(items,expected),("The sheet does not show the miner's data: "+expected).toUtf8().constData());
     for(const auto& item:items)check(panel.contains(item.rect),"A sheet element is drawn outside the sheet");
     QStringList actions;for(const auto& item:items)if(item.kind==ui::MinerProfileItem::Button){actions<<item.action;
         check(ui::MinerProfilePanel::hit(items,item.rect.center())==item.action,"A sheet button cannot be clicked");}
