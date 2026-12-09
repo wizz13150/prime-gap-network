@@ -50,11 +50,11 @@ int main(int argc,char** argv){QApplication app(argc,argv);QTemporaryDir temp;RE
  const QString output=argc>1?QString::fromLocal8Bit(argv[1]):QString{};
  if(!output.isEmpty())REQUIRE(QDir(output).exists());
  const auto ready=[&]{QElapsedTimer t;t.start();while(t.elapsed()<5000&&view->property("pgn_wallet_difficulty_loading").toBool()){app.processEvents();QThread::msleep(5);}app.processEvents();return !view->property("pgn_wallet_difficulty_loading").toBool();};
- const auto bounds=[&]{view->grab();return view->property("pgn_wallet_difficulty_view").toList();};
+ const auto shownView=[&]{view->grab();return view->property("pgn_wallet_difficulty_view").toList();};
  const auto area=[&]{return view->property("pgn_wallet_difficulty_plot").toRectF();};
  const auto leave=[&]{QEvent event(QEvent::Leave);QApplication::sendEvent(view.get(),&event);};
  const auto hoverBlock=[&](double height){
-  const auto v=bounds();const auto plot=area();
+  const auto v=shownView();const auto plot=area();
   const QPointF at(plot.left()+(height-v[0].toDouble())*plot.width()/(v[1].toDouble()-v[0].toDouble()),plot.center().y());
   QMouseEvent move(QEvent::MouseMove,at,view->mapToGlobal(at.toPoint()),Qt::NoButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(view.get(),&move);
   return view->property("pgn_wallet_difficulty_hover").toJsonObject();
@@ -78,7 +78,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);QTemporaryDir temp;RE
  for(const auto size:{QSize(640,260),QSize(960,400),QSize(1380,768)}){
   view->findChild<QPushButton*>("pgn-wallet-difficulty-reset")->click();
   view->resize(size);app.processEvents();REQUIRE(ready());REQUIRE(borders(QString("difficulty-%1-default").arg(size.width())));
-  const auto full=bounds();
+  const auto full=shownView();
   REQUIRE(full[0].toDouble()==-.5&&full[1].toDouble()==257.5&&full[2].toDouble()==0.&&full[3].toDouble()>256.);
   const auto reads=view->property("pgn_wallet_difficulty_series_reads").toLongLong();
   // The exact value of the block under the pointer; a block without a value is never shown as zero.
@@ -90,7 +90,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);QTemporaryDir temp;RE
   const auto plot=area();const QPointF high(plot.left()+plot.width()*.8,plot.center().y());
   QWheelEvent zoom(high,view->mapToGlobal(high.toPoint()),QPoint(),QPoint(0,600),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);QApplication::sendEvent(view.get(),&zoom);
   REQUIRE(ready());REQUIRE(borders(QString("difficulty-%1-zoom").arg(size.width())));
-  const auto zoomed=bounds();
+  const auto zoomed=shownView();
   REQUIRE(zoomed[1].toDouble()-zoomed[0].toDouble()<200.&&zoomed[0].toDouble()>0.);
   // The difficulty axis follows what is visible: it no longer starts at zero.
   REQUIRE(zoomed[2].toDouble()>20.&&view->property("pgn_wallet_difficulty_frame_points").toLongLong()<257);
@@ -100,11 +100,11 @@ int main(int argc,char** argv){QApplication app(argc,argv);QTemporaryDir temp;RE
   QMouseEvent move(QEvent::MouseMove,moved,view->mapToGlobal(moved.toPoint()),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(view.get(),&move);
   QMouseEvent up(QEvent::MouseButtonRelease,moved,view->mapToGlobal(moved.toPoint()),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(view.get(),&up);
   REQUIRE(ready());REQUIRE(borders(QString("difficulty-%1-pan").arg(size.width())));
-  const auto panned=bounds();
+  const auto panned=shownView();
   REQUIRE(panned[0].toDouble()<zoomed[0].toDouble()&&std::abs((panned[1].toDouble()-panned[0].toDouble())-(zoomed[1].toDouble()-zoomed[0].toDouble()))<1e-6);
   REQUIRE(view->property("pgn_wallet_difficulty_series_reads").toLongLong()==reads);
   QMouseEvent twice(QEvent::MouseButtonDblClick,center,view->mapToGlobal(center.toPoint()),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(view.get(),&twice);
-  REQUIRE(bounds()==full);
+  REQUIRE(shownView()==full);
  }
  // A new block is appended to the series in memory: one read of one row.
  const auto before=view->property("pgn_wallet_difficulty_series_reads").toLongLong();

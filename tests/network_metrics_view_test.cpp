@@ -310,6 +310,7 @@ int main(int argc,char** argv){
         require(chart&&hour&&all&&!hour->isChecked()&&!all->isChecked(),"A local node must offer 1 h and All beside 24 h and 7 d");
         require(reads.size()==1,"The node chart did not ask for its first snapshot");
         reads.front().second(dailySnapshot,{});reads.pop_front();app.processEvents();
+        if(!reads.empty()){reads.front().second(dailySnapshot,{});reads.pop_front();app.processEvents();}
         const auto frame=[&]{
             app.processEvents();
             QImage image(full->size(),QImage::Format_ARGB32);image.fill(Qt::transparent);full->render(&image);
@@ -330,7 +331,7 @@ int main(int argc,char** argv){
             send(QEvent::MouseMove,QPointF(plot.left()+(seconds*1000.-b[0].toDouble())*plot.width()/(b[1].toDouble()-b[0].toDouble()),plot.center().y()),Qt::NoButton,Qt::NoButton);
             return chart->property("pgn_network_chart_hover").toJsonObject();
         };
-        require(geometry()["merit_source"]=="samples"&&geometry()["merit_values_in_view"].toInt()==133,
+        require(geometry()["merit_source"].toString()=="samples"&&geometry()["merit_values_in_view"].toInt()==133,
                 "Without an archive the difficulty band must show the Core's samples");
         require(geometry()["upper_axis"].toString().contains("difficulty")&&geometry()["lower_axis"].toString().contains("hashrate")
                 &&band("merit_band").bottom()<band("rate_band").top()&&band("merit_band").left()==band("rate_band").left()
@@ -355,7 +356,7 @@ int main(int argc,char** argv){
         node.setBlockDifficulty(series);
         auto shown=geometry();
         // Blocks 6172..9000 fall in the sampled period; one of them has no difficulty.
-        require(shown["merit_source"]=="blocks"&&shown["blocks"].toInt()==9000&&shown["merit_values_in_view"].toInt()==2828,
+        require(shown["merit_source"].toString()=="blocks"&&shown["blocks"].toInt()==9000&&shown["merit_values_in_view"].toInt()==2828,
                 "Every block of the visible period must be counted in the difficulty band");
         require(meritBounds()[3].toDouble()>=double(31*65536+12345)/65536.&&meritBounds()[2].toDouble()<=28.2,
                 "A one-block difficulty spike was reduced away");
