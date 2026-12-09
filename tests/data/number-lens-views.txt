@@ -35,3 +35,4 @@ tools
 start
 gap-lengths
 jumping-champions
+residue-maps
