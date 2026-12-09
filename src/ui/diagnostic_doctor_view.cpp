@@ -130,6 +130,10 @@ public:
         for (auto* b : {primary, run, copy}) acts->addWidget(b);
         acts->addStretch();
         words->addLayout(acts);
+        notice = label("pgn-doctor-notice");
+        notice->setStyleSheet("color:#69efc5;font-size:11px;");
+        notice->hide();
+        words->addWidget(notice);
         heroBox->addLayout(words, 1);
         box->addWidget(hero);
         connect(primary, &QPushButton::clicked, this, [this] { act(primaryAction); });
@@ -239,6 +243,7 @@ public:
 
     QMap<QString, std::function<void()>> actions;
     std::function<void()> runAgain, copyReport;
+    QLabel* notice{};
 
 private:
     QLabel* label(const char* name)
@@ -333,6 +338,14 @@ void setDiagnosticDoctorActions(QWidget* view, const QMap<QString, std::function
     if (auto* d = dynamic_cast<Doctor*>(view)) {
         d->actions = actions;
         d->refresh();
+    }
+}
+
+void setDiagnosticDoctorNotice(QWidget* view, const QString& text)
+{
+    if (auto* d = dynamic_cast<Doctor*>(view)) {
+        d->notice->setText(text);
+        d->notice->setVisible(!text.isEmpty());
     }
 }
 

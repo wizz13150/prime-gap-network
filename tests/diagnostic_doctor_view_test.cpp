@@ -133,6 +133,11 @@ int main(int argc, char** argv)
         need(run->isVisibleTo(d) && !d->findChild<QPushButton*>("pgn-doctor-copy")->isVisibleTo(d), "run shown, copy hidden");
         run->click();
         need(runs == 1, "run again calls once");
+        need(!d->findChild<QLabel*>("pgn-doctor-notice")->isVisibleTo(d), "no notice at first");
+        pgn::ui::setDiagnosticDoctorNotice(d, "Copied: 812 characters");
+        need(d->findChild<QLabel*>("pgn-doctor-notice")->isVisibleTo(d) && text(d, "pgn-doctor-notice") == "Copied: 812 characters", "notice");
+        pgn::ui::setDiagnosticDoctorNotice(d, {});
+        need(!d->findChild<QLabel*>("pgn-doctor-notice")->isVisibleTo(d), "an empty notice hides");
 
         // The real checks of an empty report: grey, never green.
         pgn::ui::presentDiagnosticChecks(d, runChecks({}, {}), {}, 0);

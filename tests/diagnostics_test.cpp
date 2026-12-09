@@ -7,6 +7,7 @@
 #include "diagnostics/report.h"
 #include "diagnostics/summary.h"
 #include "diagnostics/checks.h"
+#include "diagnostics/discord_report.h"
 #include "diagnostics/system_inventory.h"
 #include "diagnostics/zip_archive.h"
 
@@ -1250,6 +1251,42 @@ void checks()
     }
 }
 
+// The text for Discord (study of 9 Dec 2026, step 5): one message, nothing private.
+void discordText()
+{
+    auto report = testerReport();
+    report["nodes"] = QJsonArray{node("a.example"), node("b.example", {{"ok", false}, {"http_status", 503}})};
+    const QJsonArray history{QJsonObject{{"t", "2026-12-06T15:07:35.000Z"}, {"kind", "gpu"}, {"d", QJsonObject{{"state", "idle"}}}},
+                             QJsonObject{{"t", "2026-12-06T15:08:00.000Z"}, {"kind", "heartbeat"}}};
+    const auto checks = runChecks(report, history);
+    const auto text = discordReport(checks, report, history);
+    CHECK(text.startsWith("**PGN Horizon health** · ref ") && text.size() < DiscordLimit);
+    CHECK(text.contains("Light Miner · ui 1.0.40") && text.contains("✕ ENG-03"));
+    CHECK(text.contains("a.example 90 ms h78") && text.contains("b.example HTTP 503"));
+    CHECK(text.contains("15:07 gpu state=idle") && !text.contains("heartbeat"));
+    CHECK(QRegularExpression("ref [0-9A-F]{4}-[0-9A-F]{4}").match(text).hasMatch());
+    CHECK(reportReference(report) == reportReference(report));
+
+    // 33 failing checks, each with private things in a long evidence: still one message, and nothing private.
+    QList<Check> failing;
+    for (int i = 0; i < 33; ++i) {
+        Check c;
+        c.id = QStringLiteral("TST-%1").arg(i, 2, 10, QLatin1Char('0'));
+        c.state = CheckState::Problem;
+        c.title = "A check that failed";
+        c.evidence = QStringLiteral("Could not open D:\\Minage\\pgn\\data\\file%1.dat nor C:\\Users\\someone\\AppData\\x.log; peer 192.168.1.20 "
+                                    "and 10.0.0.5 refused; card GPU-9b4a9af7-c0e9-a061-212b-9d31188a24ac; ").arg(i).repeated(3);
+        failing << c;
+    }
+    const auto crowded = discordReport(failing, report, history);
+    CHECK(crowded.size() < DiscordLimit);
+    CHECK(crowded.contains("✕ TST-00") && crowded.contains("more line(s)"));
+    CHECK(!QRegularExpression("\\b\\d{1,3}(\\.\\d{1,3}){3}\\b").match(crowded).hasMatch());
+    CHECK(!crowded.contains(":\\") && !crowded.contains("someone") && !crowded.contains("Minage") && !crowded.contains("9b4a9af7"));
+    CHECK(publicText("data in D:\\Minage\\pgn\\x.dat.") == "data in <local folder>.");
+    CHECK(publicText("card GPU-9b4a9af7-c0e9-a061-212b-9d31188a24ac") == "card <gpu>");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -1274,6 +1311,7 @@ int main(int argc, char** argv)
     observing();
     summaries();
     checks();
+    discordText();
     archives();
     minerFolder();
     nodeTests();

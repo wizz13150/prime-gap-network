@@ -20,5 +20,7 @@ void presentDiagnosticChecks(QWidget* view, const QList<pgn::diagnostics::Check>
 void setDiagnosticDoctorActions(QWidget* view, const QMap<QString, std::function<void()>>& actions);
 // "Run all checks again" and "Copy report for Discord"; a button without a callback stays hidden.
 void setDiagnosticDoctorCallbacks(QWidget* view, std::function<void()> runAgain, std::function<void()> copyReport);
+// A short line under the buttons ("Copied: 1 412 characters"); empty hides it.
+void setDiagnosticDoctorNotice(QWidget* view, const QString& text);
 
 } // namespace pgn::ui

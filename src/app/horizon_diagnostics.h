@@ -2,6 +2,7 @@
 
 #include "app/horizon_light_configuration.h"
 #include "diagnostics/checks.h"
+#include "diagnostics/discord_report.h"
 #include "ui/diagnostic_doctor_view.h"
 #include "diagnostics/clock_watch.h"
 #include "diagnostics/flight_observer.h"
@@ -22,6 +23,8 @@
 #include <QPointer>
 #include <QSet>
 #include <QStorageInfo>
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QTimer>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -104,7 +107,7 @@ public:
         timer->setInterval(int(intervalMs));
         connect(timer, &QTimer::timeout, timer, [this] { tick(); });
         timer->start();
-        if (sources_.doctor) ui::setDiagnosticDoctorCallbacks(sources_.doctor, [this] { runDoctor(); }, {});
+        if (sources_.doctor) ui::setDiagnosticDoctorCallbacks(sources_.doctor, [this] { runDoctor(); }, [this] { copyReport(); });
         ui::setDiagnosticReport(sources_.view, [this](const QJsonObject& capture, const QByteArray& archive, const QString& error,
                                                      ui::DiagnosticReportDone done) { report(capture, archive, error, std::move(done)); });
     }
@@ -283,16 +286,36 @@ private:
         const auto now = QDateTime::currentMSecsSinceEpoch();
         const auto report = liveReport(now);
         const QString role = sources_.fullNode ? "Full Node" : "Light Miner";
-        auto* watcher = new QFutureWatcher<QList<diagnostics::Check>>(sources_.doctor);
-        connect(watcher, &QFutureWatcher<QList<diagnostics::Check>>::finished, watcher, [this, watcher, role, now] {
+        auto* watcher = new QFutureWatcher<DoctorRun>(sources_.doctor);
+        connect(watcher, &QFutureWatcher<DoctorRun>::finished, watcher, [this, watcher, role, now] {
             watcher->deleteLater();
             checking_ = false;
-            ui::presentDiagnosticChecks(sources_.doctor, watcher->result(), role, now);
+            const auto run = watcher->result();
+            discordText_ = run.discord;
+            ui::presentDiagnosticChecks(sources_.doctor, run.checks, role, now);
         });
-        // The history is read off the interface thread, a day at most.
+        // The history is read off the interface thread, a day at most; the text for Discord is made with it.
         watcher->setFuture(QtConcurrent::run([report, recorder = recorder_] {
-            return diagnostics::runChecks(report, recorder->history(1024 * 1024).events);
+            const auto events = recorder->history(1024 * 1024).events;
+            DoctorRun run;
+            run.checks = diagnostics::runChecks(report, events);
+            run.discord = diagnostics::discordReport(run.checks, report, events);
+            return run;
         }));
+    }
+
+    // Step 5: the text of the last run, to paste on Discord. Horizon sends nothing itself.
+    void copyReport()
+    {
+        if (!sources_.doctor) return;
+        if (discordText_.isEmpty()) {
+            ui::setDiagnosticDoctorNotice(sources_.doctor, "The checks have not run yet: press Run all checks again, then copy.");
+            return;
+        }
+        QGuiApplication::clipboard()->setText(discordText_);
+        ui::setDiagnosticDoctorNotice(sources_.doctor, QStringLiteral("Copied: %1 characters, one Discord message. Nothing was sent: paste it where you ask for help.")
+                                                           .arg(discordText_.size()));
+        sources_.doctor->setProperty("pgn_doctor_copied", discordText_);
     }
 
     // The manual samples show the mining program too.
@@ -409,6 +432,11 @@ private:
     diagnostics::ClockWatch clocks_{intervalMs};
     qint64 nextProbe_ = 0, nextLook_ = 0, nextCheck_ = 0, freeBytes_ = -1;
     bool probing_ = false, looking_ = false, checking_ = false;
+    struct DoctorRun {
+        QList<diagnostics::Check> checks;
+        QString discord;
+    };
+    QString discordText_;
     QJsonArray lastNodes_;
     QJsonObject lastMinerFailure_;
     const QString startedUtc_ = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
