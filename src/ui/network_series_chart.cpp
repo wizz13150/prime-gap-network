@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace pgn::ui {
 namespace {
@@ -439,17 +440,28 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
     // One title line: the left axis' series on the left, the right axis' series on the right, each in its colour.
     {
         const double y = area.merit.top() - 21.;
-        const bool wide = bands.width() >= 620.;
         const QString rateName = "◀ Network search rate · positions/s";
         const QString meritName = "Difficulty · merit target ▶";
-        const QString rateDetail = !wide ? QString{}
-            : QString("  %1 measured%2").arg(QLocale::c().toString(qulonglong(rateShown)),
-                smooth_ ? QString(" · dashed: %1 min average").arg(filterSeconds_ / 60., 0, 'g', 2) : QString{});
-        const QString meritDetail = !wide ? QString{}
-            : blockDifficulty() ? QString("every block · %1 in view  ").arg(QLocale::c().toString(qulonglong(meritShown)))
-                                : QString("%1 Core samples in view  ").arg(QLocale::c().toString(qulonglong(meritShown)));
         const QFontMetricsF strongMetrics(strong);
         const QRectF line(area.card.left() + 12., y, area.card.width() - 24., 18.);
+        // The details share what the two names leave free, measured, never by a fixed width: the longest forms that fit
+        // together are kept (audit of 9 Dec 2026: two details aligned from both edges could overlap in the middle).
+        const QString rateCount = QString("  %1 measured").arg(QLocale::c().toString(qulonglong(rateShown)));
+        const QString rateSmooth = smooth_ ? QString(" · dashed: %1 min average").arg(filterSeconds_ / 60., 0, 'g', 2) : QString{};
+        const QString meritLong = blockDifficulty() ? QString("every block · %1 in view  ").arg(QLocale::c().toString(qulonglong(meritShown)))
+                                                    : QString("%1 Core samples in view  ").arg(QLocale::c().toString(qulonglong(meritShown)));
+        const QString meritShort = QString("%1 in view  ").arg(QLocale::c().toString(qulonglong(meritShown)));
+        const double room = line.width() - strongMetrics.horizontalAdvance(rateName) - strongMetrics.horizontalAdvance(meritName) - 16.;
+        QString rateDetail, meritDetail;
+        for (const auto& [left, right] : {std::pair{rateCount + rateSmooth, meritLong}, std::pair{rateCount, meritLong},
+                                          std::pair{rateCount, meritShort}, std::pair{QString{}, meritShort},
+                                          std::pair{QString{}, QString{}}}) {
+            if (metrics.horizontalAdvance(left) + metrics.horizontalAdvance(right) <= room) {
+                rateDetail = left;
+                meritDetail = right;
+                break;
+            }
+        }
         painter.setFont(strong);
         painter.setPen(rateColor());
         painter.drawText(line, Qt::AlignLeft | Qt::AlignVCenter, rateName);

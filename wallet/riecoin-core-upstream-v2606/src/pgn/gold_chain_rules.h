@@ -28,10 +28,10 @@ inline constexpr uint32_t GoldAuditDrawStart{2};
 inline constexpr uint32_t GoldAuditDrawStep{2};
 inline constexpr uint32_t GoldAuditDrawLimit{16};
 inline constexpr uint32_t GoldAuditBootstrapAuthors{8};
-// From this claim height on (Gold Testnet 1042aed3, proposed for Beta 75, decision of Alex), a bootstrap draw
+// From this claim height on (Gold Testnet 1042aed3, Beta 75, decision of Alex), a bootstrap draw
 // also lets the miner answer its own Gold and one author give both answers, as every chain before allowed: a
 // miner alone, or two miners, are audited again. The strict rule (two distinct non-miners) applies once the
-// recent work holds GoldAuditBootstrapAuthors distinct authors. Blocks below this height keep the 8 Dec rule.
+// recent work holds GoldAuditBootstrapAuthors distinct authors. Height 1: every claim of the chain is covered.
 inline constexpr int32_t GoldAuditSoloFromHeight{1};  // Alex, 9 Dec 2026: no waiting. A relaxation: no past block changes
 
 struct GoldAuditDrawRules {
