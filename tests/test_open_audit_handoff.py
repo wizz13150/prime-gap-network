@@ -252,6 +252,25 @@ class OpenAuditHandoffTest(unittest.TestCase):
         self.assertEqual(miner._open_audit_reports(), {})
 
 
+    def test_reports_without_a_gold_never_hold_the_queue(self):
+        # WIZZ, 9 Dec 2026: most retained reports never became a Gold, so their node neither opens nor
+        # settles them. Shown in a fixed order, the same 8 held every place and no Gold was ever opened.
+        _, miner, _ = self.node(OWNER, challenger=base.FakeChallenger())
+        state = dict(early_proof={"blind": "00" * 32, "count_root": base.FakeCountProof.count_root},
+                     ticket="t", report_root="r")
+        held = [base.report("%064x" % k, k) for k in range(1, 21)]
+        miner._active = lambda: iter([(Path(self.folder) / r.request, state, r) for r in held])
+        shown = []
+        def exchange(head, action, body):
+            shown.append([report["request"] for report in body["reports"]])
+            return dict(challenger=None, answer=[], open=[], settled=[])
+        miner._open_audit_exchange = exchange
+        for _ in range(3):
+            self.assertEqual(miner.open_audit_round(self.core.head), ())
+        self.assertEqual(sorted(sum(shown, [])[:20]), sorted(r.request for r in held),
+                         "every retained report is shown within three rounds")
+        self.assertEqual(shown[2][:4], [held[16].request, held[17].request, held[18].request, held[19].request])
+
 class ForkTest(unittest.TestCase):
     def setUp(self):
         stack = ExitStack()

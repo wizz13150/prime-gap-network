@@ -194,6 +194,7 @@ class CompactAuditHandoff:
         self._set_aside_announced = OrderedDict()
         self._answer_retries = {}  # retained answer file -> (failures, monotonic time of the next try)
         self._open_marks = OrderedDict()  # issuer-free Golds: request -> "opened" or "settled" (open_audit_round)
+        self._open_asked = OrderedDict()  # issuer-free Golds: request -> monotonic time it was last shown to the node
         self._served_local_slots = deque(maxlen=2 * MAX_PENDING_REPORTS)
         # Requests from the ticket loop for a relay lookup now (request_lookup).
         self._lookup_lock = Lock()
@@ -814,14 +815,18 @@ class CompactAuditHandoff:
 
     def _open_audit_reports(self):
         """The retained early reports of this miner that may still need their open audit (at most 8): never one
-        its node saw settled, and those already opened last, so a new Gold is never crowded out."""
+        its node saw settled, those already opened last, and among the others the one shown longest ago first.
+        Most retained reports never became a Gold (their range has no claim), so the node neither opens nor
+        settles them: shown in a fixed order they held the same 8 places forever and no Gold was opened
+        (WIZZ, 9 Dec 2026: 8 unclaimed reports in front of every Gold since block 74)."""
         held = {}
         for path, state, report in self._active():
             if (state.get("early_proof") is not None and report.assigned_ticket is not None
                     and self._open_marks.get(report.request) != "settled"):
                 held[report.request] = (path, state, report)
-        order = sorted((self._open_marks.get(request) == "opened", request) for request in held)
-        return {request: held[request] for _, request in order[:8]}
+        order = sorted((self._open_marks.get(request) == "opened", self._open_asked.get(request, 0.0), request)
+                       for request in held)
+        return {request: held[request] for _, _, request in order[:8]}
 
     def _set_settled_aside(self, path, state):
         """An issuer-free Gold whose audit a block settled (its node says so at the head): its active record
@@ -858,6 +863,12 @@ class CompactAuditHandoff:
                             scientific_root=report.scientific_root, ticket=report.assigned_ticket)
                        for _, _, report in held.values()]
             work = self._open_audit_exchange(head, "work", dict(reports=reports))
+            asked = monotonic()
+            for request in held:
+                self._open_asked[request] = asked
+                self._open_asked.move_to_end(request)
+            while len(self._open_asked) > 4096:
+                self._open_asked.popitem(last=False)
             challenger = work.get("challenger")
             for request in work.get("settled", ()):
                 if request in held:
