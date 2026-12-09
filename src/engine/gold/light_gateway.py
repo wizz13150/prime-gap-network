@@ -227,6 +227,10 @@ class LightGateway:
                 raise BlockUnknown(f"Core read {method} failed") from None
             # Avoid returning Core's raw errors, endpoints, or transport details to clients.
             suffix = " is unavailable" if getattr(exc, "code", None) == -32601 else " failed"
+            if isinstance(exc, CoreRpcError):
+                # Core's own reason stays in this node's gateway log (loopback_http writes the cause), never
+                # in an answer: without it a refusal said only "Core read X failed" (WIZZ, 9 Dec 2026).
+                raise CoreObservationError(f"Core read {method}{suffix}") from CoreRpcError(exc.code, exc)
             raise CoreObservationError(f"Core read {method}{suffix}") from None
 
     def _head(self):
