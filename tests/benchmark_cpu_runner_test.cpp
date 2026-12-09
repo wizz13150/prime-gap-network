@@ -1,0 +1,234 @@
+// Benchmark tab · the CPU runner against a fake controller that follows the protocol measured on ALEX on
+// 9 Dec 2026 (inventory, probe, configure, status, result, pause, ack_result, close). No hardware.
+#include "mining/benchmark_cpu_runner.h"
+
+#include <QCoreApplication>
+#include <QEventLoop>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTimer>
+
+#include <iostream>
+#include <optional>
+
+#define REQUIRE(x) do { if (!(x)) { std::cerr << "FAIL line " << __LINE__ << ": " << #x << '\n'; return 1; } } while (0)
+
+using namespace pgn::mining::bench;
+
+namespace {
+
+// The controller's side: answers each command on the next event-loop turn, like a real pipe.
+class FakeController final : public CpuLineTransport {
+public:
+    QStringList actions;          // every action received, in order
+    QVector<QStringList> counts;  // what each probe returns, in probe order (warm-up first)
+    QVector<int> pollsBefore;     // status polls before result_ready, per probe
+    QVector<qint64> positions;    // completed positions per probe (default: the slice width)
+    QString refuse;               // an action to refuse with an error
+    bool failOnStart = false, started = false, stopped = false;
+    qint64* clock = nullptr;      // advanced by 1 s per status poll while a probe runs
+
+    void start() override
+    {
+        started = true;
+        if (failOnStart) QTimer::singleShot(0, [this] { if (onFailure) onFailure("fixture: cannot start"); });
+    }
+    void stop() override { stopped = true; }
+    void send(const QByteArray& line) override
+    {
+        const auto c = QJsonDocument::fromJson(line).object();
+        const auto action = c.value("action").toString();
+        actions.append(action);
+        QJsonObject reply{{"id", c.value("id")}, {"ok", true}};
+        QJsonObject status{{"error", QJsonValue()}, {"result_ready", false}};
+        if (action == refuse) {
+            reply.insert("ok", false);
+            reply.insert("error", QJsonObject{{"code", "REFUSED"}, {"message", "fixture refusal"}});
+        } else if (action == "inventory") {
+            reply.insert("inventory", QJsonObject{{"cpu_name", "Fixture CPU 8000"}, {"maximum_workers", 3},
+                                                  {"available_cpus", QJsonArray{0, 1, 2, 3}}});
+        } else if (action == "probe") {
+            const auto r = c.value("request").toObject();
+            lastStart = r.value("start").toString().toLongLong();
+            lastEnd = r.value("end").toString().toLongLong();
+            ++probe;
+            polls = 0;
+            status.insert("request_sha256", QString(64, QChar('a' + probe % 6)));
+            digest = status.value("request_sha256").toString();
+        } else if (action == "configure") {
+            configured = c;
+        } else if (action == "status") {
+            const int needed = probe - 1 < pollsBefore.size() ? pollsBefore[probe - 1] : 1;
+            ++polls;
+            if (clock) *clock += 1000000000;
+            status.insert("result_ready", polls >= needed);
+        } else if (action == "result") {
+            QJsonArray list;
+            for (const auto& n : probe - 1 < counts.size() ? counts[probe - 1] : QStringList{"1"}) list.append(n);
+            const auto done = probe - 1 < positions.size() ? positions[probe - 1] : lastEnd - lastStart;
+            reply.insert("result", QJsonObject{{"state", "PROBE_COMPLETE"}, {"counts", list},
+                                               {"completed_positions", QString::number(done)}});
+        } else if (action == "ack_result" || action == "discard") {
+            if (c.value("request_sha256").toString() != digest) {
+                reply.insert("ok", false);
+                reply.insert("error", QJsonObject{{"message", "fixture: digest mismatch"}});
+            }
+        }
+        reply.insert("status", status);
+        const auto out = QJsonDocument(reply).toJson(QJsonDocument::Compact);
+        QTimer::singleShot(0, [this, out] { if (onLine) onLine(out); });
+    }
+    QJsonObject configured;
+
+private:
+    int probe = 0, polls = 0;
+    qint64 lastStart = 0, lastEnd = 0;
+    QString digest;
+};
+
+CpuPlan plan(int passes = 5)
+{
+    CpuPlan p;
+    p.passes = passes;
+    // Two slices of 4 billion positions, each holding one known gap (the fixture checks widths, not primes).
+    p.slices = {CpuSlice{"1000000000000", "1004000000000", {"1"}}, CpuSlice{"2000000000000", "2004000000000", {"1"}}};
+    return p;
+}
+
+std::optional<CpuRunOutcome> run(BenchmarkCpuRunner& runner, const CpuPlan& p, std::function<void()> during = {})
+{
+    std::optional<CpuRunOutcome> outcome;
+    QEventLoop loop;
+    runner.onFinished = [&](const CpuRunOutcome& o) { outcome = o; loop.quit(); };
+    QTimer::singleShot(30000, &loop, &QEventLoop::quit);
+    runner.start(p);
+    if (during) QTimer::singleShot(0, during);
+    if (!outcome) loop.exec();
+    return outcome;
+}
+
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+
+    // 1. A full run: warm-up then 5 passes, every answer right; rate = positions / (polls x 1 s).
+    {
+        qint64 clock = 0;
+        auto fake = std::make_unique<FakeController>();
+        auto* f = fake.get();
+        f->clock = &clock;
+        f->pollsBefore = {2, 4, 4, 4, 4, 4};
+        BenchmarkCpuRunner runner(std::move(fake));
+        runner.nowNs = [&] { return clock; };
+        QVector<CpuPassReport> reports;
+        QStringList phases;
+        runner.onPass = [&](const CpuPassReport& r) { reports.append(r); };
+        runner.onPhase = [&](const QString& s) { phases.append(s); };
+        const auto o = run(runner, plan());
+        REQUIRE(o && o->error.isEmpty() && !o->cancelled && !o->wrongAnswer);
+        REQUIRE(o->threads == 3 && o->cpuName == "Fixture CPU 8000");
+        REQUIRE(o->passes.size() == 5);                     // the warm-up is not a pass
+        REQUIRE(reports.size() == 6 && reports[0].index == 0 && reports[5].index == 5);
+        for (const auto& p : o->passes) REQUIRE(std::abs(p.rate - 1e9) < 1);  // 4e9 positions in 4 s
+        REQUIRE(std::abs(reports[0].rate - 2e9) < 1);       // the warm-up: 4e9 in 2 s
+        REQUIRE(f->configured.value("threads").toInt() == 3);
+        REQUIRE(f->configured.value("affinity").toArray() == (QJsonArray{0, 1, 2}));
+        REQUIRE(f->actions.first() == "inventory" && f->actions.last() == "close");
+        REQUIRE(f->actions.count("probe") == 6 && f->actions.count("ack_result") == 6 && f->actions.count("pause") == 6);
+        REQUIRE(f->stopped);
+        REQUIRE(phases.contains("Warming up the processor") && phases.contains("Pass 5 of 5"));
+        const auto trial = measure(o->passes);
+        REQUIRE(trial.valid && std::abs(trial.rate - 1e9) < 1);
+    }
+
+    // 2. A wrong answer on pass 3: no score, the engine is stopped, the outcome says why.
+    {
+        auto fake = std::make_unique<FakeController>();
+        auto* f = fake.get();
+        f->counts = {{"1"}, {"1"}, {"1"}, {"0"}};
+        BenchmarkCpuRunner runner(std::move(fake));
+        const auto o = run(runner, plan());
+        REQUIRE(o && o->wrongAnswer && o->error.contains("Wrong answer"));
+        REQUIRE(o->passes.size() == 2 && f->stopped && f->actions.count("probe") == 4);
+    }
+
+    // 3. Fewer positions than the slice: also a wrong answer.
+    {
+        auto fake = std::make_unique<FakeController>();
+        fake->positions = {4000000000LL, 3999999999LL};
+        BenchmarkCpuRunner runner(std::move(fake));
+        const auto o = run(runner, plan());
+        REQUIRE(o && o->wrongAnswer);
+    }
+
+    // 4. The controller refuses a command: its message reaches the outcome.
+    {
+        auto fake = std::make_unique<FakeController>();
+        fake->refuse = "configure";
+        BenchmarkCpuRunner runner(std::move(fake));
+        const auto o = run(runner, plan());
+        REQUIRE(o && !o->wrongAnswer && o->error.contains("fixture refusal"));
+    }
+
+    // 5. The engine cannot start: one outcome, with the reason.
+    {
+        auto fake = std::make_unique<FakeController>();
+        fake->failOnStart = true;
+        BenchmarkCpuRunner runner(std::move(fake));
+        int finished = 0;
+        std::optional<CpuRunOutcome> o;
+        QEventLoop loop;
+        runner.onFinished = [&](const CpuRunOutcome& x) { ++finished; o = x; loop.quit(); };
+        QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+        runner.start(plan());
+        loop.exec();
+        QCoreApplication::processEvents();
+        REQUIRE(finished == 1 && o && o->error.contains("cannot start") && !runner.running());
+    }
+
+    // 6. Cancel while a pass runs: paused at a boundary, the probe dropped, closed, reported as cancelled.
+    {
+        auto fake = std::make_unique<FakeController>();
+        auto* f = fake.get();
+        f->pollsBefore = {1000};
+        BenchmarkCpuRunner runner(std::move(fake));
+        BenchmarkCpuRunner* r = &runner;
+        const auto o = run(runner, plan(), [r] { QTimer::singleShot(300, [r] { r->cancel(); }); });
+        REQUIRE(o && o->cancelled && o->passes.empty());
+        const int pause = f->actions.indexOf("pause");
+        REQUIRE(pause > 0 && f->actions.indexOf("discard") > pause && f->actions.last() == "close");
+    }
+
+    // 7. Passes that disagree: up to two more passes, then the trial is reported as it is.
+    {
+        qint64 clock = 0;
+        auto fake = std::make_unique<FakeController>();
+        auto* f = fake.get();
+        f->clock = &clock;
+        f->pollsBefore = {2, 2, 3, 4, 5, 6, 7, 8};  // rates 2, 1.33, 1, 0.8, 0.67... billion/s: spread far above 3 %
+        BenchmarkCpuRunner runner(std::move(fake));
+        runner.nowNs = [&] { return clock; };
+        const auto o = run(runner, plan());
+        REQUIRE(o && o->error.isEmpty());
+        REQUIRE(o->passes.size() == 5 + MaxExtraPasses);
+        REQUIRE(!measure(o->passes).valid);
+    }
+
+    // 8. A plan without slices never starts the engine.
+    {
+        auto fake = std::make_unique<FakeController>();
+        auto* f = fake.get();
+        BenchmarkCpuRunner runner(std::move(fake));
+        CpuPlan empty;
+        std::optional<CpuRunOutcome> o;
+        runner.onFinished = [&](const CpuRunOutcome& x) { o = x; };
+        runner.start(empty);
+        REQUIRE(o && !o->error.isEmpty() && !f->started);
+    }
+
+    std::cout << "benchmark-cpu-runner: all checks passed\n";
+    return 0;
+}
