@@ -26,7 +26,7 @@ int main(int argc,char** argv){
         auto* scroll=view.findChild<QScrollBar*>("pgn-summary-scroll");require(scroll!=nullptr);
         if(scroll->isVisible()){
             scroll->setValue(scroll->maximum());render();
-            const auto network=view.property("pgn_network_summary_regions").toJsonArray();require(network.size()==5);
+            const auto network=view.property("pgn_network_summary_regions").toJsonArray();require(network.size()>=5);  // 5 rows read, 6 placeholders since d671150 (7 Dec 2026), more with tickets and Gold blocks
             const auto last=network.last().toObject();require(last.value("y").toDouble()>=32&&last.value("y").toDouble()+last.value("height").toDouble()<=view.height());
             auto* session=view.findChild<QPushButton*>("pgn-summary-session");require(session->geometry().bottom()<32);
             scroll->setValue(0);render();

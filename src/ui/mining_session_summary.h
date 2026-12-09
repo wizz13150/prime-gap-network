@@ -169,7 +169,7 @@ protected:
         setProperty("pgn_network_summary",network);
         constexpr double top=32.,domainHeight=22.,rateHeight=22.;
         const bool hasGoldReading=!networkGoldState_.isEmpty();
-        const double networkHeight=26.+18.*(std::max(5, int(network.value("rows").toArray().size()))+
+        const double networkHeight=26.+18.*((network.value("rows").toArray().isEmpty()?6:int(network.value("rows").toArray().size()))+  // the six placeholder rows drawn below, or the rows read
             (networkTickets_>=0?2:0)+(hasGoldReading?1:0));
         const double coverageHeight=hasCoverage?64.:0.;
         const bool footer=height()>=560;
