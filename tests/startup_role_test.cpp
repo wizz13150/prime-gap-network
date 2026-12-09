@@ -132,6 +132,15 @@ void issuerFree(const QTemporaryDir& dir)
     QFile::remove(path);
     need(pgn::app::readStartupRole(true, false, path).role == HorizonRole::LightMiner, "issuer chain default unchanged");
     need(pgn::app::readStartupRole(false, false, path).role == HorizonRole::FullNode, "outside the Gold testnet: Full Node");
+
+    // Plan 81 (I1): with a door named for this chain, a saved Light Miner choice is kept, without a warning;
+    // a fresh installation still starts as a Full Node.
+    need(pgn::app::readStartupRole(true, true, path, true).role == HorizonRole::FullNode, "door: fresh default is Full Node");
+    need(pgn::app::saveHorizonRole(path, HorizonRole::LightMiner), "save light again");
+    const auto withDoor = pgn::app::readStartupRole(true, true, path, true);
+    need(withDoor.role == HorizonRole::LightMiner && withDoor.warning.isEmpty(), "door: the saved Light Miner is kept");
+    const auto withoutDoor = pgn::app::readStartupRole(true, true, path, false);
+    need(withoutDoor.role == HorizonRole::FullNode && !withoutDoor.warning.isEmpty(), "no door: still a Full Node, and told why");
 }
 
 } // namespace
