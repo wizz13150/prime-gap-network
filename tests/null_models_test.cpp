@@ -3,6 +3,7 @@
 #include "science/order_nulls.h"
 #include "science/table_nulls.h"
 #include "science/lag_nulls.h"
+#include "science/span_nulls.h"
 
 #include <cmath>
 #include <iostream>
@@ -188,6 +189,28 @@ void lagChecks()
     for (const auto& lag : quiet.lags) if (lag.corrected.zone != nulls::Zone::Ordinary && lag.corrected.zone != nulls::Zone::None) ++loud;
     require(loud == 0, "random placement: no distance beyond chance after correction");
 }
+
+// Disclosure span: breaks counted as the page counts them; clustered work stands out, random work does not.
+void spanChecks()
+{
+    const auto b = spans::breaks({0, 1, 2, 5, 6, 20});
+    require(b.count == 2 && b.largest == 13, "breaks between covered positions");
+    require(spans::test(2, 2, 0, 0).worlds == 0 && spans::test(100, 1, 0, 0).worlds == 0, "nothing to compare: no answer");
+    // 200 positions covered in two blocks at both ends of a 10,000 span: one huge break, far beyond chance.
+    const auto clustered = spans::test(10000, 200, 9800, 1, 499, 4);
+    require(clustered.worlds == 499 && clustered.largest.sigmas > 2.5 && clustered.count.sigmas < -2.5,
+            "two blocks: largest break above, number of breaks below chance");
+    // The same amount placed at random: an ordinary span.
+    Rng rng(77);
+    std::vector<std::int64_t> picked{0, 9999};
+    for (int i = 0; i < 198; ++i) picked.push_back(1 + std::int64_t(rng.below(9998)));
+    std::sort(picked.begin(), picked.end());
+    picked.erase(std::unique(picked.begin(), picked.end()), picked.end());
+    const auto real = spans::breaks(picked);
+    const auto quiet = spans::test(10000, std::int64_t(picked.size()), real.largest, real.count, 499, 5);
+    require(std::abs(quiet.largest.sigmas) < 3 && std::abs(quiet.count.sigmas) < 3, "random work: an ordinary span");
+    require(spans::worldsFor(200000) >= nulls::MinWorlds + 80 && spans::worldsFor(1000) == nulls::DefaultWorlds, "worlds follow the work budget");
+}
 }  // namespace
 
 int main()
@@ -202,6 +225,7 @@ int main()
         chainOrder();
         tableChecks();
         lagChecks();
+        spanChecks();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << "\n";
         return 1;

@@ -6,6 +6,7 @@
 #include "science/order_nulls_json.h"
 #include "science/table_nulls_json.h"
 #include "science/lag_nulls_json.h"
+#include "science/span_nulls_json.h"
 #include "science/own_reports.h"
 #include "ui/number_lens_bridge.h"
 #include "wallet/disclosed_reports.h"
@@ -60,6 +61,7 @@ protected:
         else if (event == "refresh-disclosures") refreshDisclosures();
         else if (event == "nulls-table") analyseTableNulls(message);
         else if (event == "nulls-lags") analyseLagNulls(message);
+        else if (event == "nulls-span") analyseSpanNulls(message);
         else if (event == "export") saveExport(message.value("key").toString());
         else if (event == "open-link") openLink(message.value("url").toString());
         else if (event == "corpus-build") buildCorpus();
@@ -121,6 +123,13 @@ protected:
         auto request = science::lagRequest(message);
         if (!request || request->generation != generation_) return;
         runNullJob(QStringLiteral("fingerprint-live"), [request = std::move(*request)] { return science::lagNullPacket(request); });
+    }
+
+    // Disclosure span: the page sends what it measures in ticket widths.
+    void analyseSpanNulls(const QJsonObject& message) {
+        auto request = science::spanRequest(message);
+        if (!request || request->generation != generation_) return;
+        runNullJob(QStringLiteral("disclosure-span"), [request = *request] { return science::spanNullPacket(request); });
     }
 
     // Numerical and chain order against chance: 999 worlds with the same blocks in a random order.

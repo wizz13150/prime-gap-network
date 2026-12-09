@@ -855,6 +855,12 @@ show(location.hash.slice(1));
 
   // Null models computed by Horizon (src/science/order_nulls_json.h): the page only checks and draws them.
   lensChannels.nulls = packet => {
+    if (packet.view === "disclosure-span" && packet.status === "ready" && typeof packet.key === "string" && packet.largest && packet.breaks) {
+      live.spanNull = {key: packet.key, model: typeof packet.model === "string" ? packet.model.slice(0, 80) : "Random places", worlds: Number.isInteger(packet.worlds) ? packet.worlds : 0,
+        largest: packet.largest, breaks: packet.breaks};
+      window.pgnLiveViews?.();
+      return true;
+    }
     if (packet.view === "fingerprint-live" && packet.status === "ready" && typeof packet.key === "string" && Array.isArray(packet.lags)) {
       live.lagNull = {key: packet.key, model: typeof packet.model === "string" ? packet.model.slice(0, 80) : "Shuffle", lags: packet.lags.slice(0, 64)};
       window.pgnLiveViews?.();
@@ -1122,10 +1128,51 @@ show(location.hash.slice(1));
     const table = breaks.length ? '<div class="table-scroll"><table><thead><tr><th scope="col">Break [start, end)</th><th scope="col">Ticket widths</th></tr></thead><tbody>' +
       breaks.slice(0, 8).map(([a, b]) => '<tr><td><code>' + a + ' → ' + b + '</code></td><td>' + fmt.format((b - a) / live.unit) + '</td></tr>').join("") + '</tbody></table></div>' :
       note("No break: the revealed reports cover the span without a gap.");
+    // Against chance: Horizon places the same revealed work (in ticket widths) at random over the same span.
+    const wide = breaks.filter(([a, b]) => b - a >= live.unit);
+    const coveredCells = live.covered / live.unit, largestCells = wide.length ? (wide[0][1] - wide[0][0]) / live.unit : 0n;
+    const spanKey = live.generation + ":" + live.cells + ":" + coveredCells + ":" + largestCells + ":" + wide.length;
+    const spanChance = live.spanNull?.key === spanKey ? live.spanNull : null;
+    if (!spanChance && window.chrome?.webview && live.spanAsked !== spanKey && live.cells >= 3n && coveredCells >= 2n && coveredCells <= 200000n && live.cells <= 1099511627776n) {
+      live.spanAsked = spanKey;
+      lensSend("nulls-span", {generation: live.generation, key: spanKey, cells: String(live.cells), covered: String(coveredCells), largest: String(largestCells), breaks: String(wide.length)});
+    }
+    const spanZones = ["ordinary", "worth a look", "rare", "check twice"];
+    const spanNum = v => typeof v === "number" && Number.isFinite(v) ? v : null;
+    const spanRow = r => r && spanNum(r.adjusted_sigmas) !== null && spanNum(r.low) !== null && spanNum(r.high) !== null && spanZones.includes(r.adjusted_zone) ?
+      {s: r.adjusted_sigmas, low: r.low, high: r.high, mean: spanNum(r.mean), zone: r.adjusted_zone, floor: r.at_floor === true} : null;
+    const big = spanRow(spanChance?.largest), many = spanRow(spanChance?.breaks);
+    const spanSigned = c => (c.floor ? "\u2265 " : "") + (c.s > 0 ? "+" : c.s < 0 ? "\u2212" : "") + Math.abs(c.s).toFixed(1) + " \u03c3";
+    const spanRange = c => fmt.format(Math.round(c.low)) + " to " + fmt.format(Math.round(c.high));
+    const spanTokens = [];
+    if (big) spanTokens.push([spanSigned(big), "Largest break against chance · " + big.zone + " · random worlds " + spanRange(big) + " ticket widths"]);
+    if (many) spanTokens.push([spanSigned(many), "Number of breaks against chance · " + many.zone + " · random worlds " + spanRange(many)]);
+    const ruler = (label, observed, c) => {
+      const lo = Math.min(c.low, observed, c.mean ?? c.low), hi = Math.max(c.high, observed, c.mean ?? c.high), pad = (hi - lo) * 0.08 || 1;
+      const X = v => 250 + (v - lo + pad) / (hi - lo + 2 * pad) * 690;
+      return '<text class="axis strong" x="20" y="22">' + esc(label) + '</text>' +
+        '<rect x="' + X(c.low).toFixed(1) + '" y="10" width="' + Math.max(2, X(c.high) - X(c.low)).toFixed(1) + '" height="18" fill="#5aa9e6" fill-opacity="0.3" stroke="#5aa9e6" stroke-opacity="0.7" stroke-dasharray="2 2"/>' +
+        '<path d="M' + X(observed).toFixed(1) + ' 4V34" stroke="#f5c542" stroke-width="3"/>' +
+        '<text class="axis" x="' + X(c.low).toFixed(1) + '" y="46" text-anchor="middle">' + fmt.format(Math.round(c.low)) + '</text>' +
+        '<text class="axis" x="' + X(c.high).toFixed(1) + '" y="46" text-anchor="middle">' + fmt.format(Math.round(c.high)) + '</text>' +
+        '<text class="axis" x="' + X(observed).toFixed(1) + '" y="60" text-anchor="middle" style="fill:#f5c542">' + fmt.format(observed) + ' observed</text>';
+    };
+    const rulers = big && many ? '<div class="plate"><div class="viz-scroll"><svg viewBox="0 0 980 150" role="img" aria-label="The span against random placements of the same revealed work">' +
+      '<rect width="980" height="150" rx="6" fill="#081b20"/><g transform="translate(0 8)">' + ruler("Largest break (ticket widths)", Number(largestCells), big) + '</g>' +
+      '<g transform="translate(0 78)">' + ruler("Number of breaks", wide.length, many) + '</g></svg></div></div>' : "";
+    const loudSpan = [["largest break", big], ["number of breaks", many]].filter(([, c]) => c && c.zone !== "ordinary");
+    const spanVerdict = !(big && many) ? "" : '<p class="live">' + esc(loudSpan.length ?
+      "Beyond chance: " + loudSpan.map(([n, c]) => n + " " + spanSigned(c) + " (" + (c.s > 0 ? "more" : "less") + " than random placements)").join(", ") + ", after correcting for the 2 checks." :
+      "The breaks look like what chance gives: the same revealed work placed at random leaves breaks like these, after correcting for the 2 checks.") + '</p>';
+    const spanNote = big && many ? note("Chance here: " + esc(spanChance.model) + ". " + fmt.format(spanChance.worlds) + " random worlds (fixed seed) keep the first and last ticket of the span revealed and place the other " +
+      fmt.format(coveredCells - 2n) + " revealed ticket widths at random in between. Blue boxes hold 95% of them, the gold line is the chain. " +
+      "A large break is expected when miners work far apart: this is a check on how work is spread, not on prime gaps. " +
+      "Sigma ruler: under 2 ordinary · 2 to 3 worth a look · 3 to 5 rare · 5 and more check twice" + (big.floor || many.floor ? "; \u2265 means no random world went as far, the true distance may be larger." : ".")) :
+      window.chrome?.webview && coveredCells >= 2n ? note("Comparing with chance: Horizon is placing the same revealed work at random.") : "";
     return tokens([[fmt.format(live.rows.length), "Revealed reports"], [pct.toFixed(2) + "%", "Of the span covered"], [fmt.format(breaks.length), "Breaks between reports"],
-      [fmt.format(live.cells), "Ticket widths in the span"]]) +
-      '<div class="plate"><div class="viz-scroll">' + ribbon + '</div></div><h3>Largest breaks</h3>' + table +
-      note("A break only means no revealed report covers it. Work may have been done there and not revealed yet.") + footer();
+      [fmt.format(live.cells), "Ticket widths in the span"], ...spanTokens]) + spanVerdict +
+      '<div class="plate"><div class="viz-scroll">' + ribbon + '</div></div>' + rulers + '<h3>Largest breaks</h3>' + table +
+      note("A break only means no revealed report covers it. Work may have been done there and not revealed yet.") + spanNote + footer();
   }
 
   // Numerical and chain order: ranks joined by one line per report.
