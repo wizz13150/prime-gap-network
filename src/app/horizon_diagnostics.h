@@ -296,7 +296,8 @@ private:
                            {"generated", QDateTime::fromMSecsSinceEpoch(now).toUTC().toString(Qt::ISODateWithMs)},
                            {"role", sources_.fullNode ? "Full Node" : "Light Miner"},
                            {"sample", sample},
-                           {"context", QJsonObject{{"startup", QJsonArray{QJsonObject{{"stage", 1}, {"observed_utc", startedUtc_}}}}}},
+                           {"context", QJsonObject{{"startup", QJsonArray{QJsonObject{{"stage", 1}, {"observed_utc", startedUtc_}}}},
+                                                   {"core_rpc_history", ui::walletCoreRpcDiagnosticHistory(sources_.wallet)}}},
                            {"observer", observer_->snapshot(now)},
                            {"recorder", recorder_->status()}};
         if (!lastNodes_.isEmpty()) report.insert("nodes", lastNodes_);

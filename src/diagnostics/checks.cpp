@@ -98,12 +98,34 @@ private:
         });
     }
 
+    // The last answer of PGN Core to getpeerinfo that counted its incoming peers (step 7b).
+    QJsonObject peerInfo() const
+    {
+        const auto history = report.value("context").toObject().value("core_rpc_history").toArray();
+        for (qsizetype i = history.size(); i-- > 0;) {
+            const auto call = history[i].toObject();
+            if (call.value("method") == "getpeerinfo" && call.contains("peers_inbound")) return call;
+        }
+        return {};
+    }
+
     void system()
     {
         QList<qint64> offsets;
         for (const auto& value : r.nodes)
             if (value.toObject().value("node_clock_ahead_s").isDouble()) offsets.append(value.toObject().value("node_clock_ahead_s").toInteger());
-        if (offsets.isEmpty()) {
+        const auto core = peerInfo();
+        const bool coreSees = core.value("peer_time_offset_s").isDouble();
+        if (offsets.isEmpty() && coreSees) {
+            // No PGN node measured it yet: the Core's peers did.
+            const auto offset = core.value("peer_time_offset_s").toInteger();
+            const auto size = qAbs(offset);
+            const auto state = size >= clockProblemSeconds ? State::Problem : size >= clockWatchSeconds ? State::Watch : State::Ok;
+            add("SYS-01", Group::System, "Clock", state,
+                QStringLiteral("%1 s %2 as PGN Core's peers see it (median); watch from %3 s, problem from %4 s.")
+                    .arg(size).arg(offset > 0 ? "late" : offset < 0 ? "early" : "off").arg(clockWatchSeconds).arg(clockProblemSeconds),
+                here, "open_date_time");
+        } else if (offsets.isEmpty()) {
             add("SYS-01", Group::System, "Clock", State::NotMeasured, "No node has measured the clock of this computer yet.");
         } else {
             std::sort(offsets.begin(), offsets.end());
@@ -111,8 +133,9 @@ private:
             const auto size = qAbs(offset);
             const auto state = size >= clockProblemSeconds ? State::Problem : size >= clockWatchSeconds ? State::Watch : State::Ok;
             add("SYS-01", Group::System, "Clock", state,
-                QStringLiteral("%1 s %2 compared with the nodes (median of %3); watch from %4 s, problem from %5 s.")
+                QStringLiteral("%1 s %2 compared with the nodes (median of %3)%4; watch from %5 s, problem from %6 s.")
                     .arg(size).arg(offset > 0 ? "late" : offset < 0 ? "early" : "off").arg(offsets.size())
+                    .arg(coreSees ? QStringLiteral(", %1 s for PGN Core's peers").arg(core.value("peer_time_offset_s").toInteger()) : QString{})
                     .arg(clockWatchSeconds).arg(clockProblemSeconds),
                 here, "open_date_time");
         }
@@ -233,7 +256,21 @@ private:
                 QStringLiteral("%1 connection(s) to other computers; problem at 0.").arg(peers), here, "reconnect_seed");
         }
         after("NET-03", {"CHN-01"});
-        add("NET-04", Group::Network, "Listening port 31569", fullNode ? State::NotMeasured : noCoreState(), fullNode ? notYet() : noCore());
+        if (!fullNode) {
+            add("NET-04", Group::Network, "Listening port 31569", noCoreState(), noCore());
+        } else if (const auto core = peerInfo(); core.isEmpty()) {
+            add("NET-04", Group::Network, "Listening port 31569", State::NotMeasured, "PGN Core has not listed its peers yet.");
+        } else if (const auto in = core.value("peers_inbound").toInt(); in > 0) {
+            add("NET-04", Group::Network, "Listening port 31569", State::Ok,
+                QStringLiteral("%1 incoming connection(s): other computers reach this one on port 31569.").arg(in));
+        } else {
+            // Never a problem: outgoing connections are enough to mine. And a closed port cannot be proven from here.
+            add("NET-04", Group::Network, "Listening port 31569", State::Watch,
+                QStringLiteral("No incoming connection among %1 peer(s): the port may be closed by the router or the firewall. "
+                               "Outgoing connections are enough to mine.").arg(core.value("peers").toInt()),
+                here);
+        }
+        after("NET-04", {"CHN-01"});
 
         if (answering() < 2) {
             add("NET-05", Group::Network, "The nodes agree with each other", State::NotMeasured, "Fewer than two nodes answered.");

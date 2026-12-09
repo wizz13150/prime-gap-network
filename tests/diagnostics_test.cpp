@@ -1368,6 +1368,34 @@ int main(int argc, char** argv)
     checks();
     discordText();
     {
+        // Step 7b: the listening port and the Core's view of the clock, from the getpeerinfo PGN Core already answers.
+        auto report = computing(fullNode(testerReport(), {{"core_state", "ready"}, {"peers", 5}, {"synchronizing", false}}));
+        report["nodes"] = QJsonArray{node("a.example", {{"node_clock_ahead_s", 2}})};
+        auto list = runChecks(report, {});
+        CHECK(checkOf(list, "NET-04").state == CheckState::NotMeasured);
+        const auto withPeers = [&](int inbound, const QJsonValue& offset) {
+            QJsonObject call{{"method", "getpeerinfo"}, {"outcome", "ok"}, {"peers", 5}, {"peers_inbound", inbound}};
+            if (!offset.isNull()) call["peer_time_offset_s"] = offset;
+            auto context = report.value("context").toObject();
+            context["core_rpc_history"] = QJsonArray{QJsonObject{{"method", "getblockchaininfo"}}, call};
+            auto copy = report;
+            copy["context"] = context;
+            return copy;
+        };
+        list = runChecks(withPeers(2, 3), {});
+        CHECK(checkOf(list, "NET-04").state == CheckState::Ok && checkOf(list, "NET-04").evidence.startsWith("2 incoming connection(s)"));
+        CHECK(checkOf(list, "SYS-01").evidence.contains(", 3 s for PGN Core's peers"));
+        list = runChecks(withPeers(0, QJsonValue{}), {});
+        CHECK(checkOf(list, "NET-04").state == CheckState::Watch && checkOf(list, "NET-04").evidence.contains("Outgoing connections are enough"));
+        // No PGN node measured the clock: the Core's peers did.
+        auto alone = withPeers(1, 200);
+        alone.remove("nodes");
+        list = runChecks(alone, {});
+        CHECK(checkOf(list, "SYS-01").state == CheckState::Problem && checkOf(list, "SYS-01").evidence.startsWith("200 s late as PGN Core's peers see it"));
+        // Light Miner: not concerned.
+        CHECK(checkOf(runChecks(testerReport(), {}), "NET-04").state == CheckState::NotApplicable);
+    }
+    {
         // Step 7e: several volumes; the line names the fullest by what it holds.
         auto report = testerReport();
         report["disks"] = QJsonArray{QJsonObject{{"label", "Horizon data + Horizon programs"}, {"free_gb", 120.0}},
