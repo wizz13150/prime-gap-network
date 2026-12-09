@@ -43,3 +43,4 @@ autocorrelation
 recurrence-plot
 gap-after-gap
 three-gaps
+gap-spacing
