@@ -838,16 +838,26 @@ class CompactAuditHandoff:
     def _set_settled_aside(self, path, state):
         """An issuer-free Gold whose audit a block settled (its node says so at the head): its active record
         changes name (".settled" after ".json"), so no later round reads, sends or opens it again. The file is
-        never deleted, like an answer set aside; the reports of the ticket folder stay as they are."""
+        never deleted, like an answer set aside; the reports of the ticket folder stay as they are.
+        A request already set aside can get a new active record (a later publication of the same ticket
+        writes one, with a new blind): that record is set aside too, under a name of its own, so nothing is
+        deleted and no later round meets it again (lab, 9 Dec 2026: after a restart such a record stopped
+        every open audit round of its miner)."""
         archived = path.with_name(f"{path.name}.settled")
         with self._files:
             if not path.is_file() or read_state(path) != state:
                 return
+            content = canonical_bytes(state) + b"\n"
             try:
-                atomic_bytes(archived, canonical_bytes(state) + b"\n", replace=False)
+                atomic_bytes(archived, content, replace=False)
             except FileExistsError:
                 if read_state(archived) != state:
-                    raise OSError("Another settled report was already set aside under this name")
+                    again = path.with_name(f"{archived.name}-{sha256(content).hexdigest()[:16]}")
+                    try:
+                        atomic_bytes(again, content, replace=False)
+                    except FileExistsError:
+                        if read_state(again) != state:
+                            raise OSError("Another settled report was already set aside under this name")
             path.unlink()
         self.status("Gold audit settled in a block")
 
@@ -877,16 +887,27 @@ class CompactAuditHandoff:
             while len(self._open_asked) > 4096:
                 self._open_asked.popitem(last=False)
             challenger = work.get("challenger")
+            # One record that cannot be set aside or opened never stops the others, nor the audits to answer.
+            failures = (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError)
             for request in work.get("settled", ()):
                 if request in held:
                     path, state, _ = held[request]
-                    self._set_settled_aside(path, state)
+                    try:
+                        self._set_settled_aside(path, state)
+                    except failures as error:
+                        self._attention("Open Gold audit needs attention", error)
                     self._mark_open(request, "settled")
             for item in work.get("open", ()):
                 if challenger is None or item.get("request") not in held:
                     continue
                 path, state, report = held[item["request"]]
-                self._open_own_gold(head, state, report, item["beacon"], challenger)
+                try:
+                    self._open_own_gold(head, state, report, item["beacon"], challenger)
+                except WorkServiceUnavailable:
+                    raise
+                except failures as error:
+                    self._attention("Open Gold audit needs attention", error)
+                    continue
                 self._mark_open(report.request, "opened")
             jobs = []
             for job in work.get("answer", ()):

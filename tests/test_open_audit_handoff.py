@@ -32,6 +32,7 @@ import relay_open_audits  # noqa: E402
 from compact_audit_worker import CompactAuditHandoff, OpenAuditJob  # noqa: E402
 from horizon_core_rpc import CoreRpcError  # noqa: E402
 from light_work_client import LightWorkClient  # noqa: E402
+from report_commitment import canonical_bytes  # noqa: E402
 from relay_open_audits import (CHALLENGER_LABEL, OpeningKind, OpenAuditService, ReceiptKind, WalletChallenger,  # noqa: E402
                                open_audit_route, production_open_audit_options)
 from work_relay import STALE  # noqa: E402
@@ -284,6 +285,61 @@ class OpenAuditHandoffTest(unittest.TestCase):
         self.assertEqual(sorted(sum(shown, [])[:20]), sorted(r.request for r in held),
                          "every retained report is shown within three rounds")
         self.assertEqual(shown[2][:4], [held[16].request, held[17].request, held[18].request, held[19].request])
+
+    def _two_records(self):
+        _, miner, _ = self.node(OWNER, challenger=base.FakeChallenger())
+        folder = Path(self.folder) / "records"
+        folder.mkdir()
+        state = dict(early_proof={"blind": "00" * 32, "count_root": base.FakeCountProof.count_root},
+                     ticket="t", report_root="r")
+        first, second = base.report("%064x" % 1, 1), base.report("%064x" % 2, 2)
+        records = [(folder / "first.json", dict(state, ticket="again"), first), (folder / "second.json", state, second)]
+        for path, saved, _ in records:
+            path.write_bytes(canonical_bytes(saved) + b"\n")
+        miner._active = lambda: iter([record for record in records if record[0].is_file()])
+        notes = []
+        miner.status = lambda text, **detail: notes.append(text)
+        return miner, folder, state, first, second, notes
+
+    def test_a_record_written_again_after_its_audit_never_stops_the_round(self):
+        # Lab, 9 Dec 2026 (two miners, one stopped and started again): a Gold already set aside had a new active
+        # record (a later publication of the same ticket wrote one). After the restart its node said "settled"
+        # again, the name was held by a different file, and every open audit round of that miner stopped there:
+        # it opened none of its Golds any more.
+        miner, folder, state, first, second, notes = self._two_records()
+        (folder / "first.json.settled").write_bytes(canonical_bytes(state) + b"\n")
+        opened = []
+        miner._open_own_gold = lambda head, state, report, beacon, challenger: opened.append(report.request)
+        miner._open_audit_exchange = lambda head, action, body: dict(
+            challenger=CHALLENGER, answer=[], open=[dict(request=second.request, beacon="b")], settled=[first.request])
+        for _ in range(2):
+            self.assertEqual(miner.open_audit_round(self.core.head), ())
+        self.assertEqual(opened, [second.request, second.request], "the other Gold is opened")
+        self.assertNotIn("Open Gold audit needs attention", notes)
+        self.assertFalse((folder / "first.json").exists(), "the record written again is set aside too")
+        kept = sorted(folder.glob("first.json.settled*"))
+        self.assertEqual(len(kept), 2, "nothing is deleted")
+        self.assertEqual(compact_audit_worker.read_state(kept[0]), state)
+        self.assertEqual(compact_audit_worker.read_state(kept[1]), dict(state, ticket="again"))
+        self.assertEqual(list(miner._open_audit_reports()), [second.request])
+
+    def test_one_gold_that_cannot_be_opened_never_stops_the_others(self):
+        miner, folder, state, first, second, notes = self._two_records()
+        opened = []
+        def open_own(head, state, report, beacon, challenger):
+            if report.request == first.request:
+                raise ValueError("refused")
+            opened.append(report.request)
+        miner._open_own_gold = open_own
+        miner._open_audit_exchange = lambda head, action, body: dict(
+            challenger=CHALLENGER, answer=[], settled=[],
+            open=[dict(request=first.request, beacon="b"), dict(request=second.request, beacon="b")])
+        self.assertEqual(miner.open_audit_round(self.core.head), ())
+        self.assertEqual(opened, [second.request])
+        self.assertEqual(notes.count("Open Gold audit needs attention"), 1)
+        self.assertEqual(miner._open_marks.get(first.request), None, "it is tried again at the next round")
+        self.assertEqual(miner._open_marks.get(second.request), "opened")
+
 
 class ForkTest(unittest.TestCase):
     def setUp(self):
