@@ -3,6 +3,7 @@
 #include "social/social_automatic_name.h"
 #include "social/social_display_resolver.h"
 #include "social/social_display_rpc_contract.h"
+#include "social/social_name_availability.h"
 
 #include <QPointer>
 #include <functional>
@@ -32,6 +33,11 @@ public:
     // A failed publication is tried again after this wait, doubled each time up to the cap.
     qint64 retryAfterMs{60000}, retryCapMs{3600000};
     static constexpr auto noneConfirmed = "public name: none confirmed, nothing published";
+    // Asked just before a first name is sent: is it free among the ranked miners?
+    // Absent, nothing is compared (social_name_availability.h).
+    social::NameAvailabilityCheck nameAvailability;
+    // The name was found on another miner: nothing was sent.
+    std::function<void(QString)> nameTaken;
     // Failures in a row of the current publication, for the retry wait.
     int failures() const { return automatic_ ? automatic_->failures() : 0; }
     qint64 retryDelayMs() const { return automatic_ ? automatic_->retryDelayMs() : retryAfterMs; }
@@ -120,6 +126,12 @@ private:
                 }, opening);
             });
         };
+        services = social::guardNameSubmission(std::move(services),
+            [weak](QString name, QSet<QString> own, std::function<void(social::NameVerdict)> done) {
+                if (weak && weak->nameAvailability) weak->nameAvailability(std::move(name), std::move(own), std::move(done));
+                else done({social::NameAvailability::Free, {}, 0, false});
+            },
+            [weak](QString name) { if (weak && weak->nameTaken) weak->nameTaken(std::move(name)); });
         automatic_ = new social::AutomaticPublicName(rpc, std::move(services), identity_, recovery_, this);
         automatic_->recheckAfterMs = recheckAfterMs;
         automatic_->retryAfterMs = retryAfterMs;

@@ -682,10 +682,16 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
     QSettings settings;
     const auto initial = settings.value("public/profileDraft",settings.value("public/profileName","PGN")).toString();
     field->setText(initial); // Actual text, never an empty default placeholder.
-    const auto refreshHeader = [button] {
+    const auto refreshHeader = [button,state] {
         QSettings stored; const auto name = stored.value("public/profileName","PGN").toString();
         const bool chosen = stored.value("public/profileChosen",false).toBool();
         button->setDisplayName(name,chosen,!publicNameOnlySaved(stored));
+        // Found on another miner just before sending: nothing was published.
+        const bool taken = publicNameTaken(stored);
+        if (taken) {
+            state->setText(QStringLiteral("\"%1\" is already used by another miner · not published. Choose another name.").arg(name));
+            state->setStyleSheet("color:#ffbd69");
+        }
         button->setProperty("pgn_public_name",name);
         button->setProperty("pgn_public_name_network_confirmed",false);
     };

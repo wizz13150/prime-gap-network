@@ -8,6 +8,7 @@
 #include "social/social_core_service.h"
 #include "social/social_display_resolver.h"
 #include "social/social_leaderboard.h"
+#include "social/social_name_availability.h"
 #include "social/social_signing_contract.h"
 #include "ui/public_profile_store.h"
 #include "ui/social_view.h"
@@ -212,6 +213,22 @@ inline void bindLightSocial(ui::SocialView* view, HorizonLightStatus* gateway,
                     if (error.isEmpty()) error = social::decodeLeaderboard(request, value.toObject(), view, true);
                     done(std::move(view), error);
                 });
+            };
+            // Just before a first name is sent: no ranked miner may already show it.
+            auto* availability = new social::PublicNameAvailability(service->identity(), service->leaderboard,
+                [resolver = QPointer<social::NativeDisplayResolver>(*display)](social::LeaderboardPeriod period,
+                        QStringList operators, social::LeaderboardNamesReply done) {
+                    if (resolver) resolver->readOperatorNames(std::move(period), std::move(operators), std::move(done));
+                    else done({}, QStringLiteral("Current operator names are unavailable"));
+                }, publicName);
+            publicName->nameAvailability = [availability](QString name, QSet<QString> own,
+                                                         std::function<void(social::NameVerdict)> done) {
+                availability->check(name, own, std::move(done));
+            };
+            publicName->nameTaken = [](QString name) {
+                QSettings settings;
+                ui::refusePublicNameAsTaken(settings, name);
+                recordPublicNameStatus(QStringLiteral("public_name"), QStringLiteral("name_taken"), name);
             };
             service->changed = [owned] { if (owned) owned->refresh(); };
             service->diagnostic = [owned](QString error) { if (owned) owned->setProperty("pgn_social_service_error", error); };

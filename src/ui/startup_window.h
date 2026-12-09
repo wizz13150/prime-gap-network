@@ -7,7 +7,9 @@
 #include <QProgressBar>
 #include <QScreen>
 #include <QVBoxLayout>
+#include <utility>
 #include <QWidget>
+#include <functional>
 namespace pgn::ui {
 // Counts real startup milestones, never elapsed time or blockchain sync.
 class StartupWindow final:public QWidget {
@@ -21,7 +23,18 @@ public:
   detail_=new QLabel;detail_->setStyleSheet("font:13px 'Segoe UI';color:#a7c8d1;");outer->addWidget(detail_);progress_=new QProgressBar;progress_->setRange(0,6);progress_->setFormat("Step %v of %m");outer->addWidget(progress_);
   if(auto* screen=QGuiApplication::primaryScreen())move(screen->availableGeometry().center()-rect().center());
  }
- void step(int completed,const QString& detail){if(!enabled_)return;detail_->setText(detail);progress_->setValue(completed);show();repaint();}
- void finish(){hide();}
+ // The first-start assistant shows the steps in its own card: this window then stays
+ // hidden and passes each step on. `finished` runs once, when the main window is up.
+ std::function<void(const QString&)> mirror;
+ std::function<void()> finished;
+ void step(int completed,const QString& detail){
+  if(mirror){mirror(detail);return;}
+  if(!enabled_)return;
+  detail_->setText(detail);progress_->setValue(completed);show();repaint();
+ }
+ void finish(){
+  hide();
+  if(const auto done=std::exchange(finished,nullptr))done();
+ }
 };
 }

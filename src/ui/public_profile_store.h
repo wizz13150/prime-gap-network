@@ -35,8 +35,25 @@ inline bool confirmSavedSocialProfile(QSettings& settings,const QString& draft) 
     const auto name=canonicalPublicName(draft);
     if(!name||settings.status()!=QSettings::NoError||settings.value("public/profileName").toString()!=*name)return false;
     settings.setValue("public/confirmedProfileName",*name);
+    // A new agreement asks the network again: an earlier refusal is forgotten.
+    settings.remove("public/takenProfileName");
     settings.sync();
     return settings.status()==QSettings::NoError;
+}
+// Just before sending, Horizon found this name shown by another miner
+// (social_name_availability.h). The agreement is withdrawn, so nothing is
+// published, and the profile says why until another name is chosen.
+inline void refusePublicNameAsTaken(QSettings& settings,const QString& label) {
+    const auto name=canonicalPublicName(label);
+    if(!name||*name==QStringLiteral("PGN"))return;
+    if(confirmedSocialProfileName(settings)==*name)settings.remove("public/confirmedProfileName");
+    settings.setValue("public/takenProfileName",*name);
+    settings.sync();
+}
+inline bool publicNameTaken(const QSettings& settings) {
+    const auto taken=settings.value("public/takenProfileName").toString();
+    return !taken.isEmpty()&&settings.value("public/profileChosen",false).toBool()&&
+        settings.value("public/profileName").toString()==taken&&confirmedSocialProfileName(settings)!=taken;
 }
 // The name the network was last seen to show for this profile. An observation, never a
 // consent: nothing is published from it. An empty or invalid label forgets it.
