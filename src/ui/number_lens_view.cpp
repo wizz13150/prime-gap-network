@@ -12,6 +12,7 @@
 #include "science/jumping_champions_json.h"
 #include "science/residue_maps_json.h"
 #include "science/merit_series_json.h"
+#include "science/your_gaps_json.h"
 #include "science/delay_nulls_json.h"
 #include "science/own_reports.h"
 #include "ui/number_lens_bridge.h"
@@ -183,10 +184,10 @@ protected:
         }));
     }
 
-    // Extremes per ticket and, from the same gaps, the Gap length histogram, the Residue maps and Merit over your
-    // tickets (study of 9 Dec 2026, step 9).
+    // Extremes per ticket and, from the same gaps, the Gap length histogram, the Residue maps, Merit over your
+    // tickets and Your gaps at a glance (study of 9 Dec 2026, step 9).
     void analyseExtremes(const QString& source, science::ExtremeInput input) {
-        using Packets = std::array<QJsonObject, 4>;
+        using Packets = std::array<QJsonObject, 5>;
         auto* watcher = new QFutureWatcher<Packets>(this);
         connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
             for (const auto& packet : watcher->result()) present(packet);
@@ -194,7 +195,7 @@ protected:
         });
         watcher->setFuture(QtConcurrent::run([source, input = std::move(input)] {
             return Packets{science::extremesFor(source, input), science::lengthsFor(source, input), science::residuesFor(source, input),
-                           science::meritsFor(source, input)};
+                           science::meritsFor(source, input), science::glanceFor(source, input)};
         }));
     }
 

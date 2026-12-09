@@ -46,6 +46,7 @@ struct ExtremeInput {
     std::vector<std::pair<QString, quint64>> pairs;
     // The merit (gap / ln p) of each ticket's largest gap, in the order of `tickets`, for Merit over your tickets.
     std::vector<double> topMerits;
+    std::vector<QString> topLowers;  // the exact lower prime of each ticket's largest gap, same order
 };
 
 namespace extremes_detail {
@@ -127,6 +128,7 @@ inline ExtremeInput chainExtremeInput(const PublishedGapSnapshot& snapshot, cons
     struct Group {
         std::vector<double> gaps;
         std::vector<std::pair<QString, quint64>> pairs;
+        QString topLower;
         QSet<QString> lowers;
         int first = 0, last = 0;
         double logLower = 0;
@@ -147,8 +149,10 @@ inline ExtremeInput chainExtremeInput(const PublishedGapSnapshot& snapshot, cons
         if (group.gaps.empty()) group.first = group.last = gap.height;
         group.first = std::min(group.first, gap.height);
         group.last = std::max(group.last, gap.height);
-        if (group.gaps.empty() || double(gap.gap) > *std::max_element(group.gaps.begin(), group.gaps.end()))
+        if (group.gaps.empty() || double(gap.gap) > *std::max_element(group.gaps.begin(), group.gaps.end())) {
             group.logLower = logOf(lower);
+            group.topLower = gap.lower;
+        }
         group.gaps.push_back(double(gap.gap));
         group.pairs.emplace_back(gap.lower, quint64(gap.gap));
         smallest = smallest == 0 ? gap.gap : std::min(smallest, gap.gap);
@@ -175,6 +179,7 @@ inline ExtremeInput chainExtremeInput(const PublishedGapSnapshot& snapshot, cons
         std::sort(group.gaps.begin(), group.gaps.end(), std::greater<>());
         input.tickets.push_back({group.gaps, floor, double(group.first)});
         input.topMerits.push_back(group.logLower > 0 ? group.gaps.front() / group.logLower : extremes::NaN);
+        input.topLowers.push_back(group.topLower);
         input.pairs.insert(input.pairs.end(), group.pairs.begin(), group.pairs.end());
         logSum += group.logLower;
     }
@@ -225,6 +230,7 @@ inline ExtremeInput ownExtremeInput(const OwnReportScan& scan)
         const double logTop = logOf(cpp_int(top->lower.toStdString()));
         logSum += logTop;
         input.topMerits.push_back(logTop > 0 ? double(top->gap) / logTop : extremes::NaN);
+        input.topLowers.push_back(top->lower);
         input.tickets.push_back(std::move(ticket));
     }
     if (!input.tickets.empty()) {
