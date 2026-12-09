@@ -27,7 +27,7 @@ from light_gateway import CoreObservationError
 from open_ticket_assignments import OpenTicketAssignments
 from relay_self_reservations import RESERVATION, SEARCHED, add_self_reservation_kind
 from self_reservations import HOUR, SelfReservation, lane_request, reservation_challenge
-from work_relay import STALE
+from work_relay import STALE, WorkRelay
 
 CHAIN = "a1" * 32
 HEAD = "c3" * 32
@@ -128,11 +128,34 @@ class RelaySelfReservationTest(unittest.TestCase):
         pieces = a_kind.pieces()
         self.assertEqual(len(pieces), 1)
         self.assertEqual(json.loads(pieces[0]), {"genesis": CHAIN, "ranges": [str(n) for n in range(100, 250)]})
-        self.assertIs(a_kind.verify(pieces[0]), STALE)  # its own piece teaches it nothing
+        # The relay judges a local piece before it announces it, and refuses a STALE one for good:
+        # a node's own piece is valid for that node, and the real relay stores and announces it.
+        self.assertIs(a_kind.verify(pieces[0]), True)
+
+        class Transport:
+            def peers(self):
+                return [5]
+
+            def send(self, peer, xid, reply, payload):
+                return True
+
+            def poll(self, *args):
+                return None
+
+        for kind in (a_kind, b_kind):
+            carried = WorkRelay(Transport(), lambda name, data, kind=kind: kind.verify(data) if name == SEARCHED else STALE)
+            if kind is a_kind:
+                self.assertIsNotNone(carried.publish(SEARCHED, pieces[0], flush=False), "the owner announces its piece")
+            else:
+                self.assertIsNotNone(carried.publish(SEARCHED, pieces[0], flush=False), "a piece that teaches is kept")
         self.assertIs(b_kind.verify(pieces[0]), True)
         b_kind.deliver(pieces[0])
-        self.assertIs(b_kind.verify(pieces[0]), STALE)  # known now: not asked again, nobody struck
-        self.assertEqual(b_kind.pieces(), pieces)       # and told further: A -> B -> C
+        self.assertEqual(b_kind.pieces(), pieces)       # told further: A -> B -> C, as B's own piece
+        self.assertIs(b_kind.verify(pieces[0]), True)
+        self.assertIsNotNone(WorkRelay(Transport(), lambda name, data: b_kind.verify(data)).publish(
+            SEARCHED, b_kind.pieces()[0], flush=False))
+        older = json.dumps({"genesis": CHAIN, "ranges": ["100", "101"]}, sort_keys=True, separators=(",", ":")).encode()
+        self.assertIs(b_kind.verify(older), STALE)      # nothing new: not asked again, nobody struck
         self.assertIs(c_kind.verify(b_kind.pieces()[0]), True)
         c_kind.deliver(b_kind.pieces()[0])
         for _ in range(200):

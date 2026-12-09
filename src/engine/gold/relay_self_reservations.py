@@ -293,6 +293,7 @@ class SearchedKind:
 
     def __init__(self, service):
         self.service = service
+        self._own = None  # the piece this node publishes now
 
     @property
     def genesis(self):
@@ -323,6 +324,10 @@ class SearchedKind:
             numbers = self._ranges(data)
         except (ValueError, TypeError):
             return False
+        if bytes(data) == self._own:
+            # This node's own piece: the relay judges a local piece too before it announces it, and
+            # a piece judged STALE is refused for good. Its own piece teaches this node nothing.
+            return True
         store = self.service.store
         if store is None:
             return STALE
@@ -350,7 +355,8 @@ class SearchedKind:
         except CoreObservationError:
             return []
         known = set() if window is None else self._known(store, window)
-        return [self.encode(known)] if known else []
+        self._own = self.encode(known) if known else None
+        return [self._own] if self._own else []
 
 
 def add_self_reservation_kind(relay, gateway):
