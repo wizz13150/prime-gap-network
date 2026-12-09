@@ -224,18 +224,18 @@ static void view(const QString& path){
     check(visible==1&&!list->item(61)->isHidden(),"Search does not filter the conversation rows");
     search->clear();settle();visible=0;for(int row=0;row<list->count();++row)if(!list->item(row)->isHidden())++visible;check(visible==63,"Clearing the search did not restore the conversation");
     // Replying: a bar above the box says whom; the message sent names the original.
-    auto* bar=social.findChild<QWidget*>("pgn-social-reply-bar");auto* target=social.findChild<QLabel*>("pgn-social-reply-target");
-    check(bar&&target&&!bar->isVisible(),"The reply bar must exist and stay hidden until a reply starts");
+    auto* replyBar=social.findChild<QWidget*>("pgn-social-reply-bar");auto* target=social.findChild<QLabel*>("pgn-social-reply-target");
+    check(replyBar&&target&&!replyBar->isVisible(),"The reply replyBar must exist and stay hidden until a reply starts");
     social.replyToMessage(records[10].id);
-    check(bar->isVisible()&&target->text().startsWith("Replying to ")&&target->text().contains("Synthetic message 10"),"Starting a reply did not show whom and what is answered");
-    social.findChild<QPushButton*>("pgn-social-reply-cancel")->click();check(!bar->isVisible(),"The reply could not be cancelled");
+    check(replyBar->isVisible()&&target->text().startsWith("Replying to ")&&target->text().contains("Synthetic message 10"),"Starting a reply did not show whom and what is answered");
+    social.findChild<QPushButton*>("pgn-social-reply-cancel")->click();check(!replyBar->isVisible(),"The reply could not be cancelled");
     auto* body=social.findChild<QPlainTextEdit*>("pgn-social-draft-body-0");body->setPlainText("Not an answer");social.findChild<QPushButton*>("pgn-social-send-0")->click();
     check(sent.size()==1&&sent[0].parents.isEmpty(),"A cancelled reply still named an original");
     social.replyToMessage(records[10].id);body->setPlainText("An answer");social.findChild<QPushButton*>("pgn-social-send-0")->click();settle();
-    check(sent.size()==2&&sent[1].parents==QStringList{records[10].id}&&!bar->isVisible(),"A reply did not name the message it answers, or the bar stayed");
+    check(sent.size()==2&&sent[1].parents==QStringList{records[10].id}&&!replyBar->isVisible(),"A reply did not name the message it answers, or the replyBar stayed");
     {const auto last=ui::SocialMessageDelegate::row(list->model()->index(list->count()-1,0));
      check(last.replyTo==records[10].id&&!last.replyAuthor.isEmpty()&&last.delivery==social::Delivery::Sending,"The reply on its way does not show what it answers");}
-    social.replyToMessage("unknown-id");check(!bar->isVisible(),"A reply to a message that is not loaded was started");
+    social.replyToMessage("unknown-id");check(!replyBar->isVisible(),"A reply to a message that is not loaded was started");
     // Links: never opened on a single click.
     QUrl opened;social.openLink=[&](const QUrl& url){opened=url;};
     list->linkActivated("javascript:alert(1)");check(!social.findChild<QMessageBox*>("pgn-social-link-confirm"),"A non-web address was offered for opening");
