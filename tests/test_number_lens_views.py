@@ -123,7 +123,7 @@ class NumberLensViews(unittest.TestCase):
 
     def test_views_compared_with_chance_are_the_live_ones(self):
         compared = {key for key, entry in self.catalogue["views"].items() if len(entry) > 2 and entry[2]}
-        self.assertEqual(compared, {"disclosure-span", "extremes-live", "gap-lengths", "jumping-champions", "residue-maps", "fingerprint-live", "two-orders", "delays", "matrix-live"})
+        self.assertEqual(compared, {"disclosure-span", "extremes-live", "gap-lengths", "jumping-champions", "residue-maps", "merit-series", "fingerprint-live", "two-orders", "delays", "matrix-live"})
 
     def test_volume_two_demonstrations_are_reachable_beside_the_live_views(self):
         for key in ("disclosure-span", "two-orders", "cap", "delays"):

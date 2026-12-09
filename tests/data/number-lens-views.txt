@@ -36,3 +36,4 @@ start
 gap-lengths
 jumping-champions
 residue-maps
+merit-series
