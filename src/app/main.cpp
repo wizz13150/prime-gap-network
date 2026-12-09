@@ -371,6 +371,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     receipt.insert("mining_control",pgn::ui::diagnosticMiningStartup(inspectCanvas));
     {const auto packet=inspectCanvas->property("pgn_network_ticket_frame").toJsonObject();receipt.insert("mining_cycle_evidence",QJsonObject{{"ticket_id",packet.value("ticket_id")},{"request_id",packet.value("request_id")},{"work_role",packet.value("work_role")},{"audit_service",packet.value("audit_service")}});}
     if(auto* capture=inspectCanvas->window()->findChild<QWidget*>("pgn-test-diagnostics"))receipt.insert("diagnostic_capture",QJsonObject{{"samples",capture->property("pgn_capture_samples").toInt()},{"bytes",capture->property("pgn_capture_bytes").toInt()},{"saved",QJsonValue::fromVariant(capture->property("pgn_capture_saved"))},{"status",capture->property("pgn_capture_status").toString()}});
+    // Step 8 of the diagnostic study: the reset sits alone in the danger zone; and what the Health page says.
+    if(auto* reset=inspectCanvas->window()->findChild<QWidget*>("pgn-diagnostics-reset-horizon"))receipt.insert("reset_in_danger_zone",reset->parentWidget()&&reset->parentWidget()->objectName()=="pgn-diagnostics-danger");
+    if(auto* doctor=inspectCanvas->window()->findChild<QWidget*>("pgn-doctor"))receipt.insert("diagnostic_health",QJsonObject{{"tone",doctor->property("pgn_doctor_tone").toString()},{"title",doctor->property("pgn_doctor_title").toString()},{"problems",doctor->property("pgn_doctor_problems").toInt()}});
     if(auto* summary=inspectCanvas->window()->findChild<QWidget*>("pgn-session-statistics"))receipt.insert("mining_network_summary",summary->property("pgn_network_summary").toJsonObject());
     for(const auto* name:{"pgn_cpu_validation_result","pgn_cpu_validation_result_saved","pgn_cpu_audit_network_status","pgn_worker_stream_state","pgn_worker_stream_pid","pgn_worker_reconnect_count","pgn_network_desired_on","pgn_worker_stream_bytes","pgn_worker_stream_packets","pgn_worker_stream_phase","pgn_worker_stream_notice","pgn_worker_stream_error","pgn_total_expanded","pgn_total_gpu_state","pgn_total_cpu_state","pgn_cpu_inventory_error","pgn_cpu_card_metrics","pgn_cpu_footer_geometry","pgn_gauge_label_rects","pgn_cpu_memory_pages","pgn_cpu_control_devices"})receipt.insert(QString::fromLatin1(name),QJsonValue::fromVariant(inspectCanvas->property(name)));
     if(inspectRuntimeStatus)receipt.insert("pgn_runtime_status",inspectRuntimeStatus->text());
@@ -1664,14 +1667,23 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // Task 82: "Reset Horizon data". Records the request, then closes and
   // restarts Horizon normally (mining and the node stop first); the reset
   // itself runs at the next start, before anything is launched.
-  if(auto* frame=diagnostics->findChild<QFrame*>("pgn-diagnostics-storage"))if(auto* box=qobject_cast<QVBoxLayout*>(frame->layout())){
+  // Diagnostic study of 9 Dec 2026, step 8 (finding F): the reset no longer sits among the cleanup buttons with the
+  // same look; it has its own block under the storage cleanup, with a red border and a plain warning.
+  if(auto* storage=diagnostics->findChild<QFrame*>("pgn-diagnostics-storage"))if(auto* outer=qobject_cast<QVBoxLayout*>(diagnostics->layout())){
+   auto* frame=new QFrame(diagnostics);frame->setObjectName("pgn-diagnostics-danger");
+   frame->setStyleSheet("QFrame#pgn-diagnostics-danger{background:#1f0a10;border:1px solid #ff6474;border-radius:8px;}");
+   auto* box=new QVBoxLayout(frame);box->setContentsMargins(14,12,14,12);box->setSpacing(10);
+   auto* dangerTitle=new QLabel("Danger zone",frame);dangerTitle->setObjectName("pgn-diagnostics-danger-title");dangerTitle->setStyleSheet("font-size:15px;font-weight:600;color:#ff8a96;");box->addWidget(dangerTitle);
+   auto* dangerText=new QLabel("Reset deletes the local chain, the mining engine and the cache data; the wallet folder is never deleted, and the node downloads the chain again afterwards. It asks for a confirmation first.",frame);
+   dangerText->setObjectName("pgn-diagnostics-danger-text");dangerText->setWordWrap(true);box->addWidget(dangerText);
+   outer->insertWidget(outer->indexOf(storage)+1,frame);
    auto* resetRow=new QHBoxLayout;
    auto* resetButton=new QPushButton("Reset Horizon data",frame);resetButton->setObjectName("pgn-diagnostics-reset-horizon");resetButton->setMinimumHeight(34);
    resetRow->addWidget(resetButton);resetRow->addStretch();
    auto* resetStatus=new QLabel(frame);resetStatus->setObjectName("pgn-diagnostics-reset-status");resetStatus->setTextFormat(Qt::PlainText);resetStatus->setWordWrap(true);
    resetStatus->setText(window.property("pgn_reset_message").toString());resetStatus->setVisible(!resetStatus->text().isEmpty());
-   box->insertLayout(qMax(0,box->indexOf(frame->findChild<QLabel*>("pgn-diagnostics-storage-status"))+1),resetRow);
-   box->insertWidget(qMax(0,box->indexOf(frame->findChild<QLabel*>("pgn-diagnostics-storage-status"))+2),resetStatus);
+   box->addLayout(resetRow);
+   box->addWidget(resetStatus);
    QObject::connect(resetButton,&QPushButton::clicked,frame,[&window,&restart,frame,resetStatus,installedGenesis]{
     QDialog confirm(frame);confirm.setWindowTitle("Reset Horizon data");confirm.setObjectName("pgn-reset-horizon-dialog");
     auto* layout=new QVBoxLayout(&confirm);
