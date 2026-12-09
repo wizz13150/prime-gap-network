@@ -4,6 +4,8 @@
 #include "diagnostics/checks.h"
 #include "diagnostics/discord_report.h"
 #include "ui/diagnostic_doctor_view.h"
+#include "diagnostics/timeline.h"
+#include "ui/diagnostic_timeline_view.h"
 #include "diagnostics/clock_watch.h"
 #include "diagnostics/flight_observer.h"
 #include "diagnostics/flight_recorder.h"
@@ -44,7 +46,8 @@ struct HorizonDiagnosticsSources {
     QString genesis;
     bool fullNode = false;
     QProcessEnvironment lightEnvironment;
-    QWidget* doctor = nullptr;  // the Health page of the Diagnostic tab (study of 9 Dec 2026, step 3)
+    QWidget* doctor = nullptr;
+    QWidget* timeline = nullptr;  // the Timeline page (step 4)  // the Health page of the Diagnostic tab (study of 9 Dec 2026, step 3)
 };
 
 // Connects the running application to the diagnostics library. Construct it
@@ -107,6 +110,7 @@ public:
         timer->setInterval(int(intervalMs));
         connect(timer, &QTimer::timeout, timer, [this] { tick(); });
         timer->start();
+        if (sources_.timeline) ui::setDiagnosticTimelineRefresh(sources_.timeline, [this] { runTimeline(); });
         if (sources_.doctor) ui::setDiagnosticDoctorCallbacks(sources_.doctor, [this] { runDoctor(); }, [this] { copyReport(); });
         ui::setDiagnosticReport(sources_.view, [this](const QJsonObject& capture, const QByteArray& archive, const QString& error,
                                                      ui::DiagnosticReportDone done) { report(capture, archive, error, std::move(done)); });
@@ -211,6 +215,10 @@ private:
             nextCheck_ = elapsed + 15000;
             runDoctor();
         }
+        if (sources_.timeline && sources_.timeline->isVisible() && elapsed >= nextTimeline_) {
+            nextTimeline_ = elapsed + 30000;
+            runTimeline();
+        }
         if (elapsed >= nextLook_ && !looking_) {
             nextLook_ = elapsed + 60000;
             lookAtDisk();
@@ -305,6 +313,26 @@ private:
             run.checks = diagnostics::runChecks(report, events);
             run.discord = diagnostics::discordReport(run.checks, report, events);
             return run;
+        }));
+    }
+
+    // Step 4: the events of the last day, newest first, and the three tracks; read off the interface thread.
+    void runTimeline()
+    {
+        if (!recorder_ || !sources_.timeline || reading_) return;
+        reading_ = true;
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        using Read = QPair<QList<diagnostics::TimelineEntry>, diagnostics::TimelineTracks>;
+        auto* watcher = new QFutureWatcher<Read>(sources_.timeline);
+        connect(watcher, &QFutureWatcher<Read>::finished, watcher, [this, watcher, now] {
+            watcher->deleteLater();
+            reading_ = false;
+            const auto read = watcher->result();
+            ui::presentDiagnosticTimeline(sources_.timeline, read.first, read.second, now);
+        });
+        watcher->setFuture(QtConcurrent::run([recorder = recorder_, now] {
+            const auto events = recorder->history(1024 * 1024).events;
+            return Read{diagnostics::timeline(events), diagnostics::timelineTracks(events, now)};
         }));
     }
 
@@ -434,8 +462,8 @@ private:
     HorizonDiagnosticsSources sources_;
     diagnostics::NodeProbe* probe_ = nullptr;
     diagnostics::ClockWatch clocks_{intervalMs};
-    qint64 nextProbe_ = 0, nextLook_ = 0, nextCheck_ = 0, freeBytes_ = -1;
-    bool probing_ = false, looking_ = false, checking_ = false;
+    qint64 nextProbe_ = 0, nextLook_ = 0, nextCheck_ = 0, nextTimeline_ = 0, freeBytes_ = -1;
+    bool probing_ = false, looking_ = false, checking_ = false, reading_ = false;
     struct DoctorRun {
         QList<diagnostics::Check> checks;
         QString discord;

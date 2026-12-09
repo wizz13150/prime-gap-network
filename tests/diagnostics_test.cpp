@@ -1302,7 +1302,7 @@ void timelineText()
     e = timelineEntry(at("2026-12-09T05:00:00.000Z", "chain_height", {{"height", 18430}, {"went_back_from", 18432}}));
     CHECK(e.sentence == "The chain went back from 18 432 to 18 430" && e.tone == TimelineTone::Watch);
     e = timelineEntry(at("2026-12-09T05:00:00.000Z", "chain_height", {{"height", 18433}, {"after_s", 150}}));
-    CHECK(e.sentence == "Chain height 18 433 (after 150 s)" && e.tone == TimelineTone::Normal);
+    CHECK(e.sentence == "Chain height 18 433 (after 3 min)" && e.tone == TimelineTone::Normal);
     e = timelineEntry(at("2026-12-09T05:00:00.000Z", "node", {{"host", "b.example"}, {"ok", false}, {"http_status", 503}}));
     CHECK(e.sentence == "Node b.example does not answer · HTTP 503" && e.tone == TimelineTone::Problem && e.group == CheckGroup::Network);
     e = timelineEntry(at("2026-12-09T05:00:00.000Z", "gpu", {{"device", "RTX 3080"}, {"state", "idle"}, {"percent", 2}}));
