@@ -1,0 +1,33 @@
+# Number Lens views (route keys). Alex, 9 Dec 2026: enrich, never simplify.
+# A view is never removed from this list; a new view is added in the same commit as its route.
+barcode
+fingerprint-live
+range-atlas
+folded-territory
+disclosure-span
+gap-section
+ticket-microscope
+exact-records
+fixture-records
+gap-scale
+first-known
+extremes-live
+fold
+gap-heatmap
+pattern-lab
+two-orders
+cap
+delays
+matrix-live
+residue-flows
+residue-ring
+field-test
+source-export
+data-access
+production
+method
+provenance
+disclosure-span-v2
+two-orders-v2
+cap-v2
+delays-v2

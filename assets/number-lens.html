@@ -126,12 +126,25 @@ const frozenKeys = new Set(["disclosure-span","gap-section","exact-records","gap
   for (const view of lessons) view[2] = "Lesson · synthetic data";
   groups.push(["lessons", "Lessons", lessons]);
   const liveSource = "Current chain · revealed reports";
-  for (const group of groups) for (const view of group[2])
-    if (["disclosure-span","two-orders","cap","delays"].includes(view[0])) view.splice(2, 4, liveSource, "observed");
+  // These four views now read the current chain. Their Volume II demonstrations stay reachable right after them,
+  // under "<key>-v2" (Alex, 9 Dec 2026: enrich, never simplify; tests/test_number_lens_views.py).
+  const volumeTwo = [];
+  for (const group of groups) {
+    const views = group[2];
+    for (let i = 0; i < views.length; i++) {
+      const view = views[i];
+      if (!["disclosure-span","two-orders","cap","delays"].includes(view[0])) continue;
+      const frozen = [view[0] + "-v2", view[1] + " · Volume II", view[2], view[3], view[4], view[5] || view[0]];
+      view.splice(2, 4, liveSource, "observed");
+      views.splice(++i, 0, frozen);
+      volumeTwo.push(frozen[0]);
+    }
+  }
   groups.find(g => g[0] === "explore")[2].splice(1, 0, ["fingerprint-live","Recurrence fingerprint",liveSource,"observed"]);
   const compare = groups.find(g => g[0] === "compare")[2];
-  compare.splice(compare.findIndex(v => v[0] === "delays") + 1, 0, ["matrix-live","Distribution matrix",liveSource,"observed"]);
+  compare.splice(compare.findIndex(v => v[0] === "delays-v2") + 1, 0, ["matrix-live","Distribution matrix",liveSource,"observed"]);
   for (const key of ["disclosure-span","two-orders","cap","delays"]) frozenKeys.delete(key);
+  for (const key of volumeTwo) frozenKeys.add(key);
   groups.find(g => g[0] === "models")[2].push(["extremes-live","Extremes per ticket","Current chain · largest gaps per ticket","observed"]);
 }
 const liveKeys = new Set(["fingerprint-live","disclosure-span","two-orders","cap","delays","matrix-live","extremes-live"]);
