@@ -15,6 +15,7 @@
 #include "science/consecutive_gaps_json.h"
 #include "science/gap_spacing_json.h"
 #include "science/rhythms_json.h"
+#include "science/spirals_json.h"
 #include "science/your_gaps_json.h"
 #include "science/delay_nulls_json.h"
 #include "science/own_reports.h"
@@ -86,7 +87,8 @@ protected:
         else if (event == "champions") analyseChampions(message.value("ln_x").toDouble(std::nan("")));
         else if (event == "rhythms-sieve") analyseSieveRhythms();
         else if (event == "consecutive") analyseConsecutive(message.value("height").toString());
-        else if (event == "spacing-sieve") analyseSieveSpacing();  // Start here: only the reports of this computer
+        else if (event == "spacing-sieve") analyseSieveSpacing();
+        else if (event == "spirals") analyseSpirals(message.value("centre").toString());  // Start here: only the reports of this computer
     }
 
     // Extremes per ticket: read both sources, analyse each on a worker thread.
@@ -216,6 +218,27 @@ protected:
     }
     QJsonObject sieveSpacing_;
     bool sieveSpacingBusy_ = false;
+
+    // Ulam & Sacks spirals: one spiral per offered centre, computed once on request, then kept.
+    void analyseSpirals(const QString& centre) {
+        if (!science::spiralCentre(centre)) return;
+        if (spirals_.contains(centre)) {
+            present(spirals_.value(centre));
+            return;
+        }
+        if (spiralsBusy_.contains(centre)) return;
+        spiralsBusy_.insert(centre);
+        auto* watcher = new QFutureWatcher<QJsonObject>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, centre] {
+            spirals_.insert(centre, watcher->result());
+            spiralsBusy_.remove(centre);
+            watcher->deleteLater();
+            present(spirals_.value(centre));
+        });
+        watcher->setFuture(QtConcurrent::run([centre] { return science::spiralsFor(centre); }));
+    }
+    QHash<QString, QJsonObject> spirals_;
+    QSet<QString> spiralsBusy_;
 
     // Distribution matrix: the page sends the table it draws.
     void analyseTableNulls(const QJsonObject& message) {
