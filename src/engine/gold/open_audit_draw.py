@@ -84,7 +84,9 @@ class OpenAuditDraw:
     def may_answer(self, range_number, head_hash, actor):
         """True when actor may sign an answer for this Gold in the next block."""
         draw = self.read(range_number, head_hash, actor)
-        return draw is not None and actor != draw["owner"] and draw.get("drawn") is True
+        # The miner answers its own Gold only under the solo bootstrap, as this node's Core says (draw["solo"]).
+        return (draw is not None and (actor != draw["owner"] or draw.get("solo") is True)
+                and draw.get("drawn") is True)
 
     def seed(self, range_number, head_hash):
         """The sample seed once the beacon exists, else None."""

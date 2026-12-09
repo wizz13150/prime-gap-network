@@ -312,6 +312,29 @@ static void OpenAudits()
     few.push_back({Author(8), Work(8, 0)});
     Need(!DrawGoldAuditors(few, beacon, owner).bootstrap, "Eight non-miners end the bootstrap");
     Need(DrawGoldAuditors({}, beacon, owner).bootstrap, "Genesis starts in bootstrap");
+
+    // Solo bootstrap (9 Dec 2026, Alex): from the solo height, a miner alone or two miners are audited.
+    auto solo = DrawGoldAuditors({}, beacon, owner);
+    SetSoloBootstrap(solo, GoldAuditSoloFromHeight - 1);
+    Need(!solo.solo && !GoldOpenAuditorsAllowed(solo, strangers_owner, Author(42), owner, 0),
+         "Below the solo height, the 8 Dec rule stays");
+    SetSoloBootstrap(solo, GoldAuditSoloFromHeight);
+    Need(solo.solo, "From the solo height, a bootstrap draw is solo");
+    const std::array<CScript, 2> alone{owner, owner};
+    Need(GoldOpenAuditorsAllowed(solo, alone, Author(42), owner, 0), "Solo: a miner alone answers its own Gold");
+    Need(!GoldOpenAuditorsAllowed(solo, alone, owner, owner, 0), "Solo: the miner still never opens");
+    const std::array<CScript, 2> duo{owner, Author(1)};
+    Need(GoldOpenAuditorsAllowed(solo, duo, Author(42), owner, 0), "Solo: two miners answer each other's Golds");
+    const std::array<CScript, 2> nobody{CScript{}, owner};
+    Need(!GoldOpenAuditorsAllowed(solo, nobody, Author(42), owner, 0), "Solo: every answer still needs an author");
+    auto full = DrawGoldAuditors(entries, beacon, owner);
+    SetSoloBootstrap(full, GoldAuditSoloFromHeight + 50);
+    Need(!full.solo && !GoldOpenAuditorsAllowed(full, with_owner, Author(42), owner, 5),
+         "Past the bootstrap, the strict rule, even after the solo height");
+    auto never = DrawGoldAuditors({}, beacon, owner, GoldAuditDrawRules{GoldAuditWorkBlocks, 2, 2, 16, 8, 0});
+    SetSoloBootstrap(never, 1000000);
+    Need(!never.solo, "A solo height of 0 means never");
+    Need(GenesisIssuerGoldRules.draw.solo_from_height == 0, "Issuer chains never get the solo rule");
 }
 
 // The engine's lease bytes (SelfReservation.lease_wire, pinned in test_self_reservations.py)
@@ -340,7 +363,8 @@ static void DrawRules()
 {
     Need(SelfReservationGoldRules.draw == OpenGoldAuditDraw && OpenGoldAuditDraw.start == 2 &&
          OpenGoldAuditDraw.step == 2 && OpenGoldAuditDraw.limit == 16 && OpenGoldAuditDraw.work_blocks == 288 &&
-         OpenGoldAuditDraw.bootstrap_authors == 8, "Issuer-free draw: 2, +2 per block, at most 16, 288 blocks, 8 authors");
+         OpenGoldAuditDraw.bootstrap_authors == 8 && OpenGoldAuditDraw.solo_from_height == GoldAuditSoloFromHeight,
+         "Issuer-free draw: 2, +2 per block, at most 16, 288 blocks, 8 authors, solo from its height");
     Need(GenesisIssuerGoldRules.draw == GoldAuditDrawRules{}, "Issuer chains carry no draw");
     auto capped = OpenGoldAuditDraw;
     capped.limit = 4;

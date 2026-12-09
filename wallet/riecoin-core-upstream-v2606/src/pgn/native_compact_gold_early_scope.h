@@ -130,6 +130,7 @@ inline std::optional<OpenGoldAudit> ReadOpenGoldAudit(const CCoinsView& view, co
         if (!owner->empty()) entries.push_back({*owner, hash});
     }
     auto draw = DrawGoldAuditors(entries, beacon, claimed->owner, rules);
+    SetSoloBootstrap(draw, claimed_at.nHeight);
     return OpenGoldAudit{std::move(*claimed), std::move(draw)};
 }
 

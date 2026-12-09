@@ -137,6 +137,18 @@ class OpenGoldAuditsTest(unittest.TestCase):
         with self.assertRaisesRegex(OpenGoldAuditError, "Two distinct"):
             qualify(core(good), self.opening, one)
 
+    def test_solo_bootstrap_lets_a_miner_alone_be_audited(self):
+        # Core's draw says solo: the miner answers both slots of its own Gold and that is a receipt.
+        own = answer(self.opening, OWNER, lambda i: COUNTS[i], sign, solo=True)
+        self.assertEqual([a["actor"] for a in own], [OWNER, OWNER])
+        self.assertIsNone(choose_answers(self.opening, own))
+        chosen = choose_answers(self.opening, own, solo=True)
+        self.assertEqual([a["actor"] for a in chosen], [OWNER, OWNER])
+        two = own + answer(self.opening, AUDITOR, lambda i: COUNTS[i], sign)
+        self.assertEqual({a["actor"] for a in choose_answers(self.opening, two, solo=True)}, {OWNER})
+        self.assertEqual({a["actor"] for a in choose_answers(self.opening, two)} if choose_answers(self.opening, two)
+                         else set(), set())  # strict: the miner's answers do not count, one auditor is not enough
+
     def test_next_gold_carries_receipts(self):
         store = OpenReceipts()
         self.assertIsNone(store.collect())

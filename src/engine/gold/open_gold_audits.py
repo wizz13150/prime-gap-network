@@ -143,9 +143,10 @@ def open_audit(report, beacon, challenger, sign, count_proof, *, nonce=None):
     return OpenGoldAuditOpening(report, beacon, challenger, nonce, pledge, acknowledgement, opening)
 
 
-def answer(opening, actor, counts_for, sign):
-    """A drawn auditor's two signed answers. counts_for(centile) recomputes one centile with this node's engine."""
-    _require(actor != opening.report.owner, "The miner never audits its own Gold")
+def answer(opening, actor, counts_for, sign, solo=False):
+    """A drawn auditor's two signed answers. counts_for(centile) recomputes one centile with this node's engine.
+    solo: the Core draw says the miner may answer its own Gold (bootstrap from the solo height on)."""
+    _require(solo or actor != opening.report.owner, "The miner never audits its own Gold")
     audit = opening.audit
     answers = []
     for slot in range(SLOTS):
@@ -155,21 +156,23 @@ def answer(opening, actor, counts_for, sign):
     return answers
 
 
-def choose_answers(opening, answers):
-    """Two answers, one per slot, from two distinct auditors, never the miner; None if not yet possible."""
-    by_slot = [[a for a in answers if a["slot"] == slot and a["actor"] != opening.report.owner]
+def choose_answers(opening, answers, solo=False):
+    """Two answers, one per slot, from two distinct auditors, never the miner; None if not yet possible.
+    solo (Core getpgngoldauditdraw "solo": a bootstrap draw from the solo height on): the miner may answer
+    and one author may fill both slots, so a miner alone or two miners are audited (9 Dec 2026)."""
+    by_slot = [[a for a in answers if a["slot"] == slot and (solo or a["actor"] != opening.report.owner)]
                for slot in range(SLOTS)]
     for first in by_slot[0]:
         for second in by_slot[1]:
-            if first["actor"] != second["actor"]:
+            if solo or first["actor"] != second["actor"]:
                 return [dict(actor=first["actor"], signature=first["signature"]),
                         dict(actor=second["actor"], signature=second["signature"])]
     return None
 
 
-def qualify(call, opening, answers):
+def qualify(call, opening, answers, solo=False):
     """Core verifies the complete receipt on its active chain and returns its canonical bytes."""
-    chosen = choose_answers(opening, answers)
+    chosen = choose_answers(opening, answers, solo)
     _require(chosen is not None, "Two distinct auditors have not answered yet")
     result = call("pgnpreviewearlyaudit", [opening.beacon, opening.claim, opening.challenger, opening.nonce,
                                            opening.pledge, opening.opening, chosen])

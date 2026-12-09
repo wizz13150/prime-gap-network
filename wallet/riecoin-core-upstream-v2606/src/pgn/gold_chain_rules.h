@@ -28,6 +28,11 @@ inline constexpr uint32_t GoldAuditDrawStart{2};
 inline constexpr uint32_t GoldAuditDrawStep{2};
 inline constexpr uint32_t GoldAuditDrawLimit{16};
 inline constexpr uint32_t GoldAuditBootstrapAuthors{8};
+// From this claim height on (Gold Testnet 1042aed3, proposed for Beta 75, decision of Alex), a bootstrap draw
+// also lets the miner answer its own Gold and one author give both answers, as every chain before allowed: a
+// miner alone, or two miners, are audited again. The strict rule (two distinct non-miners) applies once the
+// recent work holds GoldAuditBootstrapAuthors distinct authors. Blocks below this height keep the 8 Dec rule.
+inline constexpr int32_t GoldAuditSoloFromHeight{200};
 
 struct GoldAuditDrawRules {
     int32_t work_blocks{0};       // Gold claims read before the claim block.
@@ -35,11 +40,13 @@ struct GoldAuditDrawRules {
     uint32_t step{0};             // Ranks added per later block.
     uint32_t limit{0};            // Ranks never drawn past this.
     uint32_t bootstrap_authors{0}; // Below this many distinct non-miners, any two non-miners answer.
+    int32_t solo_from_height{0};   // 0: never. From this claim height, a bootstrap draw also admits the miner.
     constexpr bool operator==(const GoldAuditDrawRules&) const = default;
 };
 
 inline constexpr GoldAuditDrawRules OpenGoldAuditDraw{
-    GoldAuditWorkBlocks, GoldAuditDrawStart, GoldAuditDrawStep, GoldAuditDrawLimit, GoldAuditBootstrapAuthors};
+    GoldAuditWorkBlocks, GoldAuditDrawStart, GoldAuditDrawStep, GoldAuditDrawLimit, GoldAuditBootstrapAuthors,
+    GoldAuditSoloFromHeight};
 
 struct GoldChainRules {
     GoldTicketRule tickets{GoldTicketRule::GenesisIssuers};
