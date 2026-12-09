@@ -7,9 +7,15 @@ class DiagnosticTests(unittest.TestCase):
   raw=export(self.capture([dict(phase='Searching',positions='1000',message='C:/Users/example/Application/status.json')]))
   with zipfile.ZipFile(io.BytesIO(raw))as archive:
    self.assertEqual(set(archive.namelist()),{'diagnostics.json','README.txt'});body=archive.read('diagnostics.json');self.assertNotIn(b'example',body);self.assertIn(b'<user>',body);self.assertLess(sum(i.file_size for i in archive.infolist()),MAX_INPUT)
- def test_private_values_and_audit_answers_refused_recursively(self):
+ def body(self,samples):
+  with zipfile.ZipFile(io.BytesIO(export(self.capture(samples))))as archive:return archive.read('diagnostics.json')
+ # A private field is removed and counted, never exported; the rest of the capture still goes out.
+ def test_private_values_and_audit_answers_removed_recursively(self):
   for key in('private_key','cookie_file','signature','commitment_nonce','counts','expected_counts','audit_answers','report_root','scopes','best','wif'):
-   with self.subTest(key=key),self.assertRaises(ValueError):export(self.capture([dict(nested={key:'DO NOT EXPORT'})]))
+   with self.subTest(key=key):
+    body=self.body([dict(phase='Searching',nested={key:'DO NOT EXPORT'})])
+    self.assertNotIn(b'DO NOT EXPORT',body);self.assertNotIn(key.encode(),body);self.assertIn(b'Searching',body)
+    self.assertEqual(json.loads(body)['removed_fields'],1)
  def test_inline_credentials_are_redacted(self):
   with zipfile.ZipFile(io.BytesIO(export(self.capture([dict(message='Authorization: Basic secret-value')]))))as archive:self.assertNotIn(b'secret-value',archive.read('diagnostics.json'))
  def test_capacity_empty_depth_and_nonfinite_refused(self):
@@ -18,12 +24,18 @@ class DiagnosticTests(unittest.TestCase):
   value={}
   for _ in range(14):value=dict(next=value)
   with self.assertRaises(ValueError):export(self.capture([value]))
- def test_native_prv_in_free_text_is_refused_without_a_private_field_name(self):
-  for message in ('prv'+'a'*64,'Cannot import descriptor wpkh(prv'+'b'*64+')#checksum','prefix PRV'+'C'*64+' suffix'):
-   with self.subTest(kind='native private key'),self.assertRaises(ValueError):export(self.capture([dict(message=message)]))
- def test_credential_and_seed_fields_are_refused(self):
+ def test_native_prv_in_free_text_is_removed_without_a_private_field_name(self):
+  for message,key in (('prv'+'a'*64,'a'*64),('Cannot import descriptor wpkh(prv'+'b'*64+')#checksum','b'*64),('prefix PRV'+'C'*64+' suffix','C'*64)):
+   with self.subTest(kind='native private key'):
+    body=self.body([dict(message=message)])
+    self.assertNotIn(key.encode(),body);self.assertIn(b'<removed>',body);self.assertEqual(json.loads(body)['removed_fields'],1)
+ def test_credential_and_seed_fields_are_removed(self):
   for key in ('seed','encrypted_seed','owner_token','access_token','credential','api_key','apikey'):
-   with self.subTest(key=key),self.assertRaises(ValueError):export(self.capture([dict(nested={key:'synthetic-sensitive-value'})]))
+   with self.subTest(key=key):
+    body=self.body([dict(nested={key:'synthetic-sensitive-value'})])
+    self.assertNotIn(b'synthetic-sensitive-value',body);self.assertNotIn(key.encode(),body)
+ def test_a_clean_capture_says_nothing_was_removed(self):
+  self.assertNotIn(b'removed_fields',self.body([dict(phase='Searching')]))
  def test_public_hashes_are_not_mistaken_for_native_private_keys(self):
   with zipfile.ZipFile(io.BytesIO(export(self.capture([dict(block_hash='a'*64,phase='Searching')]))))as archive:
    self.assertIn(('a'*64).encode(),archive.read('diagnostics.json'))
