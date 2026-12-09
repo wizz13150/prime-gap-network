@@ -815,18 +815,25 @@ class CompactAuditHandoff:
 
     def _open_audit_reports(self):
         """The retained early reports of this miner that may still need their open audit (at most 8): never one
-        its node saw settled, those already opened last, and among the others the one shown longest ago first.
+        its node saw settled, those already opened last, and in each group the one shown longest ago first.
         Most retained reports never became a Gold (their range has no claim), so the node neither opens nor
         settles them: shown in a fixed order they held the same 8 places forever and no Gold was opened
-        (WIZZ, 9 Dec 2026: 8 unclaimed reports in front of every Gold since block 74)."""
+        (WIZZ, 9 Dec 2026: 8 unclaimed reports in front of every Gold since block 74). One place is kept for
+        an opened Gold, so it is shown again until its node says it is settled and its record is set aside."""
         held = {}
         for path, state, report in self._active():
             if (state.get("early_proof") is not None and report.assigned_ticket is not None
                     and self._open_marks.get(report.request) != "settled"):
                 held[report.request] = (path, state, report)
-        order = sorted((self._open_marks.get(request) == "opened", self._open_asked.get(request, 0.0), request)
-                       for request in held)
-        return {request: held[request] for _, _, request in order[:8]}
+        waiting, opened = [], []
+        for request in held:
+            (opened if self._open_marks.get(request) == "opened" else waiting).append(
+                (self._open_asked.get(request, 0.0), request))
+        waiting.sort()
+        opened.sort()
+        chosen = waiting[:8 - min(1, len(opened))]
+        chosen += opened[:8 - len(chosen)]
+        return {request: held[request] for _, request in chosen}
 
     def _set_settled_aside(self, path, state):
         """An issuer-free Gold whose audit a block settled (its node says so at the head): its active record

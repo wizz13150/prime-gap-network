@@ -252,6 +252,20 @@ class OpenAuditHandoffTest(unittest.TestCase):
         self.assertEqual(miner._open_audit_reports(), {})
 
 
+    def test_an_opened_gold_is_shown_again_until_settled(self):
+        # Reviewer, 9 Dec 2026: with 8 reports still to open in front, an opened Gold was never shown again,
+        # so its node never said it was settled and its record was never set aside.
+        _, miner, _ = self.node(OWNER, challenger=base.FakeChallenger())
+        state = dict(early_proof={"blind": "00" * 32, "count_root": base.FakeCountProof.count_root},
+                     ticket="t", report_root="r")
+        held = [base.report("%064x" % k, k) for k in range(1, 21)]
+        miner._active = lambda: iter([(Path(self.folder) / r.request, state, r) for r in held])
+        miner._mark_open(held[0].request, "opened")
+        chosen = list(miner._open_audit_reports())
+        self.assertEqual(len(chosen), 8)
+        self.assertIn(held[0].request, chosen, "one place stays for an opened Gold")
+        self.assertEqual(chosen[-1], held[0].request, "the Golds still to open come first")
+
     def test_reports_without_a_gold_never_hold_the_queue(self):
         # WIZZ, 9 Dec 2026: most retained reports never became a Gold, so their node neither opens nor
         # settles them. Shown in a fixed order, the same 8 held every place and no Gold was ever opened.
