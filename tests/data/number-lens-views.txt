@@ -38,3 +38,6 @@ jumping-champions
 residue-maps
 merit-series
 your-gaps
+fourier-spectrum
+autocorrelation
+recurrence-plot

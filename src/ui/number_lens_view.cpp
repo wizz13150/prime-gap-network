@@ -79,7 +79,8 @@ protected:
         else if (event == "corpus-folder" && corpusAvailable()) QDesktopServices::openUrl(QUrl::fromLocalFile(sources_.corpusFolder));
         else if (event == "refresh-extremes") refreshExtremes(message.value("force").toBool());
         else if (event == "refresh-own") readOwnExtremes();
-        else if (event == "champions") analyseChampions(message.value("ln_x").toDouble(std::nan("")));  // Start here: only the reports of this computer
+        else if (event == "champions") analyseChampions(message.value("ln_x").toDouble(std::nan("")));
+        else if (event == "rhythms-sieve") analyseSieveRhythms();  // Start here: only the reports of this computer
     }
 
     // Extremes per ticket: read both sources, analyse each on a worker thread.
@@ -145,6 +146,27 @@ protected:
     QJsonObject champions_;
     double championsHeight_ = 0;
     bool championsBusy_ = false;
+
+    // Rhythms along a ticket on the exact sieve (no reports needed): computed once on request, then kept.
+    void analyseSieveRhythms() {
+        if (!sieveRhythms_.isEmpty()) {
+            present(sieveRhythms_);
+            return;
+        }
+        if (sieveRhythmsBusy_) return;
+        sieveRhythmsBusy_ = true;
+        present(QJsonObject{{"channel", "rhythms"}, {"source", "sieve"}, {"status", "loading"}});
+        auto* watcher = new QFutureWatcher<QJsonObject>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+            sieveRhythms_ = watcher->result();
+            sieveRhythmsBusy_ = false;
+            watcher->deleteLater();
+            present(sieveRhythms_);
+        });
+        watcher->setFuture(QtConcurrent::run([] { return science::rhythmsSievePacket(); }));
+    }
+    QJsonObject sieveRhythms_;
+    bool sieveRhythmsBusy_ = false;
 
     // Distribution matrix: the page sends the table it draws.
     void analyseTableNulls(const QJsonObject& message) {
