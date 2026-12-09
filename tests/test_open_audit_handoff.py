@@ -252,6 +252,45 @@ class OpenAuditHandoffTest(unittest.TestCase):
         self.assertEqual(miner._open_audit_reports(), {})
 
 
+    def test_the_miner_signs_its_audit_payment_vote(self):
+        # WIZZ, 9 Dec 2026: the plan's 2 actors are the light miners' keys, which no node wallet holds, so every
+        # audit payment stayed at 0 of 2 votes. The node now asks its miner, which signs and posts its vote.
+        from ticket_intent import CHALLENGE_TAG
+
+        class Payments:
+            def __init__(self):
+                self.votes, self.challenge = {}, CHALLENGE_TAG + ":" + "ab" * 32
+
+            def challenge_for(self, actor, head_hash):
+                return None if actor in self.votes else self.challenge
+
+            def exchange(self, payload):
+                self.votes.update(payload["votes"])
+                return dict(schema="PGN_AUDIT_PAYMENT_VOTES_V1", genesis=CHAIN, head_hash=payload["head_hash"],
+                            head_height=1, ready=True, votes=dict(self.votes))
+
+        service = OpenAuditService(base.FakeGateway(self.core, OWNER), challenger=base.FakeChallenger(),
+                                   identity=OWNER, handoff=True)
+        self.addCleanup(service.stop)
+        http = HttpGateway(self.core, service)
+        http.audit_payments = payments = Payments()
+        http.audit_payment_votes = payments.exchange
+        server = serve(http)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        client = LightWorkClient(f"https://127.0.0.1:{server.server_port}", CHAIN, PIN, owned_work=True)
+        cycle = FakeCycle(client, self.core, OWNER, Path(self.folder) / "vote")
+        miner = CompactAuditHandoff(cycle, base.run_jobs, base.verify, lambda text: None)
+        miner._active = lambda: iter(())
+        self.core.mine(beacon=False)
+        miner.open_audit_round(self.core.head)
+        self.assertEqual(payments.votes, {OWNER: base.sign(OWNER, payments.challenge)})
+        # Anything but an approval challenge is never signed.
+        payments.votes.clear()
+        payments.challenge = "PGN/OTHER:" + "ab" * 32
+        miner.open_audit_round(self.core.head)
+        self.assertEqual(payments.votes, {})
+
     def test_an_opened_gold_is_shown_again_until_settled(self):
         # Reviewer, 9 Dec 2026: with 8 reports still to open in front, an opened Gold was never shown again,
         # so its node never said it was settled and its record was never set aside.
