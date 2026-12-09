@@ -1512,7 +1512,7 @@ void CoreRuntime::continueNativeBlockStorage(const std::shared_ptr<NativeStorage
 void CoreRuntime::readNetworkMetrics(int spanSeconds,std::function<void(QJsonObject,QString)> consume){
  if(spanSeconds<60||spanSeconds>604800||!connected_||!processAlive()){consume({},"Verified Core connection and bounded metrics history required");return;}
  const auto owner=epoch();
- rpc("getpgnnetworkmetrics",{256,spanSeconds,600},[this,owner,consume=std::move(consume)](QJsonValue value,QString error){
+ rpc("getpgnnetworkmetrics",{NetworkMetricsPoints,spanSeconds,networkMetricsWindowSeconds(spanSeconds)},[this,owner,consume=std::move(consume)](QJsonValue value,QString error){
   const auto state=value.toObject();
   if(!error.isEmpty()||!connected_||!processAlive()||!owner.matches(epoch())){consume({},error.isEmpty()?QString("Network metrics Core epoch changed"):error);return;}
   const auto invalid=validateNetworkMetrics(state,profile_.genesisHash);if(!invalid.isEmpty()){consume({},invalid);return;}
@@ -1600,7 +1600,12 @@ void CoreRuntime::walletInitialized(const CoreEpoch& owner){
   if(!output.open(QIODevice::WriteOnly)||output.write(bytes)!=bytes.size()||!output.commit()){report("Wallet is retained; setup confirmation could not be committed");return;}
   profile_.createWallet=false;
  }
- if(!walletReady_){captureRecoveryBinding();recoveryClock_.start();walletReady_=true;if(!walletManager_->ready())walletManager_->setWalletDirectory(profile_.walletDirectory),walletManager_->activate(profile_.genesisHash,profile_.chain,profile_.dataDirectory,profile_.walletName,runtimeDirectory_+"/wallet-view.json");if(onReady)onReady(pid_);}
+ if(!walletReady_){captureRecoveryBinding();recoveryClock_.start();walletReady_=true;
+  if(!walletManager_->ready())walletManager_->setWalletDirectory(profile_.walletDirectory),walletManager_->activate(profile_.genesisHash,profile_.chain,profile_.dataDirectory,profile_.walletName,runtimeDirectory_+"/wallet-view.json");
+  // The manager listed the wallets as soon as Core answered, before this
+  // wallet was loaded or created: read the list again so it is shown loaded.
+  else walletManager_->refresh();
+  if(onReady)onReady(pid_);}
 }
 void CoreRuntime::inspect(){
  if(!processAlive()||checking_||stopping_)return;checking_=true;

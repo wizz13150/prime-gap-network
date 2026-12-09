@@ -4,6 +4,17 @@
 #include <cmath>
 
 namespace pgn::wallet {
+// The Core answers at most this many samples, one per step of the span.
+inline constexpr int NetworkMetricsPoints=256;
+// Each sample measures the work reported in the window that ends on it. A
+// window shorter than the step leaves work that no sample sees: over seven days
+// a 600 s window on a 2 372 s step saw one quarter of it. Windows as long as the
+// step touch each other, so every report is counted. Never under ten minutes:
+// a shorter window holds too few ledger records to be a rate.
+inline constexpr int networkMetricsWindowSeconds(int spanSeconds){
+    const int step=(spanSeconds+NetworkMetricsPoints-2)/(NetworkMetricsPoints-1);
+    return step>600?step:600;
+}
 inline bool metricInteger(const QJsonValue& value,qint64 maximum=9007199254740991LL){
     const auto number=value.toDouble(-1);
     return value.isDouble()&&std::isfinite(number)&&number>=0&&number<=maximum&&std::floor(number)==number;

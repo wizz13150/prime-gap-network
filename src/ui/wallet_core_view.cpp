@@ -18,7 +18,11 @@
 #include "wallet/core_runtime.h"
 #include "wallet/chain_bootstrap_import.h"
 #include "ui/network_metrics_view.h"
+#include "ui/wallet_style.h"
+#include "ui/difficulty_history_view.h"
+#include "wallet/difficulty_history_feed.h"
 #include "ui/render/horizon_coin_navigation.h"
+#include <memory>
 #include <QWidget>
 #include <QWindow>
 #include <QVBoxLayout>
@@ -84,15 +88,39 @@ public:
                     bool testnet,bool light,QWidget* parent):QWidget(parent),request_(std::move(request)),ready_(std::move(ready)),
                     unit_(pgn::wallet::currencyTicker(testnet)),light_(light){
   setObjectName("pgn-wallet-account");auto* box=new QVBoxLayout(this);box->setContentsMargins(20,12,20,16);box->setSpacing(12);
+  setStyleSheet(WalletAccountStyle());
   account_=new QLabel("Reading the verified wallet…");account_->setObjectName("pgn-wallet-account-status");account_->setWordWrap(true);box->addWidget(account_);
   tabs_=new QTabWidget;auto* overview=new QWidget;auto* overviewBox=new QVBoxLayout(overview);
-  auto* cards=new QGridLayout;
-  for(int i=0;i<3;++i){auto* frame=new QFrame;frame->setStyleSheet("QFrame{background:#08262d;border:1px solid #256573;border-radius:9px;}QLabel{border:0;background:transparent;}");auto* card=new QVBoxLayout(frame);
-   card->addWidget(new QLabel(QStringList{"AVAILABLE","PENDING","IMMATURE"}[i]));balances_[i]=new QLabel("— "+unit_);balances_[i]->setStyleSheet("font:700 23px monospace;color:#5ff2ce");card->addWidget(balances_[i]);cards->addWidget(frame,0,i);}
-  overviewBox->addLayout(cards);auto* controls=new QHBoxLayout;auto* refresh=new QPushButton("Refresh wallet");auto* unlock=new QPushButton("Unlock…");auto* lock=new QPushButton("Lock wallet");controls->addWidget(refresh);controls->addWidget(unlock);controls->addWidget(lock);controls->addStretch();overviewBox->addLayout(controls);overviewBox->addWidget(createNetworkMetricsView(metrics),1);tabs_->addTab(overview,"Balances");
+  overviewBox->setContentsMargins(4,18,4,4);overviewBox->setSpacing(14);
+  // The available balance is the one large thing on the page, and Send the one filled button.
+  auto* hero=new QHBoxLayout;hero->setSpacing(12);auto* heroText=new QVBoxLayout;heroText->setSpacing(2);
+  auto* availableCaption=new QLabel("Available");availableCaption->setStyleSheet(WalletCaptionStyle());heroText->addWidget(availableCaption);
+  balances_[0]=new QLabel("— "+unit_);balances_[0]->setObjectName("pgn-wallet-balance-available");balances_[0]->setStyleSheet(WalletBalanceStyle());
+  balances_[0]->setTextInteractionFlags(Qt::TextSelectableByMouse);heroText->addWidget(balances_[0]);hero->addLayout(heroText);hero->addStretch();
+  auto* goSend=new QPushButton("Send");goSend->setObjectName("pgn-wallet-go-send");goSend->setProperty("pgn_primary",true);
+  auto* goReceive=new QPushButton("Receive");goReceive->setObjectName("pgn-wallet-go-receive");
+  hero->addWidget(goSend,0,Qt::AlignBottom);hero->addWidget(goReceive,0,Qt::AlignBottom);overviewBox->addLayout(hero);
+  auto* controls=new QHBoxLayout;controls->setSpacing(10);
+  for(int i=1;i<3;++i){
+   auto* caption=new QLabel(i==1?"Pending":"Immature");caption->setStyleSheet(WalletCaptionStyle());
+   caption->setToolTip(i==1?"Received, but not yet confirmed by a block.":"Mining rewards the network has not released yet.");
+   balances_[i]=new QLabel("— "+unit_);balances_[i]->setObjectName(i==1?"pgn-wallet-balance-pending":"pgn-wallet-balance-immature");
+   balances_[i]->setStyleSheet(WalletFigureStyle());
+   controls->addWidget(caption);controls->addWidget(balances_[i]);controls->addSpacing(18);
+  }
+  controls->addStretch();
+  auto* refresh=new QPushButton("Refresh wallet");auto* unlock=new QPushButton("Unlock…");auto* lock=new QPushButton("Lock wallet");
+  controls->addWidget(refresh);controls->addWidget(unlock);controls->addWidget(lock);overviewBox->addLayout(controls);
+  // Says why there is no figure yet, or what to do with an empty wallet.
+  balanceHint_=new QLabel("Waiting for the node. Your balance appears here as soon as it answers.");
+  balanceHint_->setObjectName("pgn-wallet-balance-hint");balanceHint_->setStyleSheet(WalletHintStyle());balanceHint_->setWordWrap(true);overviewBox->addWidget(balanceHint_);
+  overviewBox->addWidget(createNetworkMetricsView(metrics),1);tabs_->addTab(overview,"Balances");
   unlock_=unlock;
   lock_=lock;
-  auto* sendPage=new QWidget;auto* sendBox=new QFormLayout(sendPage);recipient_=new QLineEdit;recipient_->setPlaceholderText("Recipient "+unit_+" address");amount_=new QLineEdit;amount_->setPlaceholderText("Amount in "+unit_);send_=new QPushButton("Review payment…");send_->setEnabled(false);sendBox->addRow("Recipient",recipient_);sendBox->addRow("Amount",amount_);sendBox->addRow(send_);
+  auto* sendPage=new QWidget;auto* sendBox=new QFormLayout(sendPage);sendBox->setContentsMargins(4,18,4,4);sendBox->setVerticalSpacing(12);sendBox->setHorizontalSpacing(14);
+  sendAvailable_=new QLabel("Available to send: — "+unit_);sendAvailable_->setObjectName("pgn-wallet-send-available");sendAvailable_->setStyleSheet(WalletHintStyle());sendBox->addRow(sendAvailable_);
+  recipient_=new QLineEdit;recipient_->setPlaceholderText("Recipient "+unit_+" address");amount_=new QLineEdit;amount_->setPlaceholderText("Amount in "+unit_);send_=new QPushButton("Review payment…");send_->setEnabled(false);send_->setProperty("pgn_primary",true);sendBox->addRow("Recipient",recipient_);sendBox->addRow("Amount",amount_);
+  auto* sendRow=new QHBoxLayout;sendRow->addWidget(send_);sendRow->addWidget(new QLabel("Nothing leaves the wallet before you confirm the review."),1);sendBox->addRow(sendRow);
   retry_=new QPushButton("Retry saved payment");
   retry_->hide();
   sendBox->addRow(retry_);
@@ -105,11 +133,14 @@ public:
    });
   });
   tabs_->addTab(sendPage,"Send");
-  auto* receivePage=new QWidget;auto* receiveBox=new QVBoxLayout(receivePage);auto* receiveRow=new QHBoxLayout;label_=new QLineEdit;label_->setPlaceholderText("Optional address label");auto* generate=new QPushButton("Create receiving address");receiveRow->addWidget(label_,1);receiveRow->addWidget(generate);receiveBox->addLayout(receiveRow);auto* addressRow=new QHBoxLayout;address_=new QLineEdit;address_->setReadOnly(true);address_->setPlaceholderText("Select an address below, or create one");auto* copy=new QPushButton("Copy address");addressRow->addWidget(address_,1);addressRow->addWidget(copy);receiveBox->addLayout(addressRow);
+  connect(goSend,&QPushButton::clicked,this,[this,sendPage]{tabs_->setCurrentWidget(sendPage);recipient_->setFocus(Qt::OtherFocusReason);});
+  connect(goReceive,&QPushButton::clicked,this,[this]{showReceivingSetup();});
+  auto* receivePage=new QWidget;auto* receiveBox=new QVBoxLayout(receivePage);receiveBox->setContentsMargins(4,18,4,4);receiveBox->setSpacing(12);auto* receiveRow=new QHBoxLayout;label_=new QLineEdit;label_->setPlaceholderText("Optional address label");auto* generate=new QPushButton("Create receiving address");receiveRow->addWidget(label_,1);receiveRow->addWidget(generate);receiveBox->addLayout(receiveRow);auto* addressRow=new QHBoxLayout;address_=new QLineEdit;address_->setReadOnly(true);address_->setPlaceholderText("Select an address below, or create one");auto* copy=new QPushButton("Copy address");addressRow->addWidget(address_,1);addressRow->addWidget(copy);receiveBox->addLayout(addressRow);
   generate_=generate;
   receivePage_=receivePage;
+  addressesEmpty_=emptyState("pgn-wallet-addresses-empty");receiveBox->addWidget(addressesEmpty_);
   addresses_=table({"Label","Receiving address","Received · "+unit_});receiveBox->addWidget(addresses_,1);tabs_->addTab(receivePage,"Receive");
-  auto* historyPage=new QWidget;auto* historyBox=new QVBoxLayout(historyPage);historyBox->setContentsMargins(0,0,0,0);historyStatus_=new QLabel("Latest wallet entries · newest first · dates in local time");historyStatus_->setObjectName("pgn-wallet-history-status");historyBox->addWidget(historyStatus_);transactions_=table({"Date · local","Type","Address","Amount · "+unit_,"Confirmations"});transactions_->setObjectName("pgn-wallet-transactions");historyBox->addWidget(transactions_,1);tabs_->addTab(historyPage,"History");box->addWidget(tabs_,1);
+  auto* historyPage=new QWidget;auto* historyBox=new QVBoxLayout(historyPage);historyBox->setContentsMargins(4,14,4,4);historyBox->setSpacing(10);historyStatus_=new QLabel("Latest wallet entries · newest first · dates in local time");historyStatus_->setObjectName("pgn-wallet-history-status");historyBox->addWidget(historyStatus_);transactions_=table({"Date · local","Type","Address","Amount · "+unit_,"Confirmations"});transactions_->setObjectName("pgn-wallet-transactions");historyEmpty_=emptyState("pgn-wallet-history-empty");historyBox->addWidget(historyEmpty_);historyBox->addWidget(transactions_,1);tabs_->addTab(historyPage,"History");box->addWidget(tabs_,1);
   connect(tabs_,&QTabWidget::currentChanged,this,[this](int){refreshWallet();});
   connect(refresh,&QPushButton::clicked,this,[this]{refreshWallet();});connect(copy,&QPushButton::clicked,this,[this]{if(!address_->text().isEmpty())QGuiApplication::clipboard()->setText(address_->text());});
   connect(addresses_,&QTableWidget::cellClicked,this,[this](int row,int){if(auto* item=addresses_->item(row,1))address_->setText(item->text());});
@@ -153,20 +184,32 @@ public:
    address_->clear();label_->clear();recipient_->clear();amount_->clear();
    addresses_->setRowCount(0);transactions_->setRowCount(0);
    for(auto* balance:balances_)balance->setText("— "+unit_);
+   sendAvailable_->setText("Available to send: — "+unit_);
+   showHint(balanceHint_,"Reading the selected wallet…");showHint(addressesEmpty_,Reading);showHint(historyEmpty_,Reading);
    account_->setText("Reading the selected wallet…");
    refreshWallet();
   }
  void refreshWallet(){
-  if(pending_||!ready_())return;pending_=4;const auto generation=++refreshGeneration_;const QPointer<WalletAccountPanel> weak(this);
+  if(pending_)return;
+  if(!ready_()){
+   // Nothing can be read: say so instead of leaving bare dashes.
+   if(!property("pgn_wallet_account_observed").toBool())showHint(balanceHint_,"Waiting for the node. Your balance appears here as soon as it answers.");
+   return;
+  }
+  pending_=4;const auto generation=++refreshGeneration_;const QPointer<WalletAccountPanel> weak(this);
   request_("getwalletinfo",{},[weak,generation](QJsonValue value,QString error){if(!weak||weak->refreshGeneration_!=generation)return;--weak->pending_;if(!error.isEmpty()){weak->account_->setText(error);weak->send_->setEnabled(false);return;}const auto data=value.toObject();const bool encrypted=data.contains("unlocked_until");const bool locked=encrypted&&data.value("unlocked_until").toInteger()==0;
    weak->account_->setText(data.value("account_status").isString()?data.value("account_status").toString():QString("Wallet %1 · %2 · %3 transactions").arg(data.value("walletname").toString(),locked?"Locked":encrypted?"Unlocked":"Not encrypted").arg(data.value("txcount").toInteger()));weak->setProperty("pgn_wallet_account_observed",true);
    if(weak->retry_)weak->retry_->setVisible(data.value("payment_pending").toBool());
   });
   request_("getbalances",{},[weak,generation](QJsonValue value,QString error){if(!weak||weak->refreshGeneration_!=generation)return;--weak->pending_;if(!error.isEmpty()){weak->account_->setText(error);weak->send_->setEnabled(false);return;}const auto mine=value.toObject().value("mine").toObject();const QStringList keys{"trusted","untrusted_pending","immature"};
-   bool complete=true;for(int i=0;i<3;++i){const auto amount=pgn::wallet::exactAtomicField(mine,keys[i]);complete&=amount&&*amount>=0;weak->balances_[i]->setText(amount?pgn::wallet::formatAtomicPgn(*amount)+" "+weak->unit_:"— "+weak->unit_);}
+   bool complete=true,funded=false;for(int i=0;i<3;++i){const auto amount=pgn::wallet::exactAtomicField(mine,keys[i]);complete&=amount&&*amount>=0;weak->balances_[i]->setText(amount?pgn::wallet::formatAtomicPgn(*amount)+" "+weak->unit_:"— "+weak->unit_);funded|=amount&&*amount>0;
+    // Money on its way is the one figure worth a warning colour.
+    if(i==1){const auto style=WalletFigureStyle(amount&&*amount>0);if(weak->balances_[i]->styleSheet()!=style)weak->balances_[i]->setStyleSheet(style);}}
+   weak->sendAvailable_->setText("Available to send: "+weak->balances_[0]->text());
+   showHint(weak->balanceHint_,!complete?QString("The node did not give exact balances. Nothing is shown rather than a guess."):funded?QString{}:QString("Nothing received yet. Open Receive to create an address and be paid."));
    weak->available_=complete||weak->light_?pgn::wallet::exactAtomicField(mine,"trusted").value_or(0):0;weak->send_->setEnabled(weak->available_>0);if(!complete&&!weak->light_)weak->account_->setText("Exact native wallet balances are unavailable");
   });
-  request_("listtransactions",walletHistoryParameters(),[weak,generation](QJsonValue value,QString error){if(!weak||weak->refreshGeneration_!=generation)return;--weak->pending_;if(!error.isEmpty()){weak->historyStatus_->setText("History could not refresh: "+error);return;}if(!value.isArray()||!presentWalletHistory(weak->transactions_,value.toArray())){weak->historyStatus_->setText("History response is invalid; the last verified entries are retained.");return;}weak->historyStatus_->setText(QString("%1 latest entries · newest first · dates in local time").arg(value.toArray().size()));weak->setProperty("pgn_wallet_history_rows",value.toArray().size());});
+  request_("listtransactions",walletHistoryParameters(),[weak,generation](QJsonValue value,QString error){if(!weak||weak->refreshGeneration_!=generation)return;--weak->pending_;if(!error.isEmpty()){weak->historyStatus_->setText("History could not refresh: "+error);return;}if(!value.isArray()||!presentWalletHistory(weak->transactions_,value.toArray())){weak->historyStatus_->setText("History response is invalid; the last verified entries are retained.");return;}weak->historyStatus_->setText(QString("%1 latest entries · newest first · dates in local time").arg(value.toArray().size()));showHint(weak->historyEmpty_,value.toArray().isEmpty()?QString("No transactions yet. Payments you receive or send are listed here."):QString{});weak->setProperty("pgn_wallet_history_rows",value.toArray().size());});
   request_("listreceivedbyaddress",{0,true},[weak,generation](QJsonValue value,QString error){
    if(!weak||weak->refreshGeneration_!=generation)return;
    --weak->pending_;
@@ -179,6 +222,7 @@ public:
          QString::fromLatin1(QCryptographicHash::hash(address,QCryptographicHash::Sha256).toHex()));
    }
    weak->addresses_->setRowCount(rows.size());
+   showHint(weak->addressesEmpty_,rows.isEmpty()?QString("No receiving address yet. Create one above to be paid."):QString{});
    for(int row=0;row<rows.size();++row){
     const auto v=rows[row].toObject();
     const auto amount=pgn::wallet::exactAtomicField(v,"amount");
@@ -200,6 +244,10 @@ private:
   setProperty("pgn_wallet_account_provider",light_?"protected":"core");
  }
  static QTableWidget* table(const QStringList& labels){auto* out=new QTableWidget(0,labels.size());out->setHorizontalHeaderLabels(labels);out->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);out->horizontalHeader()->setStretchLastSection(true);out->verticalHeader()->hide();out->setEditTriggers(QAbstractItemView::NoEditTriggers);out->setSelectionBehavior(QAbstractItemView::SelectRows);return out;}
+ static inline const QString Reading=QStringLiteral("Reading the wallet…");
+ // A line shown in place of an empty list or a missing figure; empty text hides it.
+ static QLabel* emptyState(const char* name){auto* out=new QLabel(Reading);out->setObjectName(name);out->setStyleSheet(WalletHintStyle());out->setWordWrap(true);return out;}
+ static void showHint(QLabel* label,const QString& text){if(label->text()!=text)label->setText(text);label->setVisible(!text.isEmpty());}
  void showError(const QString& error){QMessageBox::warning(this,"PGN wallet",error.left(500));}
  void reviewPayment(){
   const auto recipient=recipient_->text().trimmed(),amount=amount_->text().trimmed();const auto number=pgn::wallet::parsePgnTransfer(amount);
@@ -225,7 +273,7 @@ private:
    weak->send_->setEnabled(false);weak->request_("sendtoaddress",{recipient,amount},[weak,provider](QJsonValue result,QString failure){if(!weak||weak->providerGeneration_!=provider)return;weak->send_->setEnabled(weak->available_>0);if(!failure.isEmpty())return weak->showError(failure);QMessageBox::information(weak,"Payment submitted","Transaction: "+result.toString());weak->refreshWallet();});
   });
  }
- WalletAccountRequest request_;std::function<bool()> ready_;const QString unit_;bool light_{};QLabel *account_{},*historyStatus_{};QLabel* balances_[3]{};QTabWidget* tabs_{};QWidget* receivePage_{};QLineEdit *recipient_{},*amount_{},*label_{},*address_{};QPushButton *send_{},*retry_{},*unlock_{},*lock_{},*generate_{};QTableWidget *addresses_{},*transactions_{};QTimer clock_;int pending_{};quint64 refreshGeneration_{},providerGeneration_{};qint64 available_{};
+ WalletAccountRequest request_;std::function<bool()> ready_;const QString unit_;bool light_{};QLabel *account_{},*historyStatus_{},*balanceHint_{},*sendAvailable_{},*historyEmpty_{},*addressesEmpty_{};QLabel* balances_[3]{};QTabWidget* tabs_{};QWidget* receivePage_{};QLineEdit *recipient_{},*amount_{},*label_{},*address_{};QPushButton *send_{},*retry_{},*unlock_{},*lock_{},*generate_{};QTableWidget *addresses_{},*transactions_{};QTimer clock_;int pending_{};quint64 refreshGeneration_{},providerGeneration_{};qint64 available_{};
 };
 class WalletCoreView final : public QWidget {
 public:
@@ -243,12 +291,28 @@ public:
   auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
   auto* header=new QWidget(this);auto* headerBox=new QVBoxLayout(header);headerBox->setContentsMargins(20,18,20,8);layout->addWidget(header);
   auto* heading=new QLabel("PGN WALLET",this);
-  heading->setStyleSheet("font:700 22px monospace;color:#e9fffb");auto* headingRow=new QHBoxLayout;headingRow->addWidget(heading);headingRow->addStretch();auto* manageWallets=new QPushButton("Manage wallets…");manageWallets->setObjectName("pgn-wallet-manage");headingRow->addWidget(manageWallets);headerBox->addLayout(headingRow);
+  heading->setStyleSheet("font:600 22px 'Segoe UI';color:#e8fffb");auto* headingRow=new QHBoxLayout;headingRow->addWidget(heading);headingRow->addStretch();auto* manageWallets=new QPushButton("Manage wallets…");manageWallets->setObjectName("pgn-wallet-manage");headingRow->addWidget(manageWallets);headerBox->addLayout(headingRow);
   status_=new QLabel("No wallet is connected yet. Click Create node and wallet below to use the suggested folder and connect.",this);
-  status_->setStyleSheet("color:#ffad4a;font:10px monospace");status_->setWordWrap(true);headerBox->addWidget(status_);
+  status_->setStyleSheet("color:#ffad4a;font:13px 'Segoe UI'");status_->setWordWrap(true);headerBox->addWidget(status_);
   auto* workspace=new QTabWidget;workspace->setObjectName("pgn-wallet-subtabs");auto* walletPage=new QWidget;auto* walletPageBox=new QVBoxLayout(walletPage);walletPageBox->setContentsMargins(0,0,0,0);auto* walletScroll=new QScrollArea;walletScroll->setObjectName("pgn-wallet-content-scroll");walletScroll->setWidgetResizable(true);walletScroll->setFrameShape(QFrame::NoFrame);auto* walletContent=new QWidget;viewport_=new QVBoxLayout(walletContent);viewport_->setContentsMargins(0,0,0,0);walletScroll->setWidget(walletContent);auto* walletPages=new QStackedWidget(walletPage);walletPages->setObjectName("pgn-wallet-pages");walletPageBox->addWidget(walletPages);walletPages->addWidget(walletScroll);auto* managementScroll=new QScrollArea;managementScroll->setObjectName("pgn-wallet-management-scroll");managementScroll->setWidgetResizable(true);managementScroll->setFrameShape(QFrame::NoFrame);managementScroll->setAlignment(Qt::AlignTop);auto* managementContent=new QWidget;auto* managementBox=new QVBoxLayout(managementContent);managementBox->setContentsMargins(20,8,20,16);managementBox->setSpacing(10);auto* backToOverview=new QPushButton("← Back to overview");backToOverview->setObjectName("pgn-wallet-overview");managementBox->addWidget(backToOverview,0,Qt::AlignLeft);managementScroll->setWidget(managementContent);walletPages->addWidget(managementScroll);walletPages->setCurrentIndex(0);connect(manageWallets,&QPushButton::clicked,this,[walletPages]{walletPages->setCurrentIndex(1);});connect(backToOverview,&QPushButton::clicked,this,[walletPages]{walletPages->setCurrentIndex(0);});workspace->addTab(walletPage,"Wallet");
-  runtime_=new pgn::wallet::CoreRuntime(root,this,testnet,pgn::wallet::coreRuntimeDirectory(root,testnet));metrics_=new NetworkMetricsHub([this](int span,auto consume){runtime_->readNetworkMetrics(span,std::move(consume));},this);networkExplorer_=new BlockExplorerView(runtime_);
-  networkPages_=new QTabWidget;networkPages_->setObjectName("pgn-wallet-network-tabs");networkPages_->addTab(networkExplorer_,"Blocks");networkPages_->addTab(new WalletPeersView([runtime=QPointer(runtime_)](auto done){if(runtime)runtime->readPeerSnapshot(std::move(done));else done({},"Core is unavailable");}),"Peers");networkPages_->addTab(new WalletConsoleView([runtime=QPointer(runtime_)](QString method,QByteArray params,bool wallet,auto done){if(runtime)runtime->consoleRequest(method,params,wallet,std::move(done));else done({},"Core is unavailable");}),"Console");if(!testnet)networkPages_->addTab(new AuditExplorerView(runtime_),"Audit reports");
+  runtime_=new pgn::wallet::CoreRuntime(root,this,testnet,pgn::wallet::coreRuntimeDirectory(root,testnet));metrics_=new NetworkMetricsHub([this](int span,auto consume){runtime_->readNetworkMetrics(span,std::move(consume));},this);metrics_->setFinestSpan(3600);networkExplorer_=new BlockExplorerView(runtime_);
+  networkPages_=new QTabWidget;networkPages_->setObjectName("pgn-wallet-network-tabs");networkPages_->setStyleSheet(WalletTabStyle());networkPages_->addTab(networkExplorer_,"Blocks");networkPages_->addTab(new WalletPeersView([runtime=QPointer(runtime_)](auto done){if(runtime)runtime->readPeerSnapshot(std::move(done));else done({},"Core is unavailable");}),"Peers");networkPages_->addTab(new WalletConsoleView([runtime=QPointer(runtime_)](QString method,QByteArray params,bool wallet,auto done){if(runtime)runtime->consoleRequest(method,params,wallet,std::move(done));else done({},"Core is unavailable");}),"Console");if(!testnet)networkPages_->addTab(new AuditExplorerView(runtime_),"Audit reports");
+  // Difficulty of every block, read from this node's own headers and kept beside the wallet runtime.
+  // Added last: other code opens the earlier pages by position.
+  difficultyStore_=std::make_unique<pgn::wallet::DifficultyHistoryStore>(runtime_->runtimeDirectory()+"/difficulty-history.sqlite");
+  difficultyView_=createDifficultyHistoryView(difficultyStore_->file());
+  networkPages_->addTab(difficultyView_,"Difficulty");
+  difficultyFeed_=new pgn::wallet::DifficultyHistoryFeed(difficultyStore_.get(),{
+    [runtime=QPointer(runtime_)](int height,auto done){if(runtime)runtime->readBlockHash(height,std::move(done));else done({},"Core is unavailable");},
+    [runtime=QPointer(runtime_)](const pgn::wallet::ChainObservation& anchor,const QString& hash,auto done){
+     if(runtime)runtime->readDifficultyHeader(anchor,hash,std::move(done));else done({},"Core is unavailable",{});
+    }},this);
+  difficultyFeed_->onPublished=[this,view=QPointer(difficultyView_)](const pgn::wallet::DifficultySummary& summary){
+   if(view)presentDifficultyHistory(view,summary);
+   // The same blocks feed the upper band of the wallet's network chart.
+   metrics_->observeDifficultyArchive(difficultyStore_->file(),summary);
+  };
+  difficultyFeed_->onError=[view=QPointer(difficultyView_)](const QString& error){if(view)presentDifficultyHistoryError(view,error);};
   workspace->addTab(networkPages_,"Explorer");
    management_=new WalletManagementPanel(runtime_->walletManager(),managementContent,pgn::wallet::installedCoreGenesis(root,testnet));managementBox->addWidget(management_);managementBox->addStretch();
    management_->onComponents=[this,root,testnet]{
@@ -272,7 +336,8 @@ public:
     if(pending.open(QIODevice::ReadOnly)&&pending.size()<=40000)scheduled=QJsonDocument::fromJson(pending.readAll()).object().value("profile").toObject().value("data_directory").toString();
     management_->present(config.value("chain").toString(),config.value("data_directory").toString(),
                          !config.isEmpty(),QFileInfo::exists(pending.fileName()),scheduled,
-                         config.value("wallet").toString(),config.value("wallet_disabled").toBool());
+                         config.value("wallet").toString(),config.value("wallet_disabled").toBool(),
+                         config.value("wallet_directory").toString());
    };presentSetup();
    management_->onCancelChange=[this,presentSetup]{
     const auto path=runtime_->runtimeDirectory()+"/wallet-pending-setup.json";
@@ -402,6 +467,7 @@ public:
    refreshBlockStorage(anchor);
    if(anchor&&anchor->tipHash!=networkDone_&&!networkBusy_)refreshNetwork(anchor->owner);
    if(anchor)metrics_->observeTip(anchor->genesis,anchor->tipHash,anchor->height);
+   if(anchor)difficultyFeed_->observe(*anchor);
   };
   runtime_->onStatus=[this](const QString& text){const bool unconfigured=!QFileInfo::exists(runtime_->runtimeDirectory()+"/wallet-core.json");const auto setupError=management_->setupError();status_->setText(unconfigured?(!setupError.isEmpty()?setupError:setupOpen_?QString("Checking PGN Core files…"):QString("No wallet is connected yet. Click Create node and wallet below to use the suggested folder and connect.")):text);status_->setStyleSheet(runtime_->connected()?"color:#69efc5;font:11px monospace":"color:#ffbd69;font:11px monospace");};
    runtime_->onReady=[this,presentSetup](qint64){setProperty("pgn_wallet_setup_required",false);presentSetup();attachClock_.start();attach();updateAccountAvailability();accountPanel_->refreshWallet();metrics_->refresh();};
@@ -436,7 +502,9 @@ public:
   }
   else QTimer::singleShot(0,runtime_,[this]{launchCore();});
  }
- ~WalletCoreView() override = default;
+ // The feed keeps a raw pointer to the store: it goes first, before the store (a member) and
+ // before runtime_ (a child), so no late Core answer can reach a destroyed store (audit W2).
+ ~WalletCoreView() override { delete difficultyFeed_; difficultyFeed_=nullptr; }
  void setOpenUpdates(std::function<void()> open){openUpdates_=std::move(open);}
  void setCoreClosing(bool closing){coreClosing_=closing;}
 private:
@@ -505,6 +573,9 @@ private:
  QTimer attachClock_;int attempts_{};
 
  NetworkMetricsHub* metrics_{};
+ std::unique_ptr<pgn::wallet::DifficultyHistoryStore> difficultyStore_;
+ pgn::wallet::DifficultyHistoryFeed* difficultyFeed_{};
+ QWidget* difficultyView_{};
  std::optional<pgn::wallet::CoreEpoch> storageOwner_;
  QElapsedTimer storageProbe_;
  bool storageBusy_{},storageUnsupported_{};
@@ -596,7 +667,7 @@ QMap<QString,QString> walletStorageDirectories(QWidget* widget){
  const auto* manager=runtime->walletManager();
  const auto data=manager->dataDirectory();
  const auto wallets=data.isEmpty()?QString{}:manager->walletDirectory();
- const auto network=wallets.isEmpty()?QString{}:QFileInfo(wallets).absolutePath();
+ const auto network=data.isEmpty()?QString{}:manager->networkDirectory();
  return {{"Core data",data},{"Wallets",wallets},{"Wallet runtime",runtime->runtimeDirectory()},
          {"Blockchain",network.isEmpty()?QString{}:QDir(network).filePath("blocks")},
          {"Chain state",network.isEmpty()?QString{}:QDir(network).filePath("chainstate")},

@@ -3,6 +3,8 @@
 #include "ui/panel_style.h"
 #include "ui/render/horizon_workspace_style.h"
 #include <QLabel>
+#include <QFontInfo>
+#include <memory>
 #include <QApplication>
 #include <QDir>
 #include <QImage>
@@ -28,6 +30,8 @@ int main(int argc,char** argv){
     require(home->findChild<QPushButton*>("pgn-network-metrics-span-604800")->isChecked()&&
             !home->findChild<QPushButton*>("pgn-network-metrics-span-3600"),
             "Wallet period controls lost the seven-day default or expose one hour");
+    require(!home->findChild<QPushButton*>("pgn-wallet-network-chart-smooth")->isChecked(),
+            "The chart must open on measured values, with smoothing off");
     QJsonArray points;for(int i=0;i<3;++i)points.append(QJsonObject{{"time",1793550000+i*300},{"height",i+1},
         {"gold_count",i},{"hash",QString(64,QChar(u'a'+i))},{"merit_target_q16",28*65536+i*137},{"window_seconds",600},{"reported_positions","600000000000000"},{"audited_positions","200000000000000"}});
     QJsonObject snapshot{{"height",3},{"bestblockhash",QString(64,'c')},{"points",points}};
@@ -106,12 +110,17 @@ int main(int argc,char** argv){
         const auto frame=walletChart->property("pgn_network_chart_geometry").toJsonArray();
         require(frame.size()==1,"Wallet balances must expose exactly one plot");
         const auto geometry=frame[0].toObject();
-        require(geometry["left_axis"].toString().contains("hashrate")&&geometry["right_axis"].toString().contains("difficulty"),
-                "Wallet chart unit axes are swapped or absent");
+        require(geometry["lower_axis"].toString().contains("hashrate")&&geometry["upper_axis"].toString().contains("difficulty"),
+                "Wallet chart band units are swapped or absent");
         require(geometry["horizontal_ticks"].toInt()>=2,"Wallet chart lost regular time graduations");
         return QRectF(geometry["x"].toDouble(),geometry["y"].toDouble(),geometry["width"].toDouble(),geometry["height"].toDouble());
     };
     auto bounds=[&]{return walletChart->property("pgn_rate_plot_bounds").toList();};
+    auto rateBand=[&]{
+        const auto r=walletChart->property("pgn_network_chart_geometry").toJsonArray()[0].toObject()["rate_band"].toObject();
+        return QRectF(r["x"].toDouble(),r["y"].toDouble(),r["width"].toDouble(),r["height"].toDouble());
+    };
+    auto hoverText=[&]{return walletChart->property("pgn_network_chart_hover_text").toString();};
     auto mouse=[&](QEvent::Type type,QPointF at,Qt::MouseButton button,Qt::MouseButtons buttons){
         QMouseEvent event(type,at,walletChart->mapToGlobal(at.toPoint()),button,buttons,Qt::NoModifier);
         QCoreApplication::sendEvent(walletChart,&event);
@@ -121,14 +130,14 @@ int main(int argc,char** argv){
         const auto image=draw(home);
         const auto plot=plotFor();
         const auto rate=bounds(), merit=walletChart->property("pgn_merit_plot_bounds").toList();
-        require(rate[0]==merit[0]&&rate[1]==merit[1]&&rate[2]!=merit[2],"Wallet axes are not independent on one time viewport");
+        require(rate[0]==merit[0]&&rate[1]==merit[1]&&rate[2]!=merit[2],"Wallet bands are not independent on one time viewport");
         require(merit[3].toDouble()-merit[2].toDouble()<1.,"Wallet merit axis lost its own scale");
         int ratePixels=0,meritPixels=0;
         const auto origin=walletChart->mapTo(home,QPoint());
         for(int y=int(plot.top());y<=plot.bottom();++y)for(int x=int(plot.left()+4);x<plot.right()-4;++x){
             const auto color=image.pixelColor(origin+QPoint(x,y));
-            if(color.green()>170&&color.green()-color.red()>65&&color.green()>color.blue())++ratePixels;
-            if(color.red()>200&&color.green()>150&&color.green()-color.blue()>70)++meritPixels;
+            if(color.green()>110&&color.green()-color.red()>50&&color.green()>color.blue())++ratePixels;
+            if(color.red()>130&&color.green()>100&&color.green()-color.blue()>50)++meritPixels;
         }
         require(ratePixels>30&&meritPixels>30,"Both exact-source curves must paint in the shared plot");
         const auto middle=plot.center();
@@ -136,8 +145,11 @@ int main(int argc,char** argv){
         const auto hover=walletChart->property("pgn_network_chart_hover").toJsonObject();
         require(hover["sample_index"].toInt()==1&&hover["reported_positions"]==points[1].toObject()["reported_positions"],
                 "Wallet hover did not retain an actual observation");
-        require(walletChart->toolTip().contains("Smoothed estimate")&&walletChart->toolTip().contains("Exact target")&&walletChart->toolTip().contains("Audited:"),
-                "Wallet tooltip conflates exact and smoothed values");
+        require(!hoverText().contains("Smoothed estimate")&&hoverText().contains("Measured:")&&hoverText().contains("Exact target")&&hoverText().contains("Audited:"),
+                "Wallet tooltip must show the measurement alone while smoothing is off");
+        const auto drawn=walletChart->property("pgn_network_chart_geometry").toJsonArray()[0].toObject();
+        require(drawn["raw_points"].toInt()==3&&drawn["smoothed_points"].toInt()==0,
+                "Every measured sample must be drawn as its own point, and no estimate by default");
         if(argc>1)require(image.save(QString::fromLocal8Bit(argv[1])+QString("/wallet-%1.png").arg(width)),"Wallet render receipt failed");
     }
     const auto plot=plotFor();
@@ -175,14 +187,35 @@ int main(int argc,char** argv){
     noisySnapshot.insert("span_seconds",3600);noisySnapshot.insert("window_seconds",600);
     hub.refresh();answer(noisySnapshot);draw(home);
     mouse(QEvent::MouseMove,plotFor().center(),Qt::NoButton,Qt::NoButton);
+    const auto measured=walletChart->property("pgn_network_chart_hover").toJsonObject();
+    require(measured["reported_positions"]=="1200000000000000"&&measured["visible_rate"].toDouble()==2e12&&!measured.contains("smoothed_rate"),
+            "The one-sample spike must be shown at its measured value by default");
+    const auto drawnPoints=[&]{return walletChart->property("pgn_network_chart_geometry").toJsonArray()[0].toObject();};
+    require(drawnPoints()["raw_points"].toInt()==21&&drawnPoints()["smoothed_points"].toInt()==0,"Measured points are missing");
+    const auto rawBounds=bounds();
+    home->findChild<QPushButton*>("pgn-wallet-network-chart-smooth")->click();
+    const auto smoothedImage=draw(home);
+    mouse(QEvent::MouseMove,plotFor().center(),Qt::NoButton,Qt::NoButton);
     const auto filtered=walletChart->property("pgn_network_chart_hover").toJsonObject();
-    require(filtered["reported_positions"]=="1200000000000000"&&filtered["visible_rate"].toDouble()>1.0e12&&filtered["visible_rate"].toDouble()<1.1e12,
-            "Elapsed-time filter does not correctly attenuate the one-sample reporting spike");
+    require(filtered["visible_rate"].toDouble()==2e12&&filtered["smoothed_rate"].toDouble()>1.0e12&&filtered["smoothed_rate"].toDouble()<1.1e12,
+            "Smoothing must add an attenuated estimate beside the measurement, never replace it");
+    require(hoverText().contains("Measured:")&&hoverText().contains("Smoothed estimate"),
+            "Wallet tooltip conflates exact and smoothed values");
+    require(drawnPoints()["raw_points"].toInt()==21&&drawnPoints()["smoothed_points"].toInt()==21&&bounds()==rawBounds,
+            "Smoothing removed measured points or moved their scale");
+    {
+        // The spike itself stays on screen under the dashed estimate.
+        const auto plot=rateBand();const auto axis=bounds();const auto origin=walletChart->mapTo(home,QPoint());
+        const double y=plot.bottom()-(2e12-axis[2].toDouble())*plot.height()/(axis[3].toDouble()-axis[2].toDouble());
+        const auto pixel=smoothedImage.pixelColor(origin+QPointF(plot.center().x(),y).toPoint());
+        require(pixel.green()>170&&pixel.green()-pixel.red()>65,"The measured spike is not painted while smoothing is on");
+    }
     home->findChild<QPushButton*>("pgn-wallet-network-chart-smooth")->click();
     draw(home);
     mouse(QEvent::MouseMove,plotFor().center(),Qt::NoButton,Qt::NoButton);
-    require(walletChart->property("pgn_network_chart_hover").toJsonObject()["visible_rate"].toDouble()==2e12,
-            "Unchecking Smooth did not restore the original reported rate");
+    require(walletChart->property("pgn_network_chart_hover").toJsonObject()["visible_rate"].toDouble()==2e12
+            &&!walletChart->property("pgn_network_chart_hover").toJsonObject().contains("smoothed_rate"),
+            "Unchecking Smooth did not remove the estimate");
     auto* week = home->findChild<QPushButton*>("pgn-network-metrics-span-604800");
     auto* homeDay = home->findChild<QPushButton*>("pgn-network-metrics-span-86400");
     homeDay->click();
@@ -264,6 +297,127 @@ int main(int argc,char** argv){
     require(walletChart->property("pgn_network_chart_geometry").toJsonArray()[0].toObject().value("samples")==1,
             "The first real observation was lost alongside Genesis metadata");
     hub.refresh();answer(QJsonObject{{"height",0},{"points",QJsonArray{}}});render(home);require(walletChart->property("pgn_merit_plot_bounds").toList().isEmpty()&&walletChart->property("pgn_rate_plot_bounds").toList().isEmpty(),"Empty source kept old data bounds");
+    {
+        // A local node: one-hour period, and the difficulty of every block from the header archive.
+        std::deque<std::pair<int,std::function<void(QJsonObject,QString)>>> reads;
+        NetworkMetricsHub node([&](int span,auto callback){reads.push_back({span,std::move(callback)});});
+        node.setFinestSpan(3600);
+        std::unique_ptr<QWidget> full(createNetworkMetricsView(&node));
+        full->resize(1100,600);full->show();app.processEvents();
+        auto* chart=full->findChild<QWidget*>("pgn-wallet-network-chart");
+        auto* hour=full->findChild<QPushButton*>("pgn-network-metrics-span-3600");
+        auto* all=full->findChild<QPushButton*>("pgn-network-metrics-span-all");
+        require(chart&&hour&&all&&!hour->isChecked()&&!all->isChecked(),"A local node must offer 1 h and All beside 24 h and 7 d");
+        require(reads.size()==1,"The node chart did not ask for its first snapshot");
+        reads.front().second(dailySnapshot,{});reads.pop_front();app.processEvents();
+        if(!reads.empty()){reads.front().second(dailySnapshot,{});reads.pop_front();app.processEvents();}
+        const auto frame=[&]{
+            app.processEvents();
+            QImage image(full->size(),QImage::Format_ARGB32);image.fill(Qt::transparent);full->render(&image);
+            return image;
+        };
+        const auto geometry=[&]{frame();return chart->property("pgn_network_chart_geometry").toJsonArray()[0].toObject();};
+        const auto band=[&](const char* name){
+            const auto r=geometry()[name].toObject();
+            return QRectF(r["x"].toDouble(),r["y"].toDouble(),r["width"].toDouble(),r["height"].toDouble());
+        };
+        const auto meritBounds=[&]{frame();return chart->property("pgn_merit_plot_bounds").toList();};
+        const auto send=[&](QEvent::Type type,QPointF at,Qt::MouseButton button,Qt::MouseButtons buttons){
+            QMouseEvent event(type,at,chart->mapToGlobal(at.toPoint()),button,buttons,Qt::NoModifier);
+            QCoreApplication::sendEvent(chart,&event);
+        };
+        const auto hoverTime=[&](double seconds){
+            const auto b=meritBounds();const auto plot=band("merit_band");
+            send(QEvent::MouseMove,QPointF(plot.left()+(seconds*1000.-b[0].toDouble())*plot.width()/(b[1].toDouble()-b[0].toDouble()),plot.center().y()),Qt::NoButton,Qt::NoButton);
+            return chart->property("pgn_network_chart_hover").toJsonObject();
+        };
+        require(geometry()["merit_source"].toString()=="samples"&&geometry()["merit_values_in_view"].toInt()==133,
+                "Without an archive the difficulty band must show the Core's samples");
+        require(geometry()["upper_axis"].toString().contains("difficulty")&&geometry()["lower_axis"].toString().contains("hashrate")
+                &&band("merit_band").bottom()<band("rate_band").top()&&band("merit_band").left()==band("rate_band").left()
+                &&band("merit_band").width()==band("rate_band").width(),"The two bands must be stacked on one time axis");
+        require(geometry()["axis_font_px"].toInt()>=12,"Chart text must be at least 12 px");
+        for(auto* label:full->findChildren<QLabel*>()){label->ensurePolished();require(QFontInfo(label->font()).pixelSize()>=12,"Chart caption must be at least 12 px");}
+        for(auto* button:full->findChildren<QPushButton*>()){button->ensurePolished();require(QFontInfo(button->font()).pixelSize()>=12,"Chart buttons must be at least 12 px");}
+
+        // 9 000 blocks, 28 s apart, starting two days before the Core's samples and ending on the last one.
+        const qint64 firstSample=1793516400,origin=firstSample-172800;
+        const int spike=7000,missing=7500;
+        auto series=std::make_shared<pgn::wallet::DifficultySeries>();
+        series->genesis=QString(64,'a');series->tipHash=QString(64,'b');series->complete=true;
+        series->points.resize(9001);
+        for(int height=0;height<=9000;++height){
+            auto& point=series->points[std::size_t(height)];
+            point.medianTime=origin+qint64(height)*28;point.time=point.medianTime+90;
+            if(height==missing)continue;
+            point.meritQ16=height==spike?31*65536+12345:28*65536+(height/300)*97;
+            point.value=double(point.meritQ16)/65536.;
+        }
+        node.setBlockDifficulty(series);
+        auto shown=geometry();
+        // Blocks 6172..9000 fall in the sampled period; one of them has no difficulty.
+        require(shown["merit_source"].toString()=="blocks"&&shown["blocks"].toInt()==9000&&shown["merit_values_in_view"].toInt()==2828,
+                "Every block of the visible period must be counted in the difficulty band");
+        require(meritBounds()[3].toDouble()>=double(31*65536+12345)/65536.&&meritBounds()[2].toDouble()<=28.2,
+                "A one-block difficulty spike was reduced away");
+        {
+            const auto image=frame();const auto plot=band("merit_band");const auto b=meritBounds();
+            const double spikeMs=double(origin+qint64(spike)*28)*1000.;
+            const int column=int((spikeMs-b[0].toDouble())*double(int(plot.width()))/(b[1].toDouble()-b[0].toDouble()));
+            const double middle=plot.bottom()-(29.6-b[2].toDouble())*plot.height()/(b[3].toDouble()-b[2].toDouble());
+            const auto origin2=chart->mapTo(full.get(),QPoint());
+            const auto pixel=image.pixelColor(origin2+QPoint(int(plot.left())+column,int(middle)));
+            require(pixel.red()>190&&pixel.green()>140&&pixel.blue()<170,"The spike's own pixel column does not reach its height");
+        }
+        auto exact=hoverTime(double(origin+qint64(spike)*28));
+        require(exact["block_height"].toInt()==spike&&exact["block_merit_target_q16"].toInt()==31*65536+12345
+                &&exact["block_difficulty"].toString()=="31.188370"&&exact["block_time"].toInteger()==origin+qint64(spike)*28+90
+                &&exact.contains("sample_index"),"The pointer must read the exact block and the nearest measured sample");
+        auto spoken=chart->property("pgn_network_chart_hover_text").toString();
+        require(spoken.contains("Block 7000")&&spoken.contains("Exact target: 2043961 / 65536")&&spoken.contains("In this pixel")
+                &&spoken.contains("Measured:"),"The bubble must name the block, its exact target and what shares its pixel");
+        const auto beside=hoverTime(double(origin+qint64(missing)*28));
+        require((beside["block_height"].toInt()==missing-1||beside["block_height"].toInt()==missing+1)&&beside["block_difficulty"].toString()!="0",
+                "A block without a difficulty must never be read as zero");
+        if(argc>1){hoverTime(double(origin+qint64(spike)*28));require(frame().save(QString::fromLocal8Bit(argv[1])+"/network-bands-1100.png"),"Band render receipt failed");}
+
+        // Zoom until blocks stand apart: each is then its own dot and shares its pixel with no other.
+        const auto unzoomed=meritBounds();
+        require(geometry().contains("overview")&&!full->findChild<QPushButton*>("pgn-wallet-network-chart-reset")->isEnabled(),"Overview strip or idle reset state missing");
+        for(int turn=0;turn<12&&geometry()["merit_values_in_view"].toInt()>40;++turn){
+            const auto b=meritBounds();const auto plot=band("merit_band");
+            const QPointF at(plot.left()+(double(origin+qint64(spike)*28)*1000.-b[0].toDouble())*plot.width()/(b[1].toDouble()-b[0].toDouble()),plot.center().y());
+            QWheelEvent wheel(at,chart->mapToGlobal(at.toPoint()),{},QPoint(0,360),Qt::NoButton,Qt::NoModifier,Qt::ScrollUpdate,false);
+            QCoreApplication::sendEvent(chart,&wheel);
+        }
+        require(geometry()["merit_values_in_view"].toInt()<=40&&geometry()["merit_values_in_view"].toInt()>=2,"Zoom did not reach single blocks");
+        exact=hoverTime(double(origin+qint64(spike)*28));
+        require(exact["block_height"].toInt()==spike&&!chart->property("pgn_network_chart_hover_text").toString().contains("In this pixel"),
+                "A zoomed block must stand alone in its pixel");
+        require(full->findChild<QPushButton*>("pgn-wallet-network-chart-reset")->isEnabled(),"Reset must wake up once zoomed");
+        if(argc>1)require(frame().save(QString::fromLocal8Bit(argv[1])+"/network-bands-zoom.png"),"Zoom render receipt failed");
+        // Dragging the framed part of the overview strip moves the view; nothing is requested.
+        const auto strip=band("overview");
+        send(QEvent::MouseButtonPress,QPointF(strip.left()+1,strip.center().y()),Qt::LeftButton,Qt::LeftButton);
+        send(QEvent::MouseButtonRelease,QPointF(strip.left()+1,strip.center().y()),Qt::LeftButton,Qt::NoButton);
+        require(meritBounds()[0].toDouble()==unzoomed[0].toDouble()&&meritBounds()[1].toDouble()<unzoomed[1].toDouble()&&reads.empty(),
+                "The overview strip did not move the view to the start of the period");
+        send(QEvent::MouseButtonDblClick,band("merit_band").center(),Qt::LeftButton,Qt::LeftButton);
+        require(meritBounds()==unzoomed,"Double-click did not restore the whole period");
+
+        // All: the chain from its first block. Difficulty is there; the node has no older search rate.
+        all->click();
+        require(all->isChecked()&&!full->findChild<QPushButton*>("pgn-network-metrics-span-604800")->isChecked()&&reads.empty(),
+                "All must reuse the seven-day snapshot and stand as its own choice");
+        require(meritBounds()[0].toDouble()==double(origin+28)*1000.&&geometry()["merit_values_in_view"].toInt()==8999,
+                "All must start at the first block and count every block");
+        require(chart->property("pgn_rate_plot_bounds").toList()[0]==meritBounds()[0],"Both bands must keep one time axis");
+        if(argc>1)require(frame().save(QString::fromLocal8Bit(argv[1])+"/network-bands-all.png"),"All render receipt failed");
+        hour->click();
+        require(reads.size()==1&&reads.front().first==3600&&hour->isChecked()&&!all->isChecked(),"1 h did not ask the node for one hour");
+        reads.front().second(dailySnapshot,{});reads.pop_front();app.processEvents();
+        require(meritBounds()[0].toDouble()==double(firstSample)*1000.,"Leaving All must return to the sampled period");
+    }
     delete home;delete history;hub.refresh();answer(snapshot); // Closing subscribers cannot leave dangling callbacks.
     // Mining consumes the shared snapshot through an ordinary QWidget,
     // unlike the graph subclass. Test that exact subscription boundary.
@@ -306,5 +460,5 @@ int main(int argc,char** argv){
     const QJsonObject verifiedNewSnapshot{{"genesis",genesis},{"height",12},{"bestblockhash",QString(64,'e')}};
     runBranchRead(verifiedNewSnapshot);
     require(deliveries==3&&delivered==verifiedNewSnapshot,"Verified metrics at a different height must flow during catch-up");
-    std::cout<<"PASS wallet network chart and graph hub: shared frame, three dual-axis wallet renders, exact tooltip, pointer-anchored zoom, live pan, smoothing and raw mode, readable value/time axes, exact-sample crosshair/leave/change,256point history,single/empty source, retained error frame, stale response, exclusive selection, destroyed subscriber\n";
+    std::cout<<"PASS wallet network chart and graph hub: shared frame, three two-band wallet renders, exact painted bubble, every block of the header archive with a one-block spike kept, single blocks when zoomed, overview strip, 1 h / All periods, pointer-anchored zoom, live pan, smoothing and raw mode, readable value/time axes, exact-sample crosshair/leave/change,256point history,single/empty source, retained error frame, stale response, exclusive selection, destroyed subscriber\n";
 }

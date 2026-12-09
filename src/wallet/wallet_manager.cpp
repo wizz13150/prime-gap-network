@@ -20,9 +20,17 @@ QString WalletManager::walletDirectory()const{
  if(!walletDirectoryOverride_.isEmpty())return QDir::cleanPath(walletDirectoryOverride_);
  return QDir(dataDirectory_).filePath(chain_=="test"?"testnet/wallets":"wallets");
 }
+QString WalletManager::networkDirectory()const{
+ return chain_=="test"?QDir(dataDirectory_).filePath("testnet"):dataDirectory_;
+}
 bool WalletManager::isLoaded(const QString& name)const{for(const auto& row:wallets_)if(row.toObject().value("name")==name&&row.toObject().value("loaded").toBool())return true;return false;}
-void WalletManager::changed(const QString& message){message_=message;if(onChanged)onChanged();}
-void WalletManager::invalidate(){++epoch_;++displayGeneration_;ready_=busy_=selecting_=displayOperation_=false;restore_.reset();wallets_={};changed("Connect the verified PGN Core to manage wallets.");}
+void WalletManager::changed(const QString& message){
+ message_=message;if(onChanged)onChanged();
+ // A list asked for while Core was answering something else is read now:
+ // a wallet loaded in the meantime must not stay shown as "Not loaded".
+ if(refreshWanted_&&ready_&&!busy()&&!restore_){refreshWanted_=false;refresh();}
+}
+void WalletManager::invalidate(){++epoch_;++displayGeneration_;ready_=busy_=selecting_=displayOperation_=refreshWanted_=false;restore_.reset();wallets_={};changed("Connect the verified PGN Core to manage wallets.");}
 void WalletManager::activate(const QString& genesis,const QString& chain,const QString& directory,const QString& service,const QString& state){
  ++epoch_;++displayGeneration_;genesis_=genesis;chain_=chain;dataDirectory_=QDir::cleanPath(directory);service_=display_=service;stateFile_=state;ready_=true;busy_=selecting_=displayOperation_=false;restore_.reset();
  refresh();
@@ -33,6 +41,7 @@ bool WalletManager::begin(){
  busy_=true;changed("Waiting for PGN Core…");return true;
 }
 void WalletManager::refresh(){
+ if(ready_&&busy()){refreshWanted_=true;return;}
  if(!begin())return;const auto token=epoch_;const QPointer<WalletManager> weak(this);
  transport_("listwallets",{}, {},[weak,token](QJsonValue loaded,QString error){
   if(!weak||weak->epoch_!=token)return;

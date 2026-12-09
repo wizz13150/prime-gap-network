@@ -33,6 +33,9 @@ public:
  QString serviceWallet()const{return service_;}
  QString dataDirectory()const{return dataDirectory_;}
  QString walletDirectory()const;
+ // The folder holding blocks and chainstate for this network. It is not the
+ // parent of the wallet folder once a profile keeps its wallets elsewhere.
+ QString networkDirectory()const;
  // Task 82: a profile with its own wallet folder (Core -walletdir).
  void setWalletDirectory(const QString& directory){walletDirectoryOverride_=directory;}
  QString network()const{return chain_;}
@@ -51,6 +54,6 @@ private:
  bool begin();
  QString persistDisplay(const QString& name);
  WalletTransport transport_;QString genesis_,chain_,dataDirectory_,service_,display_,stateFile_,message_,walletDirectoryOverride_;
- QJsonArray wallets_;bool ready_{},busy_{},selecting_{},displayOperation_{};quint64 epoch_{},displayGeneration_{};std::optional<QString> restore_;
+ QJsonArray wallets_;bool ready_{},busy_{},selecting_{},displayOperation_{},refreshWanted_{};quint64 epoch_{},displayGeneration_{};std::optional<QString> restore_;
 };
 }

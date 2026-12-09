@@ -1,4 +1,7 @@
 #include "wallet/difficulty_history.h"
+#include "wallet/difficulty_history_feed.h"
+#include <QStringList>
+#include <vector>
 #include <QCoreApplication>
 #include <QTemporaryDir>
 #include <QFileInfo>
@@ -36,5 +39,67 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir tem
  DifficultyHistoryStore reopened(file);REQUIRE(reopened.summary(genesis).tipHash==forkAnchor.tipHash);REQUIRE(reopened.find(genesis,hash(length-1))->ancestryComplete);
  const auto unknownGenesis=hash(-1);auto unknownHeader=header(0,QJsonValue());unknownHeader.insert("hash",unknownGenesis);REQUIRE(store.record(owner,unknownGenesis,unknownGenesis,unknownHeader,utc).isEmpty());
  ChainObservation unknown{owner,unknownGenesis,0,utc,false,unknownGenesis};REQUIRE(store.activate(unknown,unknownGenesis).isEmpty());const auto absence=store.summary(unknownGenesis);REQUIRE(absence.available&&absence.points==0&&absence.missing==1&&!absence.minimum&&!absence.maximum);
- std::cout<<"PASS 5002 reverse headers, exact zero/unknown, persistence, hash/parent linkage, immutable conflicts and fork retention; finite fixture only, no live Core/network claim\n";
+ // PGN headers: the merit target is the difficulty. A null target is an absent value; the foreign "difficulty" field is never used in its place.
+ {
+  QTemporaryDir other;REQUIRE(other.isValid());DifficultyHistoryStore pgn(other.path()+"/pgn.sqlite");const auto chain=hash(1000);
+  const auto block=[&](qint64 n,const QJsonValue& merit){
+   QJsonObject result{{"hash",n?hash(1000+n):chain},{"height",n},{"difficulty",123.5},{"merit_target_q16",merit},{"time",1793550000+n*60},{"mediantime",1793549700+n*60}};
+   if(n)result.insert("previousblockhash",n==1?chain:hash(1000+n-1));return result;
+  };
+  std::vector<DifficultyHistoryStore::Observation> batch{{block(0,QJsonValue()),utc}};
+  for(int n=1;n<=300;++n)batch.push_back({block(n,28*65536+n),utc});
+  phase.restart();REQUIRE(pgn.recordMany(owner,chain,batch).isEmpty());std::cout<<"batch_301_headers_ms="<<phase.elapsed()<<std::endl;
+  // One transaction: a header that cannot be linked takes the whole batch back with it.
+  auto orphan=block(302,28*65536);orphan.insert("previousblockhash",chain);
+  REQUIRE(!pgn.recordMany(owner,chain,{{block(301,28*65536),utc},{orphan,utc}}).isEmpty());REQUIRE(!pgn.find(chain,hash(1301)));
+  REQUIRE(!pgn.recordMany(owner,chain,{{block(301,0),utc}}).isEmpty());REQUIRE(!pgn.find(chain,hash(1301)));
+  ChainObservation tip{owner,chain,300,utc,false,hash(1300)};REQUIRE(pgn.activate(tip,tip.tipHash).isEmpty());
+  const auto pgnSummary=pgn.summary(chain);
+  REQUIRE(pgnSummary.points==300&&pgnSummary.missing==1&&pgnSummary.minimum==28.+1./65536.&&pgnSummary.maximum==28.+300./65536.);
+  const auto series=readDifficultySeries(pgn.file(),pgnSummary);
+  REQUIRE(series.complete&&series.points.size()==301&&series.rowsRead==301&&!series.points[0].present()&&series.points[0].time==1793550000);
+  REQUIRE(series.points[300].meritQ16==28*65536+300&&series.points[300].value==double(28*65536+300)/65536.&&series.points[300].time==1793550000+300*60&&series.points[300].medianTime==1793549700+300*60);
+  // A new tip only reads the new blocks.
+  REQUIRE(pgn.record(owner,chain,hash(1301),block(301,29*65536),utc.addSecs(1)).isEmpty());
+  tip.height=301;tip.tipHash=hash(1301);tip.observedUtc=utc.addSecs(1);REQUIRE(pgn.activate(tip,tip.tipHash).isEmpty());
+  const auto longer=readDifficultySeries(pgn.file(),pgn.summary(chain),{},&series);
+  REQUIRE(longer.complete&&longer.incremental&&longer.rowsRead==1&&longer.points.size()==302&&longer.points[301].value==29.&&longer.points[150].meritQ16==series.points[150].meritQ16);
+ }
+ // The feed reads every header of a node once, then only what is new, and follows a branch change.
+ {
+  QTemporaryDir other;REQUIRE(other.isValid());DifficultyHistoryStore archive(other.path()+"/feed.sqlite");const auto chain=hash(5000);
+  std::vector<QJsonObject> node;
+  const auto grow=[&](int upTo,int branch){
+   while(int(node.size())<=upTo){
+    const int n=int(node.size());QJsonObject block{{"hash",n?hash(5000+n+branch):chain},{"height",n},{"merit_target_q16",29*65536+n},{"time",1793550000+n*60}};
+    if(n)block.insert("previousblockhash",node.back().value("hash"));node.push_back(block);
+   }
+  };
+  const auto tipOf=[&](int seconds){return ChainObservation{owner,chain,qint64(node.size())-1,utc.addSecs(seconds),false,node.back().value("hash").toString()};};
+  int headerReads=0;
+  DifficultyHistoryFeed feed(&archive,{
+   [&](int height,auto done){if(height<0||height>=int(node.size()))done({},"No block at this height");else done(node[std::size_t(height)].value("hash").toString(),{});},
+   [&](const ChainObservation&,const QString& wanted,auto done){
+    ++headerReads;
+    for(const auto& block:node)if(block.value("hash")==wanted){done(block,{},utc);return;}
+    done({},"Unknown block",{});
+   }});
+  std::vector<DifficultySummary> published;QStringList errors;
+  feed.onPublished=[&](const DifficultySummary& value){published.push_back(value);};feed.onError=[&](const QString& error){errors.append(error);};
+  grow(300,0);feed.observe(tipOf(0));
+  REQUIRE(errors.isEmpty()&&published.size()==1&&published[0].height==300&&published[0].points==301&&headerReads==301&&!feed.busy());
+  feed.observe(tipOf(0));REQUIRE(headerReads==301&&published.size()==1);
+  grow(302,0);feed.observe(tipOf(1));
+  REQUIRE(errors.isEmpty()&&published.size()==2&&published[1].height==302&&headerReads==303);
+  node.resize(301);grow(303,7);feed.observe(tipOf(2));
+  REQUIRE(errors.isEmpty()&&published.size()==3&&published[2].height==303&&published[2].tipHash==node.back().value("hash").toString()&&headerReads==306);
+  // A second session on the same archive publishes what is stored without reading the node again.
+  DifficultyHistoryFeed second(&archive,{[&](int,auto done){done({},"must not be read");},[&](const ChainObservation&,const QString&,auto done){++headerReads;done({},"must not be read",{});}});
+  int republished=0;second.onPublished=[&](const DifficultySummary& value){republished+=value.height==303;};second.observe(tipOf(2));
+  REQUIRE(republished==1&&headerReads==306);
+  // A read that fails publishes nothing and keeps the last complete history.
+  grow(304,7);auto ahead=tipOf(3);ahead.height=305;ahead.tipHash=hash(9999);feed.observe(ahead);
+  REQUIRE(errors.size()==1&&published.size()==3&&archive.summary(chain).height==303&&!feed.busy());
+ }
+ std::cout<<"PASS merit-target headers, one-transaction batches, in-memory series, header feed (first read, new blocks, branch change, failed read); 5002 reverse headers, exact zero/unknown, persistence, hash/parent linkage, immutable conflicts and fork retention; finite fixture only, no live Core/network claim\n";
 }

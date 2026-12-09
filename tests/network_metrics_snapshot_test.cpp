@@ -27,6 +27,10 @@ int main(int argc,char** argv){
     bad=valid;points=bad.value("points").toArray();points[1]=points[0];bad.insert("points",points);require(!validateNetworkMetrics(bad,genesis).isEmpty());
     bad=valid;points=bad.value("points").toArray();point=points.last().toObject();point.insert("hash",QString(64,'f'));points[2]=point;bad.insert("points",points);require(!validateNetworkMetrics(bad,genesis).isEmpty());
     bad=valid;points={};for(int i=0;i<257;++i)points.append(valid.value("points").toArray()[0]);bad.insert("points",points);require(!validateNetworkMetrics(bad,genesis).isEmpty());
+    // Seven days: the window equals the step, so no reported work falls between two samples.
+    static_assert(networkMetricsWindowSeconds(604800)==2372&&(604800+254)/255==2372);
+    static_assert(networkMetricsWindowSeconds(86400)==600&&networkMetricsWindowSeconds(3600)==600);
+    static_assert(networkMetricsWindowSeconds(604800)<=86400&&NetworkMetricsPoints==256);
     require(metricLessEqual("99999999999999999999999999999999","100000000000000000000000000000000"));
     require(!metricLessEqual("100000000000000000000000000000001","100000000000000000000000000000000"));
     std::cout<<"PASS network metrics: pinned chain, explicit units, exact decimal volume bounds, ordered samples, tip binding and bounded payload\n";

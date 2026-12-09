@@ -5,21 +5,35 @@
 #include <QTimer>
 #include <QElapsedTimer>
 #include <QWidget>
+#include "wallet/difficulty_history.h"
+#include <memory>
+#include <optional>
+#include <utility>
 #include <functional>
 #include <vector>
 namespace pgn::wallet {class CoreRuntime;}
+template <class T> class QFutureWatcher;
 namespace pgn::ui {
 // Keep one bounded, verified in-memory snapshot for the wallet chart.
 class NetworkMetricsHub final:public QObject {
 public:
     using Reader=std::function<void(int,std::function<void(QJsonObject,QString)>)>;
     explicit NetworkMetricsHub(Reader,QObject* parent=nullptr);
+    ~NetworkMetricsHub() override;
     void subscribe(QWidget*,std::function<void(const QJsonObject&,const QString&)>);
     void refresh();
     void observeTip(const QString& genesis,const QString& hash,qint64 height);
     void observeGatewaySearch(const QString& hash,const QJsonObject& sample);
     void setSpan(int);
     int span()const{return span_;}
+    // The shortest period this source can answer: 86400 by default, 3600 for a local node.
+    void setFinestSpan(int seconds);
+    int finestSpan()const{return finestSpan_;}
+    // Difficulty of every block, read from the node's header archive when one exists.
+    // Views draw it in place of the sampled difficulty; without it nothing changes.
+    void observeDifficultyArchive(const QString& file,const pgn::wallet::DifficultySummary&);
+    void setBlockDifficulty(std::shared_ptr<const pgn::wallet::DifficultySeries>);
+    std::shared_ptr<const pgn::wallet::DifficultySeries> blockDifficulty()const{return blockDifficulty_;}
 private:
     bool eventFilter(QObject*,QEvent*) override;
     void notifySubscribers();
@@ -32,7 +46,10 @@ private:
     QString genesis_,tipHash_;
     qint64 tipHeight_{-1};
     quint64 branchGeneration_{};
-    int span_{604800};bool busy_{},pending_{};
+    int span_{604800},finestSpan_{86400};bool busy_{},pending_{};
+    std::shared_ptr<const pgn::wallet::DifficultySeries> blockDifficulty_;
+    QFutureWatcher<pgn::wallet::DifficultySeries>* archiveReader_{};
+    std::optional<std::pair<QString,pgn::wallet::DifficultySummary>> archivePending_;
 };
 QWidget* createNetworkMetricsView(NetworkMetricsHub*);
 }
