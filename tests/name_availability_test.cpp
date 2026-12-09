@@ -252,8 +252,12 @@ void beforeSending(const QString& folder)
          "without a check nothing is sent, and the agreement waits for the next try");
 
     asked = 0;
-    need(run("taken", NameAvailability::Taken, asked, taken, detail, own) == 0 && asked == 1 && taken == "Wizz_31" &&
-         detail == social::publicNameTakenReason, "a name shown by another miner is not sent");
+    detail.clear();
+    need(run("taken", NameAvailability::Taken, asked, taken, detail, own) == 0, "a name shown by another miner is not sent");
+    need(asked == 1, "it was checked once");
+    need(taken == "Wizz_31", "the refusal names the name");
+    if (detail != social::publicNameTakenReason) std::cerr << "detail: " << detail.toStdString() << std::endl;
+    need(detail == social::publicNameTakenReason, "and the reason is said in words");
     {
         const QSettings settings(file, QSettings::IniFormat);
         need(confirmed().isEmpty() && ui::publicNameTaken(settings) && ui::publicNameOnlySaved(settings) &&
