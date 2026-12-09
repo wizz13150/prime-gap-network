@@ -114,7 +114,9 @@ def open_audit_route(gateway, action, payload):
     if action == "work":
         result = service.miner_work(actor, payload["reports"])
         payments = getattr(gateway, "audit_payments", None)
-        challenge = payments.challenge_for(actor, head["head_hash"]) if payments is not None else None
+        # Only this node's own miner (same operator) is asked: never a Light Miner served through a door.
+        challenge = (payments.challenge_for(actor, head["head_hash"])
+                     if payments is not None and actor == service.me else None)
         if challenge is not None:
             result["payment"] = dict(challenge=challenge)  # the miner signs it, then posts its vote
     elif action == "open":

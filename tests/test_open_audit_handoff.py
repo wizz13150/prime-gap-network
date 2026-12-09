@@ -290,6 +290,15 @@ class OpenAuditHandoffTest(unittest.TestCase):
         payments.challenge = "PGN/OTHER:" + "ab" * 32
         miner.open_audit_round(self.core.head)
         self.assertEqual(payments.votes, {})
+        # A Light Miner served through this node's door is never asked to vote.
+        payments.challenge = CHALLENGE_TAG + ":" + "ab" * 32
+        stranger = LightWorkClient(f"https://127.0.0.1:{server.server_port}", CHAIN, PIN, owned_work=True)
+        served = CompactAuditHandoff(FakeCycle(stranger, self.core, AUDITOR, Path(self.folder) / "served"),
+                                     base.run_jobs, base.verify, lambda text: None)
+        served._active = lambda: iter(())
+        with mock.patch.object(service, "_require_served", return_value=True):
+            served.open_audit_round(self.core.head)
+        self.assertEqual(payments.votes, {})
 
     def test_an_opened_gold_is_shown_again_until_settled(self):
         # Reviewer, 9 Dec 2026: with 8 reports still to open in front, an opened Gold was never shown again,

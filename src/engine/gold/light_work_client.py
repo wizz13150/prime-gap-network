@@ -1149,7 +1149,9 @@ class LightWorkClient:
         """POST /v1/audit-payment-votes to the full node of this miner: this miner's own approval of the audit
         payment its node computed at that head (issuer-free chains, where the plan's actors are the miners)."""
         _id(head_hash)
-        endpoint = self._owned_work or self._preferred
+        endpoint = self._owned_work
+        if endpoint is None:
+            raise WorkConnectionError("Audit payment votes go to this miner's own node only")
         result = self._exchange_at(endpoint, "POST", "/v1/audit-payment-votes", "PGN_AUDIT_PAYMENT_VOTES_V1",
                                    dict(head_hash=head_hash, votes=votes))
         if result.get("head_hash") != head_hash:
