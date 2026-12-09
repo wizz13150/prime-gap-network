@@ -8,6 +8,7 @@
 #include "science/lag_nulls_json.h"
 #include "science/span_nulls_json.h"
 #include "science/gap_lengths_json.h"
+#include "science/jumping_champions_json.h"
 #include "science/delay_nulls_json.h"
 #include "science/own_reports.h"
 #include "ui/number_lens_bridge.h"
@@ -72,7 +73,8 @@ protected:
         else if (event == "corpus-delete") deleteCorpus();
         else if (event == "corpus-folder" && corpusAvailable()) QDesktopServices::openUrl(QUrl::fromLocalFile(sources_.corpusFolder));
         else if (event == "refresh-extremes") refreshExtremes(message.value("force").toBool());
-        else if (event == "refresh-own") readOwnExtremes();  // Start here: only the reports of this computer
+        else if (event == "refresh-own") readOwnExtremes();
+        else if (event == "champions") analyseChampions(message.value("ln_x").toDouble(std::nan("")));  // Start here: only the reports of this computer
     }
 
     // Extremes per ticket: read both sources, analyse each on a worker thread.
@@ -116,6 +118,29 @@ protected:
         });
         watcher->setFuture(QtConcurrent::run(std::move(job)));
     }
+    // Jumping champions: one exact sieve to 10^8 (about half a second), computed once off the interface thread and
+    // kept; each request only adds the height of the tickets the page shows.
+    void analyseChampions(double lnX) {
+        championsHeight_ = lnX;
+        if (!champions_.isEmpty()) {
+            present(science::championsWithHeight(champions_, lnX));
+            return;
+        }
+        if (championsBusy_) return;
+        championsBusy_ = true;
+        auto* watcher = new QFutureWatcher<QJsonObject>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+            champions_ = watcher->result();
+            championsBusy_ = false;
+            watcher->deleteLater();
+            present(science::championsWithHeight(champions_, championsHeight_));
+        });
+        watcher->setFuture(QtConcurrent::run([] { return science::championsPacket(); }));
+    }
+    QJsonObject champions_;
+    double championsHeight_ = 0;
+    bool championsBusy_ = false;
+
     // Distribution matrix: the page sends the table it draws.
     void analyseTableNulls(const QJsonObject& message) {
         auto request = science::tableRequest(message);
