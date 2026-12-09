@@ -68,6 +68,53 @@ inline Series wheel(std::uint64_t startMod, std::uint64_t width)
     return out;
 }
 
+// Larger primes do the same, more weakly: with hundredths of 200, the prime 31 comes back at frequency 45 (200 is 14
+// mod 31, and 100 * 14 / 31 is about 45). Each prime from 17 to 997 multiplies a hundredth's wheel by its own exact
+// share of non-multiples, relative to 1 - 1/q (taking the primes as independent, which is the first order). On a
+// hundredth much longer than q the factor is 1, so on large tickets only the cutting that matters is left.
+inline const std::vector<std::uint32_t>& outerPrimes()
+{
+    static const std::vector<std::uint32_t> primes = [] {
+        std::vector<std::uint32_t> out;
+        for (std::uint32_t n = 17; n < 1000; n += 2) {
+            bool prime = true;
+            for (std::uint32_t d = 3; d * d <= n && prime; d += 2) prime = n % d != 0;
+            if (prime) out.push_back(n);
+        }
+        return out;
+    }();
+    return primes;
+}
+struct WheelStart {
+    std::uint64_t mod = 0;                 // start mod 30030
+    std::vector<std::uint32_t> residues;  // start mod each of outerPrimes()
+};
+inline WheelStart wheelStart(std::uint64_t start)
+{
+    WheelStart w{start % WheelModulus, {}};
+    for (const std::uint32_t q : outerPrimes()) w.residues.push_back(std::uint32_t(start % q));
+    return w;
+}
+inline Series sieveWheel(const WheelStart& start, std::uint64_t width)
+{
+    Series out = wheel(start.mod, width);
+    if (start.residues.size() != outerPrimes().size()) return out;
+    const std::uint64_t q0 = width / Segments, r0 = width % Segments;
+    for (std::uint64_t i = 0; i < std::uint64_t(Segments); ++i) {
+        const std::uint64_t lo = q0 * i + r0 * i / Segments, length = q0 * (i + 1) + r0 * (i + 1) / Segments - lo;
+        if (length == 0) continue;
+        double factor = 1;
+        for (std::size_t k = 0; k < start.residues.size(); ++k) {
+            const std::uint64_t q = outerPrimes()[k], at = (start.residues[k] + lo % q) % q;  // first integer, mod q
+            const std::uint64_t first = (q - at) % q;                                       // offset of the first multiple
+            const double multiples = first < length ? double((length - 1 - first) / q + 1) : 0.0;
+            factor *= (1 - multiples / double(length)) / (1 - 1.0 / double(q));
+        }
+        out[std::size_t(i)] *= factor;
+    }
+    return out;
+}
+
 struct Trig {
     std::array<std::array<double, Segments>, Frequencies + 1> c{}, s{};
     Trig()
@@ -164,6 +211,94 @@ inline Series rankRemapped(const Series& x, extremes::Rng& rng)
     Series sorted = x, out(x.size(), 0.0);
     std::sort(sorted.begin(), sorted.end());
     for (std::size_t i = 0; i < order.size(); ++i) out[order[i]] = sorted[i];
+    return out;
+}
+
+// When the gap threshold g is known (the sieve), the wheel counts more than room for a prime: a gap of g or more also
+// needs the g - 1 integers after p composite, and how many of them the wheel leaves possible depends on p mod 30030
+// (the composite interior of Residue maps). Each class r coprime to 30030 weighs (1 - c / ln x)^k, k the integers of
+// r + 1 .. r + g - 1 coprime to 30030 and c = 30030 / 5760 their chance factor; a hundredth's wheel is the sum of its
+// integers' weights.
+struct InteriorWheel {
+    std::vector<double> prefix;  // over two turns of the wheel
+    double turn = 0;
+    InteriorWheel(int g, double lnX)
+    {
+        const double keep = 1 - double(WheelModulus) / double(WheelPhi) / lnX;
+        std::vector<double> weight(std::size_t(WheelModulus), 0.0);
+        for (std::uint64_t r = 0; r < WheelModulus; ++r) {
+            if (std::gcd(r, WheelModulus) != 1) continue;
+            double w = 1;
+            for (int k = 1; k < g; ++k)
+                if (std::gcd((r + std::uint64_t(k)) % WheelModulus, WheelModulus) == 1) w *= keep;
+            weight[std::size_t(r)] = w;
+        }
+        prefix.assign(std::size_t(2 * WheelModulus + 1), 0.0);
+        for (std::uint64_t i = 0; i < 2 * WheelModulus; ++i) prefix[std::size_t(i + 1)] = prefix[std::size_t(i)] + weight[std::size_t(i % WheelModulus)];
+        turn = prefix[std::size_t(WheelModulus)];
+    }
+    double in(std::uint64_t startMod, std::uint64_t length) const
+    {
+        const std::uint64_t rest = length % WheelModulus;
+        return double(length / WheelModulus) * turn + prefix[std::size_t(startMod + rest)] - prefix[std::size_t(startMod)];
+    }
+    Series hundredths(std::uint64_t startMod, std::uint64_t width) const
+    {
+        Series out(std::size_t(Segments), 0.0);
+        const std::uint64_t q = width / Segments, r = width % Segments;
+        for (std::uint64_t i = 0; i < std::uint64_t(Segments); ++i) {
+            const std::uint64_t lo = q * i + r * i / Segments, hi = q * (i + 1) + r * (i + 1) / Segments;
+            out[std::size_t(i)] = in((startMod + lo % WheelModulus) % WheelModulus, hi - lo);
+        }
+        return out;
+    }
+};
+
+// Real tickets for everyone, from an exact segmented sieve: `tickets` blocks of `width` integers from `start`, each
+// cut as the engine cuts it, a count being the gaps of at least `minGap` whose lower prime falls in the hundredth.
+struct SieveTickets {
+    std::vector<Series> counts, wheels;
+};
+inline SieveTickets sieveTickets(std::uint64_t start, int tickets, std::uint64_t width, int minGap)
+{
+    SieveTickets out;
+    const std::uint64_t end = start + std::uint64_t(tickets) * width, last = end + 2000;  // room for the last gap
+    const InteriorWheel interior(minGap, std::log(double(start) + double(end - start) / 2));
+    std::uint64_t root = 1;
+    while (root * root <= last) ++root;
+    std::vector<char> small(std::size_t(root + 1), 1);
+    std::vector<std::uint64_t> primes;
+    for (std::uint64_t i = 2; i <= root; ++i)
+        if (small[std::size_t(i)]) {
+            primes.push_back(i);
+            for (std::uint64_t j = i * i; j <= root; j += i) small[std::size_t(j)] = 0;
+        }
+    std::vector<char> prime(std::size_t(last - start), 1);
+    for (const std::uint64_t q : primes)
+        for (std::uint64_t j = std::max(q * q, (start + q - 1) / q * q); j < last; j += q) prime[std::size_t(j - start)] = 0;
+    for (std::uint64_t i = start; i < std::min<std::uint64_t>(last, 2); ++i) prime[std::size_t(i - start)] = 0;
+    for (int t = 0; t < tickets; ++t) {
+        const std::uint64_t from = start + std::uint64_t(t) * width;
+        Series counts(std::size_t(Segments), 0.0);
+        const std::uint64_t q = width / Segments, r = width % Segments;
+        std::uint64_t p = from;
+        while (p < last && !prime[std::size_t(p - start)]) ++p;
+        while (p < from + width) {
+            std::uint64_t next = p + 1;
+            while (next < last && !prime[std::size_t(next - start)]) ++next;
+            if (next >= last) break;
+            if (int(next - p) >= minGap) {
+                const std::uint64_t at = p - from;
+                std::uint64_t i = std::min<std::uint64_t>(at / std::max<std::uint64_t>(q, 1), Segments - 1);
+                while (i > 0 && q * i + r * i / Segments > at) --i;  // bound i = floor(width * i / 100)
+                while (i + 1 < std::uint64_t(Segments) && q * (i + 1) + r * (i + 1) / Segments <= at) ++i;
+                counts[std::size_t(i)] += 1;
+            }
+            p = next;
+        }
+        out.counts.push_back(std::move(counts));
+        out.wheels.push_back(interior.hundredths(from % WheelModulus, width));
+    }
     return out;
 }
 
@@ -427,7 +562,7 @@ inline Result analyse(std::vector<Series> input, int worlds = 199, int spectrumW
         verdicts[i]->adjustedSigmas = looks[i].adjustedSigmas;
         verdicts[i]->adjustedZone = nulls::zoneName(looks[i].zone);
     }
-    r.determinismPhase.adjustedSigmas = r.determinismPhase.c.sigmas;
+    r.determinismPhase.adjustedSigmas = std::abs(r.determinismPhase.c.sigmas);  // one look, signed by the packet
     r.determinismPhase.adjustedZone = nulls::zoneName(nulls::zone(r.determinismPhase.c.sigmas));
     return r;
 }

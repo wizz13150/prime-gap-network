@@ -221,8 +221,11 @@ inline ExtremeInput ownExtremeInput(const OwnReportScan& scan)
             input.positional.push_back(std::move(row));
             std::vector<double> wheel;
             if (decimal(report.start) && decimal(report.positions) && report.positions.size() <= 19) {
-                const auto startMod = cpp_int(report.start.toStdString()) % 30030;
-                wheel = rhythms::wheel(startMod.convert_to<std::uint64_t>(), report.positions.toULongLong());
+                const cpp_int start(report.start.toStdString());
+                rhythms::WheelStart at;
+                at.mod = cpp_int(start % rhythms::WheelModulus).convert_to<std::uint64_t>();
+                for (const std::uint32_t q : rhythms::outerPrimes()) at.residues.push_back(cpp_int(start % q).convert_to<std::uint32_t>());
+                wheel = rhythms::sieveWheel(at, report.positions.toULongLong());
             }
             input.positionalWheel.push_back(std::move(wheel));
         }

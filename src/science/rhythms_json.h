@@ -17,7 +17,7 @@ inline QJsonObject rhythmsFor(const QString& source, const ExtremeInput& input, 
 {
     QJsonObject packet{{"channel", "rhythms"}, {"source", source}, {"counts", input.counts}};
     if (source == "own") packet.insert("label", OwnReportLabel);
-    if (source != "own") {
+    if (source != "own" && source != "sieve") {
         packet.insert("status", "unavailable");
         packet.insert("error", "The chain publishes one fingerprint per report, not its 100 counts: only your own reports have them.");
         return packet;
@@ -89,6 +89,24 @@ inline QJsonObject rhythmsFor(const QString& source, const ExtremeInput& input, 
     packet.insert("spectrum_worlds", spectrumWorlds);
     packet.insert("seed", QString::number(seed));
     packet.insert("model", "The same counts shuffled within each ticket; for the recurrence also the same spectrum with random phases");
+    return packet;
+}
+
+// The exact sieve, the same for everyone: 256 tickets of 20 000 integers from 100 000 000 (hundredths of 200, like a
+// small ticket), counting gaps of at least 28 (about 1.5 ln x, a few per hundredth).
+inline constexpr std::uint64_t SieveStart = 100000000, SieveWidth = 20000;
+inline constexpr int SieveTicketCount = 256, SieveMinGap = 28;
+inline QJsonObject rhythmsSievePacket(int worlds = 199, int spectrumWorlds = 1000)
+{
+    auto tickets = rhythms::sieveTickets(SieveStart, SieveTicketCount, SieveWidth, SieveMinGap);
+    ExtremeInput input;
+    input.positional = std::move(tickets.counts);
+    input.positionalWheel = std::move(tickets.wheels);
+    input.counts = QJsonObject{{"tickets", SieveTicketCount}, {"ticket_width", QString::number(SieveWidth)},
+                               {"start", QString::number(SieveStart)}, {"min_gap", SieveMinGap}};
+    auto packet = rhythmsFor("sieve", input, worlds, spectrumWorlds);
+    packet.insert("label", QStringLiteral("Exact sieve: %1 tickets of %2 integers from 100,000,000; gaps of %3 or more")
+                               .arg(SieveTicketCount).arg(QStringLiteral("20,000")).arg(SieveMinGap));
     return packet;
 }
 

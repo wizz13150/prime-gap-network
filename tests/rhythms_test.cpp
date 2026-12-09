@@ -67,7 +67,7 @@ std::vector<rh::Series> realTickets(int tickets)
 std::vector<rh::Series> realWheels(int tickets)
 {
     std::vector<rh::Series> out;
-    for (int t = 0; t < tickets; ++t) out.push_back(rh::wheel(std::uint64_t(1000000 + t * 20000) % rh::WheelModulus, 20000));
+    for (int t = 0; t < tickets; ++t) out.push_back(rh::sieveWheel(rh::wheelStart(std::uint64_t(1000000 + t * 20000)), 20000));
     return out;
 }
 }  // namespace
@@ -119,6 +119,45 @@ int main(int argc, char** argv)
     rh::Series even(rh::Segments, 0.0);
     for (int i = 0; i < rh::Segments; ++i) even[std::size_t(i)] = rh::admissible((std::uint64_t(i) * 30030) % rh::WheelModulus, 30030);
     need(rh::variance(even) == 0, "hundredths of 30030: no wheel rhythm");
+    // The outer primes: on one hundredth, the factor against counting each prime's multiples by hand.
+    {
+        need(rh::outerPrimes().front() == 17 && rh::outerPrimes().back() == 997 && rh::outerPrimes().size() == 162, "primes 17 to 997");
+        const std::uint64_t start = 100000000, a = start + 200 * 7;
+        double byHand = 1;
+        for (const std::uint32_t q : rh::outerPrimes()) {
+            int multiples = 0;
+            for (std::uint64_t k = a; k < a + 200; ++k) multiples += k % q == 0;
+            byHand *= (1 - multiples / 200.0) / (1 - 1.0 / q);
+        }
+        const double factor = rh::sieveWheel(rh::wheelStart(start), 20000)[7] / rh::wheel(start % rh::WheelModulus, 20000)[7];
+        need(std::abs(factor - byHand) < 1e-12, "outer primes: each factor counted by hand");
+        const auto big = rh::sieveWheel(rh::wheelStart(123456789), 100ull * 30030 * 997 * 1000);
+        const auto plain = rh::wheel(123456789 % rh::WheelModulus, 100ull * 30030 * 997 * 1000);
+        double worst = 0;
+        for (int i = 0; i < rh::Segments; ++i) worst = std::max(worst, std::abs(big[std::size_t(i)] / plain[std::size_t(i)] - 1));
+        need(worst < 1e-6, "on long hundredths the outer primes change nothing");
+    }
+
+    // The library's segmented sieve agrees with the plain sieve of this test, wheel included.
+    const auto lib = rh::sieveTickets(1000000, 120, 20000, 20);
+    need(lib.counts == realTickets(120), "segmented sieve = plain sieve");
+    {
+        const rh::InteriorWheel flat(1, 14.0), room(20, 14.0);
+        need(std::abs(flat.in(5, 30030) - 5760) < 1e-9 && std::abs(flat.in(17, 200) - rh::admissible(17, 200)) < 1e-9,
+             "with no interior, the interior wheel is the plain wheel");
+        // By hand for one class: r = 1 is coprime; count the coprime integers among 2 .. 20.
+        int k = 0;
+        for (std::uint64_t n = 2; n <= 20; ++n) k += std::gcd(n, rh::WheelModulus) == 1;
+        const double keep = 1 - 30030.0 / 5760.0 / 14.0;
+        need(std::abs(room.in(1, 1) - std::pow(keep, k)) < 1e-12, "interior weight of the class 1, by hand");
+        need(lib.wheels.size() == 120 && std::abs(lib.wheels[0][0] - rh::InteriorWheel(20, std::log(1000000.0 + 120 * 20000 / 2.0)).in(1000000 % 30030, 200)) < 1e-9,
+             "the sieve's wheel is the interior wheel");
+    }
+    const auto odd = rh::sieveTickets(1000003, 3, 20017, 20);
+    double oddTotal = 0;
+    for (const auto& s : odd.counts)
+        for (const double v : s) oddTotal += v;
+    need(odd.counts.size() == 3 && oddTotal > 100, "widths that do not divide by 100");
 
     // Edge cases.
     need(rh::analyse({}).error.contains("No report"), "empty");
@@ -192,6 +231,20 @@ int main(int argc, char** argv)
     need(packet.value("wheel").toBool() && packet.value("wheel_power").toArray().size() == rh::Frequencies &&
              packet.value("stats").toObject().contains("spectrum_wheel"), "packet: the wheel");
     need(rhythmsFor("chain", input).value("status") == "unavailable", "the chain publishes no positional counts");
+    const auto sieve = rhythmsSievePacket(49, 200);
+    std::printf("sieve from 1e8: status %s, tickets %d, mean count %.2f, peak %d, wheel peak %d, after the wheel %+.2f sigma\n",
+                qPrintable(sieve.value("status").toString()), sieve.value("tickets").toInt(), sieve.value("mean_count").toDouble(),
+                sieve.value("peak").toInt(), sieve.value("wheel_peak").toInt(),
+                sieve.value("stats").toObject().value("spectrum_wheel").toObject().value("sigmas").toDouble());
+    need(sieve.value("status") == "ready" && sieve.value("source") == "sieve" && sieve.value("tickets") == 256 && sieve.value("wheel").toBool(),
+         "the sieve packet");
+    need(sieve.value("mean_count").toDouble() > 1 && sieve.value("mean_count").toDouble() < 5, "a few gaps of 28 or more per hundredth");
+    need(std::abs(sieve.value("stats").toObject().value("spectrum_wheel").toObject().value("adjusted_sigmas").toDouble()) < 3,
+         "from 1e8 too, once the wheel is taken out, nothing is left");
+    if (argc == 3 && std::string(argv[1]) == "--json") {
+        QFile out(QString::fromLocal8Bit(argv[2]).replace("-packet.json", "-sieve-packet.json"));
+        if (out.open(QIODevice::WriteOnly)) out.write(QJsonDocument(rhythmsSievePacket()).toJson(QJsonDocument::Compact));
+    }
     input.positional.clear();
     need(rhythmsFor("own", input).value("status") == "empty", "packet empty");
 
