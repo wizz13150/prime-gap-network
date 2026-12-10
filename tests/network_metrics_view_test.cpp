@@ -30,8 +30,10 @@ int main(int argc,char** argv){
     require(home->findChild<QPushButton*>("pgn-network-metrics-span-604800")->isChecked()&&
             !home->findChild<QPushButton*>("pgn-network-metrics-span-3600"),
             "Wallet period controls lost the seven-day default or expose one hour");
-    require(!home->findChild<QPushButton*>("pgn-wallet-network-chart-smooth")->isChecked(),
-            "The chart must open on measured values, with smoothing off");
+    // The dashed average is on by default (Alex, 10 Dec 2026); the measured points are drawn either way.
+    require(home->findChild<QPushButton*>("pgn-wallet-network-chart-smooth")->isChecked(),
+            "The chart must open with the dashed average of the hashrate");
+    home->findChild<QPushButton*>("pgn-wallet-network-chart-smooth")->click();  // the checks below start from the measured values alone
     QJsonArray points;for(int i=0;i<3;++i)points.append(QJsonObject{{"time",1793550000+i*300},{"height",i+1},
         {"gold_count",i},{"hash",QString(64,QChar(u'a'+i))},{"merit_target_q16",28*65536+i*137},{"window_seconds",600},{"reported_positions","600000000000000"},{"audited_positions","200000000000000"}});
     QJsonObject snapshot{{"height",3},{"bestblockhash",QString(64,'c')},{"points",points}};

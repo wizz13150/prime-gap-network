@@ -272,6 +272,10 @@ void names()
     need(a.next->isEnabled(), "and it never blocks the way");
     a.type("Wizz_31");
     need(!a.publish->isChecked(), "a box the user unticked is never ticked again for them");
+    a.publish->click();
+    a.type(" - ");
+    a.type("Wizz_31");
+    need(a.publish->isChecked() && a.card->answers().publishName, "a box the user ticked comes back ticked after a typo");
     a.type("PGN");
     need(!a.publish->isEnabled() && a.card->answers().name.isEmpty(), "PGN is the anonymous name: nothing to publish");
     a.type("");

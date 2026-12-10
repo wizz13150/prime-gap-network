@@ -26,6 +26,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <optional>
 #include <QParallelAnimationGroup>
 #include <QPointer>
 #include <QPropertyAnimation>
@@ -738,7 +739,7 @@ private:
     QLineEdit* name_{};
     QLabel* nameState_{};
     QCheckBox* publish_{};
-    bool publishTouched_{};  // the user clicked the box: never tick it again for them
+    std::optional<bool> publishChoice_;  // the user's last click on the box; unticked by them = never ticked for them
     QLabel* publishText_{};
     FirstRunNamePreview* preview_{};
     // Page 4
@@ -1006,7 +1007,7 @@ private:
 
         connect(name_, &QLineEdit::textChanged, this, [this] { present(); });
         // Horizon ticks or unticks the box only under a QSignalBlocker: a toggled signal is always the user's own.
-        connect(publish_, &QCheckBox::toggled, this, [this] { publishTouched_ = true; present(); });
+        connect(publish_, &QCheckBox::toggled, this, [this](bool on) { publishChoice_ = on; present(); });
         return page;
     }
 
@@ -1290,7 +1291,9 @@ private:
                                              : QStringLiteral("✓ Looks good."));
         first_run::restyle(nameState_);
         publish_->setEnabled(!name.isEmpty());
-        if (!name.isEmpty() && !publishTouched_ && !publish_->isChecked()) {
+        // Ticked by itself unless the user's last choice was to untick it: a typo that emptied the name never
+        // turns a box the user ticked into a refusal (auditor note on c38437c).
+        if (!name.isEmpty() && publishChoice_.value_or(true) && !publish_->isChecked()) {
             const QSignalBlocker quiet(publish_);
             publish_->setChecked(true);
         }

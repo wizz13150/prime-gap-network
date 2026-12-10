@@ -177,8 +177,12 @@ public:
 
         auto* smooth=new ChartChip("Average");
         smooth->setObjectName("pgn-wallet-network-chart-smooth");
-        smooth->setToolTip("Add a dashed average over the measured points. The points themselves never change.");
+        // On by default (Alex, 10 Dec 2026: "j'aime beaucoup la moyenne… mets-la par défaut").
+        smooth->setToolTip("Dashed line: the average hashrate (network search rate), smoothed over about two hours. "
+                           "The measured points never change. The difficulty does not follow this line: it rises when Golds are "
+                           "found faster than one every 10 minutes and falls back, never below its floor, when they are slower.");
         connect(smooth,&QPushButton::toggled,chart_,[this](bool on){chart_->setSmoothed(on);});
+        smooth->setChecked(true);chart_->setSmoothed(true);
         row->addWidget(smooth);
 
         auto* reset=new ChartChip("Reset zoom",false);

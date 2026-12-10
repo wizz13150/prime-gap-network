@@ -447,7 +447,10 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
         // The details share what the two names leave free, measured, never by a fixed width: the longest forms that fit
         // together are kept (audit of 9 Dec 2026: two details aligned from both edges could overlap in the middle).
         const QString rateCount = QString("  %1 measured").arg(QLocale::c().toString(qulonglong(rateShown)));
-        const QString rateSmooth = smooth_ ? QString(" · dashed: %1 min average").arg(filterSeconds_ / 60., 0, 'g', 2) : QString{};
+        // Said in words a reader understands (Alex, 10 Dec: "1.2e+02 min"): the average hashrate over about N h / min.
+        const QString averageSpan = filterSeconds_ >= 5400. ? QString("%1 h").arg(QLocale::c().toString(filterSeconds_ / 3600., 'f', 0))
+                                  : QString("%1 min").arg(QLocale::c().toString(std::max(1., std::round(filterSeconds_ / 60.)), 'f', 0));
+        const QString rateSmooth = smooth_ ? QString(" · dashed: average hashrate over ~%1").arg(averageSpan) : QString{};
         const QString meritLong = blockDifficulty() ? QString("every block · %1 in view  ").arg(QLocale::c().toString(qulonglong(meritShown)))
                                                     : QString("%1 Core samples in view  ").arg(QLocale::c().toString(qulonglong(meritShown)));
         const QString meritShort = QString("%1 in view  ").arg(QLocale::c().toString(qulonglong(meritShown)));
