@@ -70,6 +70,7 @@ SETTLE_DEPTH = 16
 NOT_YET = ("The early audit anchor is outside the accepted chain", "The accepted tip changed",
            "The range has no Gold claim on this branch")
 OFF_BRANCH = "The early audit anchor is outside the accepted chain"
+MAX_ASIDE_BEACONS = 4        # branches remembered per audit set aside by a reorganisation
 WORK_FIELDS = ("start", "end", "target_numerator", "target_denominator")
 ROUTE_SCHEMA = "PGN_LIGHT_OPEN_AUDIT_V1"
 ROUTE_FIELDS = {"work": {"actor", "head_hash", "reports", "signature"},
@@ -210,6 +211,10 @@ class OpenAuditService:
         # opened again at the new one (banc 20, 10 Dec 2026: a miner kept carrying a receipt of the lost branch).
         self.opened_own = {}     # request -> (GoldReport, EarlyGoldCountProof)
         self.anchors = {}        # subject -> (receipt hex, its challenge anchor read from Core)
+        self.opened_beacons = {}  # request -> beacon an own Gold was last opened at (also on disk)
+        # Audits set aside by a reorganisation, per beacon: restored with their answers if that branch comes back
+        # (A, then B, then A again: answers signed again at A would be the same bytes, never relayed twice).
+        self.aside = {}          # subject -> {beacon: (opening, piece bytes, answers)}
         self.stats = dict.fromkeys(("opened", "answered", "qualified", "settled", "dissent", "errors", "rebased"), 0)
         self._draws = (None, {})
         self._lock = threading.RLock()
@@ -314,6 +319,10 @@ class OpenAuditService:
         db = sqlite3.connect(self.database, timeout=2)
         db.execute("""CREATE TABLE IF NOT EXISTS open_gold_own (genesis TEXT NOT NULL, request TEXT NOT NULL,
                       report TEXT NOT NULL, counts TEXT NOT NULL, proof TEXT NOT NULL, PRIMARY KEY(genesis,request))""")
+        # An own Gold opened here keeps its row until settled, with the beacon of its opening: after a restart and a
+        # reorganisation that moved the beacon, it is opened again (auditor note on 043e2a3, 10 Dec 2026).
+        db.execute("""CREATE TABLE IF NOT EXISTS open_gold_opened (genesis TEXT NOT NULL, request TEXT NOT NULL,
+                      beacon TEXT NOT NULL, PRIMARY KEY(genesis,request))""")
         return db
 
     def _load(self):
@@ -321,21 +330,39 @@ class OpenAuditService:
             return
         with closing(self._db()) as db:
             rows = db.execute("SELECT report,counts,proof FROM open_gold_own WHERE genesis=?", (self.genesis,)).fetchall()
+            opened = dict(db.execute("SELECT request,beacon FROM open_gold_opened WHERE genesis=?", (self.genesis,)))
         for report, counts, proof in rows:
             try:
                 item = json.loads(report)
                 report = GoldReport(item["chain"], item["request"], item["range"], item["round"], item["owner"],
                                     item["count_root"], item["scientific_root"], item["ticket"])
-                self.own[report.request] = (report, EarlyGoldCountProof.create(
-                    self.count_helper, json.loads(counts), retained=json.loads(proof)))
+                held = (report, EarlyGoldCountProof.create(self.count_helper, json.loads(counts),
+                                                           retained=json.loads(proof)))
+                if report.request in opened:
+                    # Opened before the restart: its opening comes back from the neighbours; opened again only
+                    # if the beacon moved meanwhile (step).
+                    self.opened_own[report.request] = held
+                    self.opened_beacons[report.request] = opened[report.request]
+                else:
+                    self.own[report.request] = held
             except (KeyError, TypeError, ValueError, OSError):
                 self.stats["errors"] += 1
 
     def _forget_own(self, request):
+        """Settled: its rows go."""
         self.own.pop(request, None)
         if self.database is not None:
             with closing(self._db()) as db, db:
                 db.execute("DELETE FROM open_gold_own WHERE genesis=? AND request=?", (self.genesis, request))
+                db.execute("DELETE FROM open_gold_opened WHERE genesis=? AND request=?", (self.genesis, request))
+
+    def _mark_opened(self, request, beacon):
+        """Opened at beacon: kept in memory and on disk until settled, never opened twice at one beacon."""
+        self.own.pop(request, None)
+        self.opened_beacons[request] = beacon
+        if self.database is not None:
+            with closing(self._db()) as db, db:
+                db.execute("INSERT OR REPLACE INTO open_gold_opened VALUES (?,?,?)", (self.genesis, request, beacon))
 
     # ------------------------------------------------------------------ miner side
     def own_gold(self, report, proof, counts=None):
@@ -360,7 +387,7 @@ class OpenAuditService:
             return
         for request, (report, proof) in list(self.own.items()):
             if request in self.openings:
-                self._forget_own(request)
+                self.own.pop(request, None)
                 continue
             draw = self.draw(report.range_number)
             if draw is None or draw.get("request_id") != report.request:
@@ -382,7 +409,7 @@ class OpenAuditService:
                 while len(self.opened_own) > MAX_OPEN_AUDITS:
                     del self.opened_own[next(iter(self.opened_own))]
             self.stats["opened"] += 1
-            self._forget_own(request)
+            self._mark_opened(request, opening.beacon)
 
     # ------------------------------------------------------------------ auditor side
     def _record_answers(self, opening, answers, actor=None):
@@ -624,6 +651,8 @@ class OpenAuditService:
             self.receipts.settled(request)
             self.anchors.pop(request, None)
             self.opened_own.pop(request, None)
+            self.opened_beacons.pop(request, None)
+            self.aside.pop(request, None)
             for key in [key for key in self.dissent if key[0] == request]:
                 del self.dissent[key]
         self._forget_own(request)  # also its retained row: a restart never reloads a settled Gold
@@ -656,10 +685,12 @@ class OpenAuditService:
                 continue  # kept until then: a reorganisation may need it again
             self._back(request)
             if "beacon" in draw and draw["beacon"] != opening.beacon:
-                self._rebase(request)
+                self._rebase(request, draw["beacon"])
                 continue
             self._answer_drawn(opening, draw)
             self._qualify(opening, draw)
+        self._restore_aside()
+        self._reopen_moved()
         self._drop_settled()
 
     def _drop_settled(self):
@@ -682,8 +713,8 @@ class OpenAuditService:
             else:
                 self._back(request)
                 anchor = self._anchor(request, item["receipt"])
-                if anchor is None:
-                    skip.add(request)  # its anchor unreadable at this head: never carried blind
+                if anchor is None or "beacon" not in draw:
+                    skip.add(request)  # its anchor unreadable, or no beacon yet at this head: never carried blind
                 elif "beacon" in draw and anchor != draw["beacon"]:
                     skip.add(request)
                     self._drop_receipt(request)  # another branch's receipt: rebuilt here from this branch's answers
@@ -712,21 +743,69 @@ class OpenAuditService:
             self.receipts.settled(subject)
             self.anchors.pop(subject, None)
 
-    def _rebase(self, subject):
+    def _rebase(self, subject, beacon):
         """The opening of this audit names a beacon of another branch (a reorganisation): its samples, answers and
-        receipt can never be valid here. Dropped, never settled: the owner opens it again at this branch's beacon
-        (an own Gold here, or the light miner's next miner_work), and a branch that comes back is reopened alike."""
+        receipt can never be valid here. Set aside with its answers (never settled), and replaced by the one set
+        aside at this branch's beacon if this branch was seen before; else the owner opens it again here (an own
+        Gold of this node, or the light miner's next miner_work)."""
         with self._lock:
-            self.openings.pop(subject, None)
-            self.answers.pop(subject, None)
+            held = self.openings.pop(subject, None)
+            answers = self.answers.pop(subject, None)
             self._busy.discard(subject)
             for key in [key for key in self.dissent if key[0] == subject]:
                 del self.dissent[key]
-            own = self.opened_own.pop(subject, None)
-            if own is not None:
-                self.own[subject] = own
+            if held is not None:
+                kept = self.aside.setdefault(subject, {})
+                kept[held[0].beacon] = (held[0], held[1], answers or {})
+                while len(kept) > MAX_ASIDE_BEACONS:
+                    del kept[next(iter(kept))]
+                while len(self.aside) > MAX_OPEN_AUDITS:
+                    del self.aside[next(iter(self.aside))]
         self._drop_receipt(subject)
         self.stats["rebased"] += 1
+        if not self._restore(subject, beacon):
+            self._reopen(subject)
+
+    def _restore(self, subject, beacon):
+        with self._lock:
+            back = self.aside.get(subject, {}).pop(beacon, None)
+            if back is None or subject in self.openings:
+                return False
+            self.openings[subject] = (back[0], back[1])
+            if back[2]:
+                self.answers[subject] = back[2]
+        return True
+
+    def _reopen(self, subject):
+        with self._lock:
+            own = self.opened_own.get(subject)
+            if own is not None and self.challenger is not None:
+                self.own[subject] = own  # _open_own opens it at this branch's beacon
+
+    def _restore_aside(self):
+        """An audit set aside, nothing held for it now, and its branch back: restored."""
+        for subject, kept in list(self.aside.items()):
+            if subject in self.openings or not kept:
+                continue
+            opening = next(iter(kept.values()))[0]
+            try:
+                draw = self.draw(opening.report.range_number)
+            except CoreRpcError:
+                continue
+            if draw is not None and "beacon" in draw and draw["beacon"] in kept:
+                self._restore(subject, draw["beacon"])
+
+    def _reopen_moved(self):
+        """An own Gold opened before a restart whose beacon moved meanwhile: its old opening can never come back
+        valid, so it is opened again here."""
+        for request, (report, _) in list(self.opened_own.items()):
+            if request in self.openings or request in self.own or request not in self.opened_beacons:
+                continue
+            draw = self.draw(report.range_number)
+            if (draw is not None and draw.get("request_id") == report.request and not draw.get("audited")
+                    and "beacon" in draw and draw["beacon"] != self.opened_beacons[request]
+                    and draw["beacon"] not in self.aside.get(request, {})):
+                self._reopen(request)
 
     def collect(self, winner=None, max_bytes=500_000):
         """The early_gold_audits witness of this node's next Gold: receipts not settled on its branch.

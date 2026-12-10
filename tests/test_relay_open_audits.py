@@ -121,7 +121,8 @@ class FakeCore:
                        audited=number in self.audited, start=str(START), end=str(END),
                        target_numerator="6", target_denominator="1", entries=3, ranked=[])
             if self.beacon:
-                out.update(beacon=BEACON, seed=open_audit_seed(CHAIN, BEACON, request, identity), window=2,
+                beacon = self.beacon if type(self.beacon) is str else BEACON  # a str: the beacon of another branch
+                out.update(beacon=beacon, seed=open_audit_seed(CHAIN, beacon, request, identity), window=2,
                            ranked=list(self.ranked))
                 if len(params) > 2:
                     out["drawn"] = params[2] in self.drawn or (self.bootstrap and (self.solo or params[2] != OWNER))
@@ -414,6 +415,30 @@ class RelayOpenAuditsTest(unittest.TestCase):
         self.assertEqual(service.gone, {})
         self.assertIsNone(service.collect())
         self.assertEqual(opening.verify(self.data), STALE)
+
+    def test_an_audit_whose_beacon_moves_is_set_aside_and_restored(self):
+        """Banc 20, 10 Dec 2026: after a split and reunion a miner kept carrying the receipt of an audit opened at
+        the losing branch's beacon; Core refused every block carrying it and that miner never mined again. A beacon
+        that moves sets the audit aside (never carried, never settled); its branch back restores it, answers too."""
+        service, opening, _, receipt = node(self.core, OWNER, HeightGateway, challenger=FakeChallenger(), handoff=True)
+        self.addCleanup(service.stop)
+        opening.deliver(self.data)
+        receipt.deliver(ReceiptKind.encode(CHAIN, REQUEST, 7, "ab" * 200))
+        service.answers[REQUEST] = {AUDITOR: ([], b"answers")}
+        self.core.mine()
+        service.step()
+        self.assertEqual(service.collect(), "ab" * 200)
+        self.core.mine(beacon="bf" * 32)   # the claim stays, its beacon is another block on this branch
+        service.step()
+        self.assertNotIn(REQUEST, service.openings, "an opening at another branch's beacon is set aside")
+        self.assertIsNone(service.collect(), "its receipt is never carried: Core would refuse the block")
+        self.assertNotIn(REQUEST, service.settled)
+        self.assertEqual(service.stats["rebased"], 1)
+        self.core.mine(beacon=True)        # the first branch is back
+        service.step()
+        self.assertIn(REQUEST, service.openings, "restored with its answers, never signed again")
+        self.assertEqual(service.answers[REQUEST], {AUDITOR: ([], b"answers")})
+        self.assertNotIn(REQUEST, service.settled)
 
     def test_lone_full_node_miner_audits_its_own_gold_under_solo(self):
         """Audit of 9 Dec 2026: every full node of the issuer-free chain runs with handoff=True, so its own light
