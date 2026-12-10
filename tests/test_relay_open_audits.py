@@ -440,6 +440,26 @@ class RelayOpenAuditsTest(unittest.TestCase):
         self.assertEqual(service.answers[REQUEST], {AUDITOR: ([], b"answers")})
         self.assertNotIn(REQUEST, service.settled)
 
+    def test_a_late_node_takes_the_opening_and_answers_of_the_new_beacon(self):
+        """Auditor note on 2fd80a0 (10 Dec 2026): the owner opened again at a moved beacon; a node still holding
+        the old opening refused the new one half the time (smallest-opening rule across beacons) and every answer
+        at the new beacon for good. Another beacon goes to the draw; an answer at another beacon waits."""
+        service, opening, answer_kind, _ = node(self.core, OWNER, HeightGateway, challenger=FakeChallenger(),
+                                                handoff=True)
+        self.addCleanup(service.stop)
+        moved = "bf" * 32
+        fresh = open_audit(report(), moved, CHALLENGER, sign, FakeCountProof(), nonce="01" * 32)
+        fresh_data = OpeningKind.encode(CHAIN, fresh)
+        opening.deliver(self.data)                      # held: the opening at the old beacon
+        late = AnswerKind.encode(CHAIN, fresh, AUDITOR, self.answers(AUDITOR, fresh))
+        self.assertIsNone(answer_kind.verify(late), "an answer at another beacon waits, never refused for good")
+        self.assertIsNone(opening.verify(fresh_data), "this node has not seen the reorganisation yet: it waits")
+        self.core.mine(beacon=moved)                    # now it has
+        self.assertTrue(opening.verify(fresh_data), "judged by Core at this branch's beacon, whatever its digest")
+        opening.deliver(fresh_data)
+        self.assertEqual(service.openings[REQUEST][0].beacon, moved)
+        self.assertIn(BEACON, service.aside[REQUEST], "the old one is set aside, restored if its branch returns")
+
     def test_lone_full_node_miner_audits_its_own_gold_under_solo(self):
         """Audit of 9 Dec 2026: every full node of the issuer-free chain runs with handoff=True, so its own light
         miner computes the answers. A miner alone must get its receipt under the solo bootstrap, and only then."""
