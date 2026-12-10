@@ -753,6 +753,13 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
         settings.setValue("public/profileName","PGN"); settings.setValue("public/profileDraft","PGN"); settings.setValue("public/profileChosen",false); settings.sync();
     }
     const auto loaded = canonicalPublicName(initial);
+    // A name saved earlier but never published (Beta 86's Save asked first; the welcome box was unticked by
+    // default) is published now, once, as a first name: Alex, 10 Dec, "s'il saisit son pseudo, le pseudo est publié".
+    // Never a second name, never "PGN", never a name the user declined to publish in the welcome window.
+    {const auto saved = canonicalPublicName(settings.value("public/profileName").toString());
+     if (saved && *saved!=QStringLiteral("PGN") && settings.value("public/profileChosen",false).toBool()
+         && !settings.value("public/publishDeclined",false).toBool() && confirmedSocialProfileName(settings).isEmpty()
+         && !publicNameTaken(settings)) confirmSavedSocialProfile(settings,*saved);}
     state->setText(loaded && *loaded!=QStringLiteral("PGN") && confirmedSocialProfileName(settings)!=*loaded
         ? "Saved on this device · published when you press Enter or close this window" : "Saved on this device");
     refreshHeader();

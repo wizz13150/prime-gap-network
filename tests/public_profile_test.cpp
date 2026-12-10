@@ -108,9 +108,18 @@ int main(int argc,char** argv){QApplication app(argc,argv);QCoreApplication::set
  field->setText("Wizz_typing");check(pgn::ui::presentPublicProfileStatus(button,{{"schema","PGN_PUBLIC_PROFILE_STATUS_V1"},{"applied",true},{"name","Wizz_34"}}));
  check(button->property("pgn_public_name_controller_ready").toBool());field->setText("Wizz_34");
  field->setText("PGN");emit button->menu()->aboutToHide();emit field->returnPressed();check(!question()&&confirmed()=="Wizz_34");
- // A name typed but never published is not published at startup: the header keeps the reminder.
- {QSettings stored;stored.remove("public/confirmedProfileName");}field->setText("Wizz_35");
+ // A name saved but never published (Beta 86 asked first; the welcome box) is published at startup as a first name
+ // (Alex, 10 Dec), unless it was unticked on purpose in the welcome window.
+ {QSettings stored;stored.remove("public/confirmedProfileName");stored.setValue("public/publishDeclined",true);}field->setText("Wizz_35");
  {auto* again=pgn::ui::createPublicProfileButton(nullptr);check(confirmed().isEmpty()&&again->text().endsWith("Wizz_35 (not published)"));delete again;}
+ {QSettings stored;stored.remove("public/publishDeclined");}
+ {auto* again=pgn::ui::createPublicProfileButton(nullptr);check(confirmed()=="Wizz_35"&&!again->text().contains("not published"));delete again;}
+ // Never a second name at startup: another saved name waits for Publish.
+ field->setText("Wizz_36");
+ {auto* again=pgn::ui::createPublicProfileButton(nullptr);check(confirmed()=="Wizz_35"&&again->text().endsWith("Wizz_36 (not published)"));delete again;}
+ // "PGN" is never published at startup.
+ {QSettings stored;stored.remove("public/confirmedProfileName");}field->setText("PGN");
+ {auto* again=pgn::ui::createPublicProfileButton(nullptr);check(confirmed().isEmpty());delete again;}
  field->setText("Wizz_31");
  delete button;
  button=pgn::ui::createPublicProfileButton(nullptr);field=button->findChild<QLineEdit*>("pgn-public-profile-name");check(field->text()=="Wizz_31");field->setText(QString(200,'A'));check(field->text().size()==48);check(QSettings().value("public/profileName").toString().size()==48);

@@ -738,6 +738,7 @@ private:
     QLineEdit* name_{};
     QLabel* nameState_{};
     QCheckBox* publish_{};
+    bool publishTouched_{};  // the user clicked the box: never tick it again for them
     QLabel* publishText_{};
     FirstRunNamePreview* preview_{};
     // Page 4
@@ -979,7 +980,8 @@ private:
         left->addWidget(nameState_);
         left->addSpacing(8);
 
-        // A published name is permanent: the box starts empty and says so.
+        // A published name is permanent, and it says so. The box ticks itself as soon as a name is typed
+        // (Alex, 10 Dec: "s'il saisit son pseudo, le pseudo est publié"); unticking it is respected.
         auto* agreement = new QFrame(page);
         agreement->setProperty("frRole", "row");
         auto* agree = new QVBoxLayout(agreement);
@@ -1004,6 +1006,7 @@ private:
 
         connect(name_, &QLineEdit::textChanged, this, [this] { present(); });
         connect(publish_, &QCheckBox::toggled, this, [this] { present(); });
+        connect(publish_, &QCheckBox::clicked, this, [this] { publishTouched_ = true; });
         return page;
     }
 
@@ -1287,6 +1290,10 @@ private:
                                              : QStringLiteral("✓ Looks good."));
         first_run::restyle(nameState_);
         publish_->setEnabled(!name.isEmpty());
+        if (!name.isEmpty() && !publishTouched_ && !publish_->isChecked()) {
+            const QSignalBlocker quiet(publish_);
+            publish_->setChecked(true);
+        }
         if (name.isEmpty() && publish_->isChecked()) {
             const QSignalBlocker quiet(publish_);
             publish_->setChecked(false);
