@@ -1528,7 +1528,9 @@ RPCMethod getpgnworkview(){
    std::vector<const NativeReportAudit*> rows;
    std::map<const NativeReportAudit*,uint256> tickets;  // a ticket without a Gold, audited: its ledger key
    for(const auto& [id,row]:*ledger){
-    if((!exact||id.GetHex()==request.params[3].get_str())&&row.jobs[0]&&row.jobs[1]&&NativeAuditReportQualified(*ledger,row)){
+    // A ticket without a Gold sits under its audit key; asked by its own request it must still be found.
+    if((!exact||id.GetHex()==request.params[3].get_str()||row.report.commitment.request.GetHex()==request.params[3].get_str())
+       &&row.jobs[0]&&row.jobs[1]&&NativeAuditReportQualified(*ledger,row)){
      rows.push_back(&row);
      if(id!=row.report.commitment.request)tickets.emplace(&row,id);
     }
