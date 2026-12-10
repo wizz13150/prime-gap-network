@@ -269,7 +269,8 @@ RPCMethod getpgngoldreportanchor()
             anchor_location.seed_height=height+1;
             const auto anchors=ReadBranchAnchors(view,tip,tip,history.archive,budget.schedule.archive,anchor_location);
             if (!anchors || !VerifyReportCommitment(claim->proof,{ToHash(chain),ToHash(claim->request)},
-                    anchors->report_root,anchors->report_parent,claim->owner,budget.signature)) return absent();
+                    anchors->report_root,anchors->report_parent,claim->owner,budget.signature,
+                    ReportAuditsActive(GoldChainRulesFor(chain),height))) return absent();
 
             const auto policy=ReadChainRangePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy);
             if (!policy.policy) throw JSONRPCError(RPC_MISC_ERROR,"Native range policy is unavailable");

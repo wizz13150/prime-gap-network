@@ -42,6 +42,8 @@ inline std::optional<Bytes> EncodeEarlyAuditReceipt(const EarlyAuditReceipt& rec
 {
     if (!EarlyAuditReceiptShape(receipt,budget.scripts)) return {};
     const auto& report = receipt.report;
+    // This form has no place in a batch: only the compact form carries one (PGN-EARLY-COUNT-2).
+    if (report.proof.report_index != 0 || !report.proof.report_path.empty()) return {};
     DataStream stream;
     stream << report.request << report.range << report.round << report.owner;
     stream << report.proof.count_root << report.proof.scientific_root << report.proof.owner_signature;

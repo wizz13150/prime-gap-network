@@ -163,7 +163,8 @@ inline std::optional<OpenGoldAudit> ReadOpenReportAudit(const CCoinsView& view, 
         open->claim.request == report.request) return std::nullopt;
     const auto identity = ReportIdentity({ToHash(chain), ToHash(report.request)},
                                          place.count_root, place.scientific_root);
-    if (!VerifyReportPath(identity, *open->report_root, place.report_index, place.report_path))
+    if (!VerifyReportPath(ReportOwnedLeaf(identity, report.owner), *open->report_root, place.report_index,
+                          place.report_path))
         return std::nullopt;
     open->claim = report;
     return open;

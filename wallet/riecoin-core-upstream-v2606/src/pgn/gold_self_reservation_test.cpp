@@ -604,14 +604,14 @@ static void ReportAudits()
          "Auditing every report changes nothing else");
 
     // A batch of two reports: each proves its place under the root, never another's.
-    Hash first{}, second{};
+    compact_gold_audit::Hash first{}, second{};
     first[0] = 1;
     second[0] = 2;
     const auto root = ReportBatchParent(first, second);
-    Need(VerifyReportPath(first, root, 0, std::vector<Hash>{second}) &&
-         VerifyReportPath(second, root, 1, std::vector<Hash>{first}), "Both places verify");
-    Need(!VerifyReportPath(first, root, 1, std::vector<Hash>{second}) &&
-         !VerifyReportPath(second, root, 0, std::vector<Hash>{first}), "A wrong place is refused");
+    Need(VerifyReportPath(first, root, 0, std::vector<compact_gold_audit::Hash>{second}) &&
+         VerifyReportPath(second, root, 1, std::vector<compact_gold_audit::Hash>{first}), "Both places verify");
+    Need(!VerifyReportPath(first, root, 1, std::vector<compact_gold_audit::Hash>{second}) &&
+         !VerifyReportPath(second, root, 0, std::vector<compact_gold_audit::Hash>{first}), "A wrong place is refused");
 
     // The compact receipt: the first form for a Gold, the second for a place in a batch, one encoding each.
     const Fixture f;
@@ -641,9 +641,12 @@ static void ReportAudits()
     const auto member = kzg_preview::EncodeCompactEarlyReceipt(receipt, limits);
     Need(member && std::ranges::equal(std::span{*member}.first(17), std::string_view{"PGN-EARLY-COUNT-2"}),
          "A place in a batch uses the second form");
+    Need(!EncodeEarlyAuditReceipt(receipt.terms, limits), "The long form never drops a place");
+    Need(ReportOwnedLeaf(first, Author(1)) != ReportOwnedLeaf(first, Author(2)) && ReportOwnedLeaf(first, Author(1)) != first,
+         "A batch leaf names its owner: nobody takes another miner's ticket");
     const auto decoded = kzg_preview::DecodeCompactEarlyReceipt(*member, limits);
     Need(decoded && decoded->terms.report.proof.report_index == 1 &&
-         decoded->terms.report.proof.report_path == std::vector<Hash>{first} &&
+         decoded->terms.report.proof.report_path == std::vector<compact_gold_audit::Hash>{first} &&
          kzg_preview::EncodeCompactEarlyReceipt(*decoded, limits) == member, "The second form reads back exactly");
     const auto plain = kzg_preview::DecodeCompactEarlyReceipt(*gold, limits);
     Need(plain && plain->terms.report.proof.report_index == 0 && plain->terms.report.proof.report_path.empty(),

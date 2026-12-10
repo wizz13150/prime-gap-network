@@ -141,6 +141,10 @@ inline std::optional<std::vector<EarlyGoldAuditFact>> ReadEarlyGoldFacts(
             claim.proof.count_root,claim.proof.scientific_root);
         EarlyGoldAuditFact fact{claim.range, claim.request, uint256{identity}, {}, {}, claim.owner,
                                decoded->terms.auditors};
+        if (claim.proof.report_index != 0 || !claim.proof.report_path.empty()) {
+            fact.batch_member = true;
+            fact.leaf = uint256{ReportOwnedLeaf(identity, claim.owner)};
+        }
         if (claim.lease) {
             fact.epoch = claim.lease->epoch;
             fact.lease_binding = GoldClaimLeaseBinding(*claim.lease);

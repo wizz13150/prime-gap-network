@@ -216,12 +216,14 @@ inline bool VerifyGoldClaim(const GoldClaim& claim, const CCoinsView& view, cons
         int64_t(parent.nHeight)+1 > plan.LastReportHeight() ||
         plan.RequestIdentity(claim.range) != claim.request ||
         view.GetPgnFact(GoldPhysicalClaimKey(policy.Chain(),claim.range))) return false;
-    if (const auto rules = GoldChainRulesFor(policy.Chain()); rules.SelfReservation() &&
+    const auto rules = GoldChainRulesFor(policy.Chain());
+    if (rules.SelfReservation() &&
         !GoldSelfWindowAdmits(view, policy.Chain(), parent, plan.FirstOrdinaryRange(), rules,
                               claim.range)) return false;
     if (!VerifyAssignedGoldClaim(claim,plan,leases,budget)) return false;
     const ReportScope scope{ToHash(policy.Chain()),ToHash(claim.request)};
-    return VerifyReportCommitment(claim.proof,scope,report_batch_root,parent.GetBlockHash(),claim.owner,budget);
+    return VerifyReportCommitment(claim.proof,scope,report_batch_root,parent.GetBlockHash(),claim.owner,budget,
+                                  ReportAuditsActive(rules,parent.nHeight+1));
 }
 
 } // namespace pgn::core::compact_gold_audit
