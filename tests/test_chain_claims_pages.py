@@ -35,6 +35,9 @@ class Claims:
     def pending(self, head, exclude):
         return [row for row in self.rows if row["draw"]["request_id"] not in exclude]
 
+    def gold_blocks(self):
+        return {}
+
 
 class Batches:
     def pending_work(self, head, newest_first):
@@ -101,6 +104,21 @@ class Pages(unittest.TestCase):
         gateway = Gateway(claims=7, audited=4)
         seen, total = self.read_all(gateway, 3)
         self.assertEqual((total, len(seen), len(set(seen))), (11, 11, 11))
+
+    def test_drawn_audits_turn_the_row_violet(self):
+        """Alex, 10 Dec 2026: a claimed Gold stayed 'Awaiting audits' after its audits were drawn."""
+        gateway = Gateway(claims=3, audited=0)
+        auditor, other = "0014" + "3" * 40, "0014" + "4" * 40
+        rows = gateway._chain_claims.rows
+        rows[0]["draw"].update(beacon="c" * 64, ranked=[auditor, other, OWNER], window=2, solo=False)
+        rows[1]["draw"].update(beacon="d" * 64, ranked=[auditor], window=1, solo=True)
+        page = gateway.work_view(dict(head_hash=HEAD, kind="tickets", offset=0, limit=10))["view"]
+        jobs = {audit["request_id"]: audit["jobs"] for audit in page["audits"]}
+        self.assertEqual([(j["slot"], j["actor"], j["state"]) for j in jobs[request(0)]],
+                         [(0, auditor, "assigned"), (1, other, "assigned")], "two drawn auditors, the miner never")
+        self.assertEqual([j["actor"] for j in jobs[request(1)]], [auditor, auditor], "solo bootstrap: one author twice")
+        self.assertEqual(jobs[request(2)], [], "no beacon yet: nobody is drawn, the row waits")
+        self.assertTrue(all(j["issued"] == HEIGHT + 1 and j["expired"] is False for j in jobs[request(0)]))
 
 
 if __name__ == "__main__":

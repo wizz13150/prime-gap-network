@@ -45,6 +45,23 @@ def network_metrics_window(span):
     return max(600, (span + 254) // 255)
 
 
+def _drawn_audit_jobs(draw, claim_height):
+    """The audits of a claimed Gold as the chain draws them (Alex, 10 Dec 2026: "je vois pas quand ça devient
+    violet"). Until the block after the claim exists there is no beacon and nobody is drawn: no job, the row stays
+    "Awaiting audits". From the beacon on, Core ranks the authors who may answer in the next block: the first two
+    within the window are the two audits, shown assigned to them. Their answers travel off-chain until a block
+    carries the receipt; then Core says audited and the row turns green."""
+    ranked = draw.get("ranked")
+    window = draw.get("window")
+    if not _hash(draw.get("beacon")) or type(ranked) is not list or type(window) is not int or window <= 0:
+        return []
+    actors = [actor for actor in ranked[:min(2, window)] if isinstance(actor, str) and SCRIPT.fullmatch(actor)]
+    if draw.get("solo") is True and len(actors) == 1:
+        actors = actors * 2  # solo bootstrap: one author may answer both audits
+    return [{"slot": slot, "actor": actor, "state": "assigned", "expired": False, "attempt": 0,
+             "issued": claim_height + 1} for slot, actor in enumerate(actors)]
+
+
 class PlannedWorkGateway(LightGateway):
     def __init__(self, rpc, expected_genesis, *, report_database=None, atomic_reads=True, initial_plan=None,
                  approved_report_batch=None, archive_free_gold=False, plan_renewal=False, rosettes=False,
@@ -855,7 +872,7 @@ class PlannedWorkGateway(LightGateway):
                               ticket_in_block=True, source="chain_claim"),
                          dict(request_id=request, report_root=root, miner_script=owner, block=row["block"],
                               height=row["height"], scientific_accepted=False, source="chain_claim"),
-                         dict(request_id=request, audited=False, jobs=[])))
+                         dict(request_id=request, audited=False, jobs=_drawn_audit_jobs(draw, row["height"]))))
         return rows
 
     def _append_chain_claims(self, view, rows, count):
