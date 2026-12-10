@@ -205,7 +205,11 @@ class OpenAuditService:
         # neighbour that dropped one while on another branch gets it once its branch changes.
         self.on_new_head = None
         self._last_head = None
-        self.stats = dict.fromkeys(("opened", "answered", "qualified", "settled", "dissent", "errors"), 0)
+        # Own Golds opened here, kept in memory until settled: when a reorganisation moves the beacon, the audit is
+        # opened again at the new one (banc 20, 10 Dec 2026: a miner kept carrying a receipt of the lost branch).
+        self.opened_own = {}     # request -> (GoldReport, EarlyGoldCountProof)
+        self.anchors = {}        # subject -> (receipt hex, its challenge anchor read from Core)
+        self.stats = dict.fromkeys(("opened", "answered", "qualified", "settled", "dissent", "errors", "rebased"), 0)
         self._draws = (None, {})
         self._lock = threading.RLock()
         self._busy = set()
@@ -373,6 +377,9 @@ class OpenAuditService:
             data = OpeningKind.encode(self.genesis, opening)
             with self._lock:
                 self.openings[request] = (opening, data)
+                self.opened_own[request] = (report, proof)
+                while len(self.opened_own) > MAX_OPEN_AUDITS:
+                    del self.opened_own[next(iter(self.opened_own))]
             self.stats["opened"] += 1
             self._forget_own(request)
 
@@ -442,6 +449,7 @@ class OpenAuditService:
             return  # not two drawn authors at this head yet: the window widens with each block
         with self._lock:
             self.receipts.add(request, receipt)
+            self.anchors[request] = (receipt, opening.beacon)
             self.receipt_pieces[request] = ReceiptKind.encode(self.genesis, request, opening.report.range_number, receipt)
         self.stats["qualified"] += 1
 
@@ -613,6 +621,8 @@ class OpenAuditService:
             self.answers.pop(request, None)
             self.receipt_pieces.pop(request, None)
             self.receipts.settled(request)
+            self.anchors.pop(request, None)
+            self.opened_own.pop(request, None)
             for key in [key for key in self.dissent if key[0] == request]:
                 del self.dissent[key]
         self._forget_own(request)  # also its retained row: a restart never reloads a settled Gold
@@ -644,6 +654,9 @@ class OpenAuditService:
                     self._settle(request)
                 continue  # kept until then: a reorganisation may need it again
             self._back(request)
+            if "beacon" in draw and draw["beacon"] != opening.beacon:
+                self._rebase(request)
+                continue
             self._answer_drawn(opening, draw)
             self._qualify(opening, draw)
         self._drop_settled()
@@ -667,7 +680,51 @@ class OpenAuditService:
                     self._settle(request)
             else:
                 self._back(request)
+                anchor = self._anchor(request, item["receipt"])
+                if anchor is None:
+                    skip.add(request)  # its anchor unreadable at this head: never carried blind
+                elif "beacon" in draw and anchor != draw["beacon"]:
+                    skip.add(request)
+                    self._drop_receipt(request)  # another branch's receipt: rebuilt here from this branch's answers
         return skip
+
+    def _anchor(self, subject, receipt):
+        """The challenge anchor of a held receipt, read from Core once per receipt (None: unreadable now)."""
+        held = self.anchors.get(subject)
+        if held is not None and held[0] == receipt:
+            return held[1]
+        try:
+            checked = self.rpc.call("pgnpreviewearlyaudit", [None] * 7 + [receipt])
+        except CoreRpcError:
+            return None
+        anchor = checked.get("challenge_anchor") if type(checked) is dict else None
+        if type(anchor) is not str:
+            return None
+        with self._lock:
+            self.anchors[subject] = (receipt, anchor)
+        return anchor
+
+    def _drop_receipt(self, subject):
+        with self._lock:
+            self.receipt_pieces.pop(subject, None)
+            self.receipts.settled(subject)
+            self.anchors.pop(subject, None)
+
+    def _rebase(self, subject):
+        """The opening of this audit names a beacon of another branch (a reorganisation): its samples, answers and
+        receipt can never be valid here. Dropped, never settled: the owner opens it again at this branch's beacon
+        (an own Gold here, or the light miner's next miner_work), and a branch that comes back is reopened alike."""
+        with self._lock:
+            self.openings.pop(subject, None)
+            self.answers.pop(subject, None)
+            self._busy.discard(subject)
+            for key in [key for key in self.dissent if key[0] == subject]:
+                del self.dissent[key]
+            own = self.opened_own.pop(subject, None)
+            if own is not None:
+                self.own[subject] = own
+        self._drop_receipt(subject)
+        self.stats["rebased"] += 1
 
     def collect(self, winner=None, max_bytes=500_000):
         """The early_gold_audits witness of this node's next Gold: receipts not settled on its branch.
