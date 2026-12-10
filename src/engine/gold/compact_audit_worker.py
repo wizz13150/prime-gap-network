@@ -902,7 +902,8 @@ class CompactAuditHandoff:
                     continue
                 path, state, report = held[item["request"]]
                 try:
-                    self._open_own_gold(head, state, report, item["beacon"], challenger, item.get("place"))
+                    self._open_own_gold(head, state, report, item["beacon"], challenger,
+                                        **({"place": item["place"]} if "place" in item else {}))
                 except WorkServiceUnavailable:
                     raise
                 except failures as error:
