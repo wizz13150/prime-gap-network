@@ -54,6 +54,13 @@ class GoldChainRules:
     # Core ledger_audit_pay. False: the audit pay is signed by the actors of the genesis ticket plan.
     # True: Core computes it alone from the audits the Gold blocks carry; no node signs or votes.
     ledger_audit_pay: bool = False
+    # Core report_audits_from. 0: an open audit takes only the block's Gold. > 0: from this claim height,
+    # every report of the block's report batch is audited, and a batch leaf names its report's owner.
+    report_audits_from: int = 0
+
+    def reports_audited(self, claim_height):
+        """Core ReportAuditsActive: the batch of a block at claim_height audits every report."""
+        return self.report_audits_from > 0 and type(claim_height) is int and claim_height >= self.report_audits_from
 
     @property
     def self_reservation(self):
@@ -72,6 +79,10 @@ SELF_RESERVATION_REACH = 65536
 # The issuer-free rules without their two stops (Core FrontierGoldRules).
 FRONTIER_RULES = GoldChainRules(SELF_RESERVATION, SELF_RESERVATION_WINDOW, DRAWN_RECENT_WORK, OPEN_AUDIT_DRAW,
                                 SELF_RESERVATION_REACH, True)
+# Every ticket audited (Alex, 10 Dec 2026): the frontier rules, every report of a batch audited from the first
+# claim (Core ReportAuditGoldRules).
+REPORT_AUDIT_RULES = GoldChainRules(SELF_RESERVATION, SELF_RESERVATION_WINDOW, DRAWN_RECENT_WORK, OPEN_AUDIT_DRAW,
+                                    SELF_RESERVATION_REACH, True, 1)
 
 # Same order and values as GoldChainRuleTable in Core.
 RULE_TABLE = (

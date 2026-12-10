@@ -1330,6 +1330,8 @@ RPCMethod getpgnauditstate(){
  RPCResult{RPCResult::Type::ARR,"","Audit progress",{{RPCResult::Type::OBJ,"","Report",{
   {RPCResult::Type::STR_HEX,"request_id","Owner request"},{RPCResult::Type::BOOL,"audited","Both sampled audits agree"},
   {RPCResult::Type::STR_HEX,"details_root",true,"Merkle root of committed larger gaps after report disclosure"},
+  {RPCResult::Type::STR,"report_kind",true,"ticket: an audited report of a batch that is not a Gold (chains that audit every report)"},
+  {RPCResult::Type::STR_HEX,"ticket_request",true,"The ticket's own request, for a report_kind ticket (request_id is then its audit key)"},
   {RPCResult::Type::STR_HEX,"certified_report",true,"Exact early report identity included in the accepted Gold chain"},
   {RPCResult::Type::STR_HEX,"challenge_anchor",true,"Original early audit challenge anchor"},
   {RPCResult::Type::STR_HEX,"certified_owner",true,"Signing script of the early report owner"},
@@ -1370,9 +1372,15 @@ RPCMethod getpgnauditstate(){
    const auto& [id,report]=entry;
    ++taken;
    UniValue row{UniValue::VOBJ};row.pushKV("request_id",id.GetHex());row.pushKV("audited",NativeAuditReportQualified(*ledger,report));row.pushKV("audit_operator_assurance",NativeAuditOperatorAssurance(*ledger,report));
+   // A ticket without a Gold is kept under its audit fact key, never under its request (native_early_gold_accepted_history.h).
+   const bool ticket=report.compact_gold_proof && id!=report.report.commitment.request;
+   if (ticket) {
+       row.pushKV("report_kind","ticket");
+       row.pushKV("ticket_request",report.report.commitment.request.GetHex());
+   }
    if (report.compact_gold_proof && report.jobs[0] && report.jobs[1] &&
        report.jobs[0]->passed_height==report.report.height && report.jobs[1]->passed_height==report.report.height) {
-       const auto key=compact_gold_audit::EarlyGoldAuditRequestKey(manager.GetConsensus().hashGenesisBlock,id);
+       const auto key=ticket ? id : compact_gold_audit::EarlyGoldAuditRequestKey(manager.GetConsensus().hashGenesisBlock,id);
        const auto fact=manager.ActiveChainstate().CoinsTip().GetPgnFact(key);
        if (fact && fact->work==report.report.commitment.root && fact->block==report.report.block) {
            row.pushKV("certified_report",fact->work.GetHex());
@@ -1518,9 +1526,12 @@ RPCMethod getpgnworkview(){
    const auto& domain=policy.policy->Definition();
    const auto settledHeight=[](const NativeReportAudit& row){return std::max(row.jobs[0]->passed_height,row.jobs[1]->passed_height);};
    std::vector<const NativeReportAudit*> rows;
+   std::set<const NativeReportAudit*> tickets;
    for(const auto& [id,row]:*ledger){
-    if((!exact||id.GetHex()==request.params[3].get_str())&&row.jobs[0]&&row.jobs[1]&&NativeAuditReportQualified(*ledger,row))
+    if((!exact||id.GetHex()==request.params[3].get_str())&&row.jobs[0]&&row.jobs[1]&&NativeAuditReportQualified(*ledger,row)){
      rows.push_back(&row);
+     if(id!=row.report.commitment.request)tickets.insert(&row);  // a ticket without a Gold, audited
+    }
    }
    std::sort(rows.begin(),rows.end(),[&](const auto* left,const auto* right){
     const auto l=settledHeight(*left),r=settledHeight(*right);
@@ -1536,6 +1547,7 @@ RPCMethod getpgnworkview(){
     const Integer number=(row.range.start-domain.origin)/domain.width+1;
     const Integer upper=row.range.start+row.range.length;
     UniValue lease{UniValue::VOBJ};lease.pushKV("request",commitment.request.GetHex());
+    lease.pushKV("gold",!tickets.contains(&row));
     lease.pushKV("ticket_number",number.convert_to<std::string>());
     lease.pushKV("start",row.range.start.convert_to<std::string>());lease.pushKV("end",upper.convert_to<std::string>());
     lease.pushKV("state","audits_passed");lease.pushKV("settlement_height",height);

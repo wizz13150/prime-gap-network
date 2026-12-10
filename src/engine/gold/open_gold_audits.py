@@ -21,6 +21,7 @@ Issuer chains never reach this module: their audits keep early_gold_challenges.p
 """
 
 from dataclasses import dataclass
+from hashlib import sha256
 from secrets import token_bytes
 
 from gold_audit_proof import EarlyAuditScope, EarlyGoldAudit, GoldReport, MAX_EARLY_GOLD_RECEIPTS_PER_BLOCK
@@ -56,6 +57,9 @@ class OpenGoldAuditOpening:
     pledge: str
     acknowledgement: str
     opening: str
+    # A ticket without a Gold (chains that audit every report): (block, position, path) of the report in the
+    # report batch that block carries. None for the Gold claimed in the block before the beacon.
+    place: tuple | None = None
 
     def __post_init__(self):
         _open_chain(self.report.chain)
@@ -66,6 +70,29 @@ class OpenGoldAuditOpening:
         _require(type(self.opening) is str and len(self.opening) == 322 and self.opening.startswith("4b"),
                  "Expected the compact count opening of eight centiles")
         bytes.fromhex(self.opening)
+        if self.place is not None:
+            _require(type(self.place) is tuple and len(self.place) == 3, "Expected a report's place in its batch")
+            block, position, path = self.place
+            _id(block)
+            _require(type(path) is tuple and 0 < len(path) <= 16 and type(position) is int
+                     and 0 <= position < 1 << len(path), "Expected a report's place in its batch")
+            for node in path:
+                _require(type(node) is str and len(node) == 64, "Expected a report's place in its batch")
+                bytes.fromhex(node)
+
+    @property
+    def subject(self):
+        """What this audit settles: the Gold's request, or the owned leaf of a ticket without a Gold (a rival's
+        ticket or a Gold may share its request; Core records it under its own fact)."""
+        return self.report.request if self.place is None else self.report.owned_leaf.hex()
+
+    @property
+    def member(self):
+        """The report param of getpgngoldauditdraw for a ticket without a Gold, else None."""
+        if self.place is None:
+            return None
+        return dict(block=self.place[0], request_id=self.report.request, report_id=self.report_id,
+                    owner=self.report.owner)
 
     @property
     def scope(self):
@@ -94,7 +121,9 @@ class OpenGoldAuditOpening:
     @property
     def claim(self):
         """The report as the receipt names it: the acknowledgement takes the place of the claim signature."""
-        return self.report.claim(self.acknowledgement)
+        if self.place is None:
+            return self.report.claim(self.acknowledgement)
+        return self.report.claim(self.acknowledgement, self.place[1], self.place[2])
 
     def verify(self, verify):
         """Both signatures bind this miner and this challenger to this report at this beacon."""
@@ -112,7 +141,8 @@ class OpenGoldAuditOpening:
         return dict(chain=r.chain, request=r.request, range=r.range_number, round=r.round_index, owner=r.owner,
                     count_root=r.count_root, scientific_root=r.scientific_root, ticket=r.assigned_ticket,
                     beacon=self.beacon, challenger=self.challenger, nonce=self.nonce, pledge=self.pledge,
-                    acknowledgement=self.acknowledgement, opening=self.opening)
+                    acknowledgement=self.acknowledgement, opening=self.opening,
+                    **({} if self.place is None else {"place": place_wire(self.place)}))
 
     @classmethod
     def from_wire(cls, wire):
@@ -121,9 +151,33 @@ class OpenGoldAuditOpening:
             report = GoldReport(wire["chain"], wire["request"], wire["range"], wire["round"], wire["owner"],
                                 wire["count_root"], wire["scientific_root"], wire["ticket"])
             return cls(report, wire["beacon"], wire["challenger"], wire["nonce"], wire["pledge"],
-                       wire["acknowledgement"], wire["opening"])
+                       wire["acknowledgement"], wire["opening"], place_from_wire(wire.get("place")))
         except (KeyError, TypeError) as error:
             raise OpenGoldAuditError("Malformed open audit opening") from error
+
+
+def member_subject(member):
+    """OpenGoldAuditOpening.subject of a ticket without a Gold, from the draw's report param."""
+    _require(type(member) is dict and member.keys() == {"block", "request_id", "report_id", "owner"}
+             and all(type(value) is str for value in member.values()), "Malformed report of a batch")
+    identity = bytes.fromhex(member["report_id"])[::-1]
+    _require(len(identity) == 32 and _id(member["block"]) and _id(member["request_id"]),
+             "Malformed report of a batch")
+    return sha256(b"PGN/GOLD/AUDIT-REPORT-OWNED/1\0" + identity
+                  + sha256(bytes.fromhex(member["owner"])).digest()).hexdigest()
+
+
+def place_wire(place):
+    return dict(block=place[0], position=place[1], path=list(place[2]))
+
+
+def place_from_wire(wire):
+    """The (block, position, path) of a report in its batch, from its wire form; None for a Gold."""
+    if wire is None:
+        return None
+    _require(type(wire) is dict and wire.keys() == {"block", "position", "path"} and type(wire["path"]) is list,
+             "Malformed report place")
+    return (wire["block"], wire["position"], tuple(wire["path"]))
 
 
 def open_audit(report, beacon, challenger, sign, count_proof, *, nonce=None):
@@ -201,25 +255,29 @@ class OpenReceipts:
     def __init__(self):
         self._receipts = {}
 
-    def add(self, request, receipt):
-        self._receipts[request] = receipt
+    def add(self, request, receipt, subject=None):
+        """subject: what the receipt settles when it is not its request's Gold (OpenGoldAuditOpening.subject)."""
+        self._receipts[request if subject is None else subject] = (request, receipt)
 
-    def settled(self, request):
-        self._receipts.pop(request, None)
+    def settled(self, subject):
+        self._receipts.pop(subject, None)
 
     def collect(self, winner=None, max_bytes=500_000, skip=()):
         """The early_gold_audits witness of the next Gold block, None when there is nothing to carry.
         skip: requests this head must not carry (already audited there, or another Gold's claim)."""
-        selected, size = [], 0
-        # Core takes a batch in native uint256 order of the requests (memcmp of the internal bytes).
-        for request, receipt in sorted(self._receipts.items(), key=lambda item: _id(item[0])):
-            if request == winner or request in skip or len(selected) == MAX_EARLY_GOLD_RECEIPTS_PER_BLOCK:
+        selected, size, requests = [], 0, set()
+        # Core takes a batch in native uint256 order of the requests (memcmp of the internal bytes), each request
+        # once: a Gold and a ticket of the same request (rivals on one range) go in two blocks.
+        for subject, (request, receipt) in sorted(self._receipts.items(), key=lambda item: (_id(item[1][0]), item[0])):
+            if (subject == winner or subject in skip or request in requests
+                    or len(selected) == MAX_EARLY_GOLD_RECEIPTS_PER_BLOCK):
                 continue
             raw = bytes.fromhex(receipt)
             framed = compact(len(raw)) + raw
             if len(BATCH_TAG) + 9 + size + len(framed) > max_bytes:
                 continue
             selected.append((raw, framed))
+            requests.add(request)
             size += len(framed)
         if not selected:
             return None
