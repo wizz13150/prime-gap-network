@@ -725,11 +725,12 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
         const auto publish = [name=*name,save=QPointer<QPushButton>(save),state,refreshHeader](bool agreed) {
             QSettings settings;
             const bool published = agreed && confirmSavedSocialProfile(settings,name);
-            state->setText(published ? "Saved · Horizon is publishing this name" : "Saved on this device · not published");
-            refreshHeader();
             // After the question the name is confirmed only now: click again so Horizon sends it to the miner
             // (main.cpp listens to this button). The click finds the name confirmed and changes nothing else.
+            // It runs first: its persist() rewrites the state line, which must end on the outcome.
             if (published && save) save->click();
+            state->setText(published ? "Saved · Horizon is publishing this name" : "Saved on this device · not published");
+            refreshHeader();
         };
         if (confirmedSocialProfileName(stored).isEmpty()) { publish(true); return; }
         menu->hide();
