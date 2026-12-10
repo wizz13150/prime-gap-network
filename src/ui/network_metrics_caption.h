@@ -39,8 +39,8 @@ inline QString networkMetricsCaption(const QJsonObject& snapshot,const QString& 
  if(last.value("height").toInteger()<=0||window<=0||!pgn::wallet::metricInteger(timestamp)
     ||timestamp.toInteger()<=0||!pgn::wallet::metricPositions(positions))
      return caption+" · Chain hashrate unavailable";
- const auto end=tipMs>0.?QDateTime::fromMSecsSinceEpoch(qRound64(tipMs),QTimeZone::UTC)
-                       :QDateTime::fromSecsSinceEpoch(timestamp.toInteger(),QTimeZone::UTC);
+ const auto end=tipMs>0.?QDateTime::fromMSecsSinceEpoch(qRound64(tipMs),QTimeZone::utc())
+                       :QDateTime::fromSecsSinceEpoch(timestamp.toInteger(),QTimeZone::utc());
  if(!end.isValid())return caption+" · Chain hashrate unavailable";
  const auto age=end.secsTo(now);
  const auto date=utc?QLocale::c().toString(end,"d MMM HH:mm")+" UTC":QLocale::c().toString(end.toLocalTime(),"d MMM HH:mm");

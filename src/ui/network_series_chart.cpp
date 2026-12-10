@@ -32,7 +32,7 @@ QColor quietColor() { return QColor("#6f9296"); }
 
 QDateTime chartDate(double timeMs, bool utc)
 {
-    return utc ? QDateTime::fromMSecsSinceEpoch(qRound64(timeMs), QTimeZone::UTC) : QDateTime::fromMSecsSinceEpoch(qRound64(timeMs));
+    return utc ? QDateTime::fromMSecsSinceEpoch(qRound64(timeMs), QTimeZone::utc()) : QDateTime::fromMSecsSinceEpoch(qRound64(timeMs));
 }
 
 QString dateText(bool utc, double timeMs, const char* format = "d MMM yyyy HH:mm:ss")

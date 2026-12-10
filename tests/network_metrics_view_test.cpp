@@ -44,7 +44,7 @@ static void blockTimes(){
         point.meritQ16=28*65536;point.value=28.;}
     chart.setBlockDifficulty(series);
     require(std::abs(chart.tipTimeMs()-double(t0+1200+3600)*1000.)<1.,"A sample is not placed at its block's own time");
-    const auto end=QDateTime::fromSecsSinceEpoch(t0+1200+3600,QTimeZone::UTC);
+    const auto end=QDateTime::fromSecsSinceEpoch(t0+1200+3600,QTimeZone::utc());
     const auto now=end.addSecs(60);
     const auto utc=networkMetricsCaption(snapshot,{},now,true,chart.tipTimeMs());
     const auto local=networkMetricsCaption(snapshot,{},now,false,chart.tipTimeMs());
