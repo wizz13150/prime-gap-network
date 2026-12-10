@@ -147,6 +147,13 @@ void NetworkSeriesChart::setBlockDifficulty(std::shared_ptr<const pgn::wallet::D
     notifyZoom();
 }
 
+// The span of the dashed average in words (Alex, 10 Dec 2026: never "1.2e+02 min"): "2 h", "30 min".
+static QString averageSpanText(double seconds)
+{
+    return seconds >= 5400. ? QString("%1 h").arg(QLocale::c().toString(seconds / 3600., 'f', 0))
+                            : QString("%1 min").arg(QLocale::c().toString(std::max(1., std::round(seconds / 60.)), 'f', 0));
+}
+
 void NetworkSeriesChart::setSmoothed(bool value)
 {
     smooth_ = value;
@@ -447,10 +454,7 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
         // The details share what the two names leave free, measured, never by a fixed width: the longest forms that fit
         // together are kept (audit of 9 Dec 2026: two details aligned from both edges could overlap in the middle).
         const QString rateCount = QString("  %1 measured").arg(QLocale::c().toString(qulonglong(rateShown)));
-        // Said in words a reader understands (Alex, 10 Dec: "1.2e+02 min"): the average hashrate over about N h / min.
-        const QString averageSpan = filterSeconds_ >= 5400. ? QString("%1 h").arg(QLocale::c().toString(filterSeconds_ / 3600., 'f', 0))
-                                  : QString("%1 min").arg(QLocale::c().toString(std::max(1., std::round(filterSeconds_ / 60.)), 'f', 0));
-        const QString rateSmooth = smooth_ ? QString(" · dashed: average hashrate over ~%1").arg(averageSpan) : QString{};
+        const QString rateSmooth = smooth_ ? QString(" · dashed: average hashrate over ~%1").arg(averageSpanText(filterSeconds_)) : QString{};
         const QString meritLong = blockDifficulty() ? QString("every block · %1 in view  ").arg(QLocale::c().toString(qulonglong(meritShown)))
                                                     : QString("%1 Core samples in view  ").arg(QLocale::c().toString(qulonglong(meritShown)));
         const QString meritShort = QString("%1 in view  ").arg(QLocale::c().toString(qulonglong(meritShown)));
@@ -733,7 +737,7 @@ std::vector<ChartBubbleRow> NetworkSeriesChart::hoverRows(QString& title) const
             rows.push_back({"Measured", reportedRateText(sample->source.value("reported_positions").toString(), window), rateColor()});
             rows.push_back({"Measured over", QString("%1 s to %2").arg(window).arg(dateText(sample->timeMs, "HH:mm:ss"))});
             if (smooth_ && sample->smoothed)
-                rows.push_back({"Smoothed estimate", QString("%1 · %2 min").arg(NetworkRateText(*sample->smoothed)).arg(filterSeconds_ / 60., 0, 'g', 2), smoothColor()});
+                rows.push_back({"Average hashrate", QString("%1 · over ~%2").arg(NetworkRateText(*sample->smoothed), averageSpanText(filterSeconds_)), smoothColor()});
         } else {
             rows.push_back({"Measured", "no reading", quietColor()});
         }

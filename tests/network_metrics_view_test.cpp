@@ -147,7 +147,7 @@ int main(int argc,char** argv){
         const auto hover=walletChart->property("pgn_network_chart_hover").toJsonObject();
         require(hover["sample_index"].toInt()==1&&hover["reported_positions"]==points[1].toObject()["reported_positions"],
                 "Wallet hover did not retain an actual observation");
-        require(!hoverText().contains("Smoothed estimate")&&hoverText().contains("Measured:")&&hoverText().contains("Exact target")&&hoverText().contains("Audited:"),
+        require(!hoverText().contains("Average hashrate")&&hoverText().contains("Measured:")&&hoverText().contains("Exact target")&&hoverText().contains("Audited:"),
                 "Wallet tooltip must show the measurement alone while smoothing is off");
         const auto drawn=walletChart->property("pgn_network_chart_geometry").toJsonArray()[0].toObject();
         require(drawn["raw_points"].toInt()==3&&drawn["smoothed_points"].toInt()==0,
@@ -201,7 +201,7 @@ int main(int argc,char** argv){
     const auto filtered=walletChart->property("pgn_network_chart_hover").toJsonObject();
     require(filtered["visible_rate"].toDouble()==2e12&&filtered["smoothed_rate"].toDouble()>1.0e12&&filtered["smoothed_rate"].toDouble()<1.1e12,
             "Smoothing must add an attenuated estimate beside the measurement, never replace it");
-    require(hoverText().contains("Measured:")&&hoverText().contains("Smoothed estimate"),
+    require(hoverText().contains("Measured:")&&hoverText().contains("Average hashrate"),
             "Wallet tooltip conflates exact and smoothed values");
     require(drawnPoints()["raw_points"].toInt()==21&&drawnPoints()["smoothed_points"].toInt()==21&&bounds()==rawBounds,
             "Smoothing removed measured points or moved their scale");
