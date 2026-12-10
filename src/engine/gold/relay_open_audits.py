@@ -582,12 +582,17 @@ class OpenAuditService:
             draw = self.draw(report.range_number)
             if draw is None:
                 raise CoreObservationError("Core is not ready for an open audit")
-            if draw.get("request_id") != request or draw.get("beacon") != opening.beacon or draw.get("audited"):
+            if draw.get("request_id") != request or draw.get("audited"):
                 raise InvalidScope("The opening differs from this branch's claim and beacon")
+            if draw.get("beacon") != opening.beacon:
+                # The branch moved since the miner read its work: it opens again at the new beacon next turn.
+                raise CoreObservationError("The beacon of this Gold moved; the opening waits for the next turn")
             checked = self.rpc.call("pgnpreviewearlyaudit", [opening.beacon, opening.claim, opening.challenger,
                                                              opening.nonce, opening.pledge, opening.opening])
         except CoreRpcError as error:
             if error.code in (RPC_INVALID_PARAMETER, RPC_VERIFY_ERROR) and str(error) not in NOT_YET:
+                if self._beacon_moved(report.range_number, opening.beacon):
+                    raise CoreObservationError("The branch moved while Core checked the opening") from error
                 raise InvalidScope("Core refused the opening: %s" % error) from error
             raise CoreObservationError("Core could not check the opening") from error
         if type(checked) is not dict or checked.get("counts_opening_verified") is not True:
@@ -599,6 +604,15 @@ class OpenAuditService:
                 self.openings[request] = (opening, data)
                 self.stats["opened"] += 1
         return dict(request=request, opened=held is None)
+
+    def _beacon_moved(self, number, beacon):
+        """After a refusal: True when this Gold's draw no longer has that beacon (the tip moved between the two
+        reads), so the refusal is a race with a reorganisation, not a fault of the opening."""
+        try:
+            draw = self.draw(number)
+        except (CoreRpcError, CoreObservationError):
+            return True
+        return draw is None or draw.get("beacon") != beacon
 
     def miner_answers(self, actor, request, answers):
         """The light miner's two signed answers (computed on its GPU by compact_audit_worker.answer_open_audit)."""

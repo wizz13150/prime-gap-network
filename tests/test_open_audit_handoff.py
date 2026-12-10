@@ -157,12 +157,16 @@ class OpenAuditHandoffTest(unittest.TestCase):
         self.addCleanup(service.stop)
         http = HttpGateway(self.core, service)
         server = serve(http)
+        self._ports = {**getattr(self, "_ports", {}), id(service): server.server_port}
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         client = LightWorkClient(f"https://127.0.0.1:{server.server_port}", CHAIN, PIN, owned_work=True)
         cycle = FakeCycle(client, self.core, identity, Path(self.folder) / identity[-6:])
         handoff = CompactAuditHandoff(cycle, base.run_jobs, base.verify, lambda text: None)
         return service, handoff, cycle
+
+    def _port(self, service):
+        return self._ports[id(service)]
 
     def test_challenger_key_needs_no_setting(self):
         wallet = FakeWallet()
@@ -215,6 +219,62 @@ class OpenAuditHandoffTest(unittest.TestCase):
         self.assertEqual(tuple(c for a in kept for c in a["counts"]), opening.sampled_counts(),
                          "the light miner's engine recomputed the committed counts")
         self.assertEqual(auditor.open_audit_round(self.core.head), (), "an answered audit is not handed again")
+
+    def test_an_opening_raced_by_a_reorganisation_waits_without_an_alert(self):
+        miner_node, _, _ = self.node(OWNER, challenger=base.FakeChallenger())
+        statuses = []
+        cycle = FakeCycle(LightWorkClient(f"https://127.0.0.1:{self._port(miner_node)}", CHAIN, PIN, owned_work=True),
+                          self.core, OWNER, Path(self.folder) / "raced")
+        miner = CompactAuditHandoff(cycle, base.run_jobs, base.verify,
+                                    lambda text: statuses.append(text) if "attention" in text else None)
+        report = base.report()
+        state = dict(early_proof={"blind": "00" * 32, "count_root": report.count_root}, ticket="t", report_root="r")
+        miner._active = lambda: iter([(Path(self.folder) / "own.json", state, report)])
+        other = "cd" * 32
+
+        # 1. The draw moved between the miner's work and its opening.
+        real_open = miner_node.miner_open
+
+        def moved_before(actor, wire):
+            self.core.mine(beacon=other)  # a new tip, on the other branch
+            try:
+                return real_open(actor, wire)
+            finally:
+                self.core.mine(beacon=True)
+        miner_node.miner_open = moved_before
+        self.assertEqual(miner.open_audit_round(self.core.head), ())
+        self.assertEqual(miner_node.openings, {})
+        miner_node.miner_open = real_open
+
+        # 2. The tip moved while Core checked the opening: Core refuses, the draw now has another beacon.
+        real_call, raced = self.core.call, []
+
+        def moving(method, params=None):
+            if method == "pgnpreviewearlyaudit" and params and len(params) == 6 and not raced:
+                raced.append(True)
+                self.core.mine(beacon=other)
+                raise CoreRpcError(-25, "The early audit anchor is not the beacon of this Gold claim")
+            return real_call(method, params)
+        self.core.call = moving
+        self.assertEqual(miner.open_audit_round(self.core.head), ())
+        self.assertEqual(miner_node.openings, {})
+        self.assertEqual(statuses, [], "a race with a reorganisation is never an alert")
+
+        # 3. The next turn opens at the beacon of the branch that won.
+        self.core.beacon = True
+        self.core.mine()
+        self.assertEqual(miner.open_audit_round(self.core.head), ())
+        self.assertEqual(miner_node.openings[base.REQUEST][0].beacon, base.BEACON)
+        self.assertEqual(statuses, [])
+
+        # 4. A refusal on an unmoved branch is still an alert.
+        self.core.call = real_call
+        miner_node.openings.clear()
+        miner._open_asked.clear() if hasattr(miner, "_open_asked") else None
+        self.core.opening_refusal = "Early audit count opening does not match its report root"
+        self.core.mine()
+        self.assertEqual(miner.open_audit_round(self.core.head), ())
+        self.assertEqual(statuses, ["Open Gold audit needs attention"])
 
     def test_routes_refuse_other_keys(self):
         service, _, _ = self.node(AUDITOR)
