@@ -1526,8 +1526,26 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    }
   }
   // Full Node mining also signs with the protected key: show that identity, not the Core wallet's address.
-  if(hasProtectedWallet&&toolsButton->property("pgn_public_audit_address").toString().isEmpty())
-   protectedWallet("miningIdentity",{},presentWalletIdentity);
+  // 10 Dec (Robert, Beta 86: "Waiting for the mining address"): asked once at start, the question was lost when the
+  // wallet was busy reading its summary, or when the key did not exist yet (first run). Ask again until it is shown.
+  if(goldOnlyTestnet&&protectedWallet){
+   const auto keyFile=QDir(lightState).filePath(
+#ifdef Q_OS_WIN
+       "work-key.dpapi"
+#else
+       "work-key.secret-ref"
+#endif
+   );
+   auto* identityRetry=new QTimer(&window);identityRetry->setInterval(10000);
+   const bool paired=pairedWallet.has_value();
+   const auto askIdentity=[toolsButton,protectedWallet,presentWalletIdentity,paired,keyFile,identityRetry]{
+    if(!toolsButton->property("pgn_public_audit_address").toString().isEmpty()){identityRetry->stop();return;}
+    if(paired||QFileInfo(keyFile).isFile())protectedWallet("miningIdentity",{},presentWalletIdentity);
+   };
+   QObject::connect(identityRetry,&QTimer::timeout,&window,askIdentity);
+   if(hasProtectedWallet)askIdentity();
+   identityRetry->start();
+  }
  }
  if(testnetMode){
   const auto exporter=QCoreApplication::applicationDirPath()+"/EngineRuntime/network/horizon-engine-host"
