@@ -749,28 +749,35 @@ class OpenAuditService:
         aside at this branch's beacon if this branch was seen before; else the owner opens it again here (an own
         Gold of this node, or the light miner's next miner_work)."""
         with self._lock:
-            held = self.openings.pop(subject, None)
-            answers = self.answers.pop(subject, None)
-            self._busy.discard(subject)
-            for key in [key for key in self.dissent if key[0] == subject]:
-                del self.dissent[key]
+            held = self.openings.get(subject)
             if held is not None:
-                kept = self.aside.setdefault(subject, {})
-                kept[held[0].beacon] = (held[0], held[1], answers or {})
-                while len(kept) > MAX_ASIDE_BEACONS:
-                    del kept[next(iter(kept))]
-                while len(self.aside) > MAX_OPEN_AUDITS:
-                    del self.aside[next(iter(self.aside))]
+                self._set_aside(subject, held)
         self._drop_receipt(subject)
         self.stats["rebased"] += 1
         if not self._restore(subject, beacon):
             self._reopen(subject)
 
+    def _set_aside(self, subject, held):
+        """The held opening of subject (another branch's beacon) and its answers, kept per beacon."""
+        with self._lock:
+            if self.openings.get(subject) is held:
+                del self.openings[subject]
+            answers = self.answers.pop(subject, None)
+            self._busy.discard(subject)
+            for key in [key for key in self.dissent if key[0] == subject]:
+                del self.dissent[key]
+            kept = self.aside.setdefault(subject, {})
+            kept[held[0].beacon] = (held[0], held[1], answers or {})
+            while len(kept) > MAX_ASIDE_BEACONS:
+                del kept[next(iter(kept))]
+            while len(self.aside) > MAX_OPEN_AUDITS:
+                del self.aside[next(iter(self.aside))]
+
     def _restore(self, subject, beacon):
         with self._lock:
-            back = self.aside.get(subject, {}).pop(beacon, None)
-            if back is None or subject in self.openings:
+            if subject in self.openings or beacon not in self.aside.get(subject, {}):
                 return False
+            back = self.aside[subject].pop(beacon)
             self.openings[subject] = (back[0], back[1])
             if back[2]:
                 self.answers[subject] = back[2]
@@ -801,7 +808,13 @@ class OpenAuditService:
         for request, (report, _) in list(self.opened_own.items()):
             if request in self.openings or request in self.own or request not in self.opened_beacons:
                 continue
-            draw = self.draw(report.range_number)
+            try:
+                draw = self.draw(report.range_number)
+            except CoreRpcError:
+                continue
+            if draw is not None and draw.get("audited") and self._gone(request, self._height()):
+                self._settle(request)  # its rows go too: never reloaded at the next start
+                continue
             if (draw is not None and draw.get("request_id") == report.request and not draw.get("audited")
                     and "beacon" in draw and draw["beacon"] != self.opened_beacons[request]
                     and draw["beacon"] not in self.aside.get(request, {})):
@@ -868,8 +881,10 @@ class OpeningKind:
         # Signatures before anything else: a forged opening is a strike even when one is already held.
         if not opening.verify(service._verify):
             return False
-        if held is not None and _digest(held[1]) <= _digest(bytes(data)):
-            return STALE  # the miner opened twice: every node keeps the same one, the smallest
+        if held is not None and held[0].beacon == opening.beacon and _digest(held[1]) <= _digest(bytes(data)):
+            return STALE  # the miner opened twice at one beacon: every node keeps the same one, the smallest
+        # Another beacon than the one held: a reorganisation moved it (the owner opened again there). The draw
+        # below decides: this branch's beacon is checked by Core, another one waits (auditor note, 10 Dec 2026).
         try:
             draw = service.draw(opening.report.range_number)
             if draw is None:
@@ -897,6 +912,10 @@ class OpeningKind:
         service = self.service
         with service._lock:
             held = service.openings.get(opening.report.request)
+            if held is not None and held[0].beacon != opening.beacon:
+                # verify took it at this branch's beacon: the held one is another branch's, set aside
+                service._set_aside(opening.report.request, held)
+                held = None
             if held is None or _digest(bytes(data)) < _digest(held[1]):
                 service.openings[opening.report.request] = (opening, bytes(data))
 
@@ -947,7 +966,7 @@ class AnswerKind:
             return None  # its opening has not reached this node yet
         opening = held[0]
         if item["beacon"] != opening.beacon:
-            return STALE  # an answer to another branch's beacon
+            return None  # an answer at another beacon: this node may not have seen the reorganisation yet
         if actor == opening.challenger:
             return False
         if actor == opening.report.owner:
