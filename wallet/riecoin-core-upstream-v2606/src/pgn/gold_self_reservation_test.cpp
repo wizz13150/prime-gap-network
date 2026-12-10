@@ -118,7 +118,12 @@ static void RuleTable()
     Need(!SelfReservationGoldRules.self_reach && !SelfReservationGoldRules.ledger_audit_pay &&
          !GenesisIssuerGoldRules.self_reach && !GenesisIssuerGoldRules.ledger_audit_pay,
          "Every chain that already ran keeps its window and its audit pay");
-    Need(GoldChainRuleTable.size() == 10, "Eight issuer geneses, the Beta 71 testnet and the 10 December testnet");
+    Need(GoldChainRuleTable.size() == 11, "Eight issuer geneses, the Beta 71 testnet and the two 10 December testnets");
+    // Beta 85: the chain where every ticket report is audited; 27fef3c5 keeps the frontier rules, byte for byte.
+    Need(GoldChainRulesFor(*uint256::FromHex("093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5")) == ReportAuditGoldRules &&
+         ReportAuditsActive(GoldChainRulesFor(*uint256::FromHex("093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5")), 1) &&
+         !ReportAuditsActive(GoldChainRulesFor(*uint256::FromHex("27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2")), 1000000),
+         "The Beta 85 testnet audits every ticket report from its first claim; 27fef3c5 does not");
     Need(GoldChainRulesFor(Fixture{}.chain) == GenesisIssuerGoldRules, "An unknown genesis keeps the issuer rules");
     Need(GoldChainRulesFor(uint256{}) == GenesisIssuerGoldRules, "A null chain keeps the issuer rules");
     Need(SelfReservationGoldRules.SelfReservation() && SelfReservationGoldRules.self_window == 400,

@@ -13,6 +13,7 @@ from open_gold_audits import (OpenGoldAuditError, OpenGoldAuditOpening, OpenRece
                               place_from_wire, place_wire, ticket_subject)
 
 CHAIN = "27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2"
+REPORT_CHAIN = "093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5"  # Beta 85: the chain where every ticket report is audited
 
 
 def report(request, owner, count, range_number=1):
@@ -24,6 +25,8 @@ class ReportAuditRules(unittest.TestCase):
         self.assertTrue(REPORT_AUDIT_RULES.reports_audited(1))
         self.assertFalse(REPORT_AUDIT_RULES.reports_audited(0))
         self.assertFalse(REPORT_AUDIT_RULES.reports_audited(None))
+        self.assertEqual(rules_for(REPORT_CHAIN), REPORT_AUDIT_RULES)
+        self.assertTrue(rules_for(REPORT_CHAIN).reports_audited(1))
         for rules in (FRONTIER_RULES, SELF_RESERVATION_RULES, rules_for(CHAIN)):
             self.assertFalse(rules.reports_audited(10 ** 6))
         self.assertEqual(REPORT_AUDIT_RULES.__class__(**{**REPORT_AUDIT_RULES.__dict__, "report_audits_from": 0}),

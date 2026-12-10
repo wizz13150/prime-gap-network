@@ -98,6 +98,8 @@ RULE_TABLE = (
     ("1042aed3beff69a19b9aad347c404fb6a3ce7517b69df7f3a7ea67c1369254c5", SELF_RESERVATION_RULES),
     # Gold Testnet 2026-12-10 "audits payes": the window follows the highest Gold, Core pays the audits alone.
     ("27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2", FRONTIER_RULES),
+    # Gold Testnet 2026-12-10 "tous les tickets audites" (Beta 85, Alex): every ticket report of a batch audited.
+    ("093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5", REPORT_AUDIT_RULES),
 )
 
 
