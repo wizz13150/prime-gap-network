@@ -208,7 +208,8 @@ private:
         run_->setEnabled(workload_ && !running && !busy());
         stop_->setEnabled(running);
         setProperty("pgn_benchmark_cpu_busy", busy());
-        if (!running && !yielding_ && workload_ && busy())
+        // After a yield, its sentence (why, and that nothing was saved) stays until the next run.
+        if (!running && !yielding_ && workload_ && busy() && property("pgn_benchmark_cpu_outcome").toString() != "yielded")
             phase_->setText("CPU mining or a CPU audit is using the processor. The benchmark waits until it is free: "
                             "an audit is never interrupted. To measure now, turn CPU mining off in 01 Mining.");
     }

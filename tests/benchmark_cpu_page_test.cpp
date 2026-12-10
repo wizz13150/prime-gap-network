@@ -173,6 +173,8 @@ int main(int argc, char** argv)
         REQUIRE(page->findChild<QLabel*>("pgn-benchmark-cpu-phase")->text().contains("they always come first"));
         REQUIRE(QDir(root.path() + "/data/runtime/benchmarks").entryList({"cpu-w1-*.json"}).size() == 1);
         REQUIRE(!run->isEnabled());   // still busy: no new run
+        pgn::ui::presentBenchmarkCpuController(page.get(), "CPU/FIXTURE/0", {{"enabled", true}}, true);   // next tick
+        REQUIRE(page->findChild<QLabel*>("pgn-benchmark-cpu-phase")->text().contains("Nothing was saved"));
         pgn::ui::presentBenchmarkCpuController(page.get(), "CPU/FIXTURE/0", {{"enabled", false}}, true);
         REQUIRE(run->isEnabled());
     }
