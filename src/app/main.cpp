@@ -900,11 +900,16 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // Alex, 10 Dec 2026: the longest label had the narrowest button ("COMMUNITY SPAC"). The three primary tabs share one
  // width, measured on their own labels in their own font (the checked tab's 5 px edge and the notification dot included),
  // never below HorizonPrimaryTabWidth.
- {int need=HorizonPrimaryTabWidth;for(QAbstractButton* b:{static_cast<QAbstractButton*>(pgn),static_cast<QAbstractButton*>(walletButton),static_cast<QAbstractButton*>(socialButton)}){
-   b->ensurePolished();const QFontMetrics metrics(b->font());
-   for(const auto& line:b->text().split('\n'))need=std::max(need,metrics.horizontalAdvance(line)+2*14+5+2+14);need=std::max(need,b->sizeHint().width());}
-  pgn->setFixedWidth(need);walletButton->setFixedWidth(need);socialButton->setFixedWidth(need);}
  auto* socialNotification=pgn::ui::attachNotificationDot(socialButton);
+ // The PGN tab grows when its mining cards appear (one status dot each): all three follow, and the dot moves with SOCIAL's corner.
+ const auto sharePrimaryWidth=[pgn,walletButton,socialButton,socialNotification]{
+  int need=std::max(HorizonPrimaryTabWidth,pgn->neededWidth());
+  for(QAbstractButton* b:{static_cast<QAbstractButton*>(pgn),static_cast<QAbstractButton*>(walletButton),static_cast<QAbstractButton*>(socialButton)}){
+   b->ensurePolished();const QFontMetrics metrics(b->font());
+   for(const auto& line:b->text().split('\n'))need=std::max(need,metrics.horizontalAdvance(line)+2*14+5+2+14);}
+  pgn->setMinimumWidth(0);pgn->setFixedWidth(need);walletButton->setFixedWidth(need);socialButton->setFixedWidth(need);
+  socialNotification->move(need-socialNotification->width()-3,3);};
+ sharePrimaryWidth();pgn->widthNeeded=sharePrimaryWidth;
  auto* identity=new QLabel("PRIME GAP NETWORK · GPU SOURCE / INDEPENDENT PROOF · WALLET SERVICE NOT CONNECTED");identity->setStyleSheet("color:#7dacb5;font:8px monospace;");identity->setWordWrap(true);identity->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);topBox->addWidget(identity,1);
   auto* tabs=new QTabWidget;auto* canvas=pgn::ui::createMiningCanvas();
   auto* miningPage=new QWidget;miningPage->setObjectName("pgn-mining-page");auto* miningLayout=new QVBoxLayout(miningPage);miningLayout->setContentsMargins(0,0,0,0);miningLayout->setSpacing(0);

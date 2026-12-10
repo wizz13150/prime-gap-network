@@ -371,6 +371,8 @@ void SocialView::setIdentity(social::Identity identity){
     for(auto& p:pages_){++p.generation;++p.threadGeneration;p.threadBusy=false;if(p.thread)p.thread->clear();p.loaded=p.busy=p.replyMode=false;p.entries.clear();p.miners.clear();p.selectedId.clear();p.nextCursor.clear();p.chatHistoryGeneration.clear();p.observedUtc={};p.leaderboardPeriod.reset();if(p.windowInfo){p.windowInfo->clear();p.windowInfo->setToolTip({});}
         if(p.list){QSignalBlocker block(p.list);p.list->clear();}if(p.detail)p.detail->clear();if(p.ranking)p.ranking->setRowCount(0);if(p.journey)p.journey->setCurrentIndex(0);}
     leaderboardCache_={};chainCards_.clear();
+    // Another identity, or none: the old count must not keep the SOCIAL dot lit until the next good read.
+    if(unreadTotal_){unreadTotal_=0;if(unreadTotalChanged)unreadTotalChanged(0);}
     leaderboardWaiters_={};
     leaderboardWarmAfter_={};
     leaderboardWindows_.clear();

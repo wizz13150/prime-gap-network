@@ -154,6 +154,7 @@ public:
             name->setStyleSheet("color:#8fb9bd;font-size:11px;");
             auto* value = new QLabel;
             value->setObjectName("pgn-doctor-strip-value-" + groupKey(g));
+            value->setWordWrap(true);  // the counts are words now ("2 of 4 OK · 1 problem"): two lines in a narrow card
             l->addWidget(name);
             l->addWidget(value);
             stripValues.insert(g, value);
