@@ -10,7 +10,7 @@ sys.path[:0] = [str(SOURCE / "src/engine/gold"), str(SOURCE / "src/engine/runtim
 from gold_audit_proof import GoldReport, ReportBatch  # noqa: E402
 from gold_chain_rules import FRONTIER_RULES, REPORT_AUDIT_RULES, SELF_RESERVATION_RULES, rules_for  # noqa: E402
 from open_gold_audits import (OpenGoldAuditError, OpenGoldAuditOpening, OpenReceipts, member_subject,  # noqa: E402
-                              place_from_wire, place_wire)
+                              place_from_wire, place_wire, ticket_subject)
 
 CHAIN = "27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2"
 
@@ -58,7 +58,11 @@ class TicketOpening(unittest.TestCase):
         gold, ticket = self.opening(None), self.opening(self.place)
         self.assertEqual(gold.subject, self.ticket.request)
         self.assertIsNone(gold.member)
-        self.assertEqual(ticket.subject, self.ticket.owned_leaf.hex())
+        self.assertEqual(ticket.subject, ticket_subject(self.ticket.request, self.ticket.owner))
+        reblind = report(self.ticket.request, self.ticket.owner, "99" * 32)  # the same ticket, another blind
+        self.assertNotEqual(reblind.owned_leaf, self.ticket.owned_leaf)
+        self.assertEqual(ticket_subject(reblind.request, reblind.owner), ticket.subject, "one key per request and owner")
+        self.assertNotEqual(ticket_subject(self.ticket.request, "0014" + "77" * 20), ticket.subject, "a rival keeps its own")
         self.assertEqual(member_subject(ticket.member), ticket.subject)
         self.assertEqual(ticket.member["request_id"], self.ticket.request)
         self.assertEqual(ticket.seed, gold.seed)  # the samples depend on the report, not on its place

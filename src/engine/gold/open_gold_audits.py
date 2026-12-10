@@ -82,9 +82,9 @@ class OpenGoldAuditOpening:
 
     @property
     def subject(self):
-        """What this audit settles: the Gold's request, or the owned leaf of a ticket without a Gold (a rival's
-        ticket or a Gold may share its request; Core records it under its own fact)."""
-        return self.report.request if self.place is None else self.report.owned_leaf.hex()
+        """What this audit settles: the Gold's request, or ticket_subject of a ticket without a Gold (a rival's
+        ticket or a Gold may share its request; Core records it under its own fact, once per request and owner)."""
+        return self.report.request if self.place is None else ticket_subject(self.report.request, self.report.owner)
 
     @property
     def member(self):
@@ -156,6 +156,12 @@ class OpenGoldAuditOpening:
             raise OpenGoldAuditError("Malformed open audit opening") from error
 
 
+def ticket_subject(request, owner):
+    """The engine's key of a ticket without a Gold: one per request and owner, as Core's TicketAuditSubject (a new
+    blind changes the report's roots and leaf, never this). Local to the engine: Core computes its own."""
+    return sha256(b"PGN/GOLD/TICKET-AUDIT/1\0" + bytes.fromhex(request) + sha256(bytes.fromhex(owner)).digest()).hexdigest()
+
+
 def member_subject(member):
     """OpenGoldAuditOpening.subject of a ticket without a Gold, from the draw's report param."""
     _require(type(member) is dict and member.keys() == {"block", "request_id", "report_id", "owner"}
@@ -163,8 +169,7 @@ def member_subject(member):
     identity = bytes.fromhex(member["report_id"])[::-1]
     _require(len(identity) == 32 and _id(member["block"]) and _id(member["request_id"]),
              "Malformed report of a batch")
-    return sha256(b"PGN/GOLD/AUDIT-REPORT-OWNED/1\0" + identity
-                  + sha256(bytes.fromhex(member["owner"])).digest()).hexdigest()
+    return ticket_subject(member["request_id"], member["owner"])
 
 
 def place_wire(place):

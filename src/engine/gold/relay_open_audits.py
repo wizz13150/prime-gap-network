@@ -46,7 +46,7 @@ from gold_chain_rules import rules_for
 from horizon_core_rpc import CoreRpcError
 from light_gateway import SCRIPT, CoreObservationError, InvalidScope, _validate_signature
 from open_gold_audits import (OpenGoldAuditError, OpenGoldAuditOpening, OpenReceipts, member_subject, open_audit,
-                              place_from_wire, place_wire, qualify)
+                              place_from_wire, place_wire, qualify, ticket_subject)
 from relay_gold import decode_piece, encode_piece
 from work_relay import STALE
 
@@ -527,7 +527,7 @@ class OpenAuditService:
                     if found is None:
                         continue
                     place = (found["block"], found["position"], tuple(found["path"]))
-                    subject = report.owned_leaf.hex()
+                    subject = ticket_subject(report.request, report.owner)
                     member = dict(block=found["block"], request_id=report.request, report_id=report_id,
                                   owner=report.owner)
                     try:
