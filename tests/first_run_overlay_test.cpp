@@ -283,11 +283,11 @@ void names()
     // The recap of the last page repeats the choice.
     a.type("Ada");
     a.toPage(3);
-    need(a.text("pgn-first-run-recap-name") == "Ada\nKept on this computer", "recap: kept local");
+    need(a.text("pgn-first-run-recap-name") == "Ada\nPublished when ready", "recap: published");
     a.toPage(2);
     a.publish->click();
     a.toPage(3);
-    need(a.text("pgn-first-run-recap-name") == "Ada\nPublished when ready", "recap: published");
+    need(a.text("pgn-first-run-recap-name") == "Ada\nKept on this computer", "recap: kept local");
     a.toPage(2);
     a.type("");
     a.toPage(3);
@@ -447,8 +447,7 @@ void closing()
         Assistant a;
         a.light->click();
         a.toPage(2);
-        a.type("Wizz_31");
-        a.publish->click();
+        a.type("Wizz_31");  // ticked for publication by itself
         auto* close = a.find<QToolButton>("pgn-first-run-close");
         close->click();
         need(a.card->leaving() && a.answered == 0, "the cross asks first");
