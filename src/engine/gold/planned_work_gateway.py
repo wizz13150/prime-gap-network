@@ -58,6 +58,9 @@ def _drawn_audit_jobs(draw, claim_height):
     actors = [actor for actor in ranked[:min(2, window)] if isinstance(actor, str) and SCRIPT.fullmatch(actor)]
     if draw.get("solo") is True and len(actors) == 1:
         actors = actors * 2  # solo bootstrap: one author may answer both audits
+    owner = draw.get("owner")
+    if draw.get("solo") is True and not actors and isinstance(owner, str) and SCRIPT.fullmatch(owner):
+        actors = [owner, owner]  # a lone miner: Core never ranks the miner, who answers both audits of its own Gold
     return [{"slot": slot, "actor": actor, "state": "assigned", "expired": False, "attempt": 0,
              "issued": claim_height + 1} for slot, actor in enumerate(actors)]
 

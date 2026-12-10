@@ -107,17 +107,19 @@ class Pages(unittest.TestCase):
 
     def test_drawn_audits_turn_the_row_violet(self):
         """Alex, 10 Dec 2026: a claimed Gold stayed 'Awaiting audits' after its audits were drawn."""
-        gateway = Gateway(claims=3, audited=0)
+        gateway = Gateway(claims=4, audited=0)
         auditor, other = "0014" + "3" * 40, "0014" + "4" * 40
         rows = gateway._chain_claims.rows
         rows[0]["draw"].update(beacon="c" * 64, ranked=[auditor, other, OWNER], window=2, solo=False)
         rows[1]["draw"].update(beacon="d" * 64, ranked=[auditor], window=1, solo=True)
+        rows[3]["draw"].update(beacon="e" * 64, ranked=[], window=2, solo=True)
         page = gateway.work_view(dict(head_hash=HEAD, kind="tickets", offset=0, limit=10))["view"]
         jobs = {audit["request_id"]: audit["jobs"] for audit in page["audits"]}
         self.assertEqual([(j["slot"], j["actor"], j["state"]) for j in jobs[request(0)]],
                          [(0, auditor, "assigned"), (1, other, "assigned")], "two drawn auditors, the miner never")
         self.assertEqual([j["actor"] for j in jobs[request(1)]], [auditor, auditor], "solo bootstrap: one author twice")
         self.assertEqual(jobs[request(2)], [], "no beacon yet: nobody is drawn, the row waits")
+        self.assertEqual([j["actor"] for j in jobs[request(3)]], [OWNER, OWNER], "a lone miner audits its own Gold")
         self.assertTrue(all(j["issued"] == HEIGHT + 1 and j["expired"] is False for j in jobs[request(0)]))
 
 
