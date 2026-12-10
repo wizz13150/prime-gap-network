@@ -50,6 +50,11 @@ def error_detail(error):
 # folder once that confirmation is this many blocks deep. Until then it is only rechecked
 # once per new block, in case a reorganization drops the other confirmation.
 SUPERSEDED_ARCHIVE_DEPTH = 6
+# Issuer-free chains audit a Gold in the open (relay_open_audits): if the block that settled its audit leaves the
+# chain, its miner opens the audit again, from this record and the full calculation of its ticket folder. Both are
+# kept until the settlement is this deep. Below relay_open_audits.SETTLE_DEPTH (16), so this path always clears
+# the record (and offers its rosettes) before the node names the request settled for good.
+OPEN_SETTLED_KEEP_DEPTH = 12
 # After this many disagreeing looks in a row, a new block no longer cuts the wait short.
 CONFIRMATION_PATIENT_ATTEMPTS = 10
 SETTLED_ELSEWHERE = "Gold ticket settled for its next holder. Local report set aside."
@@ -195,6 +200,7 @@ class CompactAuditHandoff:
         self._answer_retries = {}  # retained answer file -> (failures, monotonic time of the next try)
         self._open_marks = OrderedDict()  # issuer-free Golds: request -> "opened" or "settled" (open_audit_round)
         self._open_asked = OrderedDict()  # issuer-free Golds: request -> monotonic time it was last shown to the node
+        self._settled_seen = OrderedDict()  # issuer-free Golds: request -> head height its settlement was first seen
         self._served_local_slots = deque(maxlen=2 * MAX_PENDING_REPORTS)
         # Requests from the ticket loop for a relay lookup now (request_lookup).
         self._lookup_lock = Lock()
@@ -303,6 +309,9 @@ class CompactAuditHandoff:
             if retry is not None:
                 with self._files:
                     self._confirmation_retries.pop(report.request, None)
+            if observation.get("confirmed_report") is None and "settlement" not in (observation.get("inclusion") or {}):
+                with self._files:
+                    self._settled_seen.pop(report.request, None)  # not settled on this branch: a later one counts anew
             if pledge is not None:
                 if observation.get("confirmed_report") is None:
                     opening = state["early_opening"]
@@ -347,6 +356,8 @@ class CompactAuditHandoff:
                             inclusion = observation.get("inclusion")
             settled = observation.get("confirmed_report") is not None or (
                 inclusion is not None and "settlement" in inclusion)
+            if settled and self._settled_too_recently(report, state, observation, inclusion):
+                continue  # kept: its audit can still be opened again if the settling block leaves the chain
             if inclusion is None and not settled:
                 if rebind and (state["staged_parent"] != head or observation.get("staged_here") is False):
                     signature = self.cycle.sign(report.challenge(head))
@@ -1542,6 +1553,28 @@ class CompactAuditHandoff:
             while len(self._confirmation_retries) > 256:
                 self._confirmation_retries.popitem(last=False)
         self.status("Gold audit confirmation differs. Retained report waiting for retry.")
+
+    def _settled_too_recently(self, report, state, observation, inclusion):
+        """True while an issuer-free Gold's settlement is less than OPEN_SETTLED_KEEP_DEPTH blocks deep. Its record
+        and the full calculation of its ticket are what its miner needs to open the audit again if the settling
+        block leaves the chain (bench 19, 10 Dec 2026: an audit settled on a branch that lost a reorganisation; its
+        miner had already deleted both, and the Gold stayed unaudited on the branch that won). The depth counts
+        from the settling block when the node gives it, otherwise from the first head that showed it settled."""
+        if state.get("early_proof") is None or not rules_for(self.client.genesis).open_audits:
+            return False
+        height = observation.get("head_height")
+        if type(height) is not int:
+            return True
+        settlement = inclusion.get("settlement") if inclusion is not None else None
+        if type(settlement) is dict and type(settlement.get("height")) is int:
+            first = settlement["height"]
+        else:
+            with self._files:
+                first = self._settled_seen.setdefault(report.request, height)
+                self._settled_seen.move_to_end(report.request)
+                while len(self._settled_seen) > 4096:
+                    self._settled_seen.popitem(last=False)
+        return height - first < OPEN_SETTLED_KEEP_DEPTH
 
     def _set_aside(self, path, state, report, elsewhere, *, message=SETTLED_ELSEWHERE):
         """Stop working on a report whose request the chain settled for another miner.

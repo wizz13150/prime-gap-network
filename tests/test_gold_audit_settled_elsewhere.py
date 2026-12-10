@@ -20,7 +20,8 @@ for path in ("src/engine/gold", "src/engine/runtime_host",
     sys.path.insert(0, str(ROOT / path))
 
 import compact_audit_worker as worker_module
-from compact_audit_worker import SUPERSEDED_ARCHIVE_DEPTH, CompactAuditHandoff, compact_report_path
+from compact_audit_worker import (OPEN_SETTLED_KEEP_DEPTH, SUPERSEDED_ARCHIVE_DEPTH, CompactAuditHandoff,
+                                  compact_report_path)
 from gold_audit_proof import GoldReport
 from light_work_client import (LightWorkClient, WorkConfirmedForAnotherMiner, WorkConfirmedOtherReport,
                                WorkConfirmedReportMismatch, WorkConnectionError)
@@ -191,6 +192,54 @@ class WorkerSetsTheCopyAside(unittest.TestCase):
         self.scan(NEXT_HEAD, 1)
         self.assertNotIn(SETTLED, self.handoff._confirmation_retries)
         self.assertTrue(compact_report_path(self.root, SETTLED).is_file())
+
+    def test_an_open_audit_gold_keeps_its_record_until_its_settlement_is_deep(self):
+        # 10 December, bench 19: the audit of a Gold was settled on a branch that then lost a reorganisation. Its
+        # miner had deleted its record and its full calculation at the settling block, so it could never open the
+        # audit again on the branch that won. On a chain with open audits both stay until the settlement is deep.
+        state = dict(self.states[SETTLED], early_proof={"blind": "00" * 32, "count_root": self.states[SETTLED]["count_root"]})
+        path = compact_report_path(self.root, SETTLED)
+        path.write_bytes(canonical_bytes(state) + b"\n")
+        report = report_of(state)
+        confirmed = settled_for(OWNER, HEAD_HEIGHT - 1, challenge_anchor=ANCHOR,
+                                report_root=report.identity[::-1].hex(), details_root=report.scientific_root)
+        open_rules = SimpleNamespace(open_audits=True)
+        with mock.patch.object(worker_module, "rules_for", lambda genesis: open_rules):
+            self.gateway.confirmed[SETTLED] = confirmed
+            self.scan(HEAD, 1)
+            self.assertTrue(path.is_file(), "settled at the head: kept")
+            self.gateway.head_height += OPEN_SETTLED_KEEP_DEPTH - 1
+            self.scan(NEXT_HEAD, 1)
+            self.assertTrue(path.is_file(), "still shallow: kept")
+            # A reorganisation: on the branch that wins, the audit is not settled. The count starts again.
+            del self.gateway.confirmed[SETTLED]
+            self.scan("a3" * 32, 1)
+            self.gateway.confirmed[SETTLED] = confirmed
+            self.gateway.head_height += 1
+            self.scan("a4" * 32, 1)
+            self.assertTrue(path.is_file(), "settled again on the new branch: counted from there")
+            self.gateway.head_height += OPEN_SETTLED_KEEP_DEPTH
+            self.scan("a5" * 32, 1)
+            self.assertFalse(path.exists(), "deep enough: cleared as before")
+        # Without open audits nothing changes: a settled record is cleared at once.
+        path.write_bytes(canonical_bytes(state) + b"\n")
+        self.handoff._settled_seen.clear()
+        self.scan("a6" * 32, 1)
+        self.assertFalse(path.exists())
+
+    def test_the_settling_block_height_counts_when_the_node_gives_it(self):
+        state = dict(self.states[PENDING], early_proof={"blind": "00" * 32})
+        report = report_of(state)
+        with mock.patch.object(worker_module, "rules_for", lambda genesis: SimpleNamespace(open_audits=True)):
+            def recent(head_height, settled_at):
+                return self.handoff._settled_too_recently(report, state, dict(head_height=head_height),
+                                                          dict(settlement=dict(block="b1" * 32, height=settled_at)))
+            self.assertTrue(recent(100, 100 - OPEN_SETTLED_KEEP_DEPTH + 1))
+            self.assertFalse(recent(100, 100 - OPEN_SETTLED_KEEP_DEPTH))
+            self.assertTrue(self.handoff._settled_too_recently(report, state, {}, None), "no height: kept")
+            self.assertFalse(self.handoff._settled_too_recently(report, dict(state, early_proof=None),
+                                                               dict(head_height=100), None),
+                             "a report without an open audit proof is cleared as before")
 
     def test_another_report_of_the_same_miner_stops_the_loop(self):
         # 8 December (task VR): the chain kept another report of this same miner for the request.
