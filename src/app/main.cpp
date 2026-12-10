@@ -1511,8 +1511,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
               displaySigner(identity,pgn::social::NameLinkSide::Social,identity.subject,consent,std::move(done));
             },service);
     binding->diagnostic=[](QString state,QString detail){pgn::app::recordPublicNameStatus("profile_binding",state,detail);};
-    (*displayConnection)->linkActivity=[displayRpc,weak=QPointer<pgn::app::ProfileActivityBinding>(binding)](QString address){
+    (*displayConnection)->linkActivity=[displayRpc,profileSlot,weak=QPointer<pgn::app::ProfileActivityBinding>(binding)](QString address){
      if(!weak||address.isEmpty()||address==weak->property("pgn_activity_lookup").toString())return;
+     // Without a portable profile, the miner is linked only once a public name was agreed:
+     // a name declined in the welcome window keeps the chat identity apart from the miner.
+     if(profileSlot.isEmpty()){QSettings stored;if(pgn::ui::confirmedSocialProfileName(stored).isEmpty())return;}
      const auto knownAddress=weak->property("pgn_activity_address").toString();
      if(address==knownAddress){weak->ensure(address,weak->property("pgn_activity_script").toString());return;}
      weak->setProperty("pgn_activity_lookup",address);
