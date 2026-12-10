@@ -333,7 +333,7 @@ int main(int argc,char** argv){
   while(!legacyReads&&legacyTimeout.elapsed()<2000){app.processEvents();QThread::msleep(15);}
   check(legacyReads==1,"The old relay did not request its authenticated Core verdicts");
   render(relayed,"captures/legacy-relay-resolved.png");
-  check(rail.property("pgn_ticket_audit_colors").toJsonArray()==QJsonArray{"#63dfb3","#ba9aee","#ba9aee"},
+  check(rail.property("pgn_ticket_audit_colors").toJsonArray()==QJsonArray{"#63dfb3","#70badb","#70badb"},  // committed audits are blue (Alex, 10 Dec 2026)
         "The relay lost the green confirmation or treated engaged and pending audits as passed");
   check(rail.property("pgn_ticket_progress_fraction").toDouble()==0.,"Legacy audit progress moved the start of search");
   const QString nextExtra(64,'d');
