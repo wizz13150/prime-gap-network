@@ -224,11 +224,11 @@ def inventory(root, *, legacy_portable=False, missing=None):
     if actual!=expected:
         # Tell the user which files block the update, and what to do (UF, 10 Dec): the refusal stays.
         show=lambda rows:', '.join(sorted(rows)[:5])+(f' (and {len(rows)-5} more)' if len(rows)>5 else '')
-        extra,absent=actual-expected,expected-actual
-        stage.require(not extra,f'Undeclared cohort files: these files do not belong to Horizon: {show(extra)}. '
-                      f'Move them out of {root}, then install the update again.')
-        stage.require(False,f'Undeclared cohort files: these Horizon files are missing: {show(absent)}. '
-                      'Install a complete verified Horizon package.')
+        extra=actual-expected
+        # The instruction comes first: Horizon shows at most 512 characters of this text.
+        stage.require(not extra,f'Undeclared cohort files: move these files out of {root}, then install the update again. '
+                      f'They do not belong to Horizon: {show(extra)}.')
+        stage.require(False,'Undeclared cohort files')
     return value,names,stage.sha(raw),total
 
 
