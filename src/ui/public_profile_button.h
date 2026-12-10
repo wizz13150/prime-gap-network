@@ -719,6 +719,7 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
     QObject::connect(save,&QPushButton::clicked,panel,[button,menu,field,save,state,persist,refreshHeader] {
         persist();
         QSettings stored;
+        stored.remove("public/publishDeclined");  // pressing Publish is the user's own consent
         const auto name = canonicalPublicName(field->text());
         if (!name || !button->property("pgn_public_profile_saved").toBool() || confirmedSocialProfileName(stored)==*name) return;
         if (*name==QStringLiteral("PGN")) { confirmSavedSocialProfile(stored,*name); return; }
@@ -736,14 +737,19 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
         menu->hide();
         askToPublishName(button,*name,publish);
     });
-    const auto publishTyped = [button,field,save] {
+    // A name unticked on purpose in the welcome window (public/publishDeclined) is never published by closing
+    // the window; typing in the field, Enter or Publish are the user's own acts and lift that choice.
+    const auto publishTyped = [button,field,save](bool closing) {
         QSettings stored;
+        if (closing && stored.value("public/publishDeclined",false).toBool()) return;
         const auto name = canonicalPublicName(field->text());
         if (name && *name!=QStringLiteral("PGN") && confirmedSocialProfileName(stored).isEmpty() && !publicNameTaken(stored)
             && button->property("pgn_public_profile_saved").toBool()) save->click();
     };
-    QObject::connect(field,&QLineEdit::returnPressed,panel,publishTyped);
-    QObject::connect(menu,&QMenu::aboutToHide,panel,publishTyped);
+    const auto liftDecline = [] { QSettings stored; if (stored.contains("public/publishDeclined")) { stored.remove("public/publishDeclined"); stored.sync(); } };
+    QObject::connect(field,&QLineEdit::textEdited,panel,[liftDecline](const QString&){liftDecline();});
+    QObject::connect(field,&QLineEdit::returnPressed,panel,[liftDecline,publishTyped]{liftDecline();publishTyped(false);});
+    QObject::connect(menu,&QMenu::aboutToHide,panel,[publishTyped]{publishTyped(true);});
     // The network may start or stop showing the name while Horizon runs.
     auto* headerRefresh = new QTimer(button);
     headerRefresh->setInterval(5000);

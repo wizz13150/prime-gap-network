@@ -114,6 +114,14 @@ int main(int argc,char** argv){QApplication app(argc,argv);QCoreApplication::set
  {auto* again=pgn::ui::createPublicProfileButton(nullptr);check(confirmed().isEmpty()&&again->text().endsWith("Wizz_35 (not published)"));delete again;}
  {QSettings stored;stored.remove("public/publishDeclined");}
  {auto* again=pgn::ui::createPublicProfileButton(nullptr);check(confirmed()=="Wizz_35"&&!again->text().contains("not published"));delete again;}
+ // Declined in the welcome window: closing the profile does not publish it; Enter (the user's own act) does.
+ {QSettings stored;stored.remove("public/confirmedProfileName");stored.setValue("public/publishDeclined",true);}field->setText("Wizz_37");
+ emit button->menu()->aboutToHide();check(confirmed().isEmpty()&&QSettings().value("public/publishDeclined").toBool());
+ emit field->returnPressed();check(confirmed()=="Wizz_37"&&!QSettings().contains("public/publishDeclined"));
+ {QSettings stored;stored.remove("public/confirmedProfileName");stored.setValue("public/publishDeclined",true);}
+ emit field->textEdited("Wizz_37");check(!QSettings().contains("public/publishDeclined"));
+ emit button->menu()->aboutToHide();check(confirmed()=="Wizz_37");
+ {QSettings stored;stored.setValue("public/confirmedProfileName","Wizz_35");}field->setText("Wizz_35");
  // Never a second name at startup: another saved name waits for Publish.
  field->setText("Wizz_36");
  {auto* again=pgn::ui::createPublicProfileButton(nullptr);check(confirmed()=="Wizz_35"&&again->text().endsWith("Wizz_36 (not published)"));delete again;}
