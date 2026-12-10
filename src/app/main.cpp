@@ -88,6 +88,7 @@
 #include "ui/render/window_screen_fit.h"
 #include "ui/render/horizon_native_frame.h"
 #include "ui/render/horizon_primary_navigation.h"
+#include "ui/render/horizon_notification_dot.h"
 #include "ui/archive_browser.h"
 #include "ui/wallet_core_view.h"
 #include "ui/network_footer_storage.h"
@@ -896,6 +897,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  walletButton->setToolTip("Native PGN wallet integrated here, with verified chain identity and protected local keys.");
   walletButton->setFixedHeight(33);topBox->addWidget(walletButton);
  auto* socialButton=new QPushButton("SOCIAL\nCOMMUNITY SPACE",top);socialButton->setObjectName("pgn-primary-social-tab");socialButton->setCheckable(true);socialButton->setFixedSize(HorizonPrimaryTabWidth,33);socialButton->setCursor(Qt::PointingHandCursor);socialButton->setShortcut(QKeySequence("Alt+S"));socialButton->setToolTip("Chat and miner ranking. Alt+S opens Social.");topBox->addWidget(socialButton);
+ // Alex, 10 Dec 2026: the longest label had the narrowest button ("COMMUNITY SPAC"). The three primary tabs share one
+ // width, measured on their own labels in their own font (the checked tab's 5 px edge and the notification dot included),
+ // never below HorizonPrimaryTabWidth.
+ {int need=HorizonPrimaryTabWidth;for(QAbstractButton* b:{static_cast<QAbstractButton*>(pgn),static_cast<QAbstractButton*>(walletButton),static_cast<QAbstractButton*>(socialButton)}){
+   b->ensurePolished();const QFontMetrics metrics(b->font());
+   for(const auto& line:b->text().split('\n'))need=std::max(need,metrics.horizontalAdvance(line)+2*14+5+2+14);need=std::max(need,b->sizeHint().width());}
+  pgn->setFixedWidth(need);walletButton->setFixedWidth(need);socialButton->setFixedWidth(need);}
+ auto* socialNotification=pgn::ui::attachNotificationDot(socialButton);
  auto* identity=new QLabel("PRIME GAP NETWORK · GPU SOURCE / INDEPENDENT PROOF · WALLET SERVICE NOT CONNECTED");identity->setStyleSheet("color:#7dacb5;font:8px monospace;");identity->setWordWrap(true);identity->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);topBox->addWidget(identity,1);
   auto* tabs=new QTabWidget;auto* canvas=pgn::ui::createMiningCanvas();
   auto* miningPage=new QWidget;miningPage->setObjectName("pgn-mining-page");auto* miningLayout=new QVBoxLayout(miningPage);miningLayout->setContentsMargins(0,0,0,0);miningLayout->setSpacing(0);
@@ -1359,6 +1368,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  socialServices.sendChat=[socialConnection](auto request,auto done){if(*socialConnection)(*socialConnection)->services().sendChat(std::move(request),std::move(done));else done({request.identity,request.channel,request.requestId,pgn::social::SendOutcome::Uncertain,{},"Wallet connection changed; draft retained."});};
  const auto socialRoot=pgn::app::mutableDataRoot(root)+"/social";
  auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices));
+ // Something new for this user in the Chat: a dot in the corner of SOCIAL, gone once read (Alex, 10 Dec 2026).
+ social->unreadTotalChanged=[socialButton,socialNotification](int count){
+   pgn::ui::showNotification(socialButton,socialNotification,count,"Chat and miner ranking. Alt+S opens Social.",count==1?"message":"messages");};
  *ownMiningAddress=[weak=QPointer<pgn::ui::SocialView>(social)](QString address){if(weak)weak->setOwnMiningAddress(address);};
  if(toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis)
   (*ownMiningAddress)(toolsButton->property("pgn_public_audit_address").toString());
