@@ -194,6 +194,14 @@ int main(int argc, char** argv)
         REQUIRE(page->findChild<QLabel*>("pgn-benchmark-cpu-phase")->text().contains("cannot run"));
     }
 
+    // 7. As Horizon builds it (no path): the table compiled into the program from pgn.qrc, the same as data/.
+    {
+        std::unique_ptr<QWidget> page(pgn::ui::createBenchmarkCpuPage(root.path(), factory));
+        REQUIRE(page->findChild<QPushButton*>("pgn-benchmark-cpu-run")->isEnabled());
+        REQUIRE(page->findChild<QLabel*>("pgn-benchmark-cpu-phase")->text().startsWith("Ready"));
+        REQUIRE(page->property("pgn_benchmark_cpu_workload").toString() == table.value("sha256").toString());
+    }
+
     std::cout << "PASS benchmark cpu page\n";
     return 0;
 }

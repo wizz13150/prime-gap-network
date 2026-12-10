@@ -115,7 +115,9 @@ public:
             };
         }
         QString why;
-        workload_ = workloadPath.isEmpty() ? loadCpuWorkload({}, &why) : loadCpuWorkload(workloadPath, &why);
+        // Horizon passes no path: the table compiled into the program (pgn.qrc). An explicit {} here would be an empty
+        // path, never the default argument (Beta 85 sandbox: "the workload table is missing").
+        workload_ = loadCpuWorkload(workloadPath.isEmpty() ? QString::fromLatin1(WorkloadCpuResource) : workloadPath, &why);
 
         auto* box = new QVBoxLayout(this);
         box->setContentsMargins(0, 8, 0, 0);

@@ -2210,7 +2210,7 @@ target_include_directories(pgn-benchmark-workload-test PRIVATE src)
 target_compile_features(pgn-benchmark-workload-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-benchmark-workload-test PRIVATE Qt6::Core)
 add_test(NAME benchmark-workload COMMAND pgn-benchmark-workload-test ${CMAKE_CURRENT_SOURCE_DIR}/data/benchmark/W1-cpu.json)
-add_executable(pgn-benchmark-cpu-page-test tests/benchmark_cpu_page_test.cpp)
+add_executable(pgn-benchmark-cpu-page-test tests/benchmark_cpu_page_test.cpp assets/pgn.qrc)  # case 7: the table compiled in, as in Horizon
 target_include_directories(pgn-benchmark-cpu-page-test PRIVATE "${PGN_RENDER_SOURCE}")
 target_link_libraries(pgn-benchmark-cpu-page-test PRIVATE pgn-mining-ui)
 add_test(NAME benchmark-cpu-page COMMAND pgn-benchmark-cpu-page-test ${CMAKE_CURRENT_SOURCE_DIR}/data/benchmark/W1-cpu.json)
