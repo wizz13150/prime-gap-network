@@ -84,7 +84,10 @@ RPCMethod pgnpreviewearlyaudit()
             CMutableTransaction envelope;
             envelope.vout.emplace_back(0,*script);
             const auto report=ReadGoldClaim(CTransaction{envelope},WireBudget{max_bytes,1,budget.signature});
-            if (!report || report->proof.report_index!=0 || !report->proof.report_path.empty())
+            // A place in a batch is only for a report that is not its block's Gold, on a chain that
+            // audits every report (ReadOpenReportAudit below checks the place itself).
+            const bool batch_member=report && (report->proof.report_index!=0 || !report->proof.report_path.empty());
+            if (!report || (batch_member && !OpenGoldAudits(pgn::core::GoldChainRulesFor(chain))))
                 throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected an early report acknowledgement");
 
             const auto& view=manager.ActiveChainstate().CoinsTip();
@@ -132,12 +135,12 @@ RPCMethod pgnpreviewearlyaudit()
             bool registered=false;
             if (open_audit) {
                 // Any script but the miner's may open: the challenger no longer chooses the samples.
-                if (anchor->pprev) {
-                    open=ReadOpenGoldAudit(view,tip,*anchor->pprev,anchor->GetBlockHash(),history.archive,chain,
-                                           budget.schedule.archive,budget.signature);
-                }
-                if (!open || !SameGoldReport(open->claim,*report) || *challenger==report->owner)
-                    throw JSONRPCError(RPC_VERIFY_ERROR,"The early audit anchor is not the beacon of this Gold claim");
+                open=ReadOpenReportAudit(view,tip,*anchor,history.archive,chain,budget.schedule.archive,
+                                         budget.signature,*report);
+                if (!open || *challenger==report->owner)
+                    throw JSONRPCError(RPC_VERIFY_ERROR,batch_member
+                        ? "The early audit anchor is not the beacon of this report's block"
+                        : "The early audit anchor is not the beacon of this Gold claim");
             } else {
             const auto ledger=ReadRpcAuditLedger(manager,history,tip);
             if (!ledger) throw JSONRPCError(RPC_MISC_ERROR,"Native audit roles are unavailable");

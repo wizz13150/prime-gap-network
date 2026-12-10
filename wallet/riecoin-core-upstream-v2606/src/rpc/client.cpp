@@ -59,6 +59,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
 {
     { "getpgnbootstraptemplate", 0, "requests" },
     { "getpgngoldauditdraw", 0, "range" },
+    { "getpgngoldauditdraw", 3, "report" },
     { "pgnworksend", 0, "peer" },
     { "pgnworksend", 2, "reply" },
     { "pgnworksend", 3, "payload", ParamFormat::STRING },

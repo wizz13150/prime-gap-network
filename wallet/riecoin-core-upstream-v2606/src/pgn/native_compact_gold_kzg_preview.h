@@ -191,6 +191,10 @@ inline std::optional<SampleLeaves> VerifyCompactCountOpenings(const CScript& wir
 }
 
 constexpr std::string_view CompactEarlyTag{"PGN-EARLY-COUNT-1"};
+// The same receipt for a report that is not its block's Gold (ReadOpenReportAudit): its place in the
+// block's report batch follows the scientific root. Same length as CompactEarlyTag. A Gold keeps the
+// first form, so every receipt has one canonical encoding.
+constexpr std::string_view CompactEarlyReportTag{"PGN-EARLY-COUNT-2"};
 
 struct CompactEarlyReceipt {
     EarlyAuditReceipt terms;
@@ -200,7 +204,8 @@ struct CompactEarlyReceipt {
 inline bool IsCompactEarlyReceipt(std::span<const uint8_t> encoded)
 {
     return encoded.size()>=CompactEarlyTag.size() &&
-        std::ranges::equal(encoded.first(CompactEarlyTag.size()),CompactEarlyTag);
+        (std::ranges::equal(encoded.first(CompactEarlyTag.size()),CompactEarlyTag) ||
+         std::ranges::equal(encoded.first(CompactEarlyReportTag.size()),CompactEarlyReportTag));
 }
 
 inline std::optional<Bytes> EncodeCompactEarlyReceipt(const CompactEarlyReceipt& receipt,WireBudget limits)
@@ -208,12 +213,17 @@ inline std::optional<Bytes> EncodeCompactEarlyReceipt(const CompactEarlyReceipt&
     const auto& terms=receipt.terms;
     const auto& report=terms.report;
     const auto& counts=receipt.sampled_counts;
+    const auto& place=report.proof;
+    const bool batch_member=place.report_index!=0 || !place.report_path.empty();
     if (counts.size()!=161 || counts[0]!=0x4b || !ValidGoldClaimShape(report,limits.scripts) ||
-        report.proof.report_index!=0 || !report.proof.report_path.empty()) return {};
+        place.report_path.size()>MaximumReportPath || place.report_index>=(uint32_t{1}<<place.report_path.size()))
+        return {};
     DataStream stream;
-    for (uint8_t byte:CompactEarlyTag) stream<<byte;
+    for (uint8_t byte:(batch_member ? CompactEarlyReportTag : CompactEarlyTag)) stream<<byte;
     stream<<report.request<<report.range<<report.round<<report.owner;
-    stream<<report.proof.scientific_root<<report.proof.owner_signature;
+    stream<<report.proof.scientific_root;
+    if (batch_member) stream<<place.report_index<<place.report_path;
+    stream<<report.proof.owner_signature;
     stream<<terms.challenge_anchor<<terms.challenger<<terms.nonce<<terms.pledge;
     for (size_t i=1;i<97;++i) stream<<counts[i];
     for (size_t i=97;i<counts.size();i+=8) {
@@ -238,6 +248,7 @@ inline std::optional<Bytes> EncodeCompactEarlyReceipt(const CompactEarlyReceipt&
 inline std::optional<CompactEarlyReceipt> DecodeCompactEarlyReceipt(std::span<const uint8_t> wire,WireBudget limits)
 {
     if (!IsCompactEarlyReceipt(wire) || wire.size()>limits.payload_bytes) return {};
+    const bool batch_member=std::ranges::equal(wire.first(CompactEarlyReportTag.size()),CompactEarlyReportTag);
     try {
         DataStream stream{std::as_bytes(wire.subspan(CompactEarlyTag.size()))};
         CompactEarlyReceipt receipt;
@@ -246,6 +257,13 @@ inline std::optional<CompactEarlyReceipt> DecodeCompactEarlyReceipt(std::span<co
         stream>>report.request>>report.range>>report.round;
         report.owner=wire_detail::ReadScript(stream,limits.scripts.script_bytes);
         stream>>report.proof.scientific_root;
+        if (batch_member) {
+            stream>>report.proof.report_index;
+            report.proof.report_path=wire_detail::ReadHashes(stream,MaximumReportPath);
+            // The second form is only for a place in a batch: an empty place uses the first form.
+            if ((report.proof.report_index==0 && report.proof.report_path.empty()) ||
+                report.proof.report_index>=(uint32_t{1}<<report.proof.report_path.size())) return {};
+        }
         report.proof.owner_signature=wire_detail::ReadBytes(stream,limits.scripts.signature_bytes);
         stream>>terms.challenge_anchor;
         terms.challenger=wire_detail::ReadScript(stream,limits.scripts.script_bytes);

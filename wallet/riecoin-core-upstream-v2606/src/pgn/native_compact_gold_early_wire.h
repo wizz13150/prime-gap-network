@@ -26,8 +26,12 @@ inline bool EarlyAuditReceiptShape(const EarlyAuditReceipt& receipt, ScriptWorkB
     const auto signature_ok = [&](const Bytes& signature) {
         return !signature.empty() && signature.size() <= budget.signature_bytes;
     };
+    // The report's place in its block's report batch: empty for the block's own Gold. Only a chain that
+    // audits every report accepts another place (EarlyAuditMatchesPlan, ReadOpenReportAudit).
+    const auto& place = receipt.report.proof;
     return ValidGoldClaimShape(receipt.report,budget) &&
-        receipt.report.proof.report_index == 0 && receipt.report.proof.report_path.empty() &&
+        place.report_path.size() <= MaximumReportPath &&
+        place.report_index < (uint32_t{1} << place.report_path.size()) &&
         !receipt.challenge_anchor.IsNull() && !receipt.nonce.IsNull() &&
         script_ok(receipt.challenger) && receipt.challenger != receipt.report.owner &&
         signature_ok(receipt.pledge) && !receipt.opening.empty() && receipt.opening.size() <= TreeWidth &&

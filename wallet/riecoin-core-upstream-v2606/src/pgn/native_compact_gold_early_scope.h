@@ -97,11 +97,15 @@ inline bool SameGoldReport(const GoldClaim& claimed, const GoldClaim& audited)
 struct OpenGoldAudit {
     GoldClaim claim;
     GoldAuditDraw draw;
+    std::optional<Hash> report_root; // The report batch root of the claim block's coinbase.
 };
 
+// audited_owner: the owner of the audited report when it is not the block's Gold (ReadOpenReportAudit).
+// The draw leaves out the audited report's owner, as it leaves out the Gold's miner.
 inline std::optional<OpenGoldAudit> ReadOpenGoldAudit(const CCoinsView& view, const CBlockIndex& parent,
     const CBlockIndex& claimed_at, const uint256& beacon, const NativeRequestHistoryArchive& history,
-    const uint256& chain, RequestHistoryArchiveBudget archive, ScriptWorkBudget signatures)
+    const uint256& chain, RequestHistoryArchiveBudget archive, ScriptWorkBudget signatures,
+    const CScript* audited_owner = nullptr)
 {
     if (!claimed_at.phashBlock || parent.GetAncestor(claimed_at.nHeight) != &claimed_at) return std::nullopt;
     const WireBudget wire{MAX_BLOCK_WEIGHT / WITNESS_SCALE_FACTOR, 1, signatures};
@@ -129,9 +133,40 @@ inline std::optional<OpenGoldAudit> ReadOpenGoldAudit(const CCoinsView& view, co
         }
         if (!owner->empty()) entries.push_back({*owner, hash});
     }
-    auto draw = DrawGoldAuditors(entries, beacon, claimed->owner, rules);
+    auto draw = DrawGoldAuditors(entries, beacon, audited_owner ? *audited_owner : claimed->owner, rules);
     SetSoloBootstrap(draw, claimed_at.nHeight);
-    return OpenGoldAudit{std::move(*claimed), std::move(draw)};
+    return OpenGoldAudit{std::move(*claimed), std::move(draw), ReadReportBatchRoot(*carrier->Coinbase())};
+}
+
+// The open audit of `report` on the beacon `anchor`. The report is either the Gold claimed in the block
+// before the beacon (an empty place in the batch), or, on a chain that audits every report
+// (ReportAuditsActive), another report of that block's report batch: a ticket without a Gold. Such a
+// report proves its place under the batch root the claim block's coinbase commits; the Gold itself is
+// audited only in its own form, never a second time through the batch. The returned claim is the
+// audited report and the draw leaves out its owner. Shared by block validation and the preview RPC.
+inline std::optional<OpenGoldAudit> ReadOpenReportAudit(const CCoinsView& view, const CBlockIndex& parent,
+    const CBlockIndex& anchor, const NativeRequestHistoryArchive& history, const uint256& chain,
+    RequestHistoryArchiveBudget archive, ScriptWorkBudget signatures, const GoldClaim& report)
+{
+    const auto* claimed_at = anchor.pprev;
+    if (!claimed_at) return std::nullopt;
+    const auto& place = report.proof;
+    const bool batch_member = place.report_index != 0 || !place.report_path.empty();
+    auto open = ReadOpenGoldAudit(view, parent, *claimed_at, anchor.GetBlockHash(), history, chain, archive,
+                                  signatures, batch_member ? &report.owner : nullptr);
+    if (!open) return std::nullopt;
+    if (!batch_member) {
+        if (!SameGoldReport(open->claim, report)) return std::nullopt;
+        return open;
+    }
+    if (!ReportAuditsActive(GoldChainRulesFor(chain), claimed_at->nHeight) || !open->report_root ||
+        open->claim.request == report.request) return std::nullopt;
+    const auto identity = ReportIdentity({ToHash(chain), ToHash(report.request)},
+                                         place.count_root, place.scientific_root);
+    if (!VerifyReportPath(identity, *open->report_root, place.report_index, place.report_path))
+        return std::nullopt;
+    open->claim = report;
+    return open;
 }
 
 inline bool OpenEarlyAuditMatchesChain(const CCoinsView& view, const CBlockIndex& parent,
@@ -139,11 +174,9 @@ inline bool OpenEarlyAuditMatchesChain(const CCoinsView& view, const CBlockIndex
     RequestHistoryArchiveBudget archive, ScriptWorkBudget signatures, const EarlyAuditReceipt& receipt)
 {
     const auto& report = receipt.report;
-    const auto* claimed_at = anchor.pprev;
-    if (!claimed_at || parent.nHeight < anchor.nHeight) return false;
-    const auto open = ReadOpenGoldAudit(view, parent, *claimed_at, anchor.GetBlockHash(), history, policy.Chain(),
-                                        archive, signatures);
-    if (!open || open->claim.range != report.range || !SameGoldReport(open->claim, report)) return false;
+    if (!anchor.pprev || parent.nHeight < anchor.nHeight) return false;
+    const auto open = ReadOpenReportAudit(view, parent, anchor, history, policy.Chain(), archive, signatures, report);
+    if (!open || open->claim.range != report.range) return false;
     return GoldOpenAuditorsAllowed(open->draw, receipt.auditors, receipt.challenger, report.owner,
                                    uint32_t(parent.nHeight - anchor.nHeight));
 }
@@ -181,6 +214,8 @@ inline bool EarlyAuditMatchesPlan(const CCoinsView& view, const CBlockIndex& par
         return OpenGoldAudits(rules) &&
             OpenEarlyAuditMatchesChain(view, parent, anchor, history, policy, archive, signatures, receipt);
     }
+    // Issuer chains audit each report alone: a receipt never names a place in a batch there.
+    if (report.proof.report_index != 0 || !report.proof.report_path.empty()) return false;
     if (!GoldClaimChallenger(report,*plan,challenged.Policy(),receipt.challenger)) return false;
     return std::ranges::all_of(receipt.auditors, [&](const CScript& actor) {
         return EarlyGoldAnswerAllowed(*plan, report, actor, open_answers);
