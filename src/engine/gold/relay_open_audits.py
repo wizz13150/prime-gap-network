@@ -70,6 +70,7 @@ SETTLE_DEPTH = 16
 # 2026: two Golds mined during a partition were never audited, their openings refused for good at reconnection).
 NOT_YET = ("The early audit anchor is outside the accepted chain", "The accepted tip changed",
            "The range has no Gold claim on this branch")
+OFF_BRANCH = "The early audit anchor is outside the accepted chain"
 WORK_FIELDS = ("start", "end", "target_numerator", "target_denominator")
 ROUTE_SCHEMA = "PGN_LIGHT_OPEN_AUDIT_V1"
 ROUTE_FIELDS = {"work": {"actor", "head_hash", "reports", "signature"},
@@ -737,14 +738,15 @@ class OpenAuditService:
         return skip
 
     def _anchor(self, subject, receipt):
-        """The challenge anchor of a held receipt, read from Core once per receipt (None: unreadable now)."""
+        """The challenge anchor of a held receipt, read from Core once per receipt (None: unreadable now; "" when
+        Core says its anchor is off this node's chain: another branch's receipt)."""
         held = self.anchors.get(subject)
         if held is not None and held[0] == receipt:
             return held[1]
         try:
             checked = self.rpc.call("pgnpreviewearlyaudit", [None] * 7 + [receipt])
-        except CoreRpcError:
-            return None
+        except CoreRpcError as error:
+            return "" if OFF_BRANCH in str(error) else None
         anchor = checked.get("challenge_anchor") if type(checked) is dict else None
         if type(anchor) is not str:
             return None
