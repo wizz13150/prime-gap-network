@@ -53,3 +53,4 @@ findings-notebook
 gap-section-live
 exact-records-live
 gap-scale-live
+residue-ring-live
