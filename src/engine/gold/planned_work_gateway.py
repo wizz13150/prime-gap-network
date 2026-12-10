@@ -45,6 +45,24 @@ def network_metrics_window(span):
     return max(600, (span + 254) // 255)
 
 
+def _claim_audit_jobs(draw, claim_height, deadline, answers, now):
+    """The two audits of a claimed Gold as tab 02 shows them, live (Alex, 10 Dec 2026): answers already given
+    are committed (blue, filled dot), the others stay with the authors Core draws (violet, hollow dot). At the
+    ticket's hour E (issue + 1 h, signed in the claim) every audit not in a block returns to the pool: shown
+    expired, the row turns orange. Display only: Core decides who may answer and what a block carries."""
+    jobs = [{"slot": slot, "actor": actor, "state": "committed", "expired": False, "attempt": 0,
+             "issued": claim_height + 1}
+            for slot, actor in enumerate(actor for actor, count in answers for _ in range(count))][:2]
+    given = {job["actor"] for job in jobs}
+    drawn = _drawn_audit_jobs(draw, claim_height)
+    others = [job for job in drawn if job["actor"] not in given] or drawn  # solo: the same author answers twice
+    for job in others[:2 - len(jobs)]:
+        jobs.append({**job, "slot": len(jobs)})
+    if type(deadline) is int and now >= deadline:
+        jobs = [{**job, "expired": True, "state": "assigned"} for job in jobs]
+    return jobs
+
+
 def _drawn_audit_jobs(draw, claim_height):
     """The audits of a claimed Gold as the chain draws them (Alex, 10 Dec 2026: "je vois pas quand ça devient
     violet"). Until the block after the claim exists there is no beacon and nobody is drawn: no job, the row stays
@@ -862,6 +880,7 @@ class PlannedWorkGateway(LightGateway):
         except (CoreObservationError, HeadChanged, KeyError, IndexError, TypeError, ValueError):
             return []
         rows = []
+        service, now = getattr(self, "open_audits", None), int(time())
         for row in claims:
             draw = row["draw"]
             request, root, owner = draw.get("request_id"), draw.get("report_id"), draw.get("owner")
@@ -870,12 +889,25 @@ class PlannedWorkGateway(LightGateway):
                     or not DECIMAL.fullmatch(start) or not DECIMAL.fullmatch(end) or int(start) >= int(end)
                     or not 0 < row["height"] <= head["head_height"]):
                 continue
-            rows.append((dict(request=request, ticket_number=str(row["range"] + 1), start=start, end=end,
-                              miner_script=owner, report_root=root, state="submitted_pending_audits",
-                              ticket_in_block=True, source="chain_claim"),
+            deadline = row.get("deadline")
+            answers = []
+            if service is not None:
+                try:
+                    _, answers = service.answer_progress(request)
+                except Exception:  # a display read never stops the table
+                    answers = []
+            lease = dict(request=request, ticket_number=str(row["range"] + 1), start=start, end=end,
+                         miner_script=owner, report_root=root, state="submitted_pending_audits",
+                         ticket_in_block=True, source="chain_claim")
+            if type(deadline) is int and deadline > 3600:
+                # E, signed in the claim's lease: every node shows the same hour (Alex, 10 Dec 2026).
+                lease.update(deadline_time=deadline, deadline_clock="issuer_time", issued_time=deadline - 3600,
+                             issued_time_source="issuer_wall", compute_deadline_source="issuer_hour")
+            rows.append((lease,
                          dict(request_id=request, report_root=root, miner_script=owner, block=row["block"],
                               height=row["height"], scientific_accepted=False, source="chain_claim"),
-                         dict(request_id=request, audited=False, jobs=_drawn_audit_jobs(draw, row["height"]))))
+                         dict(request_id=request, audited=False,
+                              jobs=_claim_audit_jobs(draw, row["height"], deadline, answers, now))))
         return rows
 
     def _append_chain_claims(self, view, rows, count):

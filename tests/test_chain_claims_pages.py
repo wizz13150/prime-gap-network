@@ -122,6 +122,36 @@ class Pages(unittest.TestCase):
         self.assertEqual([j["actor"] for j in jobs[request(3)]], [OWNER, OWNER], "a lone miner audits its own Gold")
         self.assertTrue(all(j["issued"] == HEIGHT + 1 and j["expired"] is False for j in jobs[request(0)]))
 
+    def test_answers_fill_the_dots_and_the_hour_returns_the_row_to_orange(self):
+        """Alex, 10 Dec 2026: violet hollow, then filled (blue) live; at E = issue + 1 h, back to orange."""
+        import time as clock
+        gateway = Gateway(claims=3, audited=0)
+        auditor, other = "0014" + "3" * 40, "0014" + "4" * 40
+        rows = gateway._chain_claims.rows
+        now = int(clock.time())
+        for n, row in enumerate(rows):
+            row["draw"].update(beacon="c" * 64, ranked=[auditor, other], window=2, solo=False)
+        rows[0]["deadline"] = now + 1800      # E still ahead, one answer given
+        rows[1]["deadline"] = now - 1         # E passed, one answer given
+        rows[2]["deadline"] = None            # no readable hour: no expiry, no invented time
+
+        class Service:
+            def answer_progress(self, request_id):
+                return True, ([(other, 1)] if request_id in (request(0), request(1)) else [])
+
+        gateway.open_audits = Service()
+        page = gateway.work_view(dict(head_hash=HEAD, kind="tickets", offset=0, limit=10))["view"]
+        jobs = {audit["request_id"]: audit["jobs"] for audit in page["audits"]}
+        leases = {lease["request"]: lease for lease in page["state"]["leases"]}
+        self.assertEqual([(j["slot"], j["actor"], j["state"], j["expired"]) for j in jobs[request(0)]],
+                         [(0, other, "committed", False), (1, auditor, "assigned", False)])
+        self.assertTrue(all(j["expired"] for j in jobs[request(1)]), "at E every audit returns to the pool")
+        self.assertEqual([(j["state"], j["expired"]) for j in jobs[request(2)]], [("assigned", False)] * 2)
+        self.assertEqual(leases[request(0)]["deadline_time"], now + 1800)
+        self.assertEqual(leases[request(0)]["issued_time"], now + 1800 - 3600)
+        self.assertEqual(leases[request(0)]["compute_deadline_source"], "issuer_hour")
+        self.assertNotIn("deadline_time", leases[request(2)])
+
 
 if __name__ == "__main__":
     unittest.main()
