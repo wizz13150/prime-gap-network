@@ -84,8 +84,15 @@ public:
 
 class ProcessCpuLineTransport final : public CpuLineTransport {
 public:
+    int killAfterMs = 30000;   // grace after close(drain) before the controller is killed; shorter in the tests
+
     ProcessCpuLineTransport(QString program, QString workspace) : program_(std::move(program)), workspace_(std::move(workspace))
     {
+        // One timer, owned: a new start() cancels the previous run's kill, which would otherwise hit the new process.
+        kill_.setSingleShot(true);
+        QObject::connect(&kill_, &QTimer::timeout, &process_, [this] {
+            if (process_.state() != QProcess::NotRunning) process_.kill();
+        });
         QObject::connect(&process_, &QProcess::readyReadStandardOutput, &process_, [this] {
             while (process_.canReadLine()) {
                 const auto line = process_.readLine(65536).trimmed();
@@ -115,9 +122,17 @@ public:
     }
     void start() override
     {
-        stopping_ = false;
+        kill_.stop();
         lastError_.clear();
-        if (workspace_.isEmpty() || QDir::fromNativeSeparators(workspace_).contains(QStringLiteral("/cpu-controller"))) {
+        if (process_.state() != QProcess::NotRunning) {   // the previous run's controller is still draining
+            QTimer::singleShot(0, &process_, [this] {
+                if (onFailure) onFailure(QStringLiteral("The previous benchmark is still stopping: try again in a few seconds"));
+            });
+            return;
+        }
+        stopping_ = false;
+        if (workspace_.isEmpty() ||
+            QDir::fromNativeSeparators(workspace_).contains(QStringLiteral("/cpu-controller"), Qt::CaseInsensitive)) {
             QTimer::singleShot(0, &process_, [this] {
                 if (onFailure) onFailure(QStringLiteral("The benchmark needs a CPU workspace of its own, not the mining one"));
             });
@@ -132,12 +147,14 @@ public:
     {
         stopping_ = true;
         process_.closeWriteChannel();
-        QTimer::singleShot(30000, &process_, [p = &process_] { if (p->state() != QProcess::NotRunning) p->kill(); });
+        kill_.start(killAfterMs);
     }
+    bool running() const { return process_.state() != QProcess::NotRunning; }
 
 private:
     QString program_, workspace_, lastError_;
     QProcess process_;
+    QTimer kill_;
     bool stopping_ = false;
 };
 

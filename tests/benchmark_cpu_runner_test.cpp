@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QTemporaryDir>
 #include <QTimer>
 
 #include <iostream>
@@ -289,6 +290,52 @@ int main(int argc, char** argv)
         REQUIRE(o && o->cancelled && f->actions.contains("discard") && f->actions.last() == "close");
         REQUIRE(f->actions.count("probe") == 1);
     }
+
+#ifndef Q_OS_WIN
+    // 12. The real process transport, with a shell script as the controller: it reads its input until closed, then
+    // takes 1 s to drain. (a) A start() while the previous controller is still draining is refused at once, with a
+    // reason. (b) A second run started right after the first one ended is never killed by the first run's timer.
+    {
+        QTemporaryDir dir;
+        REQUIRE(dir.isValid());
+        const auto script = dir.filePath("controller.sh");
+        QFile file(script);
+        REQUIRE(file.open(QIODevice::WriteOnly));
+        file.write("#!/bin/sh\ncat > /dev/null\nsleep 1\n");
+        file.close();
+        file.setPermissions(file.permissions() | QFileDevice::ExeOwner);
+        ProcessCpuLineTransport transport(script, dir.filePath("bench-cpu"));
+        transport.killAfterMs = 300;
+        QStringList failures;
+        transport.onFailure = [&](const QString& s) { failures.append(s); };
+        auto wait = [](int ms) { QEventLoop l; QTimer::singleShot(ms, &l, &QEventLoop::quit); l.exec(); };
+        transport.start();
+        wait(200);
+        REQUIRE(transport.running() && failures.isEmpty());
+        transport.stop();   // close(drain): the script now sleeps 1 s, the kill is armed for 300 ms
+        transport.start();  // (a) still draining
+        wait(50);
+        REQUIRE(failures.size() == 1 && failures[0].contains("still stopping"));
+        failures.clear();
+        for (int i = 0; i < 40 && transport.running(); ++i) wait(50);
+        REQUIRE(!transport.running());
+        transport.stop();   // a stop after the exit arms the kill again, as a finished run does
+        transport.start();  // (b) the new controller must outlive the old timer
+        wait(700);
+        REQUIRE(transport.running() && failures.isEmpty());
+        transport.stop();
+        for (int i = 0; i < 60 && transport.running(); ++i) wait(50);
+        REQUIRE(failures.isEmpty());
+    }
+    {
+        ProcessCpuLineTransport transport("/bin/true", "/tmp/PGN/CPU-Controller/0");
+        QStringList failures;
+        transport.onFailure = [&](const QString& s) { failures.append(s); };
+        transport.start();
+        QEventLoop l; QTimer::singleShot(50, &l, &QEventLoop::quit); l.exec();
+        REQUIRE(failures.size() == 1 && failures[0].contains("workspace of its own"));
+    }
+#endif
 
     std::cout << "benchmark-cpu-runner: all checks passed\n";
     return 0;
