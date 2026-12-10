@@ -73,22 +73,19 @@ static bool preservesExistingBinding(const QString& storage, const QString& addr
 
 int main(int argc,char** argv){QApplication app(argc,argv);QCoreApplication::setOrganizationName("PGN-profile-test");QCoreApplication::setApplicationName("isolated-profile");QTemporaryDir dir;QSettings::setDefaultFormat(QSettings::IniFormat);QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,dir.path());int checks=0;const auto check=[&](bool ok){++checks;if(!ok)throw std::runtime_error("Profile check "+std::to_string(checks));};
  auto* button=pgn::ui::createPublicProfileButton(nullptr);auto* field=button->findChild<QLineEdit*>("pgn-public-profile-name");auto* save=button->findChild<QPushButton*>("pgn-public-profile-save");check(field&&save);check(field->text()=="PGN"&&!field->text().isEmpty());check(QSettings().value("public/profileName").toString()=="PGN");
- field->clear();for(const auto ch:QString("Wizz_31")){field->insert(QString(ch));check(QSettings().value("public/profileDraft").toString()==field->text());save->click();check(QSettings().value("public/profileName").toString()==field->text());}
- for(int i=0;i<20;++i)save->click();check(QSettings().value("public/profileName").toString()=="Wizz_31");
- // Typing, leaving the field or pressing Save publishes nothing until the question is answered.
+ field->clear();for(const auto ch:QString("Wizz_31")){field->insert(QString(ch));check(QSettings().value("public/profileDraft").toString()==field->text());check(QSettings().value("public/profileName").toString()==field->text());}
+ // Typing alone publishes nothing: a half-typed name would become permanent.
  const auto confirmed=[]{QSettings stored;return pgn::ui::confirmedSocialProfileName(stored);};
  const auto question=[&]{return button->findChild<QMessageBox*>("pgn-public-profile-confirm");};
- const auto answer=[&](const QString& label){for(auto* choice:question()->buttons())if(choice->text().remove('&')==label){choice->click();break;}QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);};
- check(question()&&confirmed().isEmpty());check(question()->text().contains("Wizz_31")&&question()->informativeText().contains("permanent"));
- check(question()->defaultButton()==question()->button(QMessageBox::Cancel));answer("Cancel");check(!question()&&confirmed().isEmpty());
+ check(confirmed().isEmpty()&&!question()&&save->text()=="Publish");
  // A name saved only on this device says so in the header, until it is published.
- check(button->text()==QString::fromUtf8("PROFILE · Wizz_31 (not published)")&&button->accessibleName().contains("not published")&&button->toolTip().contains("press Save to publish"));
- emit field->editingFinished();emit field->returnPressed();check(!question()&&confirmed().isEmpty());
+ check(button->text()==QString::fromUtf8("PROFILE · Wizz_31 (not published)")&&button->accessibleName().contains("not published")&&button->toolTip().contains("press Publish"));
  QSettings().setValue("public/socialProfileName","Wizz_31");check(confirmed().isEmpty());
- save->click();check(question());answer("Publish");check(!question()&&confirmed()=="Wizz_31");
+ // Enter publishes at once, with no question (Alex, 10 Dec).
+ emit field->returnPressed();check(!question()&&confirmed()=="Wizz_31");
  check(button->text()==QString::fromUtf8("PROFILE · Wizz_31")&&!button->accessibleName().contains("not published"));
- save->click();check(!question());
- field->setText("Wizz_32");emit field->editingFinished();check(confirmed()=="Wizz_31");save->click();answer("Cancel");check(confirmed()=="Wizz_31");
+ for(int i=0;i<20;++i)save->click();check(!question()&&confirmed()=="Wizz_31");
+ field->setText("Wizz_32");check(confirmed()=="Wizz_31");
  check(button->text().endsWith("Wizz_32 (not published)"));
  // The network already showing the name (an older consent) is not "not published";
  // that observation never makes Horizon publish anything.
@@ -96,6 +93,9 @@ int main(int argc,char** argv){QApplication app(argc,argv);QCoreApplication::set
  field->setText("Wizz_32 ");check(button->text()==QString::fromUtf8("PROFILE · Wizz_32"));
  {QSettings stored;pgn::ui::observePublicNameOnNetwork(stored,"");check(!stored.contains("public/networkProfileName")&&pgn::ui::publicNameOnlySaved(stored));}
  field->setText("PGN");check(!button->text().contains("not published"));
+ field->setText("Wizz_33");emit button->menu()->aboutToHide();check(!question()&&confirmed()=="Wizz_33");
+ field->setText("Wizz_34");save->click();check(!question()&&confirmed()=="Wizz_34");
+ field->setText("PGN");emit button->menu()->aboutToHide();check(confirmed()=="Wizz_34");
  field->setText("Wizz_31");
  delete button;
  button=pgn::ui::createPublicProfileButton(nullptr);field=button->findChild<QLineEdit*>("pgn-public-profile-name");check(field->text()=="Wizz_31");field->setText(QString(200,'A'));check(field->text().size()==48);check(QSettings().value("public/profileName").toString().size()==48);
