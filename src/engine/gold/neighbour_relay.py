@@ -152,6 +152,13 @@ class NeighbourRelay:
         except Exception:
             return None
 
+    def reannounce(self, names):
+        """Announce again the held pieces of these kinds to every neighbour (see WorkRelay.reannounce)."""
+        count = self.relay.reannounce(names)
+        if count:
+            self.inbox.put(None)  # wake the driver: the announcements leave at its next turn
+        return count
+
     def add_kind(self, handler):
         """Carry one more kind of piece. handler has .name, .verify(data) -> True/False/None/STALE,
         .deliver(data) (raises when refused) and .pieces() -> iterable of bytes held locally.

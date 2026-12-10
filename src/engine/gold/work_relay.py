@@ -344,6 +344,21 @@ class WorkRelay:
                 self.on_piece(h.hex(), kind, data)
 
     # ---------------------------------------------------------------- local pieces
+    def reannounce(self, kinds):
+        """Announce again the stored pieces of these kinds to every neighbour, even those already told.
+
+        Each hash is announced once per neighbour; a neighbour that could not judge a piece then (another
+        branch, a reorganisation still to come) dropped it after its hold and would never see it again. Only
+        stored pieces are announced: a neighbour that has one skips it, one that dropped it asks for it."""
+        kinds = frozenset(kinds)
+        with self._lock:
+            held = [h for h, (kind, _) in self._store.items() if kind in kinds]
+            for state in self._peers.values():
+                for h in held:
+                    state.known.discard(h)
+                    self._announce(state, h)
+        return len(held)
+
     def publish(self, kind, data, *, flush=True):
         """Store a local piece and announce it to every neighbour.
 

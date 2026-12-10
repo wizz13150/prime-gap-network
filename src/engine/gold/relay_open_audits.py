@@ -64,7 +64,11 @@ MAX_DRAWS_PER_HEAD = 4096    # draws read from Core and kept for one head
 # cover what was seen: until then a reorganisation may bring back a branch where the audit is still open, and its
 # opening, answers and receipt are needed again (10 Dec 2026: two Golds stayed unaudited after a short fork).
 SETTLE_DEPTH = 16
-NOT_YET = ("The early audit anchor is outside the accepted chain", "The accepted tip changed")
+# Core answers that depend on this node's branch, not on the piece: judged again later, never a strike. After a
+# partition the neighbours' pieces arrive before the reorganisation that makes them valid here (essai-5, 10 Dec
+# 2026: two Golds mined during a partition were never audited, their openings refused for good at reconnection).
+NOT_YET = ("The early audit anchor is outside the accepted chain", "The accepted tip changed",
+           "The range has no Gold claim on this branch")
 WORK_FIELDS = ("start", "end", "target_numerator", "target_denominator")
 ROUTE_SCHEMA = "PGN_LIGHT_OPEN_AUDIT_V1"
 ROUTE_FIELDS = {"work": {"actor", "head_hash", "reports", "signature"},
@@ -197,6 +201,10 @@ class OpenAuditService:
         self.settled = {}
         self.dissent = {}        # (request, actor) -> counts that differ from the miner's commitment
         self.gone = {}           # request -> first head height where it was audited or not this branch's claim
+        # Called at each new head (add_open_audit_kinds: the relay announces the held audit pieces again), so a
+        # neighbour that dropped one while on another branch gets it once its branch changes.
+        self.on_new_head = None
+        self._last_head = None
         self.stats = dict.fromkeys(("opened", "answered", "qualified", "settled", "dissent", "errors"), 0)
         self._draws = (None, {})
         self._lock = threading.RLock()
@@ -277,16 +285,17 @@ class OpenAuditService:
 
     def foreign_beacon(self, beacon):
         """A signed opening whose Gold is not this branch's claim of its range. Its beacon unknown here, or
-        known off the best chain: an honest neighbour on another branch (STALE, no strike). Its beacon on this
-        node's best chain: the claim block below it is shared by every branch holding that beacon, so no honest
-        node could have accepted it (False, a strike)."""
+        known off the best chain: an honest neighbour on another branch, which may become this node's branch
+        (None: judged again later, no strike, never refused for good). Its beacon on this node's best chain: the
+        claim block below it is shared by every branch holding that beacon, so no honest node could have
+        accepted it (False, a strike)."""
         try:
             header = self.rpc.call("getblockheader", [beacon])
         except CoreRpcError:
-            return STALE  # not a block this node knows: maybe a branch it has not seen
+            return None  # not a block this node knows: maybe a branch it has not seen yet
         if type(header) is not dict or type(header.get("confirmations")) is not int:
             return None
-        return False if header["confirmations"] > 0 else STALE
+        return False if header["confirmations"] > 0 else None
 
     @staticmethod
     def _core_verdict(error):
@@ -611,8 +620,16 @@ class OpenAuditService:
 
     def step(self):
         """One turn: open own Golds at their beacon, answer when drawn, qualify receipts, drop settled ones."""
-        if self._head() is None:
+        head = self._head()
+        if head is None:
             return
+        if head != self._last_head:
+            first, self._last_head = self._last_head is None, head
+            if not first and self.on_new_head is not None:
+                try:
+                    self.on_new_head()
+                except Exception:
+                    self.stats["errors"] += 1
         self._open_own()
         height = self._height()
         for request, (opening, _) in list(self.openings.items()):
@@ -720,12 +737,15 @@ class OpeningKind:
             if draw is None:
                 return None
             if draw.get("audited"):
-                return STALE
+                # Audited on this branch, which a reorganisation may still undo: judged again later, until
+                # SETTLE_DEPTH blocks cover it (then refused once, as before: no piece waits for nothing).
+                return STALE if service._gone(request, service._height()) else None
             if draw.get("request_id") != request:
                 return service.foreign_beacon(opening.beacon)
             if draw.get("beacon") != opening.beacon:
-                # No beacon here yet: this node lags. Another beacon: the sender's branch (a fork), no strike.
-                return STALE if draw.get("beacon") else None
+                # No beacon here yet: this node lags. Another beacon: the sender's branch (a fork), no strike;
+                # it may become this node's branch, so it is judged again later, never refused for good.
+                return None
             checked = service.rpc.call("pgnpreviewearlyaudit", [opening.beacon, opening.claim, opening.challenger,
                                                                 opening.nonce, opening.pledge, opening.opening])
         except CoreRpcError as error:
@@ -895,7 +915,9 @@ class ReceiptKind:
                 return None
             other_branch = draw.get("request_id") != request
             if draw.get("audited") and not other_branch:
-                return STALE
+                # Carried on this branch, which a reorganisation may still undo: judged again later until
+                # SETTLE_DEPTH blocks cover it, then refused once as before.
+                return STALE if service._gone(request, service._height()) else None
             checked = service.rpc.call("pgnpreviewearlyaudit", [None] * 7 + [item["receipt"]])
         except CoreRpcError as error:
             return service._core_verdict(error)
@@ -938,5 +960,7 @@ def add_open_audit_kinds(relay, gateway, **options):
     if relay is not None:
         for kind in (OpeningKind(service), AnswerKind(service), ReceiptKind(service)):
             relay.add_kind(kind)
+        if callable(getattr(relay, "reannounce", None)):
+            service.on_new_head = lambda: relay.reannounce((OPENING, ANSWER, RECEIPT))
     service.start()
     return service

@@ -275,6 +275,21 @@ class WorkRelayTests(unittest.TestCase):
         self.assertEqual(max(sim.net.data_sent.values(), default=0), 1, "a piece went twice to a neighbour")
         self.assertEqual(max(sim.net.inv_to.values(), default=0) <= 2, True)
 
+    def test_a_piece_dropped_after_its_hold_comes_back_when_announced_again(self):
+        """Open audits, 10 Dec 2026: a neighbour on another branch cannot judge an opening yet (None). It holds it,
+        drops it after its last check, and each hash is announced to it only once: reannounce() gives it again."""
+        state = {"judge": None}
+        sim = Sim([1, 2], line(2), verify_2=lambda kind, data: state["judge"] if verify(kind, data) else False)
+        ids = sim.publish(1, 1)
+        sim.run_until(lambda: sim.relays[2].stats["dropped_pending"] >= 1, limit=20000, dt=0.05)
+        state["judge"] = True  # its branch changed: the piece is now valid there
+        for _ in range(200):
+            sim.tick()
+        self.assertFalse(sim.relays[2].has(ids[0]), "announced once only: never asked again")
+        self.assertEqual(sim.relays[1].reannounce({"audit", "other"}), 1)
+        sim.run_until(lambda: sim.relays[2].has(ids[0]))
+        self.assertEqual(sim.relays[1].reannounce({"other"}), 0, "only the kinds asked")
+
     def test_ring_of_five_reaches_everyone_once(self):
         sim = Sim(range(1, 6), ring(5))
         ids = sim.publish(1, 20)

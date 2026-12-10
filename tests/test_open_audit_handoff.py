@@ -351,7 +351,11 @@ class ForkTest(unittest.TestCase):
         self.headers = {}
         call = self.core.call
 
+        self.unclaimed = False
+
         def with_headers(method, params=None):
+            if method == "getpgngoldauditdraw" and self.unclaimed:
+                raise CoreRpcError(-25, "The range has no Gold claim on this branch")
             if method == "getblockheader":
                 if params[0] not in self.headers:
                     raise CoreRpcError(-5, "Block not found")
@@ -359,7 +363,7 @@ class ForkTest(unittest.TestCase):
             return call(method, params)
 
         self.core.call = with_headers
-        service = OpenAuditService(base.FakeGateway(self.core, AUDITOR))
+        service = OpenAuditService(base.HeightGateway(self.core, AUDITOR))
         self.addCleanup(service.stop)
         self.kind = OpeningKind(service)
         # Another branch claimed range 7 for another report: this node's draw names REQUEST2 there.
@@ -369,9 +373,10 @@ class ForkTest(unittest.TestCase):
         self.data = OpeningKind.encode(CHAIN, self.opening)
 
     def test_other_branch_is_never_a_strike(self):
-        self.assertEqual(self.kind.verify(self.data), STALE, "beacon unknown here: another branch, no strike")
+        # Another branch may become this node's branch: judged again later, never refused for good (essai-5).
+        self.assertIsNone(self.kind.verify(self.data), "beacon unknown here: another branch, no strike")
         self.headers[base.BEACON] = -1
-        self.assertEqual(self.kind.verify(self.data), STALE, "beacon off the best chain: no strike")
+        self.assertIsNone(self.kind.verify(self.data), "beacon off the best chain: no strike")
         self.headers[base.BEACON] = 3
         self.assertIs(self.kind.verify(self.data), False,
                       "beacon on this best chain: no honest branch holds that opening")
@@ -380,10 +385,42 @@ class ForkTest(unittest.TestCase):
         self.headers.clear()
         self.assertIs(self.kind.verify(forged), False, "a bad signature is a strike on any branch")
 
+    def test_an_opening_from_a_partition_waits_for_the_reorganisation(self):
+        """Essai-5, 10 Dec 2026: two Golds mined during a partition were never audited. At reconnection the
+        neighbour's opening arrived while this node was still on its own branch, where the range had no claim:
+        Core refused the draw, the relay took it for a bad piece (a strike) and never asked for it again. Whatever
+        depends on this node's branch is judged again later, never refused for good."""
+        self.core.ranges[7] = base.REQUEST
+        self.unclaimed = True
+        self.assertIsNone(self.kind.verify(self.data), "no claim on this branch yet: judged again later, no strike")
+        self.unclaimed = False
+        self.core.mine(audited=7)
+        self.assertIsNone(self.kind.verify(self.data), "audited on this branch, which may still lose: judged later")
+        self.core.audited.discard(7)
+        self.core.mine()  # the reorganisation: a new head
+        self.assertIs(self.kind.verify(self.data), True, "after the reorganisation the same piece is accepted")
+        self.core.mine(audited=7)
+        self.assertIsNone(self.kind.verify(self.data))
+        for _ in range(relay_open_audits.SETTLE_DEPTH):
+            self.core.mine()
+        self.assertEqual(self.kind.verify(self.data), STALE, "audited for SETTLE_DEPTH blocks: refused once, as before")
+
+    def test_each_new_head_announces_the_audit_pieces_again(self):
+        service = self.kind.service
+        calls = []
+        service.on_new_head = lambda: calls.append(self.core.head)
+        service.step()
+        self.assertEqual(calls, [], "the first head seen is no change")
+        service.step()
+        self.assertEqual(calls, [], "same head: nothing")
+        self.core.mine()
+        service.step()
+        self.assertEqual(calls, [self.core.head])
+
     def test_other_branch_receipt_is_never_a_strike(self):
         receipt = ReceiptKind(self.kind.service)
         data = ReceiptKind.encode(CHAIN, base.REQUEST, 7, "ab" * 300)
-        self.assertEqual(receipt.verify(data), STALE, "a receipt anchored on another branch: no strike")
+        self.assertIsNone(receipt.verify(data), "a receipt anchored on another branch: no strike, judged later")
         self.headers[base.BEACON] = 2
         self.assertIs(receipt.verify(data), False, "anchored on this best chain: a strike")
         self.headers.clear()
