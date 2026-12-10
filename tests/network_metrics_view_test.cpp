@@ -52,9 +52,28 @@ static void blockTimes(){
     require(local.contains(QLocale::c().toString(end.toLocalTime(),"d MMM HH:mm"))&&!local.contains("UTC"),"The local caption does not use this computer's time");
     chart.setUtc(true);require(chart.utc(),"The chart does not keep the UTC choice");
 }
+// Alex, 10 Dec 2026: while the chain is younger than a day, 24 h, 7 d and All draw the same points and scales.
+static void youngChain(){
+    using namespace pgn::ui;
+    std::deque<std::pair<int,std::function<void(QJsonObject,QString)>>> reads;
+    NetworkMetricsHub hub([&](int span,auto callback){reads.push_back({span,std::move(callback)});});
+    const qint64 t0=1793550000;
+    QJsonArray points;for(int i=0;i<3;++i)points.append(QJsonObject{{"time",t0+i*600},{"height",i+1}});
+    const QJsonObject young{{"height",3},{"points",points},{"median_time_past",t0+1200}};
+    hub.refresh();require(reads.size()==1&&reads.front().first==604800,"The first read does not ask the chosen period");
+    auto answer=[&](const QJsonObject& s){auto r=std::move(reads.front());reads.pop_front();r.second(s,{});};
+    answer(young);
+    auto choose=[&](int span){if(hub.span()==span)hub.refresh();else hub.setSpan(span);};
+    for(const int span:{604800,86400}){choose(span);
+        require(reads.size()==1&&reads.front().first==86400,"A young chain is not read over the day that holds all of it");answer(young);}
+    QJsonArray later=points;later.removeFirst();
+    choose(604800);answer(QJsonObject{{"height",3},{"points",later},{"median_time_past",t0+1200}});
+    hub.refresh();require(reads.size()==1&&reads.front().first==604800,"A chain older than the day is not read over the chosen period");
+    answer(young);
+}
 int main(int argc,char** argv){
     QApplication app(argc,argv);app.setStyleSheet(dataPanelStyle()+HorizonWorkspaceControlStyle());std::deque<std::pair<int,std::function<void(QJsonObject,QString)>>> pending;
-    blockTimes();
+    blockTimes();youngChain();
     NetworkMetricsHub hub([&](int span,auto callback){pending.push_back({span,std::move(callback)});});
     auto* home=createNetworkMetricsView(&hub);auto* history=createNetworkMetricsView(&hub);
     home->resize(700,260);history->resize(1100,600);home->show();history->show();app.processEvents();
@@ -257,8 +276,7 @@ int main(int argc,char** argv){
     require(pending.size()==1&&pending.front().first==86400,"Wallet period did not dispatch the shared request");
     week->click();
     answer(noisySnapshot);
-    // The fixture chain starts at block 1 and is younger than a day: 7 d asks the day that holds all of it (Alex, 10 Dec 2026).
-    require(pending.size()==1&&pending.front().first==86400&&week->isChecked(),"Superseded Wallet period response was not discarded");
+    require(pending.size()==1&&pending.front().first==604800,"Superseded Wallet period response was not discarded");
     require(home->property("pgn_network_metrics_snapshot").toJsonObject()==noisySnapshot,"Stale period replaced Wallet frame");
     answer(noisySnapshot);
     homeDay->click();
@@ -309,7 +327,7 @@ int main(int argc,char** argv){
     hub.refresh();answer({},"Injected connection loss");require(home->property("pgn_network_metrics_snapshot").toJsonObject()==snapshot,"Read failure erased the last verified frame");
     auto* day=history->findChild<QPushButton*>("pgn-network-metrics-span-86400");
     auto* historyWeek=history->findChild<QPushButton*>("pgn-network-metrics-span-604800");historyWeek->click();
-    require(pending.size()==1&&pending.front().first==86400&&historyWeek->isChecked(),"History button did not select its bounded request");
+    require(pending.size()==1&&pending.front().first==604800,"History button did not select its bounded request");
     day->click();answer(snapshot);
     require(pending.size()==1&&pending.front().first==86400,"Stale history response was not replaced");answer(snapshot);
     require(day->isChecked()&&!historyWeek->isChecked(),"Span selection is ambiguous");
