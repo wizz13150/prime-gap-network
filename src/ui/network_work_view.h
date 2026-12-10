@@ -43,6 +43,10 @@
 #include <functional>
 #include <utility>
 namespace pgn::ui {
+// A report or audit row belongs to a ticket by its request; a ticket without a Gold is audited under its own audit
+// key (request_id) and names the ticket in ticket_request (chains that audit every ticket, 093328ec on).
+inline bool workRowForRequest(const QJsonObject& row,const QJsonValue& request){
+    return row.value("request_id")==request||(row.contains("ticket_request")&&row.value("ticket_request")==request);}
 class NetworkWorkView final:public QWidget {
 public:
     using Result=std::function<void(QJsonObject,QString)>;
@@ -87,7 +91,7 @@ private:
         if(!snapshot_.value("reports").isArray()||!snapshot_.value("audits").isArray())return {};
         for(const auto& item:snapshot_.value("leases").toArray())if(item.toObject().value("request").toString()==id){
             auto value=snapshot_;value.insert("leases",QJsonArray{item});bool report=false,audit=false;
-            for(const auto* key:{"reports","audits"}){QJsonArray rows;for(const auto& row:snapshot_.value(key).toArray())if(row.toObject().value("request_id").toString()==id)rows.append(row);if(QString::fromLatin1(key)=="reports")report=!rows.isEmpty();else audit=!rows.isEmpty();value.insert(key,rows);}
+            for(const auto* key:{"reports","audits"}){QJsonArray rows;for(const auto& row:snapshot_.value(key).toArray())if(workRowForRequest(row.toObject(),QJsonValue(id)))rows.append(row);if(QString::fromLatin1(key)=="reports")report=!rows.isEmpty();else audit=!rows.isEmpty();value.insert(key,rows);}
             // Empty page arrays can mean omitted details, not absent reports.
             if(item.toObject().contains("report_root")&&(!report||!audit))return {};
             return value;
@@ -258,7 +262,7 @@ private:
         for(const auto& lease:leases){const auto ticketNumber=lease.value("ticket_number").toString();
             if(!number.isEmpty()&&ticketNumber!=number)continue;
             const auto summaryStage=exactSummary?lease.value("stage").toString():QString{};
-            QJsonObject auditState;for(const auto& check:display.value("audits").toArray())if(check.toObject().value("request_id")==lease.value("request")){auditState=check.toObject();break;}const bool submitted=exactSummary?summaryStage!="assigned":lease.contains("report_root");
+            QJsonObject auditState;for(const auto& check:display.value("audits").toArray())if(workRowForRequest(check.toObject(),lease.value("request"))){auditState=check.toObject();break;}const bool submitted=exactSummary?summaryStage!="assigned":lease.contains("report_root");
             const bool audited=exactSummary?summaryStage=="audits_passed":
                 lease.value("audited").toBool()||auditState.value("audited").toBool();
             // The rail shows each ticket of this page in the very stage its Stage cell shows.
@@ -274,7 +278,7 @@ private:
                !lease.value("start").toString().contains(query)&&!lease.value("end").toString().contains(query)&&
                !lease.value("miner_script").toString().contains(query,Qt::CaseInsensitive))continue;
             const int row=renderedRows++;if(row>=table_->rowCount())table_->insertRow(row);const auto label=lease.value("ticket_number").toString();
-            QJsonObject reportRow;for(const auto& report:display.value("reports").toArray())if(report.toObject().value("request_id")==lease.value("request")){reportRow=report.toObject();break;}
+            QJsonObject reportRow;for(const auto& report:display.value("reports").toArray())if(workRowForRequest(report.toObject(),lease.value("request"))){reportRow=report.toObject();break;}
             requestBlockTime(ticketIssuedBoundRecord(lease,reportRow));
             const auto issuedCell=ticketIssuedPresentation(lease,reportRow,QTimeZone::systemTimeZone(),blockTimes_);
             const auto& issued=issuedCell.text;
@@ -418,7 +422,7 @@ private:
                         field("Report received (local)",QDateTime::fromSecsSinceEpoch(reported,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm:ss"));
                     if(const auto deadline=lease.contains("report_root")?reportedTicketDeadline(lease):0;deadline>0){
                         bool audited=lease.value("audited").toBool();
-                        for(const auto& check:value.value("audits").toArray())if(check.toObject().value("request_id")==lease.value("request")&&check.toObject().value("audited").toBool())audited=true;
+                        for(const auto& check:value.value("audits").toArray())if(workRowForRequest(check.toObject(),lease.value("request"))&&check.toObject().value("audited").toBool())audited=true;
                         field("Report expires (local)",lease.contains("settlement_height")?QStringLiteral("Settled")
                             :audited?QStringLiteral("Waiting for block · both audits passed, the next Gold block settles it")
                             :lease.value("ticket_closed").toBool()?QStringLiteral("Closed · its miner never filed the final receipt; its block stays in the chain")
