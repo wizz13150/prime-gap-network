@@ -44,6 +44,14 @@ class InstallTests(unittest.TestCase):
   self.original=install.inventory(self.base)[2]
  def tearDown(self):
   self.assertEqual(self.sentinel.read_bytes(),b'NEVER TOUCHED');self.assertEqual(install.inventory(self.base)[2],self.original);self.temp.cleanup()
+ def test_extra_file_in_the_application_folder_is_named_with_what_to_do(self):
+  # UF (10 Dec): a file the user dropped next to Horizon blocks the update; the refusal names it.
+  extra=self.base/'Notes Robert.txt';extra.write_bytes(b'note')
+  with self.assertRaises(stage.StageError)as refused:install.inventory(self.base)
+  self.assertIn('notes robert.txt',str(refused.exception));self.assertIn('Move them out of',str(refused.exception))
+  extra.unlink();core=self.base/PRIMARY['core'];kept=core.read_bytes();core.unlink()
+  with self.assertRaises(stage.StageError)as absent:install.inventory(self.base)
+  self.assertIn('missing',str(absent.exception));core.write_bytes(kept)
  def test_component_selection_preserves_other_code_and_removes_obsolete_selected_files(self):
   candidate=self.store.prepare(self.client,['cpu']);new=Path(candidate['cohort']);value,files,_,_=install.inventory(new)
   self.assertFalse((new/'EngineRuntime/cpu/obsolete.dll').exists());self.assertEqual((new/PRIMARY['ui']).read_bytes(),pe());self.assertEqual({c['id']:c['version']for c in value['components']},{'ui':'1.0.0','core':'1.0.0','gpu':'1.0.0','cpu':'2.0.0'});self.assertEqual(self.store.current()['cohort'],str(self.base))
