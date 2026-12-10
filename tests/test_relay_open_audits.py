@@ -177,8 +177,15 @@ class FakeGateway:
         return {"ready": True, "head_hash": self.rpc.head, "genesis": self.genesis}
 
 
-def node(core, script, **options):
-    service = OpenAuditService(FakeGateway(core, script), **options)
+class HeightGateway(FakeGateway):
+    """A gateway that also reports the head height, like light_gateway: settlement waits for depth."""
+
+    def _head(self):
+        return {**super()._head(), "head_height": self.rpc.height}
+
+
+def node(core, script, gateway=FakeGateway, **options):
+    service = OpenAuditService(gateway(core, script), **options)
     return service, OpeningKind(service), AnswerKind(service), ReceiptKind(service)
 
 
@@ -360,6 +367,53 @@ class RelayOpenAuditsTest(unittest.TestCase):
             self.assertIn(REQUEST, service.settled)
         for service in (miner, auditor, other, outsider):
             service.stop()
+
+    def test_an_audit_seen_on_a_branch_that_loses_is_kept(self):
+        """10 Dec 2026, essai-4: a node saw a Gold audited (or its range claimed by another Gold) on a short-lived
+        branch, settled it at once and forgot its opening, answers and receipt; once that branch lost, the Gold could
+        never be audited again ("No opening is held for this Gold"), and its miner set its report aside for good.
+        What is seen at the head is settled only once SETTLE_DEPTH blocks cover it."""
+        service, opening, _, receipt = node(self.core, OWNER, HeightGateway, challenger=FakeChallenger(), handoff=True)
+        self.addCleanup(service.stop)
+        opening.deliver(self.data)
+        piece = ReceiptKind.encode(CHAIN, REQUEST, 7, "ab" * 200)
+        receipt.deliver(piece)
+        retained = [relay_open_audits.report_wire(report())]
+        self.core.mine(audited=7)          # a branch that carries the audit
+        service.step()
+        self.assertIn(REQUEST, service.openings, "kept: this branch may still lose")
+        self.assertNotIn(REQUEST, service.settled)
+        self.assertIsNone(service.collect(), "never carried twice on the branch that already carries it")
+        self.assertEqual(service.miner_work(OWNER, retained)["settled"], [], "the miner keeps its report")
+        self.core.audited.discard(7)       # that branch lost: the audit is open again
+        self.core.mine()
+        service.step()
+        self.assertEqual(service.collect(), "ab" * 200, "the receipt is carried again on the winning branch")
+        self.assertNotIn(REQUEST, service.gone)
+        self.core.ranges[7] = REQUEST2     # a branch where another Gold claims the range: kept as well
+        self.core.mine()
+        service.step()
+        self.assertIn(REQUEST, service.openings)
+        self.assertIsNone(service.collect())
+        self.core.ranges[7] = REQUEST      # back on the branch of this claim: open again
+        self.core.mine()
+        service.step()
+        self.assertEqual(service.collect(), "ab" * 200)
+        self.core.mine(audited=7)          # settled for good once SETTLE_DEPTH blocks cover it
+        service.step()
+        for _ in range(relay_open_audits.SETTLE_DEPTH - 1):
+            self.core.mine()
+            service.step()
+            self.assertIn(REQUEST, service.openings)
+        self.assertEqual(service.miner_work(OWNER, retained)["settled"], [])
+        self.core.mine()
+        self.assertEqual(service.miner_work(OWNER, retained)["settled"], [REQUEST])
+        service.step()
+        self.assertEqual(service.openings, {})
+        self.assertIn(REQUEST, service.settled)
+        self.assertEqual(service.gone, {})
+        self.assertIsNone(service.collect())
+        self.assertEqual(opening.verify(self.data), STALE)
 
     def test_lone_full_node_miner_audits_its_own_gold_under_solo(self):
         """Audit of 9 Dec 2026: every full node of the issuer-free chain runs with handoff=True, so its own light

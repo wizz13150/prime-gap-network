@@ -207,12 +207,13 @@ class OpenReceipts:
     def settled(self, request):
         self._receipts.pop(request, None)
 
-    def collect(self, winner=None, max_bytes=500_000):
-        """The early_gold_audits witness of the next Gold block, None when there is nothing to carry."""
+    def collect(self, winner=None, max_bytes=500_000, skip=()):
+        """The early_gold_audits witness of the next Gold block, None when there is nothing to carry.
+        skip: requests this head must not carry (already audited there, or another Gold's claim)."""
         selected, size = [], 0
         # Core takes a batch in native uint256 order of the requests (memcmp of the internal bytes).
         for request, receipt in sorted(self._receipts.items(), key=lambda item: _id(item[0])):
-            if request == winner or len(selected) == MAX_EARLY_GOLD_RECEIPTS_PER_BLOCK:
+            if request == winner or request in skip or len(selected) == MAX_EARLY_GOLD_RECEIPTS_PER_BLOCK:
                 continue
             raw = bytes.fromhex(receipt)
             framed = compact(len(raw)) + raw

@@ -60,6 +60,10 @@ MAX_MINER_JOBS = 4           # drawn audits handed to the light miner per reques
 MAX_MINER_REPORTS = 8        # retained reports the light miner asks about per request
 MAX_DISSENTS = 4096          # differing counts remembered by one node (the oldest forgotten)
 MAX_DRAWS_PER_HEAD = 4096    # draws read from Core and kept for one head
+# A Gold audited at the head, or its range claimed by another Gold there, is settled only once this many blocks
+# cover what was seen: until then a reorganisation may bring back a branch where the audit is still open, and its
+# opening, answers and receipt are needed again (10 Dec 2026: two Golds stayed unaudited after a short fork).
+SETTLE_DEPTH = 16
 NOT_YET = ("The early audit anchor is outside the accepted chain", "The accepted tip changed")
 WORK_FIELDS = ("start", "end", "target_numerator", "target_denominator")
 ROUTE_SCHEMA = "PGN_LIGHT_OPEN_AUDIT_V1"
@@ -192,6 +196,7 @@ class OpenAuditService:
         # past MAX_SETTLED (a later piece for one of them is judged by Core again: audited, so STALE).
         self.settled = {}
         self.dissent = {}        # (request, actor) -> counts that differ from the miner's commitment
+        self.gone = {}           # request -> first head height where it was audited or not this branch's claim
         self.stats = dict.fromkeys(("opened", "answered", "qualified", "settled", "dissent", "errors"), 0)
         self._draws = (None, {})
         self._lock = threading.RLock()
@@ -224,6 +229,28 @@ class OpenAuditService:
     def _head(self):
         head = self.gateway._head()
         return head["head_hash"] if head.get("ready") else None
+
+    def _height(self):
+        """Height of the ready head, or None (then a settlement is never deferred)."""
+        head = self.gateway._head()
+        height = head.get("head_height") if head.get("ready") else None
+        return height if type(height) is int else None
+
+    def _gone(self, request, height):
+        """This request is audited at the head, or the head's claim of its range is another Gold. True once
+        SETTLE_DEPTH blocks cover the first time it was seen so: only then is it settled for good."""
+        if height is None:
+            return True
+        with self._lock:
+            first = self.gone.setdefault(request, height)
+            while len(self.gone) > MAX_SETTLED:
+                del self.gone[next(iter(self.gone))]
+        return height - first >= SETTLE_DEPTH
+
+    def _back(self, request):
+        """Open again on this branch (a reorganisation): the next time it is gone counts from zero."""
+        with self._lock:
+            self.gone.pop(request, None)
 
     def draw(self, range_number, actor=None):
         """getpgngoldauditdraw at the ready head, read once per head; None when the head is not ready."""
@@ -325,8 +352,10 @@ class OpenAuditService:
             if draw is None or draw.get("request_id") != report.request:
                 continue
             if draw.get("audited"):
-                self._forget_own(request)
+                if self._gone(request, self._height()):
+                    self._forget_own(request)
                 continue
+            self._back(request)
             if "beacon" not in draw:
                 continue  # the claim block is the tip: the beacon is the next block
             opening = open_audit(report, draw["beacon"], self.challenger.script, self._sign, proof)
@@ -434,6 +463,7 @@ class OpenAuditService:
         if type(reports) is not list or len(reports) > MAX_MINER_REPORTS:
             raise InvalidScope("Expected at most %d retained reports" % MAX_MINER_REPORTS)
         answer, to_open, settled = [], [], []
+        height = self._height()
         try:
             for request, (opening, _) in list(self.openings.items()):
                 if len(answer) >= MAX_MINER_JOBS:
@@ -469,8 +499,11 @@ class OpenAuditService:
                 if draw is None or draw.get("request_id") != report.request:
                     continue
                 if draw.get("audited"):
-                    settled.append(report.request)
-                elif report.request not in self.openings and "beacon" in draw:
+                    if self._gone(report.request, height):
+                        settled.append(report.request)
+                    continue
+                self._back(report.request)
+                if report.request not in self.openings and "beacon" in draw:
                     to_open.append(dict(request=report.request, beacon=draw["beacon"]))
         except CoreRpcError as error:
             raise CoreObservationError("Open audit draw unavailable") from error
@@ -563,6 +596,7 @@ class OpenAuditService:
 
     def _settle(self, request):
         with self._lock:
+            self.gone.pop(request, None)
             self.settled[request] = None
             while len(self.settled) > MAX_SETTLED:
                 del self.settled[next(iter(self.settled))]
@@ -580,6 +614,7 @@ class OpenAuditService:
         if self._head() is None:
             return
         self._open_own()
+        height = self._height()
         for request, (opening, _) in list(self.openings.items()):
             try:
                 draw = self.draw(opening.report.range_number)
@@ -588,29 +623,41 @@ class OpenAuditService:
             if draw is None:
                 return
             if draw.get("audited") or draw.get("request_id") != request:
-                self._settle(request)
-                continue
+                if self._gone(request, height):
+                    self._settle(request)
+                continue  # kept until then: a reorganisation may need it again
+            self._back(request)
             self._answer_drawn(opening, draw)
             self._qualify(opening, draw)
         self._drop_settled()
 
     def _drop_settled(self):
-        """Receipts whose range Core already says is audited at this head (a block carried one) are dropped."""
+        """Receipts whose range Core already says is audited at this head (a block carried one), or claimed by
+        another Gold there: dropped once settled for good. Returns those this head must not carry."""
+        height, skip = self._height(), set()
         for request, data in list(self.receipt_pieces.items()):
             try:
                 item = json.loads(data)
                 draw = self.draw(item["range"])
             except (CoreRpcError, ValueError, KeyError, TypeError):
+                skip.add(request)  # not readable at this head: never carried blind
                 continue
-            if draw is not None and (draw.get("audited") or draw.get("request_id") != request):
-                self._settle(request)
+            if draw is None:
+                skip.add(request)
+            elif draw.get("audited") or draw.get("request_id") != request:
+                skip.add(request)
+                if self._gone(request, height):
+                    self._settle(request)
+            else:
+                self._back(request)
+        return skip
 
     def collect(self, winner=None, max_bytes=500_000):
         """The early_gold_audits witness of this node's next Gold: receipts not settled on its branch.
         Checked against the head first, so a receipt that the last block carried is never carried twice."""
-        self._drop_settled()
+        skip = self._drop_settled()
         with self._lock:
-            return self.receipts.collect(winner, max_bytes)
+            return self.receipts.collect(winner, max_bytes, skip)
 
     def _run(self):
         while not self._stop.is_set():
