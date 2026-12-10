@@ -157,7 +157,10 @@ private:
             for (bool present : occupied) if (!present) ++unassigned;
             if (checks.value("audited").toBool()) ++complete;
             const auto number=report.value("ticket_number").toString();
-            const QStringList cells{number.isEmpty()?QString("Report %1").arg(offset_ + i + 1):QString("Ticket %1").arg(number),
+            // A ticket without a Gold is audited too (issuer-free chains that audit every report): say which it is.
+            const bool ticketOnly=report.value("gold").isBool()&&!report.value("gold").toBool();
+            const auto label=number.isEmpty()?QString("Report %1").arg(offset_ + i + 1):QString("Ticket %1").arg(number);
+            const QStringList cells{ticketOnly?label+" · no Gold":label,
                 QString::number(report.value("height").toInteger()), states[0], states[1],
                 checks.value("audited").toBool() ? "Sampling passed" : "Awaiting independent audits"};
             for (int col = 0; col < cells.size(); ++col) {
@@ -165,7 +168,8 @@ private:
                 if(col==0)item->setNumber(number.isEmpty()?QString::number(offset_+i+1):number);
                 if(col==1)item->setNumber(cells[col]);
                 item->setData(Qt::UserRole, request);
-                item->setToolTip("Request: " + request + "\nReport: " + report.value("report_root").toString());
+                item->setToolTip((ticketOnly?"Ticket without a Gold, audited like a Gold\nAudit key: "+request+"\nTicket request: "
+                    +report.value("ticket_request").toString():"Request: " + request) + "\nReport: " + report.value("report_root").toString());
                 if(col==2||col==3)presentAuditStatus(item,auditStatusPresentation(states[col-2]));
                 if(col==4)presentAuditStatus(item,auditReportPresentation(checks));
                 table_->setItem(i, col, item);

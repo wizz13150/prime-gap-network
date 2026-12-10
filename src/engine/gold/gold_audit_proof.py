@@ -117,9 +117,10 @@ def _report_parent(left, right):
 
 
 class ReportBatch:
-    """Merkle commitment to a fixed set of signed reports for one Gold parent."""
+    """Merkle commitment to a fixed set of signed reports for one Gold parent.
+    owned (chains that audit every report, gold_chain_rules.reports_audited): each leaf names its owner."""
 
-    def __init__(self, reports):
+    def __init__(self, reports, owned=False):
         reports = sorted(reports, key=lambda report: _id(report.request))
         if not 0 < len(reports) <= MAX_REPORT_BATCH or len({report.chain for report in reports}) != 1:
             raise ValueError("Expected bounded reports for one Gold chain")
@@ -128,7 +129,8 @@ class ReportBatch:
             raise ValueError("A Gold batch cannot repeat a report")
         width = 1 << (len(reports) - 1).bit_length()
         padding = _digest(b"PGN/GOLD/AUDIT-REPORT-BATCH-PAD/1")
-        levels = [[report.identity for report in reports] + [padding] * (width - len(reports))]
+        levels = [[report.owned_leaf if owned else report.identity for report in reports]
+                  + [padding] * (width - len(reports))]
         while len(levels[-1]) > 1:
             nodes = iter(levels[-1])
             levels.append([_report_parent(left, right) for left, right in zip(nodes, nodes, strict=True)])
@@ -243,13 +245,18 @@ class GoldReport:
         return _digest(b"PGN/GOLD/AUDIT-REPORT/1", _id(self.chain), _id(self.request),
                        canonical_hex(self.count_root, 32), canonical_hex(self.scientific_root, 32))
 
+    @property
+    def owned_leaf(self):
+        """Core ReportOwnedLeaf: the batch leaf on a chain that audits every report."""
+        return _digest(b"PGN/GOLD/AUDIT-REPORT-OWNED/1", self.identity, sha256(bytes.fromhex(self.owner)).digest())
+
     def challenge(self, parent):
         return scoped_audit_challenge(self.chain, self.identity[::-1].hex(), parent, self.owner)
 
-    def batch_root(self, position=0, path=()):
+    def batch_root(self, position=0, path=(), owned=False):
         if len(path) > 16 or type(position) is not int or not 0 <= position < (1 << len(path)):
             raise ValueError("Invalid Gold report batch position")
-        digest = self.identity
+        digest = self.owned_leaf if owned else self.identity
         for sibling in path:
             sibling = canonical_hex(sibling, 32)
             left, right = (sibling, digest) if position & 1 else (digest, sibling)

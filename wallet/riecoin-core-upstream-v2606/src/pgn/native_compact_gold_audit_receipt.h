@@ -61,6 +61,20 @@ inline Hash ReportBatchParent(const Hash& left, const Hash& right)
     return detail::Final(writer);
 }
 
+// Chains that audit every report (GoldChainRules::report_audits_from): a batch leaf commits the report's owner
+// as well, so the audit of a ticket without a Gold can only be its own miner's. The identity alone names no owner:
+// anyone could otherwise sign the same identity and take the audit of another miner's ticket (audit of cfa954e,
+// 10 Dec 2026). The owner still signs the identity itself (VerifyReportCommitment).
+inline Hash ReportOwnedLeaf(const Hash& identity, const CScript& owner)
+{
+    auto writer = detail::Domain("PGN/GOLD/AUDIT-REPORT-OWNED/1");
+    detail::Put(writer,identity);
+    CSHA256 script;
+    script.Write(owner.data(),owner.size());
+    detail::Put(writer,detail::Final(script));
+    return detail::Final(writer);
+}
+
 inline bool VerifyReportPath(Hash leaf, const Hash& root, uint32_t position, std::span<const Hash> path)
 {
     if (path.size() > MaximumReportPath || position >= (uint32_t{1} << path.size())) return false;
@@ -73,12 +87,13 @@ inline bool VerifyReportPath(Hash leaf, const Hash& root, uint32_t position, std
 
 inline bool VerifyReportCommitment(const ReportCommitmentProof& proof, const ReportScope& scope,
                                    const Hash& batch_root, const uint256& parent, const CScript& owner,
-                                   ScriptWorkBudget budget)
+                                   ScriptWorkBudget budget, bool owned = false)
 {
     if (uint256{proof.count_root}.IsNull() || uint256{proof.scientific_root}.IsNull() ||
         uint256{batch_root}.IsNull()) return false;
     const auto identity = ReportIdentity(scope,proof.count_root,proof.scientific_root);
-    return VerifyReportPath(identity,batch_root,proof.report_index,proof.report_path) &&
+    const auto leaf = owned ? ReportOwnedLeaf(identity,owner) : identity;
+    return VerifyReportPath(leaf,batch_root,proof.report_index,proof.report_path) &&
         VerifyScriptWork({uint256{scope.chain},uint256{identity},parent},owner,proof.owner_signature,budget).proof.has_value();
 }
 

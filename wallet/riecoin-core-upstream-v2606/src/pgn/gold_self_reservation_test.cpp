@@ -586,6 +586,83 @@ static void CountedWindow()
          GoldSelfClosedCountKey(chain, other) != GoldSelfClosedCountKey(other, other), "One count per chain and block");
 }
 
+// Every ticket audited (Alex, 10 Dec 2026): a chain with report_audits_from audits every report of a
+// block's report batch, not only its Gold. The receipt carries the report's place in the batch.
+static void ReportAudits()
+{
+    Need(!ReportAuditsActive(SelfReservationGoldRules, 1000000) && !ReportAuditsActive(FrontierGoldRules, 1000000) &&
+         !ReportAuditsActive(GenesisIssuerGoldRules, 1000000), "Every chain that already ran audits only its Golds");
+    Need(ReportAuditsActive(ReportAuditGoldRules, 1) && !ReportAuditsActive(ReportAuditGoldRules, 0),
+         "The report audit rules take every report from the first claim");
+    auto later = ReportAuditGoldRules;
+    later.report_audits_from = 500;
+    Need(!ReportAuditsActive(later, 499) && ReportAuditsActive(later, 500), "An activation height is exact");
+    Need(ReportAuditGoldRules.tickets == FrontierGoldRules.tickets && ReportAuditGoldRules.self_window == FrontierGoldRules.self_window &&
+         ReportAuditGoldRules.audits == FrontierGoldRules.audits && ReportAuditGoldRules.draw == FrontierGoldRules.draw &&
+         ReportAuditGoldRules.self_reach == FrontierGoldRules.self_reach &&
+         ReportAuditGoldRules.ledger_audit_pay == FrontierGoldRules.ledger_audit_pay,
+         "Auditing every report changes nothing else");
+
+    // A batch of two reports: each proves its place under the root, never another's.
+    compact_gold_audit::Hash first{}, second{};
+    first[0] = 1;
+    second[0] = 2;
+    const auto root = ReportBatchParent(first, second);
+    Need(VerifyReportPath(first, root, 0, std::vector<compact_gold_audit::Hash>{second}) &&
+         VerifyReportPath(second, root, 1, std::vector<compact_gold_audit::Hash>{first}), "Both places verify");
+    Need(!VerifyReportPath(first, root, 1, std::vector<compact_gold_audit::Hash>{second}) &&
+         !VerifyReportPath(second, root, 0, std::vector<compact_gold_audit::Hash>{first}), "A wrong place is refused");
+
+    // The compact receipt: the first form for a Gold, the second for a place in a batch, one encoding each.
+    const Fixture f;
+    kzg_preview::CompactEarlyReceipt receipt;
+    auto& terms = receipt.terms;
+    auto& report = terms.report;
+    report.request = f.request;
+    report.range = f.range;
+    report.owner = Author(1);
+    report.proof.count_root[0] = 3;
+    report.proof.scientific_root[0] = 4;
+    report.proof.owner_signature = {5, 6, 7};
+    terms.challenge_anchor = Work(9, 1);
+    terms.challenger = Author(2);
+    terms.nonce = Work(9, 2);
+    terms.pledge = {8, 9};
+    terms.auditors = {Author(3), Author(4)};
+    terms.answers = {std::vector<uint8_t>{1}, std::vector<uint8_t>{2}};
+    receipt.sampled_counts.resize(161);
+    receipt.sampled_counts[0] = 0x4b;
+    const WireBudget limits{100000, 1, Budget};
+    const auto gold = kzg_preview::EncodeCompactEarlyReceipt(receipt, limits);
+    Need(gold && std::ranges::equal(std::span{*gold}.first(17), std::string_view{"PGN-EARLY-COUNT-1"}),
+         "A Gold keeps the first form");
+    report.proof.report_index = 1;
+    report.proof.report_path = {first};
+    const auto member = kzg_preview::EncodeCompactEarlyReceipt(receipt, limits);
+    Need(member && std::ranges::equal(std::span{*member}.first(17), std::string_view{"PGN-EARLY-COUNT-2"}),
+         "A place in a batch uses the second form");
+    Need(!EncodeEarlyAuditReceipt(receipt.terms, limits), "The long form never drops a place");
+    Need(ReportOwnedLeaf(first, Author(1)) != ReportOwnedLeaf(first, Author(2)) && ReportOwnedLeaf(first, Author(1)) != first,
+         "A batch leaf names its owner: nobody takes another miner's ticket");
+    const uint256 asked{uint256::ONE};
+    Need(TicketAuditSubject(asked, Author(1)) == TicketAuditSubject(asked, Author(1)) &&
+         TicketAuditSubject(asked, Author(1)) != TicketAuditSubject(asked, Author(2)) &&
+         TicketAuditSubject(asked, Author(1)) != TicketAuditSubject(uint256{2}, Author(1)),
+         "A ticket is audited once per request and owner, whatever its counts; a rival keeps its own");
+    const auto decoded = kzg_preview::DecodeCompactEarlyReceipt(*member, limits);
+    Need(decoded && decoded->terms.report.proof.report_index == 1 &&
+         decoded->terms.report.proof.report_path == std::vector<compact_gold_audit::Hash>{first} &&
+         kzg_preview::EncodeCompactEarlyReceipt(*decoded, limits) == member, "The second form reads back exactly");
+    const auto plain = kzg_preview::DecodeCompactEarlyReceipt(*gold, limits);
+    Need(plain && plain->terms.report.proof.report_index == 0 && plain->terms.report.proof.report_path.empty(),
+         "The first form has no place");
+    auto forged = *gold;
+    forged[16] = '2';
+    Need(!kzg_preview::DecodeCompactEarlyReceipt(forged, limits), "A first-form body never reads as the second form");
+    report.proof.report_index = 2;
+    Need(!kzg_preview::EncodeCompactEarlyReceipt(receipt, limits), "A place past its path is refused");
+}
+
 int main()
 {
     ECC_Context ecc;
@@ -599,6 +676,7 @@ int main()
         DrawRules();
         LeaseWire();
         OwnerCache();
+        ReportAudits();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return 1;

@@ -24,7 +24,7 @@ from light_work_client import (LightWorkClient, WorkAuditAnswerRefused, WorkAudi
                                WorkServiceUnavailable)
 from merit_policy import minimum_gap_ratio
 from native_audit_partitions import native_audit_counts, prepare_native_audit
-from open_gold_audits import OpenGoldAuditOpening
+from open_gold_audits import OpenGoldAuditOpening, place_from_wire
 from gold_chain_rules import rules_for
 from pgn_session import atomic_bytes
 from report_commitment import canonical_bytes, hash_text
@@ -913,7 +913,8 @@ class CompactAuditHandoff:
                     continue
                 path, state, report = held[item["request"]]
                 try:
-                    self._open_own_gold(head, state, report, item["beacon"], challenger)
+                    self._open_own_gold(head, state, report, item["beacon"], challenger,
+                                        **({"place": item["place"]} if "place" in item else {}))
                 except WorkServiceUnavailable:
                     raise
                 except failures as error:
@@ -942,9 +943,12 @@ class CompactAuditHandoff:
         else:
             self.status(message)
 
-    def _open_own_gold(self, head, state, report, beacon, challenger):
+    def _open_own_gold(self, head, state, report, beacon, challenger, place=None):
+        """place: on a chain that audits every report, a ticket without a Gold names its place in its block's
+        report batch (its node read it, Core checks it); None for this miner's claimed Gold."""
         nonce = token_hex(32)
-        draft = OpenGoldAuditOpening(report, beacon, challenger, nonce, "-", "-", "4b" + "00" * 160)
+        draft = OpenGoldAuditOpening(report, beacon, challenger, nonce, "-", "-", "4b" + "00" * 160,
+                                     place_from_wire(place))
         acknowledgement = self.cycle.sign(draft.scope.acknowledgement(draft.seal, draft.report_id))
         _, body = self.cycle._retained_report(state["ticket"], state["report_root"])
         proof = EarlyGoldCountProof.create(self.cycle.count_proof_helper, body["computed"]["counts"],
@@ -955,14 +959,15 @@ class CompactAuditHandoff:
         wire = dict(report=dict(chain=report.chain, request=report.request, range=report.range_number,
                                 round=report.round_index, owner=report.owner, count_root=report.count_root,
                                 scientific_root=report.scientific_root, ticket=report.assigned_ticket),
-                    beacon=beacon, nonce=nonce, acknowledgement=acknowledgement, opening=opening)
+                    beacon=beacon, nonce=nonce, acknowledgement=acknowledgement, opening=opening,
+                    **({} if place is None else {"place": place}))
         self._open_audit_exchange(head, "open", dict(opening=wire))
-        self.status("Gold audit opened at its beacon")
+        self.status("Gold audit opened at its beacon" if place is None else "Ticket audit opened at its beacon")
 
     def _compute_open(self, job, *, submit=None):
         answers = self.answer_open_audit(job.opening.audit, job.work)
         self.cycle.note_completed_computation()
-        body = dict(request=job.opening.report.request,
+        body = dict(request=job.opening.subject,
                     answers=[dict(slot=a["slot"], counts=[int(c) for c in a["counts"]], signature=a["signature"])
                              for a in answers])
 

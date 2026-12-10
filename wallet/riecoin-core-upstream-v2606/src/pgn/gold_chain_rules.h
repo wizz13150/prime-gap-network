@@ -66,6 +66,14 @@ struct GoldChainRules {
     // true: every node recomputes the pay from the audits the Gold blocks carry (native_audit_settlement.h).
     //    Nobody signs, and a miner alone is paid.
     bool ledger_audit_pay{false};
+    // Which reports an open audit (DrawnRecentWork) may take.
+    // 0: only the Gold claimed in the block before the beacon (chains 1042aed3 and 27fef3c5). The other reports
+    //    of the block's report batch, the tickets without a Gold, are never audited (Alex, 10 Dec 2026: every
+    //    ticket must be audited, as on every issuer chain; plan 81: two audits per report).
+    // > 0: from this claim block height on, every report of the block's report batch is audited the same way:
+    //    same beacon, same draw (without the report's own owner), same two answers. The receipt proves the
+    //    report's place in the batch whose root the claim block's coinbase commits.
+    int32_t report_audits_from{0};
 
     constexpr bool SelfReservation() const
     {
@@ -86,6 +94,16 @@ inline constexpr uint32_t GoldSelfReservationReach{65536};
 inline constexpr GoldChainRules FrontierGoldRules{
     GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::DrawnRecentWork, OpenGoldAuditDraw,
     GoldSelfReservationReach, true};
+// FrontierGoldRules with every ticket report audited (report_audits_from), from the first claim of the chain.
+inline constexpr GoldChainRules ReportAuditGoldRules{
+    GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::DrawnRecentWork, OpenGoldAuditDraw,
+    GoldSelfReservationReach, true, 1};
+
+// True when an open audit may take a report of the batch of the block at claim_height, not only its Gold.
+constexpr bool ReportAuditsActive(const GoldChainRules& rules, int32_t claim_height)
+{
+    return rules.report_audits_from > 0 && claim_height >= rules.report_audits_from;
+}
 
 struct GoldChainRuleEntry {
     std::string_view genesis;

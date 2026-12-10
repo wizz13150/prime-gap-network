@@ -1371,7 +1371,13 @@ class LightWorkClient:
     def _verify_compact_report_path(report, result):
         try:
             path = result["path"]
-            if type(path) is not list or report.batch_root(result["position"],path) != result["commitment"]:
+            # The block carrying the batch: its height, or the child of the batch's parent (a prepared batch).
+            height = result.get("height")
+            if type(height) is not int:
+                parent = result.get("head_height")
+                height = parent + 1 if type(parent) is int else None
+            owned = rules_for(report.chain).reports_audited(height)  # each leaf names its owner
+            if type(path) is not list or report.batch_root(result["position"],path,owned) != result["commitment"]:
                 raise ValueError("Unknown compact report root")
         except (KeyError,TypeError,ValueError):
             raise WorkConnectionError("Gold report path does not match the committed batch") from None

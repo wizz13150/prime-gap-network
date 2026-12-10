@@ -141,6 +141,10 @@ inline std::optional<std::vector<EarlyGoldAuditFact>> ReadEarlyGoldFacts(
             claim.proof.count_root,claim.proof.scientific_root);
         EarlyGoldAuditFact fact{claim.range, claim.request, uint256{identity}, {}, {}, claim.owner,
                                decoded->terms.auditors};
+        // A ticket without a Gold is recorded under its request and owner (TicketAuditSubject). A Gold never meets
+        // that fact: it stays auditable even when its owner's ticket on the same request was audited first.
+        fact.batch_member = claim.proof.report_index != 0 || !claim.proof.report_path.empty();
+        if (fact.batch_member) fact.leaf = TicketAuditSubject(claim.request, claim.owner);
         if (claim.lease) {
             fact.epoch = claim.lease->epoch;
             fact.lease_binding = GoldClaimLeaseBinding(*claim.lease);

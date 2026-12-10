@@ -47,7 +47,14 @@ inline bool AppendAcceptedEarlyGoldAudits(const ChainstateManager& manager, cons
    const auto* challenge=BranchIndex(*carrier,manager.m_blockman.LookupBlockIndex(receipt.receipt.terms.challenge_anchor));
    if (!challenge) return false;
    auto row=ProjectVerifiedEarlyReceipt(receipt.receipt.terms,receipt.proof,*policy.policy,*carrier,*challenge);
-   const auto request=receipt.receipt.terms.report.request;
+   // A report of a batch that is not its block's Gold has its own row, under the key of its audit fact: it
+   // never takes the request's row (a Gold's, or a rival's ticket on the same range), and the readers that
+   // look a Gold up by its request never meet it. It shares the period's audit pot like any audited report.
+   const auto& audited=receipt.receipt.terms.report;
+   const bool batch_member=audited.proof.report_index!=0 || !audited.proof.report_path.empty();
+   const auto& audit_chain=policy.policy->Chain();
+   const auto request=batch_member ? compact_gold_audit::EarlyReportAuditKey(audit_chain,
+       compact_gold_audit::TicketAuditSubject(audited.request,audited.owner)) : audited.request;
    if(!row || !NativeAuditReportQualified(ledger,*row) || !ledger.emplace(request,std::move(*row)).second)
       return false;
   }

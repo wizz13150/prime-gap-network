@@ -10,6 +10,7 @@ from time import monotonic
 
 from genesis_audit_queue import exact_audit_states, settled_audit_requests
 from gold_audit_proof import GoldReport, MAX_GOLD_CLAIM_HEX, MAX_REPORT_BATCH, ReportBatch
+from gold_chain_rules import rules_for
 from horizon_gold_proof import canonical_hex
 from light_gateway import CoreObservationError, InvalidScope, _hash, _uint, _wire
 
@@ -51,6 +52,15 @@ class CompactGoldBatches:
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_relayed_batches (
                 genesis TEXT NOT NULL, parent TEXT NOT NULL, root TEXT NOT NULL, winner TEXT NOT NULL,
                 members TEXT NOT NULL, PRIMARY KEY(genesis,parent,root)) WITHOUT ROWID""")
+            # Chains that audit every report (gold_chain_rules.reports_audited): the place of each report in
+            # every batch this node built or kept, so its miner can open its audit once a block carries that
+            # batch. Kept after the relayed batch itself expires with its parent; the oldest rows are dropped.
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_report_places (
+                genesis TEXT NOT NULL, parent TEXT NOT NULL, root TEXT NOT NULL, request_id TEXT NOT NULL,
+                owner TEXT NOT NULL, position INTEGER NOT NULL, path TEXT NOT NULL,
+                PRIMARY KEY(genesis,parent,root,request_id))""")
+            db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_report_place_request
+                ON compact_gold_report_places(genesis,request_id)""")
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_batch_revision (
                 genesis TEXT PRIMARY KEY, revision INTEGER NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_batch_changes (
@@ -98,18 +108,83 @@ class CompactGoldBatches:
         return {"schema": "PGN_LIGHT_COMPACT_BATCH_V1", **head, "request_id": winner,
                 "commitment": root, "position": position, "path": json.loads(path)}
 
-    @staticmethod
-    def report_batch(genesis, rows):
-        """The ReportBatch of staged report rows (REPORT_FIELDS of compact_gold_reports)."""
-        return ReportBatch(GoldReport(genesis,request,int(number,16),round_index,actor,count,science)
-                           for request,number,round_index,actor,count,science,_ in rows)
+    MAX_REPORT_PLACES = 50_000
 
     @staticmethod
-    def _store(db, key, batch, rows):
+    def report_batch(genesis, rows, owned=False):
+        """The ReportBatch of staged report rows (REPORT_FIELDS of compact_gold_reports).
+        owned: the batch of a block whose chain audits every report (each leaf names its owner)."""
+        return ReportBatch((GoldReport(genesis,request,int(number,16),round_index,actor,count,science)
+                            for request,number,round_index,actor,count,science,_ in rows), owned)
+
+    def owned(self, parent):
+        """True when the block on parent audits every report (Core ReportAuditsActive at its height)."""
+        rules = rules_for(self.gateway.genesis)
+        if not rules.report_audits_from:
+            return False
+        header = self.gateway._call("getblockheader", [parent])
+        return rules.reports_audited(header["height"] + 1)
+
+    @staticmethod
+    def _keep_places(db, genesis, parent, batch, rows):
+        """The place of every report of an owned batch (see compact_gold_report_places)."""
+        db.executemany("INSERT OR IGNORE INTO compact_gold_report_places VALUES (?,?,?,?,?,?,?)",
+                       ((genesis,parent,batch.root,row[0],row[3],position,json.dumps(path,separators=(",", ":")))
+                        for row in rows for position,path in (batch.path_for(row[0]),)))
+        db.execute("""DELETE FROM compact_gold_report_places WHERE genesis=? AND rowid NOT IN
+                      (SELECT rowid FROM compact_gold_report_places WHERE genesis=? ORDER BY rowid DESC LIMIT ?)""",
+                   (genesis,genesis,CompactGoldBatches.MAX_REPORT_PLACES))
+
+    @staticmethod
+    def _store(db, key, batch, rows, owned=False):
         db.execute("INSERT INTO compact_gold_batches(genesis,parent,winner,root) VALUES (?,?,?,?)", (*key,batch.root))
         paths = ((*key,row[0],position,json.dumps(path,separators=(",", ":")),row[-1])
                  for row in rows for position,path in (batch.path_for(row[0]),))
         db.executemany("INSERT INTO compact_gold_batch_members VALUES (?,?,?,?,?,?,?)", paths)
+        if owned:
+            CompactGoldBatches._keep_places(db, key[0], key[1], batch, rows)
+
+    def report_place(self, request, owner, head_height):
+        """Where a block of this branch carries the report (request, owner) in its report batch, on a chain that
+        audits every report: dict(block, height, position, path), or None. The block is the child of the batch's
+        parent on this branch, and its coinbase must commit exactly that batch root."""
+        g = self.gateway
+        try:
+            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+                rows = db.execute("""SELECT parent,root,position,path FROM compact_gold_report_places
+                                     WHERE genesis=? AND request_id=? AND owner=? ORDER BY rowid DESC LIMIT 8""",
+                                  (g.genesis,request,owner)).fetchall()
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report places unavailable") from error
+        for parent, root, position, path in rows:
+            try:
+                header = g._call("getblockheader", [parent])
+                height = header["height"] + 1
+                if height > head_height or not header.get("confirmations", 0) > 0:
+                    continue
+                block = g._call("getblockhash", [height])
+                if self.block_report_root(block) == root:
+                    return dict(block=block, height=height, position=position, path=json.loads(path))
+            except (KeyError, TypeError, ValueError):
+                continue
+        return None
+
+    _ROOT_PREFIX = "6a18" + b"PGN-GOLD-AUDIT-REPORTS-1".hex() + "20"
+
+    def block_report_root(self, block):
+        """The report batch root a block's coinbase commits (Core ReadReportBatchRoot), or None."""
+        cache = self.__dict__.setdefault("_block_roots", {})
+        if block in cache:
+            return cache[block]
+        found = None
+        for output in self.gateway._call("getblock", [block, 2])["tx"][0]["vout"]:
+            script = output.get("scriptPubKey", {}).get("hex", "")
+            if script.startswith(self._ROOT_PREFIX) and len(script) == len(self._ROOT_PREFIX) + 64:
+                found = script[len(self._ROOT_PREFIX):]
+        if len(cache) > 4096:
+            cache.clear()
+        cache[block] = found
+        return found
 
     @staticmethod
     def exact_members(winner, members):
@@ -122,7 +197,7 @@ class CompactGoldBatches:
         requests = [member[0] for member in members]
         return len(set(requests)) == len(requests) and winner in requests
 
-    def adoption(self, db, key, root, members):
+    def adoption(self, db, key, root, members, owned=False):
         """How this node stands towards a report batch another node prepared on key's parent.
 
         The checks of prepare, on the batch it built: every member is a report staged here on that
@@ -149,7 +224,7 @@ class CompactGoldBatches:
         if _early_pledges(self.gateway) and len(members) != 1:
             return "early", None
         try:
-            batch = self.report_batch(genesis, rows)
+            batch = self.report_batch(genesis, rows, owned)
         except ValueError:
             return "forged", None
         if batch.root != root or [request for request,_,_ in members] != sorted(batch.positions, key=batch.positions.get):
@@ -163,8 +238,9 @@ class CompactGoldBatches:
     def judge_adoption(self, key, root, members):
         """adoption's status, read without writing; CoreObservationError when the store is unavailable."""
         try:
+            owned = self.owned(key[1])
             with closing(sqlite3.connect(self.database, timeout=.2)) as db:
-                return self.adoption(db, key, root, members)[0]
+                return self.adoption(db, key, root, members, owned)[0]
         except sqlite3.Error as error:
             raise CoreObservationError("Gold report batch unavailable") from error
 
@@ -178,14 +254,20 @@ class CompactGoldBatches:
         g = self.gateway
         genesis,parent,winner = key
         g._ready_head(parent, "Gold report batch")
+        owned = self.owned(parent)
         try:
             with closing(sqlite3.connect(self.database)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute("DELETE FROM compact_gold_relayed_batches WHERE genesis=? AND parent<>?", (genesis,parent))
-                status, _ = self.adoption(db, key, root, members)
+                status, batch = self.adoption(db, key, root, members, owned)
                 if status == "new":
                     db.execute("INSERT INTO compact_gold_relayed_batches VALUES (?,?,?,?,?)",
                                (genesis,parent,root,winner,json.dumps(members,separators=(",", ":"))))
+                if owned and status in ("new", "held") and batch is not None:
+                    staged = {row[0]: row for row in db.execute(f"""SELECT {self.REPORT_FIELDS} FROM compact_gold_reports
+                                WHERE genesis=? AND parent=? AND request_id IN (SELECT value FROM json_each(?))""",
+                                (genesis,parent,json.dumps([member[0] for member in members])))}
+                    self._keep_places(db, genesis, parent, batch, [staged[member[0]] for member in members])
         except sqlite3.Error as error:
             raise CoreObservationError("Gold report batch unavailable") from error
         if status not in ("new", "held"):
@@ -227,8 +309,9 @@ class CompactGoldBatches:
                                 WHERE r.genesis=? AND r.parent=? AND r.request_id<>?
                                 ORDER BY r.range_hex,r.request_id LIMIT ?""", (*key,MAX_REPORT_BATCH-1)).fetchall()
         candidates = [selected, *others]
-        batch = self.report_batch(genesis, candidates)
-        self._store(db, key, batch, candidates)
+        owned = self.owned(parent)
+        batch = self.report_batch(genesis, candidates, owned)
+        self._store(db, key, batch, candidates, owned)
         return batch.root
 
     @staticmethod

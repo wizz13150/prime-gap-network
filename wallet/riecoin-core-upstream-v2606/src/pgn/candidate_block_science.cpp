@@ -293,7 +293,7 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         const auto epoch = claim->lease ? claim->lease->epoch : std::nullopt;
         const auto binding = claim->lease ? GoldClaimLeaseBinding(*claim->lease) : uint256{};
         if (std::ranges::any_of(*receipts,[&](const auto& receipt) {
-            return receipt.request==claim->request && !receipt.MatchesClaim(
+            return !receipt.batch_member && receipt.request==claim->request && !receipt.MatchesClaim(
                 epoch,binding,claim->owner,claim->request,claim->range,uint256{identity});
         })) return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
         if (!detached_audits)

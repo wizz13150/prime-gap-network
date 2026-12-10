@@ -20,6 +20,11 @@ struct EarlyGoldAuditFact {
     uint256 lease_binding;
     CScript owner;
     std::array<CScript, 2> auditors;
+    // A report of a batch that is not its block's Gold (chains that audit every report): its audit is
+    // recorded under its owned leaf only. It never closes its range and never takes its request, so a
+    // rival's ticket or a Gold on the same range is still audited (audit of cfa954e, 10 Dec 2026).
+    bool batch_member{false};
+    uint256 leaf{};
 
     bool MatchesClaim(const std::optional<GoldLeaseEpochReference>& reference, const uint256& binding,
                       const CScript& script, const uint256& requested, uint64_t claimed_range,
@@ -40,12 +45,29 @@ inline uint256 EarlyGoldAuditRequestKey(const uint256& chain, const uint256& req
     return (HashWriter{TaggedHash("PGN/GOLD/CERTIFIED-REQUEST/1")} << chain << request).GetHash();
 }
 
+// A ticket without a Gold is audited once per request and owner, whatever its counts: a new blind changes the
+// report's roots and its batch leaf, never this subject (audit of 9b62b8f, 10 Dec 2026). A rival keeps its own.
+inline uint256 TicketAuditSubject(const uint256& request, const CScript& owner)
+{
+    return (HashWriter{TaggedHash("PGN/GOLD/TICKET-AUDIT/1")} << request << owner).GetHash();
+}
+
+inline uint256 EarlyReportAuditKey(const uint256& chain, const uint256& subject)
+{
+    return (HashWriter{TaggedHash("PGN/GOLD/CERTIFIED-BATCH-REPORT/1")} << chain << subject).GetHash();
+}
+
 inline bool CheckEarlyGoldAuditFacts(const CCoinsView& view, const uint256& chain,
                                      std::span<const EarlyGoldAuditFact> receipts)
 {
     std::set<uint64_t> ranges;
-    std::set<uint256> requests;
+    std::set<uint256> requests, leaves;
     for (const auto& receipt : receipts) {
+        if (receipt.batch_member) {
+            if (receipt.report.IsNull() || receipt.leaf.IsNull() || !leaves.insert(receipt.leaf).second ||
+                view.GetPgnFact(EarlyReportAuditKey(chain, receipt.leaf))) return false;
+            continue;
+        }
         if (receipt.report.IsNull() || !ranges.insert(receipt.range).second ||
             receipt.request.IsNull() || !requests.insert(receipt.request).second ||
             view.GetPgnFact(EarlyGoldAuditRangeKey(chain, receipt.range)) ||
@@ -62,6 +84,10 @@ inline bool AppendEarlyGoldAuditFacts(FactHistoryStep& step, const CCoinsView& v
     if (!CheckEarlyGoldAuditFacts(view, forward.after.chain, receipts)) return false;
     for (const auto& receipt : receipts) {
         const FactClaim claim{receipt.report, forward.after.tip};
+        if (receipt.batch_member) {
+            forward.changes.push_back({EarlyReportAuditKey(forward.after.chain, receipt.leaf), {}, claim});
+            continue;
+        }
         forward.changes.push_back({EarlyGoldAuditRangeKey(forward.after.chain, receipt.range), {}, claim});
         forward.changes.push_back({EarlyGoldAuditRequestKey(forward.after.chain, receipt.request), {}, claim});
     }

@@ -45,7 +45,8 @@ from gold_audit_proof import GoldReport
 from gold_chain_rules import rules_for
 from horizon_core_rpc import CoreRpcError
 from light_gateway import SCRIPT, CoreObservationError, InvalidScope, _validate_signature
-from open_gold_audits import OpenGoldAuditError, OpenGoldAuditOpening, OpenReceipts, open_audit, qualify
+from open_gold_audits import (OpenGoldAuditError, OpenGoldAuditOpening, OpenReceipts, member_subject, open_audit,
+                              place_from_wire, place_wire, qualify, ticket_subject)
 from relay_gold import decode_piece, encode_piece
 from work_relay import STALE
 
@@ -194,9 +195,11 @@ class OpenAuditService:
         if challenger is not None and challenger.script == (identity or gateway.work_signer.script):
             raise ValueError("The challenger key must differ from the Work identity")
         self.receipts = OpenReceipts()
-        self.openings = {}       # request -> (OpenGoldAuditOpening, piece bytes)
-        self.answers = {}        # request -> {actor: (answers, piece bytes)}
-        self.receipt_pieces = {}  # request -> piece bytes
+        # Keyed by what an audit settles (OpenGoldAuditOpening.subject): a Gold's request, or the owned leaf of a
+        # ticket without a Gold on a chain that audits every report.
+        self.openings = {}       # subject -> (OpenGoldAuditOpening, piece bytes)
+        self.answers = {}        # subject -> {actor: (answers, piece bytes)}
+        self.receipt_pieces = {}  # subject -> piece bytes
         self.own = {}            # request -> (GoldReport, EarlyGoldCountProof): claimed here, not opened yet
         # Requests whose receipt is in a block on this node's branch: insertion-ordered, the oldest forgotten
         # past MAX_SETTLED (a later piece for one of them is judged by Core again: audited, so STALE).
@@ -270,19 +273,22 @@ class OpenAuditService:
         with self._lock:
             self.gone.pop(request, None)
 
-    def draw(self, range_number, actor=None):
-        """getpgngoldauditdraw at the ready head, read once per head; None when the head is not ready."""
+    def draw(self, range_number, actor=None, member=None):
+        """getpgngoldauditdraw at the ready head, read once per head; None when the head is not ready.
+        member: a ticket without a Gold (OpenGoldAuditOpening.member), on a chain that audits every report."""
         head = self._head()
         if head is None:
             return None
-        key = (range_number, actor)
+        key = (range_number, actor, None if member is None else tuple(sorted(member.items())))
         with self._lock:
             if self._draws[0] != head:
                 self._draws = (head, {})
             cached = self._draws[1].get(key)
         if cached is not None:
             return cached
-        params = [range_number, head] + ([actor] if actor is not None else [])
+        params = [range_number, head] + ([actor] if actor is not None or member is not None else [])
+        if member is not None:
+            params.append(member)
         result = self.rpc.call("getpgngoldauditdraw", params)
         if type(result) is not dict:
             raise CoreRpcError(-1, "Malformed audit draw")
@@ -292,6 +298,10 @@ class OpenAuditService:
                     self._draws[1].clear()
                 self._draws[1][key] = result
         return result
+
+    def draw_of(self, opening, actor=None):
+        """The draw of what an opening audits: its Gold, or its ticket without a Gold."""
+        return self.draw(opening.report.range_number, actor, opening.member)
 
     def foreign_beacon(self, beacon):
         """A signed opening whose Gold is not this branch's claim of its range. Its beacon unknown here, or
@@ -416,7 +426,7 @@ class OpenAuditService:
         """A drawn identity answered through this node (itself, its light miner, or a Light Miner a door
         serves): kept and relayed, or a dissent. Returns True when kept, False for a dissent."""
         actor = self.me if actor is None else actor
-        request = opening.report.request
+        request = opening.subject
         committed = opening.sampled_counts()
         counts = tuple(int(c) for answer in answers for c in answer["counts"])
         if counts != committed:
@@ -434,7 +444,7 @@ class OpenAuditService:
         return True
 
     def _answer_one(self, opening, work):
-        request = opening.report.request
+        request = opening.subject
         try:
             self._record_answers(opening, self.answer(opening.audit, work))
         except Exception:
@@ -444,19 +454,19 @@ class OpenAuditService:
                 self._busy.discard(request)
 
     def _answer_drawn(self, opening, draw):
-        request = opening.report.request
+        request = opening.subject
         # The miner answers its own Gold only under the solo bootstrap (Core decides it: draw["solo"]).
         own = self.me == opening.report.owner and draw.get("solo") is not True
         if (self.answer is None or self.handoff or own or self.me == opening.challenger
                 or self.me in self.answers.get(request, {}) or request in self._busy
                 or (request, self.me) in self.dissent):
             return
-        if not self.draw(opening.report.range_number, self.me).get("drawn"):
+        if not self.draw_of(opening, self.me).get("drawn"):
             return
         if not all(key in draw for key in ("start", "end", "target_numerator", "target_denominator")):
             return
         # The range and the target come from this node's own Core; the ticket id only names the native jobs.
-        work = dict(ticket=request, start=draw["start"], end=draw["end"],
+        work = dict(ticket=opening.report.request, start=draw["start"], end=draw["end"],
                     target_numerator=draw["target_numerator"], target_denominator=draw["target_denominator"],
                     solo=draw.get("solo") is True)
         with self._lock:
@@ -464,7 +474,7 @@ class OpenAuditService:
         self._worker.submit(self._answer_one, opening, work)
 
     def _qualify(self, opening, draw=None):
-        request = opening.report.request
+        request = opening.subject
         if request in self.receipt_pieces:
             return
         solo = (draw or {}).get("solo") is True
@@ -476,9 +486,10 @@ class OpenAuditService:
         except (OpenGoldAuditError, CoreRpcError):
             return  # not two drawn authors at this head yet: the window widens with each block
         with self._lock:
-            self.receipts.add(request, receipt)
+            self.receipts.add(opening.report.request, receipt, None if opening.member is None else request)
             self.anchors[request] = (receipt, opening.beacon)
-            self.receipt_pieces[request] = ReceiptKind.encode(self.genesis, request, opening.report.range_number, receipt)
+            self.receipt_pieces[request] = ReceiptKind.encode(self.genesis, opening.report.request,
+                                                              opening.report.range_number, receipt, opening.member)
         self.stats["qualified"] += 1
 
     # ------------------------------------------------------------------ light miner (owned HTTP routes)
@@ -516,8 +527,11 @@ class OpenAuditService:
                 if (actor == opening.challenger or actor in self.answers.get(request, {})
                         or (request, actor) in self.dissent or request in self.settled):
                     continue
-                draw = self.draw(opening.report.range_number)
-                if (draw is None or draw.get("audited") or draw.get("request_id") != request
+                try:
+                    draw = self.draw_of(opening)
+                except CoreRpcError:
+                    continue  # a ticket whose block left this branch
+                if (draw is None or draw.get("audited") or draw.get("request_id") != opening.report.request
                         or not all(key in draw for key in WORK_FIELDS)):
                     continue
                 own = actor == opening.report.owner
@@ -527,9 +541,9 @@ class OpenAuditService:
                     continue
                 if served and not self._may_be_drawn(draw, actor):
                     continue
-                if not (self.draw(opening.report.range_number, actor) or {}).get("drawn"):
+                if not (self.draw_of(opening, actor) or {}).get("drawn"):
                     continue
-                work = _work_of(draw, request)
+                work = _work_of(draw, opening.report.request)
                 if own:
                     work["solo"] = True  # compact_audit_worker answers its own Gold only when told so
                 answer.append(dict(opening=opening.to_wire(), work=work))
@@ -537,23 +551,54 @@ class OpenAuditService:
                 report = report_from_wire(wire, self.genesis)
                 if report.owner != actor:
                     raise InvalidScope("A retained report belongs to another miner")
+                report_id = report.identity[::-1].hex()
                 try:
                     draw = self.draw(report.range_number)
                 except CoreRpcError:
-                    continue  # not claimed on this branch
-                if draw is None or draw.get("request_id") != report.request:
-                    continue
+                    draw = None  # its range has no Gold claim on this branch
+                subject, place = report.request, None
+                if draw is None or draw.get("request_id") != report.request or draw.get("report_id") != report_id:
+                    # Not the Gold claimed on its range: on a chain that audits every report, a ticket of a batch.
+                    found = self._report_place(report, height)
+                    if found is None:
+                        continue
+                    place = (found["block"], found["position"], tuple(found["path"]))
+                    subject = ticket_subject(report.request, report.owner)
+                    member = dict(block=found["block"], request_id=report.request, report_id=report_id,
+                                  owner=report.owner)
+                    try:
+                        draw = self.draw(report.range_number, None, member)
+                    except CoreRpcError:
+                        continue  # its block is not on this branch any more, or Core does not audit it
+                    if draw is None or draw.get("request_id") != report.request:
+                        continue
                 if draw.get("audited"):
-                    if self._gone(report.request, height):
+                    if self._gone(subject, height):
                         settled.append(report.request)
                     continue
-                self._back(report.request)
-                if report.request not in self.openings and "beacon" in draw:
-                    to_open.append(dict(request=report.request, beacon=draw["beacon"]))
+                self._back(subject)
+                if subject not in self.openings and "beacon" in draw:
+                    to_open.append(dict(request=report.request, beacon=draw["beacon"],
+                                        **({} if place is None else {"place": place_wire(place)})))
         except CoreRpcError as error:
             raise CoreObservationError("Open audit draw unavailable") from error
         return dict(challenger=self.challenger.script if self.challenger is not None else None,
                     answer=answer, open=to_open, settled=settled)
+
+    def _report_place(self, report, height):
+        """Where a block of this branch carries this ticket in its report batch (chains that audit every report)."""
+        if not rules_for(self.genesis).report_audits_from or height is None:
+            return None
+        batches = getattr(getattr(self.gateway, "gold_settlement", None), "batches", None)
+        if batches is None:
+            return None
+        try:
+            found = batches.report_place(report.request, report.owner, height)
+        except (CoreObservationError, CoreRpcError):
+            return None
+        if found is None or not rules_for(self.genesis).reports_audited(found["height"]):
+            return None
+        return found
 
     def miner_open(self, actor, wire):
         """The light miner's opening of its own claimed Gold: it chose the nonce, signed the acknowledgement and
@@ -561,28 +606,30 @@ class OpenAuditService:
         self._require_served(actor)
         if self.challenger is None:
             raise InvalidScope("This node holds no challenger key")
-        if type(wire) is not dict or wire.keys() != {"report", "beacon", "nonce", "acknowledgement", "opening"}:
+        exact = {"report", "beacon", "nonce", "acknowledgement", "opening"}
+        if type(wire) is not dict or wire.keys() not in (exact, exact | {"place"}):
             raise InvalidScope("Expected an exact open audit opening")
         report = report_from_wire(wire["report"], self.genesis)
         if report.owner != actor:
             raise InvalidScope("Only the miner opens its own Gold")
         challenger = self.challenger.script
         try:
+            place = place_from_wire(wire.get("place"))
             draft = OpenGoldAuditOpening(report, wire["beacon"], challenger, wire["nonce"], "-",
-                                         wire["acknowledgement"], wire["opening"])
+                                         wire["acknowledgement"], wire["opening"], place)
             pledge = self.challenger.sign(challenger, draft.scope.pledge(draft.seal))
             opening = OpenGoldAuditOpening(report, wire["beacon"], challenger, wire["nonce"], pledge,
-                                           wire["acknowledgement"], wire["opening"])
+                                           wire["acknowledgement"], wire["opening"], place)
         except (OpenGoldAuditError, TypeError, ValueError) as error:
             raise InvalidScope("Malformed open audit opening") from error
         if not opening.verify(self._verify):
             raise InvalidScope("The acknowledgement is not the miner's for this opening")
-        request = report.request
+        request = opening.subject
         try:
-            draw = self.draw(report.range_number)
+            draw = self.draw_of(opening)
             if draw is None:
                 raise CoreObservationError("Core is not ready for an open audit")
-            if draw.get("request_id") != request or draw.get("audited"):
+            if draw.get("request_id") != report.request or draw.get("audited"):
                 raise InvalidScope("The opening differs from this branch's claim and beacon")
             if draw.get("beacon") != opening.beacon:
                 # The branch moved since the miner read its work: it opens again at the new beacon next turn.
@@ -591,7 +638,7 @@ class OpenAuditService:
                                                              opening.nonce, opening.pledge, opening.opening])
         except CoreRpcError as error:
             if error.code in (RPC_INVALID_PARAMETER, RPC_VERIFY_ERROR) and str(error) not in NOT_YET:
-                if self._beacon_moved(report.range_number, opening.beacon):
+                if self._beacon_moved(opening):
                     raise CoreObservationError("The branch moved while Core checked the opening") from error
                 raise InvalidScope("Core refused the opening: %s" % error) from error
             raise CoreObservationError("Core could not check the opening") from error
@@ -605,14 +652,14 @@ class OpenAuditService:
                 self.stats["opened"] += 1
         return dict(request=request, opened=held is None)
 
-    def _beacon_moved(self, number, beacon):
+    def _beacon_moved(self, opening):
         """After a refusal: True when this Gold's draw no longer has that beacon (the tip moved between the two
         reads), so the refusal is a race with a reorganisation, not a fault of the opening."""
         try:
-            draw = self.draw(number)
+            draw = self.draw_of(opening)
         except (CoreRpcError, CoreObservationError):
             return True
-        return draw is None or draw.get("beacon") != beacon
+        return draw is None or draw.get("beacon") != opening.beacon
 
     def miner_answers(self, actor, request, answers):
         """The light miner's two signed answers (computed on its GPU by compact_audit_worker.answer_open_audit)."""
@@ -628,7 +675,7 @@ class OpenAuditService:
             if served:
                 raise InvalidScope("A Light Miner never answers its own Gold")
             try:
-                solo = (self.draw(opening.report.range_number) or {}).get("solo") is True
+                solo = (self.draw_of(opening) or {}).get("solo") is True
             except CoreRpcError as error:
                 raise CoreObservationError("Open audit draw unavailable") from error
             if not solo:
@@ -646,7 +693,7 @@ class OpenAuditService:
                                 audit.answer_challenge(answer["slot"], actor, tuple(map(str, answer["counts"])))):
                 raise InvalidScope("An answer is not signed by its author")
         try:
-            if not (self.draw(opening.report.range_number, actor) or {}).get("drawn"):
+            if not (self.draw_of(opening, actor) or {}).get("drawn"):
                 raise InvalidScope("This author is not drawn at the current head")
         except CoreRpcError as error:
             raise CoreObservationError("Open audit draw unavailable") from error
@@ -688,12 +735,12 @@ class OpenAuditService:
         height = self._height()
         for request, (opening, _) in list(self.openings.items()):
             try:
-                draw = self.draw(opening.report.range_number)
+                draw = self.draw_of(opening)
             except CoreRpcError:
                 continue
             if draw is None:
                 return
-            if draw.get("audited") or draw.get("request_id") != request:
+            if draw.get("audited") or draw.get("request_id") != opening.report.request:
                 if self._gone(request, height):
                     self._settle(request)
                 continue  # kept until then: a reorganisation may need it again
@@ -714,13 +761,13 @@ class OpenAuditService:
         for request, data in list(self.receipt_pieces.items()):
             try:
                 item = json.loads(data)
-                draw = self.draw(item["range"])
+                draw = self.draw(item["range"], None, item.get("member"))
             except (CoreRpcError, ValueError, KeyError, TypeError):
                 skip.add(request)  # not readable at this head: never carried blind
                 continue
             if draw is None:
                 skip.add(request)
-            elif draw.get("audited") or draw.get("request_id") != request:
+            elif draw.get("audited") or draw.get("request_id") != item["request"]:
                 skip.add(request)
                 if self._gone(request, height):
                     self._settle(request)
@@ -810,7 +857,7 @@ class OpenAuditService:
                 continue
             opening = next(iter(kept.values()))[0]
             try:
-                draw = self.draw(opening.report.range_number)
+                draw = self.draw_of(opening)
             except CoreRpcError:
                 continue
             if draw is not None and "beacon" in draw and draw["beacon"] in kept:
@@ -884,7 +931,7 @@ class OpeningKind:
             opening = self._opening(data)
         except (OpenGoldAuditError, ValueError, TypeError, KeyError):
             return False
-        request = opening.report.request
+        request = opening.subject
         if request in service.settled:
             return STALE
         held = service.openings.get(request)
@@ -900,14 +947,14 @@ class OpeningKind:
         # Another beacon than the one held: a reorganisation moved it (the owner opened again there). The draw
         # below decides: this branch's beacon is checked by Core, another one waits (auditor note, 10 Dec 2026).
         try:
-            draw = service.draw(opening.report.range_number)
+            draw = service.draw_of(opening)
             if draw is None:
                 return None
             if draw.get("audited"):
                 # Audited on this branch, which a reorganisation may still undo: judged again later, until
                 # SETTLE_DEPTH blocks cover it (then refused once, as before: no piece waits for nothing).
                 return STALE if service._gone(request, service._height()) else None
-            if draw.get("request_id") != request:
+            if draw.get("request_id") != opening.report.request:
                 return service.foreign_beacon(opening.beacon)
             if draw.get("beacon") != opening.beacon:
                 # No beacon here yet: this node lags. Another beacon: the sender's branch (a fork), no strike;
@@ -925,13 +972,13 @@ class OpeningKind:
         opening = self._opening(data)
         service = self.service
         with service._lock:
-            held = service.openings.get(opening.report.request)
+            held = service.openings.get(opening.subject)
             if held is not None and held[0].beacon != opening.beacon:
                 # verify took it at this branch's beacon: the held one is another branch's, set aside
-                service._set_aside(opening.report.request, held)
+                service._set_aside(opening.subject, held)
                 held = None
             if held is None or _digest(bytes(data)) < _digest(held[1]):
-                service.openings[opening.report.request] = (opening, bytes(data))
+                service.openings[opening.subject] = (opening, bytes(data))
 
     def pieces(self):
         with self.service._lock:
@@ -947,7 +994,7 @@ class AnswerKind:
     @staticmethod
     def encode(genesis, opening, actor, answers):
         ordered = sorted(answers, key=lambda answer: answer["slot"])
-        return encode_piece({"genesis": genesis, "request": opening.report.request, "beacon": opening.beacon,
+        return encode_piece({"genesis": genesis, "request": opening.subject, "beacon": opening.beacon,
                              "actor": actor, "answers": [{"counts": [int(c) for c in a["counts"]],
                                                           "signature": a["signature"]} for a in ordered]})
 
@@ -986,7 +1033,7 @@ class AnswerKind:
         if actor == opening.report.owner:
             # The miner's own answers travel only under the solo bootstrap, as this node's Core draw says.
             try:
-                solo = service.draw(opening.report.range_number)
+                solo = service.draw_of(opening)
             except CoreRpcError as error:
                 return service._core_verdict(error)
             if solo is None:
@@ -1020,7 +1067,7 @@ class AnswerKind:
                         del service.dissent[key]
             return STALE
         try:
-            drawn = service.draw(opening.report.range_number, actor)
+            drawn = service.draw_of(opening, actor)
         except CoreRpcError as error:
             return service._core_verdict(error)
         if drawn is None:
@@ -1055,16 +1102,23 @@ class ReceiptKind:
         self.service = service
 
     @staticmethod
-    def encode(genesis, request, range_number, receipt):
-        return encode_piece({"genesis": genesis, "request": request, "range": range_number, "receipt": receipt})
+    def encode(genesis, request, range_number, receipt, member=None):
+        piece = {"genesis": genesis, "request": request, "range": range_number, "receipt": receipt}
+        if member is not None:
+            piece["member"] = member  # a ticket without a Gold: the draw's report param
+        return encode_piece(piece)
 
     def _item(self, data):
-        item = decode_piece(data, self.service.genesis, _RECEIPT_FIELDS)
+        item = decode_piece(data, self.service.genesis, _RECEIPT_FIELDS, frozenset({"member"}))
         receipt = item["receipt"]
         if (type(item["request"]) is not str or type(item["range"]) is not int or not 0 <= item["range"] < 1 << 64
                 or type(receipt) is not str or not 0 < len(receipt) <= MAX_RECEIPT_HEX
                 or bytes.fromhex(receipt).hex() != receipt):
             raise ValueError("Expected one canonical receipt")
+        member = item.get("member")
+        if member is not None and (type(member) is not dict or member.get("request_id") != item["request"]):
+            raise ValueError("Expected one canonical receipt")
+        item["subject"] = item["request"] if member is None else member_subject(member)
         return item
 
     def verify(self, data):
@@ -1073,7 +1127,7 @@ class ReceiptKind:
             item = self._item(data)
         except Exception:
             return False
-        request = item["request"]
+        request = item["subject"]
         if request in service.settled:
             return STALE
         if service.receipt_pieces.get(request) == bytes(data):
@@ -1081,10 +1135,10 @@ class ReceiptKind:
         if request in service.receipt_pieces:
             return STALE  # this node holds another receipt for the same Gold: either settles it
         try:
-            draw = service.draw(item["range"])
+            draw = service.draw(item["range"], None, item.get("member"))
             if draw is None:
                 return None
-            other_branch = draw.get("request_id") != request
+            other_branch = draw.get("request_id") != item["request"]
             if draw.get("audited") and not other_branch:
                 # Carried on this branch, which a reorganisation may still undo: judged again later until
                 # SETTLE_DEPTH blocks cover it, then refused once as before.
@@ -1098,7 +1152,7 @@ class ReceiptKind:
             # Another branch's claim of this range: judged by its anchor, like an opening.
             if type(checked) is not dict or checked.get("receipt_hex") != item["receipt"]:
                 return False
-            if checked.get("request_id") not in (None, request):
+            if checked.get("request_id") not in (None, item["request"]):
                 return False
             return service.foreign_beacon(checked.get("challenge_anchor"))
         return True if (type(checked) is dict and checked.get("answers_verified") is True
@@ -1109,9 +1163,10 @@ class ReceiptKind:
         item = self._item(data)
         service = self.service
         with service._lock:
-            if item["request"] not in service.receipt_pieces:
-                service.receipt_pieces[item["request"]] = bytes(data)
-                service.receipts.add(item["request"], item["receipt"])
+            if item["subject"] not in service.receipt_pieces:
+                service.receipt_pieces[item["subject"]] = bytes(data)
+                service.receipts.add(item["request"], item["receipt"],
+                                     None if item.get("member") is None else item["subject"])
 
     def pieces(self):
         with self.service._lock:
