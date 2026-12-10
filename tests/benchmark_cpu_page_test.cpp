@@ -161,6 +161,22 @@ int main(int argc, char** argv)
         wrong = false;
     }
 
+    // 4b. CPU mining or a CPU audit starts during a measurement: the benchmark stops at once and saves nothing.
+    {
+        std::unique_ptr<QWidget> page(pgn::ui::createBenchmarkCpuPage(root.path(), factory, path));
+        auto* run = page->findChild<QPushButton*>("pgn-benchmark-cpu-run");
+        run->click();
+        REQUIRE(!run->isEnabled());
+        pgn::ui::presentBenchmarkCpuController(page.get(), "CPU/FIXTURE/0", {{"enabled", true}}, true);
+        REQUIRE(waitOutcome(page.get()));
+        REQUIRE(page->property("pgn_benchmark_cpu_outcome").toString() == "yielded");
+        REQUIRE(page->findChild<QLabel*>("pgn-benchmark-cpu-phase")->text().contains("they always come first"));
+        REQUIRE(QDir(root.path() + "/data/runtime/benchmarks").entryList({"cpu-w1-*.json"}).size() == 1);
+        REQUIRE(!run->isEnabled());   // still busy: no new run
+        pgn::ui::presentBenchmarkCpuController(page.get(), "CPU/FIXTURE/0", {{"enabled", false}}, true);
+        REQUIRE(run->isEnabled());
+    }
+
     // 5. No CPU engine installed: said, never a crash.
     {
         std::unique_ptr<QWidget> page(pgn::ui::createBenchmarkCpuPage(

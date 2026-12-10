@@ -94,8 +94,8 @@ public:
  Tools(QString root,bool bench,QWidget* parent):QWidget(parent),root_(std::move(root)),bench_(bench){
   setObjectName(bench?"pgn-benchmark-workspace":"pgn-engine-configuration-workspace");setStyleSheet(dataPanelStyle());
   auto* box=new QVBoxLayout(this);box->setContentsMargins(16,10,16,10);box->setSpacing(8);
-  auto* title=new QLabel(bench?"BENCHMARK · REAL SOURCE MEASUREMENTS":"ENGINE CONFIGURATION · CURRENT SOURCE");title->setStyleSheet("font:700 18px 'Segoe UI';color:#e9fffb");box->addWidget(title);
-  auto* notice=new QLabel(bench?"A declared 30-second source-counter interval. Mining is not restarted. Not a controlled hardware comparison or public community submission.":
+  auto* title=new QLabel(bench?"BENCHMARK · THIS COMPUTER":"ENGINE CONFIGURATION · CURRENT SOURCE");title->setStyleSheet("font:700 18px 'Segoe UI';color:#e9fffb");box->addWidget(title);
+  auto* notice=new QLabel(bench?"CPU score measures this processor on a fixed test workload, the same for every computer. The other pages keep 30-second measurements of the running GPU source; mining is not restarted. Nothing here is sent to the network.":
    "These settings identify the actual running source. Import/export is a local profile operation: it does not change CUDA, clocks, a reservation or a running job.");notice->setWordWrap(true);box->addWidget(notice);
   status_=new QLabel("Waiting for authoritative source counters");status_->setObjectName("pgn-tools-status");status_->setWordWrap(true);box->addWidget(status_);
   auto* actions=new QHBoxLayout;box->addLayout(actions);

@@ -190,6 +190,12 @@ public:
         const bool busy = connected && (status.value("enabled").toBool() || status.value("active_workers").toInt() > 0);
         if (busy) busy_.insert(device, true);
         else busy_.remove(device);
+        // CPU mining or a CPU audit started during a measurement: the benchmark gives the processor back at once,
+        // so it never slows them, and saves nothing (a shared processor would give a low but steady, false result).
+        if (busy && runner_ && runner_->running() && !yielding_) {
+            yielding_ = true;
+            runner_->cancel();
+        }
         refresh();
     }
 
@@ -202,7 +208,7 @@ private:
         run_->setEnabled(workload_ && !running && !busy());
         stop_->setEnabled(running);
         setProperty("pgn_benchmark_cpu_busy", busy());
-        if (!running && workload_ && busy())
+        if (!running && !yielding_ && workload_ && busy())
             phase_->setText("CPU mining or a CPU audit is using the processor. The benchmark waits until it is free: "
                             "an audit is never interrupted. To measure now, turn CPU mining off in 01 Mining.");
     }
@@ -244,7 +250,11 @@ private:
     void finished(const CpuRunOutcome& o)
     {
         QString outcome;
-        if (o.cancelled) {
+        if (o.cancelled && yielding_) {
+            phase_->setText("Stopped because CPU mining or a CPU audit started: they always come first. Nothing was "
+                            "saved. Measure again when the processor is free.");
+            outcome = "yielded";
+        } else if (o.cancelled) {
             phase_->setText("Stopped. Nothing was saved; the processor is free again.");
             outcome = "cancelled";
         } else if (o.wrongAnswer) {
@@ -260,6 +270,7 @@ private:
         progress_->setValue(progress_->maximum());
         setProperty("pgn_benchmark_cpu_outcome", outcome);
         refresh();
+        yielding_ = false;   // after refresh(): the reason above stays on screen until the next change
     }
 
     bool present(const CpuRunOutcome& o)
@@ -338,6 +349,7 @@ private:
     std::optional<CpuWorkload> workload_;
     std::unique_ptr<BenchmarkCpuRunner> runner_;
     QMap<QString, bool> busy_;
+    bool yielding_ = false;   // the run is being stopped because the processor is needed elsewhere
     QPushButton *run_ = nullptr, *stop_ = nullptr;
     QLabel *phase_ = nullptr, *rate_ = nullptr, *steadiness_ = nullptr, *meaning_ = nullptr;
     QProgressBar* progress_ = nullptr;
