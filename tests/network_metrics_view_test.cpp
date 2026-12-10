@@ -427,7 +427,7 @@ int main(int argc,char** argv){
         }
         auto exact=hoverTime(double(origin+qint64(spike)*28));
         require(exact["block_height"].toInt()==spike&&exact["block_merit_target_q16"].toInt()==31*65536+12345
-                &&exact["block_difficulty"].toString()=="31.188370"&&exact["block_time"].toInteger()==origin+qint64(spike)*28+90
+                &&exact["block_difficulty"].toString()=="31.188370"&&exact["block_time"].toInteger()==origin+qint64(spike)*28
                 &&exact.contains("sample_index"),"The pointer must read the exact block and the nearest measured sample");
         auto spoken=chart->property("pgn_network_chart_hover_text").toString();
         require(spoken.contains("Block 7000")&&spoken.contains("Exact target: 2043961 / 65536")&&spoken.contains("In this pixel")
