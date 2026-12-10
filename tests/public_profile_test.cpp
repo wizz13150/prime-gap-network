@@ -99,7 +99,12 @@ int main(int argc,char** argv){QApplication app(argc,argv);QCoreApplication::set
  // A second, different name is never published by Enter or by closing; Publish asks once.
  field->setText("Wizz_34");emit field->returnPressed();emit button->menu()->aboutToHide();check(!question()&&confirmed()=="Wizz_33");
  save->click();check(question()&&question()->text().contains("Wizz_34"));answer("Cancel");check(!question()&&confirmed()=="Wizz_33");
- save->click();check(question());answer("Publish");check(!question()&&confirmed()=="Wizz_34");
+ // Agreeing sends the new name to the miner: the button is clicked again once it is confirmed (main.cpp listens to it).
+ {int sends=0;auto link=QObject::connect(save,&QPushButton::clicked,[&]{++sends;});
+  save->click();check(question());answer("Publish");check(!question()&&confirmed()=="Wizz_34"&&sends==2);QObject::disconnect(link);}
+ // The miner's acknowledgement is the published name, while another text is still being typed.
+ field->setText("Wizz_typing");check(pgn::ui::presentPublicProfileStatus(button,{{"schema","PGN_PUBLIC_PROFILE_STATUS_V1"},{"applied",true},{"name","Wizz_34"}}));
+ check(button->property("pgn_public_name_controller_ready").toBool());field->setText("Wizz_34");
  field->setText("PGN");emit button->menu()->aboutToHide();emit field->returnPressed();check(!question()&&confirmed()=="Wizz_34");
  // A name typed but never published is not published at startup: the header keeps the reminder.
  {QSettings stored;stored.remove("public/confirmedProfileName");}field->setText("Wizz_35");
