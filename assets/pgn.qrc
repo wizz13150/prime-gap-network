@@ -1,5 +1,6 @@
 <RCC><qresource prefix="/frontier">
 <file alias="app-icon.png">pgn-mark.png</file>
+<file alias="benchmark/W1-cpu.json">../data/benchmark/W1-cpu.json</file>
 <file alias="chevron-down.svg">chevron-down.svg</file>
 <file alias="chevron-up.svg">chevron-up.svg</file>
 <file alias="checkbox-tick.svg">checkbox-tick.svg</file>
