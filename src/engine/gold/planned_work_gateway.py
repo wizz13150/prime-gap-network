@@ -49,13 +49,21 @@ def _claim_audit_jobs(draw, claim_height, deadline, answers, now):
     """The two audits of a claimed Gold as tab 02 shows them, live (Alex, 10 Dec 2026): answers already given
     are committed (blue, filled dot), the others stay with the authors Core draws (violet, hollow dot). At the
     ticket's hour E (issue + 1 h, signed in the claim) every audit not in a block returns to the pool: shown
-    expired, the row turns orange. Display only: Core decides who may answer and what a block carries."""
+    expired, the row turns orange. Display only: Core decides who may answer and what a block carries.
+
+    One author's answer covers both slots (open_gold_audits.answer), yet outside solo Core needs two distinct
+    authors, never the miner: one blue dot per distinct author. Only a solo chain lets one author fill both."""
+    solo, owner = draw.get("solo") is True, draw.get("owner")
+    authors = [actor for actor, count in answers if count > 0 and (solo or actor != owner)]
+    if solo:
+        authors = [actor for actor, count in answers if count > 0 for _ in range(min(count, 2))]
     jobs = [{"slot": slot, "actor": actor, "state": "committed", "expired": False, "attempt": 0,
-             "issued": claim_height + 1}
-            for slot, actor in enumerate(actor for actor, count in answers for _ in range(count))][:2]
+             "issued": claim_height + 1} for slot, actor in enumerate(authors[:2])]
     given = {job["actor"] for job in jobs}
     drawn = _drawn_audit_jobs(draw, claim_height)
-    others = [job for job in drawn if job["actor"] not in given] or drawn  # solo: the same author answers twice
+    others = [job for job in drawn if job["actor"] not in given]
+    if solo and not others and not jobs:
+        others = drawn
     for job in others[:2 - len(jobs)]:
         jobs.append({**job, "slot": len(jobs)})
     if type(deadline) is int and now >= deadline:
@@ -692,6 +700,8 @@ class PlannedWorkGateway(LightGateway):
             legacy = next((owner for (_, owner), (_, _, chain_clock, _, _) in times.items() if not chain_clock), None)
             duration = self.ticket_assignments.ticket_duration(self, head, legacy) if legacy else 0
         for lease in leases:
+            if lease.get("source") == "chain_claim" and "deadline_time" in lease:
+                continue  # the hour signed in the chain's claim is E: no registry time replaces it
             timing = times.get((lease["request"], lease.get("miner_script")))
             if timing is None:
                 continue

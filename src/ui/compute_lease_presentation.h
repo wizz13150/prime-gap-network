@@ -20,21 +20,6 @@ inline QString computeLeaseDeadlineText(const QJsonObject& lease,const QTimeZone
     }
     return "Unavailable";
 }
-// A ticket has one deadline E, one hour after its issue on its issuer's clock
-// (compute_deadline_source "issuer_hour"), with or without a report: a report never moves it.
-// The signed 24-hour lease stays unchanged. At E, a report whose two audits passed no longer
-// expires: it only waits for the next Gold block to settle it. A ticket already in a block keeps
-// auditing its other Golds after E: it shows "In a block" instead of a time. Only its miner can file the final
-// receipt; a day after E without it, the issuer closes the ticket ("Closed"): its block stays in the chain.
-// The seconds of a reported ticket's deadline. E, when the issuer gave it, wins over any other value:
-// a node that did not issue the ticket may still hold a deadline counted from the report's arrival.
-inline qint64 reportedTicketDeadline(const QJsonObject& lease){
-    if(lease.value("compute_deadline_source")=="issuer_hour"&&lease.value("deadline_clock")=="issuer_time")
-        if(const auto hour=lease.value("deadline_time").toInteger();hour>0)return hour;
-    auto seconds=lease.value("audit_deadline_time").toInteger();
-    if(seconds<=0)seconds=lease.value("report_deadline_time").toInteger();
-    return seconds;
-}
 // E, the ticket's one hour (Alex, 10 Dec 2026: "issued + 1 h, it cannot show anything else"): the issuer's signed
 // hour when known, else the issue time plus one hour. 0 when neither is known: the column then shows "—",
 // never another deadline. Settled, in a block or closed are states: the Stage column and the details say them.

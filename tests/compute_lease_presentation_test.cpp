@@ -33,7 +33,7 @@ int main(int argc,char** argv){
     auto states=reportedHour;states.insert("ticket_in_block",true);states.insert("ticket_closed",true);states.insert("settlement_height",90);
     require(ticketExpiryText(states,QTimeZone(3600))=="2026-11-01 09:00");
     require(ticketDeadlineDetailText(states,QTimeZone(3600))==ticketExpiryText(states,QTimeZone(3600)));
-    require(reportedTicketDeadline(reportedHour)==1793520000);
+    require(ticketHour(reportedHour)==1793520000);
     // Without the issuer hour, the issue time plus one hour; a relay deadline never shows.
     const QJsonObject issuedOnly{{"issued_time",1793520000-3600},{"report_root","retained"},{"audit_deadline_time",1793520000+540}};
     require(ticketExpiryText(issuedOnly,QTimeZone(3600))=="2026-11-01 09:00");

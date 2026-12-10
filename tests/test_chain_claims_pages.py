@@ -137,7 +137,8 @@ class Pages(unittest.TestCase):
 
         class Service:
             def answer_progress(self, request_id):
-                return True, ([(other, 1)] if request_id in (request(0), request(1)) else [])
+                # One author's answer covers both slots (open_gold_audits.answer): the real shape is (actor, 2).
+                return True, ([(other, 2)] if request_id in (request(0), request(1)) else [])
 
         gateway.open_audits = Service()
         page = gateway.work_view(dict(head_hash=HEAD, kind="tickets", offset=0, limit=10))["view"]
@@ -151,6 +152,27 @@ class Pages(unittest.TestCase):
         self.assertEqual(leases[request(0)]["issued_time"], now + 1800 - 3600)
         self.assertEqual(leases[request(0)]["compute_deadline_source"], "issuer_hour")
         self.assertNotIn("deadline_time", leases[request(2)])
+
+    def test_one_answer_is_one_dot_outside_solo_and_two_in_solo(self):
+        import time as clock
+        gateway = Gateway(claims=3, audited=0)
+        auditor, other = "0014" + "3" * 40, "0014" + "4" * 40
+        rows = gateway._chain_claims.rows
+        rows[0]["draw"].update(beacon="c" * 64, ranked=[auditor, other], window=2, solo=False)
+        rows[1]["draw"].update(beacon="d" * 64, ranked=[auditor], window=1, solo=True)
+        rows[2]["draw"].update(beacon="e" * 64, ranked=[auditor, other], window=2, solo=False)
+        answers = {request(0): [(other, 2)], request(1): [(auditor, 2)], request(2): [(OWNER, 2), (auditor, 2)]}
+
+        class Service:
+            def answer_progress(self, request_id):
+                return True, answers.get(request_id, [])
+
+        gateway.open_audits = Service()
+        page = gateway.work_view(dict(head_hash=HEAD, kind="tickets", offset=0, limit=10))["view"]
+        jobs = {audit["request_id"]: [(j["actor"], j["state"]) for j in audit["jobs"]] for audit in page["audits"]}
+        self.assertEqual(jobs[request(0)], [(other, "committed"), (auditor, "assigned")], "one answer: 1/2")
+        self.assertEqual(jobs[request(1)], [(auditor, "committed")] * 2, "solo: one author fills both")
+        self.assertEqual(jobs[request(2)], [(auditor, "committed"), (other, "assigned")], "the miner never counts")
 
 
 if __name__ == "__main__":

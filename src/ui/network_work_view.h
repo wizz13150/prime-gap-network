@@ -420,14 +420,16 @@ private:
                     field(computeLeaseDeadlineHeading(lease),ticketDeadlineDetailText(lease));
                     if(const auto reported=lease.value("reported_time").toInteger();reported>0)
                         field("Report received (local)",QDateTime::fromSecsSinceEpoch(reported,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm:ss"));
-                    if(const auto deadline=lease.contains("report_root")?reportedTicketDeadline(lease):0;deadline>0){
+                    // Report status (Alex, 10 Dec 2026): the only time shown is E, the ticket's hour.
+                    if(const auto deadline=lease.contains("report_root")?ticketHour(lease):0;lease.contains("report_root")){
                         bool audited=lease.value("audited").toBool();
                         for(const auto& check:value.value("audits").toArray())if(workRowForRequest(check.toObject(),lease.value("request"))&&check.toObject().value("audited").toBool())audited=true;
-                        field("Report expires (local)",lease.contains("settlement_height")?QStringLiteral("Settled")
+                        field("Report status",lease.contains("settlement_height")?QStringLiteral("Settled")
                             :audited?QStringLiteral("Waiting for block · both audits passed, the next Gold block settles it")
                             :lease.value("ticket_closed").toBool()?QStringLiteral("Closed · its miner never filed the final receipt; its block stays in the chain")
                             :lease.value("ticket_in_block").toBool()?QStringLiteral("In a block · its other Golds settle when their audits pass")
-                            :QDateTime::fromSecsSinceEpoch(deadline,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm")+" · the ticket then returns to the pool");
+                            :deadline>0?QDateTime::fromSecsSinceEpoch(deadline,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm")+" · its audits then return to the pool"
+                            :QStringLiteral("Awaiting audits"));
                     }
                     field("Owner signing script",lease.value("miner_script").toString());
                     field("Reward signing script",lease.value("reward_script").toString());
