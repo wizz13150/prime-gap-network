@@ -2708,7 +2708,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    stream->setProgram(profile.value("program").toString());stream->setArguments(pgn::mining::workerControlArguments(stream->program(),arguments));stream->setProcessChannelMode(QProcess::SeparateChannels);
    const auto sendPublicProfile=[stream,networkMode,toolsButton]{
     if(!*networkMode||stream->state()!=QProcess::Running||!toolsButton->property("pgn_public_profile_saved").toBool())return;
-    const auto command=pgn::ui::publicProfileControl(toolsButton->property("pgn_public_name").toString());
+    // Only the published name goes to the miner (reports carry it), never the text being typed.
+    QSettings stored;const auto published=pgn::ui::confirmedSocialProfileName(stored);
+    const auto command=pgn::ui::publicProfileControl(published.isEmpty()?QStringLiteral("PGN"):published);
     if(!command.isEmpty())stream->write(command);
    };
    QObject::connect(stream,&QProcess::started,stream,sendPublicProfile);

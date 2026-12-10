@@ -713,22 +713,29 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
     };
     QObject::connect(field,&QLineEdit::textChanged,panel,[persist](const QString&){persist();});
     // Leaving the field only keeps the draft on this device.
-    // Publish, Enter, or closing the profile window publishes the typed name at once, with no question
-    // (Alex, 10 Dec). Never on each key: a half-typed name would become permanent.
-    QObject::connect(save,&QPushButton::clicked,panel,[button,field,state,persist,refreshHeader] {
+    // The first name is published at once, with no question, by Publish, Enter or closing the profile
+    // window (Alex, 10 Dec). Never on each key: a half-typed name would become permanent. Publishing a
+    // second, different name asks once, and only from the Publish button (Alex: no several names by mistake).
+    QObject::connect(save,&QPushButton::clicked,panel,[button,menu,field,state,persist,refreshHeader] {
         persist();
         QSettings stored;
         const auto name = canonicalPublicName(field->text());
         if (!name || !button->property("pgn_public_profile_saved").toBool() || confirmedSocialProfileName(stored)==*name) return;
         if (*name==QStringLiteral("PGN")) { confirmSavedSocialProfile(stored,*name); return; }
-        state->setText(confirmSavedSocialProfile(stored,*name) ? "Saved · Horizon is publishing this name"
-                                                               : "Saved on this device · not published");
-        refreshHeader();
+        const auto publish = [name=*name,state,refreshHeader](bool agreed) {
+            QSettings settings;
+            state->setText(agreed && confirmSavedSocialProfile(settings,name) ? "Saved · Horizon is publishing this name"
+                                                                              : "Saved on this device · not published");
+            refreshHeader();
+        };
+        if (confirmedSocialProfileName(stored).isEmpty()) { publish(true); return; }
+        menu->hide();
+        askToPublishName(button,*name,publish);
     });
     const auto publishTyped = [button,field,save] {
         QSettings stored;
         const auto name = canonicalPublicName(field->text());
-        if (name && *name!=QStringLiteral("PGN") && confirmedSocialProfileName(stored)!=*name && !publicNameTaken(stored)
+        if (name && *name!=QStringLiteral("PGN") && confirmedSocialProfileName(stored).isEmpty() && !publicNameTaken(stored)
             && button->property("pgn_public_profile_saved").toBool()) save->click();
     };
     QObject::connect(field,&QLineEdit::returnPressed,panel,publishTyped);
@@ -742,10 +749,6 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
         settings.setValue("public/profileName","PGN"); settings.setValue("public/profileDraft","PGN"); settings.setValue("public/profileChosen",false); settings.sync();
     }
     const auto loaded = canonicalPublicName(initial);
-    // A name typed earlier but never published (the old Save button asked first) is published now.
-    if (loaded && *loaded!=QStringLiteral("PGN") && settings.value("public/profileChosen",false).toBool()
-        && settings.value("public/profileName").toString()==*loaded && confirmedSocialProfileName(settings)!=*loaded
-        && !publicNameTaken(settings)) confirmSavedSocialProfile(settings,*loaded);
     state->setText(loaded && *loaded!=QStringLiteral("PGN") && confirmedSocialProfileName(settings)!=*loaded
         ? "Saved on this device · published when you press Enter or close this window" : "Saved on this device");
     refreshHeader();

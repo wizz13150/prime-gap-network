@@ -77,11 +77,12 @@ int main(int argc,char** argv){QApplication app(argc,argv);QCoreApplication::set
  // Typing alone publishes nothing: a half-typed name would become permanent.
  const auto confirmed=[]{QSettings stored;return pgn::ui::confirmedSocialProfileName(stored);};
  const auto question=[&]{return button->findChild<QMessageBox*>("pgn-public-profile-confirm");};
+ const auto answer=[&](const QString& label){for(auto* choice:question()->buttons())if(choice->text().remove('&')==label){choice->click();break;}QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);};
  check(confirmed().isEmpty()&&!question()&&save->text()=="Publish");
  // A name saved only on this device says so in the header, until it is published.
  check(button->text()==QString::fromUtf8("PROFILE · Wizz_31 (not published)")&&button->accessibleName().contains("not published")&&button->toolTip().contains("press Publish"));
  QSettings().setValue("public/socialProfileName","Wizz_31");check(confirmed().isEmpty());
- // Enter publishes at once, with no question (Alex, 10 Dec).
+ // Enter publishes the first name at once, with no question (Alex, 10 Dec).
  emit field->returnPressed();check(!question()&&confirmed()=="Wizz_31");
  check(button->text()==QString::fromUtf8("PROFILE · Wizz_31")&&!button->accessibleName().contains("not published"));
  for(int i=0;i<20;++i)save->click();check(!question()&&confirmed()=="Wizz_31");
@@ -93,9 +94,16 @@ int main(int argc,char** argv){QApplication app(argc,argv);QCoreApplication::set
  field->setText("Wizz_32 ");check(button->text()==QString::fromUtf8("PROFILE · Wizz_32"));
  {QSettings stored;pgn::ui::observePublicNameOnNetwork(stored,"");check(!stored.contains("public/networkProfileName")&&pgn::ui::publicNameOnlySaved(stored));}
  field->setText("PGN");check(!button->text().contains("not published"));
- field->setText("Wizz_33");emit button->menu()->aboutToHide();check(!question()&&confirmed()=="Wizz_33");
- field->setText("Wizz_34");save->click();check(!question()&&confirmed()=="Wizz_34");
- field->setText("PGN");emit button->menu()->aboutToHide();check(confirmed()=="Wizz_34");
+ // Closing the profile window also publishes a first name.
+ QSettings().remove("public/confirmedProfileName");field->setText("Wizz_33");emit button->menu()->aboutToHide();check(!question()&&confirmed()=="Wizz_33");
+ // A second, different name is never published by Enter or by closing; Publish asks once.
+ field->setText("Wizz_34");emit field->returnPressed();emit button->menu()->aboutToHide();check(!question()&&confirmed()=="Wizz_33");
+ save->click();check(question()&&question()->text().contains("Wizz_34"));answer("Cancel");check(!question()&&confirmed()=="Wizz_33");
+ save->click();check(question());answer("Publish");check(!question()&&confirmed()=="Wizz_34");
+ field->setText("PGN");emit button->menu()->aboutToHide();emit field->returnPressed();check(!question()&&confirmed()=="Wizz_34");
+ // A name typed but never published is not published at startup: the header keeps the reminder.
+ {QSettings stored;stored.remove("public/confirmedProfileName");}field->setText("Wizz_35");
+ {auto* again=pgn::ui::createPublicProfileButton(nullptr);check(confirmed().isEmpty()&&again->text().endsWith("Wizz_35 (not published)"));delete again;}
  field->setText("Wizz_31");
  delete button;
  button=pgn::ui::createPublicProfileButton(nullptr);field=button->findChild<QLineEdit*>("pgn-public-profile-name");check(field->text()=="Wizz_31");field->setText(QString(200,'A'));check(field->text().size()==48);check(QSettings().value("public/profileName").toString().size()==48);
