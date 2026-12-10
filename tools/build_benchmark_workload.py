@@ -3,9 +3,11 @@ known answers, shipped as data/benchmark/W1-cpu.json.
 
 Each slice is CPU_SLICE positions wide, centred on a real prime gap found by GPU mining on the network: the largest
 gap ("best[0]") of a ticket report of the chain. Its answer is what the shipped CPU controller reports for the
-slice through its bounded "probe" command (the counts of retained gaps and the completed positions). Two checks
-from outside the controller: the GPU-found gap lies inside the slice, so the count is at least 1; and a second
-fabrication on another machine (--check) must give the same file, byte for byte.
+slice through its bounded "probe" command: the counts of retained gaps, the completed positions, and through its
+"evidence" command the retained gaps themselves. Two checks from outside the controller: the GPU-found gap must be
+among the gaps the CPU retains; and a second fabrication on another machine (--check) must give the same file, byte
+for byte. (The number of primality tests is not part of the answer: it differs between machines, 10 Dec 2026, ALEX
+25408732 and WIZZ 25406256 on the same slice, with the same gaps.)
 
   build:  py build_benchmark_workload.py --reports <folder of report.json files> --controller <horizon-cpu-controller>
           --out data/benchmark/W1-cpu.json
@@ -95,10 +97,11 @@ class Controller:
             time.sleep(0.05)
         seconds = time.monotonic() - t0
         r = self.send("result")["result"]
+        e = self.send("evidence")["evidence"]
         self.gen += 1
         self.send("pause", generation=self.gen)
         self.send("ack_result", request_sha256=digest)
-        return r, seconds
+        return r, e, seconds
 
     def close(self):
         try:
@@ -122,14 +125,18 @@ def answer(controller, slices):
         print("CPU %s, %d workers" % (inv.get("cpu_name"), threads), flush=True)
         out = []
         for i, s in enumerate(slices):
-            r, seconds = c.probe(s["start"], s["end"], threads, affinity)
+            r, e, seconds = c.probe(s["start"], s["end"], threads, affinity)
             if r.get("state") != "PROBE_COMPLETE" or int(r["completed_positions"]) != CPU_SLICE:
                 raise SystemExit("slice %d: incomplete probe %s" % (i, r))
+            if e.get("request_sha256") != r.get("request_sha256") or e.get("completed_positions") != r["completed_positions"]:
+                raise SystemExit("slice %d: the evidence is not the probe's" % i)
             counts = [str(x) for x in r["counts"]]
-            if sum(int(x) for x in counts) < 1:
-                raise SystemExit("slice %d: the GPU-found gap %s is not found by the CPU" % (i, s["anchor"]))
-            out.append(dict(s, counts=counts))
-            print("%2d  %s  counts %s  %.2f s" % (i, s["start"], counts, seconds), flush=True)
+            gaps = [dict(lower_prime=str(g["lower_prime"]), gap=int(g["gap"])) for g in e.get("best") or []]
+            anchor = dict(lower_prime=s["anchor"]["lower_prime"], gap=s["anchor"]["gap"])
+            if anchor not in gaps or len(gaps) != min(sum(int(x) for x in counts), 100):
+                raise SystemExit("slice %d: the GPU-found gap %s is not among the CPU's %s" % (i, anchor, gaps))
+            out.append(dict(s, counts=counts, gaps=gaps))
+            print("%2d  %s  counts %s  tests %s  %.2f s" % (i, s["start"], counts, e["candidate_tests"], seconds), flush=True)
         return out
     finally:
         c.close()
@@ -153,10 +160,11 @@ def main():
         old = json.loads(pathlib.Path(o.check).read_text(encoding="utf-8"))
         if old.get("sha256") != table_digest(old):
             raise SystemExit("the table's sha256 does not match its contents")
-        bare = [{k: v for k, v in s.items() if k != "counts"} for s in old["slices"]]
+        bare = [{k: v for k, v in s.items() if k not in ("counts", "gaps")} for s in old["slices"]]
         new = table_of(answer(o.controller, bare))
         if canonical(new) != canonical(old):
-            diff = [i for i, (x, y) in enumerate(zip(new["slices"], old["slices"])) if x != y]
+            diff = [(i, sorted(k for k in x if x[k] != y.get(k)))
+                    for i, (x, y) in enumerate(zip(new["slices"], old["slices"])) if x != y]
             raise SystemExit("DIFFERENT answers on slices %s" % diff)
         print("SAME TABLE %s" % old["sha256"])
         return

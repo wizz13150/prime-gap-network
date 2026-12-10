@@ -23,16 +23,19 @@ int main(int argc, char** argv)
     QString why;
     const auto w = parseCpuWorkload(bytes, &why);
     REQUIRE(w);
-    REQUIRE(w->sha256 == "b34dd56c8e16fb3a611b374f52e0dcb2f08a65b85255f14dc4e6a978f31b0116");
+    REQUIRE(w->sha256 == "9beb6f3786c3ad09d368fc42fb7cf9c67386717ac221f3251db51c92dc884e2f");
     REQUIRE(w->id == "W1" && w->slicePositions == 10000000000LL && w->slices.size() == 64);
     checks += 3;
 
-    // 2. Every slice is in the controller's domain, of the table's width, with a known answer.
+    // 2. Every slice is in the controller's domain, of the table's width, with a known answer: its counts and its
+    // gaps (the GPU-found one among them).
     for (const auto& s : w->slices) {
         REQUIRE(sliceWidth(s.start, s.end) == 10000000000LL);
-        REQUIRE(!s.counts.isEmpty());
+        REQUIRE(!s.counts.isEmpty() && !s.gaps.isEmpty());
         ++checks;
     }
+    REQUIRE(w->slices[0].gaps == QStringList{"150002252561414162711:1080"});
+    ++checks;
 
     // 3. The plan of a run: five passes over the table's slices.
     const auto p = cpuPlan(*w);
@@ -51,7 +54,7 @@ int main(int argc, char** argv)
     REQUIRE(!moved.isEmpty() && !parseCpuWorkload(moved));
     const auto extra = changed("\"schema\":", "\"extra\": 1,\n \"schema\":");
     REQUIRE(!extra.isEmpty() && !parseCpuWorkload(extra, &why) && why.contains("fields"));
-    const auto digest = changed("b34dd56c", "b34dd56d");
+    const auto digest = changed("9beb6f37", "9beb6f38");
     REQUIRE(!digest.isEmpty() && !parseCpuWorkload(digest));
     checks += 4;
 
@@ -73,7 +76,25 @@ int main(int argc, char** argv)
         t.insert("slices", slices);
         t.insert("sha256", workloadDigest(t));
         REQUIRE(!parseCpuWorkload(QJsonDocument(t).toJson(), &why) && why.contains("gap"));
-        checks += 2;
+        // The GPU-found gap missing from the CPU's gaps, re-digested: refused.
+        t = QJsonDocument::fromJson(bytes).object();
+        slices = t.value("slices").toArray();
+        s = slices[1].toObject();
+        s.insert("gaps", QJsonArray{QJsonObject{{"gap", 1000}, {"lower_prime", "150000110170989947723"}}});
+        slices[1] = s;
+        t.insert("slices", slices);
+        t.insert("sha256", workloadDigest(t));
+        REQUIRE(!parseCpuWorkload(QJsonDocument(t).toJson(), &why) && why.contains("among"));
+        // A malformed gap, re-digested: refused.
+        t = QJsonDocument::fromJson(bytes).object();
+        slices = t.value("slices").toArray();
+        s = slices[1].toObject();
+        s.insert("gaps", QJsonArray{QJsonObject{{"gap", 1058}, {"lower_prime", "0150000110170989947723"}}});
+        slices[1] = s;
+        t.insert("slices", slices);
+        t.insert("sha256", workloadDigest(t));
+        REQUIRE(!parseCpuWorkload(QJsonDocument(t).toJson(), &why) && why.contains("malformed"));
+        checks += 4;
     }
 
     // 6. No table: a reason, never a crash.

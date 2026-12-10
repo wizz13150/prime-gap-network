@@ -808,6 +808,7 @@ add_library(pgn-mining-ui
     src/ui/queue_view.cpp
     src/ui/reservation_directory_view.cpp
     src/ui/engine_tools_view.cpp
+    src/ui/benchmark_cpu_page.cpp
     src/ui/memory_benchmark_view.cpp
     src/mining/memory_benchmark_search.cpp
     src/ui/booking_history_view.cpp
@@ -2209,6 +2210,11 @@ target_include_directories(pgn-benchmark-workload-test PRIVATE src)
 target_compile_features(pgn-benchmark-workload-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-benchmark-workload-test PRIVATE Qt6::Core)
 add_test(NAME benchmark-workload COMMAND pgn-benchmark-workload-test ${CMAKE_CURRENT_SOURCE_DIR}/data/benchmark/W1-cpu.json)
+add_executable(pgn-benchmark-cpu-page-test tests/benchmark_cpu_page_test.cpp)
+target_include_directories(pgn-benchmark-cpu-page-test PRIVATE "${PGN_RENDER_SOURCE}")
+target_link_libraries(pgn-benchmark-cpu-page-test PRIVATE pgn-mining-ui)
+add_test(NAME benchmark-cpu-page COMMAND pgn-benchmark-cpu-page-test ${CMAKE_CURRENT_SOURCE_DIR}/data/benchmark/W1-cpu.json)
+set_tests_properties(benchmark-cpu-page PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_executable(pgn-startup-role-test tests/startup_role_test.cpp)
 target_include_directories(pgn-startup-role-test PRIVATE src)
 target_compile_features(pgn-startup-role-test PRIVATE cxx_std_20)

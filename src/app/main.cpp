@@ -102,6 +102,7 @@
 #include "ui/audit_explorer_view.h"
 #include "ui/network_metrics_view.h"
 #include "ui/engine_tools_view.h"
+#include "ui/benchmark_cpu_page.h"
 #include "ui/verification_receipt_view.h"
 #include "ui/local_source_proof_presentation.h"
 #include "verification/local_validator_pins.h"
@@ -1179,7 +1180,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  QTimer::singleShot(0,&window,discoverCpus);
  auto* cpuDiscoveryTimer=new QTimer(&window);cpuDiscoveryTimer->setInterval(300000);
  QObject::connect(cpuDiscoveryTimer,&QTimer::timeout,&window,discoverCpus);cpuDiscoveryTimer->start();
- cpuFleet->onTelemetry=[canvas,pgn,ticketProgressRail](const QString& device,const QJsonObject& inventory,const QJsonObject& status,bool connected){pgn::ui::presentCpuController(canvas,inventory,status,connected);ticketProgressRail->presentResourceActivity(device,status,connected);pgn->present(pgn::ui::miningCardStates(canvas));};
+ cpuFleet->onTelemetry=[canvas,pgn,ticketProgressRail,benchmark](const QString& device,const QJsonObject& inventory,const QJsonObject& status,bool connected){pgn::ui::presentBenchmarkCpuController(benchmark,device,status,connected);pgn::ui::presentCpuController(canvas,inventory,status,connected);ticketProgressRail->presentResourceActivity(device,status,connected);pgn->present(pgn::ui::miningCardStates(canvas));};
  cpuFleet->onControl=[canvas,pgn](const QString& device,const QString& request,bool applied,const QString& detail){pgn::ui::resolveDeviceControl(canvas,device,request,applied,detail);pgn->present(pgn::ui::miningCardStates(canvas));};
  cpuFleet->onCloseReady=[&window,closeOwned,cpuFleet]{
   const auto epoch=window.property("pgn_worker_close_epoch").toULongLong();

@@ -76,6 +76,10 @@ public:
         } else if (action == "pause" && !leftover.isEmpty()) {
             status.insert("request_sha256", leftover);
             status.insert("result_ready", leftoverReady);
+        } else if (action == "evidence") {
+            evidenceAsked = true;
+            reply.insert("evidence", QJsonObject{{"best", evidenceBest}, {"candidate_tests", evidenceTests},
+                                                 {"request_sha256", digest}});
         } else if (action == "ack_result" || action == "discard") {
             if (!leftover.isEmpty() && c.value("request_sha256").toString() == leftover &&
                 (action == "ack_result") == leftoverReady) {
@@ -90,6 +94,9 @@ public:
         QTimer::singleShot(0, [this, out] { if (onLine) onLine(out); });
     }
     QJsonObject configured;
+    QJsonArray evidenceBest{QJsonObject{{"lower_prime", "150039108779091726841"}, {"gap", 1246}}};
+    QString evidenceTests = "777";
+    bool evidenceAsked = false;
     QString leftover;             // a probe left on disk by an earlier run
     bool leftoverReady = false;
 
@@ -289,6 +296,58 @@ int main(int argc, char** argv)
         const auto o = run(runner, plan());
         REQUIRE(o && o->cancelled && f->actions.contains("discard") && f->actions.last() == "close");
         REQUIRE(f->actions.count("probe") == 1);
+    }
+
+    // 13. Slices that carry their gaps: "evidence" is asked after each pass and must agree.
+    {
+        auto strong = [] {
+            auto p = plan();
+            for (auto& s : p.slices) {
+                s.gaps = {"150039108779091726841:1246"};
+            }
+            return p;
+        };
+        {
+            auto fake = std::make_unique<FakeController>();
+            auto* f = fake.get();
+            BenchmarkCpuRunner runner(std::move(fake));
+            qint64 clock = 0;
+            f->clock = &clock;
+            runner.nowNs = [&] { return clock; };
+            const auto o = run(runner, strong());
+            REQUIRE(o && o->error.isEmpty() && o->passes.size() == 5 && f->evidenceAsked);
+            REQUIRE(f->actions.count("evidence") == 6);   // warm-up and five passes
+            REQUIRE(f->actions.indexOf("evidence") > f->actions.indexOf("result") &&
+                    f->actions.indexOf("evidence") < f->actions.indexOf("pause"));
+        }
+        {   // another gap than the table's: no score
+            auto fake = std::make_unique<FakeController>();
+            fake->evidenceBest = QJsonArray{QJsonObject{{"lower_prime", "150039108779091726843"}, {"gap", 1246}}};
+            BenchmarkCpuRunner runner(std::move(fake));
+            const auto o = run(runner, strong());
+            REQUIRE(o && o->wrongAnswer && o->passes.empty());
+        }
+        {   // a second gap the table does not have: no score
+            auto fake = std::make_unique<FakeController>();
+            fake->evidenceBest.append(QJsonObject{{"lower_prime", "150039108779091727001"}, {"gap", 1100}});
+            BenchmarkCpuRunner runner(std::move(fake));
+            const auto o = run(runner, strong());
+            REQUIRE(o && o->wrongAnswer);
+        }
+        {   // another number of primality tests: not an answer, the score stands
+            auto fake = std::make_unique<FakeController>();
+            fake->evidenceTests = "778";
+            BenchmarkCpuRunner runner(std::move(fake));
+            const auto o = run(runner, strong());
+            REQUIRE(o && o->error.isEmpty() && !o->wrongAnswer);
+        }
+        {   // slices without them (case 1's plan): evidence is never asked
+            auto fake = std::make_unique<FakeController>();
+            auto* f = fake.get();
+            BenchmarkCpuRunner runner(std::move(fake));
+            const auto o = run(runner, plan(3));
+            REQUIRE(o && !f->evidenceAsked);
+        }
     }
 
 #ifndef Q_OS_WIN

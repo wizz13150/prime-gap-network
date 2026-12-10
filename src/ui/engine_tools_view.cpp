@@ -1,5 +1,6 @@
 #include "app/horizon_user_paths.h"
 #include "ui/engine_tools_view.h"
+#include "ui/benchmark_cpu_page.h"
 #include "ui/benchmark_overview.h"
 #include "ui/memory_benchmark_view.h"
 #include "ui/panel_style.h"
@@ -114,13 +115,15 @@ public:
   auto* exportButton=new QPushButton(bench?"Export selected measurement…":"Export current profile…");exportButton->setObjectName("pgn-tools-export");actions->addWidget(exportButton);
   connect(exportButton,&QPushButton::clicked,this,[this]{exportSelected();});
   tabs_=new QTabWidget;tabs_->setObjectName("pgn-engine-tools-tabs");
-  // Overview first: the saved measurements in plain words (study of 9 Dec 2026, section 1).
+  // CPU score first: the PGN Mark W1 benchmark of this processor (plan step 6); then the saved measurements in
+  // plain words (study of 9 Dec 2026, section 1). Every earlier page stays, after them.
+  if(bench){tabs_->addTab(createBenchmarkCpuPage(root_,{},{},this),"CPU score");}
   if(bench){overview_=table(this,{"Card","Engine","Measurements","Typical rate","Steadiness","Latest"});overview_->setObjectName("pgn-benchmark-overview");tabs_->addTab(overview_,"Overview");}
   source_=table(this,{"Property","Actual source value"});source_->setObjectName("pgn-engine-source");tabs_->addTab(source_,"Source");
   if(bench){hardware_=table(this,{"Device","SM MHz","GPU%","Memory%","Power W","Temperature°C","Raw observed UTC"});hardware_->setObjectName("pgn-benchmark-hardware");tabs_->addTab(hardware_,"Hardware");
    history_=table(this,{"Observed UTC","GPU","Searched positions","Positions/s","Tests/s","Retained gaps","Source seconds","Scope"});history_->setObjectName("pgn-benchmark-history");tabs_->addTab(history_,"Measurements");
    memory_=createMemoryBenchmarkView(root_,this);tabs_->addTab(memory_,"Memory search");
-   box->addWidget(HorizonCoinNavigation(tabs_,{{"00 OVERVIEW","IN PLAIN WORDS"},{"01 SOURCE","RUN + PARAMETERS"},{"02 HARDWARE","RAW DRIVER"},{"03 MEASUREMENTS","LOCAL EVIDENCE"},{"04 MEMORY SEARCH","CONTROLLED NATIVE WORK"}},this));history();
+   box->addWidget(HorizonCoinNavigation(tabs_,{{"00 CPU SCORE","PGN MARK W1"},{"01 OVERVIEW","IN PLAIN WORDS"},{"02 SOURCE","RUN + PARAMETERS"},{"03 HARDWARE","RAW DRIVER"},{"04 MEASUREMENTS","LOCAL EVIDENCE"},{"05 MEMORY SEARCH","CONTROLLED NATIVE WORK"}},this));history();
   }else{imported_=table(this,{"Property","Imported local profile"});imported_->setObjectName("pgn-engine-imported-profile");tabs_->addTab(imported_,"Imported profile");
    module_=table(this,{"Property","Module declaration / observation"});module_->setObjectName("pgn-engine-module-capabilities");tabs_->addTab(module_,"Module capabilities");
    stableRows(module_,{{"status","No module capabilities received"},{"applied","No application evidence received"}});

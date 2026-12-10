@@ -6,7 +6,8 @@
 // pass whose counts or positions differ from the workload's answers stops the bench with no score.
 // Protocol (shared_service/service.py of Beta 75, measured on ALEX on 9 Dec 2026):
 //   inventory -> [leftover probe: pause -> ack_result | discard] ->
-//   [probe -> configure(enabled) -> status until result_ready -> result -> pause -> ack_result]* -> close(drain).
+//   [probe -> configure(enabled) -> status until result_ready -> result -> [evidence] -> pause -> ack_result]*
+//   -> close(drain).
 // Same configuration as mining (rule "bench like the application"): one thread per core first, then the siblings,
 // and the same --piece-positions as Horizon's CPU mining.
 // The caller's job: stop CPU mining first, and give a workspace of its own (never .../cpu-controller/N, the mining
@@ -62,6 +63,10 @@ inline std::optional<qint64> sliceWidth(const QString& start, const QString& end
 struct CpuSlice {
     QString start, end;   // canonical decimals, 2^67 <= start < end <= 2^68, at most 20 billion positions
     QStringList counts;   // the workload's answer for this slice, as the controller reports it
+    // The stronger answer, through the controller's "evidence": the retained gaps ("lower_prime:gap", in the
+    // controller's order). Empty: not checked (fixtures without them). The number of primality tests is not an
+    // answer: it differs between machines for the same gaps.
+    QStringList gaps;
 };
 
 struct CpuPlan {
@@ -262,7 +267,7 @@ public:
 
 private:
     static constexpr int MinPassesPlanned = 3;
-    enum class Step { Inventory, Recover, RecoverDrop, Probe, Configure, Running, Result, Pause, Ack, Cancelling, Closing, Done };
+    enum class Step { Inventory, Recover, RecoverDrop, Probe, Configure, Running, Result, Evidence, Pause, Ack, Cancelling, Closing, Done };
 
     void phase(const QString& text) { if (onPhase) onPhase(text); }
     qint64 now()
@@ -395,15 +400,31 @@ private:
                                       "so there is no score"));
                 return;
             }
-            CpuPassReport report;
-            report.index = next_;
-            report.seconds = seconds_;
-            report.positions = positions;
-            report.rate = seconds_ > 0 ? double(positions) / seconds_ : 0;
-            if (next_ > 0) outcome_.passes.push_back(Pass{report.rate, 0});
-            if (onPass) onPass(report);
-            step_ = Step::Pause;
-            command("pause", {{"generation", ++generation_}});
+            positions_ = positions;
+            const auto& slice = plan_.slices[sliceIndex()];
+            if (!slice.gaps.isEmpty()) {   // the gaps themselves, after the timed part
+                step_ = Step::Evidence;
+                command("evidence");
+                return;
+            }
+            passChecked();
+            return;
+        }
+        case Step::Evidence: {
+            const auto evidence = value.value("evidence").toObject();
+            const auto& slice = plan_.slices[sliceIndex()];
+            QStringList gaps;
+            for (const auto& g : evidence.value("best").toArray()) {
+                const auto o = g.toObject();
+                gaps.append(o.value("lower_prime").toString() + ':' + QString::number(o.value("gap").toInteger()));
+            }
+            if (gaps != slice.gaps || evidence.value("request_sha256").toString() != digest_) {
+                outcome_.wrongAnswer = true;
+                finish(QStringLiteral("Wrong answer on a known slice: this engine or processor does not compute correctly, "
+                                      "so there is no score"));
+                return;
+            }
+            passChecked();
             return;
         }
         case Step::Pause:
@@ -429,6 +450,20 @@ private:
         case Step::Done:
             return;
         }
+    }
+
+    // A pass whose answers are all right: report it, then give the probe back.
+    void passChecked()
+    {
+        CpuPassReport report;
+        report.index = next_;
+        report.seconds = seconds_;
+        report.positions = positions_;
+        report.rate = seconds_ > 0 ? double(positions_) / seconds_ : 0;
+        if (next_ > 0) outcome_.passes.push_back(Pass{report.rate, 0});
+        if (onPass) onPass(report);
+        step_ = Step::Pause;
+        command("pause", {{"generation", ++generation_}});
     }
 
     void close()
@@ -478,6 +513,7 @@ private:
     qint64 sequence_ = 0, awaited_ = 0, generation_ = 0, started_ = 0;
     int next_ = 0, extra_ = 0, threads_ = 0;
     double seconds_ = 0;
+    qint64 positions_ = 0;   // of the pass being checked
     bool running_ = false, cancelling_ = false;
 };
 
