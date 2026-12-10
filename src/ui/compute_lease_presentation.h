@@ -35,23 +35,22 @@ inline qint64 reportedTicketDeadline(const QJsonObject& lease){
     if(seconds<=0)seconds=lease.value("report_deadline_time").toInteger();
     return seconds;
 }
-inline QString ticketExpiryText(const QJsonObject& lease,const QTimeZone& zone=QTimeZone::systemTimeZone(),bool audited=false){
-    if(!lease.contains("report_root"))return computeLeaseDeadlineText(lease,zone);
-    if(lease.contains("settlement_height"))return "Settled";
-    if(audited)return "Waiting for block";
-    if(lease.value("ticket_closed").toBool())return "Closed";
-    if(lease.value("ticket_in_block").toBool())return "In a block";
-    const auto seconds=reportedTicketDeadline(lease);
-    if(seconds<=0)return "Unavailable";
-    return QDateTime::fromSecsSinceEpoch(seconds,zone).toString("yyyy-MM-dd HH:mm");
+// E, the ticket's one hour (Alex, 10 Dec 2026: "issued + 1 h, it cannot show anything else"): the issuer's signed
+// hour when known, else the issue time plus one hour. 0 when neither is known: the column then shows "—",
+// never another deadline. Settled, in a block or closed are states: the Stage column and the details say them.
+inline qint64 ticketHour(const QJsonObject& lease){
+    if(lease.value("compute_deadline_source")=="issuer_hour"&&lease.value("deadline_clock")=="issuer_time")
+        if(const auto hour=lease.value("deadline_time").toInteger();hour>0)return hour;
+    if(const auto issued=lease.value("issued_time").toInteger();issued>0)return issued+3600;
+    return 0;
 }
-// The details show the same deadline as the Expires column: E, or "In a block" once E is past for a
-// ticket that already gave a block and keeps auditing its other Golds.
+inline QString ticketExpiryText(const QJsonObject& lease,const QTimeZone& zone=QTimeZone::systemTimeZone(),bool=false){
+    const auto hour=ticketHour(lease);
+    return hour>0?QDateTime::fromSecsSinceEpoch(hour,zone).toString("yyyy-MM-dd HH:mm"):QStringLiteral("—");
+}
+// The details show the same hour as the Expires column.
 inline QString ticketDeadlineDetailText(const QJsonObject& lease,const QTimeZone& zone=QTimeZone::systemTimeZone()){
-    if(lease.contains("settlement_height"))return computeLeaseDeadlineText(lease,zone);
-    if(lease.value("ticket_closed").toBool())return "Closed";
-    if(lease.value("ticket_in_block").toBool())return "In a block";
-    return computeLeaseDeadlineText(lease,zone);
+    return ticketExpiryText(lease,zone);
 }
 inline QString computeLeaseIssuedText(const QJsonObject& lease,const QTimeZone& zone=QTimeZone::systemTimeZone()){
     const auto timestamp=lease.value("issued_time").toInteger();

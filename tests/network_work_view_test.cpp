@@ -21,21 +21,21 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  timed.insert("deadline_clock","issuer_time");
  leases[0]=timed;page.insert("leases",leases);refresh->click();app.processEvents();
  need(table->item(0,5)->text()==pgn::ui::computeLeaseIssuedText(timed),"submitted row shows original issue time");
- need(table->item(0,6)->text()==QDateTime::fromSecsSinceEpoch(reportedAt+3600).toString("yyyy-MM-dd HH:mm"),"submitted row shows its one-hour report expiry");
+ need(table->item(0,6)->text()==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm"),"submitted row shows its ticket hour, issue + 1 h");
  {// One deadline per ticket: one hour after its issue. The report does not move it; past it, a ticket
-  // already in a block shows a text instead of a time, in the column and in the details.
+  // in a block or closed still shows that hour, in the column and in the details (Alex, 10 Dec 2026).
   auto ticket=timed;ticket.insert("report_root",QString(64,'d'));ticket.insert("compute_deadline_source","issuer_hour");
   ticket.insert("audit_deadline_time",expiresAt);ticket.insert("report_deadline_time",expiresAt);
   leases[0]=ticket;page.insert("leases",leases);refresh->click();app.processEvents();
   need(table->item(0,6)->text()==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm"),"the report moved the ticket's hour");
   need(pgn::ui::ticketDeadlineDetailText(ticket)==table->item(0,6)->text(),"details and column show different deadlines");
   ticket.insert("ticket_in_block",true);leases[0]=ticket;page.insert("leases",leases);refresh->click();app.processEvents();
-  need(table->item(0,6)->text()=="In a block"&&pgn::ui::ticketDeadlineDetailText(ticket)=="In a block","a ticket in a block shows a time past its hour");
+  need(table->item(0,6)->text()==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm")&&pgn::ui::ticketDeadlineDetailText(ticket)==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm"),"a ticket in a block still shows its hour (Alex, 10 Dec)");
   ticket.remove("ticket_in_block");ticket.insert("ticket_closed",true);leases[0]=ticket;page.insert("leases",leases);refresh->click();app.processEvents();
-  need(table->item(0,6)->text()=="Closed"&&pgn::ui::ticketDeadlineDetailText(ticket)=="Closed","a closed ticket still waits for its miner");
+  need(table->item(0,6)->text()==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm")&&pgn::ui::ticketDeadlineDetailText(ticket)==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm"),"a closed ticket still shows its hour");
   leases[0]=timed;page.insert("leases",leases);refresh->click();app.processEvents();}
  need(table->item(1,5)->text()=="Ledger record 2","historical issue height is labelled");
- need(table->item(1,6)->text()=="Unavailable","absent expiry is explicit");
+ need(table->item(1,6)->text()=="—","absent hour is never invented");
  {// A settled ticket whose issuer gave no time shows the record it was issued by, never "Unavailable".
   const auto originalLease=leases[1].toObject(),originalReport=reports[1].toObject();
   auto settled=originalLease;settled.remove("issued");settled.insert("settlement_height",140);
