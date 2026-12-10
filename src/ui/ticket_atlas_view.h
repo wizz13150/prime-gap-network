@@ -426,8 +426,7 @@ public:
             map.insert("stage_palette",ticketStagePalette());
             if(tableStagesApply())map.insert("ticket_stages",tableStages_);
             QJsonObject reportStages;
-            for(const auto& entry:audits){const auto row=entry.toObject();// a ticket without a Gold is keyed by its own request, like its lease
-                const auto id=row.value(row.contains("ticket_request")?"ticket_request":"request_id").toString();
+            for(const auto& entry:audits){const auto row=entry.toObject();const auto id=row.value("request_id").toString();
                 if(!id.isEmpty()&&row.value("jobs").isArray())reportStages.insert(id,ticketStageForReport(row));}
             map.insert("report_stages",reportStages);
             result.insert("__atlas",map);}
