@@ -373,6 +373,7 @@ static void channels(const QString& path){
      auto old=entry(++serial,"b",0,"Posted two days ago");old.createdUtc=QDateTime::currentDateTimeUtc().addDays(-2);records["mining"].prepend(old);}
     {int fresh=-1;ui::SocialView newcomer(QFileInfo(path).absolutePath()+"/newcomer/drafts.json",services);newcomer.unreadTotalChanged=[&](int total){fresh=total;};
      newcomer.resize(1366,900);newcomer.show();newcomer.setIdentity(me);settle(80);
+     newcomer.refresh();settle(80);  // the first read sets the marks; the next one (the service polls) counts
      auto* seen=newcomer.findChild<QListWidget*>("pgn-social-chat-channels");
      check(seen->item(1)->data(ui::ChannelUnreadRole).toInt()==4&&newcomer.unreadTotal()==4&&fresh==4,
            "A newcomer does not see the last day of a channel as new, or sees older history as new");}
