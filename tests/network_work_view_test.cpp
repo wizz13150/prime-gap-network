@@ -191,7 +191,9 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   for(int a=0;a<6;++a)for(int b=0;b<6;++b){
    QJsonArray jobs;for(const int slot:{a,b})if(states[slot]!="awaiting")jobs.append(QJsonObject{{"state",states[slot]=="expired"?QString("assigned"):states[slot]},{"expired",states[slot]=="expired"}});
    const auto actual=pgn::ui::auditReportPresentation(QJsonObject{{"audited",false},{"jobs",jobs}});
-   need(actual.color==pgn::ui::ticketStagePresentation(expected[a][b]).color,"two-slot report projection differs from native atlas state table");
+   // Alex, 10 Dec 2026: within the assigned stage, a committed audit shows blue (filled dot); the lane stays the same.
+   const bool done=QString(expected[a][b])=="audits_assigned"&&(states[a]=="committed"||states[b]=="committed");
+   need(actual.color==(done?pgn::ui::auditStatusPresentation("committed").color:pgn::ui::ticketStagePresentation(expected[a][b]).color),"two-slot report projection differs from native atlas state table");
   }
   const auto qualified=pgn::ui::auditReportPresentation(QJsonObject{{"audited",true},{"jobs",QJsonArray{QJsonObject{{"state","passed"}},QJsonObject{{"state","passed"}}}}});
   need(qualified.color==pgn::ui::ticketStagePresentation("audits_passed").color,"qualified pair must use the passed atlas stage");
