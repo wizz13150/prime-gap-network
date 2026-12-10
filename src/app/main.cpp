@@ -1538,9 +1538,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    );
    auto* identityRetry=new QTimer(&window);identityRetry->setInterval(10000);
    const bool paired=pairedWallet.has_value();
-   const auto askIdentity=[toolsButton,protectedWallet,presentWalletIdentity,paired,keyFile,identityRetry]{
+   auto asked=std::make_shared<int>(0);
+   const auto askIdentity=[toolsButton,protectedWallet,presentWalletIdentity,paired,keyFile,identityRetry,asked]{
     if(!toolsButton->property("pgn_public_audit_address").toString().isEmpty()){identityRetry->stop();return;}
-    if(paired||QFileInfo(keyFile).isFile())protectedWallet("miningIdentity",{},presentWalletIdentity);
+    if(!paired&&!QFileInfo(keyFile).isFile())return;
+    // After six questions without an answer, ask once a minute: each question briefly holds the wallet (a payment waits).
+    if(++*asked==6)identityRetry->setInterval(60000);
+    protectedWallet("miningIdentity",{},presentWalletIdentity);
    };
    QObject::connect(identityRetry,&QTimer::timeout,&window,askIdentity);
    if(hasProtectedWallet)askIdentity();
