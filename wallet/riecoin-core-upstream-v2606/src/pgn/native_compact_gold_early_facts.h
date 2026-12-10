@@ -45,9 +45,16 @@ inline uint256 EarlyGoldAuditRequestKey(const uint256& chain, const uint256& req
     return (HashWriter{TaggedHash("PGN/GOLD/CERTIFIED-REQUEST/1")} << chain << request).GetHash();
 }
 
-inline uint256 EarlyReportAuditKey(const uint256& chain, const uint256& leaf)
+// A ticket without a Gold is audited once per request and owner, whatever its counts: a new blind changes the
+// report's roots and its batch leaf, never this subject (audit of 9b62b8f, 10 Dec 2026). A rival keeps its own.
+inline uint256 TicketAuditSubject(const uint256& request, const CScript& owner)
 {
-    return (HashWriter{TaggedHash("PGN/GOLD/CERTIFIED-BATCH-REPORT/1")} << chain << leaf).GetHash();
+    return (HashWriter{TaggedHash("PGN/GOLD/TICKET-AUDIT/1")} << request << owner).GetHash();
+}
+
+inline uint256 EarlyReportAuditKey(const uint256& chain, const uint256& subject)
+{
+    return (HashWriter{TaggedHash("PGN/GOLD/CERTIFIED-BATCH-REPORT/1")} << chain << subject).GetHash();
 }
 
 inline bool CheckEarlyGoldAuditFacts(const CCoinsView& view, const uint256& chain,
@@ -63,7 +70,6 @@ inline bool CheckEarlyGoldAuditFacts(const CCoinsView& view, const uint256& chai
         }
         if (receipt.report.IsNull() || !ranges.insert(receipt.range).second ||
             receipt.request.IsNull() || !requests.insert(receipt.request).second ||
-            (!receipt.leaf.IsNull() && view.GetPgnFact(EarlyReportAuditKey(chain, receipt.leaf))) ||
             view.GetPgnFact(EarlyGoldAuditRangeKey(chain, receipt.range)) ||
             view.GetPgnFact(EarlyGoldAuditRequestKey(chain, receipt.request))) return false;
     }

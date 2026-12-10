@@ -1205,7 +1205,7 @@ RPCMethod getpgngoldauditdraw()
   }
   // Once a receipt for this range is in a block, its audit is over: nobody answers or carries it again.
   result.pushKV("audited",batch_member
-      ? view.GetPgnFact(EarlyReportAuditKey(chain,uint256{ReportOwnedLeaf(ToHash(*member_report),member_owner)})).has_value()
+      ? view.GetPgnFact(EarlyReportAuditKey(chain,TicketAuditSubject(*member_request,member_owner))).has_value()
       : view.GetPgnFact(EarlyGoldAuditRangeKey(chain,range)).has_value());
   result.pushKV("bootstrap",open->draw.bootstrap);
   // Solo bootstrap (claims from solo_from_height on): the miner may answer its own Gold, one author twice.

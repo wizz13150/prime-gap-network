@@ -644,6 +644,11 @@ static void ReportAudits()
     Need(!EncodeEarlyAuditReceipt(receipt.terms, limits), "The long form never drops a place");
     Need(ReportOwnedLeaf(first, Author(1)) != ReportOwnedLeaf(first, Author(2)) && ReportOwnedLeaf(first, Author(1)) != first,
          "A batch leaf names its owner: nobody takes another miner's ticket");
+    const uint256 asked{uint256::ONE};
+    Need(TicketAuditSubject(asked, Author(1)) == TicketAuditSubject(asked, Author(1)) &&
+         TicketAuditSubject(asked, Author(1)) != TicketAuditSubject(asked, Author(2)) &&
+         TicketAuditSubject(asked, Author(1)) != TicketAuditSubject(uint256{2}, Author(1)),
+         "A ticket is audited once per request and owner, whatever its counts; a rival keeps its own");
     const auto decoded = kzg_preview::DecodeCompactEarlyReceipt(*member, limits);
     Need(decoded && decoded->terms.report.proof.report_index == 1 &&
          decoded->terms.report.proof.report_path == std::vector<compact_gold_audit::Hash>{first} &&

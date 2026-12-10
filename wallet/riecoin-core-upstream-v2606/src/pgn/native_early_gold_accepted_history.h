@@ -54,9 +54,7 @@ inline bool AppendAcceptedEarlyGoldAudits(const ChainstateManager& manager, cons
    const bool batch_member=audited.proof.report_index!=0 || !audited.proof.report_path.empty();
    const auto& audit_chain=policy.policy->Chain();
    const auto request=batch_member ? compact_gold_audit::EarlyReportAuditKey(audit_chain,
-       uint256{compact_gold_audit::ReportOwnedLeaf(compact_gold_audit::ReportIdentity(
-           {ToHash(audit_chain),ToHash(audited.request)},audited.proof.count_root,audited.proof.scientific_root),
-           audited.owner)}) : audited.request;
+       compact_gold_audit::TicketAuditSubject(audited.request,audited.owner)) : audited.request;
    if(!row || !NativeAuditReportQualified(ledger,*row) || !ledger.emplace(request,std::move(*row)).second)
       return false;
   }
