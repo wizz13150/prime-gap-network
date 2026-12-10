@@ -14,6 +14,7 @@
 #include <QComboBox>
 #include <QTableWidget>
 #include <QHeaderView>
+#include <QScrollArea>
 #include <QTabWidget>
 #include <QFileDialog>
 #include <QFile>
@@ -117,7 +118,7 @@ public:
   tabs_=new QTabWidget;tabs_->setObjectName("pgn-engine-tools-tabs");
   // CPU score first: the PGN Mark W1 benchmark of this processor (plan step 6); then the saved measurements in
   // plain words (study of 9 Dec 2026, section 1). Every earlier page stays, after them.
-  if(bench){tabs_->addTab(createBenchmarkCpuPage(root_,{},{},this),"CPU score");}
+  if(bench){auto* cpuScroll=new QScrollArea;cpuScroll->setObjectName("pgn-benchmark-cpu-scroll");cpuScroll->setFrameShape(QFrame::NoFrame);cpuScroll->setWidgetResizable(true);cpuScroll->setStyleSheet("QScrollArea{background:transparent;border:0}");cpuScroll->viewport()->setAutoFillBackground(false);cpuScroll->setWidget(createBenchmarkCpuPage(root_,{},{},cpuScroll));tabs_->addTab(cpuScroll,"CPU score");}  // scrolls inside the tab: the Benchmark view keeps its small minimum height
   if(bench){overview_=table(this,{"Card","Engine","Measurements","Typical rate","Steadiness","Latest"});overview_->setObjectName("pgn-benchmark-overview");tabs_->addTab(overview_,"Overview");}
   source_=table(this,{"Property","Actual source value"});source_->setObjectName("pgn-engine-source");tabs_->addTab(source_,"Source");
   if(bench){hardware_=table(this,{"Device","SM MHz","GPU%","Memory%","Power W","Temperature°C","Raw observed UTC"});hardware_->setObjectName("pgn-benchmark-hardware");tabs_->addTab(hardware_,"Hardware");

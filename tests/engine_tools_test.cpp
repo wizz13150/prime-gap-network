@@ -69,6 +69,7 @@ int main(int argc,char** argv){
 
  if(!file.open(QIODevice::WriteOnly|QIODevice::Truncate))return 13;file.write("{}");file.close();if(pgn::ui::importEngineProfile(config.get(),path))return 13;
  if(bench->minimumSizeHint().height()>600)return 14;
+ if(!bench->findChild<QWidget*>("pgn-benchmark-cpu-page")||!bench->findChild<QWidget*>("pgn-benchmark-cpu-scroll"))return 93;
  // Exercise the actual export buttons and file-dialog acceptance. The test
  // uses Qt's picker for deterministic offscreen QA, not a parallel exporter.
  const auto exportThroughDialog=[&](QWidget* view,const QString& path){
