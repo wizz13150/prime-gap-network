@@ -71,6 +71,52 @@ static bool preservesExistingBinding(const QString& storage, const QString& addr
     return true;
 }
 
+// A Full Node without a portable profile (Alex, 10 Dec: "je veux les pseudos"): the mining key
+// signs first, then the wallet's Social key, and the binding goes to the network once.
+static bool walletBindsMiner(const QString& address)
+{
+    const QString genesis(64, 'a');
+    pgn::social::Identity identity;
+    identity.genesis = genesis;
+    identity.subject = "0014" + QString(40, 'b');
+    const QString script = "0014" + QString(40, 'a');
+    for (const QString state : {"unlinked", "self"}) {
+        int native = 0, social = 0, publications = 0;
+        QString socialSaw;
+        pgn::social::PublicDisplayRpc rpc = [&](QString method, QJsonArray args, auto reply) {
+            if (method == "getpgnparticipants") {
+                reply(QJsonObject{{"genesis", genesis}, {"participants", QJsonArray{}}}, {});
+            } else if (method == "getpgnprofilebinding") {
+                reply(QJsonObject{{"schema", "PGN_SOCIAL_PROFILE_BINDING_1"}, {"genesis", genesis},
+                    {"operator_id", args.first()}, {"state", state == "self" ? "linked" : "unlinked"},
+                    {"certificate_id", QString(64, 'c')},
+                    {"bestblockhash", QString(64, 'd')}, {"height", 80}, {"permissions_granted", false},
+                    {"profile_script", state == "self" ? identity.subject : QString()}}, {});
+            } else if (method == "submitsocialdisplaylink") {
+                ++publications;
+                const auto sent = QJsonDocument::fromJson(args.first().toString().toUtf8()).object();
+                if (sent["operator_proof"] != "K" || sent["social_proof"] != "S") return reply({}, "Unsigned binding");
+                reply(QJsonObject{{"state", "queued"}}, {});
+            } else reply({}, "Unexpected call");
+        };
+        pgn::app::ProfileActivityBinding binding(identity, rpc,
+            [&](QString actor, QByteArray, auto done) { ++native; done(actor == script ? "K" : QString(), {}); },
+            [&](QByteArray consent, pgn::app::ProfileActivityBinding::Result done) {
+                ++social;
+                socialSaw = QJsonDocument::fromJson(consent).object()["operator_proof"].toString();
+                done("S", {});
+            }, nullptr);
+        QString outcome;
+        binding.diagnostic = [&](QString s, QString) { outcome = s; };
+        binding.ensure(address, script);
+        const bool signs = state == "unlinked";
+        if (native != (signs ? 1 : 0) || social != (signs ? 1 : 0) || publications != (signs ? 1 : 0)) return false;
+        if (signs && (socialSaw != "K" || outcome != "submitted")) return false;
+        if (!signs && outcome != "linked") return false;
+    }
+    return true;
+}
+
 int main(int argc,char** argv){QApplication app(argc,argv);QCoreApplication::setOrganizationName("PGN-profile-test");QCoreApplication::setApplicationName("isolated-profile");QTemporaryDir dir;QSettings::setDefaultFormat(QSettings::IniFormat);QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,dir.path());int checks=0;const auto check=[&](bool ok){++checks;if(!ok)throw std::runtime_error("Profile check "+std::to_string(checks));};
  auto* button=pgn::ui::createPublicProfileButton(nullptr);auto* field=button->findChild<QLineEdit*>("pgn-public-profile-name");auto* save=button->findChild<QPushButton*>("pgn-public-profile-save");check(field&&save);check(field->text()=="PGN"&&!field->text().isEmpty());check(QSettings().value("public/profileName").toString()=="PGN");
  field->clear();for(const auto ch:QString("Wizz_31")){field->insert(QString(ch));check(QSettings().value("public/profileDraft").toString()==field->text());check(QSettings().value("public/profileName").toString()==field->text());}
@@ -148,6 +194,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);QCoreApplication::set
  check(miningAddress&&miningAddress->isReadOnly()&&!miningAddress->toPlainText().isEmpty());
  pgn::ui::presentPublicAuditIdentity(button,address);check(miningAddress->toPlainText()==address);
  check(preservesExistingBinding(dir.path(), address));
+ check(walletBindsMiner(address));
  button->setProperty("pgn_public_mining_genesis",QString(64,'a'));
  QJsonObject access{{"schema","PGN_NORMAL_MINER_JOIN_STATUS_V1"},{"genesis",QString(64,'a')},{"signing_address",address},{"registered",false},{"audit_permission",false},{"normal_cycle_permission",false},{"own_report_membership_quorum",false}};
  QJsonObject observation{{"schema","PGN_NORMAL_MINER_ADMISSION_OBSERVATION_V1"},{"state","ready"},{"available",true},{"status",access}};

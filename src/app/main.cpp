@@ -1497,12 +1497,19 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     QSettings settings;pgn::ui::refusePublicNameAsTaken(settings,name);
     pgn::app::recordPublicNameStatus("public_name","name_taken",name);
    };
-   if(!profileSlot.isEmpty()){
+   {
     const auto identity=service->identity();
-    auto* binding=new pgn::app::ProfileActivityBinding(portableProfile,identity,displayRpc,
-        [displaySigner,identity](QString actor,QByteArray consent,auto done){
+    const pgn::app::ProfileActivityBinding::SignNative signNative=[displaySigner,identity](QString actor,QByteArray consent,auto done){
           displaySigner(identity,pgn::social::NameLinkSide::Native,actor,consent,std::move(done));
-        },service);
+        };
+    // Without a portable profile the wallet's Social key confirms: the miner is then ranked
+    // under this profile and its public name (Alex, 10 Dec: "je veux les pseudos").
+    auto* binding=!profileSlot.isEmpty()
+        ?new pgn::app::ProfileActivityBinding(portableProfile,identity,displayRpc,signNative,service)
+        :new pgn::app::ProfileActivityBinding(identity,displayRpc,signNative,
+            [displaySigner,identity](QByteArray consent,pgn::app::ProfileActivityBinding::Result done){
+              displaySigner(identity,pgn::social::NameLinkSide::Social,identity.subject,consent,std::move(done));
+            },service);
     binding->diagnostic=[](QString state,QString detail){pgn::app::recordPublicNameStatus("profile_binding",state,detail);};
     (*displayConnection)->linkActivity=[displayRpc,weak=QPointer<pgn::app::ProfileActivityBinding>(binding)](QString address){
      if(!weak||address.isEmpty()||address==weak->property("pgn_activity_lookup").toString())return;
