@@ -52,9 +52,10 @@ inline bool AppendAcceptedEarlyGoldAudits(const ChainstateManager& manager, cons
    // look a Gold up by its request never meet it. It shares the period's audit pot like any audited report.
    const auto& audited=receipt.receipt.terms.report;
    const bool batch_member=audited.proof.report_index!=0 || !audited.proof.report_path.empty();
-   const auto request=batch_member ? compact_gold_audit::EarlyReportAuditKey(ledger.audit_chain,
+   const auto& audit_chain=policy.policy->Chain();
+   const auto request=batch_member ? compact_gold_audit::EarlyReportAuditKey(audit_chain,
        uint256{compact_gold_audit::ReportOwnedLeaf(compact_gold_audit::ReportIdentity(
-           {ToHash(ledger.audit_chain),ToHash(audited.request)},audited.proof.count_root,audited.proof.scientific_root),
+           {ToHash(audit_chain),ToHash(audited.request)},audited.proof.count_root,audited.proof.scientific_root),
            audited.owner)}) : audited.request;
    if(!row || !NativeAuditReportQualified(ledger,*row) || !ledger.emplace(request,std::move(*row)).second)
       return false;

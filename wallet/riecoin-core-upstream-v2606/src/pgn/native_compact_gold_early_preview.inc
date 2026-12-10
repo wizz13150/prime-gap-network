@@ -141,6 +141,10 @@ RPCMethod pgnpreviewearlyaudit()
                     throw JSONRPCError(RPC_VERIFY_ERROR,batch_member
                         ? "The early audit anchor is not the beacon of this report's block"
                         : "The early audit anchor is not the beacon of this Gold claim");
+                if (batch_member && !TicketAuditAdmitted(view,*anchor->pprev,history.archive,chain,rules,
+                                                         lane->FirstOrdinaryRange(),*report))
+                    throw JSONRPCError(RPC_VERIFY_ERROR,
+                        "This ticket's range was not open when its block was mined, or its report was audited as a Gold");
             } else {
             const auto ledger=ReadRpcAuditLedger(manager,history,tip);
             if (!ledger) throw JSONRPCError(RPC_MISC_ERROR,"Native audit roles are unavailable");

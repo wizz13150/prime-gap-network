@@ -63,6 +63,7 @@ inline bool CheckEarlyGoldAuditFacts(const CCoinsView& view, const uint256& chai
         }
         if (receipt.report.IsNull() || !ranges.insert(receipt.range).second ||
             receipt.request.IsNull() || !requests.insert(receipt.request).second ||
+            (!receipt.leaf.IsNull() && view.GetPgnFact(EarlyReportAuditKey(chain, receipt.leaf))) ||
             view.GetPgnFact(EarlyGoldAuditRangeKey(chain, receipt.range)) ||
             view.GetPgnFact(EarlyGoldAuditRequestKey(chain, receipt.request))) return false;
     }

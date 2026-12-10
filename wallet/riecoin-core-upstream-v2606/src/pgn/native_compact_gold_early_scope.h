@@ -182,6 +182,31 @@ inline bool OpenEarlyAuditMatchesChain(const CCoinsView& view, const CBlockIndex
                                    uint32_t(parent.nHeight - anchor.nHeight));
 }
 
+// A ticket without a Gold (a place in its block's batch) is audited only when its range was open to its owner
+// when that block was mined: free before the block and within reach of the highest Gold at its parent, as
+// VerifyGoldClaim checks a Gold. A report already audited as a Gold is never audited again as a ticket (the
+// reverse is refused in CheckEarlyGoldAuditFacts). Audit of 3b04291, 10 Dec 2026.
+inline bool TicketAuditAdmitted(const CCoinsView& view, const CBlockIndex& claimed_at,
+    const NativeRequestHistoryArchive& history, const uint256& chain, const GoldChainRules& rules, uint64_t first,
+    const GoldClaim& report)
+{
+    const auto* source = history.BlockSource();
+    if (!claimed_at.pprev || !rules.self_reach || !source) return false;
+    const auto before = [&](const std::optional<FactClaim>& fact) {
+        if (!fact) return false;
+        const auto* index = source->m_blockman.LookupBlockIndex(fact->block);
+        return !index || index->nHeight < claimed_at.nHeight;
+    };
+    const bool closed = before(view.GetPgnFact(GoldPhysicalClaimKey(chain, report.range))) ||
+                        before(view.GetPgnFact(EarlyGoldAuditRangeKey(chain, report.range)));
+    const auto frontier = GoldSelfFrontierAt(view, chain, *claimed_at.pprev);
+    if (!frontier || !GoldRangeInReach(first, report.range, rules.self_reach, *frontier, closed)) return false;
+    const auto identity = ReportIdentity({ToHash(chain), ToHash(report.request)},
+                                         report.proof.count_root, report.proof.scientific_root);
+    const auto gold = view.GetPgnFact(EarlyGoldAuditRequestKey(chain, report.request));
+    return !gold || gold->work != uint256{identity};
+}
+
 inline bool EarlyAuditMatchesPlan(const CCoinsView& view, const CBlockIndex& parent,
     const CBlockIndex& anchor, const NativeRequestHistoryArchive& history,
     const ChainRangePolicy& policy, RequestHistoryArchiveBudget archive, ScriptWorkBudget signatures,
@@ -212,7 +237,10 @@ inline bool EarlyAuditMatchesPlan(const CCoinsView& view, const CBlockIndex& par
         !VerifyAssignedGoldClaim(report,*plan,active.Policy(),signatures) ||
         plan->RequestIdentity(report.range) != report.request) return false;
     if (self_reservation) {
-        return OpenGoldAudits(rules) &&
+        const bool ticket = report.proof.report_index != 0 || !report.proof.report_path.empty();
+        return OpenGoldAudits(rules) && anchor.pprev &&
+            (!ticket || TicketAuditAdmitted(view, *anchor.pprev, history, policy.Chain(), rules,
+                                            plan->FirstOrdinaryRange(), report)) &&
             OpenEarlyAuditMatchesChain(view, parent, anchor, history, policy, archive, signatures, receipt);
     }
     // Issuer chains audit each report alone: a receipt never names a place in a batch there.
