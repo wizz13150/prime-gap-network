@@ -474,5 +474,18 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
     need(QColor(palette.value(reportStages.value(request(n)).toString()))==tableColor,"live sample stage differs from the table");
   }
  }
+ // A ticket without a Gold (chains that audit every ticket, 093328ec on): its report and audit carry their own audit
+ // key in request_id and the ticket in ticket_request. Its row must show the audit, never "Status unavailable".
+ {auto keyed=page;auto keyedLeases=keyed.value("leases").toArray();auto r=keyed.value("reports").toArray();auto a=keyed.value("audits").toArray();
+  auto lease0=keyedLeases[0].toObject();lease0.insert("audited",false);lease0.remove("stage");keyedLeases[0]=lease0;keyed.insert("leases",keyedLeases);
+  const auto ticketRequest=lease0.value("request").toString();const QString auditKey(64,'9');
+  auto rep=r[0].toObject();rep.insert("request_id",auditKey);rep.insert("ticket_request",ticketRequest);rep.insert("gold",false);r[0]=rep;
+  const QJsonArray passedJobs{QJsonObject{{"slot",0},{"attempt",0},{"state","passed"}},QJsonObject{{"slot",1},{"attempt",0},{"state","passed"}}};
+  a[0]=QJsonObject{{"request_id",auditKey},{"ticket_request",ticketRequest},{"report_kind","ticket"},{"audited",true},{"jobs",passedJobs}};
+  keyed.insert("reports",r);keyed.insert("audits",a);
+  NetworkWorkView noGold([keyed](int,NetworkWorkView::Result done){done(keyed,{});},[](const QString&,NetworkWorkView::Result done){done({},"Complete page");});
+  noGold.resize(1280,800);noGold.show();app.processEvents();
+  auto* noGoldTable=noGold.findChild<QTableWidget*>("pgn-network-ticket-table");
+  need(noGoldTable&&noGoldTable->item(0,4)->text()=="Assigned audits passed","a ticket without a Gold, audited under its own audit key, shows its audits passed");}
  std::cout<<"PASS "<<checks<<" real NetworkWorkView checks;completepage100selections/0detailRPC,partialpageboundedprefetch/exactfallback,stable row+detail identities across advancing anchors,real audit delta,selection and transport recovery,distinct95bitbounds/sharedauditquantity,responsivecompactrows\n";return 0;
  }catch(const std::exception& e){std::cerr<<"FAIL after "<<checks<<": "<<e.what()<<'\n';return 1;}}
