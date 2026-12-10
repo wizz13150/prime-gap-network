@@ -428,7 +428,7 @@ private:
                             :audited?QStringLiteral("Waiting for block · both audits passed, the next Gold block settles it")
                             :lease.value("ticket_closed").toBool()?QStringLiteral("Closed · its miner never filed the final receipt; its block stays in the chain")
                             :lease.value("ticket_in_block").toBool()?QStringLiteral("In a block · its other Golds settle when their audits pass")
-                            :deadline>0?QDateTime::fromSecsSinceEpoch(deadline,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm")+" · its audits then return to the pool"
+                            :deadline>0?QDateTime::fromSecsSinceEpoch(deadline,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm")+" · not audited by then, it returns to the pool"
                             :QStringLiteral("Awaiting audits"));
                     }
                     field("Owner signing script",lease.value("miner_script").toString());

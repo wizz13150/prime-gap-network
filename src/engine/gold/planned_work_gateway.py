@@ -55,8 +55,8 @@ def _claim_audit_jobs(draw, claim_height, deadline, answers, now):
     authors, never the miner: one blue dot per distinct author. Only a solo chain lets one author fill both."""
     solo, owner = draw.get("solo") is True, draw.get("owner")
     authors = [actor for actor, count in answers if count > 0 and (solo or actor != owner)]
-    if solo:
-        authors = [actor for actor, count in answers if count > 0 for _ in range(min(count, 2))]
+    if solo and len(authors) == 1:
+        authors = authors * 2  # solo: a lone author's answer covers both audits
     jobs = [{"slot": slot, "actor": actor, "state": "committed", "expired": False, "attempt": 0,
              "issued": claim_height + 1} for slot, actor in enumerate(authors[:2])]
     given = {job["actor"] for job in jobs}
