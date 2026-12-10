@@ -68,6 +68,7 @@ private:
     struct Block {
         double timeMs{}, value{}; // value is NaN when the block has no difficulty
         qint64 height{}, meritQ16{-1}, blockTime{-1};
+        double medianMs{-1.}; // the chain's median time past at this block: a sample ending here carries it
     };
     struct Axis { double low{}, high{1.}, step{1.}; };
     struct Layout {

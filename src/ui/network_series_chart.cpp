@@ -150,7 +150,8 @@ void NetworkSeriesChart::setBlockDifficulty(std::shared_ptr<const pgn::wallet::D
             }
             // Median time past never decreases; a raw header time may, so it is held.
             previous = std::max(previous, double(seconds) * 1000.);
-            blocks_.push_back({previous, point.present() ? point.value : Absent, qint64(height), point.meritQ16, point.time});
+            blocks_.push_back({previous, point.present() ? point.value : Absent, qint64(height), point.meritQ16, point.time,
+                               point.medianTime >= 0 ? double(point.medianTime) * 1000. : -1.});
         }
     }
     retime();
@@ -179,8 +180,12 @@ void NetworkSeriesChart::retime()
 {
     for (auto& sample : samples_) {
         sample.timeMs = sample.chainTimeMs;
-        if (sample.height >= 1 && std::size_t(sample.height) <= blocks_.size() && blocks_[std::size_t(sample.height) - 1].height == sample.height)
-            sample.timeMs = blocks_[std::size_t(sample.height) - 1].timeMs;
+        // Only the very block the sample ended on: same height and the same median time past (another branch or
+        // a stale archive keeps the Core's time).
+        if (sample.height < 1 || std::size_t(sample.height) > blocks_.size()) continue;
+        const auto& block = blocks_[std::size_t(sample.height) - 1];
+        if (block.height == sample.height && block.medianMs >= 0. && std::abs(block.medianMs - sample.chainTimeMs) < 1.)
+            sample.timeMs = block.timeMs;
     }
     for (std::size_t i = 1; i < samples_.size(); ++i) samples_[i].timeMs = std::max(samples_[i].timeMs, samples_[i - 1].timeMs + 1.);
 }

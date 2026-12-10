@@ -3,6 +3,10 @@
 #include "ui/panel_style.h"
 #include "ui/render/horizon_workspace_style.h"
 #include <QLabel>
+#include <QTimeZone>
+#include <QLocale>
+#include "ui/network_series_chart.h"
+#include "wallet/difficulty_history.h"
 #include <QFontInfo>
 #include <memory>
 #include <QApplication>
@@ -20,8 +24,37 @@
 #include <stdexcept>
 using namespace pgn::ui;
 static void require(bool okay,const char* message){if(!okay)throw std::runtime_error(message);}
+// Alex, 10 Dec 2026: the axis said 17:46 where the bubble said 18:46. A sample ending on a block is placed at that
+// block's own time (its median time past is about an hour behind on a 10-minute chain); the caption follows, in this
+// computer's time or in UTC.
+static void blockTimes(){
+    using namespace pgn::ui;
+    const qint64 t0=1793550000;
+    QJsonArray points;
+    for(int i=0;i<3;++i)points.append(QJsonObject{{"time",t0+i*600},{"height",i+1},{"hash",QString(64,char('a'+i))},
+        {"gold_count",i+1},{"merit_target_q16",28*65536},{"window_seconds",600},{"reported_positions","1000"},{"audited_positions","0"}});
+    QJsonObject snapshot{{"schema","PGN_NETWORK_METRICS_V1"},{"height",3},{"bestblockhash",QString(64,'c')},{"points",points},
+        {"median_time_past",t0+1200},{"window_seconds",600},{"span_seconds",86400}};
+    NetworkSeriesChart chart;chart.resize(900,300);
+    chart.setSnapshot(snapshot);
+    require(std::abs(chart.tipTimeMs()-double(t0+1200)*1000.)<1.,"Without blocks a sample keeps the Core's time");
+    auto series=std::make_shared<pgn::wallet::DifficultySeries>();
+    series->genesis=QString(64,'a');series->tipHash=QString(64,'c');series->complete=true;series->points.resize(4);
+    for(int h=1;h<=3;++h){auto& point=series->points[std::size_t(h)];point.medianTime=t0+(h-1)*600;point.time=point.medianTime+3600;
+        point.meritQ16=28*65536;point.value=28.;}
+    chart.setBlockDifficulty(series);
+    require(std::abs(chart.tipTimeMs()-double(t0+1200+3600)*1000.)<1.,"A sample is not placed at its block's own time");
+    const auto end=QDateTime::fromSecsSinceEpoch(t0+1200+3600,QTimeZone::UTC);
+    const auto now=end.addSecs(60);
+    const auto utc=networkMetricsCaption(snapshot,{},now,true,chart.tipTimeMs());
+    const auto local=networkMetricsCaption(snapshot,{},now,false,chart.tipTimeMs());
+    require(utc.contains(QLocale::c().toString(end,"d MMM HH:mm")+" UTC")&&!utc.contains("Historical"),"The UTC caption does not name the block's time");
+    require(local.contains(QLocale::c().toString(end.toLocalTime(),"d MMM HH:mm"))&&!local.contains("UTC"),"The local caption does not use this computer's time");
+    chart.setUtc(true);require(chart.utc(),"The chart does not keep the UTC choice");
+}
 int main(int argc,char** argv){
     QApplication app(argc,argv);app.setStyleSheet(dataPanelStyle()+HorizonWorkspaceControlStyle());std::deque<std::pair<int,std::function<void(QJsonObject,QString)>>> pending;
+    blockTimes();
     NetworkMetricsHub hub([&](int span,auto callback){pending.push_back({span,std::move(callback)});});
     auto* home=createNetworkMetricsView(&hub);auto* history=createNetworkMetricsView(&hub);
     home->resize(700,260);history->resize(1100,600);home->show();history->show();app.processEvents();
@@ -224,7 +257,8 @@ int main(int argc,char** argv){
     require(pending.size()==1&&pending.front().first==86400,"Wallet period did not dispatch the shared request");
     week->click();
     answer(noisySnapshot);
-    require(pending.size()==1&&pending.front().first==604800,"Superseded Wallet period response was not discarded");
+    // The fixture chain starts at block 1 and is younger than a day: 7 d asks the day that holds all of it (Alex, 10 Dec 2026).
+    require(pending.size()==1&&pending.front().first==86400&&week->isChecked(),"Superseded Wallet period response was not discarded");
     require(home->property("pgn_network_metrics_snapshot").toJsonObject()==noisySnapshot,"Stale period replaced Wallet frame");
     answer(noisySnapshot);
     homeDay->click();
@@ -275,7 +309,7 @@ int main(int argc,char** argv){
     hub.refresh();answer({},"Injected connection loss");require(home->property("pgn_network_metrics_snapshot").toJsonObject()==snapshot,"Read failure erased the last verified frame");
     auto* day=history->findChild<QPushButton*>("pgn-network-metrics-span-86400");
     auto* historyWeek=history->findChild<QPushButton*>("pgn-network-metrics-span-604800");historyWeek->click();
-    require(pending.size()==1&&pending.front().first==604800,"History button did not select its bounded request");
+    require(pending.size()==1&&pending.front().first==86400&&historyWeek->isChecked(),"History button did not select its bounded request");
     day->click();answer(snapshot);
     require(pending.size()==1&&pending.front().first==86400,"Stale history response was not replaced");answer(snapshot);
     require(day->isChecked()&&!historyWeek->isChecked(),"Span selection is ambiguous");
@@ -351,7 +385,8 @@ int main(int argc,char** argv){
         series->points.resize(9001);
         for(int height=0;height<=9000;++height){
             auto& point=series->points[std::size_t(height)];
-            point.medianTime=origin+qint64(height)*28;point.time=point.medianTime+90;
+            // The header time places the block (Beta 88); the median time past lags behind it, as on a real chain.
+            point.time=origin+qint64(height)*28;point.medianTime=point.time-90;
             if(height==missing)continue;
             point.meritQ16=height==spike?31*65536+12345:28*65536+(height/300)*97;
             point.value=double(point.meritQ16)/65536.;
