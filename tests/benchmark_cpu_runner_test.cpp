@@ -242,11 +242,16 @@ int main(int argc, char** argv)
     }
 
     // 9. A probe left by an earlier run is dropped first, then the bench runs; the same runner runs twice.
+    // The fixed clock keeps the passes equal: on the real clock a pass lasts microseconds here, the rates
+    // diverge and the runner rightly adds passes, which is case 7's subject, not this one's.
     {
+        qint64 clock = 0;
         auto fake = std::make_unique<FakeController>();
         auto* f = fake.get();
+        f->clock = &clock;
         f->leftover = QString(64, QChar('f'));
         BenchmarkCpuRunner runner(std::move(fake));
+        runner.nowNs = [&] { return clock; };
         auto o = run(runner, plan(3));
         REQUIRE(o && o->error.isEmpty() && o->recovered && o->passes.size() == 3);
         REQUIRE(f->actions.indexOf("discard") > 0 && f->actions.indexOf("discard") < f->actions.indexOf("probe"));
