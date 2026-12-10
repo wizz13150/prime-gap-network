@@ -16,13 +16,16 @@ inline TicketFlowEvidence ticketFlowEvidence(const QString& request,const QStrin
  const auto reports=state.value("reports").toArray();
  if(reports.size()!=1)return {};
  const auto report=reports.first().toObject();
- if(report.value("request_id").toString()!=request||!valid(report.value("block").toString())||
+ // A ticket without a Gold is audited under its own audit key (request_id) and names its request in ticket_request.
+ const auto ours=[&](const QJsonObject& row){return row.value("request_id").toString()==request||
+     (row.contains("ticket_request")&&row.value("ticket_request").toString()==request);};
+ if(!ours(report)||!valid(report.value("block").toString())||
     !valid(report.value("report_root").toString()))return {};
  if(report.contains("ticket")&&report.value("ticket").toString()!=ticket)return {};
  TicketFlowEvidence result{true,false,report.value("block").toString()};
  const auto audits=state.value("audits").toArray();
  if(audits.size()==1){const auto verdict=audits.first().toObject();
-  result.audited=verdict.value("request_id").toString()==request&&verdict.value("audited").isBool()&&
+  result.audited=ours(verdict)&&verdict.value("audited").isBool()&&
       verdict.value("audited").toBool()&&valid(verdict.value("details_root").toString());
  }
  return result;

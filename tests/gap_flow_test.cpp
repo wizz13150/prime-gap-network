@@ -271,6 +271,14 @@ int main(int argc,char** argv){
   if(!reports.isEmpty())reports[0]=report;audits[0]=audit;state.insert("reports",reports);state.insert("audits",audits);
   require(!ticketFlowEvidence(request,reportFrame.value("ticket_id").toString(),state,{}).audited,"Incomplete or inconsistent evidence enabled audit halo");
  }
+ // A ticket without a Gold (093328ec on): report and verdict carry its audit key in request_id, its request in ticket_request.
+ {auto state=auditedState(request);auto reports=state.value("reports").toArray();auto report=reports[0].toObject();
+  report.insert("request_id",QString(64,'8'));report.insert("ticket_request",request);reports[0]=report;state.insert("reports",reports);
+  state.insert("audits",QJsonArray{QJsonObject{{"request_id",QString(64,'8')},{"ticket_request",request},{"audited",true},{"details_root",QString(64,'9')}}});
+  const auto flow=ticketFlowEvidence(request,reportFrame.value("ticket_id").toString(),state,{});
+  require(flow.included&&flow.audited,"A ticket without a Gold, audited under its audit key, was not shown included and audited");
+  report.insert("ticket_request",QString(64,'7'));reports[0]=report;state.insert("reports",reports);
+  require(!ticketFlowEvidence(request,reportFrame.value("ticket_id").toString(),state,{}).included,"Another ticket's report was taken for this one");}
  rail->bindTicketLookup([&](const QString&,auto done){auto state=auditedState(QString(64,'f'));state.insert("reports",reportState(request).value("reports"));done(state,{});});waitReply();
  require(!rail->property("pgn_ticket_landing_audited").toBool(),"Another request's audit verdict enabled the halo");
  rail->bindTicketLookup([&](const QString&,auto done){auto state=auditedState(request);auto audits=state.value("audits").toArray();auto row=audits[0].toObject();row.insert("audited",1);audits[0]=row;state.insert("audits",audits);done(state,{});});waitReply();
