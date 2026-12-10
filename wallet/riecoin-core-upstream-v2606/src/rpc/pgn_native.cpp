@@ -1526,11 +1526,11 @@ RPCMethod getpgnworkview(){
    const auto& domain=policy.policy->Definition();
    const auto settledHeight=[](const NativeReportAudit& row){return std::max(row.jobs[0]->passed_height,row.jobs[1]->passed_height);};
    std::vector<const NativeReportAudit*> rows;
-   std::set<const NativeReportAudit*> tickets;
+   std::map<const NativeReportAudit*,uint256> tickets;  // a ticket without a Gold, audited: its ledger key
    for(const auto& [id,row]:*ledger){
     if((!exact||id.GetHex()==request.params[3].get_str())&&row.jobs[0]&&row.jobs[1]&&NativeAuditReportQualified(*ledger,row)){
      rows.push_back(&row);
-     if(id!=row.report.commitment.request)tickets.insert(&row);  // a ticket without a Gold, audited
+     if(id!=row.report.commitment.request)tickets.emplace(&row,id);
     }
    }
    std::sort(rows.begin(),rows.end(),[&](const auto* left,const auto* right){
@@ -1553,7 +1553,12 @@ RPCMethod getpgnworkview(){
     lease.pushKV("state","audits_passed");lease.pushKV("settlement_height",height);
     lease.pushKV("report_root",commitment.root.GetHex());lease.pushKV("miner_script",HexStr(row.owner));
     leases.push_back(std::move(lease));
-    UniValue report{UniValue::VOBJ};report.pushKV("request_id",commitment.request.GetHex());
+    // A ticket row is read under its ledger key (getpgnauditstate), with its own request beside it.
+    const auto ticket_key=tickets.find(&row);
+    const auto row_id=ticket_key==tickets.end()?commitment.request:ticket_key->second;
+    UniValue report{UniValue::VOBJ};report.pushKV("request_id",row_id.GetHex());
+    report.pushKV("gold",ticket_key==tickets.end());
+    if(ticket_key!=tickets.end())report.pushKV("ticket_request",commitment.request.GetHex());
     report.pushKV("ticket",HexStr(commitment.ticket));report.pushKV("report_root",commitment.root.GetHex());
     report.pushKV("block",block->GetBlockHash().GetHex());report.pushKV("height",height);
     if (row.compact_gold_proof) {
@@ -1571,7 +1576,7 @@ RPCMethod getpgnworkview(){
     }
     report.pushKV("miner_script",HexStr(row.owner));report.pushKV("state","audits_passed");
     report.pushKV("scientific_accepted",true);reports.push_back(std::move(report));
-    ids.push_back(commitment.request.GetHex());
+    ids.push_back(row_id.GetHex());
    }
    state.pushKV("lease_offset",offset);state.pushKV("active_lease_count",uint64_t(rows.size()));
    state.pushKV("leases",std::move(leases));
