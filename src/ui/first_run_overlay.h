@@ -1005,8 +1005,8 @@ private:
         content->addLayout(columns, 1);
 
         connect(name_, &QLineEdit::textChanged, this, [this] { present(); });
-        connect(publish_, &QCheckBox::toggled, this, [this] { present(); });
-        connect(publish_, &QCheckBox::clicked, this, [this] { publishTouched_ = true; });
+        // Horizon ticks or unticks the box only under a QSignalBlocker: a toggled signal is always the user's own.
+        connect(publish_, &QCheckBox::toggled, this, [this] { publishTouched_ = true; present(); });
         return page;
     }
 

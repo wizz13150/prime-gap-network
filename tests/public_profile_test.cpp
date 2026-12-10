@@ -128,7 +128,8 @@ int main(int argc,char** argv){QApplication app(argc,argv);QCoreApplication::set
  // "PGN" is never published at startup.
  {QSettings stored;stored.remove("public/confirmedProfileName");}field->setText("PGN");
  {auto* again=pgn::ui::createPublicProfileButton(nullptr);check(confirmed().isEmpty());delete again;}
- field->setText("Wizz_31");
+ // The rest of this test checks a name kept on this device: unticked on purpose, so not published at startup.
+ field->setText("Wizz_31");QSettings().setValue("public/publishDeclined",true);
  delete button;
  button=pgn::ui::createPublicProfileButton(nullptr);field=button->findChild<QLineEdit*>("pgn-public-profile-name");check(field->text()=="Wizz_31");field->setText(QString(200,'A'));check(field->text().size()==48);check(QSettings().value("public/profileName").toString().size()==48);
  field->setText("Valid-name");const auto valid=QSettings().value("public/profileName");field->setText("bad<script>");check(!button->property("pgn_public_profile_saved").toBool());check(QSettings().value("public/profileName")==valid);
