@@ -68,13 +68,15 @@ _output = threading.Lock()
 def work_identity(work_wallet, client, profile, announce):
     """The protected key this worker signs with.
 
-    A Light Miner alone on an issuer-free chain signs its own reservations: without a key it cannot ask
-    for a single ticket. On its first start the key is created here, by the same local provider and in
-    the same protected vault as the Wallet tab, and its address is shown with a reminder to back it up.
-    An existing key is never replaced, and a worker bound to a profile never creates one.
+    On an issuer-free chain a Light Miner signs its own reservations: without a key it cannot ask for a
+    single ticket. On its first start the key is created here, by the same local provider and in the same
+    protected vault as the Wallet tab, and its address is shown with a reminder to back it up. This holds
+    beside a full node too (Robert and WIZZ, 11 Dec 2026: on the new chain their miners stopped at once with
+    "Set up the protected wallet", and no work of theirs left the node). An existing key is never replaced,
+    and a worker bound to a profile never creates one.
     """
     identity = work_wallet.identity()
-    if identity or profile or not client.door_dialogue:
+    if identity or profile or not client.signs_own_reservations:
         return identity
     identity = work_wallet.identity(create=True)
     announce(f"A protected wallet was created for this Light Miner · {identity['address']} · "

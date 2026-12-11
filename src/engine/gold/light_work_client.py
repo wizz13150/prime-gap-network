@@ -484,6 +484,12 @@ class LightWorkClient:
         signs its own reservations and deposits them at a full node that serves Light Miners (a door)."""
         return self._owned_work is None and rules_for(self.genesis).self_reservation
 
+    @property
+    def signs_own_reservations(self):
+        """True on an issuer-free chain: whatever node it uses, a Light Miner signs its own reservations with
+        its protected work key."""
+        return rules_for(self.genesis).self_reservation
+
     def other_door_clients(self):
         """One client per other configured full node, each bound to that node alone (see
         LightTicketCycle.publish_compact: a Gold is confirmed at, or published through, every door)."""

@@ -34,8 +34,8 @@ class Wallet:
         return dict(IDENTITY)
 
 
-def client(door_dialogue):
-    return mock.Mock(door_dialogue=door_dialogue)
+def client(signs_own_reservations):
+    return mock.Mock(signs_own_reservations=signs_own_reservations)
 
 
 class FirstStart(unittest.TestCase):
@@ -58,11 +58,18 @@ class FirstStart(unittest.TestCase):
         self.assertEqual(work_identity(wallet, client(True), None, self.said.append), IDENTITY)
         self.assertEqual((wallet.created, self.said), (0, []))
 
+    def test_beside_a_full_node_too(self):
+        # Robert and WIZZ, 11 Dec 2026: a miner beside its own full node signs its reservations too.
+        wallet = Wallet(False)
+        self.assertEqual(work_identity(wallet, mock.Mock(signs_own_reservations=True, door_dialogue=False),
+                                       None, self.said.append), IDENTITY)
+        self.assertEqual(wallet.created, 1)
+
     def test_no_key_is_created_elsewhere(self):
-        for door_dialogue, profile in ((False, None), (True, "profile"), (False, "profile")):
-            with self.subTest(door_dialogue=door_dialogue, profile=profile):
+        for signs, profile in ((False, None), (True, "profile"), (False, "profile")):
+            with self.subTest(signs_own_reservations=signs, profile=profile):
                 wallet = Wallet(False)
-                self.assertEqual(work_identity(wallet, client(door_dialogue), profile, self.said.append), {})
+                self.assertEqual(work_identity(wallet, client(signs), profile, self.said.append), {})
                 self.assertEqual((wallet.created, self.said), (0, []))
 
 
