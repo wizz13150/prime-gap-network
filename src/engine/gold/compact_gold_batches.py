@@ -681,7 +681,11 @@ class CompactGoldBatches:
                 inclusion["settlement"] = settlement
             break
         canonical = None
-        if inclusion is None:
+        if inclusion is None or ("seed" in inclusion and g.gold_followups_at(head)):
+            # Pillar (11 Dec 2026): one Gold, one block, one payment. A ticket's second Gold waits for Core to
+            # confirm its audited report (settled_compact_report). That was read only when this node did not
+            # hold the batch, so a node that published its own first Gold never saw it confirmed and its
+            # follow-ups waited for ever (chain 093328ec). Core's own answer is read here too.
             canonical = self._confirmed_report(head["head_hash"], request)
         recoverable = g.gold_audit_anchor_recovery_at(head)
         if inclusion is None and canonical is None and retained is not None and recoverable:

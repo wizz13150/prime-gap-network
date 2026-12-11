@@ -125,7 +125,13 @@ bool NativeGoldFollowupsActive(const uint256& chain,const CBlockIndex& parent,co
     if(compact_gold_audit::IsGoldTestnetDecember5Genesis(chain))return parent.nHeight>=0;
     static const auto scheduled_chain=*uint256::FromHex("2a3185e952adac47d6b3859f89ebf5972bfa12ff62a5944f1d61659e2ae1d62b");
     constexpr int64_t activation_median_time=1796241600;
-    return chain==scheduled_chain&&parent.GetMedianTimePast()>=activation_median_time;
+    if(chain==scheduled_chain)return parent.GetMedianTimePast()>=activation_median_time;
+    // Gold Testnet 093328ec (11 Dec 2026, pillar "one Gold, one block, one payment"): the second and later Golds of
+    // a ticket were never paid because no follow-up rule was listed for this genesis. Scheduled on the median time
+    // past so that every node updated before it agrees; a reset must list its own genesis here.
+    static const auto report_audit_chain=*uint256::FromHex("093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5");
+    constexpr int64_t report_audit_activation_median_time=1797076800; // 2026-12-12 12:00 UTC
+    return chain==report_audit_chain&&parent.GetMedianTimePast()>=report_audit_activation_median_time;
 }
 
 std::optional<NativeCandidateReservation> ReadAuditedGoldFollowup(const CCoinsView& view,
