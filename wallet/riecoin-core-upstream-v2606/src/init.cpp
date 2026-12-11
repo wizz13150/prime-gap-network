@@ -1979,6 +1979,25 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         std::tie(status, error) = InitAndLoadChainstate(
             node, false, true, kernel_cache_sizes, args);
     }
+    if (status == ChainstateLoadStatus::SUCCESS && !ShutdownRequested(node) &&
+        chainparams.GenesisBlock().GetHash() ==
+            *uint256::FromHex("093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5")) {
+        // Gold Testnet 093328ec (11 Dec 2026): Core 1.0.22 accepts the blocks of a ticket's second and later
+        // Golds. An older Core that received one marked it invalid; those marks are lifted here once, so the
+        // block is verified again with these rules (a block still invalid is marked again).
+        LOCK(cs_main);
+        auto& chainman = *Assert(node.chainman);
+        auto& active = chainman.ActiveChainstate();
+        bool failed = false;
+        for (const auto& [hash, index] : chainman.m_blockman.m_block_index) {
+            if (index.nStatus & BLOCK_FAILED_VALID) { failed = true; break; }
+        }
+        if (failed && active.m_chain.Genesis()) {
+            active.ResetBlockFailureFlags(active.m_chain.Genesis());
+            chainman.m_blockman.WriteBlockIndexDB();
+            LogInfo("Blocks an older PGN Core refused are verified again with the Gold follow-up rules");
+        }
+    }
     const bool coins_only{status == ChainstateLoadStatus::CORRUPT_COINS_DB};
     const bool block_index{status == ChainstateLoadStatus::CORRUPT_BLOCK_INDEX};
     const bool can_retry{status == ChainstateLoadStatus::FAILURE || block_index ||
