@@ -558,6 +558,7 @@ class LightWorkClient:
         http_status = None
         started = perf_counter()
         cut = False
+        waiting = False
 
         def annotate(error):
             error.at(endpoint, route, http_status)
@@ -610,6 +611,10 @@ class LightWorkClient:
                         result.retired_work_route = dict(scope, issuer=issuer)
                         raise result
                 if reply.status in (429, 502, 503, 504):
+                    if reply.status == 503 and route == "/v1/planned-report":
+                        # RF (11 Dec 2026): "not admitted at this head yet" is retried like any 503, never counted refused.
+                        waiting = _planned_work_error_fields(reply) == {
+                            "schema": "PGN_LIGHT_ERROR_V1", "error": "report_not_admitted_yet"}
                     raise _RetryableWorkResponse(f"Work service returned HTTP {reply.status}", http_status=reply.status)
                 if reply.status == 400 and route == "/v1/planned-work":
                     code = _planned_work_bad_request_code(reply)
@@ -678,7 +683,8 @@ class LightWorkClient:
             raise
         finally:
             connection.close()
-            self._report_exchange(host, port, perf_counter() - started, http_status, cut, route)
+            self._report_exchange(host, port, perf_counter() - started, http_status, cut, route,
+                                  waiting=waiting)
         if (not isinstance(response, dict) or response.get("schema") != schema
                 or response.get("genesis") != self.genesis
                 or not SHA256_HEX.fullmatch(str(response.get("head_hash", "")))
@@ -693,14 +699,14 @@ class LightWorkClient:
                 self._public_tls = public_authority_context()
             return self._public_tls
 
-    def _report_exchange(self, host, port, seconds, http_status, cut, route=None):
+    def _report_exchange(self, host, port, seconds, http_status, cut, route=None, *, waiting=False):
         """Time one exchange where the miner waited for it.
 
         Without an HTTP answer, cut off, or answered "busy, try later", it counts as refused.
         """
         if self._observe_exchange is None:
             return
-        refused = cut or http_status is None or http_status in (429, 502, 503, 504)
+        refused = not waiting and (cut or http_status is None or http_status in (429, 502, 503, 504))
         try:
             self._observe_exchange(host, port, max(0.0, seconds), refused, route=route)
         except Exception:  # A measure never stops an exchange.
