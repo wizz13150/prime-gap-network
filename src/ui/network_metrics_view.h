@@ -47,6 +47,7 @@ private:
     qint64 tipHeight_{-1};
     quint64 branchGeneration_{};
     int span_{604800},finestSpan_{86400};bool busy_{},pending_{};
+    qint64 chainSeconds_{-1};
     std::shared_ptr<const pgn::wallet::DifficultySeries> blockDifficulty_;
     QFutureWatcher<pgn::wallet::DifficultySeries>* archiveReader_{};
     std::optional<std::pair<QString,pgn::wallet::DifficultySummary>> archivePending_;

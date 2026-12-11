@@ -1,3 +1,4 @@
+#include "ui/render/time_zone_switch.h"
 #include "ui/network_metrics_view.h"
 #include "ui/network_metrics_caption.h"
 #include "ui/rational_formats.h"
@@ -71,12 +72,23 @@ void NetworkMetricsHub::refresh(){
     if(busy_){pending_=true;return;}
     lastDispatch_.start();busy_=true;const auto span=span_;const auto generation=branchGeneration_;
     const QPointer<NetworkMetricsHub> guard(this);
-    reader_(span,[guard,span,generation](QJsonObject snapshot,QString error){
+    // Alex, 10 Dec 2026: a chain younger than a day looks the same in 24 h, 7 d and All. Ask the shortest period
+    // that still holds the whole chain, so the three show the same points, scales and averages.
+    int asked=span;
+    if(chainSeconds_>=0)for(const int shorter:{finestSpan_,86400,604800})if(shorter<asked&&shorter>chainSeconds_+60){asked=shorter;break;}
+    reader_(asked,[guard,span,generation](QJsonObject snapshot,QString error){
         if(!guard)return;guard->busy_=false;
         if(span!=guard->span_||generation!=guard->branchGeneration_){
             guard->pending_=false;guard->refresh();return;
         }
-        if(error.isEmpty())guard->snapshot_=std::move(snapshot);
+        if(error.isEmpty()){
+            // A snapshot that starts at block 1 holds the whole chain: its age is known.
+            const auto points=snapshot.value("points").toArray();
+            if(!points.isEmpty()&&points.first().toObject().value("height").toInteger(-1)<=1)
+                guard->chainSeconds_=snapshot.value("median_time_past").toInteger()-points.first().toObject().value("time").toInteger();
+            else guard->chainSeconds_=-1;
+            guard->snapshot_=std::move(snapshot);
+        }
         const bool changed=guard->error_!=error;guard->error_=error;
         if(changed)guard->setProperty("pgn_network_metrics_error",error);
         guard->notifySubscribers();
@@ -177,9 +189,18 @@ public:
 
         auto* smooth=new ChartChip("Average");
         smooth->setObjectName("pgn-wallet-network-chart-smooth");
-        smooth->setToolTip("Add a dashed average over the measured points. The points themselves never change.");
+        // On by default (Alex, 10 Dec 2026: "j'aime beaucoup la moyenne… mets-la par défaut").
+        smooth->setToolTip("Dashed line: the average hashrate (network search rate), over the span written above the chart. "
+                           "The measured points never change. The difficulty does not follow this line: it rises when Golds are "
+                           "found faster than one every 10 minutes and falls back, never below its floor, when they are slower.");
         connect(smooth,&QPushButton::toggled,chart_,[this](bool on){chart_->setSmoothed(on);});
+        smooth->setChecked(true);chart_->setSmoothed(true);
         row->addWidget(smooth);
+
+        utcSwitch_=new TimeZoneSwitch(this);
+        chart_->setUtc(utcSwitch_->isChecked());
+        connect(utcSwitch_,&QCheckBox::toggled,this,[this](bool utc){chart_->setUtc(utc);receive(snapshot_,error_,true);});
+        row->addWidget(utcSwitch_);
 
         auto* reset=new ChartChip("Reset zoom",false);
         reset->setObjectName("pgn-wallet-network-chart-reset");
@@ -216,8 +237,8 @@ private:
         for(const auto& [seconds,button]:buttons_)button->setChecked(!wholeChain_&&seconds==hub_->span());
         whole_->setChecked(wholeChain_);
     }
-    void receive(const QJsonObject& value,const QString& error){
-        const bool changed=snapshot_!=value||error_!=error;
+    void receive(const QJsonObject& value,const QString& error,bool force=false){
+        const bool changed=force||snapshot_!=value||error_!=error;
         if(snapshot_.value("points")!=value.value("points")
            ||snapshot_.value("span_seconds")!=value.value("span_seconds")
            ||snapshot_.value("window_seconds")!=value.value("window_seconds"))
@@ -225,7 +246,7 @@ private:
         chart_->setBlockDifficulty(hub_->blockDifficulty());
         snapshot_=value;error_=error;
         syncPeriods();
-        auto caption=networkMetricsCaption(value,error);
+        auto caption=networkMetricsCaption(value,error,QDateTime::currentDateTimeUtc(),chart_->utc(),chart_->tipTimeMs());
         const auto recent=value.value("gateway_recent_search").toObject();
         const auto coverage=recent.value("coverage_seconds");
         if(error.isEmpty()&&recent.value("scope")=="gateway_signed_search_reports"
@@ -254,6 +275,7 @@ private:
     QString error_;
     std::vector<std::pair<int,QPushButton*>> buttons_;
     bool wholeChain_{};
+    TimeZoneSwitch* utcSwitch_{};
 };
 }
 QWidget* createNetworkMetricsView(NetworkMetricsHub* hub){return new NetworkMetricsView(hub);}

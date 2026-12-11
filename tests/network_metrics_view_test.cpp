@@ -3,6 +3,10 @@
 #include "ui/panel_style.h"
 #include "ui/render/horizon_workspace_style.h"
 #include <QLabel>
+#include <QTimeZone>
+#include <QLocale>
+#include "ui/network_series_chart.h"
+#include "wallet/difficulty_history.h"
 #include <QFontInfo>
 #include <memory>
 #include <QApplication>
@@ -20,8 +24,56 @@
 #include <stdexcept>
 using namespace pgn::ui;
 static void require(bool okay,const char* message){if(!okay)throw std::runtime_error(message);}
+// Alex, 10 Dec 2026: the axis said 17:46 where the bubble said 18:46. A sample ending on a block is placed at that
+// block's own time (its median time past is about an hour behind on a 10-minute chain); the caption follows, in this
+// computer's time or in UTC.
+static void blockTimes(){
+    using namespace pgn::ui;
+    const qint64 t0=1793550000;
+    QJsonArray points;
+    for(int i=0;i<3;++i)points.append(QJsonObject{{"time",t0+i*600},{"height",i+1},{"hash",QString(64,char('a'+i))},
+        {"gold_count",i+1},{"merit_target_q16",28*65536},{"window_seconds",600},{"reported_positions","1000"},{"audited_positions","0"}});
+    QJsonObject snapshot{{"schema","PGN_NETWORK_METRICS_V1"},{"height",3},{"bestblockhash",QString(64,'c')},{"points",points},
+        {"median_time_past",t0+1200},{"window_seconds",600},{"span_seconds",86400}};
+    NetworkSeriesChart chart;chart.resize(900,300);
+    chart.setSnapshot(snapshot);
+    require(std::abs(chart.tipTimeMs()-double(t0+1200)*1000.)<1.,"Without blocks a sample keeps the Core's time");
+    auto series=std::make_shared<pgn::wallet::DifficultySeries>();
+    series->genesis=QString(64,'a');series->tipHash=QString(64,'c');series->complete=true;series->points.resize(4);
+    for(int h=1;h<=3;++h){auto& point=series->points[std::size_t(h)];point.medianTime=t0+(h-1)*600;point.time=point.medianTime+3600;
+        point.meritQ16=28*65536;point.value=28.;}
+    chart.setBlockDifficulty(series);
+    require(std::abs(chart.tipTimeMs()-double(t0+1200+3600)*1000.)<1.,"A sample is not placed at its block's own time");
+    const auto end=QDateTime::fromSecsSinceEpoch(t0+1200+3600,QTimeZone::utc());
+    const auto now=end.addSecs(60);
+    const auto utc=networkMetricsCaption(snapshot,{},now,true,chart.tipTimeMs());
+    const auto local=networkMetricsCaption(snapshot,{},now,false,chart.tipTimeMs());
+    require(utc.contains(QLocale::c().toString(end,"d MMM HH:mm")+" UTC")&&!utc.contains("Historical"),"The UTC caption does not name the block's time");
+    require(local.contains(QLocale::c().toString(end.toLocalTime(),"d MMM HH:mm"))&&!local.contains("UTC"),"The local caption does not use this computer's time");
+    chart.setUtc(true);require(chart.utc(),"The chart does not keep the UTC choice");
+}
+// Alex, 10 Dec 2026: while the chain is younger than a day, 24 h, 7 d and All draw the same points and scales.
+static void youngChain(){
+    using namespace pgn::ui;
+    std::deque<std::pair<int,std::function<void(QJsonObject,QString)>>> reads;
+    NetworkMetricsHub hub([&](int span,auto callback){reads.push_back({span,std::move(callback)});});
+    const qint64 t0=1793550000;
+    QJsonArray points;for(int i=0;i<3;++i)points.append(QJsonObject{{"time",t0+i*600},{"height",i+1}});
+    const QJsonObject young{{"height",3},{"points",points},{"median_time_past",t0+1200}};
+    hub.refresh();require(reads.size()==1&&reads.front().first==604800,"The first read does not ask the chosen period");
+    auto answer=[&](const QJsonObject& s){auto r=std::move(reads.front());reads.pop_front();r.second(s,{});};
+    answer(young);
+    auto choose=[&](int span){if(hub.span()==span)hub.refresh();else hub.setSpan(span);};
+    for(const int span:{604800,86400}){choose(span);
+        require(reads.size()==1&&reads.front().first==86400,"A young chain is not read over the day that holds all of it");answer(young);}
+    QJsonArray later=points;later.removeFirst();
+    choose(604800);answer(QJsonObject{{"height",3},{"points",later},{"median_time_past",t0+1200}});
+    hub.refresh();require(reads.size()==1&&reads.front().first==604800,"A chain older than the day is not read over the chosen period");
+    answer(young);
+}
 int main(int argc,char** argv){
     QApplication app(argc,argv);app.setStyleSheet(dataPanelStyle()+HorizonWorkspaceControlStyle());std::deque<std::pair<int,std::function<void(QJsonObject,QString)>>> pending;
+    blockTimes();youngChain();
     NetworkMetricsHub hub([&](int span,auto callback){pending.push_back({span,std::move(callback)});});
     auto* home=createNetworkMetricsView(&hub);auto* history=createNetworkMetricsView(&hub);
     home->resize(700,260);history->resize(1100,600);home->show();history->show();app.processEvents();
@@ -30,8 +82,10 @@ int main(int argc,char** argv){
     require(home->findChild<QPushButton*>("pgn-network-metrics-span-604800")->isChecked()&&
             !home->findChild<QPushButton*>("pgn-network-metrics-span-3600"),
             "Wallet period controls lost the seven-day default or expose one hour");
-    require(!home->findChild<QPushButton*>("pgn-wallet-network-chart-smooth")->isChecked(),
-            "The chart must open on measured values, with smoothing off");
+    // The dashed average is on by default (Alex, 10 Dec 2026); the measured points are drawn either way.
+    require(home->findChild<QPushButton*>("pgn-wallet-network-chart-smooth")->isChecked(),
+            "The chart must open with the dashed average of the hashrate");
+    home->findChild<QPushButton*>("pgn-wallet-network-chart-smooth")->click();  // the checks below start from the measured values alone
     QJsonArray points;for(int i=0;i<3;++i)points.append(QJsonObject{{"time",1793550000+i*300},{"height",i+1},
         {"gold_count",i},{"hash",QString(64,QChar(u'a'+i))},{"merit_target_q16",28*65536+i*137},{"window_seconds",600},{"reported_positions","600000000000000"},{"audited_positions","200000000000000"}});
     QJsonObject snapshot{{"height",3},{"bestblockhash",QString(64,'c')},{"points",points}};
@@ -145,7 +199,7 @@ int main(int argc,char** argv){
         const auto hover=walletChart->property("pgn_network_chart_hover").toJsonObject();
         require(hover["sample_index"].toInt()==1&&hover["reported_positions"]==points[1].toObject()["reported_positions"],
                 "Wallet hover did not retain an actual observation");
-        require(!hoverText().contains("Smoothed estimate")&&hoverText().contains("Measured:")&&hoverText().contains("Exact target")&&hoverText().contains("Audited:"),
+        require(!hoverText().contains("Average hashrate")&&hoverText().contains("Measured:")&&hoverText().contains("Exact target")&&hoverText().contains("Audited:"),
                 "Wallet tooltip must show the measurement alone while smoothing is off");
         const auto drawn=walletChart->property("pgn_network_chart_geometry").toJsonArray()[0].toObject();
         require(drawn["raw_points"].toInt()==3&&drawn["smoothed_points"].toInt()==0,
@@ -199,7 +253,7 @@ int main(int argc,char** argv){
     const auto filtered=walletChart->property("pgn_network_chart_hover").toJsonObject();
     require(filtered["visible_rate"].toDouble()==2e12&&filtered["smoothed_rate"].toDouble()>1.0e12&&filtered["smoothed_rate"].toDouble()<1.1e12,
             "Smoothing must add an attenuated estimate beside the measurement, never replace it");
-    require(hoverText().contains("Measured:")&&hoverText().contains("Smoothed estimate"),
+    require(hoverText().contains("Measured:")&&hoverText().contains("Average hashrate"),
             "Wallet tooltip conflates exact and smoothed values");
     require(drawnPoints()["raw_points"].toInt()==21&&drawnPoints()["smoothed_points"].toInt()==21&&bounds()==rawBounds,
             "Smoothing removed measured points or moved their scale");
@@ -349,7 +403,8 @@ int main(int argc,char** argv){
         series->points.resize(9001);
         for(int height=0;height<=9000;++height){
             auto& point=series->points[std::size_t(height)];
-            point.medianTime=origin+qint64(height)*28;point.time=point.medianTime+90;
+            // The header time places the block (Beta 88); the median time past lags behind it, as on a real chain.
+            point.time=origin+qint64(height)*28;point.medianTime=point.time-90;
             if(height==missing)continue;
             point.meritQ16=height==spike?31*65536+12345:28*65536+(height/300)*97;
             point.value=double(point.meritQ16)/65536.;
@@ -372,7 +427,7 @@ int main(int argc,char** argv){
         }
         auto exact=hoverTime(double(origin+qint64(spike)*28));
         require(exact["block_height"].toInt()==spike&&exact["block_merit_target_q16"].toInt()==31*65536+12345
-                &&exact["block_difficulty"].toString()=="31.188370"&&exact["block_time"].toInteger()==origin+qint64(spike)*28+90
+                &&exact["block_difficulty"].toString()=="31.188370"&&exact["block_time"].toInteger()==origin+qint64(spike)*28
                 &&exact.contains("sample_index"),"The pointer must read the exact block and the nearest measured sample");
         auto spoken=chart->property("pgn_network_chart_hover_text").toString();
         require(spoken.contains("Block 7000")&&spoken.contains("Exact target: 2043961 / 65536")&&spoken.contains("In this pixel")

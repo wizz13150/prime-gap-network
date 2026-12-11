@@ -40,12 +40,12 @@ def _pushes(script):
     return out
 
 
-def claimed_range(block):
-    """The range number a Gold block claims (getblock verbosity 2), or None for a block without a claim."""
+def _claim_payloads(block):
+    """The (tag, payload) of each claim output in a block's coinbase (getblock verbosity 2)."""
     try:
         outputs = block["tx"][0]["vout"]
     except (KeyError, IndexError, TypeError):
-        return None
+        return
     for output in outputs:
         try:
             script = bytes.fromhex(output["scriptPubKey"]["hex"])
@@ -56,8 +56,55 @@ def claimed_range(block):
         pushes = _pushes(script[1:])
         if not pushes or len(pushes) != 2 or pushes[0] not in CLAIM_TAGS or len(pushes[1]) < 44:
             continue
+        yield pushes[0], pushes[1]
+
+
+def claimed_range(block):
+    """The range number a Gold block claims (getblock verbosity 2), or None for a block without a claim."""
+    for _, payload in _claim_payloads(block):
         # scope = request (32 bytes), range (uint64 LE), round (uint32 LE), owner ... (gold_audit_proof.claim)
-        return int.from_bytes(pushes[1][32:40], "little")
+        return int.from_bytes(payload[32:40], "little")
+    return None
+
+
+def _compact(data, i):
+    """Bitcoin compact size at data[i]: (value, next index). IndexError when the data ends."""
+    first = data[i]
+    if first < 253:
+        return first, i + 1
+    width = {253: 2, 254: 4, 255: 8}[first]
+    if i + 1 + width > len(data):
+        raise IndexError("truncated compact size")
+    return int.from_bytes(data[i + 1:i + 1 + width], "little"), i + 1 + width
+
+
+def claimed_deadline(block):
+    """The ticket hour E signed in a Gold claim's lease (Core BuildGoldClaimScript, PGN-GOLD-CLAIM-2), or None.
+
+    Alex, 10 Dec 2026: every ticket has one deadline, its issue + 1 h, shown by every node. The lease of an
+    issuer-free claim is the owner's self reservation, whose deadline is that hour. Read exactly as Core writes
+    it: scope (request, range, round, owner), report proof (count root, scientific root, index, path,
+    signature), then lease (deadline, issuer, generation, signature, epoch reference). Anything else gives None."""
+    for tag, data in _claim_payloads(block):
+        if tag != CLAIM_TAGS[0]:
+            continue
+        try:
+            i = 44                                   # request 32, range 8, round 4
+            size, i = _compact(data, i); i += size   # owner script
+            i += 32 + 32 + 4                         # count root, scientific root, report index
+            count, i = _compact(data, i); i += 32 * count  # report path
+            size, i = _compact(data, i); i += size   # owner signature
+            if i + 8 > len(data):
+                return None
+            deadline = int.from_bytes(data[i:i + 8], "little")
+            i += 8
+            size, i = _compact(data, i); i += size   # issuer script
+            i += 16                                  # generation
+            size, i = _compact(data, i); i += size   # signature
+        except (IndexError, KeyError):
+            return None
+        # Then the optional epoch reference (identity 32, ordinal 8): a self reservation always carries it.
+        return deadline if len(data) in (i, i + 40) and 0 < deadline < 1 << 63 else None
     return None
 
 
@@ -68,6 +115,7 @@ class ChainGoldClaims:
         self._blocks = []        # [(height, hash, claimed range or None)], heights 1.. in order
         self._audited = set()    # claim blocks whose Gold audits passed: final, their draw is never read again
         self._page = (None, [])  # (head hash, rows): one Core read of the draws per head
+        self._deadlines = {}     # claim block hash: the ticket hour E signed in its lease (None if unreadable)
 
     def _follow(self, head_height):
         blocks = self._blocks
@@ -81,6 +129,8 @@ class ChainGoldClaims:
             block_hash = self.call("getblockhash", [height])
             block = self.call("getblock", [block_hash, 2])
             blocks.append((height, block_hash, claimed_range(block) if type(block) is dict else None))
+            if type(block) is dict and blocks[-1][2] is not None:
+                self._deadlines[block_hash] = claimed_deadline(block)
 
     def pending(self, head, exclude=()):
         """Claimed Golds still waiting for their audits at this exact head, newest first, as work rows."""
@@ -101,7 +151,8 @@ class ChainGoldClaims:
                 if draw.get("audited") is True:
                     self._audited.add(block_hash)
                     continue
-                rows.append(dict(height=height, block=block_hash, range=number, draw=draw))
+                rows.append(dict(height=height, block=block_hash, range=number, draw=draw,
+                                 deadline=self._deadlines.get(block_hash)))
                 if len(rows) >= MAX_CLAIM_ROWS:
                     break
             self._page = (head["head_hash"], rows)

@@ -123,6 +123,22 @@ int main(int argc, char** argv)
         for (int i = 0; same && i < points.size(); ++i)
             same = lowers[i].toString() == QString::number(points[i].toArray()[0].toDouble(), 'g', 17);
         need(same, "each point carries the lower prime of its own gap");
+        // Task NL (11 Dec 2026): each point also carries the exact length of that gap, or null when it is not an integer.
+        const auto gaps = packet.value("gaps").toArray();
+        bool nulls = gaps.size() == points.size();
+        for (int i = 0; nulls && i < gaps.size(); ++i) nulls = gaps[i].isNull();
+        need(nulls, "a gap that is not a whole number is never sent as a length");
+        ExtremeInput whole = input;
+        for (std::size_t i = 0; i < whole.tickets.size(); ++i) whole.tickets[i].gaps = {double(2 * (100 + i))};
+        const auto wp = meritsFor("own", whole, 49);
+        const auto wl = wp.value("lowers").toArray(), wg = wp.value("gaps").toArray();
+        bool exact = wg.size() == wl.size() && wg.size() == 100;
+        for (int i = 0; exact && i < wg.size(); ++i) {
+            std::size_t k = 0;
+            while (k < whole.topLowers.size() && whole.topLowers[k] != wl[i].toString()) ++k;
+            exact = k < whole.tickets.size() && wg[i].toInteger() == qint64(2 * (100 + k));
+        }
+        need(exact, "each point carries the exact length of its own gap, in the order of the lower primes");
     }
     if (argc == 3 && std::string(argv[1]) == "--json") {  // for looking at the page with real primes
         QFile out(QString::fromLocal8Bit(argv[2]));

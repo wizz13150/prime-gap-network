@@ -88,7 +88,8 @@ inline QString doctorMeta(const QList<Check>& checks, const QString& role, qint6
     return parts.join(QStringLiteral(" · "));
 }
 
-// "4 / 5 · 1 !" : OK out of the checks that apply, then what is not OK.
+// "4 of 5 OK · 1 to watch": the checks that pass out of those that apply, then what is not OK, in words
+// (Alex, 10 Dec 2026: "4 / 6 · 2 ?" was unreadable).
 inline QString doctorGroupSummary(const QList<Check>& checks, CheckGroup group)
 {
     int ok = 0, applies = 0, watch = 0, problem = 0, waiting = 0, unknown = 0;
@@ -101,11 +102,12 @@ inline QString doctorGroupSummary(const QList<Check>& checks, CheckGroup group)
         waiting += c.state == CheckState::Waiting;
         unknown += c.state == CheckState::NotMeasured;
     }
-    QString text = QStringLiteral("%1 / %2").arg(ok).arg(applies);
-    if (problem) text += QStringLiteral(" · %1 ✕").arg(problem);
-    if (watch) text += QStringLiteral(" · %1 !").arg(watch);
+    if (!applies) return QStringLiteral("Nothing to check here");
+    QString text = ok == applies ? QStringLiteral("All %1 OK").arg(applies) : QStringLiteral("%1 of %2 OK").arg(ok).arg(applies);
+    if (problem) text += QStringLiteral(" · %1 problem%2").arg(problem).arg(problem > 1 ? "s" : "");
+    if (watch) text += QStringLiteral(" · %1 to watch").arg(watch);
     if (waiting) text += QStringLiteral(" · %1 waiting").arg(waiting);
-    if (unknown) text += QStringLiteral(" · %1 ?").arg(unknown);
+    if (unknown) text += QStringLiteral(" · %1 not checked yet").arg(unknown);
     return text;
 }
 

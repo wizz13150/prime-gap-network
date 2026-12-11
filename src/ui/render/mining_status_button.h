@@ -5,6 +5,7 @@
 #include <QToolTip>
 #include <QHelpEvent>
 #include <QVariant>
+#include <functional>
 #include "horizon_primary_navigation.h"
 
 // Ordered projection of the cards, never a second hardware inventory.
@@ -18,6 +19,8 @@ public:
     }
     // The same source event that updates a card publishes its state projection.
     // Absence of an event is not an OFF event; no timer invents a transition.
+    std::function<void()> widthNeeded;
+    int neededWidth()const{return m_neededWidth;}
     void present(const QVariantList& states){
         if(states==m_states)return;
         m_states=states;
@@ -28,7 +31,9 @@ public:
         setStyleSheet(QStringLiteral("padding-right:%1px;").arg(reserve));
         int labelWidth=0;
         for(const auto& line:text().split('\n'))labelWidth=qMax(labelWidth,fontMetrics().horizontalAdvance(line));
-        setMinimumWidth(qMax(HorizonPrimaryTabWidth,labelWidth+reserve+22));
+        // The width is shared with WALLET and SOCIAL: whoever lays out the three tabs reads it (widthNeeded).
+        m_neededWidth=qMax(HorizonPrimaryTabWidth,labelWidth+reserve+22);
+        if(widthNeeded)widthNeeded();else setMinimumWidth(m_neededWidth);
         QStringList labels;
         for(const auto& state:m_states){const auto s=state.toMap();labels.append(s["name"].toString()+": "+(s["active"].toBool()?"MINING":"INACTIVE"));}
         setAccessibleDescription(labels.join("; "));setToolTip(labels.join('\n'));
@@ -63,5 +68,6 @@ protected:
     }
 private:
     QPointF point(int i)const{return QPointF(width()-14.-12.*(m_states.size()-1-i),height()/2.);}
+    int m_neededWidth=HorizonPrimaryTabWidth;
     QVariantList m_states;
 };

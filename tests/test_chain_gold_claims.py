@@ -6,7 +6,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src/engine/gold"), str(ROOT / "src/engine/runtime_host"), str(ROOT / "src/protocol")]
 
-from chain_gold_claims import ChainGoldClaims, claimed_range  # noqa: E402
+from chain_gold_claims import ChainGoldClaims, claimed_deadline, claimed_range  # noqa: E402
+from self_reservations import SelfReservation  # noqa: E402
 from gold_audit_proof import GoldReport  # noqa: E402
 from horizon_core_rpc import CoreRpcError  # noqa: E402
 
@@ -52,6 +53,20 @@ class ChainGoldClaimsTest(unittest.TestCase):
         self.assertEqual(claimed_range(claim_block(226, "55" * 32)), 226)
         self.assertIsNone(claimed_range({"tx": [{"vout": [{"scriptPubKey": {"hex": "6a0474657374"}}]}]}))
         self.assertIsNone(claimed_range({}))
+
+    def test_claim_lease_gives_the_ticket_hour(self):
+        # Alex, 10 Dec 2026: every node shows E = issue + 1 h, read from the claim the chain carries.
+        request = "56" * 32
+        lease = SelfReservation(CHAIN, OWNER, 226, request, 1797000000, "77" * 16, "MEUCIQ" + "A" * 90)
+        report = GoldReport(CHAIN, request, 226, 0, OWNER, "22" * 32, "33" * 32,
+                            assigned_ticket=lease.lease_wire())
+        block = {"tx": [{"vout": [{"scriptPubKey": {"hex": report.claim("MEUCIQ" + "A" * 90)}}]}]}
+        self.assertEqual(claimed_range(block), 226)
+        self.assertEqual(claimed_deadline(block), 1797000000)
+        self.assertIsNone(claimed_deadline(claim_block(226, request)))  # a lease that is not one: no hour
+        truncated = dict(block)
+        truncated["tx"] = [{"vout": [{"scriptPubKey": {"hex": report.claim("MEUCIQ" + "A" * 90)[:-20]}}]}]
+        self.assertIsNone(claimed_deadline(truncated))
 
     def test_every_claim_until_its_audit_newest_first(self):
         core = FakeCore()

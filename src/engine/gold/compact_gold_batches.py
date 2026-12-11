@@ -681,8 +681,19 @@ class CompactGoldBatches:
                 inclusion["settlement"] = settlement
             break
         canonical = None
-        if inclusion is None:
-            canonical = self._confirmed_report(head["head_hash"], request)
+        if inclusion is None or ("seed" in inclusion and g.gold_followups_at(head)):
+            # Pillar (11 Dec 2026): one Gold, one block, one payment. A ticket's second Gold waits for Core to
+            # confirm its audited report (settled_compact_report). That was read only when this node did not
+            # hold the batch, so a node that published its own first Gold never saw it confirmed and its
+            # follow-ups waited for ever (chain 093328ec). Core's own answer is read here too; when this node
+            # holds the batch and Core cannot give it, the inclusion is answered as before.
+            if inclusion is None:
+                canonical = self._confirmed_report(head["head_hash"], request)
+            else:
+                try:
+                    canonical = self._confirmed_report(head["head_hash"], request, inclusion["owner"])
+                except CoreObservationError:
+                    canonical = None
         recoverable = g.gold_audit_anchor_recovery_at(head)
         if inclusion is None and canonical is None and retained is not None and recoverable:
             native = g._call("getpgngoldreportanchor",
@@ -702,8 +713,9 @@ class CompactGoldBatches:
         return result
 
     @lru_cache(maxsize=4096)
-    def _confirmed_report(self, head_hash, request):
-        """Recover a terminal report from Core when this relay never handled it."""
+    def _confirmed_report(self, head_hash, request, owner=None):
+        """Recover a terminal report from Core when this relay never handled it. owner: the report's owner, when
+        this node holds its batch; only then is a ticket without a Gold read, and only that owner's."""
         g = self.gateway
         view = g._call("getpgnworkview", ["audits",0,1,request])
         if view.get("state",{}).get("bestblockhash") != head_hash:
@@ -711,13 +723,26 @@ class CompactGoldBatches:
         reports, audits = view.get("reports",[]), view.get("audits",[])
         if not audits:
             return None
-        if (len(audits) != 1 or audits[0].get("request_id") != request
+        # A ticket without a Gold is audited under Core's own key of that ticket (TicketAuditSubject), its row
+        # naming the ticket's request: read only as such, never another. Looked up by the request alone, it was
+        # never seen audited, so its miner kept it pending and computed its audit again at every look
+        # (WIZZ, 11 Dec 2026: ticket 569 audited at block 71, computed again at block 77). Core keys each owner's
+        # ticket apart and this lookup carries no owner: another miner's ticket on the same range is never read
+        # as this one settled for someone else (auditor note on 04f3915), it is refused as before.
+        key = request
+        if (owner is not None and len(audits) == 1 and audits[0].get("report_kind") == "ticket"
+                and audits[0].get("ticket_request") == request and _hash(audits[0].get("request_id"))
+                and audits[0].get("certified_owner") == owner
+                and len(reports) == 1 and reports[0].get("miner_script") == owner):
+            key = audits[0]["request_id"]
+        if (len(audits) != 1 or audits[0].get("request_id") != key
                 or type(audits[0].get("audited")) is not bool):
             raise CoreObservationError("Invalid exact Core audit projection")
         audit, = audits
         if not audit["audited"]:
             return None
-        if len(reports) != 1 or reports[0].get("request_id") != request:
+        if (len(reports) != 1 or reports[0].get("request_id") != key
+                or key != request and reports[0].get("ticket_request") != request):
             raise CoreObservationError("Confirmed audit has no matching Core report")
         report, = reports
         fields = ("block","height","commitment_block","commitment_height","report_root","miner_script")

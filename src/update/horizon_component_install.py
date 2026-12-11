@@ -220,7 +220,15 @@ def inventory(root, *, legacy_portable=False, missing=None):
             files=[name for name in files if not re.fullmatch(r'PGN-Horizon\.before-[a-z0-9-]+\.exe',name,re.I)]
         for name in dirs+files:stage.require(not stage._linked(Path(base)/name),'Linked cohort entry')
         for name in files:actual.add((Path(base)/name).relative_to(root).as_posix().casefold())
-    stage.require(actual==(set(names)-set(missing or ()))|{'components.json'},'Undeclared cohort files')
+    expected=(set(names)-set(missing or ()))|{'components.json'}
+    if actual!=expected:
+        # Tell the user which files block the update, and what to do (UF, 10 Dec): the refusal stays.
+        show=lambda rows:', '.join(sorted(rows)[:5])+(f' (and {len(rows)-5} more)' if len(rows)>5 else '')
+        extra=actual-expected
+        # The instruction comes first: Horizon shows at most 512 characters of this text.
+        stage.require(not extra,f'Undeclared cohort files: move these files out of {root}, then install the update again. '
+                      f'They do not belong to Horizon: {show(extra)}.')
+        stage.require(False,'Undeclared cohort files')
     return value,names,stage.sha(raw),total
 
 

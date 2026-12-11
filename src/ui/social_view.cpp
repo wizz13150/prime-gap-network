@@ -66,6 +66,7 @@ namespace {
 const char* names[]={"Chat","Publications","Forum","Miners"};
 const char* nouns[]={"messages","publications","topics","miners"};
 constexpr int LoadedLimit=500;
+constexpr qint64 FirstVisitNewWindowMs=24LL*3600*1000;  // a channel seen for the first time: the last day is new
 constexpr int DocumentTargetProperty=QTextFormat::UserProperty+31,DocumentAuthorProperty=QTextFormat::UserProperty+32;
 QLabel* text(const QString& value,QWidget* parent=nullptr){
     auto* p=new QLabel(value,parent);p->setTextFormat(Qt::PlainText);p->setWordWrap(false);return p;
@@ -186,12 +187,12 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             channels_=new QListWidget;channels_->setObjectName("pgn-social-chat-channels");channels_->setItemDelegate(new SocialChannelDelegate(channels_));channels_->setMouseTracking(true);channels_->setAccessibleName("Text channels from the authenticated service");railBox->addWidget(channels_,1);
             connect(channels_,&QListWidget::itemActivated,this,[this]{selectChannel();});connect(channels_,&QListWidget::itemClicked,this,[this]{selectChannel();});
             auto* access=new QPushButton("Roles && members");access->setObjectName("pgn-social-open-access");railBox->addWidget(access);connect(access,&QPushButton::clicked,this,[this]{openAccess();});columns->addWidget(rail);
-            channels_->setContextMenuPolicy(Qt::CustomContextMenu);connect(channels_,&QListWidget::customContextMenuRequested,this,[this](QPoint pos){auto* item=channels_->itemAt(pos);if(!item)item=channels_->currentItem();if(!item)return;const QString id=item->data(Qt::UserRole).toString();auto* menu=new QMenu(this);menu->setProperty("socialSurface",true);auto* copy=menu->addAction("Copy channel ID");connect(copy,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});auto* permissions=menu->addAction("Channel permissions…");connect(permissions,&QAction::triggered,this,[this,id]{openAccess({},id);});connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(channels_->viewport()->mapToGlobal(pos));});
+            channels_->setContextMenuPolicy(Qt::CustomContextMenu);connect(channels_,&QListWidget::customContextMenuRequested,this,[this](QPoint pos){auto* item=channels_->itemAt(pos);if(!item)item=channels_->currentItem();if(!item)return;const QString id=item->data(Qt::UserRole).toString();auto* menu=SocialMenu(this);menu->setProperty("socialSurface",true);auto* copy=menu->addAction("Copy channel ID");connect(copy,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});auto* permissions=menu->addAction("Channel permissions…");connect(permissions,&QAction::triggered,this,[this,id]{openAccess({},id);});connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(channels_->viewport()->mapToGlobal(pos));});
             auto* conversation=new QWidget;conversation->setObjectName("pgn-social-conversation");auto* cb=vertical(conversation,14);cb->setSpacing(12);cb->addWidget(browse,1);cb->addWidget(makeComposer(i));columns->addWidget(conversation,1);
             auto* side=new QFrame;side->setObjectName("pgn-social-members-pane");side->setFixedWidth(204);membersPane_=side;auto* mb=vertical(side,14);memberCount_=text("Participants unavailable");memberCount_->setProperty("caption",true);mb->addWidget(memberCount_);
             members_=new QListWidget;members_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);members_->setTextElideMode(Qt::ElideRight);members_->setObjectName("pgn-social-chat-members");members_->setItemDelegate(new SocialMemberDelegate(members_));members_->setAccessibleName("Authenticated channel participants and reported presence");mb->addWidget(members_,1);
             connect(members_,&QListWidget::itemActivated,this,[this]{if(members_->currentItem())openAccess(members_->currentItem()->data(Qt::UserRole).toString());});
-            members_->setContextMenuPolicy(Qt::CustomContextMenu);connect(members_,&QListWidget::customContextMenuRequested,this,[this](QPoint pos){auto* item=members_->itemAt(pos);if(!item)item=members_->currentItem();if(!item||item->data(Qt::UserRole).toString().isEmpty())return;const auto id=item->data(Qt::UserRole).toString();auto* menu=new QMenu(this);menu->setProperty("socialSurface",true);if(id!=identity_.subject){const auto name=item->text().section('\n',0,0);auto* mention=menu->addAction("Mention");connect(mention,&QAction::triggered,this,[this,name]{auto* editor=pages_[0].draft;if(!editor->isEnabled())return;editor->insertPlainText("@"+name+" ");editor->setFocus(Qt::OtherFocusReason);});}auto* copy=menu->addAction("Copy full identity");connect(copy,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});auto* manage=menu->addAction("Roles & member actions…");connect(manage,&QAction::triggered,this,[this,id]{openAccess(id);});connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(members_->viewport()->mapToGlobal(pos.x()<0?QPoint(20,20):pos));});
+            members_->setContextMenuPolicy(Qt::CustomContextMenu);connect(members_,&QListWidget::customContextMenuRequested,this,[this](QPoint pos){auto* item=members_->itemAt(pos);if(!item)item=members_->currentItem();if(!item||item->data(Qt::UserRole).toString().isEmpty())return;const auto id=item->data(Qt::UserRole).toString();auto* menu=SocialMenu(this);menu->setProperty("socialSurface",true);if(id!=identity_.subject){const auto name=item->text().section('\n',0,0);auto* mention=menu->addAction("Mention");connect(mention,&QAction::triggered,this,[this,name]{auto* editor=pages_[0].draft;if(!editor->isEnabled())return;editor->insertPlainText("@"+name+" ");editor->setFocus(Qt::OtherFocusReason);});}auto* copy=menu->addAction("Copy full identity");connect(copy,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});auto* manage=menu->addAction("Roles & member actions…");connect(manage,&QAction::triggered,this,[this,id]{openAccess(id);});connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(members_->viewport()->mapToGlobal(pos.x()<0?QPoint(20,20):pos));});
             columns->addWidget(side);layout->addLayout(columns,1);
         }
         else if(i==3){layout->setContentsMargins(24,20,24,20);layout->addWidget(browse,1);
@@ -235,7 +236,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
     box->addWidget(nav);
     auto* context=new QWidget;context->setProperty("socialSurface",true);context->setProperty("socialChrome",true);context->setFixedHeight(30);auto* contextBox=new QHBoxLayout(context);contextBox->setContentsMargins(14,2,14,2);contextBox->setSpacing(12);
     account_=text({});account_->setObjectName("pgn-social-account");account_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);contextBox->addWidget(account_,1);
-    account_->setFocusPolicy(Qt::StrongFocus);account_->setAccessibleDescription("Public Social identity; Shift+F10 opens identity and name-link actions.");account_->setContextMenuPolicy(Qt::CustomContextMenu);connect(account_,&QLabel::customContextMenuRequested,this,[this](QPoint pos){if(identity_.subject.isEmpty())return;auto* menu=new QMenu(this);auto* copy=menu->addAction("Copy full identity");connect(copy,&QAction::triggered,this,[this]{QApplication::clipboard()->setText(identity_.subject);});auto* link=menu->addAction("Link / withdraw public mining name...");link->setEnabled(bool(services_.publicNameLink));connect(link,&QAction::triggered,this,[this]{if(services_.publicNameLink)services_.publicNameLink(identity_,{});});connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(account_->mapToGlobal(pos));});
+    account_->setFocusPolicy(Qt::StrongFocus);account_->setAccessibleDescription("Public Social identity; Shift+F10 opens identity and name-link actions.");account_->setContextMenuPolicy(Qt::CustomContextMenu);connect(account_,&QLabel::customContextMenuRequested,this,[this](QPoint pos){if(identity_.subject.isEmpty())return;auto* menu=SocialMenu(this);auto* copy=menu->addAction("Copy full identity");connect(copy,&QAction::triggered,this,[this]{QApplication::clipboard()->setText(identity_.subject);});auto* link=menu->addAction("Link / withdraw public mining name...");link->setEnabled(bool(services_.publicNameLink));connect(link,&QAction::triggered,this,[this]{if(services_.publicNameLink)services_.publicNameLink(identity_,{});});connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(account_->mapToGlobal(pos));});
     network_=text({});network_->setObjectName("pgn-social-network");network_->setAlignment(Qt::AlignRight|Qt::AlignVCenter);contextBox->addWidget(network_,1);box->addWidget(context);
     status_=text({});status_->setProperty("socialSurface",true);status_->setProperty("socialChrome",true);status_->setObjectName("pgn-social-status");status_->setFixedHeight(22);status_->setContentsMargins(0,0,0,0);status_->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);status_->setMinimumWidth(180);status_->setMaximumWidth(540);contextBox->insertWidget(1,status_);box->addWidget(tabs_,1);
     tabs_->setFocusPolicy(Qt::NoFocus);tabs_->tabBar()->setFocusPolicy(Qt::NoFocus);
@@ -370,6 +371,8 @@ void SocialView::setIdentity(social::Identity identity){
     for(auto& p:pages_){++p.generation;++p.threadGeneration;p.threadBusy=false;if(p.thread)p.thread->clear();p.loaded=p.busy=p.replyMode=false;p.entries.clear();p.miners.clear();p.selectedId.clear();p.nextCursor.clear();p.chatHistoryGeneration.clear();p.observedUtc={};p.leaderboardPeriod.reset();if(p.windowInfo){p.windowInfo->clear();p.windowInfo->setToolTip({});}
         if(p.list){QSignalBlocker block(p.list);p.list->clear();}if(p.detail)p.detail->clear();if(p.ranking)p.ranking->setRowCount(0);if(p.journey)p.journey->setCurrentIndex(0);}
     leaderboardCache_={};chainCards_.clear();
+    // Another identity, or none: the old count must not keep the SOCIAL dot lit until the next good read.
+    if(unreadTotal_){unreadTotal_=0;if(unreadTotalChanged)unreadTotalChanged(0);}
     leaderboardWaiters_={};
     leaderboardWarmAfter_={};
     leaderboardWindows_.clear();
@@ -757,7 +760,8 @@ void SocialView::warmLeaderboard(){
     }
 }
 
-void SocialView::refresh(){read(tabs_->currentIndex());}
+// The Chat is read even when another page is open, so a new message lights its channel and the SOCIAL tab.
+void SocialView::refresh(){read(tabs_->currentIndex());if(tabs_->currentIndex()!=0)read(0);}
 void SocialView::setLeaderboardNameReader(social::LeaderboardNameReader reader){
     ++leaderboardNameGeneration_;
     ++leaderboardNameEpoch_;
@@ -1164,8 +1168,9 @@ void SocialView::renderChannels(const social::Snapshot& data){
     if(!same){channels_->clear();for(const auto& channel:channelData_){auto* item=new QListWidgetItem(channels_);item->setData(Qt::UserRole,channel.id);}}
     const bool reading=readingLatest();const qint64 now=QDateTime::currentMSecsSinceEpoch();int total=0;
     for(int row=0;row<channelData_.size();++row){const auto& channel=channelData_[row];auto* item=channels_->item(row);
-        // A channel seen for the first time starts read: only what comes after counts.
-        if(!drafts_.readMarks.contains(channel.id))markRead(channel.id,now);
+        // A channel seen for the first time shows what was said there in the last day as new; before 10 Dec 2026 it
+        // started read, so a message posted just before Horizon started was never shown (Robert in lounge, Alex).
+        if(!drafts_.readMarks.contains(channel.id))markRead(channel.id,now-FirstVisitNewWindowMs);
         const bool current=channel.id==data.channel;const int unread=current&&reading?0:channel.unread;total+=unread;
         const QString text="#  "+channel.name;if(item->text()!=text)item->setText(text);
         if(item->data(ChannelNameRole).toString()!=channel.name)item->setData(ChannelNameRole,channel.name);
@@ -1278,7 +1283,7 @@ void SocialView::contextMenu(int i,const QPoint& pos,bool reading,QString post){
     if(i==3){auto* item=p.ranking->itemAt(pos);if(!item)item=p.ranking->currentItem();if(!item)return;const int row=item->row();content=p.ranking->item(row,0)->text();id=p.ranking->item(row,0)->data(Qt::UserRole).toString();member=p.ranking->item(row,0)->data(AuthorIdRole).toString();}
     else if(i==2&&reading){target=p.thread;id=p.selectedId;const auto selected=post.isEmpty()?p.thread->selectedPost():post;for(const auto& entry:p.entries)if(entry.id==id){content=entry.body;member=entry.authorId;if(!selected.isEmpty()&&selected!=id)for(const auto& reply:entry.replies)if(reply.id==selected){parent=id;id=reply.id;content=reply.body;member=reply.authorId;replyTarget=true;}}}
     else{auto* item=reading?p.list->currentItem():p.list->itemAt(pos);if(!item)item=p.list->currentItem();if(!item)return;id=item->data(Qt::UserRole).toString();content=item->data(BodyRole).toString();member=item->data(AuthorIdRole).toString();if(reading)target=p.detail;}
-    auto* menu=new QMenu(this);menu->setObjectName("pgn-social-context-"+QString::number(i));menu->setProperty("socialSurface",true);
+    auto* menu=SocialMenu(this);menu->setObjectName("pgn-social-context-"+QString::number(i));menu->setProperty("socialSurface",true);
     if(i==0&&id.startsWith("card:")){ // a fact from the chain: nothing to answer, moderate or remove
         const auto words=p.list->currentItem()?p.list->currentItem()->text():QString{};auto* copy=menu->addAction("Copy text");connect(copy,&QAction::triggered,this,[words]{QApplication::clipboard()->setText(words);});
         connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);if(point.x()<0||point.y()<0)point={24,24};menu->popup(target->mapToGlobal(point));return;}

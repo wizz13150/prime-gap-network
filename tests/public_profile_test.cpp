@@ -71,24 +71,68 @@ static bool preservesExistingBinding(const QString& storage, const QString& addr
     return true;
 }
 
+// A Full Node without a portable profile (Alex, 10 Dec: "je veux les pseudos"): the mining key
+// signs first, then the wallet's Social key, and the binding goes to the network once.
+static bool walletBindsMiner(const QString& address)
+{
+    const QString genesis(64, 'a');
+    pgn::social::Identity identity;
+    identity.genesis = genesis;
+    identity.subject = "0014" + QString(40, 'b');
+    const QString script = "0014" + QString(40, 'a');
+    for (const QString state : {"unlinked", "self"}) {
+        int native = 0, social = 0, publications = 0;
+        QString socialSaw;
+        pgn::social::PublicDisplayRpc rpc = [&](QString method, QJsonArray args, auto reply) {
+            if (method == "getpgnparticipants") {
+                reply(QJsonObject{{"genesis", genesis}, {"participants", QJsonArray{}}}, {});
+            } else if (method == "getpgnprofilebinding") {
+                reply(QJsonObject{{"schema", "PGN_SOCIAL_PROFILE_BINDING_1"}, {"genesis", genesis},
+                    {"operator_id", args.first()}, {"state", state == "self" ? "linked" : "unlinked"},
+                    {"certificate_id", QString(64, 'c')},
+                    {"bestblockhash", QString(64, 'd')}, {"height", 80}, {"permissions_granted", false},
+                    {"profile_script", state == "self" ? identity.subject : QString()}}, {});
+            } else if (method == "submitsocialdisplaylink") {
+                ++publications;
+                const auto sent = QJsonDocument::fromJson(args.first().toString().toUtf8()).object();
+                if (sent["operator_proof"] != "K" || sent["social_proof"] != "S") return reply({}, "Unsigned binding");
+                reply(QJsonObject{{"state", "queued"}}, {});
+            } else reply({}, "Unexpected call");
+        };
+        pgn::app::ProfileActivityBinding binding(identity, rpc,
+            [&](QString actor, QByteArray, auto done) { ++native; done(actor == script ? "K" : QString(), {}); },
+            [&](QByteArray consent, pgn::app::ProfileActivityBinding::Result done) {
+                ++social;
+                socialSaw = QJsonDocument::fromJson(consent).object()["operator_proof"].toString();
+                done("S", {});
+            }, nullptr);
+        QString outcome;
+        binding.diagnostic = [&](QString s, QString) { outcome = s; };
+        binding.ensure(address, script);
+        const bool signs = state == "unlinked";
+        if (native != (signs ? 1 : 0) || social != (signs ? 1 : 0) || publications != (signs ? 1 : 0)) return false;
+        if (signs && (socialSaw != "K" || outcome != "submitted")) return false;
+        if (!signs && outcome != "linked") return false;
+    }
+    return true;
+}
+
 int main(int argc,char** argv){QApplication app(argc,argv);QCoreApplication::setOrganizationName("PGN-profile-test");QCoreApplication::setApplicationName("isolated-profile");QTemporaryDir dir;QSettings::setDefaultFormat(QSettings::IniFormat);QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,dir.path());int checks=0;const auto check=[&](bool ok){++checks;if(!ok)throw std::runtime_error("Profile check "+std::to_string(checks));};
  auto* button=pgn::ui::createPublicProfileButton(nullptr);auto* field=button->findChild<QLineEdit*>("pgn-public-profile-name");auto* save=button->findChild<QPushButton*>("pgn-public-profile-save");check(field&&save);check(field->text()=="PGN"&&!field->text().isEmpty());check(QSettings().value("public/profileName").toString()=="PGN");
- field->clear();for(const auto ch:QString("Wizz_31")){field->insert(QString(ch));check(QSettings().value("public/profileDraft").toString()==field->text());save->click();check(QSettings().value("public/profileName").toString()==field->text());}
- for(int i=0;i<20;++i)save->click();check(QSettings().value("public/profileName").toString()=="Wizz_31");
- // Typing, leaving the field or pressing Save publishes nothing until the question is answered.
+ field->clear();for(const auto ch:QString("Wizz_31")){field->insert(QString(ch));check(QSettings().value("public/profileDraft").toString()==field->text());check(QSettings().value("public/profileName").toString()==field->text());}
+ // Typing alone publishes nothing: a half-typed name would become permanent.
  const auto confirmed=[]{QSettings stored;return pgn::ui::confirmedSocialProfileName(stored);};
  const auto question=[&]{return button->findChild<QMessageBox*>("pgn-public-profile-confirm");};
  const auto answer=[&](const QString& label){for(auto* choice:question()->buttons())if(choice->text().remove('&')==label){choice->click();break;}QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);};
- check(question()&&confirmed().isEmpty());check(question()->text().contains("Wizz_31")&&question()->informativeText().contains("permanent"));
- check(question()->defaultButton()==question()->button(QMessageBox::Cancel));answer("Cancel");check(!question()&&confirmed().isEmpty());
+ check(confirmed().isEmpty()&&!question()&&save->text()=="Publish");
  // A name saved only on this device says so in the header, until it is published.
- check(button->text()==QString::fromUtf8("PROFILE · Wizz_31 (not published)")&&button->accessibleName().contains("not published")&&button->toolTip().contains("press Save to publish"));
- emit field->editingFinished();emit field->returnPressed();check(!question()&&confirmed().isEmpty());
+ check(button->text()==QString::fromUtf8("PROFILE · Wizz_31 (not published)")&&button->accessibleName().contains("not published")&&button->toolTip().contains("press Publish"));
  QSettings().setValue("public/socialProfileName","Wizz_31");check(confirmed().isEmpty());
- save->click();check(question());answer("Publish");check(!question()&&confirmed()=="Wizz_31");
+ // Enter publishes the first name at once, with no question (Alex, 10 Dec).
+ emit field->returnPressed();check(!question()&&confirmed()=="Wizz_31");
  check(button->text()==QString::fromUtf8("PROFILE · Wizz_31")&&!button->accessibleName().contains("not published"));
- save->click();check(!question());
- field->setText("Wizz_32");emit field->editingFinished();check(confirmed()=="Wizz_31");save->click();answer("Cancel");check(confirmed()=="Wizz_31");
+ for(int i=0;i<20;++i)save->click();check(!question()&&confirmed()=="Wizz_31");
+ field->setText("Wizz_32");check(confirmed()=="Wizz_31");
  check(button->text().endsWith("Wizz_32 (not published)"));
  // The network already showing the name (an older consent) is not "not published";
  // that observation never makes Horizon publish anything.
@@ -96,7 +140,42 @@ int main(int argc,char** argv){QApplication app(argc,argv);QCoreApplication::set
  field->setText("Wizz_32 ");check(button->text()==QString::fromUtf8("PROFILE · Wizz_32"));
  {QSettings stored;pgn::ui::observePublicNameOnNetwork(stored,"");check(!stored.contains("public/networkProfileName")&&pgn::ui::publicNameOnlySaved(stored));}
  field->setText("PGN");check(!button->text().contains("not published"));
- field->setText("Wizz_31");
+ // Closing the profile window also publishes a first name.
+ QSettings().remove("public/confirmedProfileName");field->setText("Wizz_33");emit button->menu()->aboutToHide();check(!question()&&confirmed()=="Wizz_33");
+ check(button->findChild<QLabel*>("pgn-public-profile-save-state")->text().contains("publishing"));
+ // A second, different name is never published by Enter or by closing; Publish asks once.
+ field->setText("Wizz_34");emit field->returnPressed();emit button->menu()->aboutToHide();check(!question()&&confirmed()=="Wizz_33");
+ save->click();check(question()&&question()->text().contains("Wizz_34"));answer("Cancel");check(!question()&&confirmed()=="Wizz_33");
+ // Agreeing sends the new name to the miner: the button is clicked again once it is confirmed (main.cpp listens to it).
+ {int sends=0;auto link=QObject::connect(save,&QPushButton::clicked,[&]{++sends;});
+  save->click();check(question());answer("Publish");check(!question()&&confirmed()=="Wizz_34"&&sends==2);QObject::disconnect(link);
+  auto* line=button->findChild<QLabel*>("pgn-public-profile-save-state");check(line&&line->text().contains("publishing"));}
+ // The miner's acknowledgement is the published name, while another text is still being typed.
+ field->setText("Wizz_typing");check(pgn::ui::presentPublicProfileStatus(button,{{"schema","PGN_PUBLIC_PROFILE_STATUS_V1"},{"applied",true},{"name","Wizz_34"}}));
+ check(button->property("pgn_public_name_controller_ready").toBool());field->setText("Wizz_34");
+ field->setText("PGN");emit button->menu()->aboutToHide();emit field->returnPressed();check(!question()&&confirmed()=="Wizz_34");
+ // A name saved but never published (Beta 86 asked first; the welcome box) is published at startup as a first name
+ // (Alex, 10 Dec), unless it was unticked on purpose in the welcome window.
+ {QSettings stored;stored.remove("public/confirmedProfileName");stored.setValue("public/publishDeclined",true);}field->setText("Wizz_35");
+ {auto* again=pgn::ui::createPublicProfileButton(nullptr);check(confirmed().isEmpty()&&again->text().endsWith("Wizz_35 (not published)"));delete again;}
+ {QSettings stored;stored.remove("public/publishDeclined");}
+ {auto* again=pgn::ui::createPublicProfileButton(nullptr);check(confirmed()=="Wizz_35"&&!again->text().contains("not published"));delete again;}
+ // Declined in the welcome window: closing the profile does not publish it; Enter (the user's own act) does.
+ {QSettings stored;stored.remove("public/confirmedProfileName");stored.setValue("public/publishDeclined",true);}field->setText("Wizz_37");
+ emit button->menu()->aboutToHide();check(confirmed().isEmpty()&&QSettings().value("public/publishDeclined").toBool());
+ emit field->returnPressed();check(confirmed()=="Wizz_37"&&!QSettings().contains("public/publishDeclined"));
+ {QSettings stored;stored.remove("public/confirmedProfileName");stored.setValue("public/publishDeclined",true);}
+ emit field->textEdited("Wizz_37");check(!QSettings().contains("public/publishDeclined"));
+ emit button->menu()->aboutToHide();check(confirmed()=="Wizz_37");
+ {QSettings stored;stored.setValue("public/confirmedProfileName","Wizz_35");}field->setText("Wizz_35");
+ // Never a second name at startup: another saved name waits for Publish.
+ field->setText("Wizz_36");
+ {auto* again=pgn::ui::createPublicProfileButton(nullptr);check(confirmed()=="Wizz_35"&&again->text().endsWith("Wizz_36 (not published)"));delete again;}
+ // "PGN" is never published at startup.
+ {QSettings stored;stored.remove("public/confirmedProfileName");}field->setText("PGN");
+ {auto* again=pgn::ui::createPublicProfileButton(nullptr);check(confirmed().isEmpty());delete again;}
+ // The rest of this test checks a name kept on this device: unticked on purpose, so not published at startup.
+ field->setText("Wizz_31");QSettings().setValue("public/publishDeclined",true);
  delete button;
  button=pgn::ui::createPublicProfileButton(nullptr);field=button->findChild<QLineEdit*>("pgn-public-profile-name");check(field->text()=="Wizz_31");field->setText(QString(200,'A'));check(field->text().size()==48);check(QSettings().value("public/profileName").toString().size()==48);
  field->setText("Valid-name");const auto valid=QSettings().value("public/profileName");field->setText("bad<script>");check(!button->property("pgn_public_profile_saved").toBool());check(QSettings().value("public/profileName")==valid);
@@ -115,6 +194,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);QCoreApplication::set
  check(miningAddress&&miningAddress->isReadOnly()&&!miningAddress->toPlainText().isEmpty());
  pgn::ui::presentPublicAuditIdentity(button,address);check(miningAddress->toPlainText()==address);
  check(preservesExistingBinding(dir.path(), address));
+ check(walletBindsMiner(address));
  button->setProperty("pgn_public_mining_genesis",QString(64,'a'));
  QJsonObject access{{"schema","PGN_NORMAL_MINER_JOIN_STATUS_V1"},{"genesis",QString(64,'a')},{"signing_address",address},{"registered",false},{"audit_permission",false},{"normal_cycle_permission",false},{"own_report_membership_quorum",false}};
  QJsonObject observation{{"schema","PGN_NORMAL_MINER_ADMISSION_OBSERVATION_V1"},{"state","ready"},{"available",true},{"status",access}};

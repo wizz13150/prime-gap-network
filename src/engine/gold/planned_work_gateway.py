@@ -45,6 +45,52 @@ def network_metrics_window(span):
     return max(600, (span + 254) // 255)
 
 
+def _claim_audit_jobs(draw, claim_height, deadline, answers, now):
+    """The two audits of a claimed Gold as tab 02 shows them, live (Alex, 10 Dec 2026): answers already given
+    are committed (blue, filled dot), the others stay with the authors Core draws (violet, hollow dot). At the
+    ticket's hour E (issue + 1 h, signed in the claim) every audit not in a block returns to the pool: shown
+    expired, the row turns orange. Display only: Core decides who may answer and what a block carries.
+
+    One author's answer covers both slots (open_gold_audits.answer), yet outside solo Core needs two distinct
+    authors, never the miner: one blue dot per distinct author. Only a solo chain lets one author fill both."""
+    solo, owner = draw.get("solo") is True, draw.get("owner")
+    authors = [actor for actor, count in answers if count > 0 and (solo or actor != owner)]
+    if solo and len(authors) == 1:
+        authors = authors * 2  # solo: a lone author's answer covers both audits
+    jobs = [{"slot": slot, "actor": actor, "state": "committed", "expired": False, "attempt": 0,
+             "issued": claim_height + 1} for slot, actor in enumerate(authors[:2])]
+    given = {job["actor"] for job in jobs}
+    drawn = _drawn_audit_jobs(draw, claim_height)
+    others = [job for job in drawn if job["actor"] not in given]
+    if solo and not others and not jobs:
+        others = drawn
+    for job in others[:2 - len(jobs)]:
+        jobs.append({**job, "slot": len(jobs)})
+    if type(deadline) is int and now >= deadline:
+        jobs = [{**job, "expired": True, "state": "assigned"} for job in jobs]
+    return jobs
+
+
+def _drawn_audit_jobs(draw, claim_height):
+    """The audits of a claimed Gold as the chain draws them (Alex, 10 Dec 2026: "je vois pas quand ça devient
+    violet"). Until the block after the claim exists there is no beacon and nobody is drawn: no job, the row stays
+    "Awaiting audits". From the beacon on, Core ranks the authors who may answer in the next block: the first two
+    within the window are the two audits, shown assigned to them. Their answers travel off-chain until a block
+    carries the receipt; then Core says audited and the row turns green."""
+    ranked = draw.get("ranked")
+    window = draw.get("window")
+    if not _hash(draw.get("beacon")) or type(ranked) is not list or type(window) is not int or window <= 0:
+        return []
+    actors = [actor for actor in ranked[:min(2, window)] if isinstance(actor, str) and SCRIPT.fullmatch(actor)]
+    if draw.get("solo") is True and len(actors) == 1:
+        actors = actors * 2  # solo bootstrap: one author may answer both audits
+    owner = draw.get("owner")
+    if draw.get("solo") is True and not actors and isinstance(owner, str) and SCRIPT.fullmatch(owner):
+        actors = [owner, owner]  # a lone miner: Core never ranks the miner, who answers both audits of its own Gold
+    return [{"slot": slot, "actor": actor, "state": "assigned", "expired": False, "attempt": 0,
+             "issued": claim_height + 1} for slot, actor in enumerate(actors)]
+
+
 class PlannedWorkGateway(LightGateway):
     def __init__(self, rpc, expected_genesis, *, report_database=None, atomic_reads=True, initial_plan=None,
                  approved_report_batch=None, archive_free_gold=False, plan_renewal=False, rosettes=False,
@@ -654,6 +700,8 @@ class PlannedWorkGateway(LightGateway):
             legacy = next((owner for (_, owner), (_, _, chain_clock, _, _) in times.items() if not chain_clock), None)
             duration = self.ticket_assignments.ticket_duration(self, head, legacy) if legacy else 0
         for lease in leases:
+            if lease.get("source") == "chain_claim" and "deadline_time" in lease:
+                continue  # the hour signed in the chain's claim is E: no registry time replaces it
             timing = times.get((lease["request"], lease.get("miner_script")))
             if timing is None:
                 continue
@@ -842,6 +890,7 @@ class PlannedWorkGateway(LightGateway):
         except (CoreObservationError, HeadChanged, KeyError, IndexError, TypeError, ValueError):
             return []
         rows = []
+        service, now = getattr(self, "open_audits", None), int(time())
         for row in claims:
             draw = row["draw"]
             request, root, owner = draw.get("request_id"), draw.get("report_id"), draw.get("owner")
@@ -850,12 +899,25 @@ class PlannedWorkGateway(LightGateway):
                     or not DECIMAL.fullmatch(start) or not DECIMAL.fullmatch(end) or int(start) >= int(end)
                     or not 0 < row["height"] <= head["head_height"]):
                 continue
-            rows.append((dict(request=request, ticket_number=str(row["range"] + 1), start=start, end=end,
-                              miner_script=owner, report_root=root, state="submitted_pending_audits",
-                              ticket_in_block=True, source="chain_claim"),
+            deadline = row.get("deadline")
+            answers = []
+            if service is not None:
+                try:
+                    _, answers = service.answer_progress(request)
+                except Exception:  # a display read never stops the table
+                    answers = []
+            lease = dict(request=request, ticket_number=str(row["range"] + 1), start=start, end=end,
+                         miner_script=owner, report_root=root, state="submitted_pending_audits",
+                         ticket_in_block=True, source="chain_claim")
+            if type(deadline) is int and deadline > 3600:
+                # E, signed in the claim's lease: every node shows the same hour (Alex, 10 Dec 2026).
+                lease.update(deadline_time=deadline, deadline_clock="issuer_time", issued_time=deadline - 3600,
+                             issued_time_source="issuer_wall", compute_deadline_source="issuer_hour")
+            rows.append((lease,
                          dict(request_id=request, report_root=root, miner_script=owner, block=row["block"],
                               height=row["height"], scientific_accepted=False, source="chain_claim"),
-                         dict(request_id=request, audited=False, jobs=[])))
+                         dict(request_id=request, audited=False,
+                              jobs=_claim_audit_jobs(draw, row["height"], deadline, answers, now))))
         return rows
 
     def _append_chain_claims(self, view, rows, count):

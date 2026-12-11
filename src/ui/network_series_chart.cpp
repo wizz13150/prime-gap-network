@@ -4,6 +4,7 @@
 #include "ui/render/graph_border_ticks.h"
 #include "wallet/network_metrics_snapshot.h"
 #include <QDateTime>
+#include <QTimeZone>
 #include <QEvent>
 #include <QFontMetricsF>
 #include <QJsonArray>
@@ -29,9 +30,15 @@ QColor frameColor() { return QColor("#256573"); }
 QColor textColor() { return QColor("#9fc4c4"); }
 QColor quietColor() { return QColor("#6f9296"); }
 
-QString dateText(double timeMs, const char* format = "d MMM yyyy HH:mm:ss")
+QDateTime chartDate(double timeMs, bool utc)
 {
-    return QLocale::c().toString(QDateTime::fromMSecsSinceEpoch(qRound64(timeMs)), QString::fromLatin1(format));
+    return utc ? QDateTime::fromMSecsSinceEpoch(qRound64(timeMs), QTimeZone::utc()) : QDateTime::fromMSecsSinceEpoch(qRound64(timeMs));
+}
+
+QString dateText(bool utc, double timeMs, const char* format = "d MMM yyyy HH:mm:ss")
+{
+    const auto text = QLocale::c().toString(chartDate(timeMs, utc), QString::fromLatin1(format));
+    return utc ? text + " UTC" : text;
 }
 
 QString exactMerit(qint64 q16, double value)
@@ -93,6 +100,8 @@ void NetworkSeriesChart::setSnapshot(const QJsonObject& snapshot)
         Sample sample;
         sample.source = source;
         sample.timeMs = source.value("time").toDouble() * 1000.;
+        sample.chainTimeMs = sample.timeMs;
+        sample.height = source.value("height").toInteger(-1);
         sample.target = source.value("merit_target_q16").toDouble() / 65536.;
         const auto seconds = source.value("window_seconds").toDouble();
         const auto positions = source.value("reported_positions");
@@ -113,6 +122,7 @@ void NetworkSeriesChart::setSnapshot(const QJsonObject& snapshot)
         samples_.push_back(std::move(sample));
     }
     filterSeconds_ = tau;
+    retime();
     if (view_ && hasData()) view_ = clampView(*view_);
     clearHover();
     update();
@@ -130,7 +140,9 @@ void NetworkSeriesChart::setBlockDifficulty(std::shared_ptr<const pgn::wallet::D
         // Height 0 is the genesis placeholder, as in the Core's samples.
         for (std::size_t height = 1; height < series_->points.size(); ++height) {
             const auto& point = series_->points[height];
-            const qint64 seconds = point.medianTime >= 0 ? point.medianTime : point.time;
+            // Alex, 10 Dec 2026: the axis said 17:46 where the bubble said 18:46. The median time past lags about
+            // six blocks behind; a block is placed at its own time, the one the bubble shows.
+            const qint64 seconds = point.time >= 0 ? point.time : point.medianTime;
             if (seconds < 0) {
                 // A block without any time cannot be placed: fall back to the Core's samples.
                 blocks_.clear();
@@ -138,19 +150,51 @@ void NetworkSeriesChart::setBlockDifficulty(std::shared_ptr<const pgn::wallet::D
             }
             // Median time past never decreases; a raw header time may, so it is held.
             previous = std::max(previous, double(seconds) * 1000.);
-            blocks_.push_back({previous, point.present() ? point.value : Absent, qint64(height), point.meritQ16, point.time});
+            blocks_.push_back({previous, point.present() ? point.value : Absent, qint64(height), point.meritQ16, point.time,
+                               point.medianTime >= 0 ? double(point.medianTime) * 1000. : -1.});
         }
     }
+    retime();
     if (view_ && hasData()) view_ = clampView(*view_);
     clearHover();
     update();
     notifyZoom();
 }
 
+// The span of the dashed average in words (Alex, 10 Dec 2026: never "1.2e+02 min"): "2 h", "30 min".
+static QString averageSpanText(double seconds)
+{
+    return seconds >= 5400. ? QString("%1 h").arg(QLocale::c().toString(seconds / 3600., 'f', 0))
+                            : QString("%1 min").arg(QLocale::c().toString(std::max(1., std::round(seconds / 60.)), 'f', 0));
+}
+
 void NetworkSeriesChart::setSmoothed(bool value)
 {
     smooth_ = value;
     clearHover();
+    update();
+}
+
+// A sample of the search rate ends at a block: it is placed at that block's time, like the block itself.
+void NetworkSeriesChart::retime()
+{
+    for (auto& sample : samples_) {
+        sample.timeMs = sample.chainTimeMs;
+        // Only the very block the sample ended on: same height and the same median time past (another branch or
+        // a stale archive keeps the Core's time).
+        if (sample.height < 1 || std::size_t(sample.height) > blocks_.size()) continue;
+        const auto& block = blocks_[std::size_t(sample.height) - 1];
+        if (block.height == sample.height && block.medianMs >= 0. && std::abs(block.medianMs - sample.chainTimeMs) < 1.)
+            sample.timeMs = block.timeMs;
+    }
+    for (std::size_t i = 1; i < samples_.size(); ++i) samples_[i].timeMs = std::max(samples_[i].timeMs, samples_[i - 1].timeMs + 1.);
+}
+
+void NetworkSeriesChart::setUtc(bool value)
+{
+    if (utc_ == value) return;
+    utc_ = value;
+    publishHover();
     update();
 }
 
@@ -447,7 +491,7 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
         // The details share what the two names leave free, measured, never by a fixed width: the longest forms that fit
         // together are kept (audit of 9 Dec 2026: two details aligned from both edges could overlap in the middle).
         const QString rateCount = QString("  %1 measured").arg(QLocale::c().toString(qulonglong(rateShown)));
-        const QString rateSmooth = smooth_ ? QString(" · dashed: %1 min average").arg(filterSeconds_ / 60., 0, 'g', 2) : QString{};
+        const QString rateSmooth = smooth_ ? QString(" · dashed: average hashrate over ~%1").arg(averageSpanText(filterSeconds_)) : QString{};
         const QString meritLong = blockDifficulty() ? QString("every block · %1 in view  ").arg(QLocale::c().toString(qulonglong(meritShown)))
                                                     : QString("%1 Core samples in view  ").arg(QLocale::c().toString(qulonglong(meritShown)));
         const QString meritShort = QString("%1 in view  ").arg(QLocale::c().toString(qulonglong(meritShown)));
@@ -474,7 +518,7 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
     }
 
     // One time axis for both bands.
-    const auto date = [](double value) { return QDateTime::fromMSecsSinceEpoch(qRound64(value)); };
+    const auto date = [this](double value) { return chartDate(value, utc_); };
     const bool crossesDay = date(time.minTimeMs).date() != date(time.maxTimeMs).date();
     const QString format = span >= 2. * 86400000. ? "dd MMM" : crossesDay ? "dd MMM HH:mm" : span < 3600000. ? "HH:mm:ss" : "HH:mm";
     const double labelWidth = metrics.horizontalAdvance(date(time.maxTimeMs).toString(format)) + 8.;
@@ -492,7 +536,11 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
         const auto first = std::ceil((time.minTimeMs + offset) / stepMs) * stepMs - offset;
         for (double stamp = first; stamp < time.maxTimeMs; stamp += stepMs) roundedTimes.push_back(stamp);
     }
-    const auto ticks = FrontierBorderTicks(time.minTimeMs, time.maxTimeMs, std::move(roundedTimes), bands.width(), labelWidth);
+    // Alex, 10 Dec 2026: every round time inside the view gets its mark, the first and last ones too (12:20 after a
+    // 12:10 start, 17:40 before a 17:46 end). The ends of the data are not written: the frame shows them.
+    std::vector<double> ticks;
+    for (const double stamp : roundedTimes) if (stamp >= time.minTimeMs && stamp <= time.maxTimeMs) ticks.push_back(stamp);
+    if (ticks.size() < 2) ticks = FrontierBorderTicks(time.minTimeMs, time.maxTimeMs, std::move(roundedTimes), bands.width(), labelWidth);
     QVariantList displayedTicks;
     QString previousLabel;
     painter.setFont(text);
@@ -547,7 +595,7 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
         if (empty.width() > 150.) {
             painter.setPen(quietColor());
             painter.drawText(empty.adjusted(8, 0, -8, 0), Qt::AlignCenter | Qt::TextWordWrap,
-                             QString("No search rate before %1.\nThe node answers for 7 days at most.").arg(dateText(samples_.front().timeMs, "d MMM HH:mm")));
+                             QString("No search rate before %1.\nThe node answers for 7 days at most.").arg(dateText(utc_, samples_.front().timeMs, "d MMM HH:mm")));
         }
     }
 
@@ -709,7 +757,7 @@ std::vector<ChartBubbleRow> NetworkSeriesChart::hoverRows(QString& title) const
     if (hover_->block) {
         const auto& block = blocks_[*hover_->block];
         title = QString("Block %1 · %2").arg(QLocale::c().toString(block.height),
-                    dateText(block.blockTime >= 0 ? double(block.blockTime) * 1000. : block.timeMs));
+                    dateText(utc_, block.blockTime >= 0 ? double(block.blockTime) * 1000. : block.timeMs));
         rows.push_back({"Difficulty", exactMerit(block.meritQ16, block.value), meritColor()});
         if (block.meritQ16 >= 0) rows.push_back({"Exact target", QString("%1 / 65536").arg(block.meritQ16)});
         // What else shares this pixel column, so nothing hides behind the block named above.
@@ -720,7 +768,7 @@ std::vector<ChartBubbleRow> NetworkSeriesChart::hoverRows(QString& title) const
             break;
         }
     } else if (sample) {
-        title = QString("%1 · ledger %2").arg(dateText(sample->timeMs)).arg(sample->source.value("height").toInteger());
+        title = QString("%1 · ledger %2").arg(dateText(utc_, sample->timeMs)).arg(sample->source.value("height").toInteger());
         rows.push_back({"Difficulty", meritTargetText(sample->source.value("merit_target_q16").toInteger()), meritColor()});
         rows.push_back({"Exact target", QString("%1 / 65536").arg(sample->source.value("merit_target_q16").toInteger())});
     }
@@ -728,9 +776,9 @@ std::vector<ChartBubbleRow> NetworkSeriesChart::hoverRows(QString& title) const
         const auto window = sample->source.value("window_seconds").toInteger();
         if (sample->rate) {
             rows.push_back({"Measured", reportedRateText(sample->source.value("reported_positions").toString(), window), rateColor()});
-            rows.push_back({"Measured over", QString("%1 s to %2").arg(window).arg(dateText(sample->timeMs, "HH:mm:ss"))});
+            rows.push_back({"Measured over", QString("%1 s to %2").arg(window).arg(dateText(utc_, sample->timeMs, "HH:mm:ss"))});
             if (smooth_ && sample->smoothed)
-                rows.push_back({"Smoothed estimate", QString("%1 · %2 min").arg(NetworkRateText(*sample->smoothed)).arg(filterSeconds_ / 60., 0, 'g', 2), smoothColor()});
+                rows.push_back({"Average hashrate", QString("%1 · over ~%2").arg(NetworkRateText(*sample->smoothed), averageSpanText(filterSeconds_)), smoothColor()});
         } else {
             rows.push_back({"Measured", "no reading", quietColor()});
         }

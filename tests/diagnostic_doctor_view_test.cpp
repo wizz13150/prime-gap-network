@@ -146,7 +146,7 @@ int main(int argc, char** argv)
         d->findChild<QPushButton*>("pgn-doctor-action-WAL-03")->click();
         need(opened == 2, "each click calls the action once");
         need(text(d, "pgn-doctor-evidence-ENG-03").contains("Consequence of WAL-03"), "a waiting line says what it waits for");
-        need(text(d, "pgn-doctor-strip-value-wallet") == "0 / 1 · 1 ✕", text(d, "pgn-doctor-strip-value-wallet").toStdString());
+        need(text(d, "pgn-doctor-strip-value-wallet") == "0 of 1 OK · 1 problem", text(d, "pgn-doctor-strip-value-wallet").toStdString());
 
         // The network's side is said.
         list.removeAt(3);

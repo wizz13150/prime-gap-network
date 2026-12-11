@@ -273,6 +273,13 @@ class OpenAuditService:
         with self._lock:
             self.gone.pop(request, None)
 
+    def answer_progress(self, request):
+        """Read-only, for tab 02: whether this node holds the opening of a claimed Gold, and how many audit
+        answers each author gave (answers travel to every node). Changes nothing in the audit."""
+        with self._lock:
+            answers = self.answers.get(request, {})
+            return request in self.openings, [(actor, len(given)) for actor, (given, _) in answers.items()]
+
     def draw(self, range_number, actor=None, member=None):
         """getpgngoldauditdraw at the ready head, read once per head; None when the head is not ready.
         member: a ticket without a Gold (OpenGoldAuditOpening.member), on a chain that audits every report."""

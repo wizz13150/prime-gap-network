@@ -277,6 +277,8 @@ inline FirstRunApplied applyFirstRun(const FirstRunAnswers& answers, QSettings& 
         applied.nameSaved = ui::savePublicProfileDraft(settings, answers.name);
         if (!applied.nameSaved) applied.warnings.append(QStringLiteral("Your name could not be saved. Choose it again from PROFILE."));
         else if (answers.publishName) applied.publicationAgreed = ui::confirmSavedSocialProfile(settings, answers.name);
+        // Unticked on purpose: Horizon never publishes this name by itself (public_profile_button.h).
+        else { settings.setValue("public/publishDeclined", true); settings.sync(); }
     }
 
     settings.setValue(first_run_key::autoMine, answers.autoMine);

@@ -35,6 +35,9 @@ class Claims:
     def pending(self, head, exclude):
         return [row for row in self.rows if row["draw"]["request_id"] not in exclude]
 
+    def gold_blocks(self):
+        return {}
+
 
 class Batches:
     def pending_work(self, head, newest_first):
@@ -101,6 +104,75 @@ class Pages(unittest.TestCase):
         gateway = Gateway(claims=7, audited=4)
         seen, total = self.read_all(gateway, 3)
         self.assertEqual((total, len(seen), len(set(seen))), (11, 11, 11))
+
+    def test_drawn_audits_turn_the_row_violet(self):
+        """Alex, 10 Dec 2026: a claimed Gold stayed 'Awaiting audits' after its audits were drawn."""
+        gateway = Gateway(claims=4, audited=0)
+        auditor, other = "0014" + "3" * 40, "0014" + "4" * 40
+        rows = gateway._chain_claims.rows
+        rows[0]["draw"].update(beacon="c" * 64, ranked=[auditor, other, OWNER], window=2, solo=False)
+        rows[1]["draw"].update(beacon="d" * 64, ranked=[auditor], window=1, solo=True)
+        rows[3]["draw"].update(beacon="e" * 64, ranked=[], window=2, solo=True)
+        page = gateway.work_view(dict(head_hash=HEAD, kind="tickets", offset=0, limit=10))["view"]
+        jobs = {audit["request_id"]: audit["jobs"] for audit in page["audits"]}
+        self.assertEqual([(j["slot"], j["actor"], j["state"]) for j in jobs[request(0)]],
+                         [(0, auditor, "assigned"), (1, other, "assigned")], "two drawn auditors, the miner never")
+        self.assertEqual([j["actor"] for j in jobs[request(1)]], [auditor, auditor], "solo bootstrap: one author twice")
+        self.assertEqual(jobs[request(2)], [], "no beacon yet: nobody is drawn, the row waits")
+        self.assertEqual([j["actor"] for j in jobs[request(3)]], [OWNER, OWNER], "a lone miner audits its own Gold")
+        self.assertTrue(all(j["issued"] == HEIGHT + 1 and j["expired"] is False for j in jobs[request(0)]))
+
+    def test_answers_fill_the_dots_and_the_hour_returns_the_row_to_orange(self):
+        """Alex, 10 Dec 2026: violet hollow, then filled (blue) live; at E = issue + 1 h, back to orange."""
+        import time as clock
+        gateway = Gateway(claims=3, audited=0)
+        auditor, other = "0014" + "3" * 40, "0014" + "4" * 40
+        rows = gateway._chain_claims.rows
+        now = int(clock.time())
+        for n, row in enumerate(rows):
+            row["draw"].update(beacon="c" * 64, ranked=[auditor, other], window=2, solo=False)
+        rows[0]["deadline"] = now + 1800      # E still ahead, one answer given
+        rows[1]["deadline"] = now - 1         # E passed, one answer given
+        rows[2]["deadline"] = None            # no readable hour: no expiry, no invented time
+
+        class Service:
+            def answer_progress(self, request_id):
+                # One author's answer covers both slots (open_gold_audits.answer): the real shape is (actor, 2).
+                return True, ([(other, 2)] if request_id in (request(0), request(1)) else [])
+
+        gateway.open_audits = Service()
+        page = gateway.work_view(dict(head_hash=HEAD, kind="tickets", offset=0, limit=10))["view"]
+        jobs = {audit["request_id"]: audit["jobs"] for audit in page["audits"]}
+        leases = {lease["request"]: lease for lease in page["state"]["leases"]}
+        self.assertEqual([(j["slot"], j["actor"], j["state"], j["expired"]) for j in jobs[request(0)]],
+                         [(0, other, "committed", False), (1, auditor, "assigned", False)])
+        self.assertTrue(all(j["expired"] for j in jobs[request(1)]), "at E every audit returns to the pool")
+        self.assertEqual([(j["state"], j["expired"]) for j in jobs[request(2)]], [("assigned", False)] * 2)
+        self.assertEqual(leases[request(0)]["deadline_time"], now + 1800)
+        self.assertEqual(leases[request(0)]["issued_time"], now + 1800 - 3600)
+        self.assertEqual(leases[request(0)]["compute_deadline_source"], "issuer_hour")
+        self.assertNotIn("deadline_time", leases[request(2)])
+
+    def test_one_answer_is_one_dot_outside_solo_and_two_in_solo(self):
+        import time as clock
+        gateway = Gateway(claims=3, audited=0)
+        auditor, other = "0014" + "3" * 40, "0014" + "4" * 40
+        rows = gateway._chain_claims.rows
+        rows[0]["draw"].update(beacon="c" * 64, ranked=[auditor, other], window=2, solo=False)
+        rows[1]["draw"].update(beacon="d" * 64, ranked=[auditor], window=1, solo=True)
+        rows[2]["draw"].update(beacon="e" * 64, ranked=[auditor, other], window=2, solo=False)
+        answers = {request(0): [(other, 2)], request(1): [(auditor, 2)], request(2): [(OWNER, 2), (auditor, 2)]}
+
+        class Service:
+            def answer_progress(self, request_id):
+                return True, answers.get(request_id, [])
+
+        gateway.open_audits = Service()
+        page = gateway.work_view(dict(head_hash=HEAD, kind="tickets", offset=0, limit=10))["view"]
+        jobs = {audit["request_id"]: [(j["actor"], j["state"]) for j in audit["jobs"]] for audit in page["audits"]}
+        self.assertEqual(jobs[request(0)], [(other, "committed"), (auditor, "assigned")], "one answer: 1/2")
+        self.assertEqual(jobs[request(1)], [(auditor, "committed")] * 2, "solo: one author fills both")
+        self.assertEqual(jobs[request(2)], [(auditor, "committed"), (other, "assigned")], "the miner never counts")
 
 
 if __name__ == "__main__":

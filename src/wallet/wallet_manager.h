@@ -14,6 +14,7 @@ using WalletReply=std::function<void(QJsonValue,QString)>;
 using WalletTransport=std::function<void(const QString&,const QJsonArray&,const QString&,WalletReply)>;
 QString walletRpcPath(const QString& name);
 QString validateNewWalletName(const QString& name);
+QString validateWatchedAddresses(const QStringList& addresses);
 
 class WalletManager final:public QObject {
 public:
@@ -23,6 +24,9 @@ public:
  void invalidate();
  void refresh();
  void create(const QString& name);
+ // Task WA (Alex, 10 Dec 2026): a read-only wallet that only watches public addresses, such as another
+ // computer's mining address. Core holds no private key for it: nothing in it can be spent or signed.
+ void watch(const QString& name,const QStringList& addresses);
  void open(const QString& absolutePath);
  void load(const QString& name);
  void select(const QString& name);
@@ -54,6 +58,7 @@ private:
  bool begin();
  QString persistDisplay(const QString& name);
  WalletTransport transport_;QString genesis_,chain_,dataDirectory_,service_,display_,stateFile_,message_,walletDirectoryOverride_;
+ QString notice_;  // shown once the wallet list read after an operation arrives
  QJsonArray wallets_;bool ready_{},busy_{},selecting_{},displayOperation_{},refreshWanted_{};quint64 epoch_{},displayGeneration_{};std::optional<QString> restore_;
 };
 }
