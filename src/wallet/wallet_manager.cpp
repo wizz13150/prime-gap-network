@@ -8,6 +8,8 @@
 #include <QSaveFile>
 #include <QSet>
 #include <algorithm>
+#include <memory>
+#include <utility>
 
 namespace pgn::wallet {
 QString walletRpcPath(const QString& name){return "/wallet/"+QString::fromLatin1(QUrl::toPercentEncoding(name));}
@@ -30,7 +32,7 @@ void WalletManager::changed(const QString& message){
  // a wallet loaded in the meantime must not stay shown as "Not loaded".
  if(refreshWanted_&&ready_&&!busy()&&!restore_){refreshWanted_=false;refresh();}
 }
-void WalletManager::invalidate(){++epoch_;++displayGeneration_;ready_=busy_=selecting_=displayOperation_=refreshWanted_=false;restore_.reset();wallets_={};changed("Connect the verified PGN Core to manage wallets.");}
+void WalletManager::invalidate(){notice_.clear();++epoch_;++displayGeneration_;ready_=busy_=selecting_=displayOperation_=refreshWanted_=false;restore_.reset();wallets_={};changed("Connect the verified PGN Core to manage wallets.");}
 void WalletManager::activate(const QString& genesis,const QString& chain,const QString& directory,const QString& service,const QString& state){
  ++epoch_;++displayGeneration_;genesis_=genesis;chain_=chain;dataDirectory_=QDir::cleanPath(directory);service_=display_=service;stateFile_=state;ready_=true;busy_=selecting_=displayOperation_=false;restore_.reset();
  refresh();
@@ -45,16 +47,17 @@ void WalletManager::refresh(){
  if(!begin())return;const auto token=epoch_;const QPointer<WalletManager> weak(this);
  transport_("listwallets",{}, {},[weak,token](QJsonValue loaded,QString error){
   if(!weak||weak->epoch_!=token)return;
-  if(!error.isEmpty()||!loaded.isArray()||loaded.toArray().size()>1000){weak->busy_=false;weak->changed(error.isEmpty()?"Core returned an invalid wallet list.":error);return;}
+  if(!error.isEmpty()||!loaded.isArray()||loaded.toArray().size()>1000){weak->busy_=false;weak->notice_.clear();weak->changed(error.isEmpty()?"Core returned an invalid wallet list.":error);return;}
   weak->transport_("listwalletdir",{}, {},[weak,token,loaded=loaded.toArray()](QJsonValue available,QString error){
    if(!weak||weak->epoch_!=token)return;
    const auto object=available.toObject();
-   if(!error.isEmpty()||!object.value("wallets").isArray()||object.value("wallets").toArray().size()>1000){weak->busy_=false;weak->changed(error.isEmpty()?"Core returned an invalid wallet directory.":error);return;}
+   if(!error.isEmpty()||!object.value("wallets").isArray()||object.value("wallets").toArray().size()>1000){weak->busy_=false;weak->notice_.clear();weak->changed(error.isEmpty()?"Core returned an invalid wallet directory.":error);return;}
    QSet<QString> names,active;for(const auto& value:loaded){if(!value.isString()||value.toString().size()>4096){weak->busy_=false;weak->changed("Core returned an invalid wallet name.");return;}names.insert(value.toString());active.insert(value.toString());}
    for(const auto& value:object.value("wallets").toArray()){if(!value.isObject()||!value.toObject().value("name").isString()||value.toObject().value("name").toString().size()>4096){weak->busy_=false;weak->changed("Core returned an invalid available wallet.");return;}names.insert(value.toObject().value("name").toString());}
    auto sorted=names.values();std::sort(sorted.begin(),sorted.end());weak->wallets_={};
    for(const auto& name:sorted)weak->wallets_.append(QJsonObject{{"name",name},{"loaded",active.contains(name)},{"displayed",name==weak->display_},{"service",name==weak->service_}});
-   weak->busy_=false;weak->changed("Wallet list refreshed.");
+   // The outcome of the operation that asked for this list stays on screen.
+   weak->busy_=false;weak->changed(weak->notice_.isEmpty()?QString("Wallet list refreshed."):std::exchange(weak->notice_,QString()));
    // Restore only a wallet independently reported loaded by this Core. Core's
    // load_on_startup owns persistence of loaded wallets; no hidden creation.
    QFile saved(weak->stateFile_);if(saved.open(QIODevice::ReadOnly)&&saved.size()<=16384){
@@ -97,6 +100,46 @@ void WalletManager::select(const QString& name){
  changed("Load the wallet before selecting it.");
 }
 void WalletManager::create(const QString& name){const auto error=validateNewWalletName(name);if(!error.isEmpty()){changed(error);return;}operate("createwallet",name,true);}
+QString validateWatchedAddresses(const QStringList& addresses){
+ static const QRegularExpression pattern("^[A-Za-z0-9]{14,90}$");
+ if(addresses.isEmpty()||addresses.size()>20)return "Give 1 to 20 public addresses, one per line.";
+ for(const auto& address:addresses)if(!pattern.match(address).hasMatch())return "Not a public address: "+address.left(40)+". Use letters and digits only, as Horizon shows a mining address.";
+ return {};
+}
+void WalletManager::watch(const QString& name,const QStringList& given){
+ QStringList addresses;for(const auto& line:given){const auto address=line.trimmed();if(!address.isEmpty()&&!addresses.contains(address))addresses.append(address);}
+ auto error=validateNewWalletName(name);if(error.isEmpty())error=validateWatchedAddresses(addresses);if(!error.isEmpty()){changed(error);return;}
+ if(!begin())return;const auto token=epoch_;const QPointer<WalletManager> weak(this);
+ // Same arity as operate(): name, disable_private_keys, blank, passphrase, avoid_reuse, load_on_startup, external_signer.
+ transport_("createwallet",QJsonArray{name,true,true,QJsonValue{},false,true,false},{},[weak,token,name,addresses](QJsonValue value,QString error){
+  if(!weak||weak->epoch_!=token)return;
+  if(!error.isEmpty()||!value.isObject()||value.toObject().value("name").toString()!=name){weak->busy_=false;weak->changed((error.isEmpty()?QString("Core did not confirm the wallet name."):error)+" Nothing was watched. Refresh before retrying.");return;}
+  // Core adds the checksum and checks each address before anything is imported.
+  auto descriptors=std::make_shared<QJsonArray>();
+  auto next=std::make_shared<std::function<void(int)>>();
+  *next=[weak,token,name,addresses,descriptors,step=std::weak_ptr<std::function<void(int)>>(next)](int i){
+   if(!weak||weak->epoch_!=token)return;
+   const auto self=step.lock();if(!self)return;
+   if(i<addresses.size()){
+    weak->transport_("getdescriptorinfo",QJsonArray{"addr("+addresses[i]+")"},{},[weak,token,name,addresses,descriptors,self,i](QJsonValue info,QString error){
+     if(!weak||weak->epoch_!=token)return;
+     const auto descriptor=info.toObject().value("descriptor").toString();
+     if(!error.isEmpty()||!descriptor.startsWith("addr(")||info.toObject().value("hasprivatekeys").toBool()){weak->busy_=false;weak->notice_=("Core did not accept "+addresses[i].left(40)+" as a PGN address"+(error.isEmpty()?QString("."):": "+error)+" The read-only wallet "+name+" was created but watches nothing yet.");weak->refresh();return;}
+     descriptors->append(QJsonObject{{"desc",descriptor},{"timestamp",0},{"label","watched"}});(*self)(i+1);
+    });
+    return;
+   }
+   weak->transport_("importdescriptors",QJsonArray{*descriptors},name,[weak,token,name,descriptors](QJsonValue result,QString error){
+    if(!weak||weak->epoch_!=token)return;weak->busy_=false;
+    int imported=0;for(const auto& row:result.toArray())if(row.toObject().value("success").toBool())++imported;
+    if(!error.isEmpty()||imported!=descriptors->size()){weak->notice_=("Core imported "+QString::number(imported)+" of "+QString::number(descriptors->size())+" addresses into "+name+(error.isEmpty()?QString("."):": "+error));weak->refresh();return;}
+    weak->notice_=("Read-only wallet "+name+" watches "+QString::number(imported)+(imported==1?" address":" addresses")+". Select it to display its balances and rewards. It cannot send.");weak->refresh();
+   });
+  };
+  // The steps hold the chain alive only through this call's copy; the last step lets it go.
+  const auto start=*next;start(0);
+ });
+}
 void WalletManager::open(const QString& path){
  const QFileInfo info(path);
  if(!info.isAbsolute()||!info.exists()||(!info.isDir()&&!(info.isFile()&&info.suffix().compare("dat",Qt::CaseInsensitive)==0))){changed("Choose an existing wallet directory or .dat wallet file using an absolute path.");return;}
@@ -115,7 +158,7 @@ void WalletManager::operate(const QString& method,const QString& name,bool creat
   if(!weak||weak->epoch_!=token)return;weak->busy_=false;
   if(!error.isEmpty()){weak->changed(error+" Existing wallet data has been preserved. Refresh before retrying.");return;}
   if(!value.isObject()||!value.toObject().value("name").isString()){weak->changed("Core did not confirm the wallet name. Refresh before retrying.");return;}
-  weak->changed("Wallet loaded. Select it to display its balances and history.");weak->refresh();
+  weak->notice_="Wallet loaded. Select it to display its balances and history.";weak->refresh();
  });
 }
 void WalletManager::unload(const QString& name){
