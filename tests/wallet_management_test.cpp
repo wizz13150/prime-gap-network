@@ -5,7 +5,6 @@
 #include <QComboBox>
 #include <QDir>
 #include <QElapsedTimer>
-#include <QAction>
 #include <QFile>
 #include <QLabel>
 #include <QPixmap>
@@ -32,8 +31,6 @@ int main(int argc,char** argv){
     if(method=="createwallet"&&available.contains(name)){done({},"Wallet already exists");return;}
     available.insert(name);loaded.insert(name);done(QJsonObject{{"name",name}},{});
    }else if(method=="unloadwallet"){loaded.remove(params[0].toString());done(QJsonObject{},{});}
-   else if(method=="getdescriptorinfo"){const auto d=params[0].toString();if(d.contains("unknown")){done({},"Core RPC error (-5): Invalid address");return;}done(QJsonObject{{"descriptor",d+"#abcdefgh"},{"hasprivatekeys",false}},{});}
-   else if(method=="importdescriptors"){QJsonArray rows;for(const auto& r:params[0].toArray())rows.append(QJsonObject{{"success",r.toObject().value("desc").toString().endsWith("#abcdefgh")&&r.toObject().value("timestamp").toInt(-1)==0}});done(rows,{});}
    else done({},"Unexpected RPC");
   });
  };
@@ -77,26 +74,6 @@ int main(int argc,char** argv){
   require(location.contains("Wallet folder: "+QDir::toNativeSeparators(early.walletDirectory()))&&!location.contains("testnet"));
   shown.present("test",directory,true);
   require(shown.findChild<QLabel*>("pgn-wallet-core-location")->text().contains("Default wallet folder: "+QDir::toNativeSeparators(QDir(directory).filePath("testnet/wallets"))));
- }
- {
-  // Task WA: a read-only wallet watching public addresses. createwallet with private keys disabled and blank,
-  // one getdescriptorinfo per address (Core adds the checksum), then importdescriptors from height 0.
-  QStringList methods;QList<QJsonArray> args;QStringList wallets;
-  WalletTransport spy=[&](const QString& method,const QJsonArray& params,const QString& wallet,WalletReply done){methods.append(method);args.append(params);wallets.append(wallet);transport(method,params,wallet,std::move(done));};
-  WalletManager watcher(spy);watcher.activate(QString(64,'b'),"test",directory,"service",temp.filePath("watch.json"));wait(watcher);
-  methods.clear();args.clear();wallets.clear();
-  watcher.watch("../bad",{"pgn1qwizzminingaddress000"});watcher.watch("WIZZ-watch",{});watcher.watch("WIZZ-watch",{"not an address!"});require(methods.isEmpty()&&!watcher.busy());
-  watcher.watch("WIZZ-watch",{" pgn1qwizzminingaddress000 ","","pgn1qwizzauditaddress0000","pgn1qwizzminingaddress000"});wait(watcher);
-  require(methods.size()>=4&&methods[0]=="createwallet"&&methods[1]=="getdescriptorinfo"&&methods[2]=="getdescriptorinfo"&&methods[3]=="importdescriptors");
-  require(args[0].size()==7&&args[0][0].toString()=="WIZZ-watch"&&args[0][1].toBool()&&args[0][2].toBool()&&args[0][5].toBool()&&!args[0][6].toBool());
-  require(wallets[1].isNull()&&args[1][0].toString()=="addr(pgn1qwizzminingaddress000)"&&args[2][0].toString()=="addr(pgn1qwizzauditaddress0000)");
-  require(wallets[3]=="WIZZ-watch"&&args[3][0].toArray().size()==2&&args[3][0].toArray()[0].toObject().value("desc").toString()=="addr(pgn1qwizzminingaddress000)#abcdefgh");
-  require(loaded.contains("WIZZ-watch")&&watcher.message().contains("watches 2 addresses")&&watcher.message().contains("cannot send"));
-  methods.clear();watcher.watch("WIZZ-unknown",{"pgn1qunknownaddress00000"});wait(watcher);
-  require(methods.size()>=2&&methods[0]=="createwallet"&&methods[1]=="getdescriptorinfo"&&!methods.contains("importdescriptors")&&watcher.message().contains("watches nothing yet"));
-  methods.clear();fail="Core RPC error (-4): Wallet already exists";watcher.watch("WIZZ-other",{"pgn1qwizzminingaddress000"});wait(watcher);
-  require(methods.size()==1&&watcher.message().contains("Nothing was watched"));
-  auto* entry=panel.findChild<QAction*>("pgn-wallet-watch");require(entry&&entry->text().contains("read only"));
  }
  int cancelled=0;panel.onCancelChange=[&]{++cancelled;};panel.present("test",directory,true,true,temp.filePath("ScheduledCore"));require(panel.findChild<QLabel*>("pgn-wallet-core-location")->text().contains("ScheduledCore"));require(!panel.findChild<QPushButton*>("pgn-wallet-setup")->isEnabled()&&!panel.findChild<QPushButton*>("pgn-wallet-cancel-folder-change")->isHidden());panel.findChild<QPushButton*>("pgn-wallet-cancel-folder-change")->click();require(cancelled==1);panel.present("test",directory,true);require(panel.findChild<QPushButton*>("pgn-wallet-setup")->isEnabled()&&panel.findChild<QPushButton*>("pgn-wallet-cancel-folder-change")->isHidden());
  if(argc>1){QDir().mkpath(QString::fromLocal8Bit(argv[1]));app.setStyleSheet("QMainWindow,QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());for(const auto size:{QSize(580,440),QSize(1100,460)}){panel.resize(size);panel.show();app.processEvents();require(panel.rect().contains(QRect(panel.findChild<QPushButton*>("pgn-wallet-close")->mapTo(&panel,QPoint{}),panel.findChild<QPushButton*>("pgn-wallet-close")->size())));QPixmap image(panel.size());panel.render(&image);require(image.save(QDir(QString::fromLocal8Bit(argv[1])).filePath(QString("wallet-management-%1.png").arg(size.width()))));}}

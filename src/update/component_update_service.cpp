@@ -219,8 +219,6 @@ std::optional<int> componentVersionComparison(QString installed,QString availabl
 }
 QString componentUpdateFailureMessage(const QString& detail){
  const auto value=detail.left(512);
- // Names the user's own files: never read them as a network or expiry error (a file named timeout.log).
- if(value.startsWith("Undeclared cohort files"))return value;
  if(componentUpdateServerUnreachable(value)||componentUpdateGithubUnavailable(value))return value;
  // This computer was too slow or busy; the network was not involved.
  if(value.startsWith("The update operation timed out")||value.startsWith("The update timed out on this computer"))

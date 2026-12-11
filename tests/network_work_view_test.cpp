@@ -21,21 +21,21 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  timed.insert("deadline_clock","issuer_time");
  leases[0]=timed;page.insert("leases",leases);refresh->click();app.processEvents();
  need(table->item(0,5)->text()==pgn::ui::computeLeaseIssuedText(timed),"submitted row shows original issue time");
- need(table->item(0,6)->text()==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm"),"submitted row shows its ticket hour, issue + 1 h");
+ need(table->item(0,6)->text()==QDateTime::fromSecsSinceEpoch(reportedAt+3600).toString("yyyy-MM-dd HH:mm"),"submitted row shows its one-hour report expiry");
  {// One deadline per ticket: one hour after its issue. The report does not move it; past it, a ticket
-  // in a block or closed still shows that hour, in the column and in the details (Alex, 10 Dec 2026).
+  // already in a block shows a text instead of a time, in the column and in the details.
   auto ticket=timed;ticket.insert("report_root",QString(64,'d'));ticket.insert("compute_deadline_source","issuer_hour");
   ticket.insert("audit_deadline_time",expiresAt);ticket.insert("report_deadline_time",expiresAt);
   leases[0]=ticket;page.insert("leases",leases);refresh->click();app.processEvents();
   need(table->item(0,6)->text()==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm"),"the report moved the ticket's hour");
   need(pgn::ui::ticketDeadlineDetailText(ticket)==table->item(0,6)->text(),"details and column show different deadlines");
   ticket.insert("ticket_in_block",true);leases[0]=ticket;page.insert("leases",leases);refresh->click();app.processEvents();
-  need(table->item(0,6)->text()==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm")&&pgn::ui::ticketDeadlineDetailText(ticket)==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm"),"a ticket in a block still shows its hour (Alex, 10 Dec)");
+  need(table->item(0,6)->text()=="In a block"&&pgn::ui::ticketDeadlineDetailText(ticket)=="In a block","a ticket in a block shows a time past its hour");
   ticket.remove("ticket_in_block");ticket.insert("ticket_closed",true);leases[0]=ticket;page.insert("leases",leases);refresh->click();app.processEvents();
-  need(table->item(0,6)->text()==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm")&&pgn::ui::ticketDeadlineDetailText(ticket)==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm"),"a closed ticket still shows its hour");
+  need(table->item(0,6)->text()=="Closed"&&pgn::ui::ticketDeadlineDetailText(ticket)=="Closed","a closed ticket still waits for its miner");
   leases[0]=timed;page.insert("leases",leases);refresh->click();app.processEvents();}
  need(table->item(1,5)->text()=="Ledger record 2","historical issue height is labelled");
- need(table->item(1,6)->text()=="—","absent hour is never invented");
+ need(table->item(1,6)->text()=="Unavailable","absent expiry is explicit");
  {// A settled ticket whose issuer gave no time shows the record it was issued by, never "Unavailable".
   const auto originalLease=leases[1].toObject(),originalReport=reports[1].toObject();
   auto settled=originalLease;settled.remove("issued");settled.insert("settlement_height",140);
@@ -84,7 +84,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  batched.resize(1280,800);batched.show();app.processEvents();
  auto* batchedTable=batched.findChild<QTableWidget*>("pgn-network-ticket-table");need(batchedTable->item(99,4)->text()=="Assigned audits passed","batched audit state overrides stale submitted lease state without report details");need(batchedTable->item(0,4)->text()=="Audits assigned","batched audit assignment and passed rows remain distinct");
  need(batchedTable->item(0,4)->foreground().color()==pgn::ui::ticketStagePresentation("audits_assigned").color,"table assignment color equals shared atlas stage color");need(batchedTable->item(0,4)->foreground().color()!=pgn::ui::ticketStagePresentation("assigned").color,"audit assignment is distinct from search-ticket assignment");
- {const auto done=pgn::ui::auditReportPresentation(QJsonObject{{"jobs",QJsonArray{QJsonObject{{"state","committed"}},QJsonObject{{"state","assigned"}}}}});need(done.color==pgn::ui::auditStatusPresentation("committed").color&&done.text=="Audits 1/2 committed","a committed audit is blue, 1/2 (Alex, 10 Dec 2026)");const auto both=pgn::ui::auditReportPresentation(QJsonObject{{"jobs",QJsonArray{QJsonObject{{"state","committed"}},QJsonObject{{"state","committed"}}}}});need(both.text=="Audits 2/2 committed","both audits committed show 2/2");const auto late=pgn::ui::auditReportPresentation(QJsonObject{{"jobs",QJsonArray{QJsonObject{{"state","assigned"},{"expired",true}},QJsonObject{{"state","assigned"},{"expired",true}}}}});need(late.color==pgn::ui::ticketStagePresentation("pending_audits").color,"at E the row returns to orange");}
+ need(pgn::ui::auditReportPresentation(QJsonObject{{"jobs",QJsonArray{QJsonObject{{"state","committed"}}}}}).color==pgn::ui::ticketStagePresentation("audits_assigned").color,"committed reports share their aggregate atlas lane color");
  const auto legend=batched.findChild<QLabel*>("pgn-network-state-legend");need(legend&&legend->text()==pgn::ui::ticketStageLegendText(),"table legend uses the same palette and stage descriptions");
  NetworkWorkView partial([&](int,NetworkWorkView::Result consume){consume(thin,{});},[&](const QString& id,NetworkWorkView::Result consume){++thinReads;auto value=page;QJsonArray one;for(const auto& row:leases)if(row.toObject().value("request").toString()==id)one.append(row);value.insert("leases",one);for(const auto* key:{"reports","audits"}){QJsonArray found;for(const auto& row:page.value(key).toArray())if(row.toObject().value("request_id").toString()==id)found.append(row);value.insert(key,found);}consume(value,{});});
  partial.resize(1280,800);partial.show();for(int n=0;n<30;++n)app.processEvents();need(thinReads>=2&&thinReads<=9,"partial page uses bounded visible prefetch, not100detailRPC");
@@ -191,9 +191,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   for(int a=0;a<6;++a)for(int b=0;b<6;++b){
    QJsonArray jobs;for(const int slot:{a,b})if(states[slot]!="awaiting")jobs.append(QJsonObject{{"state",states[slot]=="expired"?QString("assigned"):states[slot]},{"expired",states[slot]=="expired"}});
    const auto actual=pgn::ui::auditReportPresentation(QJsonObject{{"audited",false},{"jobs",jobs}});
-   // Alex, 10 Dec 2026: within the assigned stage, a committed audit shows blue (filled dot); the lane stays the same.
-   const bool done=QString(expected[a][b])=="audits_assigned"&&(states[a]=="committed"||states[b]=="committed");
-   need(actual.color==(done?pgn::ui::auditStatusPresentation("committed").color:pgn::ui::ticketStagePresentation(expected[a][b]).color),"two-slot report projection differs from native atlas state table");
+   need(actual.color==pgn::ui::ticketStagePresentation(expected[a][b]).color,"two-slot report projection differs from native atlas state table");
   }
   const auto qualified=pgn::ui::auditReportPresentation(QJsonObject{{"audited",true},{"jobs",QJsonArray{QJsonObject{{"state","passed"}},QJsonObject{{"state","passed"}}}}});
   need(qualified.color==pgn::ui::ticketStagePresentation("audits_passed").color,"qualified pair must use the passed atlas stage");
@@ -468,17 +466,12 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
    int row=-1;for(int r=0;r<stagedTable->rowCount();++r)if(stagedTable->item(r,0)->data(Qt::UserRole).toString()==request(n))row=r;
    need(row>=0,"staged ticket row present");
    const auto tableColor=stagedTable->item(row,4)->foreground().color();
-   // Alex, 10 Dec 2026: an assigned report with a live committed audit is blue (filled dot).
-   bool committed=false;for(const auto& j:cases[n].audit.value("jobs").toArray())committed|=j.toObject().value("state").toString()=="committed"&&!j.toObject().value("expired").toBool();
-   const bool blue=QString(cases[n].stage)=="audits_assigned"&&committed;
-   need(tableColor==(blue?pgn::ui::auditStatusPresentation("committed").color:pgn::ui::ticketStagePresentation(cases[n].stage).color),"table shows the expected stage colour");
+   need(tableColor==pgn::ui::ticketStagePresentation(cases[n].stage).color,"table shows the expected stage colour");
    need(railStage.value(request(n))==cases[n].stage,"embedded bar receives the table's stage");
-   // The atlas lane keeps the stage colour (violet) even when the table dot is blue: same stage, finer dot.
-   const QColor laneColor=pgn::ui::ticketStagePresentation(cases[n].stage).color;
-   need(QColor(palette.value(railStage.value(request(n))))==laneColor,"embedded bar colour differs from the table colour");
-   need(bar->ticketColor(request(n))==laneColor,"drawn bar colour differs from the table colour");
+   need(QColor(palette.value(railStage.value(request(n))))==tableColor,"embedded bar colour differs from the table colour");
+   need(bar->ticketColor(request(n))==tableColor,"drawn bar colour differs from the table colour");
    if(!cases[n].audit.isEmpty())
-    need(QColor(palette.value(reportStages.value(request(n)).toString()))==laneColor,"live sample stage differs from the table");
+    need(QColor(palette.value(reportStages.value(request(n)).toString()))==tableColor,"live sample stage differs from the table");
   }
  }
  // A ticket without a Gold (chains that audit every ticket, 093328ec on): its report and audit carry their own audit

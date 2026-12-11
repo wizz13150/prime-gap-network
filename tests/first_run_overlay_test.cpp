@@ -251,18 +251,16 @@ void names()
     need(a.name->text().size() == 48, "48 characters at most");
     a.type("Wizz_31");
     need(a.text("pgn-first-run-name-state").contains("Looks good"), "a valid name says so");
-    // Alex, 10 Dec: "s'il saisit son pseudo, le pseudo est publié". The box ticks itself once a name is typed,
-    // and its sentence says what will happen.
-    need(a.publish->isEnabled() && a.publish->isChecked(), "a typed name is published by default");
-    need(a.card->answers().name == "Wizz_31" && a.card->answers().publishName, "the name goes out with no extra step");
-    need(a.text("pgn-first-run-publish-text").contains("Wizz_31") && a.text("pgn-first-run-publish-text").contains("for good") &&
-         a.text("pgn-first-run-publish-text").contains("no other miner"), "the sentence names the name, its permanence and the uniqueness check");
-    need(a.publish->accessibleDescription() == a.text("pgn-first-run-publish-text"), "screen readers hear the same sentence");
-    // Unticking is respected: the name then stays on this computer.
-    a.publish->click();
-    need(!a.card->answers().publishName, "unticking keeps the name local");
+    // The agreement is explicit: the box is enabled, and it is NOT ticked for the user.
+    need(a.publish->isEnabled() && !a.publish->isChecked(), "publishing is offered, never pre-ticked");
+    need(a.card->answers().name == "Wizz_31" && !a.card->answers().publishName, "a name without agreement stays local");
     need(a.text("pgn-first-run-publish-text").contains("for good") && a.text("pgn-first-run-publish-text").contains("this computer only"),
          "the unticked box says what happens: local, and publishing is permanent");
+    a.publish->click();
+    need(a.card->answers().publishName, "ticking the box is the agreement");
+    need(a.text("pgn-first-run-publish-text").contains("Wizz_31") && a.text("pgn-first-run-publish-text").contains("for good") &&
+         a.text("pgn-first-run-publish-text").contains("no other miner"), "the agreement names the name, its permanence and the uniqueness check");
+    need(a.publish->accessibleDescription() == a.text("pgn-first-run-publish-text"), "screen readers hear the same sentence");
     // An invalid name is said in words, is not kept, and withdraws the agreement.
     a.type(" - ");
     need(a.text("pgn-first-run-name-state").startsWith("Not valid") && a.text("pgn-first-run-name-state").contains("will not be saved"),
@@ -271,11 +269,7 @@ void names()
     need(a.card->answers().name.isEmpty() && !a.card->answers().publishName, "an invalid name is not kept");
     need(a.next->isEnabled(), "and it never blocks the way");
     a.type("Wizz_31");
-    need(!a.publish->isChecked(), "a box the user unticked is never ticked again for them");
-    a.publish->click();
-    a.type(" - ");
-    a.type("Wizz_31");
-    need(a.publish->isChecked() && a.card->answers().publishName, "a box the user ticked comes back ticked after a typo");
+    need(!a.publish->isChecked(), "the agreement must be given again");
     a.type("PGN");
     need(!a.publish->isEnabled() && a.card->answers().name.isEmpty(), "PGN is the anonymous name: nothing to publish");
     a.type("");
@@ -283,11 +277,11 @@ void names()
     // The recap of the last page repeats the choice.
     a.type("Ada");
     a.toPage(3);
-    need(a.text("pgn-first-run-recap-name") == "Ada\nPublished when ready", "recap: published");
+    need(a.text("pgn-first-run-recap-name") == "Ada\nKept on this computer", "recap: kept local");
     a.toPage(2);
     a.publish->click();
     a.toPage(3);
-    need(a.text("pgn-first-run-recap-name") == "Ada\nKept on this computer", "recap: kept local");
+    need(a.text("pgn-first-run-recap-name") == "Ada\nPublished when ready", "recap: published");
     a.toPage(2);
     a.type("");
     a.toPage(3);
@@ -420,7 +414,7 @@ void finishing()
     a.light->click();
     a.toPage(2);
     a.type("Wizz_31");
-    need(a.publish->isChecked(), "the typed name is ticked for publication by itself");
+    a.publish->click();
     a.toPage(3);
     a.next->click();
     a.next->click();  // a double click
@@ -447,7 +441,8 @@ void closing()
         Assistant a;
         a.light->click();
         a.toPage(2);
-        a.type("Wizz_31");  // ticked for publication by itself
+        a.type("Wizz_31");
+        a.publish->click();
         auto* close = a.find<QToolButton>("pgn-first-run-close");
         close->click();
         need(a.card->leaving() && a.answered == 0, "the cross asks first");

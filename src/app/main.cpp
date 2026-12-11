@@ -88,7 +88,6 @@
 #include "ui/render/window_screen_fit.h"
 #include "ui/render/horizon_native_frame.h"
 #include "ui/render/horizon_primary_navigation.h"
-#include "ui/render/horizon_notification_dot.h"
 #include "ui/archive_browser.h"
 #include "ui/wallet_core_view.h"
 #include "ui/network_footer_storage.h"
@@ -897,19 +896,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  walletButton->setToolTip("Native PGN wallet integrated here, with verified chain identity and protected local keys.");
   walletButton->setFixedHeight(33);topBox->addWidget(walletButton);
  auto* socialButton=new QPushButton("SOCIAL\nCOMMUNITY SPACE",top);socialButton->setObjectName("pgn-primary-social-tab");socialButton->setCheckable(true);socialButton->setFixedSize(HorizonPrimaryTabWidth,33);socialButton->setCursor(Qt::PointingHandCursor);socialButton->setShortcut(QKeySequence("Alt+S"));socialButton->setToolTip("Chat and miner ranking. Alt+S opens Social.");topBox->addWidget(socialButton);
- // Alex, 10 Dec 2026: the longest label had the narrowest button ("COMMUNITY SPAC"). The three primary tabs share one
- // width, measured on their own labels in their own font (the checked tab's 5 px edge and the notification dot included),
- // never below HorizonPrimaryTabWidth.
- auto* socialNotification=pgn::ui::attachNotificationDot(socialButton);
- // The PGN tab grows when its mining cards appear (one status dot each): all three follow, and the dot moves with SOCIAL's corner.
- const auto sharePrimaryWidth=[pgn,walletButton,socialButton,socialNotification]{
-  int need=std::max(HorizonPrimaryTabWidth,pgn->neededWidth());
-  for(QAbstractButton* b:{static_cast<QAbstractButton*>(pgn),static_cast<QAbstractButton*>(walletButton),static_cast<QAbstractButton*>(socialButton)}){
-   b->ensurePolished();const QFontMetrics metrics(b->font());
-   for(const auto& line:b->text().split('\n'))need=std::max(need,metrics.horizontalAdvance(line)+2*14+5+2+14);}
-  pgn->setMinimumWidth(0);pgn->setFixedWidth(need);walletButton->setFixedWidth(need);socialButton->setFixedWidth(need);
-  socialNotification->move(need-socialNotification->width()-3,3);};
- sharePrimaryWidth();pgn->widthNeeded=sharePrimaryWidth;
  auto* identity=new QLabel("PRIME GAP NETWORK · GPU SOURCE / INDEPENDENT PROOF · WALLET SERVICE NOT CONNECTED");identity->setStyleSheet("color:#7dacb5;font:8px monospace;");identity->setWordWrap(true);identity->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);topBox->addWidget(identity,1);
   auto* tabs=new QTabWidget;auto* canvas=pgn::ui::createMiningCanvas();
   auto* miningPage=new QWidget;miningPage->setObjectName("pgn-mining-page");auto* miningLayout=new QVBoxLayout(miningPage);miningLayout->setContentsMargins(0,0,0,0);miningLayout->setSpacing(0);
@@ -1373,9 +1359,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  socialServices.sendChat=[socialConnection](auto request,auto done){if(*socialConnection)(*socialConnection)->services().sendChat(std::move(request),std::move(done));else done({request.identity,request.channel,request.requestId,pgn::social::SendOutcome::Uncertain,{},"Wallet connection changed; draft retained."});};
  const auto socialRoot=pgn::app::mutableDataRoot(root)+"/social";
  auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices));
- // Something new for this user in the Chat: a dot in the corner of SOCIAL, gone once read (Alex, 10 Dec 2026).
- social->unreadTotalChanged=[socialButton,socialNotification](int count){
-   pgn::ui::showNotification(socialButton,socialNotification,count,"Chat and miner ranking. Alt+S opens Social.",count==1?"message":"messages");};
  *ownMiningAddress=[weak=QPointer<pgn::ui::SocialView>(social)](QString address){if(weak)weak->setOwnMiningAddress(address);};
  if(toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis)
   (*ownMiningAddress)(toolsButton->property("pgn_public_audit_address").toString());
@@ -1497,25 +1480,15 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     QSettings settings;pgn::ui::refusePublicNameAsTaken(settings,name);
     pgn::app::recordPublicNameStatus("public_name","name_taken",name);
    };
-   {
+   if(!profileSlot.isEmpty()){
     const auto identity=service->identity();
-    const pgn::app::ProfileActivityBinding::SignNative signNative=[displaySigner,identity](QString actor,QByteArray consent,auto done){
+    auto* binding=new pgn::app::ProfileActivityBinding(portableProfile,identity,displayRpc,
+        [displaySigner,identity](QString actor,QByteArray consent,auto done){
           displaySigner(identity,pgn::social::NameLinkSide::Native,actor,consent,std::move(done));
-        };
-    // Without a portable profile the wallet's Social key confirms: the miner is then ranked
-    // under this profile and its public name (Alex, 10 Dec: "je veux les pseudos").
-    auto* binding=!profileSlot.isEmpty()
-        ?new pgn::app::ProfileActivityBinding(portableProfile,identity,displayRpc,signNative,service)
-        :new pgn::app::ProfileActivityBinding(identity,displayRpc,signNative,
-            [displaySigner,identity](QByteArray consent,pgn::app::ProfileActivityBinding::Result done){
-              displaySigner(identity,pgn::social::NameLinkSide::Social,identity.subject,consent,std::move(done));
-            },service);
+        },service);
     binding->diagnostic=[](QString state,QString detail){pgn::app::recordPublicNameStatus("profile_binding",state,detail);};
-    (*displayConnection)->linkActivity=[displayRpc,profileSlot,weak=QPointer<pgn::app::ProfileActivityBinding>(binding)](QString address){
+    (*displayConnection)->linkActivity=[displayRpc,weak=QPointer<pgn::app::ProfileActivityBinding>(binding)](QString address){
      if(!weak||address.isEmpty()||address==weak->property("pgn_activity_lookup").toString())return;
-     // Without a portable profile, the miner is linked only once a public name was agreed:
-     // a name declined in the welcome window keeps the chat identity apart from the miner.
-     if(profileSlot.isEmpty()){QSettings stored;if(pgn::ui::confirmedSocialProfileName(stored).isEmpty())return;}
      const auto knownAddress=weak->property("pgn_activity_address").toString();
      if(address==knownAddress){weak->ensure(address,weak->property("pgn_activity_script").toString());return;}
      weak->setProperty("pgn_activity_lookup",address);
@@ -1553,30 +1526,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    }
   }
   // Full Node mining also signs with the protected key: show that identity, not the Core wallet's address.
-  // 10 Dec (Robert, Beta 86: "Waiting for the mining address"): asked once at start, the question was lost when the
-  // wallet was busy reading its summary, or when the key did not exist yet (first run). Ask again until it is shown.
-  if(goldOnlyTestnet&&protectedWallet){
-   const auto keyFile=QDir(lightState).filePath(
-#ifdef Q_OS_WIN
-       "work-key.dpapi"
-#else
-       "work-key.secret-ref"
-#endif
-   );
-   auto* identityRetry=new QTimer(&window);identityRetry->setInterval(10000);
-   const bool paired=pairedWallet.has_value();
-   auto asked=std::make_shared<int>(0);
-   const auto askIdentity=[toolsButton,protectedWallet,presentWalletIdentity,paired,keyFile,identityRetry,asked]{
-    if(!toolsButton->property("pgn_public_audit_address").toString().isEmpty()){identityRetry->stop();return;}
-    if(!paired&&!QFileInfo(keyFile).isFile())return;
-    // After six questions without an answer, ask once a minute: each question briefly holds the wallet (a payment waits).
-    if(++*asked==6)identityRetry->setInterval(60000);
-    protectedWallet("miningIdentity",{},presentWalletIdentity);
-   };
-   QObject::connect(identityRetry,&QTimer::timeout,&window,askIdentity);
-   if(hasProtectedWallet)askIdentity();
-   identityRetry->start();
-  }
+  if(hasProtectedWallet&&toolsButton->property("pgn_public_audit_address").toString().isEmpty())
+   protectedWallet("miningIdentity",{},presentWalletIdentity);
  }
  if(testnetMode){
   const auto exporter=QCoreApplication::applicationDirPath()+"/EngineRuntime/network/horizon-engine-host"
@@ -2757,9 +2708,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    stream->setProgram(profile.value("program").toString());stream->setArguments(pgn::mining::workerControlArguments(stream->program(),arguments));stream->setProcessChannelMode(QProcess::SeparateChannels);
    const auto sendPublicProfile=[stream,networkMode,toolsButton]{
     if(!*networkMode||stream->state()!=QProcess::Running||!toolsButton->property("pgn_public_profile_saved").toBool())return;
-    // Only the published name goes to the miner (reports carry it), never the text being typed.
-    QSettings stored;const auto published=pgn::ui::confirmedSocialProfileName(stored);
-    const auto command=pgn::ui::publicProfileControl(published.isEmpty()?QStringLiteral("PGN"):published);
+    const auto command=pgn::ui::publicProfileControl(toolsButton->property("pgn_public_name").toString());
     if(!command.isEmpty())stream->write(command);
    };
    QObject::connect(stream,&QProcess::started,stream,sendPublicProfile);

@@ -105,8 +105,6 @@ int main(int argc,char** argv){
  try{
   require(pgn::update::componentUpdateFailureMessage("HTTP error occurred with status 504").contains("GitHub update service"),"GitHub outage was not identified");
   require(pgn::update::componentUpdateFailureMessage("HTTP 429").contains("429"),"Rate-limit detail lost");
-  {const QString files="Undeclared cohort files: move these files out of C:/PGN/app, then install the update again. They do not belong to Horizon: status 503.png, timeout.log.";
-   require(pgn::update::componentUpdateFailureMessage(files)==files,"User file names were read as a network error");}
   require(pgn::update::componentUpdateFailureMessage("getaddrinfo failed").contains("Internet connection"),"Connection failure has no actionable message");
   require(pgn::update::componentUpdateFailureMessage("Signature mismatch")=="Signature mismatch","Integrity error was relabelled as a network outage");
   // The strip retries only these two failures; it classifies them through the same words the service writes.

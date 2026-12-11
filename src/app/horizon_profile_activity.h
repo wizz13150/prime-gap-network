@@ -17,19 +17,11 @@ class ProfileActivityBinding final : public QObject {
 public:
     using Result = std::function<void(QString, QString)>;
     using SignNative = std::function<void(QString, QByteArray, Result)>;
-    // The Social side signed by the Full Node's wallet, when there is no portable profile.
-    using SignSocial = std::function<void(QByteArray, Result)>;
 
     ProfileActivityBinding(PortableSocialProfile* profile, social::Identity identity,
                            social::PublicDisplayRpc rpc, SignNative signer, QObject* parent)
         : QObject(parent), profile_(profile), identity_(std::move(identity)),
           rpc_(std::move(rpc)), signer_(std::move(signer)), slot_(profile->binding()) { clock_.start(); }
-
-    // A Full Node without a portable profile: its wallet holds the Social key.
-    ProfileActivityBinding(social::Identity identity, social::PublicDisplayRpc rpc, SignNative signer,
-                           SignSocial social, QObject* parent)
-        : QObject(parent), identity_(std::move(identity)), rpc_(std::move(rpc)), signer_(std::move(signer)),
-          social_(std::move(social)) { clock_.start(); }
 
     // Receives each new outcome once ("failed", "submitted", "linked"), never a
     // repetition of the previous one, so a log stays readable.
@@ -71,17 +63,12 @@ private:
     social::Identity identity_;
     social::PublicDisplayRpc rpc_;
     SignNative signer_;
-    SignSocial social_;
     QString slot_, complete_, reported_;
     QElapsedTimer clock_;
     qint64 completeUntil_{};
     bool busy_{};
 
-    bool current() const
-    {
-        if (social_) return true;
-        return profile_ && !slot_.isEmpty() && profile_->binding() == slot_;
-    }
+    bool current() const { return profile_ && !slot_.isEmpty() && profile_->binding() == slot_; }
 
     void report(const QString& state, const QString& detail)
     {
@@ -203,7 +190,8 @@ private:
             }
             auto consent = certificate;
             consent["operator_proof"] = signature;
-            const auto signed_ = [weak, key, consent](QByteArray proof, QString failure) {
+            weak->profile_->signBinding(weak->identity_, social::canonical(consent),
+                                        [weak, key, consent](QByteArray proof, QString failure) {
                 if (!weak || !weak->current()) return;
                 if (!failure.isEmpty() || proof.isEmpty()) {
                     weak->fail(failure.isEmpty() ? QStringLiteral("The profile did not sign the binding.") : failure);
@@ -220,12 +208,7 @@ private:
                     return;
                 }
                 weak->submit(source);
-            };
-            if (weak->social_)
-                weak->social_(social::canonical(consent), [signed_](QString proof, QString failure) {
-                    signed_(proof.toLatin1(), std::move(failure));
-                });
-            else weak->profile_->signBinding(weak->identity_, social::canonical(consent), signed_);
+            });
         });
     }
 

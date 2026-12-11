@@ -35,11 +35,6 @@ public:
     void setSmoothed(bool value);
     // Show the chain from its first block instead of the selected period.
     void setWholeChain(bool value);
-    // Times written on the axis and in the bubble: this computer's time (default) or UTC.
-    void setUtc(bool value);
-    bool utc() const { return utc_; }
-    // The time of the newest point, as placed on the axis (its block's own time when the blocks are known).
-    double tipTimeMs() const { return samples_.empty() ? -1. : samples_.back().timeMs; }
     void resetZoom();
 
     std::function<void(bool)> zoomChanged;
@@ -60,15 +55,12 @@ private:
     struct Sample {
         QJsonObject source;
         double timeMs{}, target{};
-        double chainTimeMs{}; // the Core's median time past for this sample, kept when no block time is known
-        qint64 height{-1};
         std::optional<double> rate, smoothed;
         bool rateContinues{};
     };
     struct Block {
         double timeMs{}, value{}; // value is NaN when the block has no difficulty
         qint64 height{}, meritQ16{-1}, blockTime{-1};
-        double medianMs{-1.}; // the chain's median time past at this block: a sample ending here carries it
     };
     struct Axis { double low{}, high{1.}, step{1.}; };
     struct Layout {
@@ -106,7 +98,6 @@ private:
     void clearHover();
     void moveOverview(const Layout&, double x);
     void notifyZoom();
-    void retime();
 
     std::vector<Sample> samples_;
     std::vector<Block> blocks_;
@@ -119,6 +110,6 @@ private:
     Drag drag_{Drag::None};
     qint64 displayedSpan_{};
     double filterSeconds_{600.};
-    bool smooth_{}, wholeChain_{}, utc_{};
+    bool smooth_{}, wholeChain_{};
 };
 }

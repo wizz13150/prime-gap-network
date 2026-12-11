@@ -25,14 +25,6 @@ void CoreRuntime::signSocialDisplayConsent(const QString& sessionScript,const QS
   if(invalid.isEmpty()&&(packet.action!="bind"||!packet.certificate["operator_proof"].toString().isEmpty()))
    invalid="A new native activity consent is required";
  }
- // A Full Node without a portable profile: its wallet's Social key confirms, after the
- // mining key, that the miner's activity is shown under this profile (Alex, 10 Dec: names).
- if(!invalid.isEmpty()&&side==social::NameLinkSide::Social){
-  invalid=social::decodeNameLinkPacket(certificate,genesis,packet,social::activityProfileScope);
-  if(invalid.isEmpty()&&(packet.action!="bind"||packet.certificate["operator_proof"].toString().isEmpty()||
-                         !packet.certificate["social_proof"].toString().isEmpty()))
-   invalid="The mining key must sign the activity consent first";
- }
  const auto wanted=side==social::NameLinkSide::Native?packet.nativeScript:side==social::NameLinkSide::Social?packet.socialScript:packet.certificate["authorizer_script"].toString();
  const auto challenge=side==social::NameLinkSide::Native?packet.nativeChallenge:side==social::NameLinkSide::Social?packet.socialChallenge:packet.transitionChallenge;
  const bool purpose=(packet.action=="bind"&&(side==social::NameLinkSide::Social||side==social::NameLinkSide::Native))||(packet.action=="withdraw"&&side==social::NameLinkSide::Transition);

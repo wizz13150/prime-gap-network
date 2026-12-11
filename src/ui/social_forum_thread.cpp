@@ -1,4 +1,3 @@
-#include "ui/social_light_style.h"
 #include "ui/social_forum_thread.h"
 #include "social/social_bbcode.h"
 #include "ui/social_entry_delegate.h"
@@ -34,7 +33,7 @@ public:
         auto* reply=new QPushButton("Reply");reply->setObjectName("pgn-social-forum-reply-"+id);reply->setEnabled(thread->canDraft);actions->addWidget(reply);QObject::connect(reply,&QPushButton::clicked,thread,[thread,id]{if(thread->onReply)thread->onReply(id);});
         if(reactions){int shown=0;QMenu* overflow=nullptr;for(const auto& reaction:*reactions){const QString full=reaction.label+" · "+reaction.count.value_or("unavailable");const auto why=thread->reactionUnavailable?thread->reactionUnavailable(id,reaction.id):"No authenticated reaction service connected.";
             if(shown++<2){auto* button=new QPushButton(fontMetrics().elidedText(full,Qt::ElideRight,140));button->setMaximumWidth(164);button->setObjectName("pgn-social-forum-reaction-"+id+"-"+reaction.id);button->setCheckable(true);button->setChecked(reaction.selected);button->setEnabled(why.isEmpty());button->setToolTip("<qt>"+(full+"\n"+why).toHtmlEscaped()+"</qt>");actions->addWidget(button);QObject::connect(button,&QPushButton::clicked,thread,[thread,id,key=reaction.id,button,selected=reaction.selected]{button->setChecked(selected);if(thread->onReact)thread->onReact(id,key);});}
-            else{if(!overflow){overflow=SocialMenu(this);auto* more=new QPushButton("More reactions");more->setMenu(overflow);actions->addWidget(more);}auto* action=overflow->addAction(fontMetrics().elidedText(full,Qt::ElideRight,240));action->setEnabled(why.isEmpty());action->setToolTip("<qt>"+(full+"\n"+why).toHtmlEscaped()+"</qt>");QObject::connect(action,&QAction::triggered,thread,[thread,id,key=reaction.id]{if(thread->onReact)thread->onReact(id,key);});}
+            else{if(!overflow){overflow=new QMenu(this);auto* more=new QPushButton("More reactions");more->setMenu(overflow);actions->addWidget(more);}auto* action=overflow->addAction(fontMetrics().elidedText(full,Qt::ElideRight,240));action->setEnabled(why.isEmpty());action->setToolTip("<qt>"+(full+"\n"+why).toHtmlEscaped()+"</qt>");QObject::connect(action,&QAction::triggered,thread,[thread,id,key=reaction.id]{if(thread->onReact)thread->onReact(id,key);});}
         }}
         else{auto* missing=text("Reactions unavailable");missing->setStyleSheet("font:12px 'Segoe UI';color:#9db6b9;");actions->addWidget(missing);}
         actions->addStretch();auto* menu=new QPushButton("Actions");menu->setObjectName("pgn-social-forum-actions-"+id);menu->setAccessibleName("Actions for this post. Shift+F10 also opens post actions.");actions->addWidget(menu);

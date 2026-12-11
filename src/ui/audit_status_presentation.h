@@ -1,5 +1,4 @@
 #pragma once
-#include <algorithm>
 #include <QColor>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -16,8 +15,7 @@ struct AuditStatusPresentation {QString text,tooltip;QColor color;};
 inline AuditStatusPresentation auditStatusPresentation(const QString& state){
     if(state.isEmpty()||state=="awaiting")return {"Awaiting auditor","This audit remains pending until an eligible auditor is assigned.",QColor("#e6bd64")};
     if(state=="assigned")return {"Assigned","An auditor holds this assignment. Assignment alone does not prove that computation is running.",QColor("#ba9aee")};
-    // Alex, 10 Dec 2026: orange waits, violet (hollow dot) is assigned, blue (filled dot) is done, green is in a block.
-    if(state=="committed")return {"Answer committed","The auditor committed its answer; reveal and comparison are still required.",QColor("#70badb")};
+    if(state=="committed")return {"Answer committed","The auditor committed its answer; reveal and comparison are still required.",QColor("#ba9aee")};
     if(state=="passed")return {"Counts match","The revealed sampling counts match. Exact gap proof and monetary acceptance remain separate checks.",QColor("#63dfb3")};
     if(state=="failed")return {"Mismatch","The revealed sampling counts disagree. This report must not be presented as validated.",QColor("#f37b7e")};
     if(state=="expired")return {"Assignment expired","The reservation expired; no successful audit is inferred.",auditStatusPresentation("awaiting").color};
@@ -27,19 +25,18 @@ inline AuditStatusPresentation auditStatusPresentation(const QString& state){
 // Ticket stages aggregate audit jobs. A search assignment is distinct from
 // an assigned audit; assigned and committed audit slots share the atlas lane.
 inline AuditStatusPresentation ticketStagePresentation(const QString& state){
-    if(state=="assigned")return {"Searching","Search ticket assigned; no report has been submitted.",QColor("#9aacb4")};
+    if(state=="assigned")return {"Assigned","Search ticket assigned; no report has been submitted.",QColor("#70badb")};
     auto result=auditStatusPresentation(state=="pending_audits"?"awaiting":state=="audits_assigned"?"assigned":state=="audits_passed"?"passed":state=="audit_failed"?"failed":"unknown");
     if(state=="pending_audits")result.text="Awaiting audits";
-    if(state=="audits_assigned")result.text="Audits assigned";
+    if(state=="audits_assigned")result.text="Audits assigned / committed";
     if(state=="audits_passed")result.text="Assigned audits passed";
     if(state=="audit_failed")result.text="Audit failed";
     return result;
 }
 inline QString ticketStageLegendText(){
     QStringList entries;
-    for(const auto* state:{"assigned","pending_audits","audits_assigned","audits_committed","audits_passed","audit_failed"}){
-        auto status=ticketStagePresentation(state);
-        if(QString(state)=="audits_committed")status={"Audits committed","",auditStatusPresentation("committed").color};
+    for(const auto* state:{"assigned","pending_audits","audits_assigned","audits_passed","audit_failed"}){
+        const auto status=ticketStagePresentation(state);
         entries.append(QString("<span style='color:%1'>● %2</span>").arg(status.color.name(),status.text));
     }
     return entries.join(" &nbsp; ");
@@ -73,19 +70,13 @@ inline QString ticketStageForTicket(const QString& summary,const QJsonObject& au
 
 inline AuditStatusPresentation auditReportPresentation(const QJsonObject& report){
     const auto stage=ticketStageForReport(report);
-    int committed=0;
-    for(const auto& entry:report.value("jobs").toArray()){
-        const auto job=entry.toObject();committed+=job.value("state")=="committed"&&!job.value("expired").toBool();
-    }
+    bool committed=false;
+    for(const auto& entry:report.value("jobs").toArray())committed|=entry.toObject().value("state")=="committed";
     AuditStatusPresentation result;
     if(stage.isEmpty())return auditStatusPresentation("unknown");
     if(stage=="audit_failed")result=auditStatusPresentation("failed");
     else if(stage=="audits_passed"){result=auditStatusPresentation("passed");result.text="Assigned audits passed";}
-    else if(committed&&stage=="audits_assigned"){
-        // Filled live, one audit after the other: "1/2" then "2/2", in blue until the block turns it green.
-        result=auditStatusPresentation("committed");result.text=QString("Audits %1/2 committed").arg(std::min(committed,2));
-        return result;
-    }
+    else if(committed)result=auditStatusPresentation("committed");
     else if(stage=="audits_assigned"){result=auditStatusPresentation("assigned");result.text="Audits assigned";}
     else{result=auditStatusPresentation("awaiting");result.text="Awaiting audits";}
     result.color=ticketStagePresentation(stage).color;

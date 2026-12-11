@@ -631,7 +631,7 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
    if(slice.role=="search")color=QColor("#69efc5");
    else if(!state.isEmpty()&&state!="assigned")color=auditStatusPresentation(state).color;
    else if(slice.workerReportedCommit)color=auditStatusPresentation("committed").color;
-   else if(slice.active&&showAssignedSlice)color=auditStatusPresentation("assigned").color;  // violet while it runs, blue once done
+   else if(slice.active&&showAssignedSlice)color=ticketStagePresentation("assigned").color;
    else if(state=="assigned")color=auditStatusPresentation(state).color;
    if(slice.role!="search")auditColors.append(color.name());
    const double left=std::lerp(field.left(),field.right(),offset),right=std::lerp(field.left(),field.right(),offset+slice.weight);

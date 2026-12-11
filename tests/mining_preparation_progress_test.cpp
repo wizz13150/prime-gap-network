@@ -68,7 +68,7 @@ int main(int argc,char** argv){
   legacyAttention["message"]="Audit 1: Audit commitment already fixed";
   legacyAttention["positions"]=legacyAttention.value("positions_total");
   render(legacyAttention,"captures/legacy-audit-commit-needs-attention.png");
-  check(rail.property("pgn_ticket_audit_colors").toJsonArray()==QJsonArray{"#70badb","#658a96"},
+  check(rail.property("pgn_ticket_audit_colors").toJsonArray()==QJsonArray{"#ba9aee","#658a96"},
         "Legacy worker credit was hidden or the unverified active audit received a verdict");
   check(!rail.property("pgn_ticket_cycle_eta_seconds").isValid(),"Blocked legacy audit invented an ETA");
   auto explicitPreparation=preparation(1,1);
@@ -81,7 +81,7 @@ int main(int argc,char** argv){
         "An invalid explicit locator was passed off as a legacy credit");
   legacyAttention["source_stale"]=true;
   render(legacyAttention,"captures/stale-legacy-audit-commit.png");
-  check(!rail.property("pgn_ticket_audit_colors").toJsonArray().contains("#70badb"),
+  check(!rail.property("pgn_ticket_audit_colors").toJsonArray().contains("#ba9aee"),
         "A stale source colored a legacy credit");
 
   auto publishing=second;
@@ -145,8 +145,8 @@ int main(int argc,char** argv){
         "Active audit lost its exact attempt");
   render(midcycle,"captures/assigned-second-audit.png");
   const auto colors=rail.property("pgn_ticket_audit_colors").toJsonArray();
-  check(colors.size()==2&&colors[0]=="#658a96"&&colors[1]=="#ba9aee",
-        "The active slice must be violet and a locally committed slice must stay neutral");
+  check(colors.size()==2&&colors[0]=="#658a96"&&colors[1]=="#70badb",
+        "The active slice must be blue and a locally committed slice must stay neutral");
   int auditReads=0;
   rail.bindAuditLookup([&](const QJsonArray& requests,auto done){
    check(requests==QJsonArray{firstRequest,secondRequest},"Audit verdicts must share one bounded snapshot");
@@ -333,7 +333,7 @@ int main(int argc,char** argv){
   while(!legacyReads&&legacyTimeout.elapsed()<2000){app.processEvents();QThread::msleep(15);}
   check(legacyReads==1,"The old relay did not request its authenticated Core verdicts");
   render(relayed,"captures/legacy-relay-resolved.png");
-  check(rail.property("pgn_ticket_audit_colors").toJsonArray()==QJsonArray{"#63dfb3","#70badb","#70badb"},  // committed audits are blue (Alex, 10 Dec 2026)
+  check(rail.property("pgn_ticket_audit_colors").toJsonArray()==QJsonArray{"#63dfb3","#ba9aee","#ba9aee"},
         "The relay lost the green confirmation or treated engaged and pending audits as passed");
   check(rail.property("pgn_ticket_progress_fraction").toDouble()==0.,"Legacy audit progress moved the start of search");
   const QString nextExtra(64,'d');

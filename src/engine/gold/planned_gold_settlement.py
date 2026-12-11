@@ -21,18 +21,6 @@ from light_gateway import CoreObservationError, HeadChanged, InvalidScope, _hash
 from ticket_intent import _id
 
 
-def gold_template_attempts(parameters):
-    """The getpgnscientifictemplate parameter lists tried for one Gold, in order: as built, then without the
-    open audit witness (index 10), then without the rosette claims (index 9) too. Each is (what was left out,
-    parameters). The Gold itself, its claim, batch and own receipts are in every attempt."""
-    attempts, current = [(None, list(parameters))], list(parameters)
-    for index, label in ((10, "the open audit witness"), (9, "the rosette claims")):
-        if len(current) > index and current[index] is not None:
-            current = [*current[:index], None, *current[index + 1:]]
-            attempts.append((label, current))
-    return attempts
-
-
 def witness_candidate(genesis, parent, timestamp, witness):
     commitment = sha256(serialize(b"PGN_DETACHED_AUDIT_BLOCK_V1") +
                         _id(genesis) + _id(parent) + witness).digest()
@@ -387,21 +375,7 @@ class PlannedGoldSettlement:
                 pass
             except (OSError, ValueError, RecursionError):
                 logging.warning("Could not read the local audit payment at %s", parent)
-            # Pillar (11 Dec 2026): one Gold, one block, one payment. The open audit witness (10) and the
-            # rosette claims (9) only ride along. One receipt that Core refuses failed the whole template, and
-            # the Gold was retried until its parent moved: every Gold of a node died on its machine (Robert,
-            # 10 Dec from block 20). The Gold is kept: without the witness, then without the rosettes too;
-            # another block carries what is left out.
-            attempts = gold_template_attempts(parameters)
-            for number, (_, attempt) in enumerate(attempts):
-                try:
-                    return gateway._call("getpgnscientifictemplate", attempt)
-                except CoreObservationError as refused:
-                    if number + 1 == len(attempts):
-                        raise
-                    gateway._ready_head(parent, "Gold publication")
-                    logging.warning("Gold template refused at %s (%s): retried without %s", parent,
-                                    str(refused)[:300], attempts[number + 1][0])
+            return gateway._call("getpgnscientifictemplate", parameters)
 
         names = {"head_hash", "request_id", "commitment", "proof"}
         compact = type(payload) is dict and "claim" in payload

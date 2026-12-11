@@ -26,7 +26,6 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
-#include <optional>
 #include <QParallelAnimationGroup>
 #include <QPointer>
 #include <QPropertyAnimation>
@@ -739,7 +738,6 @@ private:
     QLineEdit* name_{};
     QLabel* nameState_{};
     QCheckBox* publish_{};
-    std::optional<bool> publishChoice_;  // the user's last click on the box; unticked by them = never ticked for them
     QLabel* publishText_{};
     FirstRunNamePreview* preview_{};
     // Page 4
@@ -981,8 +979,7 @@ private:
         left->addWidget(nameState_);
         left->addSpacing(8);
 
-        // A published name is permanent, and it says so. The box ticks itself as soon as a name is typed
-        // (Alex, 10 Dec: "s'il saisit son pseudo, le pseudo est publié"); unticking it is respected.
+        // A published name is permanent: the box starts empty and says so.
         auto* agreement = new QFrame(page);
         agreement->setProperty("frRole", "row");
         auto* agree = new QVBoxLayout(agreement);
@@ -1006,8 +1003,7 @@ private:
         content->addLayout(columns, 1);
 
         connect(name_, &QLineEdit::textChanged, this, [this] { present(); });
-        // Horizon ticks or unticks the box only under a QSignalBlocker: a toggled signal is always the user's own.
-        connect(publish_, &QCheckBox::toggled, this, [this](bool on) { publishChoice_ = on; present(); });
+        connect(publish_, &QCheckBox::toggled, this, [this] { present(); });
         return page;
     }
 
@@ -1291,12 +1287,6 @@ private:
                                              : QStringLiteral("✓ Looks good."));
         first_run::restyle(nameState_);
         publish_->setEnabled(!name.isEmpty());
-        // Ticked by itself unless the user's last choice was to untick it: a typo that emptied the name never
-        // turns a box the user ticked into a refusal (auditor note on c38437c).
-        if (!name.isEmpty() && publishChoice_.value_or(true) && !publish_->isChecked()) {
-            const QSignalBlocker quiet(publish_);
-            publish_->setChecked(true);
-        }
         if (name.isEmpty() && publish_->isChecked()) {
             const QSignalBlocker quiet(publish_);
             publish_->setChecked(false);

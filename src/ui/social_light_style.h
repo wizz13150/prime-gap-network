@@ -1,5 +1,4 @@
 #pragma once
-#include <QMenu>
 #include <QString>
 namespace pgn::ui {
 // Operator-directed mixed surfaces: Horizon chrome; neutral reading/editing.
@@ -54,17 +53,6 @@ QWidget[socialSurface="true"] QToolTip {background:#09262d;color:#c9eee7;border:
 QWidget[socialSurface="true"] QMenu {background:#09262d;color:#c9eee7;border:1px solid #547b82;}
 QWidget[socialSurface="true"] QMenu::item:selected {background:#16434a;}
 )QSS");}
-// Every Social context menu, styled on its own: a popup does not reliably inherit the page's sheet, and the
-// hovered entry must light up like any desktop menu (Alex, 10 Dec 2026: "elles vont pas se mettre en evidence").
-inline QString SocialMenuStyle(){return QStringLiteral(R"QSS(
-QMenu {background:#09262d;color:#c9eee7;border:1px solid #547b82;border-radius:6px;padding:4px;font:13px "Segoe UI";}
-QMenu::item {background:transparent;padding:6px 22px 6px 14px;border-radius:4px;}
-QMenu::item:selected {background:#1d5a63;color:#ffffff;}
-QMenu::item:pressed {background:#2a7480;color:#ffffff;}
-QMenu::item:disabled {color:#5f7f85;background:transparent;}
-QMenu::separator {height:1px;background:#244b52;margin:4px 8px;}
-)QSS");}
-inline QMenu* SocialMenu(QWidget* parent){auto* menu=new QMenu(parent);menu->setStyleSheet(SocialMenuStyle());return menu;}
 inline QString SocialChatContrastStyle(){return QStringLiteral(R"QSS(
 QWidget[socialChrome="true"], QWidget[socialChrome="true"] QWidget,
 QLabel[socialChrome="true"] {background:#041319;color:#c9eee7;font:12px "Segoe UI";}
