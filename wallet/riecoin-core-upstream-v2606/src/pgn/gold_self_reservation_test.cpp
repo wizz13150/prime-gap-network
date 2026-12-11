@@ -131,7 +131,7 @@ static void RuleTable()
          !HourlyGoldTargetActive(weekly, 1797011999) && HourlyGoldTargetActive(weekly, 1797012000) &&
          ReportAuditsActive(weekly, 1) && weekly.ledger_audit_pay && weekly.SelfReservation(),
          "The 11 December testnet pays the audits weekly; its hourly target starts on 11 Dec 18:00 UTC");
-    auto same = weekly; same.audit_pay_seconds = 0;
+    auto same = weekly; same.audit_pay_seconds = 0; same.hourly_target_from = 0;
     Need(same == ReportAuditGoldRules, "The 11 December rules change nothing else");
     const auto beta85 = GoldChainRulesFor(*uint256::FromHex("093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5"));
     Need(!beta85.audit_pay_seconds && !beta85.hourly_target_from, "093328ec keeps its pay every 10 Golds and its target");
