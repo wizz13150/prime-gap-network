@@ -722,13 +722,22 @@ class CompactGoldBatches:
         reports, audits = view.get("reports",[]), view.get("audits",[])
         if not audits:
             return None
-        if (len(audits) != 1 or audits[0].get("request_id") != request
+        # A ticket without a Gold is audited under Core's own key of that ticket (TicketAuditSubject), its row
+        # naming the ticket's request: read only as such, never another. Looked up by the request alone, it was
+        # never seen audited, so its miner kept it pending and computed its audit again at every look
+        # (WIZZ, 11 Dec 2026: ticket 569 audited at block 71, computed again at block 77).
+        key = request
+        if (len(audits) == 1 and audits[0].get("report_kind") == "ticket"
+                and audits[0].get("ticket_request") == request and _hash(audits[0].get("request_id"))):
+            key = audits[0]["request_id"]
+        if (len(audits) != 1 or audits[0].get("request_id") != key
                 or type(audits[0].get("audited")) is not bool):
             raise CoreObservationError("Invalid exact Core audit projection")
         audit, = audits
         if not audit["audited"]:
             return None
-        if len(reports) != 1 or reports[0].get("request_id") != request:
+        if (len(reports) != 1 or reports[0].get("request_id") != key
+                or key != request and reports[0].get("ticket_request") != request):
             raise CoreObservationError("Confirmed audit has no matching Core report")
         report, = reports
         fields = ("block","height","commitment_block","commitment_height","report_root","miner_script")
