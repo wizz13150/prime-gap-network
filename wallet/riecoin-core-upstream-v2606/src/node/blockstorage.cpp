@@ -5,6 +5,7 @@
 
 #include <pgn/native_elapsed_retarget.h>
 #include <pgn/native_hourly_activation.h>
+#include <pgn/gold_chain_rules.h>
 #include <node/blockstorage.h>
 #include <pgn/native_bootstrap_hash.h>
 #include <pgn/chain_work_policy.h>
@@ -497,6 +498,8 @@ bool BlockManager::LoadBlockIndex(const std::optional<uint256>& snapshot_blockha
 
     const auto hourly=pgn::core::ConfiguredNativeHourlyMerit(GetConsensus().hashGenesisBlock);
     if(hourly&&(hourly->genesis!=GetConsensus().hashGenesisBlock||hourly->median_time<0||hourly->median_time%3600))return false;
+    // An hourly Gold target depends on the audits in the blocks: checked when each block connects.
+    const bool gold_hourly=pgn::core::GoldChainRulesFor(GetConsensus().hashGenesisBlock).hourly_gold_target;
     CBlockIndex* previous_index{nullptr};
     for (CBlockIndex* pindex : vSortedByHeight) {
         if (m_interrupt) return false;
@@ -514,7 +517,7 @@ bool BlockManager::LoadBlockIndex(const std::optional<uint256>& snapshot_blockha
                 if(kind==pgn::core::AdaptiveHeaderKind::Invalid)return false;
                 if(kind==pgn::core::AdaptiveHeaderKind::Scientific){
                     if(!pindex->pprev)return false;
-                    if(!hourly||pindex->pprev->GetMedianTimePast()<hourly->median_time){
+                    if(!gold_hourly&&(!hourly||pindex->pprev->GetMedianTimePast()<hourly->median_time)){
                         const auto q=pgn::core::DeriveNextMeritTarget(*pindex->pprev,*own_retarget);
                         if(!q||pindex->nBits!=q->target_q16)return false;
                     }

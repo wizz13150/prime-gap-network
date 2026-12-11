@@ -2,6 +2,7 @@
 #pragma once
 #include <pgn/native_elapsed_retarget.h>
 #include <pgn/native_hourly_activation.h>
+#include <pgn/gold_chain_rules.h>
 #include <pgn/native_hourly_consensus_quote.h>
 namespace pgn::core {
 struct NativeNetworkTarget {
@@ -29,6 +30,9 @@ inline std::optional<NativeNetworkTarget> NativeNetworkTargetAt(
         return NativeNetworkTarget{quote.quote->target.header_q16,legacy->scientific_count,
             quote.quote->target.proof_numerator,quote.quote->target.proof_denominator,true};
     }
+    // An hourly Gold target needs the audits of the blocks: show the target the parent's header carries.
+    if(GoldChainRulesFor(genesis->GetBlockHash()).hourly_gold_target&&parent.nHeight>0)
+        return NativeNetworkTarget{parent.nBits,legacy->scientific_count,Integer{parent.nBits},Integer{65536},true};
     return NativeNetworkTarget{legacy->target_q16,legacy->scientific_count,Integer{legacy->target_q16},Integer{65536},false};
 }
 }

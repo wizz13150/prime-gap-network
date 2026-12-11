@@ -20,6 +20,7 @@
 // Native current-state work interface. No search, wallet keys or caller seals.
 #include <pgn/native_elapsed_retarget.h>
 #include <pgn/native_hourly_activation.h>
+#include <pgn/gold_chain_rules.h>
 #include <pgn/native_science_target.h>
 #include <pgn/native_node_options.h>
 #include <pgn/rpc_audit_cache.h>
@@ -200,6 +201,9 @@ RPCMethod getpgnstate(){
   if(hourly&&tip.GetMedianTimePast()>=hourly->median_time){
     result.pushKV("merit_retarget_mode","hourly_complete_returns_c1");
     result.pushKV("merit_retarget_activation_mtp",hourly->median_time);
+    result.pushKV("merit_retarget_minimum_q16",uint64_t(55U*32768U));
+  }else if(GoldChainRulesFor(manager.GetConsensus().hashGenesisBlock).hourly_gold_target){
+    result.pushKV("merit_retarget_mode","hourly_audited_tickets");
     result.pushKV("merit_retarget_minimum_q16",uint64_t(55U*32768U));
   }else if(const auto retarget=ConfiguredElapsedRetarget(manager.GetConsensus().hashGenesisBlock)){
     result.pushKV("merit_retarget_mode",int64_t(tip.nHeight)+1>=retarget->height?"elapsed_mtp_bounded":"gold_median_legacy");

@@ -14,6 +14,7 @@ from open_gold_audits import (OpenGoldAuditError, OpenGoldAuditOpening, OpenRece
 
 CHAIN = "27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2"
 REPORT_CHAIN = "093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5"  # Beta 85: the chain where every ticket report is audited
+WEEKLY_HOURLY_CHAIN = "04d05a4fc6465fedcf93c7ce766acd8b409d5684dc54fc090007bd3282865b0c"  # 11 Dec reset: weekly pay, hourly target
 
 
 def report(request, owner, count, range_number=1):
@@ -27,6 +28,10 @@ class ReportAuditRules(unittest.TestCase):
         self.assertFalse(REPORT_AUDIT_RULES.reports_audited(None))
         self.assertEqual(rules_for(REPORT_CHAIN), REPORT_AUDIT_RULES)
         self.assertTrue(rules_for(REPORT_CHAIN).reports_audited(1))
+        self.assertTrue(rules_for(WEEKLY_HOURLY_CHAIN).reports_audited(1))
+        self.assertEqual(rules_for(WEEKLY_HOURLY_CHAIN).audit_pay_seconds, 604800)
+        self.assertTrue(rules_for(WEEKLY_HOURLY_CHAIN).hourly_gold_target)
+        self.assertEqual(rules_for(REPORT_CHAIN).audit_pay_seconds, 0)
         for rules in (FRONTIER_RULES, SELF_RESERVATION_RULES, rules_for(CHAIN)):
             self.assertFalse(rules.reports_audited(10 ** 6))
         self.assertEqual(REPORT_AUDIT_RULES.__class__(**{**REPORT_AUDIT_RULES.__dict__, "report_audits_from": 0}),

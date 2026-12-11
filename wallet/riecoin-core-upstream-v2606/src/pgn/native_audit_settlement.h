@@ -4,6 +4,7 @@
 #include <pgn/native_report_audit.h>
 #include <pgn/chain_monetary_policy.h>
 #include <pgn/audit_settlement_state.h>
+#include <pgn/gold_chain_rules.h>
 #include <pgn/native_zero_issuance.h>
 #include <consensus/merkle.h>
 #include <functional>
@@ -131,12 +132,14 @@ inline GroupedAuditEntitlements GroupAuditEntitlements(const NativeAuditLedger& 
 template<class LoadLedger>
 inline std::optional<AuditSettlementPage> ApplyGroupedAuditSettlementPageLazy(
     LoadLedger&& load_ledger,const GoldEpochDefinition& definition,uint16_t maximum_outputs,
-    uint64_t cutoff_golds,int32_t cutoff_height,const uint256& cutoff,IssuanceSnapshot& after){
+    uint64_t cutoff_golds,int32_t cutoff_height,const uint256& cutoff,IssuanceSnapshot& after,uint64_t golds_step=0){
+    // Gold counts a payment may stop at: every audit_period Golds, or any count (1) when paid by time.
+    const uint64_t step=golds_step?golds_step:definition.audit_period;
     if(!maximum_outputs||maximum_outputs>128||!GoldEpochDefinitionValid(definition)||!after.Valid()||
        !after.audit_settlement||!after.audit_settlement->grouped||!after.epochs||!after.partition||!after.pools)return {};
     auto next=after;auto& state=*next.audit_settlement;
-    if(state.completed_golds%definition.audit_period||state.completed_golds>next.epochs->golds||state.completed_height>next.epochs->last_gold_height)return {};
-    if(state.active&&(state.active->golds%definition.audit_period||state.active->golds>next.epochs->golds||state.active->height>next.epochs->last_gold_height))return {};
+    if(state.completed_golds%step||state.completed_golds>next.epochs->golds||state.completed_height>next.epochs->last_gold_height)return {};
+    if(state.active&&(state.active->golds%step||state.active->golds>next.epochs->golds||state.active->height>next.epochs->last_gold_height))return {};
     const auto accrued=QuoteCumulativeAuditAccrual(definition,next.epochs->golds);
     if(!accrued||state.total_paid>*accrued||next.pools->audit!=*accrued-state.total_paid)return {};
     AuditSettlementPage page;
@@ -145,7 +148,7 @@ inline std::optional<AuditSettlementPage> ApplyGroupedAuditSettlementPageLazy(
     CAmount pot{};
     if(state.active)pot=state.active->pot;
     else{
-        if(cutoff_golds>next.epochs->golds||cutoff_golds%definition.audit_period||cutoff_height<=state.completed_height||cutoff.IsNull())return {};
+        if(cutoff_golds>next.epochs->golds||cutoff_golds%step||cutoff_height<=state.completed_height||cutoff.IsNull())return {};
         const auto reserved=QuoteCumulativeAuditAccrual(definition,cutoff_golds);
         if(!reserved||*reserved<state.total_paid||*reserved-state.total_paid>next.pools->audit)return {};
         pot=*reserved-state.total_paid;
@@ -184,14 +187,16 @@ inline std::optional<AuditSettlementPage> ApplyGroupedAuditSettlementPageLazy(
 template<class LoadLedger>
 inline std::optional<AuditSettlementPage> ApplyAuditSettlementPageLazy(
     LoadLedger&& load_ledger,const GoldEpochDefinition& definition,uint16_t maximum_outputs,
-    uint64_t cutoff_golds,int32_t cutoff_height,const uint256& cutoff,IssuanceSnapshot& after){
+    uint64_t cutoff_golds,int32_t cutoff_height,const uint256& cutoff,IssuanceSnapshot& after,uint64_t golds_step=0){
+    // Gold counts a payment may stop at: every audit_period Golds, or any count (1) when paid by time.
+    const uint64_t step=golds_step?golds_step:definition.audit_period;
     if(after.audit_settlement&&after.audit_settlement->grouped)
         return ApplyGroupedAuditSettlementPageLazy(std::forward<LoadLedger>(load_ledger),definition,maximum_outputs,
-            cutoff_golds,cutoff_height,cutoff,after);
+            cutoff_golds,cutoff_height,cutoff,after,golds_step);
     if(!maximum_outputs||maximum_outputs>128||!GoldEpochDefinitionValid(definition)||!after.Valid()||!after.audit_settlement||!after.epochs||!after.partition||!after.pools)return {};
     auto next=after;auto& state=*next.audit_settlement;
-    if(state.completed_golds%definition.audit_period||state.completed_golds>next.epochs->golds||state.completed_height>next.epochs->last_gold_height)return {};
-    if(state.active&&(state.active->golds%definition.audit_period||state.active->golds>next.epochs->golds||state.active->height>next.epochs->last_gold_height))return {};
+    if(state.completed_golds%step||state.completed_golds>next.epochs->golds||state.completed_height>next.epochs->last_gold_height)return {};
+    if(state.active&&(state.active->golds%step||state.active->golds>next.epochs->golds||state.active->height>next.epochs->last_gold_height))return {};
     const auto accrued=QuoteCumulativeAuditAccrual(definition,next.epochs->golds);
     if(!accrued||state.total_paid>*accrued||next.pools->audit!=*accrued-state.total_paid)return {};
     AuditSettlementPage page;
@@ -201,7 +206,7 @@ inline std::optional<AuditSettlementPage> ApplyAuditSettlementPageLazy(
     if(!state.active&&cutoff_golds<=state.completed_golds)return page;
     const auto ledger=load_ledger();if(!ledger)return {};
     if(!state.active){
-        if(cutoff_golds>next.epochs->golds||cutoff_golds%definition.audit_period||cutoff_height<=state.completed_height||cutoff.IsNull())return {};
+        if(cutoff_golds>next.epochs->golds||cutoff_golds%step||cutoff_height<=state.completed_height||cutoff.IsNull())return {};
         const auto [tasks,root]=AuditSettlementTaskCommitment(*ledger,state.completed_height,cutoff_height);
         if(!tasks){state.completed_golds=cutoff_golds;state.completed_height=cutoff_height;after=next;return page;}
         const auto reserved=QuoteCumulativeAuditAccrual(definition,cutoff_golds);
@@ -265,9 +270,36 @@ inline std::optional<AuditSettlementPage> PrepareNativeAuditSettlement(
         const auto retained=view.GetPgnIssuanceForward(active->cutoff);
         if(!retained||!retained->Valid()||!retained->after.epochs||retained->after.epochs->golds!=active->golds)return {};
     }
+    const auto pay_seconds=GoldChainRulesFor(policy.Chain()).audit_pay_seconds;
     uint64_t cutoff_golds=before->epochs->golds/policy.Epochs()->audit_period*policy.Epochs()->audit_period;
     int32_t cutoff_height{};uint256 cutoff;
-    if(!before->audit_settlement->active&&cutoff_golds>before->audit_settlement->completed_golds){
+    if(pay_seconds){
+        // Paid by time: the cutoff is the last block whose median time lies in a period before the
+        // parent's. Periods start on Monday 00:00 UTC (345600 s after the epoch, a Thursday).
+        const auto& done=*before->audit_settlement;
+        cutoff_golds=done.completed_golds;
+        if(!done.active){
+            const auto period=[&](const CBlockIndex& index){return (index.GetMedianTimePast()-345600)/int64_t(pay_seconds);};
+            const auto now=period(parent);
+            // Median times never go back: find the last block of the earlier periods by halving.
+            int32_t low=done.completed_height,high=parent.nHeight;
+            while(low<high){
+                const int32_t middle=low+(high-low+1)/2;
+                const auto* ancestor=parent.GetAncestor(middle);if(!ancestor)return {};
+                if(period(*ancestor)<now)low=middle;else high=middle-1;
+            }
+            for(const CBlockIndex* index=parent.GetAncestor(low);index&&index->nHeight>done.completed_height;index=index->pprev){
+                // The cutoff is a Gold block: the pay state never runs past the last Gold.
+                const auto step=view.GetPgnIssuanceForward(index->GetBlockHash());
+                if(!step||!step->Valid()||!step->before||!step->after.epochs||step->after.tip!=index->GetBlockHash())return {};
+                const uint64_t golds_before=step->before->epochs?step->before->epochs->golds:0;
+                if(step->after.epochs->golds==golds_before)continue;
+                cutoff_golds=step->after.epochs->golds;cutoff_height=index->nHeight;cutoff=index->GetBlockHash();
+                break;
+            }
+            if(cutoff_golds<done.completed_golds)return {};
+        }
+    }else if(!before->audit_settlement->active&&cutoff_golds>before->audit_settlement->completed_golds){
         for(const CBlockIndex* index=&parent;index&&index->pprev;index=index->pprev){
             const auto step=view.GetPgnIssuanceForward(index->GetBlockHash());
             if(!step||!step->Valid()||!step->before||!step->after.epochs||!step->before->epochs||
@@ -285,7 +317,7 @@ inline std::optional<AuditSettlementPage> PrepareNativeAuditSettlement(
             !context->add_early_audits(parent,settlement.completed_height+1,last,*ledger)) return {};
         return ledger;
     },
-        *policy.Epochs(),policy.Audits()->page_outputs,cutoff_golds,cutoff_height,cutoff,pending);
+        *policy.Epochs(),policy.Audits()->page_outputs,cutoff_golds,cutoff_height,cutoff,pending,pay_seconds?1:0);
     if(page)after=std::move(pending);return page;
 }
 struct NativeAuditCoordinationPlan {IssuanceHistoryStep forward;AuditSettlementPage page;};

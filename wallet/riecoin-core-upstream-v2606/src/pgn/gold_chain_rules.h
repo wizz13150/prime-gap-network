@@ -74,6 +74,16 @@ struct GoldChainRules {
     //    same beacon, same draw (without the report's own owner), same two answers. The receipt proves the
     //    report's place in the batch whose root the claim block's coinbase commits.
     int32_t report_audits_from{0};
+    // When the audits are paid (ledger_audit_pay only).
+    // 0: every audit_period Golds of the genesis (125 tPGN for 10 Golds).
+    // > 0: once per period of this many seconds (604800: a week, Robert 12 Nov 2026), periods starting
+    //    on Monday 00:00 UTC. The first block whose median time is in a new period pays the audits that
+    //    passed up to the last block of the periods before it, with the same 12.5 tPGN per Gold.
+    uint32_t audit_pay_seconds{0};
+    // The Gold target. false: the merit controller of the genesis (27.5 on the issuer-free chains).
+    // true: the target of every block on top of a parent is computed from the tickets audited during the
+    //    hour before the parent's hour, for six Golds an hour, by half merits from 27.5 (gold_hourly_target.h).
+    bool hourly_gold_target{false};
 
     constexpr bool SelfReservation() const
     {
@@ -98,6 +108,11 @@ inline constexpr GoldChainRules FrontierGoldRules{
 inline constexpr GoldChainRules ReportAuditGoldRules{
     GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::DrawnRecentWork, OpenGoldAuditDraw,
     GoldSelfReservationReach, true, 1};
+// ReportAuditGoldRules with the audits paid once a week and the Gold target set every hour
+// (Robert, 12 Nov 2026; Alex, 11 Dec 2026: with the reset).
+inline constexpr GoldChainRules WeeklyHourlyGoldRules{
+    GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::DrawnRecentWork, OpenGoldAuditDraw,
+    GoldSelfReservationReach, true, 1, 604800, true};
 
 // True when an open audit may take a report of the batch of the block at claim_height, not only its Gold.
 constexpr bool ReportAuditsActive(const GoldChainRules& rules, int32_t claim_height)
@@ -129,6 +144,9 @@ inline constexpr std::array GoldChainRuleTable{
     // Gold Testnet 2026-12-10 "tous les tickets audites" (Beta 85, Alex): the frontier rules, and every ticket
     // report of a block's batch is audited, not only its Gold (ReportAuditGoldRules).
     GoldChainRuleEntry{"093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5", ReportAuditGoldRules},
+    // Gold Testnet 2026-12-11 "audits hebdomadaires cible horaire" (Alex, 11 Dec 2026: reset): every ticket audited,
+    // the audits paid once a week (Monday 00:00 UTC) and the Gold target set every hour (WeeklyHourlyGoldRules).
+    GoldChainRuleEntry{"04d05a4fc6465fedcf93c7ce766acd8b409d5684dc54fc090007bd3282865b0c", WeeklyHourlyGoldRules},
 };
 
 inline GoldChainRules GoldChainRulesFor(const uint256& chain)

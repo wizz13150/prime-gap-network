@@ -44,6 +44,7 @@ OLD_GENESES = (
 BETA71_GENESIS = "1042aed3beff69a19b9aad347c404fb6a3ce7517b69df7f3a7ea67c1369254c5"
 FRONTIER_GENESIS = "27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2"
 REPORT_AUDIT_GENESIS = "093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5"  # Beta 85: every ticket audited
+WEEKLY_HOURLY_GENESIS = "04d05a4fc6465fedcf93c7ce766acd8b409d5684dc54fc090007bd3282865b0c"  # 11 Dec reset: weekly pay, hourly target
 NOW = 1_800_000_000
 
 
@@ -85,7 +86,7 @@ class SelfReservationTest(unittest.TestCase):
 
     def test_old_geneses_keep_issuer_rules(self):
         self.assertEqual(tuple(genesis for genesis, _ in RULE_TABLE),
-                         OLD_GENESES + (BETA71_GENESIS, FRONTIER_GENESIS, REPORT_AUDIT_GENESIS))
+                         OLD_GENESES + (BETA71_GENESIS, FRONTIER_GENESIS, REPORT_AUDIT_GENESIS, WEEKLY_HOURLY_GENESIS))
         # The 10 December testnet: the same issuer-free rules; the window follows the highest Gold and
         # Core pays the audits alone. The Beta 71 testnet keeps its rules.
         frontier = rules_for(FRONTIER_GENESIS)
