@@ -55,12 +55,12 @@ class TicketAuditConfirmed(unittest.TestCase):
         return batches
 
     def test_audited_ticket_is_confirmed(self):
-        confirmed = self.batches(ticket_view())._confirmed_report(HEAD, REQUEST)
+        confirmed = self.batches(ticket_view())._confirmed_report(HEAD, REQUEST, OWNER)
         self.assertEqual(dict(block=BLOCK, height=71, commitment_block=BLOCK, commitment_height=71, report_root=ROOT,
                               miner_script=OWNER, details_root=DETAILS, challenge_anchor=ANCHOR), confirmed)
 
     def test_ticket_not_yet_audited_stays_open(self):
-        self.assertIsNone(self.batches(ticket_view(audit=dict(audited=False)))._confirmed_report(HEAD, REQUEST))
+        self.assertIsNone(self.batches(ticket_view(audit=dict(audited=False)))._confirmed_report(HEAD, REQUEST, OWNER))
 
     def test_row_of_another_ticket_is_refused(self):
         for view in (ticket_view(audit=dict(ticket_request="11" * 32)),
@@ -68,7 +68,16 @@ class TicketAuditConfirmed(unittest.TestCase):
                      ticket_view(report=dict(ticket_request="11" * 32)),
                      ticket_view(report=dict(request_id="22" * 32))):
             with self.assertRaises(CoreObservationError):
-                self.batches(view)._confirmed_report(HEAD, REQUEST)
+                self.batches(view)._confirmed_report(HEAD, REQUEST, OWNER)
+
+    def test_ticket_of_another_miner_or_unknown_owner_is_refused_as_before(self):
+        rival = "0014e696de5af36e55e88c568f54afd710b7c95afb5e"
+        for owner in (rival, None):
+            with self.assertRaises(CoreObservationError):
+                self.batches(ticket_view())._confirmed_report(HEAD, REQUEST, owner)
+        view = ticket_view(audit=dict(certified_owner=rival), report=dict(miner_script=rival))
+        with self.assertRaises(CoreObservationError):
+            self.batches(view)._confirmed_report(HEAD, REQUEST, OWNER)
 
     def test_gold_report_is_read_as_before(self):
         view = ticket_view(audit=dict(request_id=REQUEST, report_kind="gold", ticket_request=None),

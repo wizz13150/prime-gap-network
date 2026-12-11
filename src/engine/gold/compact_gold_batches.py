@@ -691,7 +691,7 @@ class CompactGoldBatches:
                 canonical = self._confirmed_report(head["head_hash"], request)
             else:
                 try:
-                    canonical = self._confirmed_report(head["head_hash"], request)
+                    canonical = self._confirmed_report(head["head_hash"], request, inclusion["owner"])
                 except CoreObservationError:
                     canonical = None
         recoverable = g.gold_audit_anchor_recovery_at(head)
@@ -713,8 +713,9 @@ class CompactGoldBatches:
         return result
 
     @lru_cache(maxsize=4096)
-    def _confirmed_report(self, head_hash, request):
-        """Recover a terminal report from Core when this relay never handled it."""
+    def _confirmed_report(self, head_hash, request, owner=None):
+        """Recover a terminal report from Core when this relay never handled it. owner: the report's owner, when
+        this node holds its batch; only then is a ticket without a Gold read, and only that owner's."""
         g = self.gateway
         view = g._call("getpgnworkview", ["audits",0,1,request])
         if view.get("state",{}).get("bestblockhash") != head_hash:
@@ -725,10 +726,14 @@ class CompactGoldBatches:
         # A ticket without a Gold is audited under Core's own key of that ticket (TicketAuditSubject), its row
         # naming the ticket's request: read only as such, never another. Looked up by the request alone, it was
         # never seen audited, so its miner kept it pending and computed its audit again at every look
-        # (WIZZ, 11 Dec 2026: ticket 569 audited at block 71, computed again at block 77).
+        # (WIZZ, 11 Dec 2026: ticket 569 audited at block 71, computed again at block 77). Core keys each owner's
+        # ticket apart and this lookup carries no owner: another miner's ticket on the same range is never read
+        # as this one settled for someone else (auditor note on 04f3915), it is refused as before.
         key = request
-        if (len(audits) == 1 and audits[0].get("report_kind") == "ticket"
-                and audits[0].get("ticket_request") == request and _hash(audits[0].get("request_id"))):
+        if (owner is not None and len(audits) == 1 and audits[0].get("report_kind") == "ticket"
+                and audits[0].get("ticket_request") == request and _hash(audits[0].get("request_id"))
+                and audits[0].get("certified_owner") == owner
+                and len(reports) == 1 and reports[0].get("miner_script") == owner):
             key = audits[0]["request_id"]
         if (len(audits) != 1 or audits[0].get("request_id") != key
                 or type(audits[0].get("audited")) is not bool):
