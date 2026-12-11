@@ -455,10 +455,7 @@ class LightTicketCycle:
                             self.on_publication_wait("A report could not be delivered. Mining continues with the next ticket.")
                         finish_round(number)
                         return True
-                    # RF (WIZZ, 11 Dec 2026): right after this round's own Gold closed its range, Core refuses the
-                    # report for good ("Self reservation rejected") and the next round is already out. Asking at
-                    # the first refusal ends that at once, where waiting a minute sent ten refused reports.
-                    if delay == 0.5 or monotonic() - last_check >= ASSIGNMENT_CHECK_SECONDS:
+                    if monotonic() - last_check >= ASSIGNMENT_CHECK_SECONDS:
                         # The ticket can be given out again while its report waits, as when its issuer
                         # stopped at an old block. Retrying a report that can no longer count would
                         # hold every later report and stop the GPU. Start again from this round.
