@@ -44,6 +44,30 @@ class GatewayLogsRefusals(unittest.TestCase):
         self.assertEqual(body["error"], "core_observation_unavailable")
         self.assertIn("Core could not check the opening", logs.output[0])
 
+    def test_self_reservation_verdict_keeps_503_with_its_name(self):
+        # RF: Core's "Self reservation rejected" is still "try later" (503), named so the miner stops counting it
+        # as a refused connection; it is still logged.
+        import light_gateway
+
+        class Rpc:
+            def call(self, method, args=None):
+                raise light_gateway.CoreRpcError(-25, "Self reservation rejected")
+
+        gateway = light_gateway.LightGateway(Rpc(), "a" * 64)
+        with self.assertRaises(light_gateway.SelfReservationNotAdmitted):
+            gateway._call("pgnpreviewticketlane", [])
+        with self.assertRaises(light_gateway.CoreObservationError) as other:
+            gateway._call("getblockchaininfo", [])
+        self.assertNotIsInstance(other.exception, light_gateway.SelfReservationNotAdmitted)
+
+        def planned_report(payload):
+            gateway._call("pgnpreviewticketlane", [])
+
+        with self.assertLogs(level="WARNING"):
+            status, body = loopback_http.work_operation_result(planned_report, {})
+        self.assertEqual((status, body), (loopback_http.HTTPStatus.SERVICE_UNAVAILABLE,
+                                          {"schema": "PGN_LIGHT_ERROR_V1", "error": "self_reservation_not_admitted"}))
+
     def test_success_logs_nothing(self):
         status, body = loopback_http.work_operation_result(lambda payload: {"ok": True}, {})
         self.assertEqual((status, body), (loopback_http.HTTPStatus.OK, {"ok": True}))

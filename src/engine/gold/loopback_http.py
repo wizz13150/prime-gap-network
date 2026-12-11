@@ -11,7 +11,7 @@ from time import monotonic
 
 from gold_audit_proof import MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES
 from gold_publication import MAX_PROOF_HEX
-from light_gateway import ActorOrRoundNotAssigned, CoreObservationError, HeadChanged, InvalidScope, RoundAlreadyAudited, TicketPlanInactive
+from light_gateway import ActorOrRoundNotAssigned, CoreObservationError, HeadChanged, InvalidScope, RoundAlreadyAudited, SelfReservationNotAdmitted, TicketPlanInactive
 
 
 MAX_BODY_BYTES = 4096
@@ -176,6 +176,11 @@ def work_operation_result(operation, *args):
         status, error = HTTPStatus.FORBIDDEN, "actor_or_round_not_assigned"
     except TicketPlanInactive:
         status, error = HTTPStatus.FORBIDDEN, "ticket_plan_inactive"
+    except SelfReservationNotAdmitted as rejected:
+        # Same answer as any Core refusal (503, try later): only the name changes, so the miner stops counting
+        # this verdict as a refused connection (RF, Robert 10 Dec: "20 refused in 10 min").
+        _log_refusal(operation, rejected)
+        status, error = HTTPStatus.SERVICE_UNAVAILABLE, "self_reservation_not_admitted"
     except CoreObservationError as rejected:
         if rejected.args == ("work_route_retired",):
             return HTTPStatus.GONE, {"schema": "PGN_LIGHT_ERROR_V1", "error": "work_route_retired", **rejected.retired_work_route}

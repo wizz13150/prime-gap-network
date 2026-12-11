@@ -121,6 +121,21 @@ class ExchangeTiming(unittest.TestCase):
             self.exchange()
         self.assertEqual([exchange[3] for exchange in self.seen], [True] * 3)
 
+    def test_a_self_reservation_verdict_is_an_answer(self):
+        # RF (Robert, 10 Dec): after a Gold, Core refuses the range it closed; still retried (503), never a refusal.
+        verdict = json.dumps({"schema": "PGN_LIGHT_ERROR_V1", "error": "self_reservation_not_admitted"}).encode()
+        for route in ("/v1/planned-report", "/v1/planned-work"):
+            Connection.answer = Reply(503, verdict)
+            with self.assertRaises(client.WorkServiceUnavailable):
+                self.client._exchange_at(self.client.preferred_gateway, "POST", route, "PGN_LIGHT_PLANNED_WORK_V1", {})
+        Connection.answer = Reply(503, verdict)
+        with self.assertRaises(client.WorkServiceUnavailable):
+            self.exchange()  # Another route: a plain refusal.
+        Connection.answer = Reply(503, json.dumps({"schema": "PGN_LIGHT_ERROR_V1", "error": "core_observation_unavailable"}).encode())
+        with self.assertRaises(client.WorkServiceUnavailable):
+            self.client._exchange_at(self.client.preferred_gateway, "POST", "/v1/planned-report", "PGN_LIGHT_PLANNED_WORK_V1", {})
+        self.assertEqual([exchange[3] for exchange in self.seen], [False, False, True, True])
+
     def test_a_protocol_answer_is_an_answer(self):
         # "The head changed" is the node answering, not refusing.
         Connection.answer = Reply(409)

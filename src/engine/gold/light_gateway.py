@@ -59,6 +59,11 @@ class TicketAssignmentRejected(CoreObservationError):
     """Core definitively rejected the supplied Gold assignment proof."""
 
 
+class SelfReservationNotAdmitted(CoreObservationError):
+    """Core's verdict on a self-signed reservation at its tip (for instance the range was closed by the miner's
+    own Gold). Still answered "try later" (503) as before; only its name says it is a verdict, not a failure."""
+
+
 def _validate_signature(signature):
     if not isinstance(signature, str) or not 0 < len(signature) <= 2048:
         raise InvalidScope("Expected a bounded native signature")
@@ -218,6 +223,9 @@ class LightGateway:
                     and exc.code == -25 and args and len(args) > 13 and args[13] is not None
                     and str(exc) in ("Ticket assignment signature rejected", "Ticket assignment epoch rejected")):
                 raise TicketAssignmentRejected() from None
+            if (method == "pgnpreviewticketlane" and isinstance(exc, CoreRpcError) and exc.code == -25
+                    and str(exc) == "Self reservation rejected"):
+                raise SelfReservationNotAdmitted() from CoreRpcError(exc.code, exc)
             if (method == "pgnpreviewticketlane" and getattr(exc, "code", None) == -25
                     and str(exc) == "Expected ready chain tip is unavailable"
                     and args and len(args) > 10 and args[10] is not None

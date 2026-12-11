@@ -564,6 +564,7 @@ class LightWorkClient:
         http_status = None
         started = perf_counter()
         cut = False
+        verdict = False
 
         def annotate(error):
             error.at(endpoint, route, http_status)
@@ -616,6 +617,10 @@ class LightWorkClient:
                         result.retired_work_route = dict(scope, issuer=issuer)
                         raise result
                 if reply.status in (429, 502, 503, 504):
+                    if (reply.status == 503 and route in ("/v1/planned-work", "/v1/planned-report")
+                            and _planned_work_error_fields(reply) == {
+                                "schema": "PGN_LIGHT_ERROR_V1", "error": "self_reservation_not_admitted"}):
+                        verdict = True  # The node answered: Core's verdict, retried as before, not a refusal.
                     raise _RetryableWorkResponse(f"Work service returned HTTP {reply.status}", http_status=reply.status)
                 if reply.status == 400 and route == "/v1/planned-work":
                     code = _planned_work_bad_request_code(reply)
@@ -684,7 +689,7 @@ class LightWorkClient:
             raise
         finally:
             connection.close()
-            self._report_exchange(host, port, perf_counter() - started, http_status, cut, route)
+            self._report_exchange(host, port, perf_counter() - started, http_status, cut, route, verdict=verdict)
         if (not isinstance(response, dict) or response.get("schema") != schema
                 or response.get("genesis") != self.genesis
                 or not SHA256_HEX.fullmatch(str(response.get("head_hash", "")))
@@ -699,14 +704,15 @@ class LightWorkClient:
                 self._public_tls = public_authority_context()
             return self._public_tls
 
-    def _report_exchange(self, host, port, seconds, http_status, cut, route=None):
+    def _report_exchange(self, host, port, seconds, http_status, cut, route=None, *, verdict=False):
         """Time one exchange where the miner waited for it.
 
-        Without an HTTP answer, cut off, or answered "busy, try later", it counts as refused.
+        Without an HTTP answer, cut off, or answered "busy, try later", it counts as refused; a "try later" that
+        names Core's verdict on a self reservation (verdict) is an answer, not a refusal.
         """
         if self._observe_exchange is None:
             return
-        refused = cut or http_status is None or http_status in (429, 502, 503, 504)
+        refused = cut or http_status is None or (http_status in (429, 502, 503, 504) and not verdict)
         try:
             self._observe_exchange(host, port, max(0.0, seconds), refused, route=route)
         except Exception:  # A measure never stops an exchange.
