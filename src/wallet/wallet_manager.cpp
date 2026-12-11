@@ -34,7 +34,7 @@ void WalletManager::changed(const QString& message){
 }
 void WalletManager::invalidate(){notice_.clear();++epoch_;++displayGeneration_;ready_=busy_=selecting_=displayOperation_=refreshWanted_=false;restore_.reset();wallets_={};changed("Connect the verified PGN Core to manage wallets.");}
 void WalletManager::activate(const QString& genesis,const QString& chain,const QString& directory,const QString& service,const QString& state){
- ++epoch_;++displayGeneration_;genesis_=genesis;chain_=chain;dataDirectory_=QDir::cleanPath(directory);service_=display_=service;stateFile_=state;ready_=true;busy_=selecting_=displayOperation_=false;restore_.reset();
+ notice_.clear();++epoch_;++displayGeneration_;genesis_=genesis;chain_=chain;dataDirectory_=QDir::cleanPath(directory);service_=display_=service;stateFile_=state;ready_=true;busy_=selecting_=displayOperation_=false;restore_.reset();
  refresh();
 }
 bool WalletManager::begin(){
@@ -52,8 +52,8 @@ void WalletManager::refresh(){
    if(!weak||weak->epoch_!=token)return;
    const auto object=available.toObject();
    if(!error.isEmpty()||!object.value("wallets").isArray()||object.value("wallets").toArray().size()>1000){weak->busy_=false;weak->notice_.clear();weak->changed(error.isEmpty()?"Core returned an invalid wallet directory.":error);return;}
-   QSet<QString> names,active;for(const auto& value:loaded){if(!value.isString()||value.toString().size()>4096){weak->busy_=false;weak->changed("Core returned an invalid wallet name.");return;}names.insert(value.toString());active.insert(value.toString());}
-   for(const auto& value:object.value("wallets").toArray()){if(!value.isObject()||!value.toObject().value("name").isString()||value.toObject().value("name").toString().size()>4096){weak->busy_=false;weak->changed("Core returned an invalid available wallet.");return;}names.insert(value.toObject().value("name").toString());}
+   QSet<QString> names,active;for(const auto& value:loaded){if(!value.isString()||value.toString().size()>4096){weak->busy_=false;weak->notice_.clear();weak->changed("Core returned an invalid wallet name.");return;}names.insert(value.toString());active.insert(value.toString());}
+   for(const auto& value:object.value("wallets").toArray()){if(!value.isObject()||!value.toObject().value("name").isString()||value.toObject().value("name").toString().size()>4096){weak->busy_=false;weak->notice_.clear();weak->changed("Core returned an invalid available wallet.");return;}names.insert(value.toObject().value("name").toString());}
    auto sorted=names.values();std::sort(sorted.begin(),sorted.end());weak->wallets_={};
    for(const auto& name:sorted)weak->wallets_.append(QJsonObject{{"name",name},{"loaded",active.contains(name)},{"displayed",name==weak->display_},{"service",name==weak->service_}});
    // The outcome of the operation that asked for this list stays on screen.
@@ -103,7 +103,7 @@ void WalletManager::create(const QString& name){const auto error=validateNewWall
 QString validateWatchedAddresses(const QStringList& addresses){
  static const QRegularExpression pattern("^[A-Za-z0-9]{14,90}$");
  if(addresses.isEmpty()||addresses.size()>20)return "Give 1 to 20 public addresses, one per line.";
- for(const auto& address:addresses)if(!pattern.match(address).hasMatch())return "Not a public address: "+address.left(40)+". Use letters and digits only, as Horizon shows a mining address.";
+ for(const auto& address:addresses)if(!pattern.match(address).hasMatch())return "Not a public address: "+address.left(8)+"…"+". Use letters and digits only, as Horizon shows a mining address.";
  return {};
 }
 void WalletManager::watch(const QString& name,const QStringList& given){
@@ -119,12 +119,12 @@ void WalletManager::watch(const QString& name,const QStringList& given){
   auto next=std::make_shared<std::function<void(int)>>();
   *next=[weak,token,name,addresses,descriptors,step=std::weak_ptr<std::function<void(int)>>(next)](int i){
    if(!weak||weak->epoch_!=token)return;
-   const auto self=step.lock();if(!self)return;
+   const auto self=step.lock();if(!self){weak->busy_=false;weak->changed("The read-only wallet "+name+" was created; refresh and retry to watch its addresses.");return;}
    if(i<addresses.size()){
     weak->transport_("getdescriptorinfo",QJsonArray{"addr("+addresses[i]+")"},{},[weak,token,name,addresses,descriptors,self,i](QJsonValue info,QString error){
      if(!weak||weak->epoch_!=token)return;
      const auto descriptor=info.toObject().value("descriptor").toString();
-     if(!error.isEmpty()||!descriptor.startsWith("addr(")||info.toObject().value("hasprivatekeys").toBool()){weak->busy_=false;weak->notice_=("Core did not accept "+addresses[i].left(40)+" as a PGN address"+(error.isEmpty()?QString("."):": "+error)+" The read-only wallet "+name+" was created but watches nothing yet.");weak->refresh();return;}
+     if(!error.isEmpty()||!descriptor.startsWith("addr(")||info.toObject().value("hasprivatekeys").toBool()){weak->busy_=false;weak->notice_=("Core did not accept "+addresses[i].left(8)+"…"+" as a PGN address"+(error.isEmpty()?QString("."):": "+error)+" The read-only wallet "+name+" was created but watches nothing yet.");weak->refresh();return;}
      descriptors->append(QJsonObject{{"desc",descriptor},{"timestamp",0},{"label","watched"}});(*self)(i+1);
     });
     return;
