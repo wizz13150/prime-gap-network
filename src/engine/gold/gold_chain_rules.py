@@ -85,9 +85,9 @@ FRONTIER_RULES = GoldChainRules(SELF_RESERVATION, SELF_RESERVATION_WINDOW, DRAWN
 # claim (Core ReportAuditGoldRules).
 REPORT_AUDIT_RULES = GoldChainRules(SELF_RESERVATION, SELF_RESERVATION_WINDOW, DRAWN_RECENT_WORK, OPEN_AUDIT_DRAW,
                                     SELF_RESERVATION_REACH, True, 1)
-# REPORT_AUDIT_RULES with the audits paid once a week; hourly target not active yet (Core WeeklyAuditGoldRules).
+# REPORT_AUDIT_RULES with the audits paid once a week and the hourly target from 11 Dec 2026 18:00 UTC (Core WeeklyAuditGoldRules).
 WEEKLY_AUDIT_RULES = GoldChainRules(SELF_RESERVATION, SELF_RESERVATION_WINDOW, DRAWN_RECENT_WORK, OPEN_AUDIT_DRAW,
-                                    SELF_RESERVATION_REACH, True, 1, 604800, 0)
+                                    SELF_RESERVATION_REACH, True, 1, 604800, 1797012000)
 
 # Same order and values as GoldChainRuleTable in Core.
 RULE_TABLE = (

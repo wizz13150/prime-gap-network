@@ -84,8 +84,8 @@ struct GoldChainRules {
     // > 0: from this median time past of the parent on, the target of every block on top of a parent is computed
     //    from the tickets audited during the hour before the parent's hour, for six Golds an hour, by half merits
     //    from 27.5 (gold_hourly_target.h). A Core update sets it: every node must run that Core before the time.
-    //    Not set on 61589578 yet (Fable, 11 Dec 2026): the auditors and the rosettes still read the counts target
-    //    at the tip, so a ticket counted before a target change could never be audited.
+    //    Auditors read the target of the claim block's parent (getpgngoldauditdraw) and the rosettes the target of
+    //    their own block (science_at), so a target change never leaves a ticket unaudited.
     int64_t hourly_target_from{0};
 
     constexpr bool SelfReservation() const
@@ -112,10 +112,10 @@ inline constexpr GoldChainRules ReportAuditGoldRules{
     GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::DrawnRecentWork, OpenGoldAuditDraw,
     GoldSelfReservationReach, true, 1};
 // ReportAuditGoldRules with the audits paid once a week (Robert, 12 Nov 2026; Alex, 11 Dec 2026: with the reset).
-// The hourly Gold target waits for its activation time (hourly_target_from).
+// The hourly Gold target (six Golds an hour) from 11 Dec 2026 18:00 UTC, median time of the parent.
 inline constexpr GoldChainRules WeeklyAuditGoldRules{
     GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::DrawnRecentWork, OpenGoldAuditDraw,
-    GoldSelfReservationReach, true, 1, 604800, 0};
+    GoldSelfReservationReach, true, 1, 604800, 1797012000};  // hourly target from 11 Dec 2026 18:00 UTC (after block 2)
 
 // True when the hourly Gold target sets the target of a block on top of `parent_median_time`.
 constexpr bool HourlyGoldTargetActive(const GoldChainRules& rules, int64_t parent_median_time)

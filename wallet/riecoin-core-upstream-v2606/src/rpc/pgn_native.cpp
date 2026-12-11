@@ -1192,8 +1192,11 @@ RPCMethod getpgngoldauditdraw()
   // What a drawn auditor recomputes, read from this node's own policies, never from the miner:
   // the claimed range's integers and the merit target of its counts.
   const auto ranges=ReadChainRangePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy);
-  const auto science=ReadChainSciencePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy,
-      &budget.schedule,&budget.signature,ReplayCacheStorage::MemoryOnly);
+  // The target is the one the claim block was validated with (its parent's), never the tip's: the target
+  // moves from block to block (elapsed controller, hourly target), and the counts must match the miner's.
+  const auto* claim_parent=claimed_at->pprev?claimed_at->pprev:claimed_at;
+  const auto science=ReadChainSciencePolicy(view,*claim_parent,history.archive,budget.schedule.archive,budget.policy,
+      &budget.schedule,&budget.signature,ReplayCacheStorage::MemoryOnly,&tip);
   if(ranges.policy&&science.policy){
     const auto& pool=ranges.policy->Definition();
     const Integer start=pool.origin+pool.width*range;
