@@ -30,7 +30,7 @@ class ReportAuditRules(unittest.TestCase):
         self.assertTrue(rules_for(REPORT_CHAIN).reports_audited(1))
         self.assertTrue(rules_for(WEEKLY_HOURLY_CHAIN).reports_audited(1))
         self.assertEqual(rules_for(WEEKLY_HOURLY_CHAIN).audit_pay_seconds, 604800)
-        self.assertTrue(rules_for(WEEKLY_HOURLY_CHAIN).hourly_gold_target)
+        self.assertEqual(rules_for(WEEKLY_HOURLY_CHAIN).hourly_target_from, 0)
         self.assertEqual(rules_for(REPORT_CHAIN).audit_pay_seconds, 0)
         for rules in (FRONTIER_RULES, SELF_RESERVATION_RULES, rules_for(CHAIN)):
             self.assertFalse(rules.reports_audited(10 ** 6))

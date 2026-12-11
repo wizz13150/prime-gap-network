@@ -202,7 +202,7 @@ RPCMethod getpgnstate(){
     result.pushKV("merit_retarget_mode","hourly_complete_returns_c1");
     result.pushKV("merit_retarget_activation_mtp",hourly->median_time);
     result.pushKV("merit_retarget_minimum_q16",uint64_t(55U*32768U));
-  }else if(GoldChainRulesFor(manager.GetConsensus().hashGenesisBlock).hourly_gold_target){
+  }else if(HourlyGoldTargetActive(GoldChainRulesFor(manager.GetConsensus().hashGenesisBlock),tip.GetMedianTimePast())){
     result.pushKV("merit_retarget_mode","hourly_audited_tickets");
     result.pushKV("merit_retarget_minimum_q16",uint64_t(55U*32768U));
   }else if(const auto retarget=ConfiguredElapsedRetarget(manager.GetConsensus().hashGenesisBlock)){

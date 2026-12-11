@@ -127,13 +127,14 @@ static void RuleTable()
     // 11 December reset: the Beta 85 rules, plus the audits paid once a week and the Gold target set every hour.
     // 093328ec keeps its own rules, byte for byte.
     const auto weekly = GoldChainRulesFor(*uint256::FromHex("04d05a4fc6465fedcf93c7ce766acd8b409d5684dc54fc090007bd3282865b0c"));
-    Need(weekly == WeeklyHourlyGoldRules && weekly.audit_pay_seconds == 604800 && weekly.hourly_gold_target &&
+    Need(weekly == WeeklyAuditGoldRules && weekly.audit_pay_seconds == 604800 && !weekly.hourly_target_from &&
+         !HourlyGoldTargetActive(weekly, 4102444800) &&
          ReportAuditsActive(weekly, 1) && weekly.ledger_audit_pay && weekly.SelfReservation(),
-         "The 11 December testnet pays the audits weekly and sets the Gold target hourly");
-    auto same = weekly; same.audit_pay_seconds = 0; same.hourly_gold_target = false;
+         "The 11 December testnet pays the audits weekly; its hourly target is not active yet");
+    auto same = weekly; same.audit_pay_seconds = 0;
     Need(same == ReportAuditGoldRules, "The 11 December rules change nothing else");
     const auto beta85 = GoldChainRulesFor(*uint256::FromHex("093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5"));
-    Need(!beta85.audit_pay_seconds && !beta85.hourly_gold_target, "093328ec keeps its pay every 10 Golds and its target");
+    Need(!beta85.audit_pay_seconds && !beta85.hourly_target_from, "093328ec keeps its pay every 10 Golds and its target");
     Need(GoldChainRulesFor(Fixture{}.chain) == GenesisIssuerGoldRules, "An unknown genesis keeps the issuer rules");
     Need(GoldChainRulesFor(uint256{}) == GenesisIssuerGoldRules, "A null chain keeps the issuer rules");
     Need(SelfReservationGoldRules.SelfReservation() && SelfReservationGoldRules.self_window == 400,

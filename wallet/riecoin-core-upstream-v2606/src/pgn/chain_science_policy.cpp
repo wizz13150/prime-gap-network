@@ -52,7 +52,7 @@ ChainSciencePolicyCheck ReadChainSciencePolicy(const CCoinsView& view,const CBlo
                 ChainRangePolicyVerdict::MissingHistory:ChainRangePolicyVerdict::InvalidParent,{}};
             definition->evidence.target_numerator=quote.quote->target.proof_numerator;
             definition->evidence.target_denominator=quote.quote->target.proof_denominator;
-        }else if(GoldChainRulesFor(payload.genesis->Chain()).hourly_gold_target){
+        }else if(HourlyGoldTargetActive(GoldChainRulesFor(payload.genesis->Chain()),parent.GetMedianTimePast())){
             // Six Golds an hour: the target of every block on top of this parent (gold_hourly_target.h).
             const auto quote=hourly_gold::Quote(parent,target->minimum_q16,target->maximum_q16,[&](const CBlockIndex& block){
                 return hourly_gold::AuditedTickets(view,tip,block,payload.genesis->Chain(),archive);});

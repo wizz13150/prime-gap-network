@@ -80,10 +80,13 @@ struct GoldChainRules {
     //    on Monday 00:00 UTC. The first block whose median time is in a new period pays the audits that
     //    passed up to the last block of the periods before it, with the same 12.5 tPGN per Gold.
     uint32_t audit_pay_seconds{0};
-    // The Gold target. false: the merit controller of the genesis (27.5 on the issuer-free chains).
-    // true: the target of every block on top of a parent is computed from the tickets audited during the
-    //    hour before the parent's hour, for six Golds an hour, by half merits from 27.5 (gold_hourly_target.h).
-    bool hourly_gold_target{false};
+    // The Gold target. 0: the merit controller of the genesis (27.5 on the issuer-free chains).
+    // > 0: from this median time past of the parent on, the target of every block on top of a parent is computed
+    //    from the tickets audited during the hour before the parent's hour, for six Golds an hour, by half merits
+    //    from 27.5 (gold_hourly_target.h). A Core update sets it: every node must run that Core before the time.
+    //    Not set on 04d05a4f yet (Fable, 11 Dec 2026): the auditors and the rosettes still read the counts target
+    //    at the tip, so a ticket counted before a target change could never be audited.
+    int64_t hourly_target_from{0};
 
     constexpr bool SelfReservation() const
     {
@@ -108,11 +111,17 @@ inline constexpr GoldChainRules FrontierGoldRules{
 inline constexpr GoldChainRules ReportAuditGoldRules{
     GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::DrawnRecentWork, OpenGoldAuditDraw,
     GoldSelfReservationReach, true, 1};
-// ReportAuditGoldRules with the audits paid once a week and the Gold target set every hour
-// (Robert, 12 Nov 2026; Alex, 11 Dec 2026: with the reset).
-inline constexpr GoldChainRules WeeklyHourlyGoldRules{
+// ReportAuditGoldRules with the audits paid once a week (Robert, 12 Nov 2026; Alex, 11 Dec 2026: with the reset).
+// The hourly Gold target waits for its activation time (hourly_target_from).
+inline constexpr GoldChainRules WeeklyAuditGoldRules{
     GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::DrawnRecentWork, OpenGoldAuditDraw,
-    GoldSelfReservationReach, true, 1, 604800, true};
+    GoldSelfReservationReach, true, 1, 604800, 0};
+
+// True when the hourly Gold target sets the target of a block on top of `parent_median_time`.
+constexpr bool HourlyGoldTargetActive(const GoldChainRules& rules, int64_t parent_median_time)
+{
+    return rules.hourly_target_from > 0 && parent_median_time >= rules.hourly_target_from;
+}
 
 // True when an open audit may take a report of the batch of the block at claim_height, not only its Gold.
 constexpr bool ReportAuditsActive(const GoldChainRules& rules, int32_t claim_height)
@@ -145,8 +154,8 @@ inline constexpr std::array GoldChainRuleTable{
     // report of a block's batch is audited, not only its Gold (ReportAuditGoldRules).
     GoldChainRuleEntry{"093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5", ReportAuditGoldRules},
     // Gold Testnet 2026-12-11 "audits hebdomadaires cible horaire" (Alex, 11 Dec 2026: reset): every ticket audited,
-    // the audits paid once a week (Monday 00:00 UTC) and the Gold target set every hour (WeeklyHourlyGoldRules).
-    GoldChainRuleEntry{"04d05a4fc6465fedcf93c7ce766acd8b409d5684dc54fc090007bd3282865b0c", WeeklyHourlyGoldRules},
+    // the audits paid once a week (Monday 00:00 UTC); the hourly Gold target not active yet (WeeklyAuditGoldRules).
+    GoldChainRuleEntry{"04d05a4fc6465fedcf93c7ce766acd8b409d5684dc54fc090007bd3282865b0c", WeeklyAuditGoldRules},
 };
 
 inline GoldChainRules GoldChainRulesFor(const uint256& chain)

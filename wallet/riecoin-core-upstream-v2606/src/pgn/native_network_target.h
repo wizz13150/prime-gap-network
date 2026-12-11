@@ -31,7 +31,7 @@ inline std::optional<NativeNetworkTarget> NativeNetworkTargetAt(
             quote.quote->target.proof_numerator,quote.quote->target.proof_denominator,true};
     }
     // An hourly Gold target needs the audits of the blocks: show the target the parent's header carries.
-    if(GoldChainRulesFor(genesis->GetBlockHash()).hourly_gold_target&&parent.nHeight>0)
+    if(HourlyGoldTargetActive(GoldChainRulesFor(genesis->GetBlockHash()),parent.GetMedianTimePast())&&parent.nHeight>0)
         return NativeNetworkTarget{parent.nBits,legacy->scientific_count,Integer{parent.nBits},Integer{65536},true};
     return NativeNetworkTarget{legacy->target_q16,legacy->scientific_count,Integer{legacy->target_q16},Integer{65536},false};
 }

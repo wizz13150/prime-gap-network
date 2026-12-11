@@ -58,7 +58,7 @@ class GoldChainRules:
     # every report of the block's report batch is audited, and a batch leaf names its report's owner.
     report_audits_from: int = 0
     audit_pay_seconds: int = 0
-    hourly_gold_target: bool = False
+    hourly_target_from: int = 0
 
     def reports_audited(self, claim_height):
         """Core ReportAuditsActive: the batch of a block at claim_height audits every report."""
@@ -85,9 +85,9 @@ FRONTIER_RULES = GoldChainRules(SELF_RESERVATION, SELF_RESERVATION_WINDOW, DRAWN
 # claim (Core ReportAuditGoldRules).
 REPORT_AUDIT_RULES = GoldChainRules(SELF_RESERVATION, SELF_RESERVATION_WINDOW, DRAWN_RECENT_WORK, OPEN_AUDIT_DRAW,
                                     SELF_RESERVATION_REACH, True, 1)
-# REPORT_AUDIT_RULES with the audits paid once a week and the Gold target set every hour (Core WeeklyHourlyGoldRules).
-WEEKLY_HOURLY_RULES = GoldChainRules(SELF_RESERVATION, SELF_RESERVATION_WINDOW, DRAWN_RECENT_WORK, OPEN_AUDIT_DRAW,
-                                     SELF_RESERVATION_REACH, True, 1, 604800, True)
+# REPORT_AUDIT_RULES with the audits paid once a week; hourly target not active yet (Core WeeklyAuditGoldRules).
+WEEKLY_AUDIT_RULES = GoldChainRules(SELF_RESERVATION, SELF_RESERVATION_WINDOW, DRAWN_RECENT_WORK, OPEN_AUDIT_DRAW,
+                                    SELF_RESERVATION_REACH, True, 1, 604800, 0)
 
 # Same order and values as GoldChainRuleTable in Core.
 RULE_TABLE = (
@@ -105,8 +105,8 @@ RULE_TABLE = (
     ("27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2", FRONTIER_RULES),
     # Gold Testnet 2026-12-10 "tous les tickets audites" (Beta 85, Alex): every ticket report of a batch audited.
     ("093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5", REPORT_AUDIT_RULES),
-    # Gold Testnet 2026-12-11 "audits hebdomadaires cible horaire" (Alex, reset): weekly audit pay, hourly Gold target.
-    ("04d05a4fc6465fedcf93c7ce766acd8b409d5684dc54fc090007bd3282865b0c", WEEKLY_HOURLY_RULES),
+    # Gold Testnet 2026-12-11 "audits hebdomadaires cible horaire" (Alex, reset): weekly audit pay.
+    ("04d05a4fc6465fedcf93c7ce766acd8b409d5684dc54fc090007bd3282865b0c", WEEKLY_AUDIT_RULES),
 )
 
 
