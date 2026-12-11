@@ -4155,7 +4155,8 @@ show(location.hash.slice(1));
     const out = [];
     for (let i = 0; i < points.length; i++) {
       const lower = lowers[i], g = lengths[i], merit = Array.isArray(points[i]) ? points[i][1] : NaN;
-      if (typeof lower !== "string" || !/^[1-9]\d{0,159}$/.test(lower) || !Number.isSafeInteger(g) || g < 1 || !num(merit)) continue;
+      // The largest gaps expected at 160 digits are about (ln p)², under 140,000: a length over 5 million is treated as malformed, never drawn.
+      if (typeof lower !== "string" || !/^[1-9]\d{0,159}$/.test(lower) || !Number.isSafeInteger(g) || g < 1 || g > 5e6 || !num(merit)) continue;
       out.push({lower, g, merit, order: points[i][0]});
     }
     return out.sort((a, b) => b.merit - a.merit);
@@ -4176,8 +4177,10 @@ show(location.hash.slice(1));
   }
   const previous = window.pgnLensChannel;
   window.pgnLensChannel = packet => {
-    if (packet?.channel === "merits") receive(packet);
-    else note(packet);
+    try {
+      if (packet?.channel === "merits") receive(packet);
+      else note(packet);
+    } catch (e) { console.error(e); }
     return previous(packet);
   };
   window.pgnSectionShow = () => { send("refresh-extremes"); draw(); };
@@ -4260,8 +4263,8 @@ show(location.hash.slice(1));
     ]) + svg +
       '<p class="caption">Lower prime p: <code style="word-break:break-all">' + esc(x.lower) + "</code></p>" +
       '<p class="caption">Upper prime p + ' + fmt.format(x.g) + ': <code style="word-break:break-all">' + esc(p1.toString()) + "</code></p>" +
-      '<p class="caption">Every integer strictly between them is composite: that is what the report claims and what the audits check. ' +
-      "The blue marks are the hardest ones: no prime up to 13 divides them, so each needed a primality test to be ruled out.</p>";
+      '<p class="caption">Every integer strictly between them is composite: that is what the report claims. ' +
+      "The blue marks are the hardest ones: no prime up to 13 divides them, so the sieve by 2…13 alone cannot rule them out.</p>";
   }
 })();
 </script><script>"use strict";
@@ -4308,8 +4311,10 @@ show(location.hash.slice(1));
   }
   const previous = window.pgnLensChannel;
   window.pgnLensChannel = packet => {
-    if (packet?.channel === "merits") receive(packet);
-    else note(packet);
+    try {
+      if (packet?.channel === "merits") receive(packet);
+      else note(packet);
+    } catch (e) { console.error(e); }
     return previous(packet);
   };
   window.pgnRecordsLiveShow = () => { send("refresh-extremes"); draw(); };
@@ -4412,8 +4417,10 @@ show(location.hash.slice(1));
   }
   const previous = window.pgnLensChannel;
   window.pgnLensChannel = packet => {
-    if (packet?.channel === "merits") receive(packet);
-    else note(packet);
+    try {
+      if (packet?.channel === "merits") receive(packet);
+      else note(packet);
+    } catch (e) { console.error(e); }
     return previous(packet);
   };
   window.pgnScaleLiveShow = () => { send("refresh-extremes"); draw(); };
@@ -4488,7 +4495,7 @@ show(location.hash.slice(1));
       [fmt.format(gaps.length), own ? "your tickets" : "tickets on the chain"],
     ]) + svg + '<p class="caption">' + '<span style="color:' + colors.data + '">●</span> one ticket\'s largest gap &nbsp; ' +
       key(colors.mean, "average gap ln p", "4 6") + key(colors.cramer, "Cramér (ln p)²") + key(colors.granville, "Granville 2e^-γ (ln p)²", "10 6") + "</p>" +
-      '<p class="meta">No known gap reaches the Cramér line (the best known ratio is about 0.92); Granville conjectures that some gaps eventually go beyond it. ' +
+      '<p class="meta">Above p = 7, no known gap reaches the Cramér line (the best known ratio is about 0.92); Granville conjectures that some gaps eventually go beyond it. ' +
       "A ticket searches a short stretch of the number line, so its largest gap usually sits far below both.</p>";
   }
 })();
@@ -4523,8 +4530,10 @@ show(location.hash.slice(1));
   }
   const previous = window.pgnLensChannel;
   window.pgnLensChannel = packet => {
-    if (packet?.channel === "residues") receive(packet);
-    else note(packet);
+    try {
+      if (packet?.channel === "residues") receive(packet);
+      else note(packet);
+    } catch (e) { console.error(e); }
     return previous(packet);
   };
   window.pgnRingLiveShow = () => { send("refresh-extremes"); draw(); };
@@ -4634,7 +4643,7 @@ show(location.hash.slice(1));
   };
   const origins = {
     chain: "Gaps published in the blocks of the current chain.",
-    own: "The reports of this computer. They never leave it.",
+    own: "The reports of this computer, read from its own files.",
     sieve: "Computed on this computer by an exact sieve at the height you chose.",
   };
   const skip = new Set(["host", "export", "corpus"]);
@@ -4643,15 +4652,17 @@ show(location.hash.slice(1));
 
   const previous = window.pgnLensChannel;
   window.pgnLensChannel = packet => {
-    if (packet?.channel === "host" && typeof packet.role === "string") role = packet.role;
-    else if (packet && typeof packet.channel === "string" && !skip.has(packet.channel) && typeof packet.status === "string") {
-      const source = typeof packet.source === "string" ? packet.source : typeof packet.view === "string" ? packet.view : "";
-      const key = packet.channel + "|" + source;
-      // A "loading" packet never hides the last finished one.
-      if (packet.status !== "loading" || !seen.has(key) || seen.get(key).packet.status === "loading")
-        seen.set(key, {packet, source, at: new Date()});
-      if (!pane.hidden) draw();
-    }
+    try {
+      if (packet?.channel === "host" && typeof packet.role === "string") role = packet.role;
+      else if (packet && typeof packet.channel === "string" && !skip.has(packet.channel) && typeof packet.status === "string") {
+        const source = typeof packet.source === "string" ? packet.source : typeof packet.view === "string" ? packet.view : "";
+        const key = packet.channel + "|" + source;
+        // A "loading" packet never hides the last finished one.
+        if (packet.status !== "loading" || !seen.has(key) || seen.get(key).packet.status === "loading")
+          seen.set(key, {packet, source, at: new Date()});
+        if (!pane.hidden) draw();
+      }
+    } catch (e) { console.error(e); }
     return previous(packet);
   };
   window.pgnProvenanceShow = () => { send("refresh-extremes"); draw(); };
@@ -4670,7 +4681,7 @@ show(location.hash.slice(1));
     const extra = [];
     if (typeof p.seed === "string" || Number.isSafeInteger(p.seed)) extra.push("seed " + p.seed);
     if (Number.isSafeInteger(p.worlds)) extra.push(fmt.format(p.worlds) + " worlds");
-    return (m || "—") + (extra.length ? '<br><span class="meta">' + esc(extra.join(" · ")) + "</span>" : "");
+    return esc(m || "—") + (extra.length ? '<br><span class="meta">' + esc(extra.join(" · ")) + "</span>" : "");
   };
   const time = d => d.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit", second: "2-digit"});
 
