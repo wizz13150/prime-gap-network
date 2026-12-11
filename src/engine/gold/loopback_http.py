@@ -182,10 +182,6 @@ def work_operation_result(operation, *args):
         else:
             _log_refusal(operation, rejected)
             status, error = HTTPStatus.SERVICE_UNAVAILABLE, "core_observation_unavailable"
-            # RF (11 Dec 2026): Core does not admit this report's range at the current head yet. The miner retries
-            # it, as for any 503, but this is no busy node: it is told apart so the miner does not count it refused.
-            if str(rejected.__cause__ or "") == "Self reservation rejected":
-                error = "report_not_admitted_yet"
     return status, {"schema": "PGN_LIGHT_ERROR_V1", "error": error}
 
 
