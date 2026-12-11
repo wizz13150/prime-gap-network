@@ -21,8 +21,9 @@ inline QString computeLeaseDeadlineText(const QJsonObject& lease,const QTimeZone
     return "Unavailable";
 }
 // E, the ticket's one hour (Alex, 10 Dec 2026: "issued + 1 h, it cannot show anything else"): the issuer's signed
-// hour when known, else the issue time plus one hour. 0 when neither is known: the column then shows "—",
-// never another deadline. Settled, in a block or closed are states: the Stage column and the details say them.
+// hour when known, else the issue time plus one hour. 0 when neither is known: the column then shows "Settled"
+// for a ticket the chain settled (as before Beta 90, Alex 11 Dec 2026: "la mention settled a disparu"), else "—",
+// never another deadline.
 inline qint64 ticketHour(const QJsonObject& lease){
     if(lease.value("compute_deadline_source")=="issuer_hour"&&lease.value("deadline_clock")=="issuer_time")
         if(const auto hour=lease.value("deadline_time").toInteger();hour>0)return hour;
@@ -31,7 +32,8 @@ inline qint64 ticketHour(const QJsonObject& lease){
 }
 inline QString ticketExpiryText(const QJsonObject& lease,const QTimeZone& zone=QTimeZone::systemTimeZone(),bool=false){
     const auto hour=ticketHour(lease);
-    return hour>0?QDateTime::fromSecsSinceEpoch(hour,zone).toString("yyyy-MM-dd HH:mm"):QStringLiteral("—");
+    if(hour>0)return QDateTime::fromSecsSinceEpoch(hour,zone).toString("yyyy-MM-dd HH:mm");
+    return lease.contains("settlement_height")?QStringLiteral("Settled"):QStringLiteral("—");
 }
 // The details show the same hour as the Expires column.
 inline QString ticketDeadlineDetailText(const QJsonObject& lease,const QTimeZone& zone=QTimeZone::systemTimeZone()){

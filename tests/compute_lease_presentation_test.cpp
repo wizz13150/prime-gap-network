@@ -27,6 +27,8 @@ int main(int argc,char** argv){
     require(computeLeaseDeadlineHeading(reportedHour)=="Ticket expires at (local)");
     // Alex, 10 Dec 2026: Expires shows E = issue + 1 h and nothing else, whatever the state.
     require(ticketExpiryText(timed,QTimeZone(3600))=="—");  // no issue time: no invented time
+    // Alex, 11 Dec 2026: with no issue time, a settled ticket says "Settled" again (as before Beta 90), never a time.
+    require(ticketExpiryText({{"settlement_height",90}},QTimeZone(3600))=="Settled");
     require(ticketExpiryText(hour,QTimeZone(3600))=="2026-11-01 09:00");
     require(ticketExpiryText(reportedHour,QTimeZone(3600))=="2026-11-01 09:00");
     require(ticketExpiryText(reportedHour,QTimeZone(3600),true)=="2026-11-01 09:00");
