@@ -126,8 +126,9 @@ class ExchangeTiming(unittest.TestCase):
         verdict = json.dumps({"schema": "PGN_LIGHT_ERROR_V1", "error": "self_reservation_not_admitted"}).encode()
         for route in ("/v1/planned-report", "/v1/planned-work"):
             Connection.answer = Reply(503, verdict)
-            with self.assertRaises(client.WorkServiceUnavailable):
+            with self.assertRaises(client._RetryableWorkResponse) as retried:  # Retried exactly as before.
                 self.client._exchange_at(self.client.preferred_gateway, "POST", route, "PGN_LIGHT_PLANNED_WORK_V1", {})
+            self.assertEqual(str(retried.exception), "Work service returned HTTP 503")
         Connection.answer = Reply(503, verdict)
         with self.assertRaises(client.WorkServiceUnavailable):
             self.exchange()  # Another route: a plain refusal.

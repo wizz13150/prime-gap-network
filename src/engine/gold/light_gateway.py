@@ -225,7 +225,7 @@ class LightGateway:
                 raise TicketAssignmentRejected() from None
             if (method == "pgnpreviewticketlane" and isinstance(exc, CoreRpcError) and exc.code == -25
                     and str(exc) == "Self reservation rejected"):
-                raise SelfReservationNotAdmitted() from CoreRpcError(exc.code, exc)
+                raise SelfReservationNotAdmitted(f"Core read {method} failed") from CoreRpcError(exc.code, exc)
             if (method == "pgnpreviewticketlane" and getattr(exc, "code", None) == -25
                     and str(exc) == "Expected ready chain tip is unavailable"
                     and args and len(args) > 10 and args[10] is not None

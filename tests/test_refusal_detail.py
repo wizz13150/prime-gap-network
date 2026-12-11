@@ -54,8 +54,9 @@ class GatewayLogsRefusals(unittest.TestCase):
                 raise light_gateway.CoreRpcError(-25, "Self reservation rejected")
 
         gateway = light_gateway.LightGateway(Rpc(), "a" * 64)
-        with self.assertRaises(light_gateway.SelfReservationNotAdmitted):
+        with self.assertRaises(light_gateway.SelfReservationNotAdmitted) as verdict:
             gateway._call("pgnpreviewticketlane", [])
+        self.assertEqual(str(verdict.exception), "Core read pgnpreviewticketlane failed")  # Same text as before.
         with self.assertRaises(light_gateway.CoreObservationError) as other:
             gateway._call("getblockchaininfo", [])
         self.assertNotIsInstance(other.exception, light_gateway.SelfReservationNotAdmitted)
