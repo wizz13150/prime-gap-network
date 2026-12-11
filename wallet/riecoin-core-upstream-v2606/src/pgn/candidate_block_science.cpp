@@ -131,8 +131,8 @@ bool NativeGoldFollowupsActive(const uint256& chain,const CBlockIndex& parent,co
     // rule only admits more (follow-up claims, combined rosette roots), so every block already on this chain stays
     // valid; init.cpp lifts the marks an older Core put on follow-up blocks. A reset must list its own genesis here.
     static const auto report_audit_chain=*uint256::FromHex("093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5");
-    // Gold Testnet 04d05a4f (11 Dec 2026 reset): follow-ups from its genesis.
-    static const auto weekly_hourly_chain=*uint256::FromHex("04d05a4fc6465fedcf93c7ce766acd8b409d5684dc54fc090007bd3282865b0c");
+    // Gold Testnet 61589578 (11 Dec 2026 reset): follow-ups from its genesis.
+    static const auto weekly_hourly_chain=*uint256::FromHex("61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c");
     return chain==report_audit_chain||chain==weekly_hourly_chain;
 }
 

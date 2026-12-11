@@ -106,7 +106,7 @@ RULE_TABLE = (
     # Gold Testnet 2026-12-10 "tous les tickets audites" (Beta 85, Alex): every ticket report of a batch audited.
     ("093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5", REPORT_AUDIT_RULES),
     # Gold Testnet 2026-12-11 "audits hebdomadaires cible horaire" (Alex, reset): weekly audit pay.
-    ("04d05a4fc6465fedcf93c7ce766acd8b409d5684dc54fc090007bd3282865b0c", WEEKLY_AUDIT_RULES),
+    ("61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c", WEEKLY_AUDIT_RULES),
 )
 
 

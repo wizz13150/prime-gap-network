@@ -84,7 +84,7 @@ struct GoldChainRules {
     // > 0: from this median time past of the parent on, the target of every block on top of a parent is computed
     //    from the tickets audited during the hour before the parent's hour, for six Golds an hour, by half merits
     //    from 27.5 (gold_hourly_target.h). A Core update sets it: every node must run that Core before the time.
-    //    Not set on 04d05a4f yet (Fable, 11 Dec 2026): the auditors and the rosettes still read the counts target
+    //    Not set on 61589578 yet (Fable, 11 Dec 2026): the auditors and the rosettes still read the counts target
     //    at the tip, so a ticket counted before a target change could never be audited.
     int64_t hourly_target_from{0};
 
@@ -155,7 +155,7 @@ inline constexpr std::array GoldChainRuleTable{
     GoldChainRuleEntry{"093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5", ReportAuditGoldRules},
     // Gold Testnet 2026-12-11 "audits hebdomadaires cible horaire" (Alex, 11 Dec 2026: reset): every ticket audited,
     // the audits paid once a week (Monday 00:00 UTC); the hourly Gold target not active yet (WeeklyAuditGoldRules).
-    GoldChainRuleEntry{"04d05a4fc6465fedcf93c7ce766acd8b409d5684dc54fc090007bd3282865b0c", WeeklyAuditGoldRules},
+    GoldChainRuleEntry{"61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c", WeeklyAuditGoldRules},
 };
 
 inline GoldChainRules GoldChainRulesFor(const uint256& chain)

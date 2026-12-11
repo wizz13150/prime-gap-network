@@ -14,7 +14,7 @@ from open_gold_audits import (OpenGoldAuditError, OpenGoldAuditOpening, OpenRece
 
 CHAIN = "27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2"
 REPORT_CHAIN = "093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5"  # Beta 85: the chain where every ticket report is audited
-WEEKLY_HOURLY_CHAIN = "04d05a4fc6465fedcf93c7ce766acd8b409d5684dc54fc090007bd3282865b0c"  # 11 Dec reset: weekly pay, hourly target
+WEEKLY_HOURLY_CHAIN = "61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c"  # 11 Dec reset: weekly pay, hourly target
 
 
 def report(request, owner, count, range_number=1):
