@@ -87,7 +87,93 @@ inline void checkRoomDrafts(const QString& path){
         else expect(saved.sections[0].body=="unscoped"&&saved.chats.value("one")==seed.chats.value("one"),"Historical draft overwritten");
     }
 }
+inline void checkLegacyConflict(const QString& path,bool full){
+    using namespace social;
+    const Identity id{QString(64,'a'),"SYNTHETIC-COLLISION-OWNER"};
+    const Identity other{id.genesis,"SYNTHETIC-OTHER"};
+    const auto base=QFileInfo(path).absolutePath()+(full?"/limit-case/":"/collision-case/")+"drafts.json";
+    DraftStore store(base);Drafts seed;seed.sections[0].body="unscoped";
+    if(full){
+        for(int i=1;i<=15;++i)seed.chats[QString::number(i)]="kept";
+        seed.chats["two"]="available";
+    }else seed.chats["one"]="existing";
+    expect(store.save(id,seed).isEmpty(),"Cannot seed collision");
+    int sends=0;Services services;
+    services.sendChat=[&](SendRequest,auto){++sends;};
+    services.read=[](ReadRequest request,Services::Reply done){
+        if(request.section!=Section::Chat)return;
+        Snapshot data;data.identity=request.identity;data.section=request.section;data.authenticated=true;
+        data.source="SYNTHETIC ROOM DIRECTORY";data.observedUtc=QDateTime::currentDateTimeUtc();
+        data.channel=request.channel.isEmpty()?"one":request.channel;
+        data.channels=QVector<Channel>{{"one","One",{}},{"two","Two",{}}};
+        data.chatSend=SendAvailability{true,{}};data.chatHistoryGeneration=QString(64,'d');done(data,{});
+    };
+    ui::SocialView view(base,services);view.setIdentity(id);view.selectSection(Section::Chat);
+    auto* body=control<QPlainTextEdit>(view,"pgn-social-draft-body-0");
+    auto* rooms=control<QListWidget>(view,"pgn-social-chat-channels");
+    auto* send=control<QPushButton>(view,"pgn-social-send-0");
+    auto* clear=control<QPushButton>(view,"pgn-social-clear-0");
+    auto* bold=control<QPushButton>(view,"pgn-social-format-b");
+    expect(body->toPlainText()=="unscoped"&&body->isReadOnly(),"Old draft not protected");
+    expect(!clear->isEnabled()&&!bold->isEnabled()&&!send->isEnabled(),"Old draft actions not protected");
+    clear->click();send->click();body->insertPlainText("stray");
+    expect(sends==0&&body->toPlainText()=="unscoped","Old draft mutation or send");
+    const auto choose=[&](int row){
+        rooms->setCurrentRow(row);
+        expect(QMetaObject::invokeMethod(rooms,"itemClicked",Qt::DirectConnection,Q_ARG(QListWidgetItem*,rooms->item(row))),"Room click failed");
+    };
+    choose(full?1:0);
+    expect(!body->isReadOnly()&&body->toPlainText()==(full?"available":"existing"),"Keyed draft not restored");
+    expect(clear->isEnabled()&&bold->isEnabled()&&send->isEnabled(),"Room actions not restored");
+    view.setIdentity(other);view.setIdentity(id);
+    expect(body->isReadOnly()&&body->toPlainText()=="unscoped","Old draft lost on identity switch");
+    Drafts saved;expect(store.load(id,saved).isEmpty()&&saved.sections[0].body=="unscoped"
+        &&saved.chats==seed.chats,"Prior text changed on disk");
+    if(full){
+        choose(1);clear->click();choose(0);
+        expect(!body->isReadOnly()&&body->toPlainText()=="unscoped","Opening a slot failed to release old draft");
+        body->setPlainText("new one");expect(view.saveDrafts(),"New draft not saved");
+        seed.chats.remove("two");seed.chats["one"]="new one";
+        expect(store.load(id,saved).isEmpty()&&saved.chats==seed.chats&&saved.sections[0].body.isEmpty(),"Slot reuse failed");
+    }
+}
+inline void checkEditedLegacyDraft(const QString& path){
+    using namespace social;
+    const Identity id{QString(64,'a'),"SYNTHETIC-EDITED-OWNER"};
+    const Identity other{id.genesis,"SYNTHETIC-OTHER"};
+    const auto base=QFileInfo(path).absolutePath()+"/edited-legacy/drafts.json";
+    DraftStore store(base);Drafts seed;seed.sections[0].body="unscoped";
+    expect(store.save(id,seed).isEmpty(),"Cannot seed old chat draft");
+    QString automatic="one";Services services;
+    services.read=[&](ReadRequest request,Services::Reply done){
+        if(request.section!=Section::Chat)return;
+        Snapshot data;data.identity=request.identity;data.section=request.section;data.authenticated=true;
+        data.source="SYNTHETIC ROOM DIRECTORY";data.observedUtc=QDateTime::currentDateTimeUtc();
+        data.channel=request.channel.isEmpty()?automatic:request.channel;
+        data.channels=QVector<Channel>{{"one","One",{}},{"two","Two",{}}};
+        data.chatHistoryGeneration=QString(64,'d');done(data,{});
+    };
+    ui::SocialView view(base,services);view.setIdentity(id);view.selectSection(Section::Chat);
+    auto* body=control<QPlainTextEdit>(view,"pgn-social-draft-body-0");
+    auto* rooms=control<QListWidget>(view,"pgn-social-chat-channels");
+    expect(rooms->currentRow()==0&&body->toPlainText()=="unscoped","Original draft not available");
+    body->clear();body->setPlainText("for one");
+    view.setIdentity(other);expect(body->toPlainText().isEmpty(),"Previous identity leaked");
+    automatic="two";view.setIdentity(id);
+    expect(rooms->currentRow()==1,"Changed default not selected");
+    const auto onTwo=body->toPlainText();
+    rooms->setCurrentRow(0);
+    expect(QMetaObject::invokeMethod(rooms,"itemClicked",Qt::DirectConnection,Q_ARG(QListWidgetItem*,rooms->item(0))),"Room click failed");
+    Drafts saved;expect(store.load(id,saved).isEmpty(),"Cannot reopen draft store");
+    std::printf("new text on two=%d on one=%d unscoped=%d keyed=%d\n",int(onTwo=="for one"),
+        int(body->toPlainText()=="for one"),int(saved.sections[0].body=="for one"),int(saved.chats.value("one")=="for one"));
+    expect(onTwo.isEmpty()&&body->toPlainText()=="for one","Fresh text followed the default instead of its room");
+    expect(saved.sections[0].body.isEmpty()&&saved.chats.value("one")=="for one","Fresh text saved without a room");
+}
 inline void run(const QString& path){
+    checkEditedLegacyDraft(path);
+    checkLegacyConflict(path,false);
+    checkLegacyConflict(path,true);
     checkRoomDrafts(path);
     using namespace social;
     const Identity a{QString(64,'a'),"SYNTHETIC-SIGNING-SCRIPT-A"};
