@@ -308,7 +308,16 @@ class OpenAuditService:
 
     def draw_of(self, opening, actor=None):
         """The draw of what an opening audits: its Gold, or its ticket without a Gold."""
-        return self.draw(opening.report.range_number, actor, opening.member)
+        draw = self.draw(opening.report.range_number, actor, opening.member)
+        # Bind every eligibility decision (job and submission) to this precise
+        # opening. Keep unfiltered observations for branch/settlement handling.
+        if actor is not None and draw is not None and (
+                draw.get("beacon") != opening.beacon or draw.get("audited") is not False
+                or draw.get("request_id") != opening.report.request
+                or draw.get("report_id") != opening.report_id or draw.get("owner") != opening.report.owner
+                or (actor == opening.report.owner and draw.get("solo") is not True)):
+            return dict(draw, drawn=False)
+        return draw
 
     def foreign_beacon(self, beacon):
         """A signed opening whose Gold is not this branch's claim of its range. Its beacon unknown here, or
@@ -542,9 +551,8 @@ class OpenAuditService:
                         or not all(key in draw for key in WORK_FIELDS)):
                     continue
                 own = actor == opening.report.owner
-                if own and (served or draw.get("solo") is not True):
-                    # A Light Miner never answers its own Gold. The node's own miner does only under the solo
-                    # bootstrap (Core decides it: draw["solo"]); on a full node it is the only one that computes.
+                # The same post-beacon Core draw governs local and served miners.
+                if own and draw.get("solo") is not True:
                     continue
                 if served and not self._may_be_drawn(draw, actor):
                     continue
@@ -670,7 +678,7 @@ class OpenAuditService:
 
     def miner_answers(self, actor, request, answers):
         """The light miner's two signed answers (computed on its GPU by compact_audit_worker.answer_open_audit)."""
-        served = self._require_served(actor)
+        self._require_served(actor)
         held = self.openings.get(request) if type(request) is str else None
         if held is None:
             raise InvalidScope("No opening is held for this Gold")
@@ -678,9 +686,7 @@ class OpenAuditService:
         if actor == opening.challenger:
             raise InvalidScope("The challenger never answers")
         if actor == opening.report.owner:
-            # Only this node's own miner, and only under the solo bootstrap; a Light Miner never.
-            if served:
-                raise InvalidScope("A Light Miner never answers its own Gold")
+            # The actor still needs both signatures and a fresh Core draw below.
             try:
                 solo = (self.draw_of(opening) or {}).get("solo") is True
             except CoreRpcError as error:

@@ -484,7 +484,7 @@ class RelayOpenAuditsTest(unittest.TestCase):
         self.assertEqual(miner.collect(), "ab" * 200, "a miner alone is audited and gets its receipt")
         self.assertEqual(miner.miner_work(OWNER, [])["answer"], [], "answered once, never handed again")
 
-    def test_light_miner_never_answers_its_own_gold_even_solo(self):
+    def test_light_miner_answers_its_own_gold_under_the_same_draw(self):
         node_service, *_ = node(self.core, AUDITOR, challenger=FakeChallenger(), handoff=True)
         self.addCleanup(node_service.stop)
         node_service.gateway.light_door = object()  # a door: OWNER is a Light Miner served by this node
@@ -492,9 +492,27 @@ class RelayOpenAuditsTest(unittest.TestCase):
         node_service.openings[REQUEST] = (self.opening, self.data)
         self.core.bootstrap = self.core.solo = True
         self.core.mine()
-        self.assertEqual(node_service.miner_work(OWNER, [])["answer"], [], "a Light Miner never gets its own Gold")
-        with self.assertRaisesRegex(relay_open_audits.InvalidScope, "Light Miner never answers its own Gold"):
-            node_service.miner_answers(OWNER, REQUEST, self.answers(OWNER))
+        jobs = node_service.miner_work(OWNER, [])["answer"]
+        self.assertEqual(len(jobs), 1)
+        self.assertIs(jobs[0]["work"]["solo"], True)
+        opening = open_gold_audits.OpenGoldAuditOpening.from_wire(jobs[0]["opening"])
+        answers = answer_open_audit(opening.audit, jobs[0]["work"], OWNER, run_jobs, lambda m: sign(OWNER, m))
+        wire = [{k: a[k] for k in ("slot", "counts", "signature")} for a in answers]
+        with self.assertRaises(relay_open_audits.InvalidScope):
+            node_service.miner_answers(OWNER, REQUEST, wire[:1])
+        self.core.mine(beacon="cd" * 32)
+        self.assertEqual(node_service.miner_work(OWNER, [])["answer"], [])
+        with self.assertRaises(relay_open_audits.InvalidScope):
+            node_service.miner_answers(OWNER, REQUEST, wire)
+        self.core.solo = False
+        self.core.mine(beacon=BEACON)
+        self.assertEqual(node_service.miner_work(OWNER, [])["answer"], [])
+        with self.assertRaises(relay_open_audits.InvalidScope):
+            node_service.miner_answers(OWNER, REQUEST, wire)
+        self.core.solo = True
+        self.core.mine()
+        self.assertTrue(node_service.miner_answers(OWNER, REQUEST, wire)["accepted"])
+        self.assertEqual(node_service.miner_work(OWNER, [])["answer"], [])
 
     def test_choose_answers_prefers_independent_auditors(self):
         both = self.answers(AUDITOR) + self.answers(OWNER)
