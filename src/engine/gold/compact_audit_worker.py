@@ -4,10 +4,12 @@ from collections import OrderedDict, deque
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from hashlib import sha256
+from heapq import nsmallest
 from itertools import chain
 import json
 from os import scandir
 from random import uniform
+import re
 from secrets import token_hex
 from subprocess import SubprocessError
 from threading import Event, Lock
@@ -51,6 +53,7 @@ def error_detail(error):
 # folder once that confirmation is this many blocks deep. Until then it is only rechecked
 # once per new block, in case a reorganization drops the other confirmation.
 SUPERSEDED_ARCHIVE_DEPTH = 6
+_ARCHIVE_NAME = re.compile(r"[0-9a-f]{64}\.json\.(?:settled(?:-[0-9a-f]{16})?|superseded-[0-9a-f]{64})")
 # Issuer-free chains audit a Gold in the open (relay_open_audits): if the block that settled its audit leaves the
 # chain, its miner opens the audit again, from this record and the full calculation of its ticket folder. Both are
 # kept until the settlement is this deep. Below relay_open_audits.SETTLE_DEPTH (16), so this path always clears
@@ -200,6 +203,7 @@ class CompactAuditHandoff:
         self._archive_retry = (None, 0.0)
         self._archive_lock = Lock()
         self._last_archive_request = None
+        self._cold_after = ""  # filename, including the exact version of a repeated request
         self._reply_in_flight = set()
         self._announced = {}
         self._settled_conflicts = (None, set())
@@ -883,20 +887,40 @@ class CompactAuditHandoff:
                 self._attention("Open Gold audit needs attention", error)
         return None
 
+    @staticmethod
+    def _archive_pages(folder, origin):
+        # Directory enumeration has no stable order. Keep 64 names and one lookahead
+        # per scan, never the history or its contents. A removed cursor still works.
+        previous = None
+        while True:
+            with scandir(folder) as entries:
+                names = ((entry.name <= origin, entry.name) for entry in entries
+                         if _ARCHIVE_NAME.fullmatch(entry.name))
+                page = nsmallest(65, (key for key in names if previous is None or key > previous))
+            if not page:
+                return
+            yield page[:64]
+            if len(page) <= 64:
+                return
+            previous = page[63]
+
     def _archives(self, root):
         folder = root / "compact-audits"
         if not folder.is_dir():
             return
-        with scandir(folder) as entries:
-            for index, entry in enumerate(entries):
-                if index and index % 64 == 0:
-                    yield None  # also bound walks through unrelated files
-                if ".json.settled" not in entry.name and ".json.superseded-" not in entry.name:
-                    continue
+        attempts = 0
+        for page in self._archive_pages(folder, self._cold_after):
+            for _, name in page:
+                if attempts == 8:
+                    self._cold_after = last  # eight unusable records, retry them on the next circuit
+                    attempts = 0
+                    yield None
+                attempts += 1
+                last = name
                 try:
-                    if not entry.is_file(follow_symlinks=False):
+                    path = folder / name
+                    if path.is_symlink() or not path.is_file():
                         continue
-                    path = folder / entry.name
                     state = read_state(path)
                     if (state["genesis"] != self.client.genesis or state["owner"] != self.cycle.script
                             or state.get("early_proof") is None or state.get("assigned_ticket") is None):
@@ -917,8 +941,9 @@ class CompactAuditHandoff:
                         digest = sha256(canonical_bytes(state) + b"\n").hexdigest()[:16]
                         if path.name != expected + "-" + digest:
                             continue
+                    attempts = 0
                     yield path, state, report
-                except (KeyError, OSError, TypeError, ValueError) as error:
+                except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
                     self._attention("Open Gold audit needs attention", error)
 
     def _open_cursor(self):
@@ -927,7 +952,7 @@ class CompactAuditHandoff:
 
     def _resume_open_scan(self):
         # Only the queue order survives a restart. Every record still needs a fresh draw.
-        self._open_resume = ("", None)
+        self._open_resume = ("", None, "")
         path = self._open_cursor()
         if path is None:
             return
@@ -937,24 +962,29 @@ class CompactAuditHandoff:
                     and row.get("owner") == self.cycle.script):
                 after = hash_text(row["after"]) if row["after"] != "" else ""
                 archive = hash_text(row["archive"]) if row["archive"] is not None else None
+                cold = row.get("cold", "")
+                if cold != "" and not _ARCHIVE_NAME.fullmatch(cold):
+                    raise ValueError("Invalid archive cursor")
                 self._open_after[False], self._last_archive_request = after, archive
-                self._open_resume = (after, archive)
+                self._cold_after = cold
+                self._open_resume = (after, archive, cold)
         except FileNotFoundError:
             pass
         except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
             self._attention("Open audit scan will restart at the beginning", error)
 
     def _save_open_scan(self):
-        after, archive = self._open_after[False], self._last_archive_request
-        if (after, archive) == self._open_resume:
+        after = self._open_after[False] if self._more_active else ""
+        archive, cold = self._last_archive_request, self._cold_after
+        if (after, archive, cold) == self._open_resume:
             return
         path = self._open_cursor()
         if path is None:
             return
         try:
-            item = dict(genesis=self.client.genesis, owner=self.cycle.script, after=after, archive=archive)
+            item = dict(genesis=self.client.genesis, owner=self.cycle.script, after=after, archive=archive, cold=cold)
             atomic_bytes(path, canonical_bytes(item) + b"\n")
-            self._open_resume = (after, archive)
+            self._open_resume = (after, archive, cold)
         except (OSError, TypeError, ValueError) as error:
             self._attention("Open audit scan continues in memory", error)
 
@@ -971,8 +1001,6 @@ class CompactAuditHandoff:
                     and (self._open_marks.get(report.request) != "settled" or path.is_file())):
                 held[report.request] = (path, state, report)
         self._more_active = len(held) > (7 if archive else 8)
-        if self._more_active and self._open_resume is None:
-            self._resume_open_scan()
         waiting, opened = [], []
         for request in held:
             # Older timestamps still win. For ties, including records evicted
@@ -1041,6 +1069,8 @@ class CompactAuditHandoff:
         if not rules_for(self.client.genesis).open_audits:
             return ()
         try:
+            if self._open_resume is None:
+                self._resume_open_scan()
             archive = self._archive_candidate(head)
             held = self._open_audit_reports(archive)
             reports = [dict(chain=report.chain, request=report.request, range=report.range_number,
@@ -1055,6 +1085,8 @@ class CompactAuditHandoff:
                 if item is archive:
                     with self._archive_lock:
                         if self._archive_pending is item:
+                            # Never advance past a deferred copy or a failed exchange.
+                            self._cold_after = getattr(item[0], "name", "")
                             self._archive_pending = None
                     # A matching archive can replace an active copy in-place.
                     # Do not advance this queue past the unseen copy on a tie.
@@ -1098,7 +1130,7 @@ class CompactAuditHandoff:
                 if opening.report.owner == self.cycle.script and dict(job["work"]).get("solo") is not True:
                     continue  # its own Gold only under the solo bootstrap, as its node says
                 jobs.append(OpenAuditJob(opening, dict(job["work"])))
-            if self._more_active:
+            if self._more_active or self._cold_after:
                 self._save_open_scan()
             return tuple(jobs)
         except WorkServiceUnavailable:
