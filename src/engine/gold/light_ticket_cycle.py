@@ -1056,6 +1056,14 @@ class LightTicketCycle:
         journals = sorted((outbox / "gold-followups").glob("*.json"))
         if not journals:
             return None
+        # A long catalogue must not monopolize every new head. Resume after
+        # the last accepted or interrupted follow-up, wrapping even if its file vanished.
+        # This is only a scheduling hint. Claims are still checked on chain.
+        cursor = self.__dict__.get("_last_gold_followup")
+        if cursor is not None and len(journals) > 1:
+            from bisect import bisect_right
+            pivot = bisect_right(journals, outbox / "gold-followups" / cursor)
+            journals = journals[pivot:] + journals[:pivot]
         parent = self._ready_head()
         if getattr(self.client, "gold_followup_head", None) != parent:
             return None
@@ -1162,6 +1170,9 @@ class LightTicketCycle:
             try:
                 receipt = publish(journal)
             except WorkHeadChanged:
+                # A long prefix of already claimed candidates may outlive
+                # every head. Give the next catalogue a turn on the new one.
+                self._last_gold_followup = journal.name
                 raise
             except RuntimeError as error:
                 # A network or native proof failure may pass on this head. Continue other journals.
@@ -1460,6 +1471,8 @@ class LightTicketCycle:
             path.parent.mkdir(parents=True, exist_ok=True)
         atomic_bytes(path, canonical_bytes(receipt) + b"\n")
         pending.unlink()
+        if candidate is not None and receipt.get("accepted") is True:
+            self._last_gold_followup = intent["request_id"] + ".json"
         if audit_handoff is not None and intent.get("audit_receipts") is not None:
             audit_handoff.retire_confirmed_after_publication()
         return receipt

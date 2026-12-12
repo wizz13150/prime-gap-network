@@ -213,6 +213,86 @@ class MinerTest(unittest.TestCase):
     def publish(self):
         return self.miner.publish_audited_gold_followup(None)
 
+    def next_block_for_rotation(self, height):
+        head = f"{height:064x}"
+        self.miner._ready_head = lambda: head
+        self.miner.client.gold_followup_head = head
+
+    def test_long_gold_catalogue_cannot_monopolize_other_tickets(self):
+        requests = ["1" * 64, "5" * 64, "9" * 64]
+        def body(request):
+            report = MinerTest.body(self, request)
+            report["computed"]["best"] = [dict(lower_prime=str(150069200667692740981 + i * 2000),
+                                               gap=1366) for i in range(12)]
+            return report
+        self.body = body
+        for request in reversed(requests):
+            self.keep_golds_of(request)
+        counts = dict.fromkeys(requests, 0)
+        def work(parent, request, **scope):
+            result = self.gold_work(parent, request, **scope)
+            lower = int(scope["gold_candidate"]["lower_prime"])
+            if lower < 150069200667692740981 + 2000 * counts[request]:
+                result["work"]["claimed_gold_block"] = BLOCK
+            return result
+        self.miner.client.planned_gold_work = work
+        for height in range(9):
+            self.next_block_for_rotation(height + 1)
+            self.assertTrue(self.publish()["accepted"])
+            counts[self.submitted[-1]] += 1
+        self.assertEqual(self.submitted, requests * 3)
+        self.assertEqual(len(set(counts.values())), 1)
+
+    def test_changed_head_during_paid_prefix_yields_turn_without_losing_catalogue(self):
+        a,b,c = ["1" * 64, "5" * 64, "9" * 64]
+        def body(request):
+            report = MinerTest.body(self, request)
+            report["computed"]["best"] = [dict(lower_prime=str(150069200667692740981 + i * 2000),
+                                               gap=1366) for i in range(12)]
+            return report
+        self.body = body
+        for request in [a,b,c]:
+            self.keep_golds_of(request)
+        counts = dict.fromkeys([a,b,c], 0)
+        def work(parent, request, **scope):
+            result = self.gold_work(parent, request, **scope)
+            lower = int(scope["gold_candidate"]["lower_prime"])
+            index = (lower - 150069200667692740981) // 2000
+            if request == b and index == 6 and int(parent, 16) < 6:
+                raise client.WorkHeadChanged("chain advanced while scanning B")
+            if index < counts[request] or (request == b and index < 7):
+                result["work"]["claimed_gold_block"] = BLOCK
+            return result
+        self.miner.client.planned_gold_work = work
+        changes = []
+        for height in range(1,7):
+            self.next_block_for_rotation(height)
+            try:
+                self.assertTrue(self.publish()["accepted"])
+            except client.WorkHeadChanged:
+                changes.append(height)
+            else:
+                counts[self.submitted[-1]] += 1
+        self.assertEqual(changes, [2,5])
+        self.assertEqual(self.submitted, [a,c,a,c])
+        self.next_block_for_rotation(7)
+        self.assertTrue(self.publish()["accepted"])
+        self.next_block_for_rotation(8)
+        self.assertTrue(self.publish()["accepted"])
+        self.assertEqual(self.submitted[-2:], [a,b])
+
+    def test_removed_previous_ticket_does_not_skip_successor(self):
+        a,b,c = ["1" * 64, "5" * 64, "9" * 64]
+        for request in [a,b,c]:
+            self.keep_golds_of(request)
+        self.settled[a] = None
+        self.assertTrue(self.publish()["accepted"])
+        (self.root / "gold-followups" / (b + ".json")).unlink()
+        self.keep_golds_of(a)
+        self.next_block_for_rotation(2)
+        self.assertTrue(self.publish()["accepted"])
+        self.assertEqual(self.submitted, [b, c])
+
     def test_ticket_finished_by_another_miner(self):
         for request in ("1" * 64, "2" * 64):
             self.keep_golds_of(request)
