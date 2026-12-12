@@ -223,6 +223,7 @@ class OpenAuditService:
         self.aside = {}          # subject -> {beacon: (opening, piece bytes, answers)}
         self.stats = dict.fromkeys(("opened", "answered", "qualified", "settled", "dissent", "errors", "rebased"), 0)
         self._draws = (None, {})
+        self._display_members = {}  # read-only projection of local, verified, still-unsettled reports
         self._lock = threading.RLock()
         self._busy = set()
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gold-open-audit-answer")
@@ -373,6 +374,7 @@ class OpenAuditService:
         key = (range_number, actor, None if member is None else tuple(sorted(member.items())))
         with self._lock:
             if self._draws[0] != head:
+                self._display_members.clear()
                 self._draws = (head, {})
                 self._audited_draws.clear()
             cached = self._draws[1].get(key)
@@ -393,6 +395,7 @@ class OpenAuditService:
         with self._lock:
             if self._draws[0] == head:
                 if len(self._draws[1]) >= MAX_DRAWS_PER_HEAD:
+                    self._display_members.clear()
                     self._draws[1].clear()
                     self._audited_draws.clear()
                 self._draws[1][key] = result
@@ -631,6 +634,34 @@ class OpenAuditService:
         authors it ranked, or everyone but the miner while the chain has too few authors (bootstrap)."""
         return draw.get("bootstrap") is True or actor in (draw.get("ranked") or ())
 
+    def _show_own_member(self, report, found, member, draw):
+        """Tab 02 may show an inclusion before its beacon. Bind the report to this owner's exact leaf.
+
+        report_place already read the root for this block. Only use that cached observation here,
+        never add a Core read or change the audit dialogue for a display failure.
+        """
+        try:
+            if (draw.get("audited") is not False or draw.get("owner") != report.owner
+                    or draw.get("request_id") != report.request or draw.get("report_id") != member["report_id"]):
+                return
+            batches = self.gateway.gold_settlement.batches
+            root = getattr(batches, "_block_roots", {}).get(found["block"])
+            if not root or report.batch_root(found["position"], found["path"], owned=True) != root:
+                return
+            key = (report.range_number, None, tuple(sorted(member.items())))
+            with self._lock:
+                if self._draws[1].get(key) is draw:
+                    self._display_members[report.request] = (report.range_number, report.owner, member["report_id"],
+                                                             found["block"], found["height"], draw)
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            return
+
+    def own_members_for_display(self, head_hash):
+        with self._lock:
+            if head_hash != self._draws[0]:
+                return {}
+            return dict(self._display_members)
+
     def miner_work(self, actor, reports):
         """What the light miner does next: the drawn audits it should answer (opening and work read from this
         node's Core) and, among the reports it still holds, its claimed Golds whose beacon exists (to open)."""
@@ -699,6 +730,8 @@ class OpenAuditService:
                     if self._gone(subject, height):
                         settled.append(report.request)
                     continue
+                if not served and place is not None:
+                    self._show_own_member(report, found, member, draw)
                 self._back(subject)
                 if subject not in self.openings and "beacon" in draw:
                     to_open.append(dict(request=report.request, beacon=draw["beacon"],

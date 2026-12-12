@@ -180,6 +180,127 @@ class OwnReservation(unittest.TestCase):
     def page(self, gateway, **extra):
         return gateway.work_view({"head_hash": "b" * 64, "kind": "tickets", "offset": 0, "limit": 20, **extra})
 
+    def test_own_included_ticket_survives_before_the_first_beacon(self):
+        from gold_audit_proof import GoldReport
+        from relay_open_audits import OpenAuditService
+        gateway = self.gateway([])
+        del gateway._append_chain_claims
+        head = {"head_hash": "b" * 64, "head_height": 9, "ready": True}
+        gateway._head = lambda: dict(head)
+        report = GoldReport(self.FREE, "1" * 64, 250, 0, OWNER, "3" * 64, "4" * 64, "01")
+        wire = dict(chain=self.FREE, request=report.request, range=250, round=0, owner=OWNER,
+                    count_root=report.count_root, scientific_root=report.scientific_root, ticket="01")
+        path = ["6" * 64]
+        root = report.batch_root(0, path, owned=True)
+        batches = gateway.gold_settlement.batches
+        batches._block_roots = {head["head_hash"]: root}
+        batches.report_place = lambda *args: dict(block=head["head_hash"], height=9, position=0, path=path)
+        draw = dict(request_id=report.request, owner=OWNER, report_id=report.identity[::-1].hex(),
+                    audited=False, start="2600", end="2610")
+        gateway.rpc = SimpleNamespace(call=lambda method, args: draw if len(args) == 4 else {})
+        service = OpenAuditService(gateway, handoff=True, identity=OWNER, sign=lambda *_: None)
+        self.addCleanup(service.stop)
+        gateway.open_audits = service
+        self.assertEqual(service.miner_work(OWNER, [wire])["open"], [])
+        view = self.page(gateway)["view"]
+        self.assertEqual([lease["ticket_number"] for lease in view["state"]["leases"]], ["251"])
+        self.assertEqual(view["state"]["active_lease_count"], 1)
+        self.assertEqual(view["reports"][0]["commitment_block"], head["head_hash"])
+        self.assertFalse(view["audits"][0]["audited"])
+        self.assertEqual(view["audits"][0]["jobs"], [])
+        key = view["state"]["leases"][0]["request"]
+        self.assertNotEqual(key, report.request)
+        for lookup in (key, report.request):
+            exact = self.page(gateway, request_id=lookup, limit=1)["view"]
+            self.assertEqual(exact["state"]["leases"][0]["request"], lookup)
+            self.assertEqual(exact["state"]["leases"][0]["ticket_request"], report.request)
+            self.assertEqual(exact["reports"][0]["request_id"], lookup)
+            self.assertEqual(exact["audits"][0]["request_id"], lookup)
+        self.assertEqual(service.own_members_for_display("f" * 64), {})
+        head["head_hash"] = "e" * 64
+        batches._block_roots[head["head_hash"]] = "7" * 64
+        service.miner_work(OWNER, [wire])
+        self.assertEqual(service.own_members_for_display(head["head_hash"]), {})
+        head["head_hash"] = "c" * 64
+        batches._block_roots[head["head_hash"]] = root
+        draw = dict(draw, audited=True)
+        service.miner_work(OWNER, [wire])
+        self.assertEqual(service.own_members_for_display(head["head_hash"]), {})
+
+    def test_same_request_foreign_gold_never_hides_my_placed_report(self):
+        gateway = self.gateway([])
+        del gateway._append_chain_claims
+        req, root = "1" * 64, "ab" * 32
+        own = (250, OWNER, root, "cc" * 32, 9, dict(start="2600", end="2610"))
+        gateway.open_audits = SimpleNamespace(own_members_for_display=lambda head: {req: own})
+        foreign = dict(request=req, ticket_number="251", miner_script=ISSUER, report_root="77"*32,
+                       start="2600", end="2610", source="chain_claim")
+        report = dict(request_id=req, report_root=foreign["report_root"], miner_script=ISSUER,
+                      block="d"*64, height=8)
+        audit = dict(request_id=req, audited=False, jobs=[])
+        gateway._chain_claim_rows = lambda head, known: [(foreign, report, audit)]
+        page = self.page(gateway)["view"]
+        rows = page["state"]["leases"]
+        self.assertEqual([r["miner_script"] for r in rows], [OWNER, ISSUER])
+        key = rows[0]["request"]
+        self.assertNotEqual(key, req)
+        self.assertEqual([r["request_id"] for r in page["reports"]], [key, req])
+        self.assertEqual([r["request_id"] for r in page["audits"]], [key, req])
+        self.assertEqual(self.page(gateway, limit=1, offset=1)["view"]["state"]["leases"], [foreign])
+        self.assertEqual(self.page(gateway, limit=1, request_id=key)["view"]["state"]["leases"], [rows[0]])
+        self.assertEqual(self.page(gateway, limit=1, request_id=req)["view"]["state"]["leases"], [foreign])
+        # The foreign claim then settles in Core. Both rows still fit the Qt page, with distinct IDs.
+        gateway._chain_claim_rows = lambda head, known: []
+        core = gateway._call
+        def settled(method, params):
+            view = core(method, params)
+            view["state"].update(leases=[dict(foreign, state="audits_passed")], active_lease_count=1)
+            view.update(reports=[dict(report)], audits=[dict(audit, audited=True)])
+            return view
+        gateway._call = settled
+        view = self.page(gateway)["view"]
+        self.assertEqual([r["request"] for r in view["state"]["leases"]], [key, req])
+        self.assertEqual([r["audited"] for r in view["audits"]], [False, True])
+        self.assertEqual(view["state"]["active_lease_count"], 2)
+        for lease in view["state"]["leases"]:
+            details = self.page(gateway, request_id=lease["request"], limit=1)["view"]
+            self.assertEqual(details["state"]["leases"], [lease])
+
+    def test_ticket_nine_two_settled_owners_and_native_display_keys(self):
+        # Public H76 projection. Each owner's audit key is returned by getpgnauditstate.
+        req = "2162069db030ad99436b166855f7d076ca593fa7997f670364e23ef94688135c"
+        owners = ["0014c79e499559f2b4ca9bbbe891d5ee033c7c9af504", "00141229d7847d4df3ff95945ccaf67eaa79123d299a"]
+        keys = ["56ca3b8ae78d3d5b5e34ddd1ffa379c8d60c558be8f7baa1f65b22ed9100df00",
+                "0afd5f8399e989be591238eb25b6a8a7ea965f0279e7eabc6f0a1f84a340a9cf"]
+        gateway = self.gateway([])
+        del gateway._append_chain_claims
+        for owner, key in zip(owners, keys):
+            row = (8, owner, "ab"*32, "cc"*32, 9, dict(start="180", end="190"))
+            gateway.open_audits = SimpleNamespace(own_members_for_display=lambda head: {req: row})
+            self.assertEqual(self.page(gateway)["view"]["state"]["leases"][0]["request"], key)
+        gateway.open_audits = None
+        core = gateway._call
+        def settled(method, params):
+            view = core(method, params)
+            for n, (owner, key) in enumerate(zip(owners, keys)):
+                if params[3] not in (None, req, key) or len(view["reports"]) >= params[2]:
+                    continue
+                root = str(n+1)*64
+                view["state"]["leases"].append(dict(request=req, miner_script=owner, report_root=root))
+                view["reports"].append(dict(request_id=key, ticket_request=req, miner_script=owner, report_root=root))
+                view["audits"].append(dict(request_id=key, certified_owner=owner, certified_report=root,
+                                           audited=True, jobs=[]))
+            view["state"]["active_lease_count"] = len(view["reports"])
+            return view
+        gateway._call = settled
+        for query in (None, req, *keys):
+            page = self.page(gateway, **(dict(request_id=query, limit=1) if query else {}))["view"]
+            expected = [query] if query else keys
+            self.assertEqual([r["request"] for r in page["state"]["leases"]], expected)
+            self.assertEqual([r["request_id"] for r in page["reports"]], expected)
+            self.assertEqual([r["request_id"] for r in page["audits"]], expected)
+            self.assertTrue(all(r["ticket_request"] == req for r in page["state"]["leases"]))
+
     def test_own_reservation_leads_the_page_with_its_hour(self):
         mine = self.piece("1" * 64, OWNER, 196, START)
         other = self.piece("2" * 64, ISSUER, 40, START)  # another miner's reservation relayed here

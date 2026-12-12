@@ -22,7 +22,7 @@ from lease_epoch import FINAL_RECEIPT_GRACE_SECONDS, TICKET_HOUR_SECONDS, LeaseE
 from light_gateway import (DECIMAL, SCRIPT, CoreObservationError, HeadChanged, InvalidScope,
                            LightGateway, _hash, _uint, _validate_signature, _wire)
 from planned_gold_settlement import PlannedGoldSettlement
-from ticket_intent import _id, _script, early_ticket_challenge, genesis_audit_seed
+from ticket_intent import _id, _script, _tagged_hash, early_ticket_challenge, genesis_audit_seed
 
 
 # The work page lists this many of the next unissued tickets; the screen shows as many as fit.
@@ -629,8 +629,20 @@ class PlannedWorkGateway(LightGateway):
                     pending_rank = assigned_rank
                 pending = [row for row in pending if row[2].request == request_id]
                 assigned = [row for row in assigned if row[0] == request_id]
-            if payload["kind"] == "tickets" and request_id is None:
-                claims = self._chain_claim_rows(head, {row[2].request for row in pending} | {row[0] for row in assigned})
+            if payload["kind"] == "tickets":
+                # A Gold and another owner's batch member can share the physical request.
+                # Place local rows before chain claims, also for the multi-node page reader.
+                shown = {(r.request, r.owner, r.identity[::-1].hex()) for _, _, r, _ in pending}
+                claims = self._own_placed_rows(head, shown, request_id)
+                if request_id is None:
+                    known = {row[2].request for row in pending} | {row[0] for row in assigned}
+                    claims.extend(self._chain_claim_rows(head, known))
+                elif claims and claims[0][1].get("ticket_request") == request_id:
+                    # An unqualified physical ID selects the Gold if one is pending.
+                    # The placed member has its own stable audit key for direct lookup.
+                    gold = [r for r in self._chain_claim_rows(head, set()) if r[0]["request"] == request_id]
+                    if gold:
+                        claims = gold[:1]
             # Live tickets first, newest first: held without a report, then reported and not yet settled, then
             # the Golds claimed in the chain and waiting for their audits, then Core's audited Golds.
             first, limit = payload["offset"], payload["limit"]
@@ -657,6 +669,10 @@ class PlannedWorkGateway(LightGateway):
         if self.audit_queue is not None:
             self._append_pending_work(view, payload, head)
         elif self.archive_free_gold:
+            if (payload.get("request_id") and claims_page and
+                    any(r.get("request_id") == payload["request_id"] for r in view["reports"])):
+                # Core already has the exact settled key, including a different owner's Gold.
+                claims_page, claims, core_limit = [], [], 1
             if core_limit == 0:
                 # The native query still provides the branch identity and total.
                 state["leases"] = []
@@ -674,6 +690,8 @@ class PlannedWorkGateway(LightGateway):
             view["limit"] = payload["limit"]
             if self.ticket_assignments is not None:
                 self._add_ticket_issue_times(view, head, pending_page)
+            if payload["kind"] == "tickets":
+                self._ticket_display_keys(view, payload.get("request_id"))
         if payload["kind"] == "tickets" and "request_id" not in payload:
             coverage = self._scientific_coverage_at(head)
             if coverage is not None:
@@ -691,7 +709,8 @@ class PlannedWorkGateway(LightGateway):
             self.genesis, [lease["request"] for lease in leases], display=True)
         reporting_proofs = {(report.request, report.owner, report.identity[::-1].hex()): report.assigned_ticket
                             for _, _, report, _ in pending}
-        report_roots = {(r["request_id"], r["miner_script"]): r["report_root"] for r in view.get("reports", ())
+        report_roots = {(r.get("ticket_request", r["request_id"]), r["miner_script"]): r["report_root"]
+                        for r in view.get("reports", ())
                         if r.get("request_id") and r.get("miner_script") and r.get("report_root")}
         confirmed_blocks = {(r["request_id"], r["miner_script"], r["report_root"]): r["block"]
                             for r in view.get("reports", ())
@@ -884,6 +903,63 @@ class PlannedWorkGateway(LightGateway):
                                     "scientific_accepted": False, "source": "gateway_pending"})
             view["audits"].append({"request_id": request_id, "audited": False, "jobs": []})
 
+    def _own_placed_rows(self, head, exclude, request_id):
+        """Own reports verified by miner_work on this exact head, before Core lists their settlement.
+
+        These rows are display-only. They never enter pending_work or reserve any ticket or audit.
+        """
+        read = getattr(getattr(self, "open_audits", None), "own_members_for_display", None)
+        if read is None:
+            return []
+        rows = []
+        for request, (number, owner, root, block, height, draw) in read(head["head_hash"]).items():
+            # Same native key as EarlyReportAuditKey(chain, TicketAuditSubject(request, owner)).
+            # This is distinct from the off-chain dialogue's subject.
+            subject = _tagged_hash("PGN/GOLD/TICKET-AUDIT/1", _id(request) + _script(owner))
+            key = _tagged_hash("PGN/GOLD/CERTIFIED-BATCH-REPORT/1", _id(self.genesis) + _id(subject))
+            if (request, owner, root) in exclude or request_id not in (None, request, key):
+                continue
+            start, end = draw.get("start"), draw.get("end")
+            if (type(start) is not str or type(end) is not str or not DECIMAL.fullmatch(start)
+                    or not DECIMAL.fullmatch(end) or int(start) >= int(end)
+                    or type(height) is not int or not 0 < height <= head["head_height"]):
+                continue
+            lease = dict(request=request, ticket_number=str(number + 1), start=start, end=end,
+                         miner_script=owner, report_root=root, state="submitted_pending_audits",
+                         ticket_in_block=True, source="gateway_pending")
+            report = dict(request_id=key, ticket_request=request, report_root=root, miner_script=owner,
+                          scientific_accepted=False, source="gateway_pending", commitment_height=height,
+                          commitment_block=block)
+            audit = dict(request_id=key, audited=False, jobs=_drawn_audit_jobs(draw, height))
+            rows.append((lease, report, audit))
+        return sorted(rows, key=lambda row: (-row[1]["commitment_height"], row[0]["request"]))
+
+    @staticmethod
+    def _ticket_display_keys(view, exact):
+        """Keep ticket leases, reports and audits one-to-one on the public page.
+
+        Core returns an ordinary member's physical request on the lease, but
+        its owner-specific audit key on both evidence rows. Qt requires unique
+        row IDs and an exact lookup must echo the requested key. Keep both
+        names on the lease and only project after the signed times are read.
+        """
+        leases = {(r.get("request"), r.get("miner_script"), r.get("report_root")): r
+                  for r in view["state"]["leases"]}
+        audits = {a.get("request_id"): a for a in view["audits"]}
+        for report in view["reports"]:
+            request = report.get("ticket_request")
+            if not request:
+                continue
+            key, owner, root = report["request_id"], report["miner_script"], report["report_root"]
+            lease = leases.get((request, owner, root))
+            audit = audits.get(key)
+            _wire(lease is not None and audit is not None and audit.get("certified_owner", owner) == owner
+                  and audit.get("certified_report", root) == root, "owned ticket evidence")
+            display = request if exact == request else key
+            lease.update(request=display, ticket_request=request, audit_request=key)
+            report.update(request_id=display, audit_request=key)
+            audit.update(request_id=display, miner_script=owner, report_root=root, audit_request=key)
+
     def _chain_claim_rows(self, head, exclude):
         """Golds claimed in the chain and still waiting for their audits, newest first, read by every full node
         from its own Core (chain_gold_claims): [(lease, report, audit)]. Core's page lists only audited Golds:
@@ -929,8 +1005,10 @@ class PlannedWorkGateway(LightGateway):
         """This page's share of the claimed Golds (placed by work_view, which shifted Core's page by all of
         them), before Core's audited Golds; the total counts every one so the pages follow each other."""
         state = view["state"]
-        present = {lease.get("request") for lease in state["leases"]}
-        rows = [row for row in rows if row[0]["request"] not in present]
+        def identity(lease):
+            return lease.get("request"), lease.get("miner_script"), lease.get("report_root")
+        present = {identity(lease) for lease in state["leases"]}
+        rows = [row for row in rows if identity(row[0]) not in present]
         leases = [lease for lease, _, _ in rows]
         reports = [report for _, report, _ in rows]
         audits = [audit for _, _, audit in rows]
@@ -951,6 +1029,8 @@ class PlannedWorkGateway(LightGateway):
         tip = view["state"]["height"]
         tickets = {lease.get("request"): str(lease.get("ticket_number")) for lease in view["state"]["leases"]}
         for report in view["reports"]:
+            if "ticket_request" in report:
+                continue
             found = blocks.get(tickets.get(report.get("request_id")))
             if found is not None and 0 < found[0] <= tip:
                 report["commitment_height"], report["commitment_block"] = found

@@ -366,7 +366,7 @@ private:
                 auto* sortable=static_cast<WorkTableItem*>(item);
                 if(col==0)sortable->setNumber(ticketNumber);
                 if(col==1)sortable->setNumber(lease.value("start").toString());
-                if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto tip="Exact request: "+id+"\nOwned lower-prime interval: ["+lease.value("start").toString()+", "+lease.value("end").toString()+")";if(col==5)tip+="\n"+issuedCell.tooltip;if(item->toolTip()!=tip)item->setToolTip(tip);
+                if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto tip="Exact request: "+lease.value("ticket_request").toString(id)+"\nOwned lower-prime interval: ["+lease.value("start").toString()+", "+lease.value("end").toString()+")";if(col==5)tip+="\n"+issuedCell.tooltip;if(item->toolTip()!=tip)item->setToolTip(tip);
                 if(col==4)presentAuditStatus(item,ticketAuditPresentation(summaryStage,auditState,audited,submitted));
             }
             presentAuditSlot(table_->item(row,2),auditState,0,submitted);presentAuditSlot(table_->item(row,3),auditState,1,submitted);
@@ -484,7 +484,8 @@ private:
             const auto field=[guard](const QString& name,const QString& text){return new QTreeWidgetItem(guard->details_,QStringList{name,text});};
             const auto first=lease.value("start").toString(),last=lease.value("end").toString();
                 const auto coordinates=positionRangeFormats(first,last);
-                field("Ticket request",id);
+                field("Ticket request",lease.value("ticket_request").toString(id));
+                if(lease.contains("audit_request"))field("Audit key",lease.value("audit_request").toString());
                 if(lease.isEmpty())field("Lease","Ticket no longer leased");
                 else {
                     field("Ticket",lease.value("ticket_number").toString());
@@ -521,8 +522,10 @@ private:
                 if(report.contains("commitment_height")) {
                     field("Report commitment",QString::number(report.value("commitment_height").toInteger()));
                     field("Report confirming block",report.value("commitment_block").toString());
-                    field("Audit confirmation",QString::number(report.value("height").toInteger()));
-                    field("Audit confirming block",guard->block_);
+                    if(report.contains("height")){
+                        field("Audit confirmation",QString::number(report.value("height").toInteger()));
+                        field("Audit confirming block",guard->block_);
+                    }else field("Audit confirmation","Awaiting settlement");
                 } else {
                     field("Report confirmation",QString::number(report.value("height").toInteger()));
                     field("Confirming block",guard->block_);
