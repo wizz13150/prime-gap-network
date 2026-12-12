@@ -140,12 +140,16 @@ def combined_scientific_root(legacy_root, membership_root):
     return hashlib.sha256(REPORT_ROOT_DOMAIN + b"".join(parts)).hexdigest()
 
 
-def _retained_pair_tree(body, pairs, quote=None, wanted=(), *, first_qualified=False):
+def _retained_pair_tree(body, pairs, quote=None, wanted=(), *, first_qualified=False, record_gaps=False):
     """Hash each retained pair once and collect the requested inclusion paths."""
     peaks = []
     proofs = {}
     count = 0
     matches = 0
+    # Header targets never exceed 64 (pgn_native_contract.encode_target_q16).
+    # Once even that target is covered, no later row can become first.
+    record = 0
+    maximum = minimum_gap_ratio(int(body["end"]), 64, 1) if record_gaps else 0
 
     def combine(left, right):
         left_height, left_hash, left_selected = left
@@ -163,7 +167,12 @@ def _retained_pair_tree(body, pairs, quote=None, wanted=(), *, first_qualified=F
     for lower, _, gap in pairs:
         qualifies = quote is not None and gap >= minimum_gap_ratio(lower, *quote)
         selected = ()
-        if lower in wanted or (first_qualified and qualifies and matches == 0):
+        # _source_pairs strictly increases lower. For every fixed admission
+        # target the required gap is nondecreasing, so a tie cannot win later.
+        improvement = qualifies and record < maximum and gap > record
+        if improvement:
+            record = gap
+        if lower in wanted or (first_qualified and qualifies and matches == 0) or improvement:
             proofs[lower] = {"index": count, "gap": gap, "siblings": []}
             selected = (lower,)
         count += 1
@@ -205,6 +214,15 @@ def first_qualified_gold(folder, report, target):
         return None, tree
     (lower, path), = paths.items()
     return {"lower_prime": str(lower), "gap": str(path["gap"])}, {**tree, **path}
+
+
+def qualified_gold_frontier(folder, report, target):
+    """Prove every possible first Gold for a raised target in one catalogue scan."""
+    folder, body, configuration, archive, quote = _checked_source(folder, report, target)
+    tree, _, paths = _retained_pair_tree(body, _source_pairs(folder, body, configuration, archive),
+                                        quote=quote, record_gaps=True)
+    for lower, path in paths.items():
+        yield {"lower_prime": str(lower), "gap": str(path["gap"])}, {**tree, **path}
 
 
 def retain_gold_candidates(folder, report, target):

@@ -107,6 +107,13 @@ def verified_challenge(work, genesis, parent, actor, report, *, gold_candidate=N
     return challenge
 
 
+def catalogue_evidence_input(computed, candidate):
+    """Use exactly one selected pair for its native certificate, independent of the later claim."""
+    validate_gold_candidate(candidate)
+    lower, gap = int(candidate["lower_prime"]), int(candidate["gap"])
+    return {**computed, "best": [{**candidate, "gap": gap, "upper_prime": str(lower + gap)}]}
+
+
 def sign_publication(work, genesis, parent, actor, report, lower, builder, sign, *, evidence=None,
                      membership=None, gold_candidate=None):
     if membership is not None and gold_candidate is None:
@@ -119,14 +126,11 @@ def sign_publication(work, genesis, parent, actor, report, lower, builder, sign,
 
         if combined_scientific_root(membership["legacy_root"], membership["root"]) != work["report_root"]:
             raise ValueError("Gold membership differs from the owned report commitment")
-        computed = report["computed"]
-        record = {**gold_candidate, "gap": int(gold_candidate["gap"]),
-                  "upper_prime": str(int(lower) + int(gold_candidate["gap"]))}
         if evidence is None:
             # Reuse the native certificate builder. Only its mathematical
             # certificate is used. The submitted inclusion proof comes from
             # the complete pre-audit catalogue, independently checked by Core.
-            evidence = build(builder, work, {**computed, "best": [record]}, lower)
+            evidence = build(builder, work, catalogue_evidence_input(report["computed"], gold_candidate), lower)
         if evidence["lower_prime"] != str(lower):
             raise ValueError("Built certificate differs from the selected Gold")
         return assemble(work, evidence, sign(challenge), membership=membership)

@@ -19,8 +19,8 @@ from early_gold_count_proof import EarlyGoldCountProof
 from gold_audit_dialogue import sign_report_release
 from gold_audit_proof import (CountCommitment, EarlyAuditScope, EarlyGoldAudit, GoldReport, MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES,
                               publication_receipt_budget)
-from gold_publication import MAX_PROOF_HEX, sign_publication, validate_gold_candidate
-from horizon_gold_candidates import combined_scientific_root, first_qualified_gold, iter_gold_candidates, prove_gold_candidate
+from gold_publication import MAX_PROOF_HEX, catalogue_evidence_input, sign_publication, validate_gold_candidate
+from horizon_gold_candidates import combined_scientific_root, iter_gold_candidates, prove_gold_candidate, qualified_gold_frontier
 from horizon_gold_proof import build, canonical_hex, scientific_commitment
 from horizon_report_outbox import ReportOutbox
 from lease_epoch import audit_reissue_challenge, epoch_lease_reference, signed_lease_issuer
@@ -64,6 +64,10 @@ def _proof_error(error):
 
 class WorkerInterrupted(Exception):
     pass
+
+
+class GoldProofPending(WorkServiceUnavailable):
+    """Release the publication lock and retry the sealed candidate through the existing queue."""
 
 
 class TicketHourOver(WorkServiceUnavailable):
@@ -391,6 +395,16 @@ class LightTicketCycle:
             if self.on_publication_wait is not None:
                 self.on_publication_wait(message)
 
+        def attempt_report(number, work, root, hour_ends, next_delay):
+            # Local only, never add a deadline to a signed report or to the native input.
+            self._hour_ends.value = hour_ends
+            self._hour_ends.next_wait = next_delay * 1.15 + 0.25
+            try:
+                publish_report(anchor, number, work, root, announce=False)
+            finally:
+                self._hour_ends.value = None
+                self._hour_ends.next_wait = 0
+
         def retry_aside(number, work, root, hour_ends):
             """Keep offering a report set aside, without holding the queue, until its hour E.
 
@@ -405,7 +419,7 @@ class LightTicketCycle:
                         return
                     sleep(min(pause, 0.25))
                 try:
-                    publish_report(anchor, number, work, root, announce=False)
+                    attempt_report(number, work, root, hour_ends, min(delay * 2, SET_ASIDE_RETRY_CEILING_SECONDS))
                 except (WorkPlanInactive, WorkPlanChanged):
                     tell(REPORT_FILED)  # its ticket can no longer count
                     return
@@ -447,14 +461,14 @@ class LightTicketCycle:
                     finish_round(number)
                     return True
                 try:
-                    publish_report(anchor, number, work, root, announce=False)
+                    attempt_report(number, work, root, hour_ends, delay)
                 except WorkPlanInactive as error:
                     if not follow_gold_plan:
                         raise
                     raise WorkPlanChanged("The ticket finished after its plan closed") from error
                 except WorkPlanChanged:
                     raise
-                except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError):
+                except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError) as error:
                     if not follow_gold_plan:
                         raise
                     keep_hour()
@@ -473,7 +487,8 @@ class LightTicketCycle:
                         if not still_assigned(number, work):
                             raise WorkPlanChanged("The ticket of this round was given out again")
                     if delay == 0.5 and self.on_publication_wait is not None:
-                        self.on_publication_wait("Gold report retained. Waiting to retry publication.")
+                        self.on_publication_wait(str(error) if isinstance(error, GoldProofPending)
+                                                 else "Gold report retained. Waiting to retry publication.")
                     pause = delay * uniform(0.85, 1.15)
                     for _ in range(max(1, round(pause / 0.05))):
                         if set_aside.wait(min(pause, 0.05)) or audit_cancelled.is_set():
@@ -889,8 +904,11 @@ class LightTicketCycle:
             if membership is not None:
                 scientific_root = combined_scientific_root(membership["legacy_root"], membership["root"])
             else:
-                scientific_root = (evidence["details_root"] if evidence is not None
-                                   else scientific_commitment(builder, work, body["computed"]))
+                try:
+                    scientific_root = (evidence["details_root"] if evidence is not None
+                                       else scientific_commitment(builder, work, body["computed"]))
+                except RuntimeError as error:
+                    raise GoldProofPending("Gold report retained. " + _proof_error(error)) from error
             if early:
                 proof = EarlyGoldCountProof.create(self.count_proof_helper, counts)
                 state = dict(scope, count_root=proof.count_root, early_proof=proof.pending_state())
@@ -966,12 +984,12 @@ class LightTicketCycle:
                 atomic_bytes(path, canonical_bytes(current) + b"\n")
             return current
 
-    def _catalogue_publication(self, work, body, sealed, builder, *, admission=None):
+    def _catalogue_publication(self, work, body, sealed, builder):
         ticket = hash_text(work["ticket"])
         folder = self.outbox.root / "tickets" / ticket
         manifest = folder / "report.json"
         if not manifest.is_file():
-            return None, None
+            return ()
         with manifest.open("rb") as stream:
             raw = stream.read(MAX_REPORT_BYTES + 1)
         if len(raw) > MAX_REPORT_BYTES:
@@ -980,19 +998,23 @@ class LightTicketCycle:
         if computed["body"] != body["computed"]:
             raise ValueError("The Gold catalogue differs from the sealed range report")
         if "complete_gap_source" not in computed:
-            return None, None
-        issued = Fraction(int(body["target_numerator"]), int(body["target_denominator"]))
-        target = max(issued, admission) if admission is not None else issued
-        candidate, membership = first_qualified_gold(folder, computed,
-                                                     dict(numerator=str(target.numerator), denominator=str(target.denominator)))
-        if candidate is None:
-            return None, None
-        membership["legacy_root"] = scientific_commitment(builder, work, body["computed"])
-        root = combined_scientific_root(membership["legacy_root"], membership["root"])
+            return ()
         issued_terms = dict(numerator=str(body["target_numerator"]), denominator=str(body["target_denominator"]))
-        self._retain_gold_followups(work, sealed, issued_terms, root, membership["legacy_root"],
-                                    membership["root"], sha256(raw).hexdigest())
-        return candidate, membership
+        frontier = tuple(qualified_gold_frontier(folder, computed, issued_terms))
+        if not frontier:
+            return ()
+        try:
+            legacy = scientific_commitment(builder, work, body["computed"])
+        except RuntimeError as error:
+            raise GoldProofPending("Gold catalogue retained. " + _proof_error(error)) from error
+        tree = frontier[0][1]["root"]
+        for _, membership in frontier:
+            if membership["root"] != tree:
+                raise ValueError("The eligible Golds belong to different catalogues")
+            membership["legacy_root"] = legacy
+        root = combined_scientific_root(legacy, tree)
+        self._retain_gold_followups(work, sealed, issued_terms, root, legacy, tree, sha256(raw).hexdigest())
+        return frontier
 
     def _retain_gold_followups(self, work, sealed, target, root, legacy_root, membership_root, manifest):
         path = self.outbox.root / "gold-followups" / f'{hash_text(work["request_id"])}.json'
@@ -1141,8 +1163,8 @@ class LightTicketCycle:
                 receipt = publish(journal)
             except WorkHeadChanged:
                 raise
-            except WorkConnectionError as error:
-                # A network trouble may pass in a second: try again on this head.
+            except RuntimeError as error:
+                # A network or native proof failure may pass on this head. Continue other journals.
                 failure, receipt = failure or error, None
             except (KeyError, OSError, TypeError, ValueError, SubprocessError) as error:
                 failure, receipt = failure or error, None
@@ -1255,38 +1277,61 @@ class LightTicketCycle:
         followups = getattr(self.client, "gold_followup_head", None) == parent
         retained = compact_report_path(self.outbox.root, request)
         prior = read_state(retained) if retained.is_file() else None
-        candidate, membership = None, None
+        frontier = ()
         if prior is not None and "gold_membership_root" in prior and not followups:
             raise WorkPlanInactive("The retained Gold catalogue is inactive at the current head")
         if followups and (prior is None or "gold_membership_root" in prior):
-            candidate, membership = self._catalogue_publication(work, body, sealed, builder)
-            if prior is not None and membership is None:
+            frontier = self._catalogue_publication(work, body, sealed, builder)
+            if prior is not None and not frontier:
                 raise ValueError("The original audited Gold catalogue is unavailable")
+        candidate, membership = frontier[0] if frontier else (None, None)
         def merit(record):
             return int(record["gap"]) / log(int(record["lower_prime"]))
         best = max(body["computed"]["best"], key=merit, default=None)
         target = int(work["target_numerator"]) / int(work["target_denominator"])
-        evidence = None
+        prepared = []
         certification_failed = None
-        if membership is None and best is not None and merit(best) >= target * (1 - 1e-12):
-            try:
-                evidence = build(builder, work, body["computed"], best["lower_prime"])
-            except RuntimeError as error:
-                # 12 Dec 2026 (Robert, tickets 164/195 "with a gold", no block): the reason was dropped, so a
-                # Gold lost here left nothing to read. Keep it for the status line and the log.
-                certification_failed = _proof_error(error)
+        if frontier or (best is not None and merit(best) >= target * (1 - 1e-12)):
+            # An ordinary batch member cannot open a Gold follow-up here. The exact
+            # admission target arrives AFTER staging, so prepare all possible first
+            # candidates now. The complete catalogue still governs every follow-up.
+            started = monotonic()
+            for selected, path in frontier or ((best, None),):
+                computed = (catalogue_evidence_input(body["computed"], selected)
+                            if path is not None else body["computed"])
+                try:
+                    certificate = build(builder, work, computed, selected["lower_prime"])
+                except (RuntimeError, SubprocessError, OSError) as error:
+                    certification_failed = _proof_error(error)
+                    now = monotonic()
+                    # Budget the entire prefix on a retry. Near E, retain the
+                    # audit and use any already prepared eligible certificate.
+                    if (self.ticket_hour_ends is None or
+                            now + getattr(self._hour_ends, "next_wait", 0) + (now - started) < self.ticket_hour_ends):
+                        raise GoldProofPending("Gold candidate retained for retry. " + certification_failed) from error
+                    break
+                if certificate["lower_prime"] != selected["lower_prime"]:
+                    raise ValueError("Built certificate differs from the selected Gold")
+                prepared.append((selected, path, certificate))
+        evidence = prepared[0][2] if prepared else None
         owned,path,state = self._owned_compact_report(
-            anchor, work, root, round_index, builder, body, evidence, membership, refresh_reissue=True)
-        if followups and membership is None and len(self._legacy_gold_candidates(body)) > 1:
+            # For a catalogue the certificate proves just one pair. Its private details root
+            # must never replace the commitment to the entire archive and rosette.
+            anchor, work, root, round_index, builder, body, evidence if membership is None else None,
+            membership, refresh_reissue=True)
+        if followups and membership is None and (certification_failed or len(self._legacy_gold_candidates(body)) > 1):
             target_terms = dict(numerator=str(body["target_numerator"]), denominator=str(body["target_denominator"]))
             self._retain_gold_followups(work, sealed, target_terms, owned.scientific_root,
                                        owned.scientific_root, None, None)
         staged, signature = self._stage_owned_compact_report(anchor, parent, owned, path, state, audit_handoff)
         if announce:
             self._announce("staged", work, root)
-        if (evidence is None and candidate is None) or staged.get("report_included") is True:
+        def staged_result():
             return ({**staged, "gold_proof_needs_attention": True, "gold_proof_error": certification_failed}
                     if certification_failed is not None else staged)
+
+        if evidence is None or staged.get("report_included") is True:
+            return staged_result()
         if audit_handoff is not None:
             audit_handoff.prepare_batch(parent,owned.request)
         batch_info = self.client.planned_gold_batch(parent,owned)
@@ -1305,33 +1350,33 @@ class LightTicketCycle:
             return int(discovery["gap"]) >= minimum_gap_ratio(int(discovery["lower_prime"]),
                                                                target.numerator, target.denominator)
 
-        offer = quote(candidate)
-        contract = offer["work"]
-        if candidate is not None and "claimed_gold_block" in contract:
-            return {**staged, "claimed_gold_block": contract["claimed_gold_block"]}
-        if candidate is not None and not meets_target(candidate, admission_target(contract)):
-            # The whole issued catalogue stays retained. A higher publication
-            # target must not prevent a later, eligible Gold from opening it.
-            candidate, membership = self._catalogue_publication(work, body, sealed, builder,
-                                                               admission=admission_target(contract))
-            if candidate is None:
-                return staged
-            if combined_scientific_root(membership["legacy_root"], membership["root"]) != owned.scientific_root:
-                raise ValueError("The candidate differs from the staged Gold catalogue")
-            offer = quote(candidate)
+        if candidate is None:
+            offer = quote(None)
             contract = offer["work"]
-            if "claimed_gold_block" in contract:
-                return {**staged, "claimed_gold_block": contract["claimed_gold_block"]}
-            if not meets_target(candidate, admission_target(contract)):
-                return staged
+        else:
+            # Reuse the same archive, proof and exact pair. If admission rises
+            # again between quotes, continue in order without another build.
+            raised = None
+            for candidate, membership, evidence in prepared:
+                if raised is not None and not meets_target(candidate, raised):
+                    continue
+                offer = quote(candidate)
+                contract = offer["work"]
+                if "claimed_gold_block" in contract:
+                    return {**staged, "claimed_gold_block": contract["claimed_gold_block"]}
+                raised = admission_target(contract)
+                if meets_target(candidate, raised):
+                    break
+            else:
+                return staged_result()
         selected = candidate if candidate is not None else best
         try:
             proof = sign_publication(contract, self.client.genesis, parent, self.script, body, selected["lower_prime"],
                                      builder, self.sign, evidence=evidence, membership=membership, gold_candidate=candidate)
+        except WorkConnectionError:
+            raise
         except RuntimeError as error:
-            if candidate is None:
-                raise
-            return {**staged, "gold_proof_needs_attention": True, "gold_proof_error": _proof_error(error)}
+            raise GoldProofPending("Gold claim retained for retry. " + _proof_error(error)) from error
         if len(proof) > MAX_PROOF_HEX:
             raise ValueError("Signed Gold proof exceeds the transport budget")
         audit_receipts = None
