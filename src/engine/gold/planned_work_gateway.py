@@ -10,6 +10,7 @@ from threading import Lock
 from time import monotonic, time
 
 from chain_gold_claims import ChainGoldClaims
+from horizon_core_rpc import CoreRpcError
 from compact_audit_relay import AUDIT_LEASE_SECONDS, CompactAuditRelay
 from genesis_audit_queue import GenesisAuditQueue
 from gold_audit_proof import EarlyAuditScope, MAX_GOLD_CLAIM_HEX
@@ -968,7 +969,7 @@ class PlannedWorkGateway(LightGateway):
             self._chain_claims = ChainGoldClaims(self._call)
         try:
             claims = self._chain_claims.pending(head, set(exclude))
-        except (CoreObservationError, HeadChanged, KeyError, IndexError, TypeError, ValueError):
+        except (CoreRpcError, CoreObservationError, HeadChanged, KeyError, IndexError, TypeError, ValueError):
             return []
         rows = []
         service, now = getattr(self, "open_audits", None), int(time())
@@ -1025,14 +1026,25 @@ class PlannedWorkGateway(LightGateway):
         claims = getattr(self, "_chain_claims", None)
         if claims is None:
             return
-        blocks = claims.gold_blocks()
-        tip = view["state"]["height"]
-        tickets = {lease.get("request"): str(lease.get("ticket_number")) for lease in view["state"]["leases"]}
+        state = view["state"]
+        if not hasattr(claims, "scoped_blocks"):
+            return
+        blocks = claims.scoped_blocks(state.get("bestblockhash"), state.get("height"))
+        if not blocks:
+            return
+        tickets = {lease.get("request"): lease for lease in state["leases"]}
         for report in view["reports"]:
-            if "ticket_request" in report:
+            if ("ticket_request" in report or
+                    (report.get("gold") is not True and report.get("source") != "chain_claim")):
                 continue
-            found = blocks.get(tickets.get(report.get("request_id")))
-            if found is not None and 0 < found[0] <= tip:
+            request = report.get("request_id")
+            lease = tickets.get(request)
+            root, owner = report.get("report_root"), report.get("miner_script")
+            if (not lease or not isinstance(root, str) or not isinstance(owner, str)
+                    or (lease.get("report_root"), lease.get("miner_script")) != (root, owner)):
+                continue
+            found = blocks.get((str(lease.get("ticket_number")), request, root, owner))
+            if found is not None:
                 report["commitment_height"], report["commitment_block"] = found
 
     def _append_compact_pending_work(self, view, rows, pending_count):

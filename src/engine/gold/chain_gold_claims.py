@@ -7,7 +7,7 @@ PGN-GOLD-CLAIM output of the block's coinbase), so every full node reads the sam
 Core: the block's claimed range, then Core's own draw for that range (request, owner, interval, audited).
 
 Read-only. A block is read once (cached by hash); a reorganisation is followed from the first block
-whose hash changed. An audited Gold leaves this list for good (Core's work view shows it).
+whose hash changed. An audited Gold leaves this list on its branch (Core's work view shows it).
 """
 from threading import Lock
 
@@ -112,51 +112,94 @@ class ChainGoldClaims:
     def __init__(self, call):
         self.call = call
         self._lock = Lock()
+        self._scopes = {}  # height -> (claim block, request, report, owner) from the native draw
         self._blocks = []        # [(height, hash, claimed range or None)], heights 1.. in order
-        self._audited = set()    # claim blocks whose Gold audits passed: final, their draw is never read again
+        self._audited = {}       # claim block -> height at which its receipt was observed
         self._page = (None, [])  # (head hash, rows): one Core read of the draws per head
         self._deadlines = {}     # claim block hash: the ticket hour E signed in its lease (None if unreadable)
 
     def _follow(self, head_height):
         blocks = self._blocks
+        old_size = len(blocks)
         # Keep the cached prefix that is still on the active chain (a reorg drops the rest).
-        while blocks:
-            height, cached, _ = blocks[-1]
+        # Do not mutate the cached branch until the entire common-prefix search
+        # has succeeded. getblockhash may fail after one or more disconnected tips.
+        shared = min(old_size, head_height)
+        while shared:
+            height, cached, _ = blocks[shared - 1]
             if height <= head_height and self.call("getblockhash", [height]) == cached:
                 break
-            blocks.pop()
+            shared -= 1
+        if shared != old_size:
+            while len(blocks) > shared:
+                self._scopes.pop(len(blocks), None)
+                self._deadlines.pop(blocks.pop()[1], None)
+            # The claim can survive a fork that only removes its later audit receipt.
+            # Proofs observed in the shared prefix remain usable. Re-query the others.
+            self._audited = {key: seen for key, seen in self._audited.items() if seen <= len(blocks)}
+            self._page = (None, [])
         for height in range(len(blocks) + 1, head_height + 1):
             block_hash = self.call("getblockhash", [height])
             block = self.call("getblock", [block_hash, 2])
-            blocks.append((height, block_hash, claimed_range(block) if type(block) is dict else None))
-            if type(block) is dict and blocks[-1][2] is not None:
+            # A reorg can occur between any two RPCs, including during initial sync.
+            # Do not let the new tip validate an old branch's interior block.
+            if (not isinstance(block, dict) or not block.get("tx")
+                    or block.get("hash") != block_hash or block.get("height") != height
+                    or (blocks and block.get("previousblockhash") != blocks[-1][1])):
+                raise CoreRpcError(-25, "Inconsistent chain while locating Gold claims")
+            blocks.append((height, block_hash, claimed_range(block)))
+            if blocks[-1][2] is not None:
                 self._deadlines[block_hash] = claimed_deadline(block)
 
     def pending(self, head, exclude=()):
         """Claimed Golds still waiting for their audits at this exact head, newest first, as work rows."""
         with self._lock:
-            if self._page[0] == head["head_hash"]:
+            if (self._page[0] == head["head_hash"] and len(self._blocks) == head["head_height"]
+                    and (not self._blocks or self._blocks[-1][1] == head["head_hash"])):
                 return [row for row in self._page[1] if row["draw"].get("request_id") not in exclude]
             self._follow(head["head_height"])
+            if self._blocks and self._blocks[-1][1] != head["head_hash"]:
+                raise CoreRpcError(-25, "Gold branch changed during lookup")
             rows = []
+            complete = True
             for height, block_hash, number in reversed(self._blocks):
                 if number is None or block_hash in self._audited:
-                    continue  # a reorg changes the block hash, so an audited block found again is the same Gold
+                    continue
                 try:
                     draw = self.call("getpgngoldauditdraw", [number, head["head_hash"]])
                 except CoreRpcError:
-                    continue  # the claim is not readable at this head (Core moved): the next page reads it
-                if type(draw) is not dict or draw.get("claim_block") != block_hash:
+                    complete = False  # retry even if the head does not advance
                     continue
+                if type(draw) is not dict or draw.get("claim_block") != block_hash:
+                    complete = False
+                    continue
+                self._scopes[height] = (block_hash, draw.get("request_id"), draw.get("report_id"), draw.get("owner"))
                 if draw.get("audited") is True:
-                    self._audited.add(block_hash)
+                    self._audited[block_hash] = head["head_height"]
                     continue
                 rows.append(dict(height=height, block=block_hash, range=number, draw=draw,
                                  deadline=self._deadlines.get(block_hash)))
                 if len(rows) >= MAX_CLAIM_ROWS:
                     break
-            self._page = (head["head_hash"], rows)
+            self._page = (head["head_hash"], rows) if complete else (None, [])
             return [row for row in rows if row["draw"].get("request_id") not in exclude]
+
+    def scoped_blocks(self, tip, height):
+        """Freeze only bindings proved by Core on the displayed branch. No RPC from a row."""
+        with self._lock:
+            if (not tip or not self._blocks or self._blocks[-1][:2] != (height, tip)
+                    or self._page[0] != tip):
+                return {}
+            result = {}
+            for h, block, number in self._blocks:
+                scope = self._scopes.get(h)
+                if (number is None or not scope or scope[0] != block
+                        or not all(isinstance(value, str) and value for value in scope[1:])):
+                    continue
+                key = (str(number + 1), *scope[1:])
+                # A draw ambiguous even within this branch must not override the native commitment.
+                result[key] = None if key in result else (h, block)
+            return result
 
     def gold_blocks(self):
         """{ticket number: (height, block hash)} of the block where each ticket's Gold was claimed, as followed by
