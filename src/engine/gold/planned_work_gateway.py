@@ -1036,11 +1036,19 @@ class PlannedWorkGateway(LightGateway):
             store, signer = assignments.self_store(self.genesis), assignments.self_signer(self.genesis)
             if store is None or signer is None:
                 return []
-            pieces = store.live(now).values()
+            pieces = [piece for piece in store.live(now).values() if piece.owner == signer.script]
+            # A piece stays stored until its owner's next one or its hour: once its range is reported here
+            # (rule 6) or claimed in the chain (it left the window), it is no longer held (review of c912007).
+            spent = store.spent(signer.script) if pieces else set()
+            service = getattr(self, "self_reservations", None)
+            observed = service.window() if pieces and service is not None else None
         except (AttributeError, sqlite3.Error, CoreObservationError):
             return []
-        return sorted(((piece.request, piece.owner, piece.range, piece.issued)
-                       for piece in pieces if piece.owner == signer.script), key=lambda row: -row[3])
+        if observed is None:
+            return []
+        window = set(observed[2])
+        return sorted(((piece.request, piece.owner, piece.range, piece.issued) for piece in pieces
+                       if piece.range not in spent and piece.range in window), key=lambda row: -row[3])
 
     @staticmethod
     def _time_own_reservations(view, rows):

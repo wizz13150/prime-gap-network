@@ -136,7 +136,7 @@ class OwnReservation(unittest.TestCase):
 
     FREE = "61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c"
 
-    def gateway(self, pieces, reported=()):
+    def gateway(self, pieces, reported=(), spent=(), window=range(150, 260)):
         head = {"head_hash": "b" * 64, "head_height": 9}
 
         def core(method, params):
@@ -158,7 +158,9 @@ class OwnReservation(unittest.TestCase):
             public_deadlines=lambda genesis, requests, display=False: {},
             live_unreported=lambda genesis, now, request=None: [],
             self_signer=lambda genesis: SimpleNamespace(script=OWNER),
-            self_store=lambda genesis: SimpleNamespace(live=lambda now: {piece.range: piece for piece in pieces}))
+            self_store=lambda genesis: SimpleNamespace(live=lambda now: {piece.range: piece for piece in pieces},
+                                                       spent=lambda owner: set(spent)))
+        gateway.self_reservations = SimpleNamespace(window=lambda: ("b" * 64, ANCHOR, tuple(window)))
         gateway._add_report_display_times = lambda leases, roots: None
         gateway._append_chain_claims = lambda view, rows, count: None
         gateway._chain_claim_rows = lambda head, known: []
@@ -190,6 +192,17 @@ class OwnReservation(unittest.TestCase):
         mine = self.piece("1" * 64, OWNER, 196, START)
         state = self.page(self.gateway([mine], reported=["1" * 64]))["view"]["state"]
         self.assertEqual(state["leases"], [])
+
+    def test_a_spent_or_claimed_reservation_is_not_held(self):
+        """Review of c912007: a piece stays stored until its owner's next one or its hour. Once its report is
+        staged here (spent), or its Gold is claimed in the chain (its range left the window), it is not held,
+        even after the report left the pending list."""
+        mine = self.piece("1" * 64, OWNER, 196, START)
+        self.assertEqual(self.page(self.gateway([mine], spent=[196]))["view"]["state"]["leases"], [])
+        self.assertEqual(self.page(self.gateway([mine], window=[150, 151]))["view"]["state"]["leases"], [])
+        gateway = self.gateway([mine])
+        gateway.self_reservations = None
+        self.assertEqual(gateway._own_reservation_rows(START), [])
 
     def test_an_issuer_chain_lists_no_self_reservation(self):
         gateway = self.gateway([self.piece("1" * 64, OWNER, 196, START)])
