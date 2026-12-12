@@ -42,6 +42,8 @@ class CompactGoldBatches:
                 PRIMARY KEY(genesis,parent,winner,request_id))""")
             db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_report_inclusion
                 ON compact_gold_batch_members(genesis,request_id)""")
+            db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_batch_position
+                ON compact_gold_batch_members(genesis,parent,winner,position)""")
             db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_batch_height
                 ON compact_gold_batches(genesis,height) WHERE height IS NOT NULL""")
             db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_ready_reports
@@ -61,12 +63,21 @@ class CompactGoldBatches:
                 PRIMARY KEY(genesis,parent,root,request_id))""")
             db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_report_place_request
                 ON compact_gold_report_places(genesis,request_id)""")
+            db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_place_age
+                ON compact_gold_report_places(genesis)""")
             # The batches of accepted blocks other nodes built, received through the neighbour relay
             # (relay_gold.PlacedBatchKind): their report places are kept above, and the pieces themselves
             # are announced again for some blocks so the neighbours' neighbours learn them too.
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_placed_batches (
                 genesis TEXT NOT NULL, block TEXT NOT NULL, height INTEGER NOT NULL, piece BLOB NOT NULL,
                 PRIMARY KEY(genesis,block))""")
+            # The same for a batch too large for one piece, received as slices (relay_gold.PlacedChunkKind),
+            # one row per slice: first is the position of its first report in the batch.
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_placed_chunks (
+                genesis TEXT NOT NULL, block TEXT NOT NULL, first INTEGER NOT NULL, height INTEGER NOT NULL,
+                piece BLOB NOT NULL, PRIMARY KEY(genesis,block,first))""")
+            db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_chunk_height
+                ON compact_gold_placed_chunks(genesis,height DESC,block,first)""")
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_batch_revision (
                 genesis TEXT PRIMARY KEY, revision INTEGER NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_batch_changes (
@@ -114,7 +125,8 @@ class CompactGoldBatches:
         return {"schema": "PGN_LIGHT_COMPACT_BATCH_V1", **head, "request_id": winner,
                 "commitment": root, "position": position, "path": json.loads(path)}
 
-    MAX_REPORT_PLACES = 50_000
+    # In particular, never evict a maximal batch's first 15,536 reports as it is written.
+    MAX_REPORT_PLACES = MAX_REPORT_BATCH
 
     @staticmethod
     def report_batch(genesis, rows, owned=False):
@@ -134,12 +146,18 @@ class CompactGoldBatches:
     @staticmethod
     def _keep_places(db, genesis, parent, batch, rows):
         """The place of every report of an owned batch (see compact_gold_report_places)."""
-        db.executemany("INSERT OR IGNORE INTO compact_gold_report_places VALUES (?,?,?,?,?,?,?)",
+        # Refresh a previously staged row too. Otherwise the oldest member of the new batch
+        # can still be evicted if it was in the cache already.
+        db.executemany("INSERT OR REPLACE INTO compact_gold_report_places VALUES (?,?,?,?,?,?,?)",
                        ((genesis,parent,batch.root,row[0],row[3],position,json.dumps(path,separators=(",", ":")))
                         for row in rows for position,path in (batch.path_for(row[0]),)))
-        db.execute("""DELETE FROM compact_gold_report_places WHERE genesis=? AND rowid NOT IN
-                      (SELECT rowid FROM compact_gold_report_places WHERE genesis=? ORDER BY rowid DESC LIMIT ?)""",
-                   (genesis,genesis,CompactGoldBatches.MAX_REPORT_PLACES))
+        # A slice can be as small as one row. Do not materialise the entire history per slice.
+        limit = CompactGoldBatches.MAX_REPORT_PLACES
+        if (db.execute("""SELECT max(rowid) FROM compact_gold_report_places WHERE genesis=?""",
+                      (genesis,)).fetchone()[0] or 0) > limit:
+            db.execute("""DELETE FROM compact_gold_report_places WHERE genesis=? AND rowid<=(
+                          SELECT rowid FROM compact_gold_report_places WHERE genesis=?
+                          ORDER BY rowid DESC LIMIT 1 OFFSET ?)""", (genesis, genesis, limit))
 
     @staticmethod
     def _store(db, key, batch, rows, owned=False):
@@ -152,45 +170,72 @@ class CompactGoldBatches:
 
     MAX_PLACED_BATCHES = 1024
 
-    def placed_own(self, floor, limit):
-        """[(block, parent, root, reports)] of the accepted batches this node built, from height floor on, newest
-        first: reports are [request_id, actor_script, count_root, scientific_root], sorted. A batch
-        whose reports left the store is left out (it no longer stands on its own)."""
-        g = self.gateway
-        out = []
+    def own_placements(self, floor, after, scan):
+        """One bounded page of accepted batch descriptors. The stored positions are dense from zero."""
         try:
             with closing(sqlite3.connect(self.database, timeout=.2)) as db:
-                held = db.execute("""SELECT parent,winner,root,block FROM compact_gold_batches WHERE genesis=?
-                                     AND block IS NOT NULL AND height>=? ORDER BY height DESC LIMIT ?""",
-                                  (g.genesis, floor, limit)).fetchall()
-                for parent, winner, root, block in held:
-                    count = db.execute("""SELECT count(*) FROM compact_gold_batch_members
-                                          WHERE genesis=? AND parent=? AND winner=?""",
-                                       (g.genesis, parent, winner)).fetchone()[0]
-                    reports = db.execute("""SELECT r.request_id,r.actor_script,r.count_root,r.scientific_root
-                        FROM compact_gold_batch_members m JOIN compact_gold_reports r
-                            ON r.genesis=m.genesis AND r.request_id=m.request_id AND r.parent=m.parent
-                        WHERE m.genesis=? AND m.parent=? AND m.winner=? ORDER BY r.request_id""",
-                        (g.genesis, parent, winner)).fetchall()
-                    if count and len(reports) == count:
-                        out.append((block, parent, root, [list(report) for report in reports]))
+                return db.execute("""SELECT b.rowid,b.block,b.parent,b.winner,b.root,
+                                     (SELECT position+1 FROM compact_gold_batch_members m
+                                      WHERE m.genesis=b.genesis AND m.parent=b.parent AND m.winner=b.winner
+                                      ORDER BY position DESC LIMIT 1)
+                                     FROM compact_gold_batches b WHERE b.genesis=?
+                                     AND b.block IS NOT NULL AND b.height>=?
+                                     ORDER BY b.rowid<=?, b.rowid LIMIT ?""",
+                                  (self.gateway.genesis, floor, after, scan)).fetchall()
         except sqlite3.Error as error:
             raise CoreObservationError("Gold report batch unavailable") from error
-        return out
 
-    def keep_placed(self, block, parent, height, batch, rows, piece):
+    def placement_rows(self, parent, winner, first, end, root=None):
+        """Only this interval, using its existing paths. A missing report invalidates that slice."""
+        try:
+            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+                rows = db.execute("""SELECT m.position,r.request_id,r.actor_script,r.count_root,
+                                            r.scientific_root,m.path,r.parent
+                    FROM compact_gold_batch_members m JOIN compact_gold_reports r
+                        ON r.genesis=m.genesis AND r.request_id=m.request_id
+                    WHERE m.genesis=? AND m.parent=? AND m.winner=? AND m.position>=? AND m.position<?
+                    ORDER BY m.position""", (self.gateway.genesis, parent, winner, first, end)).fetchall()
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report batch unavailable") from error
+        if len(rows) == end - first and all(row[0] == i for i, row in enumerate(rows, first)):
+            for pos, request, owner, count, science, path, active_parent in rows:
+                # The report store is keyed by request. A later round may change its
+                # parent. Never substitute changed content for the original leaf.
+                if active_parent != parent:
+                    try:
+                        proof = GoldReport(self.gateway.genesis, request, 0, 0, owner, count, science)
+                        if root is None or proof.batch_root(pos, json.loads(path), owned=True) != root:
+                            return []
+                    except (ValueError, KeyError, TypeError):
+                        return []
+            return [row[:6] for row in rows]
+        return []
+
+    MAX_PLACED_CHUNKS = 8192
+
+    def keep_placed(self, block, parent, height, batch, rows, piece, first=None):
         """Keep the report places of an accepted block's batch another node built (its root checked against
-        the block's coinbase by the caller), and the piece, to announce it on."""
+        the block's coinbase by the caller), and the piece, to announce it on. first: the position of the piece's
+        first report when the piece is one slice of a batch too large for one piece (batch is then a
+        ReportSlice), None for a whole batch."""
         g = self.gateway
         try:
             with closing(sqlite3.connect(self.database)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 self._keep_places(db, g.genesis, parent, batch, rows)
-                db.execute("INSERT OR IGNORE INTO compact_gold_placed_batches VALUES (?,?,?,?)",
-                           (g.genesis, block, height, bytes(piece)))
-                db.execute("""DELETE FROM compact_gold_placed_batches WHERE genesis=? AND rowid NOT IN
-                              (SELECT rowid FROM compact_gold_placed_batches WHERE genesis=?
-                               ORDER BY height DESC LIMIT ?)""", (g.genesis, g.genesis, self.MAX_PLACED_BATCHES))
+                if first is None:
+                    db.execute("INSERT OR IGNORE INTO compact_gold_placed_batches VALUES (?,?,?,?)",
+                               (g.genesis, block, height, bytes(piece)))
+                    db.execute("""DELETE FROM compact_gold_placed_batches WHERE genesis=? AND rowid NOT IN
+                                  (SELECT rowid FROM compact_gold_placed_batches WHERE genesis=?
+                                   ORDER BY height DESC LIMIT ?)""", (g.genesis, g.genesis, self.MAX_PLACED_BATCHES))
+                else:
+                    db.execute("INSERT OR IGNORE INTO compact_gold_placed_chunks VALUES (?,?,?,?,?)",
+                               (g.genesis, block, first, height, bytes(piece)))
+                    db.execute("""DELETE FROM compact_gold_placed_chunks WHERE rowid IN
+                                  (SELECT rowid FROM compact_gold_placed_chunks WHERE genesis=?
+                                   ORDER BY height DESC,block,first LIMIT -1 OFFSET ?)""",
+                               (g.genesis, self.MAX_PLACED_CHUNKS))
         except sqlite3.Error as error:
             raise CoreObservationError("Gold report batch unavailable") from error
 
@@ -204,30 +249,59 @@ class CompactGoldBatches:
             raise CoreObservationError("Gold report batch unavailable") from error
         return [bytes(piece) for (piece,) in rows]
 
+    def placement_page(self, floor, after, limit, chunks):
+        """Cyclic page of received pieces. Sort row ids only, without sorting the blobs."""
+        table = "compact_gold_placed_chunks" if chunks else "compact_gold_placed_batches"
+        try:
+            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+                return db.execute(f"""SELECT p.rowid,p.piece FROM {table} p JOIN
+                    (SELECT rowid AS id FROM {table} WHERE genesis=? AND height>=?
+                     ORDER BY rowid<=?,rowid LIMIT ?) page ON p.rowid=page.id
+                     ORDER BY p.rowid<=?,p.rowid""",
+                                  (self.gateway.genesis, floor, after, limit, after)).fetchall()
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report batch unavailable") from error
+
     def report_place(self, request, owner, head_height):
         """Where a block of this branch carries the report (request, owner) in its report batch, on a chain that
         audits every report: dict(block, height, position, path), or None. The block is the child of the batch's
         parent on this branch, and its coinbase must commit exactly that batch root."""
         g = self.gateway
+        # Multiple candidates can share a parent. Look up the exact committed root
+        # rather than taking the newest N rows, which can hide the winning one.
+        before = None
         try:
             with closing(sqlite3.connect(self.database, timeout=.2)) as db:
-                rows = db.execute("""SELECT parent,root,position,path FROM compact_gold_report_places
-                                     WHERE genesis=? AND request_id=? AND owner=? ORDER BY rowid DESC LIMIT 8""",
-                                  (g.genesis,request,owner)).fetchall()
+                while True:
+                    query = """SELECT DISTINCT parent FROM compact_gold_report_places
+                               WHERE genesis=? AND request_id=? AND owner=?"""
+                    keys = (g.genesis, request, owner)
+                    if before is not None:
+                        query += " AND parent<?"
+                        keys += (before,)
+                    parents = db.execute(query + " ORDER BY parent DESC LIMIT 16", keys).fetchall()
+                    if not parents:
+                        return None
+                    before = parents[-1][0]
+                    for parent, in parents:
+                        try:
+                            header = g._call("getblockheader", [parent])
+                            height = header["height"] + 1
+                            if height > head_height or not header.get("confirmations", 0) > 0:
+                                continue
+                            block = g._call("getblockhash", [height])
+                            root = self.block_report_root(block)
+                            row = db.execute("""SELECT position,path FROM compact_gold_report_places
+                                               WHERE genesis=? AND request_id=? AND owner=? AND parent=? AND root=?""",
+                                             (g.genesis, request, owner, parent, root)).fetchone()
+                            if row is not None:
+                                return dict(block=block, height=height, position=row[0], path=json.loads(row[1]))
+                        except (KeyError, TypeError, ValueError):
+                            continue
+                    if len(parents) < 16:
+                        return None
         except sqlite3.Error as error:
             raise CoreObservationError("Gold report places unavailable") from error
-        for parent, root, position, path in rows:
-            try:
-                header = g._call("getblockheader", [parent])
-                height = header["height"] + 1
-                if height > head_height or not header.get("confirmations", 0) > 0:
-                    continue
-                block = g._call("getblockhash", [height])
-                if self.block_report_root(block) == root:
-                    return dict(block=block, height=height, position=position, path=json.loads(path))
-            except (KeyError, TypeError, ValueError):
-                continue
-        return None
 
     _ROOT_PREFIX = "6a18" + b"PGN-GOLD-AUDIT-REPORTS-1".hex() + "20"
 

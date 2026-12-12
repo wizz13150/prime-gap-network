@@ -37,7 +37,7 @@ from neighbour_relay import NeighbourRelay
 from planned_gold_settlement import PlannedGoldSettlement
 from planned_work_gateway import PlannedWorkGateway
 import relay_gold
-from relay_gold import (BatchKind, GoldKind, PlacedBatchKind, ReceiptKind, VoteKind, add_gold_kinds, decode_piece,
+from relay_gold import (BatchKind, GoldKind, PlacedBatchKind, PlacedChunkKind, ReceiptKind, VoteKind, add_gold_kinds, decode_piece,
                         encode_piece)
 from work_relay import STALE, is_relay_frame
 
@@ -295,9 +295,9 @@ class RegistrationTest(unittest.TestCase):
 
     def test_five_kinds_and_local_candidates_are_observed(self):
         node = Node(1, {}, Truth(), self.folder)
-        self.assertEqual(node.names, ["batch", "placed-batch", "gold", "receipt", "vote"])
+        self.assertEqual(node.names, ["batch", "placed-batch", "placed-chunk", "gold", "receipt", "vote"])
         # a batch before its claim
-        self.assertEqual(list(node.relay.kinds), ["batch", "placed-batch", "gold", "receipt", "vote"])
+        self.assertEqual(list(node.relay.kinds), ["batch", "placed-batch", "placed-chunk", "gold", "receipt", "vote"])
         node.gateway.planned_gold_work(gold_payload())
         self.assertEqual(node.kind("gold").pieces(), [node.kind("gold").encode(gold_payload())])
         node.gateway.head = NEW_HEAD  # the parent passed: no longer announced
@@ -615,7 +615,7 @@ class PlacedBatchTravelTest(Line):
         self.assertIsNone(kind.verify(piece))  # its block is not here yet
         self.b.gateway.known.add(self.BLOCK)
         self.headers[self.BLOCK]["confirmations"] = -1
-        self.assertEqual(kind.verify(piece), STALE)  # its block is on another branch here
+        self.assertIsNone(kind.verify(piece))  # side branch, still within depth
         self.headers[self.BLOCK]["confirmations"] = 1
         self.assertEqual(PlacedBatchKind(self.b.gateway, depth=0).verify(piece), True)
         self.headers[self.BLOCK]["height"] = 9 - 144
@@ -637,6 +637,44 @@ class PlacedBatchTravelTest(Line):
         self.assertEqual(PlacedBatchKind(self.b.gateway, depth=-2).pieces(), [])  # past its window: no longer
         self.assertEqual(self.place(self.b, REQUEST_3), self.place(self.a, REQUEST_3))
 
+    def test_delivery_recovers_from_a_write_failure_after_transport_acceptance(self):
+        batch = self.b.gateway.gold_settlement.batches
+        with mock.patch.object(batch, "keep_placed", side_effect=CoreObservationError("busy")):
+            self.travel()
+            self.assertIsNone(self.place(self.b, REQUEST_2))
+            self.assertEqual(self.b.relay.stats["placed-batch_refused"], 1)
+        # No second delivery from A: already seen. C has it even while B is missing it.
+        self.assertIsNotNone(self.place(self.c, REQUEST_2))
+        self.b.relay.publish_kinds()
+        self.assertEqual(self.place(self.b, REQUEST_2), self.place(self.a, REQUEST_2))
+        self.b.relay.publish_kinds()
+        self.assertEqual(len(batch.placed_relayed(0, 10)), 1)
+
+    def test_retry_rechecks_the_block_and_waits_for_core(self):
+        kind = self.b.kind("placed-batch")
+        data = self.a.kind("placed-batch").pieces()[0]
+        self.assertIs(kind.verify(data), True)
+        with mock.patch.object(kind, "_header", return_value=None):
+            with self.assertRaises(CoreObservationError):
+                kind.deliver(data)
+            self.assertEqual(kind.pieces(), [])
+        kind.pieces()
+        self.assertIsNotNone(self.place(self.b, REQUEST_2))
+
+    def test_retry_restores_an_orphan_only_when_its_branch_returns(self):
+        kind = self.b.kind("placed-batch")
+        data = self.a.kind("placed-batch").pieces()[0]
+        self.assertIs(kind.verify(data), True)
+        with mock.patch.object(kind.batches, "keep_placed", side_effect=CoreObservationError("busy")):
+            with self.assertRaises(CoreObservationError):
+                kind.deliver(data)
+        self.headers[self.BLOCK]["confirmations"] = -1
+        self.assertEqual(kind.pieces(), [])
+        self.assertIsNone(self.place(self.b, REQUEST_2))
+        self.headers[self.BLOCK]["confirmations"] = 1
+        self.assertEqual(kind.pieces(), [data])
+        self.assertEqual(self.place(self.b, REQUEST_2), self.place(self.a, REQUEST_2))
+
     def test_a_batch_too_large_for_one_piece_is_logged_once(self):
         kind = self.a.kind("placed-batch")
         with mock.patch("relay_gold.MAX_PAYLOAD", 200):
@@ -646,6 +684,144 @@ class PlacedBatchTravelTest(Line):
         self.assertEqual(len(logged.output), 1)
         self.assertIn(self.BLOCK, logged.output[0])
         self.assertIn("3 reports", logged.output[0])
+
+    def test_a_batch_too_large_for_one_piece_travels_as_slices(self):
+        # C1 (12 Dec 2026): past about 190 reports a block's batch did not fit one placed-batch piece, so no other
+        # node learned where those tickets were and their audits never opened. Here one report per slice.
+        with mock.patch.object(PlacedBatchKind, "encode", side_effect=ValueError("too large")), \
+                mock.patch("relay_gold.CHUNK_REPORTS", 1):
+            self.assertEqual(self.a.kind("placed-batch").pieces(), [])
+            chunks = self.a.kind("placed-chunk").pieces()
+            self.assertEqual(len(chunks), 3)
+            self.travel()
+        for node in (self.b, self.c):  # C through B
+            for request in (REQUEST, REQUEST_2, REQUEST_3):
+                self.assertEqual(self.place(node, request), self.place(self.a, request))
+            self.assertEqual(node.relay.stats["placed-chunk_in"], 3)
+            self.assertEqual(batch_tables(node), BatchTravelTest.NONE)
+
+    @mock.patch("relay_gold.CHUNK_REPORTS", 2)
+    def test_a_slice_is_judged_alone_against_the_block(self):
+        kind = self.b.kind("placed-chunk")
+        first, second = self.a.kind("placed-chunk").encode_chunks(self.BLOCK, HEAD, self.root, self.reports())
+        self.assertIs(kind.verify(second), True)
+        kind.deliver(second)  # only the second slice: its own report gets its place, the others not yet
+        placed = [request for request in (REQUEST, REQUEST_2, REQUEST_3) if self.place(self.b, request)]
+        self.assertEqual(len(placed), 1)
+        self.assertEqual(self.place(self.b, placed[0]), self.place(self.a, placed[0]))
+        item = json.loads(first)
+        self.assertEqual(item["width"], 4)  # three leaves plus padding
+        for change in ({"root": "00" * 32}, {"first": 1}, {"width": 5}, {"frontier": ["00" * 32]},
+                       {"frontier": item["frontier"] + [None]}, {"frontier": item["frontier"] + [None, "x"]},
+                       {"reports": item["reports"][:1]}):
+            forged = relay_gold._canonical({**item, **change})
+            self.assertIs(kind.verify(forged), False, change)
+        self.roots[self.BLOCK] = "77" * 32  # the block commits another root: refused (C never read it before)
+        self.assertIs(PlacedChunkKind(self.c.gateway).verify(first), False)
+        self.roots[self.BLOCK] = self.root
+
+    def test_orphan_at_first_delivery_can_return_inside_the_window(self):
+        with mock.patch.object(self.b.kind("placed-batch"), "_header",
+                               return_value={**self.headers[self.BLOCK], "confirmations": -1}):
+            self.travel()
+            self.assertIsNone(self.place(self.b, REQUEST_2))
+            self.assertEqual(self.strikes(self.b, 1), 0)
+        self.later(2)
+        self.travel()
+        self.assertEqual(self.place(self.c, REQUEST_2), self.place(self.a, REQUEST_2))
+
+    @mock.patch("relay_gold.CHUNK_REPORTS", 1)
+    @mock.patch.object(PlacedBatchKind, "encode", side_effect=ValueError("too large"))
+    def test_both_chunk_sources_rotate_beyond_limit(self, _):
+        own = PlacedChunkKind(self.a.gateway, limit=1)
+        peer = PlacedChunkKind(self.b.gateway, limit=1)
+        expected = own.encode_chunks(self.BLOCK, HEAD, self.root, self.reports())
+        sent = [own.pieces()[0] for _ in range(3)]
+        self.assertEqual(sent, expected)
+        for data in sent:
+            self.assertIs(peer.verify(data), True)
+            peer.deliver(data)
+        self.assertEqual([peer.pieces()[0] for _ in range(4)], expected + expected[:1])
+
+    @mock.patch("relay_gold.CHUNK_REPORTS", 1)
+    @mock.patch.object(PlacedBatchKind, "encode", side_effect=ValueError("too large"))
+    def test_chunk_write_overflow_uses_transport_without_another_delivery(self, _):
+        kind = self.b.kind("placed-chunk")
+        kind._retry_cap = 1
+        with mock.patch.object(kind.batches, "keep_placed", side_effect=CoreObservationError("busy")):
+            self.travel()
+        self.assertEqual(self.b.relay.stats["placed-chunk_refused"], 3)
+        self.assertEqual((len(kind._retry), len(kind._overflow)), (1, 2))
+        for _ in range(3):
+            kind.pieces()
+        self.assertEqual((len(kind._retry), len(kind._overflow), kind._retry_bytes), (0, 0, 0))
+        for request in (REQUEST, REQUEST_2, REQUEST_3):
+            self.assertEqual(self.place(self.b, request), self.place(self.a, request))
+
+    @mock.patch("relay_gold.CHUNK_REPORTS", 1)
+    def test_trailing_null_is_never_an_extra_frontier_node(self):
+        kind = self.b.kind("placed-chunk")
+        data = kind.encode_chunks(self.BLOCK, HEAD, self.root, self.reports())[0]
+        self.assertIs(kind.verify(data), True)
+        item = json.loads(data)
+        item["frontier"].append(None)
+        self.assertIs(kind.verify(encode_piece(item)), False)
+
+    def test_one_maximal_batch_fits_and_previously_staged_members_survive(self):
+        batch = self.b.gateway.gold_settlement.batches
+        self.assertGreaterEqual(batch.MAX_REPORT_PLACES, relay_gold.MAX_REPORT_BATCH)
+        data = self.a.kind("placed-batch").pieces()[0]
+        kind = self.b.kind("placed-batch")
+        with mock.patch.object(type(batch), "MAX_REPORT_PLACES", 3):
+            kind.deliver(data)
+            with closing(sqlite3.connect(batch.database)) as db, db:
+                db.execute("DELETE FROM compact_gold_report_places WHERE request_id=?", (REQUEST_3,))
+                db.execute("""INSERT INTO compact_gold_report_places SELECT genesis,parent,?,request_id,
+                             owner,position,path FROM compact_gold_report_places LIMIT 1""", ("de" * 32,))
+            kind.deliver(data)
+        for request in (REQUEST, REQUEST_2, REQUEST_3):
+            self.assertEqual(self.place(self.b, request), self.place(self.a, request))
+
+    def test_a_thousand_places_arrive_with_their_exact_paths(self):
+        batch = self.a.gateway.gold_settlement.batches
+        self.a.gateway.head = HEAD
+        with closing(sqlite3.connect(batch.database)) as db, db:
+            for table in ("compact_gold_batch_members", "compact_gold_batches", "compact_gold_report_places",
+                          "compact_gold_reports"):
+                db.execute("DELETE FROM " + table)
+            db.executemany("INSERT INTO compact_gold_reports VALUES (?,?,?,?,?,?,?,?,?,?)",
+                           ((GENESIS, f"{i:064x}", "b2"*32, f"{i:016x}", 3, PLAN_A, "31"*32,
+                             "32"*32, HEAD, "sig") for i in range(1, 1001)))
+        req = f"{1:064x}"
+        root = batch.prepare({"head_hash": HEAD, "request_id": req})["commitment"]
+        with closing(sqlite3.connect(batch.database)) as db, db:
+            batch.accept(db, (GENESIS, HEAD, req), root, self.BLOCK, 11)
+        self.a.gateway.head = self.BLOCK
+        self.roots[self.BLOCK] = root
+        self.travel(70)
+
+        def places(node):
+            with closing(sqlite3.connect(node.gateway.gold_settlement.database)) as db:
+                return db.execute("""SELECT request_id,position,path FROM compact_gold_report_places
+                                     ORDER BY request_id""").fetchall()
+
+        source = places(self.a)
+        self.assertEqual(len(source), 1000)
+        self.assertEqual(source, places(self.b))
+        self.assertEqual(source, places(self.c))
+
+    def test_a_batch_that_fits_one_piece_is_not_sliced(self):
+        self.assertEqual(self.a.kind("placed-chunk").pieces(), [])
+        self.assertEqual(len(self.a.kind("placed-batch").pieces()), 1)
+
+    def test_a_node_without_the_slice_kind_ignores_slices_without_striking(self):
+        # Beta 100 and earlier do not carry placed-chunk: STALE, no strike, so mixed versions keep relaying.
+        with mock.patch.object(PlacedBatchKind, "encode", side_effect=ValueError("too large")), \
+                mock.patch("relay_gold.CHUNK_REPORTS", 1):
+            chunk = self.a.kind("placed-chunk").pieces()[0]
+        old = self.b.relay
+        del old.kinds["placed-chunk"]
+        self.assertEqual(old.verify("placed-chunk", chunk), STALE)
 
     def test_a_batch_whose_reports_left_the_store_is_not_announced(self):
         with closing(sqlite3.connect(self.a.gateway.gold_settlement.database)) as db, db:

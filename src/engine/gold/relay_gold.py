@@ -60,15 +60,16 @@ import logging
 import sqlite3
 import threading
 
-from gold_audit_proof import MAX_GOLD_SCRIPT_BYTES, MAX_REPORT_BATCH, RECEIPT_TAG, receipt_batch
+from gold_audit_proof import GoldReport, MAX_GOLD_SCRIPT_BYTES, MAX_REPORT_BATCH, RECEIPT_TAG, ReportSlice, receipt_batch
 from gold_publication import pushed_payload, validate_gold_candidate
 from horizon_gold_proof import canonical_hex
 from light_gateway import CoreObservationError, InvalidScope, SCRIPT, _hash, _validate_signature
-from work_relay import MAX_PIECE, STALE
+from work_relay import MAX_PIECE, STALE, piece_id
 
 
 BATCH, GOLD, RECEIPT, VOTE = "batch", "gold", "receipt", "vote"
 PLACED = "placed-batch"
+PLACED_CHUNK = "placed-chunk"
 MAX_PAYLOAD = MAX_PIECE   # 48,000 bytes: one piece and its framing fit one 64 KB Work reply
 HELD_LIMIT = 256          # pieces of one kind announced per sweep at most
 CURRENT = "current"       # head_verdict: the block is this node's ready head
@@ -77,6 +78,8 @@ PLACED_DEPTH = 144
 
 _BATCH_FIELDS = frozenset({"genesis", "head_hash", "winner", "root", "members"})
 _PLACED_FIELDS = frozenset({"genesis", "block", "parent", "root", "reports"})
+_CHUNK_FIELDS = _PLACED_FIELDS | {"width", "first", "frontier"}
+CHUNK_REPORTS = 32        # one aligned subtree, even with 512-byte actor scripts and a depth-16 path
 _GOLD_FIELDS = frozenset({"genesis", "head_hash", "request_id", "commitment", "scientific_root", "gold_candidate"})
 _RECEIPT_FIELDS = frozenset({"genesis", "head_hash", "receipt"})
 _VOTE_FIELDS = frozenset({"genesis", "head_hash", "actor", "signature"})
@@ -204,6 +207,27 @@ class BatchKind:
         return list(dict.fromkeys(pieces))
 
 
+def _check_placed(item, reports, order=None):
+    """The block, parent and root hashes and the reports of a placed piece, listed in the order given."""
+    if (not all(_hash(item[key]) for key in ("block", "parent", "root"))
+            or type(reports) is not list or not 0 < len(reports) <= MAX_REPORT_BATCH):
+        raise ValueError("Expected one exact placed Gold report batch")
+    # [request_id, actor_script, count_root, scientific_root]: exactly what a leaf of an owned batch commits
+    # (GoldReport.owned_leaf), so nothing in the piece escapes the root check.
+    for report in reports:
+        if (type(report) is not list or len(report) != 4 or not _hash(report[0])
+                or type(report[1]) is not str or not SCRIPT.fullmatch(report[1])
+                or not _hash(report[2]) or not _hash(report[3])):
+            raise ValueError("Expected one exact placed Gold report batch")
+    if reports != sorted(reports, key=order) or len({report[0] for report in reports}) != len(reports):
+        raise ValueError("Expected one exact placed Gold report batch")
+
+
+def _batch_order(report):
+    # A ReportBatch orders its leaves by request id read as a PGN identity: the bytes reversed, not the hex text.
+    return bytes.fromhex(report[0])[::-1]
+
+
 class PlacedBatchKind:
     """The report batch of a block this branch accepted, with its reports: where a block of another miner carries
     each ticket, so its own node can find it (compact_gold_report_places) and its miner can open its audit.
@@ -219,7 +243,16 @@ class PlacedBatchKind:
 
     def __init__(self, gateway, *, limit=HELD_LIMIT, depth=PLACED_DEPTH):
         self.gateway, self.limit, self.depth = gateway, limit, depth
-        self._too_large = set()  # own blocks whose batch does not fit one piece, already logged
+        self._retry = OrderedDict()
+        self._retry_bytes = 0
+        self._retry_cap = PLACED_DEPTH + 1 if self.name == PLACED else MAX_REPORT_BATCH // CHUNK_REPORTS
+        self._reannounce = self._last_head = self._transport = None
+        self._overflow = OrderedDict()
+        self._prefer_overflow = False
+        self._own_cursor = (0, 0)
+        self._received_cursor = 0
+        self._prefer_received = False
+        self._too_large = OrderedDict()
 
     @property
     def batches(self):
@@ -232,18 +265,7 @@ class PlacedBatchKind:
     def _item(self, data):
         item = decode_piece(data, self.gateway.genesis, _PLACED_FIELDS)
         reports = item["reports"]
-        if (not all(_hash(item[key]) for key in ("block", "parent", "root"))
-                or type(reports) is not list or not 0 < len(reports) <= MAX_REPORT_BATCH):
-            raise ValueError("Expected one exact placed Gold report batch")
-        # [request_id, actor_script, count_root, scientific_root]: exactly what a leaf of an owned batch commits
-        # (GoldReport.owned_leaf), so nothing in the piece escapes the root check.
-        for report in reports:
-            if (type(report) is not list or len(report) != 4 or not _hash(report[0])
-                    or type(report[1]) is not str or not SCRIPT.fullmatch(report[1])
-                    or not _hash(report[2]) or not _hash(report[3])):
-                raise ValueError("Expected one exact placed Gold report batch")
-        if reports != sorted(reports) or len({report[0] for report in reports}) != len(reports):
-            raise ValueError("Expected one exact placed Gold report batch")
+        _check_placed(item, reports)
         # The REPORT_FIELDS shape report_batch and _keep_places read; range and round are not in the leaf.
         item["rows"] = [(request, "0", 0, actor, count, science, None) for request, actor, count, science in reports]
         try:
@@ -273,12 +295,14 @@ class PlacedBatchKind:
         header = self._header(item["block"])
         if header is None:
             return None
-        if not header.get("confirmations", 0) > 0:
-            return STALE  # its block is on another branch here
         if header.get("previousblockhash") != item["parent"]:
             return False
-        if type(header.get("height")) is not int or header["height"] < head["head_height"] - self.depth:
+        if type(header.get("height")) is not int:
+            return None
+        if header["height"] < head["head_height"] - self.depth:
             return STALE
+        if not header.get("confirmations", 0) > 0:
+            return None  # within the window this branch can return. STALE would poison the seen cache.
         try:
             if not self.batches.owned(item["parent"]):
                 return STALE  # a chain that does not audit every report keeps no places
@@ -286,33 +310,185 @@ class PlacedBatchKind:
         except (CoreObservationError, KeyError, TypeError, IndexError):
             return None
 
-    def deliver(self, data):
+    def _persist(self, data):
         item = self._item(data)
         header = self._header(item["block"])
         if header is None or type(header.get("height")) is not int:
             raise CoreObservationError("The placed batch's block is not known here")
+        if not header.get("confirmations", 0) > 0 or header.get("previousblockhash") != item["parent"]:
+            raise CoreObservationError("The placed batch's block moved before delivery")
         self.batches.keep_placed(item["block"], item["parent"], header["height"], item["batch"], item["rows"],
-                                 data)
+                                 data, first=item.get("first"))
+
+    def deliver(self, data):
+        # WorkRelay already has these bytes and de-duplicates the next INV. An RPC or SQLite outage
+        # at this precise point must not leave the owner waiting for a restart. One driver, no thread.
+        try:
+            self._persist(data)
+        except CoreObservationError:
+            data = bytes(data)
+            if data not in self._retry:
+                self._retry[data] = len(data)
+                self._retry_bytes += len(data)
+            # One full 65,536-member batch with typical scripts fits in 24 MiB. Share
+            # immutable byte objects with the transport store, keeping a hard byte cap.
+            while len(self._retry) > self._retry_cap or self._retry_bytes > (24 << 20):
+                old, size = self._retry.popitem(last=False)
+                self._retry_bytes -= size
+                # A data frame can have several accepted chunks before the first write fails.
+                # Preserve their ids in a second bounded ring, borrowing the transport's bytes.
+                self._overflow[piece_id(self.name, old).hex()] = None
+                if len(self._overflow) > 4096:
+                    self._overflow.popitem(last=False)
+                    logging.getLogger(__name__).warning("Placed retry id overflow, oldest id evicted")
+            raise
+        self._retry_bytes -= self._retry.pop(bytes(data), 0)
+
+    def _retry_one(self):
+        if not self._retry and not self._overflow:
+            return
+        key = None
+        if self._overflow and (self._prefer_overflow or not self._retry):
+            key = next(iter(self._overflow))
+            self._overflow.move_to_end(key)
+            held = self._transport.get(key) if self._transport else None
+            if held is None:
+                self._overflow.pop(key)
+                logging.getLogger(__name__).warning("Placed retry piece left the transport before storage")
+                return
+            data = held[1]
+        else:
+            data = next(iter(self._retry))
+            self._retry.move_to_end(data)
+        self._prefer_overflow = not self._prefer_overflow
+        try:
+            verdict = self.verify(data)  # repeat canonicality, depth, chain rules and root checks
+            if verdict is None:
+                return
+            if verdict is True:
+                self._persist(data)
+        except CoreObservationError:
+            return
+        if key is not None:
+            self._overflow.pop(key)
+        self._retry_bytes -= self._retry.pop(data, 0)
+
+    def _own(self, floor):
+        last, resume = self._own_cursor
+        for rowid, block, parent, winner, root, count in self.batches.own_placements(
+                floor, last - bool(resume), HELD_LIMIT):
+            self._own_cursor = (rowid, 0)
+            if not count or count > MAX_REPORT_BATCH:
+                continue
+            # At least 3 * 64 hex digits per report, before owner and framing. Avoid loading
+            # a large batch even to decide if it fits. Small batches retain their exact wire bytes.
+            if count <= MAX_PAYLOAD // 192:
+                rows = self.batches.placement_rows(parent, winner, 0, count, root)
+                try:
+                    if not rows:
+                        raise ValueError("Incomplete batch, check slices independently")
+                    whole = self.encode(block, parent, root, [r[1:5] for r in rows])
+                except ValueError:
+                    pass
+                else:
+                    if self.name == PLACED:
+                        yield whole
+                    continue
+            if self.name == PLACED:
+                if block not in self._too_large:
+                    self._too_large[block] = None
+                    if len(self._too_large) > PLACED_DEPTH + 1:
+                        self._too_large.popitem(last=False)
+                    logging.getLogger(__name__).warning(
+                        "Block %s carries %d reports, using placed-chunk for upgraded peers", block, count)
+                continue
+            start = resume if rowid == last else 0
+            for first in range(start, count, CHUNK_REPORTS):
+                end = min(first + CHUNK_REPORTS, count)
+                self._own_cursor = (rowid, end if end < count else 0)
+                rows = self.batches.placement_rows(parent, winner, first, end, root)
+                if not rows:
+                    continue
+                # The only outside subtrees are the left siblings on the first path and
+                # the right siblings on the last path, in depth-first left-to-right order.
+                left, right = json.loads(rows[0][5]), json.loads(rows[-1][5])
+                frontier = [left[i] for i in reversed(range(len(left))) if first & (1 << i)]
+                frontier.extend(v for i, v in enumerate(right) if not (end - 1) & (1 << i))
+                yield self._chunk(block, parent, root, count, first, [r[1:5] for r in rows], frontier)
+
+    def _received(self, floor):
+        for rowid, piece in self.batches.placement_page(
+                floor, self._received_cursor, self.limit, self.name == PLACED_CHUNK):
+            self._received_cursor = rowid
+            yield piece
 
     def pieces(self):
         head = self.gateway._head()
         if not head["ready"]:
             return []
+        self._retry_one()
+        if self._reannounce and self._last_head != head["head_hash"]:
+            if self._last_head is not None:
+                # The neighbour may have dropped the pending piece while it was on another branch.
+                self._reannounce((self.name,))
+            self._last_head = head["head_hash"]
         floor = head["head_height"] - self.depth
-        pieces = []
-        for block, parent, root, reports in self.batches.placed_own(floor, self.limit):
-            try:
-                pieces.append(self.encode(block, parent, root, reports))
-            except ValueError:
-                # Too large for one piece (about 180 reports): the tickets of this block stay without a place on
-                # the other nodes, so their audits do not open there. Said once per block, not at every sweep.
-                if block not in self._too_large:
-                    self._too_large.add(block)
-                    logging.getLogger(__name__).warning(
-                        "Block %s carries %d reports, too many for one placed-batch piece: other nodes will not "
-                        "learn where these tickets are", block, len(reports))
-        pieces.extend(self.batches.placed_relayed(floor, self.limit))  # the bytes they arrived as
-        return list(dict.fromkeys(pieces))[:self.limit]
+        own, received = self._own(floor), self._received(floor)
+        out = {}
+        # Independent cursors. Alternate even with a cap of one, then let the other side fill.
+        while len(out) < self.limit:
+            first, second = (received, own) if self._prefer_received else (own, received)
+            data = next(first, None)
+            if data is None:
+                data = next(second, None)
+                if data is None:
+                    break
+            self._prefer_received = not self._prefer_received
+            out[data] = None
+        return list(out)
+
+
+class PlacedChunkKind(PlacedBatchKind):
+    """Independently verified slices. The root commits tree width, not an exact leaf count.
+    A full slice can occur once per aligned position. A shorter one must prove all remaining
+    leaves are padding. Old nodes answer STALE for this new kind without striking the sender."""
+
+    name = PLACED_CHUNK
+
+    def _chunk(self, block, parent, root, count, first, reports, frontier):
+        return encode_piece({"genesis": self.gateway.genesis, "block": block, "parent": parent,
+                             "root": root, "width": 1 << (count - 1).bit_length(), "first": first,
+                             "reports": reports, "frontier": frontier})
+
+    def encode_chunks(self, block, parent, root, reports):
+        """Reference encoder for a complete in-memory batch. Production reads only each slice's two paths."""
+        rows = [(request, "0", 0, actor, count, science, None) for request, actor, count, science in reports]
+        batch = self.batches.report_batch(self.gateway.genesis, rows, True)
+        if batch.root != root:
+            raise ValueError("The listed reports do not give this root")
+        ordered = sorted(reports, key=_batch_order)
+        return [self._chunk(block, parent, root, len(ordered), first, ordered[first:first + CHUNK_REPORTS],
+                            batch.frontier(first, min(first + CHUNK_REPORTS, len(ordered))))
+                for first in range(0, len(ordered), CHUNK_REPORTS)]
+
+    def _item(self, data):
+        item = decode_piece(data, self.gateway.genesis, _CHUNK_FIELDS)
+        reports, first, width = item["reports"], item["first"], item["width"]
+        _check_placed(item, reports, _batch_order)
+        if (type(width) is not int or not 1 <= width <= MAX_REPORT_BATCH or width & (width - 1)
+                or type(first) is not int or first < 0 or first % CHUNK_REPORTS or len(reports) > CHUNK_REPORTS
+                or first + len(reports) > width):
+            raise ValueError("Expected one aligned placed report slice")
+        total = width if len(reports) == CHUNK_REPORTS else first + len(reports)
+        if 1 << (total - 1).bit_length() != width:
+            raise ValueError("Wrong final slice width")
+        item["rows"] = [(request, "0", 0, actor, count, science, None) for request, actor, count, science in reports]
+        leaves = [GoldReport(self.gateway.genesis, request, 0, 0, actor, count, science).owned_leaf
+                  for request, actor, count, science in reports]
+        item["batch"] = ReportSlice([report[0] for report in reports], leaves, first, total, item["frontier"])
+        if item["batch"].root != item["root"]:
+            raise ValueError("The listed reports do not give this root")
+        return item
 
 
 class GoldKind:
@@ -552,8 +728,11 @@ def add_gold_kinds(relay, gateway, payments=None):
             and getattr(settlement, "receipts", None) is not None):
         if getattr(settlement, "batches", None) is not None:
             relay.add_kind(BatchKind(gateway))  # before gold: a claim's batch is announced first
-            relay.add_kind(PlacedBatchKind(gateway))
-            names += [BATCH, PLACED]
+            for kind in (PlacedBatchKind(gateway), PlacedChunkKind(gateway)):
+                kind._reannounce = getattr(relay, "reannounce", None)
+                kind._transport = getattr(relay, "relay", None)
+                relay.add_kind(kind)
+            names += [BATCH, PLACED, PLACED_CHUNK]
         gold = relay.add_kind(GoldKind(gateway))
         gateway.planned_gold_work = gold.observing(gateway.planned_gold_work)
         relay.add_kind(ReceiptKind(gateway))

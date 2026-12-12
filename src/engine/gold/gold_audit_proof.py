@@ -145,6 +145,85 @@ class ReportBatch:
             node //= 2
         return position, siblings
 
+    def frontier(self, first, end):
+        """The hashes of the largest subtrees lying wholly outside the leaves [first, end), depth-first and left to
+        right: with those leaves, exactly what ReportSlice needs to rebuild the root (see ReportSlice)."""
+        width = len(self._levels[0])
+        if not 0 <= first < end <= len(self.positions):
+            raise ValueError("Expected a slice of this batch")
+        out = []
+
+        def walk(lo, hi, level):
+            if hi <= first or lo >= end:
+                out.append(self._levels[level][lo >> level].hex())
+            elif hi - lo > 1:
+                middle = (lo + hi) // 2
+                walk(lo, middle, level - 1)
+                walk(middle, hi, level - 1)
+        walk(0, width, len(self._levels) - 1)
+        return out
+
+
+class ReportSlice:
+    """The leaves [first, first + len(leaves)) of a ReportBatch of total reports, with that batch's frontier outside
+    them (ReportBatch.frontier): rebuilds the batch root and the path of each of its own leaves, without the other
+    leaves. A block's report batch too large for one relay piece travels as several slices (relay_gold
+    PlacedChunkKind), each checked against the root its block's coinbase commits, on its own.
+    requests: the request id of each leaf, in order (the batch's order: sorted by request id)."""
+
+    def __init__(self, requests, leaves, first, total, frontier):
+        if (type(first) is not int or type(total) is not int or not 0 < total <= MAX_REPORT_BATCH
+                or not leaves or len(leaves) != len(requests) or not 0 <= first < first + len(leaves) <= total
+                or type(frontier) is not list or len(frontier) > 64):
+            raise ValueError("Expected a bounded slice of one report batch")
+        width = 1 << (total - 1).bit_length()
+        end = first + len(leaves)
+        pending = iter(frontier)
+        # A purported short final interval may not hide real leaves to its right.
+        pad = [_digest(b"PGN/GOLD/AUDIT-REPORT-BATCH-PAD/1")]
+        while 1 << (len(pad) - 1) < width:
+            pad.append(_report_parent(pad[-1], pad[-1]))
+        nodes = {}
+
+        def outside():
+            value = next(pending, None)
+            if type(value) is not str or len(value) != 64:
+                raise ValueError("Expected the slice's frontier")
+            node = bytes.fromhex(value)
+            if node.hex() != value:
+                raise ValueError("Expected the slice's frontier")
+            return node
+
+        def walk(lo, hi):
+            if hi <= first or lo >= end:
+                node = outside()
+                if lo >= total and node != pad[(hi - lo).bit_length() - 1]:
+                    raise ValueError("Expected batch padding")
+            elif hi - lo == 1:
+                node = leaves[lo - first]
+            else:
+                middle = (lo + hi) // 2
+                node = _report_parent(walk(lo, middle), walk(middle, hi))
+            nodes[lo, hi] = node
+            return node
+        root = walk(0, width)
+        if any(True for _ in pending):
+            raise ValueError("Expected the slice's frontier")
+        self.positions = {request: first + index for index, request in enumerate(requests)}
+        if len(self.positions) != len(requests):
+            raise ValueError("A Gold batch cannot repeat a report")
+        self._nodes, self._width = nodes, width
+        self.root = root.hex()
+
+    def path_for(self, request):
+        position = self.positions[request]
+        siblings, size = [], 1
+        while size < self._width:
+            start = (position // size * size) ^ size
+            siblings.append(self._nodes[start, start + size].hex())
+            size *= 2
+        return position, siblings
+
 
 def _sample_frontier(indices):
     # A canonical depth-first order visits a subtree as a single node when none
