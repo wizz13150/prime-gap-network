@@ -18,6 +18,31 @@ from light_gateway import CoreObservationError, InvalidScope, _hash, _uint, _wir
 MAX_CACHED_SETTLED = 65_536
 
 
+class _TicketWithoutBatch(CoreObservationError):
+    """Core has an ordinary ticket. An unbound lookup cannot confirm its owner."""
+
+
+def _ordinary_ticket(view, genesis, request, audit, report):
+    from ticket_intent import _id, _script, _tagged_hash
+    owner = audit.get("certified_owner")
+    try:
+        subject = _tagged_hash("PGN/GOLD/TICKET-AUDIT/1", _id(request) + _script(owner))
+        key = _tagged_hash("PGN/GOLD/CERTIFIED-BATCH-REPORT/1", _id(genesis) + _id(subject))
+    except ValueError:
+        return False
+    return (view.get("request_id") == request and audit.get("audited") is True
+            and audit.get("ticket_request") == report.get("ticket_request") == request
+            and audit.get("request_id") == report.get("request_id") == key != request
+            and report.get("gold") is False and report.get("miner_script") == owner
+            and _hash(audit.get("details_root")) and _hash(audit.get("certified_report"))
+            and audit["certified_report"] == report.get("report_root")
+            and _hash(audit.get("settlement_block")) and audit["settlement_block"] == report.get("block")
+            and _hash(audit.get("challenge_anchor")) and audit["challenge_anchor"] == report.get("challenge_anchor")
+            and report.get("commitment_block") == report["block"]
+            and _uint(report.get("height"), 1 << 31) and report["height"] > 0
+            and type(report.get("commitment_height")) is int and report["commitment_height"] == report["height"])
+
+
 
 def _early_pledges(gateway):
     """Reports with an early audit pledge from their ticket; never on an issuer-free chain (plan 81)."""
@@ -822,7 +847,11 @@ class CompactGoldBatches:
             # follow-ups waited for ever (chain 093328ec). Core's own answer is read here too; when this node
             # holds the batch and Core cannot give it, the inclusion is answered as before.
             if inclusion is None:
-                canonical = self._confirmed_report(head["head_hash"], request)
+                try:
+                    canonical = self._confirmed_report(head["head_hash"], request)
+                except _TicketWithoutBatch:
+                    # No Gold here. Keep the report unresolved and allow retained anchor recovery.
+                    canonical = None
             else:
                 try:
                     canonical = self._confirmed_report(head["head_hash"], request, inclusion["owner"])
@@ -863,6 +892,10 @@ class CompactGoldBatches:
         # (WIZZ, 11 Dec 2026: ticket 569 audited at block 71, computed again at block 77). Core keys each owner's
         # ticket apart and this lookup carries no owner: another miner's ticket on the same range is never read
         # as this one settled for someone else (auditor note on 04f3915), it is refused as before.
+        if (owner is None and len(audits) == 1 and audits[0].get("report_kind") == "ticket"):
+            if len(reports) == 1 and _ordinary_ticket(view, g.genesis, request, audits[0], reports[0]):
+                raise _TicketWithoutBatch("Ordinary ticket without a local owner binding")
+            raise CoreObservationError("Invalid exact Core audit projection")
         key = request
         if (owner is not None and len(audits) == 1 and audits[0].get("report_kind") == "ticket"
                 and audits[0].get("ticket_request") == request and _hash(audits[0].get("request_id"))
