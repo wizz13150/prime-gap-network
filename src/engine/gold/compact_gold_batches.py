@@ -21,6 +21,11 @@ MAX_CACHED_SETTLED = 65_536
 class _TicketWithoutBatch(CoreObservationError):
     """Core has an ordinary ticket. An unbound lookup cannot confirm its owner."""
 
+    def __init__(self, audit):
+        super().__init__("Ordinary ticket without a local owner binding")
+        self.hint = dict(owner=audit["certified_owner"], report_root=audit["certified_report"],
+                         details_root=audit["details_root"])
+
 
 def _ordinary_ticket(view, genesis, request, audit, report):
     from ticket_intent import _id, _script, _tagged_hash
@@ -839,7 +844,7 @@ class CompactGoldBatches:
             if settlement is not None:
                 inclusion["settlement"] = settlement
             break
-        canonical = None
+        canonical = unbound = None
         if inclusion is None or ("seed" in inclusion and g.gold_followups_at(head)):
             # Pillar (11 Dec 2026): one Gold, one block, one payment. A ticket's second Gold waits for Core to
             # confirm its audited report (settled_compact_report). That was read only when this node did not
@@ -849,7 +854,8 @@ class CompactGoldBatches:
             if inclusion is None:
                 try:
                     canonical = self._confirmed_report(head["head_hash"], request)
-                except _TicketWithoutBatch:
+                except _TicketWithoutBatch as ordinary:
+                    unbound = ordinary.hint
                     # No Gold here. Keep the report unresolved and allow retained anchor recovery.
                     canonical = None
             else:
@@ -871,6 +877,8 @@ class CompactGoldBatches:
         result = {"schema": "PGN_LIGHT_COMPACT_INCLUSION_V1", **head, "request_id": request,
                   "inclusion": inclusion, "staged_here": staged_here, "confirmed_report": canonical,
                   "audit_anchor_recovery": recoverable}
+        if unbound is not None and inclusion is None:
+            result["unbound_ticket"] = unbound
         if early:
             result["early_receipt"] = early_receipt
         return result
@@ -894,7 +902,7 @@ class CompactGoldBatches:
         # as this one settled for someone else (auditor note on 04f3915), it is refused as before.
         if (owner is None and len(audits) == 1 and audits[0].get("report_kind") == "ticket"):
             if len(reports) == 1 and _ordinary_ticket(view, g.genesis, request, audits[0], reports[0]):
-                raise _TicketWithoutBatch("Ordinary ticket without a local owner binding")
+                raise _TicketWithoutBatch(audits[0])
             raise CoreObservationError("Invalid exact Core audit projection")
         key = request
         if (owner is not None and len(audits) == 1 and audits[0].get("report_kind") == "ticket"

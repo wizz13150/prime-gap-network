@@ -367,6 +367,10 @@ class CompactAuditHandoff:
                 continue  # kept: its audit can still be opened again if the settling block leaves the chain
             if inclusion is None and not settled:
                 if rebind and (state["staged_parent"] != head or observation.get("staged_here") is False):
+                    # Suppress only this duplicate rebind. Keep the report, its opening and all recovery paths.
+                    if observation.get("unbound_ticket") == dict(owner=report.owner,
+                            report_root=report.identity[::-1].hex(), details_root=report.scientific_root):
+                        continue
                     signature = self.cycle.sign(report.challenge(head))
                     try:
                         self.client.stage_compact_report(state["anchor"],head,report,signature)
