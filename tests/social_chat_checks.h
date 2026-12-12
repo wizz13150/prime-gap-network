@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdio>
+#include "social/social_drafts.h"
 #include "ui/social_view.h"
 #include "ui/social_chat_list.h"
 #include "ui/social_compose_edit.h"
@@ -22,7 +23,72 @@ template<class T>inline T* control(QWidget& root,const QString& name){auto* p=ro
 // failure hands the words back and a retry is the same operation.
 // These callbacks model the Services UI boundary. They do not simulate
 // BIP322, grant network rights, or replace native signature tests.
+// The first room can be selected by the authenticated reply, before
+// any click. Exercise the real composer, store, identity and room changes.
+inline void checkRoomDrafts(const QString& path){
+    using namespace social;
+    const Identity id{QString(64,'a'),"SYNTHETIC-DRAFT-OWNER"};
+    const Identity other{id.genesis,"SYNTHETIC-OTHER-OWNER"};
+    for(const auto scenario:QStringList{"new","legacy","both","full","early"}){
+        const auto base=QFileInfo(path).absolutePath()+"/room-drafts/"+scenario+"/drafts.json";
+        DraftStore store(base);Drafts seed;
+        if(scenario=="legacy"||scenario=="both")seed.sections[0].body="unscoped";
+        if(scenario=="both")seed.chats["one"]="existing";
+        if(scenario=="full")for(int i=0;i<16;++i)seed.chats[QString::number(i)]="kept";
+        expect(store.save(id,seed).isEmpty(),"Cannot seed isolated drafts");
+        Services services;Services::Reply delayed;
+        bool defer=scenario=="early";bool initial=true;
+        const auto snapshot=[&](ReadRequest request){
+            Snapshot data;data.identity=request.identity;data.section=request.section;data.authenticated=true;
+            data.source="SYNTHETIC ROOM DIRECTORY";data.observedUtc=QDateTime::currentDateTimeUtc();
+            data.channel=request.channel.isEmpty()?"one":request.channel;
+            data.channels=QVector<Channel>{{"one","One",{}},{"two","Two",{}}};
+            data.chatHistoryGeneration=QString(64,'d');return data;
+        };
+        ReadRequest first{Section::Chat,id};
+        services.read=[&](ReadRequest request,Services::Reply done){
+            if(request.section!=Section::Chat)return;
+            if(initial){first=request;initial=false;}
+            if(defer){delayed=done;return;}
+            done(snapshot(request),{});
+        };
+        ui::SocialView view(base,services);view.setIdentity(id);view.selectSection(Section::Chat);
+        auto* body=control<QPlainTextEdit>(view,"pgn-social-draft-body-0");
+        auto* rooms=control<QListWidget>(view,"pgn-social-chat-channels");
+        if(defer){
+            expect(bool(delayed),"Missing first room read");
+            body->setPlainText("unscoped");defer=false;delayed(snapshot(first),{});
+        }
+        expect(rooms->count()==2&&rooms->currentRow()==0,"No default room");
+        const auto choose=[&](int row){
+            rooms->setCurrentRow(row);
+            expect(QMetaObject::invokeMethod(rooms,"itemClicked",Qt::DirectConnection,Q_ARG(QListWidgetItem*,rooms->item(row))),"Room click failed");
+        };
+        if(scenario=="full"){
+            expect(!body->isEnabled(),"Unsaveable draft at channel limit");
+            Drafts full;expect(view.saveDrafts()&&store.load(id,full).isEmpty()&&full.chats==seed.chats,"Full draft map changed");
+            continue;
+        }
+        if(scenario=="new")body->setPlainText("first");
+        else expect(body->toPlainText()=="unscoped","Original local draft hidden");
+        expect(view.saveDrafts(),"Default draft was not saved");
+        choose(1);expect(body->toPlainText().isEmpty(),"Default draft leaked to second room");
+        body->setPlainText("second");choose(0);
+        const auto expected=scenario=="new"?"first":scenario=="both"?"existing":"unscoped";
+        expect(body->toPlainText()==expected,"First draft disappeared on return");
+        if(scenario=="both"){body->clear();body->setPlainText("existing");}
+        choose(1);expect(body->toPlainText()=="second","Rapid switch lost second draft");
+        view.setIdentity(other);expect(body->toPlainText().isEmpty(),"Room draft leaked across identities");
+        view.setIdentity(id);
+        expect(body->toPlainText()==(scenario=="new"?"first":"unscoped"),"Default draft not restored after identity change");
+        Drafts saved;
+        expect(store.load(id,saved).isEmpty()&&saved.chats.value("two")=="second","Second draft missing on disk");
+        if(scenario=="new")expect(saved.chats.value("one")=="first"&&saved.sections[0].body.isEmpty(),"New draft not keyed");
+        else expect(saved.sections[0].body=="unscoped"&&saved.chats.value("one")==seed.chats.value("one"),"Historical draft overwritten");
+    }
+}
 inline void run(const QString& path){
+    checkRoomDrafts(path);
     using namespace social;
     const Identity a{QString(64,'a'),"SYNTHETIC-SIGNING-SCRIPT-A"};
     const Identity b{a.genesis,"SYNTHETIC-SIGNING-SCRIPT-B"};

@@ -86,6 +86,9 @@ private:
     QVector<social::PendingMessage> pendingMessages_; // sent from here, not yet shown by the node
     QString selfName_;
     QString currentChannel()const;
+    QString chatDraftKey()const;
+    QString legacyDraftChannel_;
+    bool legacyAutoOnly_=false;
     bool readingLatest()const;      // the conversation is on screen, at its latest message
     void markRead(const QString& channel,qint64 ms);
     void renderChannels(const social::Snapshot&);

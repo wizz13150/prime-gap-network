@@ -315,12 +315,13 @@ void SocialView::selectSection(social::Section section){const int i=static_cast<
 void SocialView::loadEditor(int i){
     QScopedValueRollback<bool> guard(loadingDraft_,true);auto& p=pages_[i];const auto& d=drafts_.sections[i];
     const bool reply=i==2&&p.replyMode;const bool room=!reply||drafts_.replies.contains(replyId_)||drafts_.replies.size()<8;
-    const bool chatRoom=i!=0||channel_.isEmpty()||drafts_.chats.contains(channel_)||drafts_.chats.size()<16;
+    const auto draftKey=i==0?chatDraftKey():QString{};
+    const bool chatRoom=i!=0||draftKey.isEmpty()||drafts_.chats.contains(draftKey)||drafts_.chats.size()<16;
     const bool enabled=identity_.valid()&&!loadFailed_&&room&&chatRoom&&(!reply||!replyId_.isEmpty());
     if(p.title){p.titleRow->setVisible(!reply);p.title->setText(d.title);p.title->setEnabled(enabled);}
     if(p.reference){p.reference->setText(d.reference);p.reference->setEnabled(enabled);}
     if(p.category){p.categoryRow->setVisible(!reply);p.category->setCurrentText(d.category);p.category->setEnabled(enabled);}
-    const auto source=i==0&&!channel_.isEmpty()?drafts_.chats.value(channel_):reply?drafts_.replies.value(replyId_):d.body;if(i==0)static_cast<SocialComposeEdit*>(p.draft)->setWireSource(source);else p.draft->setPlainText(source);p.draft->setEnabled(enabled);p.save->setEnabled(enabled);
+    const auto source=i==0&&!draftKey.isEmpty()?drafts_.chats.value(draftKey):reply?drafts_.replies.value(replyId_):d.body;if(i==0)static_cast<SocialComposeEdit*>(p.draft)->setWireSource(source);else p.draft->setPlainText(source);p.draft->setEnabled(enabled);p.save->setEnabled(enabled);
     if(i==0){chatEditor_->setCurrentIndex(0);for(auto* button:findChildren<QPushButton*>())if(button->objectName().startsWith("pgn-social-format-"))button->setEnabled(enabled);}
     p.send->setText(i==0?"Send":i==1?"Publish":reply?"Send reply":"Post topic");p.send->setEnabled(false);
     p.counter->setText(QString("%1 / %2").arg(i==0?static_cast<SocialComposeEdit*>(p.draft)->wireSource().size():p.draft->toPlainText().size()).arg(reply?4000:social::draftLimit(i)));
@@ -333,7 +334,8 @@ void SocialView::draftChanged(int i){
     if(reply&&replyId_.isEmpty())return;const int limit=reply?4000:social::draftLimit(i);
     if(p.draft->toPlainText().size()>limit){QSignalBlocker guard(p.draft);auto value=p.draft->toPlainText().left(limit);if(!value.isEmpty()&&value.back().isHighSurrogate())value.chop(1);p.draft->setPlainText(value);}
     if(i==0&&!static_cast<SocialComposeEdit*>(p.draft)->wireError().isEmpty()){p.saved->setText("Not saved · message limit");updateChatSend();return;}
-    if(i==0&&!channel_.isEmpty()){const auto value=static_cast<SocialComposeEdit*>(p.draft)->wireSource();if(value.isEmpty())drafts_.chats.remove(channel_);else if(drafts_.chats.contains(channel_)||drafts_.chats.size()<16)drafts_.chats[channel_]=value;}
+    const auto draftKey=i==0?chatDraftKey():QString{};
+    if(i==0&&!draftKey.isEmpty()){const auto value=static_cast<SocialComposeEdit*>(p.draft)->wireSource();if(value.isEmpty())drafts_.chats.remove(draftKey);else if(drafts_.chats.contains(draftKey)||drafts_.chats.size()<16)drafts_.chats[draftKey]=value;}
     else if(reply){const auto value=p.draft->toPlainText();if(value.isEmpty()){drafts_.replies.remove(replyId_);drafts_.replyTargets.remove(replyId_);}else if(drafts_.replies.contains(replyId_)||drafts_.replies.size()<8){drafts_.replies.insert(replyId_,value);drafts_.replyTargets.insert(replyId_,replyPostId_.isEmpty()?replyId_:replyPostId_);}}
     else{auto& d=drafts_.sections[i];d.body=i==0?static_cast<SocialComposeEdit*>(p.draft)->wireSource():p.draft->toPlainText();if(p.title)d.title=p.title->text();if(p.reference)d.reference=p.reference->text();if(p.category)d.category=p.category->currentText();}
     dirty_=true;p.counter->setText(QString("%1 / %2").arg(i==0?static_cast<SocialComposeEdit*>(p.draft)->wireSource().size():p.draft->toPlainText().size()).arg(limit));p.saved->setText("Saving locally…");autosave_.start();
@@ -366,6 +368,7 @@ bool SocialView::restoreLeaderboard(){
 
 void SocialView::setIdentity(social::Identity identity){
     if(identity==identity_)return;if(dirty_)saveDrafts();autosave_.stop();++sendEpoch_;identity_=std::move(identity);drafts_={};dirty_=false;loadError_.clear();loadFailed_=false;replyId_.clear();pages_[0].canSend=pages_[0].sending=false;pages_[0].sendNotice.clear();pages_[0].sendWhy.clear();
+    legacyDraftChannel_.clear();legacyAutoOnly_=false;channelTitle_->setProperty("channelId",QString{});
     static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();pendingMessages_.clear();selfName_.clear();replyToMessage({});channel_.clear();channelData_.clear();channels_->clear();members_->clear();memberRows_.clear();chatParticipants_.reset();replyPostId_.clear();memberCount_->setText("Participants unavailable");channelTitle_->setText("Conversation");channelDescription_->clear();access_.reset();if(accessDialog_)delete accessDialog_;
     if(identity_.valid()){loadError_=store_.load(identity_,drafts_);loadFailed_=!loadError_.isEmpty();const auto key=store_.path(identity_);if(pending_.contains(key)){drafts_=pending_.value(key);dirty_=true;}else if(pending_.size()>=64){loadFailed_=true;loadError_="Recover pending drafts before editing another identity.";}}
     for(auto& p:pages_){++p.generation;++p.threadGeneration;p.threadBusy=false;if(p.thread)p.thread->clear();p.loaded=p.busy=p.replyMode=false;p.entries.clear();p.miners.clear();p.selectedId.clear();p.nextCursor.clear();p.chatHistoryGeneration.clear();p.observedUtc={};p.leaderboardPeriod.reset();if(p.windowInfo){p.windowInfo->clear();p.windowInfo->setToolTip({});}
@@ -1130,7 +1133,16 @@ void SocialView::formatDraft(int i,QString tag){
 void SocialView::chatDirectory(const social::Snapshot& data){
     QString selfName;if(data.participants)for(const auto& person:*data.participants)if(person.id==identity_.subject){selfName=person.name;break;}
     selfName_=selfName;account_->setText(SocialDisplayName(identity_.subject,selfName));
+    const auto oldDraft=chatDraftKey();
+    // An unscoped draft may predate channel-aware storage, or have been
+    // typed before the first reply. Keep it in place, even when there is
+    // also a separate draft for this room. Nothing is migrated on read.
+    if(channel_.isEmpty()&&legacyDraftChannel_.isEmpty()&&!drafts_.sections[0].body.isEmpty()){
+        legacyDraftChannel_=data.channel;
+        legacyAutoOnly_=drafts_.chats.contains(data.channel);
+    }
     channelTitle_->setProperty("channelId",data.channel);channelTitle_->setText("Conversation");channelDescription_->clear();
+    if(chatDraftKey()!=oldDraft)loadEditor(0);
     renderChannels(data);
     channels_->setToolTip(data.channels?"Only channels supplied by the authenticated service.":"Channel directory unavailable.");
     chatParticipants_=data.participants;renderMembers();
@@ -1200,6 +1212,12 @@ void SocialView::confirmLink(const QString& url){
     box->open();
 }
 QString SocialView::currentChannel()const{return channel_.isEmpty()?channelTitle_->property("channelId").toString():channel_;}
+QString SocialView::chatDraftKey()const{
+    const auto room=currentChannel();
+    // An explicit choice can still open a distinct, already keyed draft.
+    if(room==legacyDraftChannel_&&(channel_.isEmpty()||!legacyAutoOnly_))return {};
+    return room;
+}
 void SocialView::updateChatSend(){
     auto& p=pages_[0];if(!p.send)return;auto* editor=static_cast<SocialComposeEdit*>(p.draft);const auto source=editor->wireSource();const QString channel=currentChannel();
     const bool connected=bool(services_.sendChat)&&p.canSend&&identity_.valid()&&!channel.isEmpty()&&!loadFailed_;
