@@ -469,9 +469,17 @@ class SelfReservations:
             rows = self._rows(db, issued)
             previous = {p for p in rows if p.owner == owner}
             own = next((p for p in self._winners(rows).values() if p.owner == owner), None)
-            if own is not None and own.range in admitted and own.range not in self._spent(db, owner):
-                return own
-        number = self.draw(window, issued, owner=owner)
+            adopting = own is not None and own.range in admitted and own.range not in self._spent(db, owner)
+            if adopting:
+                # A relay may have restored this signer's own piece to an empty store.
+                # Preserve its origin (including a served miner's quota) and remember its
+                # exact hour on adoption, before any withdrawal by reserve or _keep.
+                origin = db.execute("""SELECT local FROM self_reservations
+                    WHERE genesis=? AND owner=? AND range=? AND generation=?""",
+                    (self.genesis, owner, str(own.range), own.generation)).fetchone()
+                if origin == (OWN,) or self._withdrawn(db, owner, own.range, own.request, issued) == own:
+                    return own
+        number = None if adopting else self.draw(window, issued, owner=owner)
         piece = None
         if number is not None:
             request = request_for(number)
@@ -492,7 +500,17 @@ class SelfReservations:
             spent = self._spent(db, owner)
             own = next((p for p in self._winners(rows).values() if p.owner == owner), None)
             if own is not None and own.range in admitted and own.range not in spent:
-                return own  # concurrent successful reservation: both callers get exactly one piece
+                # This also covers a piece delivered while our local signer was busy.
+                saved = self._withdrawn(db, owner, own.range, own.request, current)
+                if saved is not None and saved != own:
+                    return None  # never adopt a different generation before the retained hour
+                if saved is None:
+                    db.execute("""INSERT INTO own_reservation_hours
+                        (genesis,owner,range,request,deadline,generation,signature) VALUES (?,?,?,?,?,?,?)""",
+                        (self.genesis, owner, str(own.range), own.request, own.deadline, own.generation, own.signature))
+                return own
+            if adopting:
+                return None  # the proposed adoption no longer holds in the committing snapshot
             if any(p.owner == owner and p not in previous for p in rows):
                 return None  # a different head or concurrent request: let the caller refresh
             self._remember_own(db, owner, current)

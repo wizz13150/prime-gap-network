@@ -231,6 +231,48 @@ class SelfReservationTest(unittest.TestCase):
         self.assertIsNone(store.reserve(signer, [38], request_for))
         self.assertEqual(store.draw([38], owner=OWNER_TWO), 38)
 
+    def test_adopt_received_hour_before_reorg(self):
+        store, signer = self.store(), Signer(OWNER_ONE)
+        first = piece(OWNER_ONE, 38, NOW + HOUR)
+        self.assertIs(store.receive(first, NOW), True)
+        self.assertEqual(store.reserve(signer, [38], request_for, NOW + 1), first)
+        other = store.reserve(signer, [39], request_for, NOW + 10)
+        self.assertEqual(other.range, 39)
+        store = self.reopen(store)
+        self.assertEqual(store.reserve(signer, [38], request_for, NOW + 30), first)
+        self.assertEqual(store.reserve(signer, [38], request_for, first.deadline - 1), first)
+        fresh = store.reserve(signer, [38], request_for, first.deadline)
+        self.assertEqual(fresh.deadline, first.deadline + HOUR)
+        self.assertNotEqual(fresh.generation, first.generation)
+
+    def test_adopt_received_during_signing_then_withdraw_by_relay(self):
+        store, signer = self.store(), Signer(OWNER_ONE)
+        first = piece(OWNER_ONE, 38, NOW + HOUR)
+
+        def sign(owner, challenge):
+            self.assertIs(store.receive(first, NOW + 1), True)
+            return fake_sign(owner, challenge)
+
+        signer.sign = sign
+        self.assertEqual(store.reserve(signer, [38], request_for, NOW + 1), first)
+        # Another branch replaces 38 at receive time, before the next local draw.
+        self.assertIs(store.receive(piece(OWNER_ONE, 39, NOW + HOUR + 10), NOW + 10, open_ranges={39}), True)
+        self.assertEqual(self.reopen(store).reserve(Signer(OWNER_ONE), [38], request_for, NOW + 30), first)
+
+    def test_adoption_preserves_served_quota_and_ignores_other_owner(self):
+        from contextlib import closing
+        import sqlite3
+        store, signer = self.store(), Signer(OWNER_ONE)
+        first = piece(OWNER_ONE, 38, NOW + HOUR)
+        self.assertIs(store.serve(first, NOW, open_ranges={38}, strangers=1), True)
+        self.assertIs(store.receive(piece(OWNER_TWO, 40, NOW + HOUR), NOW), True)
+        self.assertIs(store.receive(piece(OWNER_TWO, 41, NOW + HOUR + 1), NOW + 1, open_ranges={41}), True)
+        self.assertEqual(store.reserve(signer, [38], request_for, NOW + 2), first)
+        self.assertEqual(store.strangers(NOW + 2, open_ranges={38}), 1)
+        with closing(sqlite3.connect(store.path)) as db:
+            self.assertEqual(db.execute("SELECT owner,deadline FROM own_reservation_hours").fetchall(),
+                             [(OWNER_ONE, first.deadline)])
+
     def test_claimed_range_spends_the_ticket(self):
         # Seen on the phase 5 bench: after its own Gold was in a block, the node kept offering the
         # claimed range until E, and Core refused it. A range out of the window is closed: next ticket.
