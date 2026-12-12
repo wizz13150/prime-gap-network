@@ -136,7 +136,7 @@ class OwnReservation(unittest.TestCase):
 
     FREE = "61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c"
 
-    def gateway(self, pieces, reported=(), spent=(), window=range(150, 260)):
+    def gateway(self, pieces, reported=(), spent=(), window=range(150, 260), admitted=()):
         head = {"head_hash": "b" * 64, "head_height": 9}
 
         def core(method, params):
@@ -160,7 +160,10 @@ class OwnReservation(unittest.TestCase):
             self_signer=lambda genesis: SimpleNamespace(script=OWNER),
             self_store=lambda genesis: SimpleNamespace(live=lambda now: {piece.range: piece for piece in pieces},
                                                        spent=lambda owner: set(spent)))
-        gateway.self_reservations = SimpleNamespace(window=lambda: ("b" * 64, ANCHOR, tuple(window)))
+        listed = tuple(window)
+        gateway.self_reservations = SimpleNamespace(
+            window=lambda: ("b" * 64, ANCHOR, listed),
+            open_ranges=lambda observed, *candidates: set(listed) | (set(candidates) & set(admitted)))
         gateway._add_report_display_times = lambda leases, roots: None
         gateway._append_chain_claims = lambda view, rows, count: None
         gateway._chain_claim_rows = lambda head, known: []
@@ -200,6 +203,10 @@ class OwnReservation(unittest.TestCase):
         mine = self.piece("1" * 64, OWNER, 196, START)
         self.assertEqual(self.page(self.gateway([mine], spent=[196]))["view"]["state"]["leases"], [])
         self.assertEqual(self.page(self.gateway([mine], window=[150, 151]))["view"]["state"]["leases"], [])
+        # Review of 860f641: on this chain the drawing list follows the highest Gold; a held range that
+        # left the list but that Core still admits stays listed (the miner's own rule, open_ranges).
+        moved = self.page(self.gateway([mine], window=[300, 301], admitted=[196]))["view"]["state"]["leases"]
+        self.assertEqual([lease["ticket_number"] for lease in moved], ["197"])
         gateway = self.gateway([mine])
         gateway.self_reservations = None
         self.assertEqual(gateway._own_reservation_rows(START), [])

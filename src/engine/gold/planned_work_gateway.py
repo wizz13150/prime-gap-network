@@ -1042,11 +1042,12 @@ class PlannedWorkGateway(LightGateway):
             spent = store.spent(signer.script) if pieces else set()
             service = getattr(self, "self_reservations", None)
             observed = service.window() if pieces and service is not None else None
+            # The rule the miner uses: on a chain whose window follows the highest Gold, a free range
+            # leaves the drawing list while its ticket is still valid; Core says if it is (open_ranges).
+            window = (set() if observed is None
+                      else service.open_ranges(observed, *(piece.range for piece in pieces)))
         except (AttributeError, sqlite3.Error, CoreObservationError):
             return []
-        if observed is None:
-            return []
-        window = set(observed[2])
         return sorted(((piece.request, piece.owner, piece.range, piece.issued) for piece in pieces
                        if piece.range not in spent and piece.range in window), key=lambda row: -row[3])
 
