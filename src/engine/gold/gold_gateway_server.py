@@ -876,12 +876,61 @@ class LightDoorServer(_PooledTlsServer):
         self._pool(workers, "light-door")
 
 
-def provision_owned_work(config, rpc):
-    """Keep the Work identity alongside the native wallet owned by this application."""
+LOCAL_CERTIFICATE_DAYS = 825
+LOCAL_CERTIFICATE_RENEWAL_DAYS = 60
+
+
+def _local_certificate(key, now):
+    """The application's own loopback certificate: self-signed, 127.0.0.1 only, valid 825 days."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.x509.oid import NameOID
+
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "PGN Horizon Work")])
+    certificate_ips = [x509.IPAddress(ip_address("127.0.0.1"))]
+    certificate = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+                   .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                   .not_valid_before(now - timedelta(minutes=5))
+                   .not_valid_after(now + timedelta(days=LOCAL_CERTIFICATE_DAYS))
+                   .add_extension(x509.SubjectAlternativeName(certificate_ips), False)
+                   .sign(key, hashes.SHA256()))
+    return certificate.public_bytes(serialization.Encoding.PEM)
+
+
+def renew_owned_certificate(config, now=None):
+    """Renew the application's loopback certificate before it expires; return True when renewed.
+
+    The certificate was written once, at the first start, for 825 days, and never again: past that
+    date the app refuses its own gateway and the Light Miner can no longer reach its node. The same
+    key signs the new certificate, so the key pin that miners and the app hold does not change.
+    Only the app's own local profile is touched, never a configured or public certificate.
+    """
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+
+    if not (config.owned and config.tls_cert == config.state_root / "gateway-cert.pem"
+            and config.tls_key == config.state_root / "gateway-key.pem"
+            and config.tls_cert.is_file() and config.tls_key.is_file()):
+        return False
+    if any(path.is_symlink() for path in (config.tls_cert, config.tls_key)):
+        raise ValueError("The local Work identity must stay in the application data directory")
+    now = now or datetime.now(timezone.utc)
+    current = x509.load_pem_x509_certificate(config.tls_cert.read_bytes())
+    expiry = getattr(current, "not_valid_after_utc", None) or current.not_valid_after.replace(tzinfo=timezone.utc)
+    if expiry - now > timedelta(days=LOCAL_CERTIFICATE_RENEWAL_DAYS):
+        return False
+    key = serialization.load_pem_private_key(config.tls_key.read_bytes(), password=None)
+    if key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) != \
+            current.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo):
+        raise ValueError("The local Work certificate does not match its key")
+    atomic_bytes(config.tls_cert, _local_certificate(key, now), replace=True)
+    return True
+
+
+def provision_owned_work(config, rpc):
+    """Keep the Work identity alongside the native wallet owned by this application."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
 
     directory = config.state_root
     profile = directory / "serve.json"
@@ -897,15 +946,7 @@ def provision_owned_work(config, rpc):
                                         serialization.NoEncryption())
         atomic_bytes(config.tls_key, private_pem, replace=False)
     if not config.tls_cert.exists():
-        now = datetime.now(timezone.utc)
-        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "PGN Horizon Work")])
-        certificate_ips = [x509.IPAddress(ip_address("127.0.0.1"))]
-        certificate = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
-                       .public_key(key.public_key()).serial_number(x509.random_serial_number())
-                       .not_valid_before(now - timedelta(minutes=5)).not_valid_after(now + timedelta(days=825))
-                       .add_extension(x509.SubjectAlternativeName(certificate_ips), False)
-                       .sign(key, hashes.SHA256()))
-        atomic_bytes(config.tls_cert, certificate.public_bytes(serialization.Encoding.PEM), replace=False)
+        atomic_bytes(config.tls_cert, _local_certificate(key, datetime.now(timezone.utc)), replace=False)
     wallet_name = "horizon-work"
     if wallet_name not in rpc.call("listwallets"):
         available = {entry["name"] for entry in rpc.call("listwalletdir")["wallets"]}
@@ -1061,6 +1102,8 @@ def main(argv=None):
         # It must not expose the versioned worker on the network after an update.
         config.peer_listener = False
         config.public_authority = None
+    if renew_owned_certificate(config):
+        logging.info("Local Work certificate renewed for %d days (same key)", LOCAL_CERTIFICATE_DAYS)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(config.tls_cert, config.tls_key)
