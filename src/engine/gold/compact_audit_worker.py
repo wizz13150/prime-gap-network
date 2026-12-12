@@ -891,7 +891,7 @@ class CompactAuditHandoff:
             for index, entry in enumerate(entries):
                 if index and index % 64 == 0:
                     yield None  # also bound walks through unrelated files
-                if ".json.settled" not in entry.name:
+                if ".json.settled" not in entry.name and ".json.superseded-" not in entry.name:
                     continue
                 try:
                     if not entry.is_file(follow_symlinks=False):
@@ -906,8 +906,14 @@ class CompactAuditHandoff:
                                         state["assigned_ticket"])
                     hash_text(state["ticket"])
                     hash_text(state["report_root"])
-                    expected = compact_report_path(root, report.request).name + ".settled"
-                    if path.name != expected:
+                    filename = compact_report_path(root, report.request).name
+                    expected = filename + ".settled"
+                    prefix = filename + ".superseded-"
+                    if path.name.startswith(prefix):
+                        # A competing branch can disappear. Recheck only the exact archive
+                        # name written by _set_aside. The live draw and proof are still required.
+                        hash_text(path.name[len(prefix):])
+                    elif path.name != expected:
                         digest = sha256(canonical_bytes(state) + b"\n").hexdigest()[:16]
                         if path.name != expected + "-" + digest:
                             continue
