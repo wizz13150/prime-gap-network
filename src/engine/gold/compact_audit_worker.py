@@ -194,6 +194,7 @@ class CompactAuditHandoff:
         self._worker_id = None
         self._files = cycle._report_state_lock
         self._archive_scan = None
+        self._archive_pending = None
         self._archive_retry = (None, 0.0)
         self._archive_lock = Lock()
         self._last_archive_request = None
@@ -205,6 +206,7 @@ class CompactAuditHandoff:
         self._answer_retries = {}  # retained answer file -> (failures, monotonic time of the next try)
         self._open_marks = OrderedDict()  # issuer-free Golds: request -> "opened" or "settled" (open_audit_round)
         self._open_asked = OrderedDict()  # issuer-free Golds: request -> monotonic time it was last shown to the node
+        self._open_after = ["", ""]  # last active request shown in each queue (waiting, opened)
         self._settled_seen = OrderedDict()  # issuer-free Golds: request -> head height its settlement was first seen
         self._served_local_slots = deque(maxlen=2 * MAX_PENDING_REPORTS)
         # Requests from the ticket loop for a relay lookup now (request_lookup).
@@ -842,6 +844,10 @@ class CompactAuditHandoff:
         A record never goes back to staging: the node must first ask for its
         opening at the current beacon, and Core verifies the count proof."""
         with self._archive_lock:
+            # One request may have several archived versions. Keep this
+            # exact record until sent, even when the active copy goes first.
+            if self._archive_pending is not None:
+                return self._archive_pending
             root = self.cycle.outbox.root
             if self._archive_scan is None:
                 last, retry = self._archive_retry
@@ -849,7 +855,8 @@ class CompactAuditHandoff:
                     return None
                 self._archive_scan = self._archives(root)
             try:
-                return next(self._archive_scan)
+                self._archive_pending = next(self._archive_scan)
+                return self._archive_pending
             except StopIteration:
                 self._archive_scan = None
                 self._archive_retry = (head, monotonic() + 60)
@@ -904,8 +911,11 @@ class CompactAuditHandoff:
                 held[report.request] = (path, state, report)
         waiting, opened = [], []
         for request in held:
-            (opened if self._open_marks.get(request) == "opened" else waiting).append(
-                (self._open_asked.get(request, 0.0), request))
+            # Older timestamps still win. For ties, including records evicted
+            # from the 4096-entry cache, continue cyclically after the last ID.
+            is_open = self._open_marks.get(request) == "opened"
+            order = self._open_asked.get(request, 0.0), request <= self._open_after[is_open]
+            (opened if is_open else waiting).append((order, request))
         waiting.sort()
         opened.sort()
         # Reserve one of eight places for an archive only when available.
@@ -975,7 +985,19 @@ class CompactAuditHandoff:
                        for _, _, report in held.values()]
             work = self._open_audit_exchange(head, "work", dict(reports=reports))
             asked = monotonic()
-            for request in held:
+            displaced = None
+            for request, item in held.items():
+                is_open = self._open_marks.get(request) == "opened"
+                if item is archive:
+                    with self._archive_lock:
+                        if self._archive_pending is item:
+                            self._archive_pending = None
+                    # A matching archive can replace an active copy in-place.
+                    # Do not advance this queue past the unseen copy on a tie.
+                    displaced = is_open
+                    continue
+                if is_open != displaced:
+                    self._open_after[is_open] = request
                 self._open_asked[request] = asked
                 self._open_asked.move_to_end(request)
             while len(self._open_asked) > 4096:
