@@ -1,5 +1,6 @@
 #pragma once
 #include "ui/work_table_search.h"
+#include "social/social_mining_operator.h"
 #include "ui/audit_assignment_display.h"
 #include "ui/audit_status_presentation.h"
 #include "ui/audit_slot_presentation.h"
@@ -47,6 +48,16 @@ namespace pgn::ui {
 // key (request_id) and names the ticket in ticket_request (chains that audit every ticket, 093328ec on).
 inline bool workRowForRequest(const QJsonObject& row,const QJsonValue& request){
     return row.value("request_id")==request||(row.contains("ticket_request")&&row.value("ticket_request")==request);}
+inline bool workRowForLease(const QJsonObject& row,const QJsonObject& lease){
+    if(!workRowForRequest(row,lease.value("request")))return false;
+    const auto owner=lease.value("miner_script").toString();
+    if(!owner.isEmpty()){
+        for(const auto* key:{"miner_script","certified_owner"})
+            if(row.contains(key)&&row.value(key)!=owner)return false;
+    }
+    return !lease.contains("report_root")||!row.contains("report_root")||
+           lease.value("report_root")==row.value("report_root");
+}
 class NetworkWorkView final:public QWidget {
 public:
     using Result=std::function<void(QJsonObject,QString)>;
@@ -69,6 +80,68 @@ private:
     QSplitter *content_{},*workspace_{};
     static constexpr int PageRows=100;
     TablePager* pager_{};QLabel* pageTotal_{};
+    QLabel* auditPay_{};
+    QString ownScript_,ownGenesis_;
+    bool mine_{};
+    quint64 scopeGeneration_{};
+    // One bounded window of the existing network order. Never scan the ledger on each refresh.
+    static constexpr int OwnWindow=4*PageRows;
+    int pageSpan()const{return mine_?OwnWindow:PageRows;}
+    bool myLease(const QJsonObject& page,const QJsonObject& lease)const{
+        return !ownScript_.isEmpty()&&page.value("genesis")==ownGenesis_&&lease.value("miner_script")==ownScript_;
+    }
+    void resetScope(){
+        ++scopeGeneration_;++prefetchGeneration_;prefetch_.clear();
+        clearInspection();detailCache_.clear();exactTicketCache_.clear();
+        offset_=0;renderedOffset_=-1;returnOffset_=-1;
+        snapshot_={};selectionDismissed_=false;
+        if(atlas_)atlas_->setSelected({});
+        if(search_->text().isEmpty())searchChanged();else search_->clear();
+        refresh();
+    }
+    void readWindow(int first,int offset,quint64 generation,QJsonObject collected,Result done){
+        if(!mine_){pageReader_(offset,std::move(done));return;}
+        const QPointer<NetworkWorkView> guard(this);
+        pageReader_(offset,[guard,first,offset,generation,collected=std::move(collected),done=std::move(done)]
+                    (QJsonObject state,QString error)mutable{
+            if(!guard)return;
+            if(generation!=guard->scopeGeneration_||guard->offset_!=first){done({},{});return;}
+            if(!error.isEmpty()){done({},error);return;}
+            const auto total=state.value("active_lease_count").toInteger(-1);
+            const auto leases=state.value("leases").toArray();
+            if(state.value("genesis")!=guard->ownGenesis_||state.value("bestblockhash").toString().isEmpty()||
+               total<0||total>2147483647||leases.size()!=std::clamp<qint64>(total-offset,0,PageRows)||
+               (state.contains("lease_offset")&&state.value("lease_offset").toInteger(-1)!=offset)){
+                done({},"My tickets · incomplete page");return;
+            }
+            if(offset==first){
+                collected=state;
+                for(const auto* key:{"leases","reports","audits"})collected.insert(key,QJsonArray{});
+            }else for(const auto* key:{"genesis","height","bestblockhash","active_lease_count","work_order"}){
+                if(state.value(key)!=collected.value(key)){done({},"Work changed · retry");return;}
+            }
+            auto mine=collected.value("leases").toArray();
+            QSet<QString> seen;
+            for(const auto& item:mine)seen.insert(item.toObject().value("request").toString());
+            auto reports=collected.value("reports").toArray(),audits=collected.value("audits").toArray();
+            for(const auto& item:leases){
+                const auto lease=item.toObject();
+                if(!guard->myLease(state,lease))continue;
+                const auto request=lease.value("request").toString();
+                if(request.isEmpty()||seen.contains(request)){done({},"Work changed · retry");return;}
+                seen.insert(request);mine.append(lease);
+                for(const auto& row:state.value("reports").toArray())
+                    if(workRowForLease(row.toObject(),lease))reports.append(row);
+                for(const auto& row:state.value("audits").toArray())
+                    if(workRowForLease(row.toObject(),lease))audits.append(row);
+            }
+            collected.insert("leases",mine);collected.insert("reports",reports);collected.insert("audits",audits);
+            if(qint64(offset)+PageRows<total&&offset-first+PageRows<OwnWindow){
+                guard->readWindow(first,offset+PageRows,generation,std::move(collected),std::move(done));return;
+            }
+            done(std::move(collected),{});
+        });
+    }
     int returnOffset_{-1};QString returnId_; // Page shown before a point of the map led to another one.
     bool rowLayoutPending_{};
     void compactRows(){
@@ -91,7 +164,7 @@ private:
         if(!snapshot_.value("reports").isArray()||!snapshot_.value("audits").isArray())return {};
         for(const auto& item:snapshot_.value("leases").toArray())if(item.toObject().value("request").toString()==id){
             auto value=snapshot_;value.insert("leases",QJsonArray{item});bool report=false,audit=false;
-            for(const auto* key:{"reports","audits"}){QJsonArray rows;for(const auto& row:snapshot_.value(key).toArray())if(workRowForRequest(row.toObject(),QJsonValue(id)))rows.append(row);if(QString::fromLatin1(key)=="reports")report=!rows.isEmpty();else audit=!rows.isEmpty();value.insert(key,rows);}
+            for(const auto* key:{"reports","audits"}){QJsonArray rows;for(const auto& row:snapshot_.value(key).toArray())if(workRowForLease(row.toObject(),item.toObject()))rows.append(row);if(QString::fromLatin1(key)=="reports")report=!rows.isEmpty();else audit=!rows.isEmpty();value.insert(key,rows);}
             // Empty page arrays can mean omitted details, not absent reports.
             if(item.toObject().contains("report_root")&&(!report||!audit))return {};
             return value;
@@ -205,7 +278,7 @@ private:
     // A page chosen by the user replaces any pending move to a selected ticket.
     void openPage(int page){
         returnOffset_=-1;revealRequested_=false;seekRequest_.clear();
-        showPage(page*PageRows);
+        showPage(page*pageSpan());
     }
     void followTicket(int offset){
         if(offset!=offset_&&returnOffset_<0){returnOffset_=offset_;returnId_=selectedId_;}
@@ -216,8 +289,9 @@ private:
     }
     void presentPages(){
         const bool exactLookup=numberReader_&&!exactWorkTicketNumber(search_->text().trimmed()).isEmpty();
-        const int pages=int(std::clamp<qint64>((totalTickets()+PageRows-1)/PageRows,1,10000000));
-        pager_->setPages(offset_/PageRows,pages,!exactLookup&&!snapshot_.isEmpty());
+        const int span=pageSpan();
+        const int pages=int(std::clamp<qint64>((totalTickets()+span-1)/span,1,2147483647/span));
+        pager_->setPages(offset_/span,pages,!exactLookup&&!snapshot_.isEmpty());
         pageTotal_->setText(snapshot_.isEmpty()?QString{}:pages==1?QStringLiteral("1 page"):QString("%L1 pages").arg(pages));
     }
     void searchChanged(bool bypassExactCache=false){
@@ -260,9 +334,10 @@ private:
         for(const auto& entry:visibleLeases)leases.append(entry.toObject());
         int renderedRows=0;const int filter=filter_->currentIndex();QJsonArray railStages;
         for(const auto& lease:leases){const auto ticketNumber=lease.value("ticket_number").toString();
+            if(mine_&&!myLease(display,lease))continue;
             if(!number.isEmpty()&&ticketNumber!=number)continue;
             const auto summaryStage=exactSummary?lease.value("stage").toString():QString{};
-            QJsonObject auditState;for(const auto& check:display.value("audits").toArray())if(workRowForRequest(check.toObject(),lease.value("request"))){auditState=check.toObject();break;}const bool submitted=exactSummary?summaryStage!="assigned":lease.contains("report_root");
+            QJsonObject auditState;for(const auto& check:display.value("audits").toArray())if(workRowForLease(check.toObject(),lease)){auditState=check.toObject();break;}const bool submitted=exactSummary?summaryStage!="assigned":lease.contains("report_root");
             const bool audited=exactSummary?summaryStage=="audits_passed":
                 lease.value("audited").toBool()||auditState.value("audited").toBool();
             // The rail shows each ticket of this page in the very stage its Stage cell shows.
@@ -278,7 +353,7 @@ private:
                !lease.value("start").toString().contains(query)&&!lease.value("end").toString().contains(query)&&
                !lease.value("miner_script").toString().contains(query,Qt::CaseInsensitive))continue;
             const int row=renderedRows++;if(row>=table_->rowCount())table_->insertRow(row);const auto label=lease.value("ticket_number").toString();
-            QJsonObject reportRow;for(const auto& report:display.value("reports").toArray())if(workRowForRequest(report.toObject(),lease.value("request"))){reportRow=report.toObject();break;}
+            QJsonObject reportRow;for(const auto& report:display.value("reports").toArray())if(workRowForLease(report.toObject(),lease)){reportRow=report.toObject();break;}
             requestBlockTime(ticketIssuedBoundRecord(lease,reportRow));
             const auto issuedCell=ticketIssuedPresentation(lease,reportRow,QTimeZone::systemTimeZone(),blockTimes_);
             const auto& issued=issuedCell.text;
@@ -306,9 +381,13 @@ private:
         table_->setUpdatesEnabled(true);
         searchProgress_->setActive(exactLookup&&!exactReady&&renderedRows==0);
         presentPages();
+        auditPay_->setVisible(snapshot_.value("genesis")=="61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c");
         if(exactSummary)summary_->setText(QString("Loading details for Ticket %1…").arg(number));
         else if(exactLookup&&!exactReady)summary_->setText(QString("Looking up Ticket %1…").arg(number));
         else if(exactReady&&!exactError_.isEmpty())summary_->setText(exactError_);
+        else if(mine_&&exactReady&&!renderedRows)summary_->setText("No matching own ticket");
+        else if(mine_)summary_->setText(QString("%1 mine · rows %2–%3").arg(renderedRows)
+            .arg(totalTickets()?offset_+1:0).arg(std::min<qint64>(qint64(offset_)+OwnWindow,totalTickets())));
         else if(exactReady&&leases.isEmpty())summary_->setText(QString("Ticket %1 has no assignment on this branch").arg(number));
         else summary_->setText(QString("%1 shown · %2 network tickets").arg(table_->rowCount()).arg(totalTickets()));
     }
@@ -423,7 +502,7 @@ private:
                     // Report status (Alex, 10 Dec 2026): the only time shown is E, the ticket's hour.
                     if(const auto deadline=lease.contains("report_root")?ticketHour(lease):0;lease.contains("report_root")){
                         bool audited=lease.value("audited").toBool();
-                        for(const auto& check:value.value("audits").toArray())if(workRowForRequest(check.toObject(),lease.value("request"))&&check.toObject().value("audited").toBool())audited=true;
+                        for(const auto& check:value.value("audits").toArray())if(workRowForLease(check.toObject(),lease)&&check.toObject().value("audited").toBool())audited=true;
                         field("Report status",lease.contains("settlement_height")?QStringLiteral("Settled")
                             :audited?QStringLiteral("Waiting for block · both audits passed, the next Gold block settles it")
                             :lease.value("ticket_closed").toBool()?QStringLiteral("Closed · its miner never filed the final receipt; its block stays in the chain")
@@ -468,12 +547,25 @@ private:
             consume(value,error);
         });
     }
-    void refresh(bool retryExact=false){if(busy_)return;busy_=true;auditRefreshPending_=false;lastPageRequest_.start();const int page=offset_;const QPointer<NetworkWorkView> guard(this);pageReader_(page,[guard,page,retryExact](QJsonObject state,QString error){
-        if(!guard)return;guard->busy_=false;if(page!=guard->offset_){guard->refresh();return;}if(!error.isEmpty()){guard->exactTicketCache_.clear();guard->presentStatus(error,true);return;}
+    void refresh(bool retryExact=false){
+        if(busy_)return;
+        if(mine_&&ownScript_.isEmpty()){summary_->setText("Mining identity unavailable");return;}
+        busy_=true;auditRefreshPending_=false;lastPageRequest_.start();
+        const int page=offset_;const auto generation=scopeGeneration_;
+        const QPointer<NetworkWorkView> guard(this);
+        readWindow(page,page,generation,{},[guard,page,generation,retryExact](QJsonObject state,QString error){
+        if(!guard)return;guard->busy_=false;
+        if(page!=guard->offset_||generation!=guard->scopeGeneration_){guard->refresh();return;}
+        if(!error.isEmpty()){
+            guard->exactTicketCache_.clear();guard->presentStatus(error,true);
+            if(guard->mine_)guard->summary_->setText(guard->snapshot_.isEmpty()?"Retry My tickets":"Last view · retry");
+            return;
+        }
         const auto total=state.value("active_lease_count").toInteger(-1);
         if(page>0&&total>=0&&page>=total){
             // Work expired while this page was open: the last remaining page replaces it.
-            guard->offset_=total>0?int((total-1)/PageRows)*PageRows:0;guard->refresh();return;
+            const int span=guard->pageSpan();
+            guard->offset_=total>0?int((total-1)/span)*span:0;guard->refresh();return;
         }
         const auto& previous=guard->snapshot_;
         const bool turned=guard->renderedOffset_!=page;
@@ -523,6 +615,12 @@ public:
         observedAuditRows_=rows;
         auditRefreshPending_=true;
     }
+    void setMiningIdentity(const QString& genesis,const QString& address){
+        const auto script=pgn::social::segwitV0Script(address);
+        if(ownGenesis_==genesis&&ownScript_==script)return;
+        ownGenesis_=genesis;ownScript_=script;
+        if(mine_)resetScope();
+    }
     void setTicketNumberReader(TicketNumberReader reader){numberReader_=std::move(reader);}
     void setBlockTimeReader(BlockTimeReader reader){blockTimeReader_=std::move(reader);blockTimes_.clear();blockTimesPending_.clear();}
     void setTicketCacheAnchorValidator(std::function<bool(const QJsonObject&)> validator){
@@ -544,11 +642,15 @@ public:
 #endif
     }
     NetworkWorkView(PageReader pageReader,DetailReader details,QWidget* parent=nullptr,TicketAtlasView::Reader atlas={}):QWidget(parent),pageReader_(std::move(pageReader)),detailReader_(std::move(details)){
-        setObjectName("pgn-network-work-explorer");auto* box=new QVBoxLayout(this);box->setContentsMargins(18,14,18,14);coverage_=new QLabel("Scientific coverage unavailable");coverage_->setObjectName("pgn-scientific-coverage");coverage_->setAccessibleName("Scientific coverage");coverage_->setStyleSheet("QLabel#pgn-scientific-coverage{font:13px 'Segoe UI';color:#d8f3ee;background:#0b252c;border:1px solid #27525b;border-left:3px solid #63dfb3;border-radius:6px;padding:8px 10px;}");coverage_->setWordWrap(true);box->addWidget(coverage_);auto* top=new QHBoxLayout;search_=new QLineEdit;search_->setObjectName("pgn-work-ticket-search");search_->setPlaceholderText("Find a ticket number or filter this page");search_->setClearButtonEnabled(true);filter_=new QComboBox;filter_->setObjectName("pgn-network-ticket-filter");filter_->addItems({"All work","Assigned","Report submitted","Audits passed"});auto* refreshButton=new QPushButton("Refresh work");top->addWidget(search_,1);top->addWidget(filter_);top->addWidget(refreshButton);status_=new QLabel("Connecting to verified network work…");summary_=new QLabel;summary_->setWordWrap(true);status_->hide();status_->setStyleSheet("color:#edc17c;font:12px 'Segoe UI';");summary_->setStyleSheet("font:12px 'Segoe UI';");summary_->setWordWrap(false);
+        setObjectName("pgn-network-work-explorer");auto* box=new QVBoxLayout(this);box->setContentsMargins(18,14,18,14);coverage_=new QLabel("Scientific coverage unavailable");coverage_->setObjectName("pgn-scientific-coverage");coverage_->setAccessibleName("Scientific coverage");coverage_->setStyleSheet("QLabel#pgn-scientific-coverage{font:13px 'Segoe UI';color:#d8f3ee;background:#0b252c;border:1px solid #27525b;border-left:3px solid #63dfb3;border-radius:6px;padding:8px 10px;}");coverage_->setWordWrap(true);box->addWidget(coverage_);auto* top=new QHBoxLayout;search_=new QLineEdit;search_->setObjectName("pgn-work-ticket-search");search_->setPlaceholderText("Find a ticket number or filter this page");search_->setClearButtonEnabled(true);filter_=new QComboBox;filter_->setObjectName("pgn-network-ticket-filter");filter_->addItems({"All work","Assigned","Report submitted","Audits passed","My tickets"});auto* refreshButton=new QPushButton("Refresh work");top->addWidget(search_,1);top->addWidget(filter_);top->addWidget(refreshButton);status_=new QLabel("Connecting to verified network work…");summary_=new QLabel;summary_->setWordWrap(true);status_->hide();status_->setStyleSheet("color:#edc17c;font:12px 'Segoe UI';");summary_->setStyleSheet("font:12px 'Segoe UI';");summary_->setWordWrap(false);
         workspace_=new QSplitter(Qt::Vertical);workspace_->setObjectName("pgn-network-map-split");workspace_->setChildrenCollapsible(false);workspace_->setHandleWidth(6);
         if(atlas){atlas_=new TicketAtlasView(std::move(atlas));atlas_->inspect=[this](const QString& id,const QString& number){revealRequested_=true;inspect(id,number);};atlas_->dismiss=[this]{dismissSelection();};atlas_->onViewportChanged=[this]{if(onAtlasProjectionChanged)onAtlasProjectionChanged();};workspace_->addWidget(atlas_);}
         content_=new QSplitter(Qt::Horizontal);content_->setObjectName("pgn-network-evidence-split");content_->setChildrenCollapsible(false);content_->setHandleWidth(6);workspace_->addWidget(content_);box->addWidget(workspace_,1);
         table_=new QTableWidget(0,7);table_->setObjectName("pgn-network-ticket-table");searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->setObjectName("pgn-work-search-progress");table_->setHorizontalHeaderLabels({"Ticket","Owned interval","Audit 1","Audit 2","Stage","Issued","Expires"});table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);table_->verticalHeader()->setMinimumSectionSize(22);table_->verticalHeader()->hide();table_->setWordWrap(false);table_->setItemDelegateForColumn(2,new AuditSlotDelegate(table_));table_->setItemDelegateForColumn(3,new AuditSlotDelegate(table_));table_->installEventFilter(this);table_->viewport()->installEventFilter(this);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);table_->setStyleSheet("QTableWidget#pgn-network-ticket-table{font:12px 'Segoe UI';selection-background-color:#245f68;selection-color:#ffffff;} QTableWidget#pgn-network-ticket-table::item{padding:0px 3px;} QTableWidget#pgn-network-ticket-table::item:selected,QTableWidget#pgn-network-ticket-table::item:selected:!active{background-color:#245f68;color:#ffffff;border-top:1px solid #5be3cc;border-bottom:1px solid #5be3cc;}");table_->setEditTriggers(QAbstractItemView::NoEditTriggers);table_->setMinimumSize(300,216);auto* tablePanel=new QWidget;tablePanel->setObjectName("pgn-network-table-panel");auto* tableBox=new QVBoxLayout(tablePanel);tableBox->setContentsMargins(0,0,0,0);tableBox->setSpacing(4);statusSlot_=new QStackedWidget;statusSlot_->setObjectName("pgn-network-status-slot");statusSlot_->setFixedSize(190,30);status_->setObjectName("pgn-network-work-status");status_->setWordWrap(false);statusSlot_->addWidget(summary_);statusSlot_->addWidget(status_);top->addWidget(statusSlot_);tableBox->addLayout(top);auto* legend=new QLabel(ticketStageLegendText());legend->setObjectName("pgn-network-state-legend");legend->setTextFormat(Qt::RichText);legend->setWordWrap(false);legend->setStyleSheet("font:11px 'Segoe UI';color:#a9c6ca;");legend->setMaximumHeight(17);tableBox->addWidget(legend);tableBox->addWidget(table_,1);content_->addWidget(tablePanel);
+        auditPay_=new QLabel("Audit pay · Weekly cutoff Monday 00:00 UTC. Eligible shares are paid in later blocks.");
+        auditPay_->setObjectName("pgn-weekly-audit-pay");
+        auditPay_->setToolTip("12.5 tPGN per Gold goes into the shared audit pool. An audit pass alone does not confirm payment.");
+        auditPay_->setWordWrap(true);auditPay_->hide();tableBox->insertWidget(2,auditPay_);
         details_=new QTreeWidget;details_->setObjectName("pgn-network-ticket-evidence");details_->setHeaderLabels({"Evidence","Value"});details_->setColumnWidth(0,175);details_->setWordWrap(true);details_->setMinimumSize(280,140);details_->setStyleSheet("QTreeWidget{font:12px 'Segoe UI';} QTreeWidget::item{padding:3px 1px;}");content_->addWidget(details_);content_->setStretchFactor(0,2);content_->setStretchFactor(1,1);content_->setSizes({850,420});if(atlas_){workspace_->setStretchFactor(0,0);workspace_->setStretchFactor(1,1);workspace_->setSizes({200,650});}
         auto* footer=new QGridLayout;footer->setContentsMargins(0,0,0,0);footer->setHorizontalSpacing(10);footer->setColumnStretch(0,1);footer->setColumnStretch(2,1);
         pageTotal_=new QLabel;pageTotal_->setObjectName("pgn-work-page-total");pageTotal_->setStyleSheet("color:#7fa9ad;font:12px 'Segoe UI';");footer->addWidget(pageTotal_,0,0);
@@ -574,6 +676,8 @@ public:
             if(column<0)render();
         });
         connect(search_,&QLineEdit::textChanged,this,[this]{searchChanged();});connect(filter_,&QComboBox::currentIndexChanged,this,[this]{
+            const bool mine=filter_->currentIndex()==4;
+            if(mine!=mine_){mine_=mine;resetScope();return;}
             render();
             if(activeExactNumber_.isEmpty())return;
             if(!table_->rowCount())clearInspection();

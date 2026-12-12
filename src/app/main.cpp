@@ -1217,10 +1217,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   markStartup(4,"Opening the wallet connection and device controls");
   // The leaderboard is built later; it learns the mining address through this hook.
   auto ownMiningAddress=std::make_shared<std::function<void(QString)>>();
-  const auto attachAuditIdentity=[canvas,toolsButton,installedGenesis,portableProfile,ownMiningAddress](const QJsonObject& identityData){
+  const auto attachAuditIdentity=[canvas,toolsButton,installedGenesis,portableProfile,ownMiningAddress,
+                                  workView=QPointer<pgn::ui::NetworkWorkView>(networkWork)](const QJsonObject& identityData){
   const auto address=identityData.value("address").toString(),genesis=identityData.value("genesis").toString();
    if(address.isEmpty()||genesis.isEmpty()||genesis!=installedGenesis)return;
   toolsButton->setProperty("pgn_public_mining_genesis",genesis);pgn::ui::presentPublicAuditIdentity(toolsButton,address);
+   if(workView)workView->setMiningIdentity(genesis,toolsButton->property("pgn_public_audit_address").toString());
    if(*ownMiningAddress)(*ownMiningAddress)(toolsButton->property("pgn_public_audit_address").toString());
   canvas->setProperty("pgn_cpu_audit_network_status","CPU qualification belongs to the normal ticket cycle; standalone audit allocation is disabled");
    if(portableProfile&&!toolsButton->property("pgn_public_audit_address").toString().isEmpty())portableProfile->prepareExisting();

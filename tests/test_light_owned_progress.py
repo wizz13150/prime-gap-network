@@ -51,7 +51,8 @@ def work(**changes):
 
 def audit_step(n, state="computed"):
     return dict(state=state, positions="500", audit_ref=dict(request="1" * 64, slot=n % 2, attempt=0,
-                                                              audit_id=f"{n:02x}" * 32))
+                                                              audit_id=f"{n:02x}" * 32, ticket=NATIVE,
+                                                              subject="1" * 64, seed="5a" * 32))
 
 
 class Case(unittest.TestCase):
@@ -317,7 +318,8 @@ class LiveAudit(Case):
                      threshold_policy={"sha256": "c" * 64}) for i in range(5)]
 
     def assignment(self):
-        return dict(request_id=REQUEST, ticket_id=NATIVE, slot=1, attempt=0, range="7")
+        return dict(request_id=REQUEST, ticket_id=NATIVE, slot=1, attempt=0, range="7",
+                    audit_seed="f0" * 32, audit_subject=REQUEST, audit_beacon="ab" * 32)
 
     def test_a_finished_audit_is_announced_and_kept_for_the_cycle(self):
         with self.progress.monitor_audit(self.assignment(), self.jobs()):
@@ -346,17 +348,116 @@ class LiveAudit(Case):
             self.assertEqual(self.progress.audit_steps[slot]["audit_ref"]["slot"], slot)  # in the box of its slot
         self.assertEqual(len(self.progress.audit_steps), 2)
 
-    def test_audit_2_alone_leaves_audit_1_pending_and_survives_a_restart(self):
+    def test_audit_2_alone_leaves_audit_1_unknown_and_survives_a_restart(self):
         with self.progress.monitor_audit(self.assignment(), self.jobs()):  # slot 1
             pass
-        self.assertEqual([s["state"] for s in self.progress.audit_steps], ["pending", "computed"])
-        self.assertEqual([a["state"] for a in self.progress.audit_service()["cycle"]["audits"]], ["pending", "computed"])
+        self.assertEqual([s["state"] for s in self.progress.audit_steps], ["unavailable", "computed"])
+        self.assertEqual([a["state"] for a in self.progress.audit_service()["cycle"]["audits"]], ["unavailable", "computed"])
         frame = dict(ticket_id="cd" * 32, request_id=REQUEST, start=str(START), end=str(START + WIDTH))
         self.progress.retain_audit_rails(work(), frame)
         restarted = self.fresh()
         restarted.retain_audit_rails(work(), frame)
-        self.assertEqual([s["state"] for s in restarted.audit_steps], ["pending", "computed"])
+        self.assertEqual([s["state"] for s in restarted.audit_steps], ["unavailable", "computed"])
         self.assertEqual(restarted.audit_steps[1]["audit_ref"]["slot"], 1)
+
+    def pair(self, **changes):
+        first = self.jobs()
+        first[0]["ticket_id"] = "df" * 32
+        with self.progress.monitor_audit(dict(self.assignment(), slot=0), first):
+            pass
+        with self.progress.monitor_audit(dict(self.assignment(), **changes), self.jobs()):
+            pass
+        stages = self.lines[-1][1]["audit_service"]["cycle"]["audits"]
+        self.assertEqual(stages[1]["audit_ref"]["slot"], 1)
+        return stages
+
+    def test_no_pair_across_requests(self):
+        self.assertNotIn("audit_ref", self.pair(request_id="ea" * 32)[0])
+
+    def test_no_pair_across_draws_of_the_same_request(self):
+        for field in ("attempt", "ticket_id", "audit_seed", "audit_beacon", "audit_subject"):
+            with self.subTest(field=field):
+                stages = self.pair(**{field: 1 if field == "attempt" else "ef" * 32})
+                self.assertNotIn("audit_ref", stages[0])
+                self.assertEqual(stages[0]["state"], "unavailable")
+
+    def test_the_cache_cannot_replace_the_latest_draw(self):
+        self.pair()
+        self.progress.announce("computing", work())
+        restarted = self.fresh()
+        with restarted.monitor_audit(dict(self.assignment(), audit_seed="ed" * 32), self.jobs()):
+            pass
+        live_cycle = restarted.cycle_id
+        restarted.announce("computing", work())
+        self.assertEqual(restarted.cycle_id, live_cycle)
+        self.assertNotIn("audit_ref", restarted.audit_steps[0])
+        self.assertEqual(restarted.audit_steps[1]["audit_ref"]["seed"], "ed" * 32)
+
+    def test_unscoped_legacy_rails_never_make_a_pair(self):
+        self.pair()
+        self.progress.announce("computing", work())
+        saved = json.loads(self.rails().read_text(encoding="ascii"))
+        for step in saved["audits"]:
+            for key in ("ticket", "subject", "beacon", "seed"):
+                step["audit_ref"].pop(key, None)
+        self.rails().write_text(json.dumps(saved), encoding="ascii")
+        restarted = self.fresh()
+        restarted.announce("computing", work())
+        self.assertEqual(sum("audit_ref" in s for s in restarted.audit_steps), 1)
+
+    def test_a_fresh_step_wins_over_beta100_rails(self):
+        self.pair()
+        self.progress.announce("computing", work())
+        saved = json.loads(self.rails().read_text(encoding="ascii"))
+        for step in saved["audits"]:
+            for key in ("ticket", "subject", "beacon", "seed"):
+                step["audit_ref"].pop(key, None)
+        self.rails().write_text(json.dumps(saved), encoding="ascii")
+        restarted = self.fresh()
+        with restarted.monitor_audit(self.assignment(), self.jobs()):
+            pass
+        restarted.announce("computing", work())
+        self.assertNotIn("audit_ref", restarted.audit_steps[0])
+        self.assertEqual(restarted.audit_steps[1]["audit_ref"].get("beacon"), "ab" * 32)
+
+    def test_real_handoff_keeps_subject_and_signed_answers(self):
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from compact_audit_worker import CompactAuditHandoff, OpenAuditJob, answer_open_audit
+        from open_gold_audits import OpenGoldAuditOpening
+        import test_relay_open_audits as fake
+        report = replace(fake.report(), chain="61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c")
+        opening = OpenGoldAuditOpening(report, fake.BEACON, fake.CHALLENGER, "11" * 32, "-", "-",
+                                       "4b" + "00" * 160, place=("ee" * 32, 0, ("ff" * 32,)))
+        self.assertNotEqual(opening.subject, report.request)
+        source = dict(ticket=NATIVE, start=str(fake.START), end=str(fake.END),
+                      target_numerator="6", target_denominator="1")
+        sign = lambda message: fake.sign(fake.AUDITOR, message)
+        expected = answer_open_audit(opening.audit, source, fake.AUDITOR, fake.run_jobs, sign)
+        cycle = SimpleNamespace(script=fake.AUDITOR, client=None, _report_state_lock=threading.Lock(),
+                                sign=sign, note_completed_computation=lambda: None, _ready_head=lambda: fake.HEAD)
+        handoff = CompactAuditHandoff(cycle, fake.run_jobs, fake.verify, lambda *_: None,
+                                      observe=self.progress.monitor_audit)
+        sent = []
+        handoff._open_audit_exchange = lambda head, action, body: sent.append((head, action, body))
+        handoff._compute_open(OpenAuditJob(opening, source))
+        answers = [{k: row[k] for k in ("slot", "counts", "signature")} for row in expected]
+        self.assertEqual(sent, [(fake.HEAD, "answer", dict(request=opening.subject, answers=answers))])
+        self.assertNotIn("display_audit_subject", source)
+        steps = self.lines[-1][1]["audit_service"]["cycle"]["audits"]
+        self.assertEqual([s["audit_ref"].get("subject") for s in steps], [opening.subject] * 2)
+        self.assertEqual([s["audit_ref"]["seed"] for s in steps], [opening.seed] * 2)
+        self.assertEqual([s["audit_ref"]["beacon"] for s in steps], [opening.beacon] * 2)
+
+    def test_same_draw_retains_both_slots(self):
+        stages = self.pair()
+        self.assertEqual([s["audit_ref"]["slot"] for s in stages], [0, 1])
+        self.assertEqual([s["state"] for s in stages], ["computed", "computed"])
+        self.assertEqual(stages[1]["audit_ref"]["beacon"], "ab" * 32)
+        self.progress.announce("computing", work())
+        restarted = self.fresh()
+        restarted.announce("computing", work())
+        self.assertEqual(restarted.audit_steps, stages)
 
     def test_malformed_audits_are_refused_before_any_thread(self):
         for jobs, assignment in ((self.jobs()[:3], self.assignment()), (self.jobs(), dict(self.assignment(), slot=2)),

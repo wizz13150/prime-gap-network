@@ -76,16 +76,28 @@ def _audit_id(step):
 
 
 def _by_slot(steps):
-    """At most one step per slot (0, 1), the first given wins; an earlier slot never run shows as pending."""
+    """Only combine the two physical slots when they identify the same draw.
+
+    In particular a restart can leave an older draw for this request on disk.
+    A lone sample cannot tell whether the other slot has been assigned.
+    """
     placed = [None, None]
+    group = None
     for step in steps:
         ref = step.get("audit_ref") if isinstance(step, dict) else None
         slot = ref.get("slot") if isinstance(ref, dict) else None
-        if type(slot) is int and 0 <= slot < 2 and placed[slot] is None:
-            placed[slot] = step
+        if type(slot) is not int or not 0 <= slot < 2 or placed[slot] is not None:
+            continue
+        key = tuple(ref.get(k) for k in ("request", "attempt", "ticket", "subject", "beacon", "seed"))
+        if group is None:
+            group = key
+        elif group != key or not ref.get("seed") or not ref.get("ticket"):
+            continue
+        placed[slot] = step
     while placed and placed[-1] is None:
         placed.pop()
-    return [step if step is not None else {"state": "pending"} for step in placed]
+    return [step if step is not None else {"state": "unavailable"} for step in placed]
+
 
 class OwnedTicketProgress:
     def __init__(self, state, read_object, emit):
@@ -119,6 +131,7 @@ class OwnedTicketProgress:
         return {"state": "computed", "positions": str(positions), "audit_ref": {
             "request": hash_text(ref.get("request")), "slot": slot, "attempt": attempt,
             "audit_id": hash_text(ref.get("audit_id")),
+            **{key: hash_text(ref[key]) for key in ("ticket", "subject", "beacon", "seed") if key in ref},
         }}
 
     def retain_audit_rails(self, work, frame):
@@ -145,10 +158,12 @@ class OwnedTicketProgress:
                 cycle_id = hash_text(packet.get("cycle_id"))
                 if all(verified) and len({step["audit_ref"]["audit_id"] for step in verified}) == len(verified):
                     saved = packet
-                    self.cycle_id = cycle_id
-                    seen = {step["audit_ref"]["audit_id"] for step in verified}
-                    self.audit_steps = _by_slot(verified + [step for step in self.audit_steps
-                                                            if _audit_id(step) not in seen])
+                    if not self.audit_steps:
+                        self.cycle_id = cycle_id
+                    # Current observations supersede the display cache, even on the same search.
+                    seen = {_audit_id(step) for step in self.audit_steps}
+                    self.audit_steps = _by_slot(self.audit_steps + [step for step in verified
+                                                                   if _audit_id(step) not in seen])
         except (OSError, ValueError, TypeError, RecursionError):
             pass
         completed = [value for step in self.audit_steps if (value := self.completed_audit_step(step)) is not None]
@@ -178,7 +193,7 @@ class OwnedTicketProgress:
             if index < len(self.audit_steps):
                 regular.append(self.audit_steps[index])
             else:
-                regular.append({"state": "pending" if active >= 0 else "unavailable"})
+                regular.append({"state": "unavailable"})
         # Every audit of this chain is audit 1 or 2 of the ticket it checks (its slot): no catch-up segment.
         extra = []
         return {"mode": "two_regular_one_catchup", "cycle": {
@@ -365,8 +380,12 @@ class OwnedTicketProgress:
         # 12 Dec 2026 (Robert): an audit is shown as audit 1 or 2 of the ticket it checks (its slot), not by its
         # rank since this miner's last ticket: the third audit in a row was called "extra" / "catch-up".
         display_slot = slot
-        step = dict(state="computing", positions=str(sum(widths)),
-                    audit_ref=dict(request=request, slot=slot, attempt=attempt, audit_id=audit_id))
+        ref = dict(request=request, slot=slot, attempt=attempt, audit_id=audit_id, ticket=ticket,
+                   subject=hash_text(assignment.get("audit_subject", request)))
+        for key in ("seed", "beacon"):
+            if "audit_" + key in assignment:
+                ref[key] = hash_text(assignment["audit_" + key])
+        step = dict(state="computing", positions=str(sum(widths)), audit_ref=ref)
         self.audit_steps = _by_slot([step, *self.audit_steps])
         scope = dict(work_role="audit", request_id=request, ticket_id=audit_id, audited_ticket_id=ticket,
                      ticket_number=_display_ticket_number(assignment.get("range")), audit_slot=slot,

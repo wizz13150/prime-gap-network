@@ -110,7 +110,9 @@ def calculate_audit_slot(audit, work, slot, actor, salts, run_jobs, sign, *, obs
     if expires_at is not None:
         assignment["expires_at"] = expires_at
     _,jobs = prepare_native_audit(assignment, centiles=audit.centiles)
-    with observe(assignment,jobs) if observe else nullcontext():
+    # Display context only. Keep the native jobs, sampled partitions and signatures byte-identical.
+    with observe(dict(assignment, audit_beacon=audit.seed_block,
+                      audit_subject=work.get("display_audit_subject", audit.report.request)), jobs) if observe else nullcontext():
         counts = native_audit_counts(jobs,run_jobs(jobs),centiles=audit.centiles)
     return counts, sign(audit.answer_challenge(slot,actor,tuple(map(str,counts)),salts))
 
@@ -1074,7 +1076,8 @@ class CompactAuditHandoff:
         self.status("Gold audit opened at its beacon" if place is None else "Ticket audit opened at its beacon")
 
     def _compute_open(self, job, *, submit=None):
-        answers = self.answer_open_audit(job.opening.audit, job.work)
+        # A non-Gold ticket and a Gold claim can have the same request and different audit subjects.
+        answers = self.answer_open_audit(job.opening.audit, dict(job.work, display_audit_subject=job.opening.subject))
         self.cycle.note_completed_computation()
         body = dict(request=job.opening.subject,
                     answers=[dict(slot=a["slot"], counts=[int(c) for c in a["counts"]], signature=a["signature"])

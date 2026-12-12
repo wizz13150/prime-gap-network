@@ -354,6 +354,88 @@ void refreshes()
     need(many.at(9876) && many.number(9875) && many.number(9877) && many.number(10000), "any page is one entry away");
 }
 
+template<typename View>
+void identity(View& view,const QString& genesis,const QString& address)
+{
+    // Keep this test buildable against the previous UI for the negative control.
+    if constexpr(requires { view.setMiningIdentity(genesis,address); })view.setMiningIdentity(genesis,address);
+}
+
+void ownHistory()
+{
+    const QString genesis="61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c";
+    const QString address="tpgn1qpppppppppppppppppppppppppppppppp7vnf67";
+    const QString owner="00140842108421084210842108421084210842108421";
+    const QString other="0014"+QString(40,'c');
+    Ledger ledger{501};
+    QList<int> calls;
+    bool fork=false;
+    auto read=[&](int offset,NetworkWorkView::Result done){
+        calls.append(offset);
+        ledger.page(offset,[&](QJsonObject state,QString error){
+            state.insert("genesis",genesis);
+            if(fork&&offset==200)state.insert("bestblockhash",QString(64,'f'));
+            auto leases=state.value("leases").toArray(),reports=state.value("reports").toArray();
+            auto audits=state.value("audits").toArray();
+            for(int i=0;i<leases.size();++i){
+                auto lease=leases.at(i).toObject();
+                auto report=reports.at(i).toObject();
+                auto audit=audits.at(i).toObject();
+                const int rank=offset+i;
+                const auto actor=(rank==109||rank==238||rank==482)?owner:other;
+                lease.insert("miner_script",actor);
+                report.insert("miner_script",actor);
+                audit.insert("certified_owner",actor);
+                if(rank==109||rank==238){
+                    // Same request and number, another miner's report and audit appear first.
+                    auto rival=report;
+                    rival.insert("miner_script",other);
+                    rival.insert("block",QString(64,'e'));
+                    reports[0]=rival;
+                    auto wrong=audit;
+                    wrong.insert("certified_owner",other);
+                    wrong.insert("audited",false);
+                    audits[0]=wrong;
+                }
+                leases[i]=lease;reports[i]=report;audits[i]=audit;
+            }
+            state.insert("leases",leases);state.insert("reports",reports);state.insert("audits",audits);
+            done(state,error);
+        });
+    };
+    NetworkWorkView view(read,[](const QString&,auto done){done({},"No other evidence");});
+    view.setAttribute(Qt::WA_DontShowOnScreen);
+    view.resize(1366,760);view.show();Screen::settle();
+    identity(view,genesis,address);
+    auto* filter=view.findChild<QComboBox*>("pgn-network-ticket-filter");
+    auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");
+    auto* hint=view.findChild<QLabel*>("pgn-weekly-audit-pay");
+    const int own=filter->findText("My tickets");
+    need(own>=0,"an owner can find settled tickets beyond the first network page");
+    calls.clear();filter->setCurrentIndex(own);Screen::settle();
+    need(calls==QList<int>{0,100,200,300},"four bounded serial page reads");
+    need(table->rowCount()==2&&table->item(0,0)->data(Qt::UserRole)==Ledger::id(109)&&
+         table->item(1,0)->data(Qt::UserRole)==Ledger::id(238),"my settled rows across pages");
+    need(hint&&hint->isVisibleTo(&view)&&hint->text().contains("Monday 00:00 UTC"),"weekly audit cutoff");
+    table->selectRow(0);Screen::settle();
+    const auto evidence=view.property("pgn_selected_ticket_evidence").toJsonObject();
+    need(evidence.value("reports").toArray().size()==1&&
+         evidence.value("reports").toArray().first().toObject().value("miner_script")==owner&&
+         evidence.value("audits").toArray().size()==1&&
+         evidence.value("audits").toArray().first().toObject().value("certified_owner")==owner,
+         "another holder of this request cannot provide my evidence");
+    auto* next=view.findChild<QToolButton*>("pgn-work-page-next");
+    next->click();Screen::settle();
+    need(table->rowCount()==1&&table->item(0,0)->data(Qt::UserRole)==Ledger::id(482),"my next page");
+    fork=true;
+    view.findChild<QToolButton*>("pgn-work-page-first")->click();Screen::settle();
+    need(table->rowCount()==1&&table->item(0,0)->data(Qt::UserRole)==Ledger::id(482),"mixed heads refused");
+    identity(view,genesis,"invalid");Screen::settle();
+    need(table->rowCount()==0,"no fallback to another owner when my identity is unavailable");
+    fork=false;filter->setCurrentIndex(0);Screen::settle();
+    need(table->rowCount()==100,"network order and page size unchanged");
+}
+
 void sizes()
 {
     for (const int total : {42, 450, 1150, 11950, 1000000}) {
@@ -405,6 +487,7 @@ int main(int argc, char** argv)
         typing();
         jumps();
         refreshes();
+        ownHistory();
         sizes();
         std::cout << checks << " pager checks passed\n";
         return 0;
