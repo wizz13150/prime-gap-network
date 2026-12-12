@@ -36,7 +36,8 @@ from neighbour_relay import NeighbourRelay
 from planned_gold_settlement import PlannedGoldSettlement
 from planned_work_gateway import PlannedWorkGateway
 import relay_gold
-from relay_gold import BatchKind, GoldKind, ReceiptKind, VoteKind, add_gold_kinds, decode_piece, encode_piece
+from relay_gold import (BatchKind, GoldKind, PlacedBatchKind, ReceiptKind, VoteKind, add_gold_kinds, decode_piece,
+                        encode_piece)
 from work_relay import STALE, is_relay_frame
 
 GENESIS = "7f" * 32
@@ -291,10 +292,11 @@ class RegistrationTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = folder.name
 
-    def test_four_kinds_and_local_candidates_are_observed(self):
+    def test_five_kinds_and_local_candidates_are_observed(self):
         node = Node(1, {}, Truth(), self.folder)
-        self.assertEqual(node.names, ["batch", "gold", "receipt", "vote"])
-        self.assertEqual(list(node.relay.kinds), ["batch", "gold", "receipt", "vote"])  # a batch before its claim
+        self.assertEqual(node.names, ["batch", "placed-batch", "gold", "receipt", "vote"])
+        # a batch before its claim
+        self.assertEqual(list(node.relay.kinds), ["batch", "placed-batch", "gold", "receipt", "vote"])
         node.gateway.planned_gold_work(gold_payload())
         self.assertEqual(node.kind("gold").pieces(), [node.kind("gold").encode(gold_payload())])
         node.gateway.head = NEW_HEAD  # the parent passed: no longer announced
@@ -530,6 +532,115 @@ class BatchTravelTest(Line):
         root = self.prepare_at_a()
         self.travel()
         self.assertEqual(relayed(self.c), [(HEAD, root, REQUEST, [[REQUEST, "31" * 32, "32" * 32]])])
+
+
+class PlacedBatchTravelTest(Line):
+    """12 Dec 2026: the tickets of a miner carried by another miner's block were never audited, because its node
+    never learned their place in that block's batch (BatchKind travels only before the block). A placed batch
+    travels after the block, is checked against the root the block commits, and gives every node the places."""
+
+    BLOCK = NEW_HEAD
+    HEADERS = {HEAD: {"hash": HEAD, "confirmations": 2, "height": 10, "previousblockhash": OLD_HEAD},
+               NEW_HEAD: {"hash": NEW_HEAD, "confirmations": 1, "height": 11, "previousblockhash": HEAD}}
+
+    def setUp(self):
+        super().setUp()
+        self.roots, self.headers = {}, {key: dict(value) for key, value in self.HEADERS.items()}
+        for node in (self.a, self.b, self.c):
+            node.gateway.gold_settlement.batches.owned = lambda parent: True  # a chain that audits every report
+            node.gateway._call = lambda method, args=None, node=node, plain=node.gateway._call: self.core(
+                node, plain, method, args)
+        for request in (REQUEST, REQUEST_2, REQUEST_3):
+            stage_report(self.a, request)  # B and C never saw A's reports: they only see the block
+        self.root = self.a.gateway.gold_settlement.batches.prepare(
+            {"head_hash": HEAD, "request_id": REQUEST})["commitment"]
+        with closing(sqlite3.connect(self.a.gateway.gold_settlement.database)) as db, db:
+            self.a.gateway.gold_settlement.batches.accept(db, (GENESIS, HEAD, REQUEST), self.root, self.BLOCK, 11)
+        self.roots[self.BLOCK] = self.root
+        for node in (self.a, self.b, self.c):
+            node.gateway.head, node.gateway.known = self.BLOCK, {OLD_HEAD, HEAD, self.BLOCK}
+
+    def core(self, node, plain, method, args):
+        if method == "getblockheader":
+            if args[0] not in node.gateway.known or args[0] not in self.headers:
+                raise CoreObservationError("Core read getblockheader failed")
+            return dict(self.headers[args[0]])
+        if method == "getblockhash":
+            return {10: HEAD, 11: self.BLOCK}[args[0]]
+        if method == "getblock":
+            root = self.roots.get(args[0])
+            script = node.gateway.gold_settlement.batches._ROOT_PREFIX + root if root else "6a00"
+            return {"tx": [{"vout": [{"scriptPubKey": {"hex": "0014" + "00" * 20}}, {"scriptPubKey": {"hex": script}}]}]}
+        return plain(method, args)
+
+    def place(self, node, request):
+        return node.gateway.gold_settlement.batches.report_place(request, PLAN_A, 11)
+
+    def reports(self):
+        return [[request, PLAN_A, "31" * 32, "32" * 32] for request in (REQUEST, REQUEST_2, REQUEST_3)]
+
+    def test_the_place_of_every_ticket_reaches_every_node(self):
+        expected = self.place(self.a, REQUEST_2)
+        self.assertEqual(expected["block"], self.BLOCK)
+        self.assertIsNone(self.place(self.c, REQUEST_2))  # before: C cannot open the audit of its ticket
+        self.travel()
+        for node in (self.b, self.c):  # C through B: B announces what it received
+            for request in (REQUEST, REQUEST_2, REQUEST_3):
+                self.assertEqual(self.place(node, request), self.place(self.a, request))
+            self.assertEqual(node.relay.stats["placed-batch_in"], 1)
+            self.assertEqual(batch_tables(node), BatchTravelTest.NONE)  # never this node's own batch
+
+    def test_pieces_and_verdicts(self):
+        kind = self.b.kind("placed-batch")
+        piece = kind.encode(self.BLOCK, HEAD, self.root, self.reports())
+        self.assertEqual(self.a.kind("placed-batch").pieces(), [piece])
+        self.assertIs(kind.verify(piece), True)
+        reports = self.reports()
+        other = [*reports[:2], [REQUEST_3, PLAN_B, "31" * 32, "32" * 32]]
+        for forged in (kind.encode(self.BLOCK, HEAD, "e7" * 32, reports),               # another root
+                       kind.encode(self.BLOCK, HEAD, self.root, reports[:2]),           # a report left out
+                       kind.encode(self.BLOCK, HEAD, self.root, other),                 # another owner
+                       kind.encode(self.BLOCK, OLD_HEAD, self.root, reports),           # not the block's parent
+                       kind.encode(self.BLOCK, HEAD, self.root, [[reports[0][0], "zz", *reports[0][2:]]]),
+                       kind.encode(self.BLOCK, HEAD, self.root, [[*reports[0], 5]]),
+                       encode_piece({"genesis": GENESIS, "block": self.BLOCK, "parent": HEAD, "root": self.root,
+                                     "reports": reports[::-1]}),                        # not sorted
+                       b'{"genesis":"' + b"00" * 32 + b'"}'):
+            self.assertIs(kind.verify(forged), False, forged[-200:])
+        self.roots[self.BLOCK] = "e8" * 32
+        self.assertIs(PlacedBatchKind(self.c.gateway).verify(piece), False)  # the block commits another root
+        self.roots[self.BLOCK] = self.root
+        self.b.gateway.known.discard(self.BLOCK)
+        self.assertIsNone(kind.verify(piece))  # its block is not here yet
+        self.b.gateway.known.add(self.BLOCK)
+        self.headers[self.BLOCK]["confirmations"] = -1
+        self.assertEqual(kind.verify(piece), STALE)  # its block is on another branch here
+        self.headers[self.BLOCK]["confirmations"] = 1
+        self.assertEqual(PlacedBatchKind(self.b.gateway, depth=0).verify(piece), True)
+        self.headers[self.BLOCK]["height"] = 9 - 144
+        self.assertEqual(kind.verify(piece), STALE)  # older than the announced window
+        self.headers[self.BLOCK]["height"] = 11
+        self.b.gateway.gold_settlement.batches.owned = lambda parent: False
+        self.assertEqual(kind.verify(piece), STALE)  # a chain that keeps no places
+        self.b.gateway.gold_settlement.batches.owned = lambda parent: True
+        self.b.gateway.ready = False
+        self.assertIsNone(kind.verify(piece))
+        self.b.gateway.ready = True
+
+    def test_a_received_piece_is_kept_once_and_announced_on(self):
+        piece = self.a.kind("placed-batch").pieces()[0]
+        kind = self.b.kind("placed-batch")
+        kind.deliver(piece)
+        kind.deliver(piece)
+        self.assertEqual(PlacedBatchKind(self.b.gateway).pieces(), [piece])  # after a restart too, the same bytes
+        self.assertEqual(PlacedBatchKind(self.b.gateway, depth=-2).pieces(), [])  # past its window: no longer
+        self.assertEqual(self.place(self.b, REQUEST_3), self.place(self.a, REQUEST_3))
+
+    def test_a_batch_whose_reports_left_the_store_is_not_announced(self):
+        with closing(sqlite3.connect(self.a.gateway.gold_settlement.database)) as db, db:
+            db.execute("DELETE FROM compact_gold_reports WHERE request_id=?", (REQUEST_2,))
+        self.assertEqual(self.a.kind("placed-batch").pieces(), [])
+        self.assertEqual(PlacedBatchKind(self.a.gateway).pieces(), [])
 
 
 class ReceiptTravelTest(Line):

@@ -59,7 +59,7 @@ import json
 import sqlite3
 import threading
 
-from gold_audit_proof import MAX_GOLD_SCRIPT_BYTES, RECEIPT_TAG, receipt_batch
+from gold_audit_proof import MAX_GOLD_SCRIPT_BYTES, MAX_REPORT_BATCH, RECEIPT_TAG, receipt_batch
 from gold_publication import pushed_payload, validate_gold_candidate
 from horizon_gold_proof import canonical_hex
 from light_gateway import CoreObservationError, InvalidScope, SCRIPT, _hash, _validate_signature
@@ -67,11 +67,15 @@ from work_relay import MAX_PIECE, STALE
 
 
 BATCH, GOLD, RECEIPT, VOTE = "batch", "gold", "receipt", "vote"
+PLACED = "placed-batch"
 MAX_PAYLOAD = MAX_PIECE   # 48,000 bytes: one piece and its framing fit one 64 KB Work reply
 HELD_LIMIT = 256          # pieces of one kind announced per sweep at most
 CURRENT = "current"       # head_verdict: the block is this node's ready head
+# Blocks a placed batch is announced for after its block: about a day of blocks, the final receipt's grace.
+PLACED_DEPTH = 144
 
 _BATCH_FIELDS = frozenset({"genesis", "head_hash", "winner", "root", "members"})
+_PLACED_FIELDS = frozenset({"genesis", "block", "parent", "root", "reports"})
 _GOLD_FIELDS = frozenset({"genesis", "head_hash", "request_id", "commitment", "scientific_root", "gold_candidate"})
 _RECEIPT_FIELDS = frozenset({"genesis", "head_hash", "receipt"})
 _VOTE_FIELDS = frozenset({"genesis", "head_hash", "actor", "signature"})
@@ -197,6 +201,110 @@ class BatchKind:
         for winner, root, members in self.batches.relayed(key[1])[:self.limit]:
             pieces.append(self.encode(key[1], winner, root, members))  # the bytes it arrived as
         return list(dict.fromkeys(pieces))
+
+
+class PlacedBatchKind:
+    """The report batch of a block this branch accepted, with its reports: where a block of another miner carries
+    each ticket, so its own node can find it (compact_gold_report_places) and its miner can open its audit.
+
+    BatchKind travels only while its parent is the head, between the Gold and its block, and needs every member
+    already staged: most often neither holds, so a node never learned the place of its tickets in another miner's
+    block and their audits were never opened (Robert's 19 tickets in WIZZ's blocks, 12 Dec 2026). This piece is
+    judged against the block itself: every node rebuilds the batch from the listed reports and checks its root
+    against the root the block's coinbase commits. It is announced for PLACED_DEPTH blocks after its block, by
+    the node that built it and by every node that received it."""
+
+    name = PLACED
+
+    def __init__(self, gateway, *, limit=HELD_LIMIT, depth=PLACED_DEPTH):
+        self.gateway, self.limit, self.depth = gateway, limit, depth
+
+    @property
+    def batches(self):
+        return self.gateway.gold_settlement.batches
+
+    def encode(self, block, parent, root, reports):
+        return encode_piece({"genesis": self.gateway.genesis, "block": block, "parent": parent, "root": root,
+                             "reports": sorted(list(report) for report in reports)})
+
+    def _item(self, data):
+        item = decode_piece(data, self.gateway.genesis, _PLACED_FIELDS)
+        reports = item["reports"]
+        if (not all(_hash(item[key]) for key in ("block", "parent", "root"))
+                or type(reports) is not list or not 0 < len(reports) <= MAX_REPORT_BATCH):
+            raise ValueError("Expected one exact placed Gold report batch")
+        # [request_id, actor_script, count_root, scientific_root]: exactly what a leaf of an owned batch commits
+        # (GoldReport.owned_leaf), so nothing in the piece escapes the root check.
+        for report in reports:
+            if (type(report) is not list or len(report) != 4 or not _hash(report[0])
+                    or type(report[1]) is not str or not SCRIPT.fullmatch(report[1])
+                    or not _hash(report[2]) or not _hash(report[3])):
+                raise ValueError("Expected one exact placed Gold report batch")
+        if reports != sorted(reports) or len({report[0] for report in reports}) != len(reports):
+            raise ValueError("Expected one exact placed Gold report batch")
+        # The REPORT_FIELDS shape report_batch and _keep_places read; range and round are not in the leaf.
+        item["rows"] = [(request, "0", 0, actor, count, science, None) for request, actor, count, science in reports]
+        try:
+            item["batch"] = self.batches.report_batch(self.gateway.genesis, item["rows"], True)
+        except (TypeError, ValueError) as error:
+            raise ValueError("Expected one exact placed Gold report batch") from error
+        if item["batch"].root != item["root"]:
+            raise ValueError("The listed reports do not give this root")
+        return item
+
+    def _header(self, block):
+        """The block's header on this branch, None when this node cannot judge it yet."""
+        try:
+            header = self.gateway._call("getblockheader", [block])
+        except CoreObservationError:
+            return None
+        return header if type(header) is dict and header.get("hash") == block else None
+
+    def verify(self, data):
+        try:
+            item = self._item(data)
+        except ValueError:
+            return False
+        head = self.gateway._head()
+        if not head["ready"]:
+            return None
+        header = self._header(item["block"])
+        if header is None:
+            return None
+        if not header.get("confirmations", 0) > 0:
+            return STALE  # its block is on another branch here
+        if header.get("previousblockhash") != item["parent"]:
+            return False
+        if type(header.get("height")) is not int or header["height"] < head["head_height"] - self.depth:
+            return STALE
+        try:
+            if not self.batches.owned(item["parent"]):
+                return STALE  # a chain that does not audit every report keeps no places
+            return True if self.batches.block_report_root(item["block"]) == item["root"] else False
+        except (CoreObservationError, KeyError, TypeError, IndexError):
+            return None
+
+    def deliver(self, data):
+        item = self._item(data)
+        header = self._header(item["block"])
+        if header is None or type(header.get("height")) is not int:
+            raise CoreObservationError("The placed batch's block is not known here")
+        self.batches.keep_placed(item["block"], item["parent"], header["height"], item["batch"], item["rows"],
+                                 data)
+
+    def pieces(self):
+        head = self.gateway._head()
+        if not head["ready"]:
+            return []
+        floor = head["head_height"] - self.depth
+        pieces = []
+        for block, parent, root, reports in self.batches.placed_own(floor, self.limit):
+            try:
+                pieces.append(self.encode(block, parent, root, reports))
+            except ValueError:
+                continue  # too large for one piece
+        pieces.extend(self.batches.placed_relayed(floor, self.limit))  # the bytes they arrived as
+        return list(dict.fromkeys(pieces))[:self.limit]
 
 
 class GoldKind:
@@ -436,7 +544,8 @@ def add_gold_kinds(relay, gateway, payments=None):
             and getattr(settlement, "receipts", None) is not None):
         if getattr(settlement, "batches", None) is not None:
             relay.add_kind(BatchKind(gateway))  # before gold: a claim's batch is announced first
-            names.append(BATCH)
+            relay.add_kind(PlacedBatchKind(gateway))
+            names += [BATCH, PLACED]
         gold = relay.add_kind(GoldKind(gateway))
         gateway.planned_gold_work = gold.observing(gateway.planned_gold_work)
         relay.add_kind(ReceiptKind(gateway))

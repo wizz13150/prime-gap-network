@@ -61,6 +61,12 @@ class CompactGoldBatches:
                 PRIMARY KEY(genesis,parent,root,request_id))""")
             db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_report_place_request
                 ON compact_gold_report_places(genesis,request_id)""")
+            # The batches of accepted blocks other nodes built, received through the neighbour relay
+            # (relay_gold.PlacedBatchKind): their report places are kept above, and the pieces themselves
+            # are announced again for some blocks so the neighbours' neighbours learn them too.
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_placed_batches (
+                genesis TEXT NOT NULL, block TEXT NOT NULL, height INTEGER NOT NULL, piece BLOB NOT NULL,
+                PRIMARY KEY(genesis,block))""")
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_batch_revision (
                 genesis TEXT PRIMARY KEY, revision INTEGER NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_batch_changes (
@@ -143,6 +149,60 @@ class CompactGoldBatches:
         db.executemany("INSERT INTO compact_gold_batch_members VALUES (?,?,?,?,?,?,?)", paths)
         if owned:
             CompactGoldBatches._keep_places(db, key[0], key[1], batch, rows)
+
+    MAX_PLACED_BATCHES = 1024
+
+    def placed_own(self, floor, limit):
+        """[(block, parent, root, reports)] of the accepted batches this node built, from height floor on, newest
+        first: reports are [request_id, actor_script, count_root, scientific_root], sorted. A batch
+        whose reports left the store is left out (it no longer stands on its own)."""
+        g = self.gateway
+        out = []
+        try:
+            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+                held = db.execute("""SELECT parent,winner,root,block FROM compact_gold_batches WHERE genesis=?
+                                     AND block IS NOT NULL AND height>=? ORDER BY height DESC LIMIT ?""",
+                                  (g.genesis, floor, limit)).fetchall()
+                for parent, winner, root, block in held:
+                    count = db.execute("""SELECT count(*) FROM compact_gold_batch_members
+                                          WHERE genesis=? AND parent=? AND winner=?""",
+                                       (g.genesis, parent, winner)).fetchone()[0]
+                    reports = db.execute("""SELECT r.request_id,r.actor_script,r.count_root,r.scientific_root
+                        FROM compact_gold_batch_members m JOIN compact_gold_reports r
+                            ON r.genesis=m.genesis AND r.request_id=m.request_id AND r.parent=m.parent
+                        WHERE m.genesis=? AND m.parent=? AND m.winner=? ORDER BY r.request_id""",
+                        (g.genesis, parent, winner)).fetchall()
+                    if count and len(reports) == count:
+                        out.append((block, parent, root, [list(report) for report in reports]))
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report batch unavailable") from error
+        return out
+
+    def keep_placed(self, block, parent, height, batch, rows, piece):
+        """Keep the report places of an accepted block's batch another node built (its root checked against
+        the block's coinbase by the caller), and the piece, to announce it on."""
+        g = self.gateway
+        try:
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                self._keep_places(db, g.genesis, parent, batch, rows)
+                db.execute("INSERT OR IGNORE INTO compact_gold_placed_batches VALUES (?,?,?,?)",
+                           (g.genesis, block, height, bytes(piece)))
+                db.execute("""DELETE FROM compact_gold_placed_batches WHERE genesis=? AND rowid NOT IN
+                              (SELECT rowid FROM compact_gold_placed_batches WHERE genesis=?
+                               ORDER BY height DESC LIMIT ?)""", (g.genesis, g.genesis, self.MAX_PLACED_BATCHES))
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report batch unavailable") from error
+
+    def placed_relayed(self, floor, limit):
+        """The placed-batch pieces received from neighbours, from height floor on, newest first."""
+        try:
+            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+                rows = db.execute("""SELECT piece FROM compact_gold_placed_batches WHERE genesis=? AND height>=?
+                                     ORDER BY height DESC LIMIT ?""", (self.gateway.genesis, floor, limit)).fetchall()
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report batch unavailable") from error
+        return [bytes(piece) for (piece,) in rows]
 
     def report_place(self, request, owner, head_height):
         """Where a block of this branch carries the report (request, owner) in its report batch, on a chain that
