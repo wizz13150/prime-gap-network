@@ -1044,7 +1044,7 @@ class LightTicketCycle:
         return [retained[key] for key in sorted(retained)]
 
     def publish_audited_gold_followup(self, builder, *, audit_handoff=None, publication_lock=None,
-                                      stopping=lambda: False):
+                                      stopping=lambda: False, wait_on_busy=None):
         """Sign the earliest unpaid Gold from an already audited catalogue."""
         outbox = self.outbox.root
         pending = outbox / "gold-pending-publication.json"
@@ -1177,12 +1177,22 @@ class LightTicketCycle:
             return None if stopping() else _FOLLOWUP_QUIET
 
         failure = None
+        busy = False
         for journal in journals:
             if journal.name in quiet[1]:
                 continue
-            # One ticket in trouble must not hold the Golds of all the others.
+            # Never sleep with the publication lock held. In the background loop,
+            # space consecutive attempts on a busy endpoint, leaving every journal
+            # eligible. The last attempt is followed by the normal outer wait.
+            if busy and wait_on_busy is not None and (wait_on_busy(1) or stopping()):
+                return None
+            busy = False
             try:
-                receipt = publish(journal)
+                try:
+                    receipt = publish(journal)
+                except WorkServiceUnavailable:
+                    busy = True
+                    raise
             except WorkHeadChanged:
                 # A long prefix of already claimed candidates may outlive
                 # every head. Give the next catalogue a turn on the new one.
@@ -1213,7 +1223,8 @@ class LightTicketCycle:
             try:
                 receipt = self.publish_audited_gold_followup(builder, audit_handoff=audit_handoff,
                                                              publication_lock=publication_lock,
-                                                             stopping=stopping.is_set)
+                                                             stopping=stopping.is_set,
+                                                             wait_on_busy=stopping.wait)
                 warned = False
                 if receipt is not None and receipt.get("accepted") is True:
                     on_accept(receipt)
