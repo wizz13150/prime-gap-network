@@ -181,6 +181,11 @@ class CompactGoldBatches:
         db.executemany("INSERT OR REPLACE INTO compact_gold_report_places VALUES (?,?,?,?,?,?,?)",
                        ((genesis,parent,batch.root,row[0],row[3],position,json.dumps(path,separators=(",", ":")))
                         for row in rows for position,path in (batch.path_for(row[0]),)))
+
+        CompactGoldBatches._trim_places(db, genesis)
+
+    @staticmethod
+    def _trim_places(db, genesis):
         # A slice can be as small as one row. Do not materialise the entire history per slice.
         limit = CompactGoldBatches.MAX_REPORT_PLACES
         if (db.execute("""SELECT max(rowid) FROM compact_gold_report_places WHERE genesis=?""",
@@ -292,7 +297,33 @@ class CompactGoldBatches:
         except sqlite3.Error as error:
             raise CoreObservationError("Gold report batch unavailable") from error
 
-    def report_place(self, request, owner, head_height):
+    def opening_place(self, report, place, head_height):
+        """Recover one inclusion path from an accepted opening. Never synthesize a batch or a receipt."""
+        g = self.gateway
+        if report.chain != g.genesis or place is None:
+            return None
+        try:
+            block, position, path = place
+            header = g._call("getblockheader", [block])
+            height, parent = header["height"], header["previousblockhash"]
+            if (header["hash"] != block or height > head_height or not header.get("confirmations", 0) > 0
+                    or not rules_for(g.genesis).reports_audited(height)):
+                return None
+            root = report.batch_root(position, path, owned=True)
+            if self.block_report_root(block) != root or g._call("getblockhash", [height]) != block:
+                return None
+            with closing(sqlite3.connect(self.database, timeout=.2)) as db, db:
+                db.execute("INSERT OR REPLACE INTO compact_gold_report_places VALUES (?,?,?,?,?,?,?)",
+                           (g.genesis, parent, root, report.request, report.owner, position,
+                            json.dumps(path, separators=(",", ":"))))
+                self._trim_places(db, g.genesis)
+            return dict(block=block, height=height, position=position, path=list(path))
+        except (KeyError, TypeError, ValueError):
+            return None
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report places unavailable") from error
+
+    def report_place(self, request, owner, head_height, report=None):
         """Where a block of this branch carries the report (request, owner) in its report batch, on a chain that
         audits every report: dict(block, height, position, path), or None. The block is the child of the batch's
         parent on this branch, and its coinbase must commit exactly that batch root."""
@@ -325,7 +356,11 @@ class CompactGoldBatches:
                                                WHERE genesis=? AND request_id=? AND owner=? AND parent=? AND root=?""",
                                              (g.genesis, request, owner, parent, root)).fetchone()
                             if row is not None:
-                                return dict(block=block, height=height, position=row[0], path=json.loads(row[1]))
+                                path = json.loads(row[1])
+                                if report is not None and (not isinstance(path, list)
+                                        or report.batch_root(row[0], path, owned=True) != root):
+                                    continue
+                                return dict(block=block, height=height, position=row[0], path=path)
                         except (KeyError, TypeError, ValueError):
                             continue
                     if len(parents) < 16:
