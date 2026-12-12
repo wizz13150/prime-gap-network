@@ -338,7 +338,18 @@ private:
             for(const auto& entry:snapshot_.value("leases").toArray()){
                 const auto lease=entry.toObject();
                 if(lease.value("ticket_number")!=number)continue;
-                exactSnapshot_=pageDetail(lease.value("request").toString());
+                const auto id=lease.value("request").toString();
+                exactSnapshot_=pageDetail(id);
+                // A number alone cannot resolve a contradiction on the current page.
+                // Keep the search active for the next refresh. Do not revive an old
+                // proof via the atlas, the number cache or an earlier async reply.
+                if(exactSnapshot_.isEmpty()&&pageConflict(id)){
+                    exactTicketCache_.remove(number);
+                    exactSnapshotNumber_=number;
+                    exactError_="Conflicting ticket evidence · refresh work";
+                    render();
+                    return;
+                }
                 break;
             }
             if(exactSnapshot_.isEmpty()&&!bypassExactCache)exactSnapshot_=cachedExactTicket(number);

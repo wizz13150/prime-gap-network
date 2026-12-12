@@ -511,8 +511,9 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
    checks.append(QJsonObject{{"request_id",id},{"certified_owner",owner},{"audited",true},{"jobs",QJsonArray{}}});
   }
   int reads=0;
+  QString tip(64,'b');
   NetworkWorkView mine([&](int,NetworkWorkView::Result done){
-   done(QJsonObject{{"genesis",genesis},{"bestblockhash",QString(64,'b')},{"height",2},{"active_lease_count",2},
+   done(QJsonObject{{"genesis",genesis},{"bestblockhash",tip},{"height",2},{"active_lease_count",2},
                     {"leases",rows},{"reports",proofs},{"audits",checks}},{});
   },[&](const QString&,NetworkWorkView::Result done){++reads;done({},"Unexpected detail lookup");});
   mine.setMiningIdentity(genesis,address);
@@ -530,6 +531,56 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   refreshMine();
   std::cout<<"My tickets discordant roots, detail reads="<<reads<<" evidence="<<!evidence().isEmpty()<<'\n';
   need(reads==0&&evidence().isEmpty(),"My tickets selected and prefetched roots must not trigger ambiguous detail");
+
+  // The number reader uses the atlas, independently of the ordinary detail reader.
+  auto* search=mine.findChild<QLineEdit*>("pgn-work-ticket-search");
+  need(search!=nullptr,"ticket number search");
+  const auto delay=[&](){QEventLoop loop;QTimer::singleShot(180,&loop,&QEventLoop::quit);loop.exec();};
+  auto external=[&](QString number,QString tip){
+   const auto id=number.rightJustified(64,'0');
+   auto lease=rows[0].toObject(),proof=proofs[0].toObject(),audit=checks[0].toObject();
+   lease.insert("ticket_number",number);lease.insert("request",id);lease.insert("report_root",QString(64,'c'));
+   proof.insert("request_id",id);audit.insert("request_id",id);
+   return QJsonObject{{"genesis",genesis},{"bestblockhash",tip},{"height",2},
+                      {"leases",QJsonArray{lease}},{"reports",QJsonArray{proof}},{"audits",QJsonArray{audit}}};
+  };
+  int numbers=0;
+  NetworkWorkView::Result late;
+  std::function<void(QJsonObject)> preview;
+  mine.setTicketNumberReader([&](const QString& number,auto done,auto summary){
+   ++numbers;
+   if(number=="3"){late=std::move(done);preview=std::move(summary);return;}
+   done(external(number,tip),{});
+  });
+  search->setText("1");delay();
+  const auto inspected=evidence().value("reports").toArray();
+  const auto selectedRoot=inspected.isEmpty()?QString{}:inspected.first().toObject().value("report_root").toString().left(4);
+  std::cout<<"After number 1, number reads="<<numbers<<" detail reads="<<reads<<" page root="<<rows[0].toObject().value("report_root").toString().left(4).toStdString()<<" shown root="<<selectedRoot.toStdString()<<" evidence="<<!evidence().isEmpty()<<std::endl;
+  need(evidence().isEmpty()&&numbers==0&&visible->rowCount()==0,"number lookup restored conflicting proof");
+
+  rows[0]=external("1",tip).value("leases").toArray().first();refreshMine();
+  need(numbers==0&&visible->rowCount()==1&&!evidence().isEmpty(),"number recovers after coherent refresh");
+  search->setText("3");delay();
+  need(numbers==1&&bool(late),"off-page number requested");
+  const auto answer=external("3",tip);
+  late(answer,{});app.processEvents();
+  need(visible->rowCount()==1&&evidence().value("leases")==answer.value("leases"),"off-page number opens");
+  refreshMine();delay();
+  need(numbers==2,"manual refresh bypasses number cache");
+  auto mismatch=answer.value("leases").toArray().first().toObject();
+  mismatch.insert("report_root",QString(64,'d'));rows[0]=mismatch;
+  proofs[0]=answer.value("reports").toArray().first();checks[0]=answer.value("audits").toArray().first();
+  refreshMine();
+  auto loading=answer;loading.insert("ticket_search_summary",true);
+  preview(loading);late(answer,{});delay();
+  need(numbers==2&&visible->rowCount()==0&&evidence().isEmpty(),"late summary and exact proof cannot undo a conflict");
+  tip=QString(64,'f');rows[0]=answer.value("leases").toArray().first();refreshMine();
+  need(visible->rowCount()==1&&evidence().value("bestblockhash")==tip,"same-height replacement branch restores its own evidence");
+  search->setText("1");
+  const auto restored=external("1",tip);
+  rows[0]=restored.value("leases").toArray().first();proofs[0]=restored.value("reports").toArray().first();checks[0]=restored.value("audits").toArray().first();
+  refreshMine();search->clear();app.processEvents();
+  need(reads==0&&evidence().value("leases")==restored.value("leases"),"restore selection of ticket 1 for the owner checks");
   for(int n=0;n<2;++n){auto row=rows[n].toObject();row.insert("report_root",QString(64,'c'));rows[n]=row;}
   auto wrong=checks[0].toObject();wrong.insert("certified_owner",other);const auto original=checks[0].toObject();
   checks[0]=wrong;refreshMine();
