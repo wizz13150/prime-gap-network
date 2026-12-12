@@ -23,6 +23,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 SOURCE = Path(__file__).resolve().parent.parent
@@ -635,6 +636,16 @@ class PlacedBatchTravelTest(Line):
         self.assertEqual(PlacedBatchKind(self.b.gateway).pieces(), [piece])  # after a restart too, the same bytes
         self.assertEqual(PlacedBatchKind(self.b.gateway, depth=-2).pieces(), [])  # past its window: no longer
         self.assertEqual(self.place(self.b, REQUEST_3), self.place(self.a, REQUEST_3))
+
+    def test_a_batch_too_large_for_one_piece_is_logged_once(self):
+        kind = self.a.kind("placed-batch")
+        with mock.patch("relay_gold.MAX_PAYLOAD", 200):
+            with self.assertLogs("relay_gold", "WARNING") as logged:
+                self.assertEqual(kind.pieces(), [])
+                self.assertEqual(kind.pieces(), [])
+        self.assertEqual(len(logged.output), 1)
+        self.assertIn(self.BLOCK, logged.output[0])
+        self.assertIn("3 reports", logged.output[0])
 
     def test_a_batch_whose_reports_left_the_store_is_not_announced(self):
         with closing(sqlite3.connect(self.a.gateway.gold_settlement.database)) as db, db:

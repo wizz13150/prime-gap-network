@@ -56,6 +56,7 @@ under early audit); False when its own roots, order and root do not agree.
 from collections import OrderedDict
 from contextlib import closing
 import json
+import logging
 import sqlite3
 import threading
 
@@ -218,6 +219,7 @@ class PlacedBatchKind:
 
     def __init__(self, gateway, *, limit=HELD_LIMIT, depth=PLACED_DEPTH):
         self.gateway, self.limit, self.depth = gateway, limit, depth
+        self._too_large = set()  # own blocks whose batch does not fit one piece, already logged
 
     @property
     def batches(self):
@@ -302,7 +304,13 @@ class PlacedBatchKind:
             try:
                 pieces.append(self.encode(block, parent, root, reports))
             except ValueError:
-                continue  # too large for one piece
+                # Too large for one piece (about 180 reports): the tickets of this block stay without a place on
+                # the other nodes, so their audits do not open there. Said once per block, not at every sweep.
+                if block not in self._too_large:
+                    self._too_large.add(block)
+                    logging.getLogger(__name__).warning(
+                        "Block %s carries %d reports, too many for one placed-batch piece: other nodes will not "
+                        "learn where these tickets are", block, len(reports))
         pieces.extend(self.batches.placed_relayed(floor, self.limit))  # the bytes they arrived as
         return list(dict.fromkeys(pieces))[:self.limit]
 
