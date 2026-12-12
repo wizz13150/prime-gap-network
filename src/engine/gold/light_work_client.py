@@ -213,6 +213,15 @@ def _der_element(data, offset, limit):
     return kind, content, content + length
 
 
+def _read_trust(path):
+    """The bytes of a PEM trust file (a loopback certificate, or a release's gateway CA)."""
+    with open(path, "rb") as stream:
+        data = stream.read((1 << 20) + 1)
+    if not data or len(data) > 1 << 20:
+        raise ValueError("Unexpected trust file size")
+    return data
+
+
 def certificate_key_pin(certificate):
     """Hash the SPKI bytes in a certificate already checked by TLS."""
     kind, certificate_start, certificate_end = _der_element(certificate, 0, len(certificate))
@@ -463,7 +472,10 @@ class LightWorkClient:
         self._observe_work_retry = observe_work_retry
         # Told of every exchange with a gateway: (host, port, seconds, refused).
         self._observe_exchange = observe_exchange
-        self._tls_context = ssl.create_default_context(cafile=ca_file) if ca_file else None
+        # The trust file is read once into memory; _reload_trust() picks up a renewed copy (same key, see
+        # gold_gateway_server.renew_owned_certificate) when a verification fails.
+        self._ca_bytes = _read_trust(ca_file) if ca_file else None
+        self._tls_context = ssl.create_default_context(cadata=self._ca_bytes.decode("ascii")) if ca_file else None
         self._tls_lock = Lock()
         self._work_route_lock = Lock()
         self._ca_file = ca_file
@@ -473,6 +485,29 @@ class LightWorkClient:
         self._audit_paired_batches = {}
         self._local_audit_progress = {}
         self._gold_followup_heads = {}
+
+    def _reload_trust(self, used):
+        """A fresh trust context when the trust file changed since it was read, else None.
+
+        Only the context built from ca_file is reloaded, and only when its bytes changed: the local
+        gateway renews its loopback certificate at start (same key), and OpenSSL trusts a self-signed
+        certificate only as the exact copy it holds. The key pin is still checked after the handshake.
+        """
+        if self._ca_file is None:
+            return None
+        try:
+            data = _read_trust(self._ca_file)
+        except (OSError, ValueError):
+            return None
+        with self._tls_lock:
+            if used is not self._tls_context or data == self._ca_bytes:
+                return None
+            try:
+                fresh = ssl.create_default_context(cadata=data.decode("ascii"))
+            except (ssl.SSLError, ValueError, UnicodeDecodeError):
+                return None
+            self._ca_bytes, self._tls_context = data, fresh
+            return fresh
 
     @property
     def preferred_gateway(self):
@@ -576,6 +611,22 @@ class LightWorkClient:
         try:
             try:
                 connection.connect()
+            except ssl.SSLCertVerificationError:
+                renewed = self._reload_trust(context)
+                if renewed is None:
+                    with self._tls_lock:
+                        self._key_changed.discard(endpoint)  # The next exchange tries the pinned path again.
+                    raise
+                # The gateway renewed its own certificate since this miner started: same key, new file.
+                connection.close()
+                context = renewed
+                connection = HTTPSConnection(host, port, timeout=self.timeout, context=context)
+                try:
+                    connection.connect()
+                except ssl.SSLError:
+                    with self._tls_lock:
+                        self._key_changed.discard(endpoint)
+                    raise
             except ssl.SSLError:
                 with self._tls_lock:
                     self._key_changed.discard(endpoint)  # The next exchange tries the pinned path again.
