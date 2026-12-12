@@ -153,6 +153,84 @@ class SelfReservationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             store.reserve(Signer(OWNER_ONE, chain="a2" * 32), window, request_for, NOW)
 
+    def reopen(self, store):
+        return SelfReservations(store.path, CHAIN, fake_verify, rules=SELF_RESERVATION_RULES, clock=lambda: NOW)
+
+    def test_concurrent_local_requests_share_one_generation(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        store = self.store()
+        reopened = self.reopen(store)
+        both_signed = Barrier(2)
+        signer = Signer(OWNER_ONE)
+
+        def sign(owner, challenge):
+            both_signed.wait(timeout=5)
+            return fake_sign(owner, challenge)
+
+        signer.sign = sign
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(store.reserve, signer, [38], request_for, NOW)
+            second = pool.submit(reopened.reserve, signer, [38], request_for, NOW + 1)
+            a, b = first.result(), second.result()
+        self.assertIsNotNone(a)
+        self.assertEqual(a, b)
+        self.assertEqual(self.reopen(store).live(NOW + 2), {38: a})
+
+    def test_reorg_reopens_original_reservation_until_exact_hour(self):
+        store, signer = self.store(), Signer(OWNER_ONE)
+        first = store.reserve(signer, [38], request_for, NOW)
+        other = store.reserve(signer, [39], request_for, NOW + 10)
+        self.assertEqual(store.live(NOW + 11), {39: other})
+        store = self.reopen(store)
+        self.assertEqual(store.reserve(signer, [38], request_for, NOW + 30), first)
+        self.assertIsNone(store.draw([38], first.deadline - 1, owner=OWNER_TWO))
+        self.assertEqual(store.draw([38], first.deadline, owner=OWNER_TWO), 38)
+        again = store.reserve(signer, [38], request_for, first.deadline)
+        self.assertNotEqual(first.generation, again.generation)
+        self.assertEqual(again.deadline, first.deadline + HOUR)
+
+    def test_rival_arrives_while_own_signature_is_pending(self):
+        store, signer = self.store(), Signer(OWNER_ONE)
+        rival = piece(OWNER_TWO, 38, NOW + HOUR - 1)
+
+        def sign(owner, challenge):
+            self.assertIs(store.receive(rival, NOW), True)
+            return fake_sign(owner, challenge)
+
+        signer.sign = sign
+        self.assertIsNone(store.reserve(signer, [38], request_for, NOW))
+        self.assertEqual(store.live(NOW), {38: rival})
+        mine = store.reserve(Signer(OWNER_ONE), [38, 39], request_for, NOW + 1)
+        self.assertEqual(mine.range, 39)
+
+    def test_report_arrives_while_own_signature_is_pending(self):
+        from contextlib import closing
+        import sqlite3
+        store, signer = self.store(), Signer(OWNER_ONE)
+
+        def sign(owner, challenge):
+            with closing(sqlite3.connect(store.path)) as db, db:
+                db.execute("CREATE TABLE compact_gold_reports (genesis TEXT, range_hex TEXT)")
+                db.execute("INSERT INTO compact_gold_reports VALUES (?,?)", (CHAIN, f"{38:016x}"))
+            return fake_sign(owner, challenge)
+
+        signer.sign = sign
+        self.assertIsNone(store.reserve(signer, [38], request_for, NOW))
+        self.assertEqual(store.live(NOW), {})
+        self.assertIsNone(store.draw([38], NOW + HOUR, owner=OWNER_TWO))
+
+    def test_clock_reaches_expiry_during_signature(self):
+        store, signer = self.store(), Signer(OWNER_ONE)
+
+        def sign(owner, challenge):
+            store.clock = lambda: NOW + HOUR
+            return fake_sign(owner, challenge)
+
+        signer.sign = sign
+        self.assertIsNone(store.reserve(signer, [38], request_for))
+        self.assertEqual(store.draw([38], owner=OWNER_TWO), 38)
+
     def test_claimed_range_spends_the_ticket(self):
         # Seen on the phase 5 bench: after its own Gold was in a block, the node kept offering the
         # claimed range until E, and Core refused it. A range out of the window is closed: next ticket.

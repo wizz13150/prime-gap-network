@@ -149,6 +149,12 @@ class SelfReservations:
                 received INTEGER NOT NULL, local INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (genesis, owner, range, generation))""")
             db.execute("CREATE INDEX IF NOT EXISTS self_reservations_live ON self_reservations(genesis,deadline)")
+            # A reorg can reopen a withdrawn range before E. Keep our exact signed piece until
+            # then, separately from live reservations: no relay, quota or draw sees it as held.
+            db.execute("""CREATE TABLE IF NOT EXISTS own_reservation_hours (
+                genesis TEXT NOT NULL, owner TEXT NOT NULL, range TEXT NOT NULL, request TEXT NOT NULL,
+                deadline INTEGER NOT NULL, generation TEXT NOT NULL, signature TEXT NOT NULL,
+                PRIMARY KEY (genesis,owner,range,request))""")
             db.execute("""CREATE TABLE IF NOT EXISTS searched_hints (
                 genesis TEXT NOT NULL, range TEXT NOT NULL, PRIMARY KEY (genesis, range))""")
 
@@ -271,12 +277,26 @@ class SelfReservations:
                 raise
         return verdict
 
+    def _remember_own(self, db, owner, now):
+        db.execute("DELETE FROM own_reservation_hours WHERE genesis=? AND deadline<=?", (self.genesis, now))
+        db.execute("""INSERT OR IGNORE INTO own_reservation_hours
+            SELECT genesis,owner,range,request,deadline,generation,signature FROM self_reservations
+            WHERE genesis=? AND owner=? AND local=? AND deadline>? ORDER BY deadline,generation""",
+                   (self.genesis, owner, OWN, now))
+
+    def _withdrawn(self, db, owner, number, request, now):
+        row = db.execute("""SELECT deadline,generation,signature FROM own_reservation_hours
+            WHERE genesis=? AND owner=? AND range=? AND request=? AND deadline>?""",
+                         (self.genesis, owner, str(number), request, now)).fetchone()
+        return None if row is None else SelfReservation(self.genesis, owner, number, request, *row)
+
     def _keep(self, db, piece, now, open_ranges, origin=RECEIVED):
         """Keep a judged piece; the owner's spent tickets (their range left the window, or this node holds
         the owner's report for it) give way to it.
         Pieces past their hour E are dropped here too: judge treats them as unknown (STALE), so a node that
         keeps receiving never grows its table with dead reservations."""
         db.execute("DELETE FROM self_reservations WHERE genesis=? AND deadline<=?", (self.genesis, now))
+        self._remember_own(db, piece.owner, now)
         spent = self._spent(db, piece.owner)
         for number, in db.execute("SELECT DISTINCT range FROM self_reservations WHERE genesis=? AND owner=?",
                                   (self.genesis, piece.owner)).fetchall():
@@ -438,40 +458,54 @@ class SelfReservations:
         when the chain says more than the drawing list (relay_self_reservations.open_ranges); the
         drawing list itself otherwise.
         """
-        now = self._now(now)
+        issued = self._now(now)
         if signer.chain != self.genesis:
             raise ValueError("The signing identity belongs to another chain")
         owner = signer.script
-        live = self.live(now)
-        own = next((piece for piece in live.values() if piece.owner == owner), None)
-        if own is not None:
-            if own.range in (set(window) if open_ranges is None else open_ranges) and own.range not in self.spent(owner):
-                return own
-            with closing(sqlite3.connect(self.path)) as db, db:
-                db.execute("DELETE FROM self_reservations WHERE genesis=? AND owner=? AND range=?",
-                           (self.genesis, owner, str(own.range)))
+        admitted = set(window) if open_ranges is None else open_ranges
+        # A draw and the local signature are proposals. Do not hold a SQLite writer across
+        # the signer or verifier (Core calls). Recheck the proposal in the committing snapshot.
         with closing(sqlite3.connect(self.path)) as db:
-            pending = [piece for piece in self._rows(db, now) if piece.owner == owner]
-        if pending:
-            # Our live piece lost its range: it is withdrawn, not moved.
-            with closing(sqlite3.connect(self.path)) as db, db:
-                db.execute("DELETE FROM self_reservations WHERE genesis=? AND owner=? AND deadline>?",
-                           (self.genesis, owner, now))
-        number = self.draw(window, now, owner=owner)
-        if number is None:
-            return None
-        request = request_for(number)
-        generation = token_hex(16)
-        deadline = now + HOUR
-        challenge = reservation_challenge(self.genesis, request, number, owner, generation, deadline)
-        piece = SelfReservation(self.genesis, owner, number, request, deadline, generation,
-                                signer.sign(owner, challenge))
-        if not self.verify(owner, piece.signature, challenge):
-            raise ValueError("The local identity did not sign its reservation")
-        with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("DELETE FROM self_reservations WHERE genesis=? AND deadline<=?", (self.genesis, now))
+            rows = self._rows(db, issued)
+            previous = {p for p in rows if p.owner == owner}
+            own = next((p for p in self._winners(rows).values() if p.owner == owner), None)
+            if own is not None and own.range in admitted and own.range not in self._spent(db, owner):
+                return own
+        number = self.draw(window, issued, owner=owner)
+        piece = None
+        if number is not None:
+            request = request_for(number)
+            with closing(sqlite3.connect(self.path)) as db:
+                piece = self._withdrawn(db, owner, number, request, issued)
+            if piece is None:
+                generation = token_hex(16)
+                deadline = issued + HOUR
+                challenge = reservation_challenge(self.genesis, request, number, owner, generation, deadline)
+                piece = SelfReservation(self.genesis, owner, number, request, deadline, generation,
+                                        signer.sign(owner, challenge))
+            if not self.verify(owner, piece.signature, piece.challenge()):
+                raise ValueError("The local identity did not sign its reservation")
+        with closing(sqlite3.connect(self.path, timeout=30)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            current = self._now(now)
+            rows = self._rows(db, current)
+            spent = self._spent(db, owner)
+            own = next((p for p in self._winners(rows).values() if p.owner == owner), None)
+            if own is not None and own.range in admitted and own.range not in spent:
+                return own  # concurrent successful reservation: both callers get exactly one piece
+            if any(p.owner == owner and p not in previous for p in rows):
+                return None  # a different head or concurrent request: let the caller refresh
+            self._remember_own(db, owner, current)
+            db.execute("DELETE FROM self_reservations WHERE genesis=? AND (owner=? OR deadline<=?)",
+                       (self.genesis, owner, current))
+            if (piece is None or piece.deadline <= current or number not in admitted or number in spent
+                    or number in self._winners(p for p in rows if p.owner != owner)):
+                return None  # report, competing reservation or expiry during signing
+            saved = self._withdrawn(db, owner, number, request, current)
+            if saved is not None and saved != piece:
+                return None  # a different generation was withdrawn during signing
             db.execute("""INSERT INTO self_reservations
                 (genesis,owner,range,request,deadline,generation,signature,received,local)
-                VALUES (?,?,?,?,?,?,?,?,1)""", (self.genesis, owner, str(number), request, deadline,
-                                                 generation, piece.signature, now))
-        return piece
+                VALUES (?,?,?,?,?,?,?,?,?)""", (self.genesis, owner, str(number), request, piece.deadline,
+                                               piece.generation, piece.signature, current, OWN))
+            return piece
