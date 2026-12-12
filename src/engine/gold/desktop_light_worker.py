@@ -449,7 +449,8 @@ def main():
                         if receipt.get("accepted") is True:
                             status("Gold accepted by the network", height=receipt["height"], block=receipt["block"])
                         elif receipt.get("gold_proof_needs_attention") is True:
-                            status("Report staged. Gold proof needs attention.")
+                            status("Report staged. Gold proof needs attention.",
+                                   detail={"error": "RuntimeError", "text": receipt.get("gold_proof_error") or ""})
                         return receipt
 
                 if continuous:

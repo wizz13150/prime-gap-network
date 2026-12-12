@@ -7,6 +7,7 @@ from fractions import Fraction
 from hashlib import sha256
 import json
 from math import log
+import re
 from random import uniform
 from subprocess import SubprocessError
 from threading import Event, Lock, Thread, local
@@ -50,6 +51,15 @@ TICKET_HOUR_ENDS = "_ticket_hour_ends"
 # such request every 5 s, and a ticket never waits more than 20 s after the request for the answer.
 AUDIT_LOOKUP_INTERVAL_SECONDS = 5.0
 AUDIT_LOOKUP_WAIT_SECONDS = 20.0
+
+
+
+def _proof_error(error):
+    """One printable line, at most 240 characters, saying why a Gold proof was not built. A home folder in
+    a path is masked: it carries the user name, and testers paste these lines in public channels."""
+    text = " ".join(str(error).split()) or type(error).__name__
+    text = re.sub(r"(?i)([a-z]:[\\/]+users[\\/]+|/home/|/Users/)[^\\/\s]+", r"\1~", text)
+    return "".join(c if c.isprintable() else "?" for c in text)[:240]
 
 
 class WorkerInterrupted(Exception):
@@ -1257,12 +1267,14 @@ class LightTicketCycle:
         best = max(body["computed"]["best"], key=merit, default=None)
         target = int(work["target_numerator"]) / int(work["target_denominator"])
         evidence = None
-        certification_failed = False
+        certification_failed = None
         if membership is None and best is not None and merit(best) >= target * (1 - 1e-12):
             try:
                 evidence = build(builder, work, body["computed"], best["lower_prime"])
-            except RuntimeError:
-                certification_failed = True
+            except RuntimeError as error:
+                # 12 Dec 2026 (Robert, tickets 164/195 "with a gold", no block): the reason was dropped, so a
+                # Gold lost here left nothing to read. Keep it for the status line and the log.
+                certification_failed = _proof_error(error)
         owned,path,state = self._owned_compact_report(
             anchor, work, root, round_index, builder, body, evidence, membership, refresh_reissue=True)
         if followups and membership is None and len(self._legacy_gold_candidates(body)) > 1:
@@ -1273,7 +1285,8 @@ class LightTicketCycle:
         if announce:
             self._announce("staged", work, root)
         if (evidence is None and candidate is None) or staged.get("report_included") is True:
-            return {**staged, "gold_proof_needs_attention": True} if certification_failed else staged
+            return ({**staged, "gold_proof_needs_attention": True, "gold_proof_error": certification_failed}
+                    if certification_failed is not None else staged)
         if audit_handoff is not None:
             audit_handoff.prepare_batch(parent,owned.request)
         batch_info = self.client.planned_gold_batch(parent,owned)
@@ -1315,10 +1328,10 @@ class LightTicketCycle:
         try:
             proof = sign_publication(contract, self.client.genesis, parent, self.script, body, selected["lower_prime"],
                                      builder, self.sign, evidence=evidence, membership=membership, gold_candidate=candidate)
-        except RuntimeError:
+        except RuntimeError as error:
             if candidate is None:
                 raise
-            return {**staged, "gold_proof_needs_attention": True}
+            return {**staged, "gold_proof_needs_attention": True, "gold_proof_error": _proof_error(error)}
         if len(proof) > MAX_PROOF_HEX:
             raise ValueError("Signed Gold proof exceeds the transport budget")
         audit_receipts = None
