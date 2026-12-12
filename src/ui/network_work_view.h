@@ -90,7 +90,23 @@ private:
     bool myLease(const QJsonObject& page,const QJsonObject& lease)const{
         return !ownScript_.isEmpty()&&page.value("genesis")==ownGenesis_&&lease.value("miner_script")==ownScript_;
     }
+    // A discarded rival row must not turn a contradiction into an ordinary cache miss.
+    // Keep only the conflicting IDs, never another owner's evidence, in the filtered window.
+    QSet<QString> ownConflicts_;
+    static bool conflictingRows(const QJsonArray& rows,const QJsonObject& lease,QJsonArray* kept=nullptr){
+        bool incompatible=false,matched=false;
+        for(const auto& item:rows){
+            const auto row=item.toObject();
+            if(!workRowForRequest(row,lease.value("request")))continue;
+            if(workRowForLease(row,lease)){
+                matched=true;
+                if(kept)kept->append(item);
+            }else incompatible=true;
+        }
+        return incompatible&&!matched;
+    }
     void resetScope(){
+        ownConflicts_.clear();
         ++scopeGeneration_;++prefetchGeneration_;prefetch_.clear();
         clearInspection();detailCache_.clear();exactTicketCache_.clear();
         offset_=0;renderedOffset_=-1;returnOffset_=-1;
@@ -99,10 +115,10 @@ private:
         if(search_->text().isEmpty())searchChanged();else search_->clear();
         refresh();
     }
-    void readWindow(int first,int offset,quint64 generation,QJsonObject collected,Result done){
+    void readWindow(int first,int offset,quint64 generation,QJsonObject collected,Result done,QSet<QString> conflicts={}){
         if(!mine_){pageReader_(offset,std::move(done));return;}
         const QPointer<NetworkWorkView> guard(this);
-        pageReader_(offset,[guard,first,offset,generation,collected=std::move(collected),done=std::move(done)]
+        pageReader_(offset,[guard,first,offset,generation,collected=std::move(collected),done=std::move(done),conflicts=std::move(conflicts)]
                     (QJsonObject state,QString error)mutable{
             if(!guard)return;
             if(generation!=guard->scopeGeneration_||guard->offset_!=first){done({},{});return;}
@@ -130,15 +146,15 @@ private:
                 const auto request=lease.value("request").toString();
                 if(request.isEmpty()||seen.contains(request)){done({},"Work changed · retry");return;}
                 seen.insert(request);mine.append(lease);
-                for(const auto& row:state.value("reports").toArray())
-                    if(workRowForLease(row.toObject(),lease))reports.append(row);
-                for(const auto& row:state.value("audits").toArray())
-                    if(workRowForLease(row.toObject(),lease))audits.append(row);
+                const bool badReport=conflictingRows(state.value("reports").toArray(),lease,&reports);
+                const bool badAudit=conflictingRows(state.value("audits").toArray(),lease,&audits);
+                if(badReport||badAudit)conflicts.insert(request);
             }
             collected.insert("leases",mine);collected.insert("reports",reports);collected.insert("audits",audits);
             if(qint64(offset)+PageRows<total&&offset-first+PageRows<OwnWindow){
-                guard->readWindow(first,offset+PageRows,generation,std::move(collected),std::move(done));return;
+                guard->readWindow(first,offset+PageRows,generation,std::move(collected),std::move(done),std::move(conflicts));return;
             }
+            guard->ownConflicts_=std::move(conflicts);
             done(std::move(collected),{});
         });
     }
@@ -163,24 +179,12 @@ private:
     // A row with positive evidence of a different report is not a cache miss.
     // The detail reader accepts only an id. It cannot disambiguate these rows.
     bool pageConflict(const QString& id)const{
+        if(mine_)return ownConflicts_.contains(id);
         for(const auto& item:snapshot_.value("leases").toArray()){
             const auto lease=item.toObject();
             if(lease.value("request").toString()!=id)continue;
-            const auto owner=lease.value("miner_script").toString();
-            for(const auto* key:{"reports","audits"}){
-                bool incompatible=false,matched=false;
-                for(const auto& entry:snapshot_.value(key).toArray()){
-                    const auto row=entry.toObject();
-                    if(!workRowForRequest(row,QJsonValue(id)))continue;
-                    bool wrong=lease.contains("report_root")&&row.contains("report_root")&&
-                               lease.value("report_root")!=row.value("report_root");
-                    for(const auto* who:{"miner_script","certified_owner"})
-                        if(!owner.isEmpty()&&row.contains(who)&&row.value(who)!=owner)wrong=true;
-                    if(wrong)incompatible=true;
-                    else matched=true;
-                }
-                if(incompatible&&!matched)return true;
-            }
+            for(const auto* key:{"reports","audits"})
+                if(conflictingRows(snapshot_.value(key).toArray(),lease))return true;
         }
         return false;
     }
@@ -589,7 +593,7 @@ private:
         busy_=true;auditRefreshPending_=false;lastPageRequest_.start();
         const int page=offset_;const auto generation=scopeGeneration_;
         const QPointer<NetworkWorkView> guard(this);
-        readWindow(page,page,generation,{},[guard,page,generation,retryExact](QJsonObject state,QString error){
+        readWindow(page,page,generation,{},[guard,page,generation,retryExact,oldConflicts=ownConflicts_](QJsonObject state,QString error){
         if(!guard)return;guard->busy_=false;
         if(page!=guard->offset_||generation!=guard->scopeGeneration_){guard->refresh();return;}
         if(!error.isEmpty()){
@@ -605,7 +609,7 @@ private:
         }
         const auto& previous=guard->snapshot_;
         const bool turned=guard->renderedOffset_!=page;
-        const bool changed=turned||previous.value("bestblockhash")!=state.value("bestblockhash")||
+        const bool changed=turned||oldConflicts!=guard->ownConflicts_||previous.value("bestblockhash")!=state.value("bestblockhash")||
             previous.value("active_lease_count")!=state.value("active_lease_count")||previous.value("leases")!=state.value("leases")||
             previous.value("reports")!=state.value("reports")||previous.value("audits")!=state.value("audits");
         // Gateway work can arrive, finish or expire while the Gold tip stays fixed.

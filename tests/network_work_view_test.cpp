@@ -496,5 +496,48 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   noGold.resize(1280,800);noGold.show();app.processEvents();
   auto* noGoldTable=noGold.findChild<QTableWidget*>("pgn-network-ticket-table");
   need(noGoldTable&&noGoldTable->item(0,4)->text()=="Assigned audits passed","a ticket without a Gold, audited under its own audit key, shows its audits passed");}
+
+ // Filtering by the mining identity must retain proof conflicts, including on an unselected row.
+ {
+  const QString genesis="61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c";
+  const QString address="tpgn1qpppppppppppppppppppppppppppppppp7vnf67";
+  const QString owner="00140842108421084210842108421084210842108421",other="0014"+QString(40,'c');
+  QJsonArray rows,proofs,checks;
+  for(int n=0;n<2;++n){
+   const auto id=QString::number(n+1).rightJustified(64,'0');
+   rows.append(QJsonObject{{"request",id},{"ticket_number",QString::number(n+1)},{"start","150000000000000000000"},
+                           {"end","150000200000000000000"},{"state","reported"},{"miner_script",owner},{"report_root",QString(64,'c')}});
+   proofs.append(QJsonObject{{"request_id",id},{"miner_script",owner},{"report_root",QString(64,'c')},{"height",1}});
+   checks.append(QJsonObject{{"request_id",id},{"certified_owner",owner},{"audited",true},{"jobs",QJsonArray{}}});
+  }
+  int reads=0;
+  NetworkWorkView mine([&](int,NetworkWorkView::Result done){
+   done(QJsonObject{{"genesis",genesis},{"bestblockhash",QString(64,'b')},{"height",2},{"active_lease_count",2},
+                    {"leases",rows},{"reports",proofs},{"audits",checks}},{});
+  },[&](const QString&,NetworkWorkView::Result done){++reads;done({},"Unexpected detail lookup");});
+  mine.setMiningIdentity(genesis,address);
+  mine.resize(1280,800);mine.show();app.processEvents();
+  auto* filter=mine.findChild<QComboBox*>("pgn-network-ticket-filter");
+  auto* visible=mine.findChild<QTableWidget*>("pgn-network-ticket-table");
+  QPushButton* reload=nullptr;
+  for(auto* b:mine.findChildren<QPushButton*>())if(b->text()=="Refresh work")reload=b;
+  need(filter&&visible&&reload&&filter->findText("My tickets")>=0,"my tickets controls");
+  filter->setCurrentIndex(filter->findText("My tickets"));app.processEvents();
+  const auto evidence=[&](){return mine.property("pgn_selected_ticket_evidence").toJsonObject();};
+  const auto refreshMine=[&](){reload->click();app.processEvents();};
+  need(visible->rowCount()==2&&!evidence().isEmpty()&&reads==0,"my tickets control evidence");
+  for(int n=0;n<2;++n){auto row=rows[n].toObject();row.insert("report_root",QString(64,'d'));rows[n]=row;}
+  refreshMine();
+  std::cout<<"My tickets discordant roots, detail reads="<<reads<<" evidence="<<!evidence().isEmpty()<<'\n';
+  need(reads==0&&evidence().isEmpty(),"My tickets selected and prefetched roots must not trigger ambiguous detail");
+  for(int n=0;n<2;++n){auto row=rows[n].toObject();row.insert("report_root",QString(64,'c'));rows[n]=row;}
+  auto wrong=checks[0].toObject();wrong.insert("certified_owner",other);const auto original=checks[0].toObject();
+  checks[0]=wrong;refreshMine();
+  need(reads==0&&evidence().isEmpty(),"My tickets audit from another owner cannot replace missing evidence");
+  checks.append(original);refreshMine();
+  need(reads==0&&evidence().value("audits").toArray()==QJsonArray{original},"compatible audit wins over rival");
+  proofs=QJsonArray{};refreshMine();
+  need(reads>0,"My tickets still reads genuinely omitted details");
+ }
  std::cout<<"PASS "<<checks<<" real NetworkWorkView checks;completepage100selections/0detailRPC,partialpageboundedprefetch/exactfallback,stable row+detail identities across advancing anchors,real audit delta,selection and transport recovery,distinct95bitbounds/sharedauditquantity,responsivecompactrows\n";return 0;
  }catch(const std::exception& e){std::cerr<<"FAIL after "<<checks<<": "<<e.what()<<'\n';return 1;}}
