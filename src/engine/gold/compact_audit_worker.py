@@ -209,6 +209,8 @@ class CompactAuditHandoff:
         self._open_marks = OrderedDict()  # issuer-free Golds: request -> "opened" or "settled" (open_audit_round)
         self._open_asked = OrderedDict()  # issuer-free Golds: request -> monotonic time it was last shown to the node
         self._open_after = ["", ""]  # last active request shown in each queue (waiting, opened)
+        self._open_resume = None  # last saved waiting cursor, not a settlement or an offer
+        self._more_active = False
         self._settled_seen = OrderedDict()  # issuer-free Golds: request -> head height its settlement was first seen
         self._served_local_slots = deque(maxlen=2 * MAX_PENDING_REPORTS)
         # Requests from the ticket loop for a relay lookup now (request_lookup).
@@ -903,6 +905,43 @@ class CompactAuditHandoff:
                 except (KeyError, OSError, TypeError, ValueError) as error:
                     self._attention("Open Gold audit needs attention", error)
 
+    def _open_cursor(self):
+        root = getattr(getattr(self.cycle, "outbox", None), "root", None)
+        return root / "compact-audits" / "open-scan.cursor" if root is not None else None
+
+    def _resume_open_scan(self):
+        # Only the queue order survives a restart. Every record still needs a fresh draw.
+        self._open_resume = ("", None)
+        path = self._open_cursor()
+        if path is None:
+            return
+        try:
+            row = read_state(path)
+            if (isinstance(row, dict) and row.get("genesis") == self.client.genesis
+                    and row.get("owner") == self.cycle.script):
+                after = hash_text(row["after"]) if row["after"] != "" else ""
+                archive = hash_text(row["archive"]) if row["archive"] is not None else None
+                self._open_after[False], self._last_archive_request = after, archive
+                self._open_resume = (after, archive)
+        except FileNotFoundError:
+            pass
+        except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
+            self._attention("Open audit scan will restart at the beginning", error)
+
+    def _save_open_scan(self):
+        after, archive = self._open_after[False], self._last_archive_request
+        if (after, archive) == self._open_resume:
+            return
+        path = self._open_cursor()
+        if path is None:
+            return
+        try:
+            item = dict(genesis=self.client.genesis, owner=self.cycle.script, after=after, archive=archive)
+            atomic_bytes(path, canonical_bytes(item) + b"\n")
+            self._open_resume = (after, archive)
+        except (OSError, TypeError, ValueError) as error:
+            self._attention("Open audit scan continues in memory", error)
+
     def _open_audit_reports(self, archive=None):
         """The retained early reports of this miner that may still need their open audit (at most 8): never one
         its node saw settled, those already opened last, and in each group the one shown longest ago first.
@@ -915,6 +954,9 @@ class CompactAuditHandoff:
             if (state.get("early_proof") is not None and report.assigned_ticket is not None
                     and (self._open_marks.get(report.request) != "settled" or path.is_file())):
                 held[report.request] = (path, state, report)
+        self._more_active = len(held) > (7 if archive else 8)
+        if self._more_active and self._open_resume is None:
+            self._resume_open_scan()
         waiting, opened = [], []
         for request in held:
             # Older timestamps still win. For ties, including records evicted
@@ -1040,6 +1082,8 @@ class CompactAuditHandoff:
                 if opening.report.owner == self.cycle.script and dict(job["work"]).get("solo") is not True:
                     continue  # its own Gold only under the solo bootstrap, as its node says
                 jobs.append(OpenAuditJob(opening, dict(job["work"])))
+            if self._more_active:
+                self._save_open_scan()
             return tuple(jobs)
         except WorkServiceUnavailable:
             return ()
