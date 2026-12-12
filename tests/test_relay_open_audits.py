@@ -185,7 +185,7 @@ class HeightGateway(FakeGateway):
         return {**super()._head(), "head_height": self.rpc.height}
 
 
-def node(core, script, gateway=FakeGateway, **options):
+def node(core, script, gateway=HeightGateway, **options):
     service = OpenAuditService(gateway(core, script), **options)
     return service, OpeningKind(service), AnswerKind(service), ReceiptKind(service)
 
@@ -317,6 +317,9 @@ class RelayOpenAuditsTest(unittest.TestCase):
         self.assertIsNone(service.collect(winner=REQUEST), "a Gold never carries its own receipt")
         self.core.mine(audited=7)
         service.step()
+        for _ in range(relay_open_audits.SETTLE_DEPTH):
+            self.core.mine()
+        service.step()
         self.assertEqual(receipt.verify(data), STALE)
         self.assertIsNone(service.collect())
 
@@ -361,6 +364,10 @@ class RelayOpenAuditsTest(unittest.TestCase):
         self.core.mine(audited=7)
         self.assertIsNone(outsider.collect(), "a receipt the last block carried is never carried twice, even "
                                               "before the service thread steps")
+        for service in (miner, auditor, other, outsider):
+            service.step()
+        for _ in range(relay_open_audits.SETTLE_DEPTH):
+            self.core.mine()
         for service in (miner, auditor, other, outsider):
             service.step()
             self.assertIsNone(service.collect())

@@ -493,9 +493,12 @@ class PlannedGoldSettlement:
                         witness_budget = 4 * (budget - other) - 9
                         # Issuer-free chains (plan 81 step 3): the open audit receipts this node holds.
                         # The early broker stays on there for ticket authorizations: open audits come first.
-                        collect = (open_audits.collect if open_audits is not None
-                                   else lambda winner, size: g.early_audit_challenges.collect(head, winner, size))
-                        witness = collect(request, witness_budget) if witness_budget > 0 else None
+                        witness = None
+                        if witness_budget > 0:
+                            if open_audits is not None:
+                                witness = open_audits.collect(request, witness_budget, expected_head=parent)
+                            else:
+                                witness = g.early_audit_challenges.collect(head, request, witness_budget)
                         if witness is not None:
                             parameters.extend([None] * (10 - len(parameters)))
                             parameters.append(witness)

@@ -1,0 +1,265 @@
+"""Audit pillar. Keep the sealed report, retry a lost settlement and isolate unreadable draws."""
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+import test_relay_open_audits as f
+import compact_audit_worker as worker
+from horizon_core_rpc import CoreRpcError, CoreRpcUnavailable
+from light_ticket_cycle import LightTicketCycle
+import relay_open_audits as relay
+from report_commitment import canonical_bytes, seal_report
+
+
+class Recovery(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        for mod in (f.open_gold_audits, f.gold_audit_proof, relay, worker):
+            stack.enter_context(mock.patch.object(mod, "rules_for", f.self_rules))
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.core = f.FakeCore()
+        self.report = f.report()
+        self.service, self.opening, self.answer, self.receipt = f.node(
+            self.core, f.OWNER, f.HeightGateway, challenger=f.FakeChallenger(), handoff=True)
+        self.addCleanup(self.service.stop)
+        self.open = f.open_audit(self.report, f.BEACON, f.CHALLENGER, f.sign, f.FakeCountProof(), nonce="01" * 32)
+        self.data = self.opening.encode(f.CHAIN, self.open)
+        self.relay_receipt = self.receipt.encode(f.CHAIN, f.REQUEST, 7, "ab" * 200)
+        self.client = SimpleNamespace(genesis=f.CHAIN)
+        self.notes = []
+
+    def miner(self):
+        cycle = LightTicketCycle(self.client, actor="miner", actor_script=f.OWNER,
+                                 sign=lambda msg: f.sign(f.OWNER, msg), state=self.root)
+        return worker.CompactAuditHandoff(cycle, f.run_jobs, f.verify, self.notes.append)
+
+    def saved(self):
+        fixtures = Path(__file__).parent / "fixtures/network"
+        work = json.loads((fixtures / "issued-work.json").read_bytes())
+        work.update(genesis=f.CHAIN, request_id=f.REQUEST, work_id=f.REQUEST)
+        computed = json.loads((fixtures / "computed-report.json").read_bytes())
+        sealed = seal_report(computed, work, nonce="11" * 32)
+        state = dict(genesis=f.CHAIN, owner=f.OWNER, request=f.REQUEST, range=7, round=0,
+                     count_root=self.report.count_root, scientific_root=self.report.scientific_root,
+                     ticket=work["ticket"], assigned_ticket=self.report.assigned_ticket,
+                     report_root=sealed["report_root"], staged_parent=f.HEAD,
+                     early_proof=dict(blind="01" * 32, count_root=self.report.count_root))
+        self.path = worker.compact_report_path(self.root, f.REQUEST)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_bytes(canonical_bytes(state) + b"\n")
+        self.detail = self.root / "tickets" / work["ticket"] / "network-report.json"
+        self.detail.parent.mkdir(parents=True, exist_ok=True)
+        self.detail.write_bytes(canonical_bytes(sealed) + b"\n")
+        return state
+
+    def test_science_and_proof_survive_cleanup_and_restart(self):
+        state = self.saved()
+        before = self.detail.read_bytes()
+        miner = self.miner()
+        self.client.observe_compact_report = lambda *a, **k: dict(
+            inclusion=dict(settlement=dict(height=2)), head_height=2 + worker.OPEN_SETTLED_KEEP_DEPTH)
+        self.assertEqual(list(miner._inspect(f.HEAD, rebind=False)), [])
+        self.assertFalse(self.path.exists())
+        self.assertTrue(self.detail.is_file(), "Number Lens lost its sealed report")
+        self.assertEqual(self.detail.read_bytes(), before)
+        self.assertEqual(json.loads(self.path.with_name(self.path.name + ".settled").read_bytes()), state)
+        self.core.mine(beacon="cc" * 32)
+        restarted = self.miner()
+        def exchange(head, action, body):
+            if action == "work":
+                return self.service.miner_work(f.OWNER, body["reports"])
+            return self.service.miner_open(f.OWNER, body["opening"])
+        restarted._open_audit_exchange = exchange
+        with mock.patch.object(worker.EarlyGoldCountProof, "create", return_value=f.FakeCountProof()) as proof:
+            restarted.open_audit_round(self.core.head)
+            self.assertEqual(proof.call_args.kwargs["retained"], state["early_proof"])
+        self.assertEqual(self.service.openings[f.REQUEST][0].beacon, self.core.beacon)
+        self.assertFalse(self.path.exists(), "re-opening never republishes a ticket")
+
+    def test_write_failure_does_not_retire(self):
+        self.saved()
+        miner = self.miner()
+        miner._open_audit_exchange = lambda *a: dict(settled=[f.REQUEST])
+        with mock.patch.object(worker, "atomic_bytes", side_effect=OSError("busy")):
+            miner.open_audit_round(f.HEAD)
+        self.assertNotEqual(miner._open_marks.get(f.REQUEST), "settled")
+        self.assertIn(f.REQUEST, miner._open_audit_reports())
+        miner.open_audit_round(f.HEAD)
+        self.assertFalse(self.path.exists())
+
+    def test_concurrent_republication_is_still_eligible(self):
+        state = self.saved()
+        miner = self.miner()
+        def changed(*args):
+            self.path.write_bytes(canonical_bytes(dict(state, staged_parent="77" * 32)))
+            return dict(settled=[f.REQUEST])
+        miner._open_audit_exchange = changed
+        miner.open_audit_round(f.HEAD)
+        self.assertIn(f.REQUEST, miner._open_audit_reports())
+
+    def test_missing_height_never_proves_depth(self):
+        self.core.mine(audited=7)
+        with mock.patch.object(self.service, "_height", return_value=None):
+            work = self.service.miner_work(f.OWNER, [relay.report_wire(self.report)])
+        self.assertEqual(work["settled"], [])
+
+    def settled_then_orphaned(self):
+        self.opening.deliver(self.data)
+        self.core.mine(audited=7)
+        self.service.step()
+        for _ in range(relay.SETTLE_DEPTH):
+            self.core.mine()
+        self.service.step()
+        self.assertIn(f.REQUEST, self.service.settled)
+        self.assertEqual(self.opening.verify(self.data), f.STALE)
+        self.core.audited.clear()
+        self.core.mine()
+
+    def test_opening_reaccepted_only_after_reorg(self):
+        self.settled_then_orphaned()
+        self.assertIs(self.opening.verify(self.data), True)
+        self.opening.deliver(self.data)
+        self.assertEqual(len(self.service.miner_work(f.OWNER, [])["answer"]), 0)
+        self.core.solo = self.core.bootstrap = True
+        self.core.mine()
+        self.assertEqual(len(self.service.miner_work(f.OWNER, [])["answer"]), 1)
+
+    def test_receipt_reaccepted_only_after_reorg(self):
+        self.settled_then_orphaned()
+        self.assertIs(self.receipt.verify(self.relay_receipt), True)
+        self.receipt.deliver(self.relay_receipt)
+        self.assertEqual(self.service.collect(), "ab" * 200)
+        self.core.mine(audited=7)
+        self.assertIsNone(self.service.collect())
+
+    def test_other_branch_member_waits_without_strike(self):
+        with mock.patch.object(self.service, "draw_of", side_effect=CoreRpcError(
+                -25, "The report's block is not on this branch")):
+            self.assertIsNone(self.opening.verify(self.data))
+
+    def test_transient_draw_does_not_hide_the_next_ticket(self):
+        call = self.core.call
+        failed = []
+        def read(method, args):
+            if method == "getpgngoldauditdraw" and args[0] == 7 and not failed:
+                failed.append(1)
+                raise CoreRpcUnavailable(503)
+            return call(method, args)
+        self.core.call = read
+        batch = [relay.report_wire(r) for r in (self.report, f.report(f.REQUEST2, 9))]
+        def requests():
+            try:
+                work = self.service.miner_work(f.OWNER, batch)
+            except CoreRpcUnavailable:
+                self.fail("one unavailable draw aborted all tickets")
+            return [r["request"] for r in work["open"]]
+        self.assertEqual(requests(), [f.REQUEST2])
+        self.assertEqual(requests(), [f.REQUEST, f.REQUEST2])
+
+    def test_unavailable_preview_holds_receipt_without_blocking_next(self):
+        self.receipt.deliver(self.relay_receipt)
+        self.receipt.deliver(self.receipt.encode(f.CHAIN, f.REQUEST2, 9, "cd" * 200))
+        call = self.core.call
+        def read(method, args):
+            if method == "pgnpreviewearlyaudit" and args[-1] == "ab" * 200:
+                raise TimeoutError("busy")
+            return call(method, args)
+        with mock.patch.object(self.core, "call", read):
+            try:
+                self.assertEqual(self.service.collect(), "cd" * 200)
+            except TimeoutError:
+                self.fail("one unavailable preview aborted collection")
+        self.assertIn("ab" * 200, self.service.collect())
+
+    def test_head_moves_while_collecting_receipts(self):
+        self.receipt.deliver(self.relay_receipt)
+        self.receipt.deliver(self.receipt.encode(f.CHAIN, f.REQUEST2, 9, "cd" * 200))
+        call = self.core.call
+        def reorg(method, args):
+            result = call(method, args)
+            if method == "pgnpreviewearlyaudit" and args[-1] == "ab" * 200:
+                self.core.mine(audited=7)
+            return result
+        with mock.patch.object(self.core, "call", reorg):
+            self.assertIsNone(self.service.collect())
+        self.assertEqual(self.service.collect(), "cd" * 200)
+        self.core.audited.clear()
+        self.core.mine()
+        self.assertIn("ab" * 200, self.service.collect())
+
+    def test_receipt_delivered_or_replaced_during_preview_waits(self):
+        self.receipt.deliver(self.relay_receipt)
+        call = self.core.call
+        def replace(method, args):
+            result = call(method, args)
+            if method == "pgnpreviewearlyaudit":
+                self.service._drop_receipt(f.REQUEST)
+                self.receipt.deliver(self.receipt.encode(f.CHAIN, f.REQUEST, 7, "ef" * 200))
+                self.receipt.deliver(self.receipt.encode(f.CHAIN, f.REQUEST2, 9, "cd" * 200))
+            return result
+        with mock.patch.object(self.core, "call", replace):
+            self.assertIsNone(self.service.collect())
+        replay = self.service.collect()
+        self.assertIn("cd" * 200, replay)
+        self.assertIn("ef" * 200, replay)
+        self.assertNotIn("ab" * 200, replay)
+
+    def test_owner_absent_after_opening_two_to_four_miners(self):
+        # The owner sends no answer. A peer can still compute both slots when
+        # Core explicitly permits solo, including a network with two miners.
+        for n in (2, 3, 4):
+            self.core.bootstrap = self.core.solo = True
+            self.core.mine()
+            peers = []
+            for actor in (f.AUDITOR, f.OTHER, f.OUTSIDER)[:n - 1]:
+                service, opening, _, _ = f.node(self.core, actor, f.HeightGateway, handoff=True)
+                self.addCleanup(service.stop)
+                self.assertIs(opening.verify(self.data), True)
+                opening.deliver(self.data)
+                peers.append(service)
+            peer = peers[0]
+            responses = f.worker(f.AUDITOR)(self.open.audit, peer.miner_work(f.AUDITOR, [])["answer"][0]["work"])
+            self.assertEqual([a["slot"] for a in responses], [0, 1])
+            peer.miner_answers(f.AUDITOR, f.REQUEST,
+                               [{k: a[k] for k in ("slot", "counts", "signature")} for a in responses])
+            peer.step()
+            self.assertEqual(peer.collect(), "ab" * 200)
+            for other in peers[1:]:
+                kind = relay.ReceiptKind(other)
+                data = relay.ReceiptKind(peer).pieces()[0]
+                self.assertIs(kind.verify(data), True)
+                kind.deliver(data)
+                self.assertEqual(other.collect(), "ab" * 200)
+
+    def test_partial_draw_is_retried_at_this_head(self):
+        with mock.patch.object(self.core, "call", return_value={"audited": True}):
+            self.assertIsNone(self.service.draw(7))
+        self.assertIs(self.service.draw(7)["audited"], False)
+
+    def test_late_answer_cannot_fill_slot_after_beacon_moved(self):
+        self.opening.deliver(self.data)
+        old_answers = f.open_gold_audits.answer(self.open, f.AUDITOR, lambda i: f.COUNTS[i], f.sign)
+        late = self.answer.encode(f.CHAIN, self.open, f.AUDITOR, old_answers)
+        self.assertIs(self.answer.verify(late), True)
+        self.core.mine(beacon="bd" * 32)
+        fresh = f.open_audit(self.report, self.core.beacon, f.CHALLENGER, f.sign, f.FakeCountProof(), nonce="02" * 32)
+        current = self.opening.encode(f.CHAIN, fresh)
+        self.assertIs(self.opening.verify(current), True)
+        self.opening.deliver(current)
+        self.answer.deliver(late)
+        self.assertEqual(self.answer.pieces(), [])
+
+    def test_second_job_survives_temporary_open_refusal(self):
+        self.saved()
+        miner = self.miner()
+        reply = dict(challenger=f.CHALLENGER, open=[dict(request=f.REQUEST, beacon=f.BEACON)],
+                     answer=[dict(opening=self.open.to_wire(), work={"solo": True})])
+        miner._open_audit_exchange = lambda *a: reply
+        with mock.patch.object(miner, "_open_own_gold", side_effect=worker.WorkServiceUnavailable("busy")):
+            jobs = miner.open_audit_round(f.HEAD)
+        self.assertEqual(len(jobs), 1)

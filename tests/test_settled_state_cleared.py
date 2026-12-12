@@ -7,7 +7,7 @@ and nothing about it is read again at the next blocks.
 2. Full node, self reservations: a piece past its hour E leaves the table at the next write (received or own);
    a claimed range's piece gives way to its owner's next ticket.
 3. Light miner: its node names a retained report settled; the active record is set aside (".settled", never
-   deleted), and later rounds neither read nor send it.
+   deleted), and no immediate duplicate is sent on the same head.
 """
 from contextlib import ExitStack, closing
 from pathlib import Path
@@ -57,7 +57,7 @@ class SettledStateTest(unittest.TestCase):
         self.core = base.FakeCore()
 
     def service(self, script, **options):
-        service = OpenAuditService(base.FakeGateway(self.core, script), **options)
+        service = OpenAuditService(base.HeightGateway(self.core, script), **options)
         self.addCleanup(service.stop)
         return service
 
@@ -85,6 +85,10 @@ class SettledStateTest(unittest.TestCase):
         self.assertEqual(own_rows(), 1)
 
         self.core.mine(audited=7)  # a block carried the receipt
+        auditor.step()
+        miner.step()
+        for _ in range(relay_open_audits.SETTLE_DEPTH):
+            self.core.mine()
         auditor.step()
         miner.step()
         for service in (auditor, miner):
@@ -157,7 +161,7 @@ class SettledStateTest(unittest.TestCase):
         self.assertEqual(json.loads(aside.read_bytes()), state, "set aside, never deleted")
         self.assertEqual(list(handoff._active()), [])
         handoff.open_audit_round(self.core.head)
-        self.assertEqual(sent, [("work", [REQUEST]), ("work", [])], "a settled report is never sent again")
+        self.assertEqual(sent, [("work", [REQUEST]), ("work", [])], "no immediate retry at this head")
 
 
 if __name__ == "__main__":

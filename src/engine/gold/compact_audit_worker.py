@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from hashlib import sha256
 from itertools import chain
 import json
+from os import scandir
 from random import uniform
 from secrets import token_hex
 from subprocess import SubprocessError
@@ -192,6 +193,10 @@ class CompactAuditHandoff:
         self._worker_device = worker_device
         self._worker_id = None
         self._files = cycle._report_state_lock
+        self._archive_scan = None
+        self._archive_retry = (None, 0.0)
+        self._archive_lock = Lock()
+        self._last_archive_request = None
         self._reply_in_flight = set()
         self._announced = {}
         self._settled_conflicts = (None, set())
@@ -378,14 +383,14 @@ class CompactAuditHandoff:
                     except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError, SubprocessError):
                         self.status("Gold accepted · rosette publication will retry")
                         continue
-                # Keep the active record until its private material is gone.
-                with self._files:
-                    detailed.unlink(missing_ok=True)
-                    path.with_suffix(".receipt").unlink(missing_ok=True)
-                    path.with_suffix(".partial").unlink(missing_ok=True)
-                    path.with_suffix(".inclusion").unlink(missing_ok=True)
-                    path.unlink(missing_ok=True)
-                    self._announced.pop(report.request,None)
+                # The sealed local report feeds Number Lens and is needed to
+                # reopen this exact commitment if the settling block disappears.
+                if rules_for(self.client.genesis).open_audits:
+                    self._set_settled_aside(path, state)
+                else:
+                    with self._files:
+                        detailed.unlink(missing_ok=True)
+                        self._retire_files(path, report.request)
                 continue
             if "seed" in inclusion:
                 if rebind and not self.auditors:
@@ -824,7 +829,68 @@ class CompactAuditHandoff:
         signature = self.cycle.sign(dialogue_challenge(self.client.genesis, head, actor, "open-" + action, body))
         return self.client.exchange_open_audit(head, action, dict(body, signature=signature))
 
-    def _open_audit_reports(self):
+    def _retire_files(self, path, request):
+        # Caller holds the report lock; remove the active marker last.
+        for suffix in (".receipt", ".partial", ".inclusion"):
+            path.with_suffix(suffix).unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
+        self._announced.pop(request, None)
+
+    def _archive_candidate(self, head):
+        """One cold record per round, including after a restart. No history
+        materialisation and at most one pass a minute on an unchanged head.
+        A record never goes back to staging: the node must first ask for its
+        opening at the current beacon, and Core verifies the count proof."""
+        with self._archive_lock:
+            root = self.cycle.outbox.root
+            if self._archive_scan is None:
+                last, retry = self._archive_retry
+                if last == head and monotonic() < retry:
+                    return None
+                self._archive_scan = self._archives(root)
+            try:
+                return next(self._archive_scan)
+            except StopIteration:
+                self._archive_scan = None
+                self._archive_retry = (head, monotonic() + 60)
+            except OSError as error:
+                self._archive_scan = None
+                self._attention("Open Gold audit needs attention", error)
+        return None
+
+    def _archives(self, root):
+        folder = root / "compact-audits"
+        if not folder.is_dir():
+            return
+        with scandir(folder) as entries:
+            for index, entry in enumerate(entries):
+                if index and index % 64 == 0:
+                    yield None  # also bound walks through unrelated files
+                if ".json.settled" not in entry.name:
+                    continue
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    path = folder / entry.name
+                    state = read_state(path)
+                    if (state["genesis"] != self.client.genesis or state["owner"] != self.cycle.script
+                            or state.get("early_proof") is None or state.get("assigned_ticket") is None):
+                        continue
+                    report = GoldReport(state["genesis"], state["request"], state["range"], state["round"],
+                                        state["owner"], state["count_root"], state["scientific_root"],
+                                        state["assigned_ticket"])
+                    hash_text(state["ticket"])
+                    hash_text(state["report_root"])
+                    expected = compact_report_path(root, report.request).name + ".settled"
+                    if path.name != expected:
+                        digest = sha256(canonical_bytes(state) + b"\n").hexdigest()[:16]
+                        if path.name != expected + "-" + digest:
+                            continue
+                    yield path, state, report
+                except (KeyError, OSError, TypeError, ValueError) as error:
+                    self._attention("Open Gold audit needs attention", error)
+
+    def _open_audit_reports(self, archive=None):
         """The retained early reports of this miner that may still need their open audit (at most 8): never one
         its node saw settled, those already opened last, and in each group the one shown longest ago first.
         Most retained reports never became a Gold (their range has no claim), so the node neither opens nor
@@ -834,7 +900,7 @@ class CompactAuditHandoff:
         held = {}
         for path, state, report in self._active():
             if (state.get("early_proof") is not None and report.assigned_ticket is not None
-                    and self._open_marks.get(report.request) != "settled"):
+                    and (self._open_marks.get(report.request) != "settled" or path.is_file())):
                 held[report.request] = (path, state, report)
         waiting, opened = [], []
         for request in held:
@@ -842,22 +908,37 @@ class CompactAuditHandoff:
                 (self._open_asked.get(request, 0.0), request))
         waiting.sort()
         opened.sort()
-        chosen = waiting[:8 - min(1, len(opened))]
-        chosen += opened[:8 - len(chosen)]
-        return {request: held[request] for _, request in chosen}
+        # Reserve one of eight places for an archive only when available.
+        # A concurrent re-publication of the same request has its own blind.
+        limit = 7 if archive else 8
+        chosen = waiting[:limit - min(1, len(opened))]
+        chosen += opened[:limit - len(chosen)]
+        reports = {request: held[request] for _, request in chosen}
+        if archive:
+            request = archive[2].request
+            # A matching active request can carry a different blind: alternate
+            # the archive and active copy, each checked against the node.
+            if request not in reports or self._last_archive_request != request:
+                reports[request] = archive
+                self._last_archive_request = request
+            else:
+                self._last_archive_request = None
+        return reports
 
     def _set_settled_aside(self, path, state):
         """An issuer-free Gold whose audit a block settled (its node says so at the head): its active record
-        changes name (".settled" after ".json"), so no later round reads, sends or opens it again. The file is
+        changes name (".settled" after ".json") and leaves the active queue. The file is
         never deleted, like an answer set aside; the reports of the ticket folder stay as they are.
         A request already set aside can get a new active record (a later publication of the same ticket
         writes one, with a new blind): that record is set aside too, under a name of its own, so nothing is
-        deleted and no later round meets it again (lab, 9 Dec 2026: after a restart such a record stopped
+        deleted and re-checking never stages it again (lab, 9 Dec 2026: after a restart such a record stopped
         every open audit round of its miner)."""
         archived = path.with_name(f"{path.name}.settled")
         with self._files:
-            if not path.is_file() or read_state(path) != state:
-                return
+            if not path.is_file():
+                return True  # already retired by the other cleanup path
+            if read_state(path) != state:
+                return False
             content = canonical_bytes(state) + b"\n"
             try:
                 atomic_bytes(archived, content, replace=False)
@@ -869,8 +950,9 @@ class CompactAuditHandoff:
                     except FileExistsError:
                         if read_state(again) != state:
                             raise OSError("Another settled report was already set aside under this name")
-            path.unlink()
+            self._retire_files(path, state.get("request"))
         self.status("Gold audit settled in a block")
+        return True
 
     def _mark_open(self, request, mark):
         self._open_marks[request] = mark
@@ -885,7 +967,8 @@ class CompactAuditHandoff:
         if not rules_for(self.client.genesis).open_audits:
             return ()
         try:
-            held = self._open_audit_reports()
+            archive = self._archive_candidate(head)
+            held = self._open_audit_reports(archive)
             reports = [dict(chain=report.chain, request=report.request, range=report.range_number,
                             round=report.round_index, owner=report.owner, count_root=report.count_root,
                             scientific_root=report.scientific_root, ticket=report.assigned_ticket)
@@ -901,13 +984,13 @@ class CompactAuditHandoff:
             # One record that cannot be set aside or opened never stops the others, nor the audits to answer.
             failures = (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError)
             for request in work.get("settled", ()):
-                if request in held:
+                if request in held and held[request] is not archive:
                     path, state, _ = held[request]
                     try:
-                        self._set_settled_aside(path, state)
+                        if self._set_settled_aside(path, state):
+                            self._mark_open(request, "settled")
                     except failures as error:
                         self._attention("Open Gold audit needs attention", error)
-                    self._mark_open(request, "settled")
             for item in work.get("open", ()):
                 if challenger is None or item.get("request") not in held:
                     continue
@@ -916,7 +999,7 @@ class CompactAuditHandoff:
                     self._open_own_gold(head, state, report, item["beacon"], challenger,
                                         **({"place": item["place"]} if "place" in item else {}))
                 except WorkServiceUnavailable:
-                    raise
+                    continue  # keep the independent jobs already handed to us
                 except failures as error:
                     self._attention("Open Gold audit needs attention", error)
                     continue

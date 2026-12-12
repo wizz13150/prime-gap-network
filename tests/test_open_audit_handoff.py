@@ -152,7 +152,7 @@ class OpenAuditHandoffTest(unittest.TestCase):
         self.stack = stack
 
     def node(self, identity, challenger=None):
-        gateway = base.FakeGateway(self.core, identity)
+        gateway = base.HeightGateway(self.core, identity)
         service = OpenAuditService(gateway, challenger=challenger, identity=identity, handoff=True)
         self.addCleanup(service.stop)
         http = HttpGateway(self.core, service)
@@ -309,6 +309,10 @@ class OpenAuditHandoffTest(unittest.TestCase):
         miner._open_marks.clear()
         miner._active = lambda: iter([(Path(self.folder) / "own.json", state, base.report())])
         self.core.mine(audited=7)
+        self.assertEqual(miner.open_audit_round(self.core.head), ())
+        self.assertIn(base.REQUEST, miner._open_audit_reports())
+        for _ in range(relay_open_audits.SETTLE_DEPTH):
+            self.core.mine()
         self.assertEqual(miner.open_audit_round(self.core.head), ())
         self.assertEqual(miner._open_audit_reports(), {})
 
