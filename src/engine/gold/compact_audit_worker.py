@@ -252,17 +252,27 @@ class CompactAuditHandoff:
             seconds -= interval
 
     def _active(self):
+        warned = False
         for path in sorted((self.cycle.outbox.root / "compact-audits").glob("*.json")):
             try:
                 state = read_state(path)
+                if (state["genesis"],state["owner"]) != (self.client.genesis,self.cycle.script):
+                    raise ValueError("Active compact audit belongs to another miner")
+                report = GoldReport(state["genesis"],state["request"],state["range"],state["round"],state["owner"],
+                                    state["count_root"],state["scientific_root"],state.get("assigned_ticket"))
+                if path != compact_report_path(self.cycle.outbox.root,report.request):
+                    raise ValueError("Active compact audit has a different request path")
             except FileNotFoundError:
                 continue
-            if (state["genesis"],state["owner"]) != (self.client.genesis,self.cycle.script):
-                raise ValueError("Active compact audit belongs to another miner")
-            report = GoldReport(state["genesis"],state["request"],state["range"],state["round"],state["owner"],
-                                state["count_root"],state["scientific_root"],state.get("assigned_ticket"))
-            if path != compact_report_path(self.cycle.outbox.root,report.request):
-                raise ValueError("Active compact audit has a different request path")
+            except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
+                if not rules_for(self.client.genesis).open_audits:
+                    raise
+                # One unreadable active report must not hide the rest of the queue.
+                # Preserve the original and retry it at the next scan.
+                if not warned:
+                    self._attention("Open Gold audit needs attention", error)
+                    warned = True
+                continue
             yield path,state,report
 
     def _inspect(self, head, *, rebind, cancelled=None, deferred_unstaged=None):
