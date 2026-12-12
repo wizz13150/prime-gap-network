@@ -29,6 +29,8 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   leases[0]=ticket;page.insert("leases",leases);refresh->click();app.processEvents();
   need(table->item(0,6)->text()==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm"),"the report moved the ticket's hour");
   need(pgn::ui::ticketDeadlineDetailText(ticket)==table->item(0,6)->text(),"details and column show different deadlines");
+  need(detailReads==0&&view.property("pgn_selected_ticket_evidence").toJsonObject().isEmpty(),
+       "different report root must retire evidence without issuing an ambiguous lookup");
   ticket.insert("ticket_in_block",true);leases[0]=ticket;page.insert("leases",leases);refresh->click();app.processEvents();
   need(table->item(0,6)->text()==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm")&&pgn::ui::ticketDeadlineDetailText(ticket)==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm"),"a ticket in a block still shows its hour (Alex, 10 Dec)");
   ticket.remove("ticket_in_block");ticket.insert("ticket_closed",true);leases[0]=ticket;page.insert("leases",leases);refresh->click();app.processEvents();

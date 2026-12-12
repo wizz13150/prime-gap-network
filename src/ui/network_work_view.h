@@ -160,7 +160,32 @@ private:
         if(rowLayoutPending_)return;
         rowLayoutPending_=true;QTimer::singleShot(0,this,[this]{compactRows();});
     }
+    // A row with positive evidence of a different report is not a cache miss.
+    // The detail reader accepts only an id. It cannot disambiguate these rows.
+    bool pageConflict(const QString& id)const{
+        for(const auto& item:snapshot_.value("leases").toArray()){
+            const auto lease=item.toObject();
+            if(lease.value("request").toString()!=id)continue;
+            const auto owner=lease.value("miner_script").toString();
+            for(const auto* key:{"reports","audits"}){
+                bool incompatible=false,matched=false;
+                for(const auto& entry:snapshot_.value(key).toArray()){
+                    const auto row=entry.toObject();
+                    if(!workRowForRequest(row,QJsonValue(id)))continue;
+                    bool wrong=lease.contains("report_root")&&row.contains("report_root")&&
+                               lease.value("report_root")!=row.value("report_root");
+                    for(const auto* who:{"miner_script","certified_owner"})
+                        if(!owner.isEmpty()&&row.contains(who)&&row.value(who)!=owner)wrong=true;
+                    if(wrong)incompatible=true;
+                    else matched=true;
+                }
+                if(incompatible&&!matched)return true;
+            }
+        }
+        return false;
+    }
     QJsonObject pageDetail(const QString& id)const{
+        if(pageConflict(id))return {};
         if(!snapshot_.value("reports").isArray()||!snapshot_.value("audits").isArray())return {};
         for(const auto& item:snapshot_.value("leases").toArray())if(item.toObject().value("request").toString()==id){
             auto value=snapshot_;value.insert("leases",QJsonArray{item});bool report=false,audit=false;
@@ -179,7 +204,7 @@ private:
     void prefetchVisible(){
         ++prefetchGeneration_;prefetch_.clear();if(!isVisible()||!activeExactNumber_.isEmpty())return;
         const int first=std::max(0,table_->rowAt(0)),last=std::min(table_->rowCount(),first+8);
-        for(int row=first;row<last;++row){const auto id=table_->item(row,0)->data(Qt::UserRole).toString();if(id==selectedId_||!pageDetail(id).isEmpty())continue;const auto cached=detailCache_.value(id);if(!cached.isEmpty()&&cached.value("bestblockhash")==snapshot_.value("bestblockhash"))continue;prefetch_.append(id);}prefetchNext();
+        for(int row=first;row<last;++row){const auto id=table_->item(row,0)->data(Qt::UserRole).toString();if(id==selectedId_||!pageDetail(id).isEmpty()||pageConflict(id))continue;const auto cached=detailCache_.value(id);if(!cached.isEmpty()&&cached.value("bestblockhash")==snapshot_.value("bestblockhash"))continue;prefetch_.append(id);}prefetchNext();
     }
     using TicketNumberReader=std::function<void(const QString&,Result,std::function<void(QJsonObject)>)>;
     TicketNumberReader numberReader_;
@@ -538,6 +563,14 @@ private:
         // Project one ticket from that same anchor instead of issuing N RPCs.
         const auto complete=!summary&&exactLeases.size()==1&&exactLeases.first().toObject().value("request")==id?exactSnapshot_:pageDetail(id);
         if(!complete.isEmpty()){consume(complete,{});return;}
+        if(pageConflict(id)){
+            detailCache_.remove(id);block_.clear();selected_={};
+            details_->clear();details_->setProperty("pgn_evidence_id",QString{});
+            setProperty("pgn_selected_ticket_evidence",QJsonObject{});
+            openBlock_->setEnabled(false);copy_->setEnabled(false);
+            presentStatus("Ticket evidence differs from this page · waiting for refresh",true);
+            return;
+        }
         const auto cached=detailCache_.value(id);if(!cached.isEmpty()){consume(cached,{});if(cached.value("bestblockhash")==snapshot_.value("bestblockhash"))return;presentStatus("Showing verified evidence · checking for updates…");}
         detailReader_(id,[guard,id,generation,consume](QJsonObject value,QString error){
             if(!guard||!guard->currentSelection(id,generation))return;
