@@ -227,6 +227,7 @@ class OpenAuditService:
         self._display_members = {}  # read-only projection of local, verified, still-unsettled reports
         self._lock = threading.RLock()
         self._busy = set()
+        self._answer_after = {}  # actor -> first offered subject, bounded even on a door
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gold-open-audit-answer")
         self._stop = threading.Event()
         self._thread = None
@@ -672,7 +673,14 @@ class OpenAuditService:
         answer, to_open, settled = [], [], []
         height = self._height()
         try:
-            for request, (opening, _) in list(self.openings.items()):
+            # The worker may consume just the FIRST job. Keep unanswered jobs eligible,
+            # but a failed handoff must not hide every later one. One cursor per actor.
+            with self._lock:
+                items = list(self.openings.items())
+                after = self._answer_after.get(actor)
+            start = next((i + 1 for i, (subject, _) in enumerate(items) if subject == after), 0)
+            for offset in range(len(items)):
+                request, (opening, _) = items[(start + offset) % len(items)]
                 if len(answer) >= MAX_MINER_JOBS:
                     break
                 if (actor == opening.challenger or actor in self.answers.get(request, {})
@@ -699,6 +707,8 @@ class OpenAuditService:
                 work = _work_of(draw, opening.report.request)
                 if own:
                     work["solo"] = True  # compact_audit_worker answers its own Gold only when told so
+                if not answer:
+                    first = request
                 answer.append(dict(opening=opening.to_wire(), work=work))
             for wire in reports:
                 report = report_from_wire(wire, self.genesis)
@@ -739,6 +749,12 @@ class OpenAuditService:
                                         **({} if place is None else {"place": place_wire(place)})))
         except CoreRpcError as error:
             raise CoreObservationError("Open audit draw unavailable") from error
+        if answer:
+            with self._lock:
+                self._answer_after.pop(actor, None)
+                self._answer_after[actor] = first
+                if len(self._answer_after) > MAX_OPEN_AUDITS:
+                    self._answer_after.pop(next(iter(self._answer_after)))
         return dict(challenger=self.challenger.script if self.challenger is not None else None,
                     answer=answer, open=to_open, settled=settled)
 
