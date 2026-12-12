@@ -1,5 +1,6 @@
 #include "ui/diagnostic_capture_view.h"
 #include <QApplication>
+#include <QProcess>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
@@ -169,6 +170,10 @@ void deadlines(){
  std::cout<<"export_timeout_ms="<<elapsed<<" samples="<<stall.count()<<std::endl;
  need(elapsed>=19950&&!stall.saved()&&stall.status().contains("timed out")&&contents(stall.path())=="old"
       &&stall.count()==1&&stall.reads==1,"exporter timeout lost file or samples");
+ until([&]{
+  QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+  return stall.view->findChildren<QProcess*>().isEmpty();
+ },5000);
  stall.launch();stall.wait();need(stall.saved()&&contents(stall.path())==fixture&&stall.reads==1,"retry after timeout");
  old.wait(49000);fresh.wait(8000);
  const auto guard=clock.elapsed();

@@ -283,8 +283,18 @@ public:
   process->setProcessEnvironment(environment);
   auto output=std::make_shared<QByteArray>(),errors=std::make_shared<QByteArray>();auto done=std::make_shared<bool>(false);
   const auto finish=[this,process,deadline,output,done,file,capture](bool success,const QString& error){
-   if(*done)return;*done=true;deadline->stop();if(process->state()!=QProcess::NotRunning)process->kill();
-   process->deleteLater();
+   if(*done)return;
+   *done=true;
+   deadline->stop();
+   // kill() is asynchronous. Let Qt reap the exporter before disposal
+   // without blocking the GUI thread or delivering the result twice.
+   if(process->state()==QProcess::NotRunning)process->deleteLater();
+   else{
+    connect(process,&QProcess::stateChanged,process,[process](QProcess::ProcessState state){
+     if(state==QProcess::NotRunning)process->deleteLater();
+    });
+    process->kill();
+   }
    // The engine stream is bounded. Validate its payload and CRC too. A malformed
    // stream must not block a full in-process report from the retained samples.
    const auto archive=success&&output->size()<=CaptureBudget&&completeCaptureZip(*output)&&
