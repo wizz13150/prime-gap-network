@@ -206,7 +206,9 @@ class OpenAuditService:
         # past MAX_SETTLED (a later piece for one of them is judged by Core again: audited, so STALE).
         self.settled = {}
         self.dissent = {}        # (request, actor) -> counts that differ from the miner's commitment
-        self.gone = {}           # request -> first head height where it was audited or not this branch's claim
+        self.gone = {}           # subject -> (height, hash) of the first observation
+        self._ancestors = (None, {})  # one bounded cache for the current ready head
+        self._audited_draws = {}      # subject -> actual observation at this head
         # Called at each new head (add_open_audit_kinds: the relay announces the held audit pieces again), so a
         # neighbour that dropped one while on another branch gets it once its branch changes.
         self.on_new_head = None
@@ -261,7 +263,51 @@ class OpenAuditService:
         height = head.get("head_height") if head.get("ready") else None
         return height if type(height) is int else None
 
+    def _retirement_draw(self, subject):
+        """Caller holds the lock. Never infer a decision from another range's draw."""
+        held = self.openings.get(subject)
+        if held is not None:
+            opening = held[0]
+            number, member, request = opening.report.range_number, opening.member, opening.report.request
+        elif subject in self.receipt_pieces:
+            item = json.loads(self.receipt_pieces[subject])
+            number, member, request = item["range"], item.get("member"), item["request"]
+        else:
+            return self._audited_draws.get(subject)
+        key = (number, None, None if member is None else tuple(sorted(member.items())))
+        draw = self._draws[1].get(key)
+        if draw and (draw.get("audited") is True or (draw.get("request_id") and draw["request_id"] != request)):
+            return draw
+        return None
+
     def _gone(self, request, height):
+        """A missing height never authorizes retirement. Bind the first
+        observation and the final one to the tip used for the audit draw."""
+        from horizon_core_rpc import CoreRpcUnavailable
+        from http.client import HTTPException
+        if type(height) is not int or height < 0:
+            return False
+        with self._lock:
+            first = self.gone.get(request)
+            if first is not None and 0 < height - first[0] < SETTLE_DEPTH:
+                return False
+            drawn = self._draws[0]
+            observed = self._retirement_draw(request)
+            if observed is None or drawn is None or first == (height, drawn):
+                return False
+        try:
+            head = self.gateway._head()
+            if (not head.get("ready") or head.get("head_height") != height
+                    or head.get("head_hash") != drawn):
+                return False
+            with self._lock:
+                if self._draws[0] != drawn or self._retirement_draw(request) is not observed:
+                    return False
+            return self._gone_at(request, (height, drawn), observed)
+        except (CoreRpcError, CoreRpcUnavailable, CoreObservationError, OSError, HTTPException):
+            return False
+
+    def _gone_at(self, request, height, observed):
         """This request is audited at the head, or the head's claim of its range is another Gold. True once
         SETTLE_DEPTH blocks cover the first time it was seen so: only then is it settled for good."""
         if height is None:
@@ -270,7 +316,33 @@ class OpenAuditService:
             first = self.gone.setdefault(request, height)
             while len(self.gone) > MAX_SETTLED:
                 del self.gone[next(iter(self.gone))]
-        return height - first >= SETTLE_DEPTH
+        number, tip = height
+        level, block = first
+        if first == height:
+            return False
+        if number - level >= SETTLE_DEPTH:
+            with self._lock:
+                if self._ancestors[0] != tip:
+                    self._ancestors = (tip, {})
+                ancestor = self._ancestors[1].get(level)
+            if ancestor is None:
+                ancestor = self.rpc.call("getblockhash", [level])
+                if (type(ancestor) is not str or len(ancestor) != 64
+                        or any(c not in "0123456789abcdef" for c in ancestor) or self._head() != tip):
+                    return False
+                with self._lock:
+                    if self._ancestors[0] == tip and len(self._ancestors[1]) < MAX_SETTLED:
+                        self._ancestors[1][level] = ancestor
+            if ancestor == block:
+                with self._lock:
+                    return (self.gone.get(request) == first and self._draws[0] == tip
+                            and self._retirement_draw(request) is observed)
+        # A rollback or a different ancestor starts a fresh observation.
+        with self._lock:
+            if (self.gone.get(request) == first and self._draws[0] == tip
+                    and self._retirement_draw(request) is observed):
+                self.gone[request] = height
+        return False
 
     def _back(self, request):
         """Open again on this branch (a reorganisation): the next time it is gone counts from zero."""
@@ -302,6 +374,7 @@ class OpenAuditService:
         with self._lock:
             if self._draws[0] != head:
                 self._draws = (head, {})
+                self._audited_draws.clear()
             cached = self._draws[1].get(key)
         if cached is not None:
             return cached
@@ -321,7 +394,15 @@ class OpenAuditService:
             if self._draws[0] == head:
                 if len(self._draws[1]) >= MAX_DRAWS_PER_HEAD:
                     self._draws[1].clear()
+                    self._audited_draws.clear()
                 self._draws[1][key] = result
+                if actor is None and result.get("audited") is True:
+                    if member is None and type(result.get("request_id")) is str:
+                        self._audited_draws[result["request_id"]] = result
+                    elif (member is not None and result.get("request_id") == member.get("request_id")
+                          and result.get("owner") == member.get("owner")
+                          and result.get("report_id") == member.get("report_id")):
+                        self._audited_draws[member_subject(member)] = result
         return result
 
     def draw_of(self, opening, actor=None):

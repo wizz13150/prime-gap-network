@@ -98,12 +98,14 @@ class FakeCore:
         self.opening_refusal = None
         self.calls = []
         self.head, self.height = HEAD, 0
+        self.branch = {0: HEAD}
 
     def mine(self, *, beacon=None, audited=None):
         """A new block: the head moves (so every node reads the draw again), and the claim may gain its beacon
         or its settled audit."""
         self.height += 1
         self.head = sha256(f"{HEAD}{self.height}".encode()).hexdigest()
+        self.branch[self.height] = self.head
         if beacon is not None:
             self.beacon = beacon
         if audited is not None:
@@ -144,6 +146,10 @@ class FakeCore:
                 report(), params[0], params[2], params[3], params[4], "-", params[5])
             return dict(answers_verified=True, compact_counts_opening_verified=True, challenge_anchor=BEACON,
                         audit_seed=opening.seed, report_id=opening.report_id, receipt_hex="ab" * 200)
+        if method == "getblockhash":
+            if self.branch.get(self.height) != self.head or params[0] not in self.branch:
+                raise CoreRpcError(-8, "branch unavailable")
+            return self.branch[params[0]]
         if method == "getblockheader":
             if params[0] != BEACON:
                 raise CoreRpcError(-5, "Block not found")
