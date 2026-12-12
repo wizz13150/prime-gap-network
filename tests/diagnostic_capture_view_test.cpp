@@ -1,6 +1,7 @@
 #include "ui/diagnostic_capture_view.h"
 #include "ui/mining_startup_status.h"
 #include "ui/mining_process_diagnostics.h"
+#include "diagnostics/zip_archive.h"
 #include <QApplication>
 #include <QTemporaryDir>
 #include <QPushButton>
@@ -102,9 +103,10 @@ int main(int argc,char** argv){
   pgn::ui::saveDiagnosticCapture(view,target);
   QElapsedTimer wait;wait.start();while(!pending&&wait.elapsed()<25000){app.processEvents();QThread::msleep(3);}
   if(!pending||reads!=1||received.value("samples").toArray().size()!=1||!reason.contains("could not start")||save->isEnabled()||QFile::exists(target))return 63;
-  pending("PK-complete-report");pending("PK-second-answer");
+  const auto complete=pgn::diagnostics::zipArchive({{"SUMMARY.txt","Synthetic report"}});
+  pending(complete);pending("PK-second-answer");
   QFile saved(target);
-  if(!view->property("pgn_capture_saved").toBool()||!saved.open(QIODevice::ReadOnly)||saved.readAll()!="PK-complete-report"||!save->isEnabled())return 64;
+  if(!view->property("pgn_capture_saved").toBool()||!saved.open(QIODevice::ReadOnly)||saved.readAll()!=complete||!save->isEnabled())return 64;
   // A failed report leaves no file, and the page may close before the answer.
   pending={};pgn::ui::saveDiagnosticCapture(view,files.filePath("failed.zip"));
   wait.restart();while(!pending&&wait.elapsed()<25000){app.processEvents();QThread::msleep(3);}

@@ -31,6 +31,12 @@ int fakeExporter(){
     payload.value("context").toObject()!=QJsonObject{{"synthetic",true}}||
     QJsonDocument(payload).toJson().contains("PRIVATE_SYNTHETIC_PATH"))return 3;
  if(qEnvironmentVariable("FIXTURE_MODE")=="refuse")return 4;
+ if(qEnvironmentVariable("FIXTURE_MODE")=="short_zip")return std::fwrite("PKxx",1,4,stdout)==4?0:6;
+ if(qEnvironmentVariable("FIXTURE_MODE")=="torn_zip")return std::fwrite(fixture.constData(),1,fixture.size()-1,stdout)==size_t(fixture.size()-1)?0:6;
+ if(qEnvironmentVariable("FIXTURE_MODE")=="wrong_crc"){
+  auto damaged=fixture;damaged[42]='X';
+  return std::fwrite(damaged.constData(),1,damaged.size(),stdout)==size_t(damaged.size())?0:6;
+ }
  if(qEnvironmentVariable("FIXTURE_MODE")=="hang")QThread::msleep(35000);
  return std::fwrite(fixture.constData(),1,fixture.size(),stdout)==size_t(fixture.size())?0:5;
 }
@@ -127,6 +133,28 @@ void failure(){
  need(!p.saved()&&p.status().contains("refused")&&contents(p.path())=="old"&&p.count()==1,"refusal lost data");
  p.launch();p.wait();need(p.saved()&&contents(p.path())==fixture&&p.reads==1,"retry lost sample");
 }
+void malformed(){
+ Panel p;p.start->click();p.stop->click();p.sentinel();
+ for(const char* mode:{"short_zip","torn_zip","wrong_crc"}){
+  qputenv("FIXTURE_MODE",mode);p.launch();qunsetenv("FIXTURE_MODE");p.wait();
+  need(!p.saved()&&contents(p.path())=="old"&&p.count()==1,"invalid ZIP replaced destination");
+ }
+ p.report(true);
+ qputenv("FIXTURE_MODE","short_zip");p.launch();qunsetenv("FIXTURE_MODE");
+ until([&]{return bool(p.late);},5000);
+ need(!p.error.isEmpty()&&p.id()==1,"rejected exporter bypassed full report");
+ p.late("PKxx");p.wait();
+ need(!p.saved()&&contents(p.path())=="old"&&p.count()==1,"invalid final report saved");
+ p.late={};
+ qputenv("FIXTURE_MODE","short_zip");p.launch();qunsetenv("FIXTURE_MODE");
+ until([&]{return bool(p.late);},5000);
+ p.late(fixture);p.wait();
+ need(p.saved()&&contents(p.path())==fixture&&p.id()==1,"complete fallback failed");
+ Panel instant;instant.oversize=true;instant.report();instant.launch();instant.wait();
+ const auto rows=instant.received.value("samples").toArray();
+ need(rows.size()==1&&rows.at(0).toObject().value("sample_too_large").toBool()&&
+      instant.count()==0&&instant.saved(),"missing bounded instant status");
+}
 void deadlines(){
  Panel old,fresh,stall;
  old.start->click();old.stop->click();old.report(true);old.launch();
@@ -161,6 +189,7 @@ int main(int argc,char** argv){
   catch(const std::exception& e){++failed;std::cout<<"FAIL "<<name<<" "<<e.what()<<std::endl;}
  };
  run("D04",recording);run("D05-brief",brief);run("D05-instant",instant);run("D05-cancel-refuse-retry",failure);
+ run("D07-invalid-archive",malformed);
  if(argc==1)run("T27",deadlines);
  return failed?1:0;
 }

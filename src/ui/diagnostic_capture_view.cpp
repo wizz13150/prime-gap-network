@@ -1,4 +1,6 @@
 #include "ui/diagnostic_capture_view.h"
+#include "diagnostics/zip_archive.h"
+#include <QtEndian>
 #include <QWidget>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -32,6 +34,34 @@ constexpr qsizetype CaptureBudget=2*1024*1024;
 constexpr int SampleLimit=1800;
 constexpr qsizetype ContextBudget=48*1024;
 constexpr qsizetype ContextReserve=96*1024;
+// Both diagnostic writers use a single disk, consecutive local members and
+// a final directory, without comments, extra fields or data descriptors.
+// Check the local and central headers before replacing or creating a file.
+bool completeCaptureZip(const QByteArray& data){
+ const qint64 end=data.size()-22;
+ if(end<0)return false;
+ const auto u16=[&](qint64 i){return qFromLittleEndian<quint16>(data.constData()+i);};
+ const auto u32=[&](qint64 i)->qint64{return qFromLittleEndian<quint32>(data.constData()+i);};
+ if(u32(end)!=0x06054b50||u32(end+4)||u16(end+20))return false;
+ const auto count=u16(end+10);
+ const qint64 directory=u32(end+16);
+ if(!count||u16(end+8)!=count||directory+u32(end+12)!=end)return false;
+ qint64 at=directory,local=0;
+ for(int i=0;i<count;++i){
+  if(at+46>end||local+30>directory||u32(at)!=0x02014b50||u32(local)!=0x04034b50||
+     u32(at+42)!=local||u16(at+30)||u16(at+32)||u16(at+34)||u16(local+28))return false;
+  const auto name=u16(at+28),method=u16(at+10);
+  if(!name||at+46+name>end||local+30+name>directory||
+     (u16(at+8)&~0x0800)||(method!=0&&method!=8)||
+     (method==0?u32(at+20)!=u32(at+24):u32(at+20)==0))return false;
+  // Shared header spans version, flags, method, time, CRC, sizes and name length.
+  if(QByteArrayView(data).sliced(at+6,26)!=QByteArrayView(data).sliced(local+4,26)||
+     QByteArrayView(data).sliced(at+46,name)!=QByteArrayView(data).sliced(local+30,name))return false;
+  local+=30+name+u32(at+20);
+  at+=46+name;
+ }
+ return at==end&&local==directory;
+}
 class DiagnosticCaptureView final:public QWidget {
  QString exporter_;std::function<QJsonObject()> sample_;QTimer timer_;QJsonArray samples_;qsizetype bytes_{};bool exporting_{},confirming_{};
  QLabel *status_{},*description_{};QPushButton *start_{},*stop_{},*save_{};
@@ -203,13 +233,14 @@ public:
  }
  void finishExport(const QString& file,const QByteArray& archive,const QString& error,bool partial=false){
   bool saved=false;
-  if(archive.startsWith("PK")&&partial){
+  const bool complete=completeCaptureZip(archive);
+  if(complete&&partial){
    // A delayed report may still leave a useful recording. QFile::rename refuses
    // an existing destination, including one created while we were waiting.
    QTemporaryFile staged(QFileInfo(file).absolutePath()+"/.pgn-capture-XXXXXX");
    saved=staged.open()&&staged.write(archive)==archive.size()&&staged.flush()&&staged.rename(file);
    if(saved)staged.setAutoRemove(false);
-  }else if(archive.startsWith("PK")){
+  }else if(complete){
    QSaveFile target(file);saved=target.open(QIODevice::WriteOnly)&&target.write(archive)==archive.size()&&target.commit();
   }
   exporting_=false;start_->setEnabled(true);save_->setEnabled(report_||!samples_.isEmpty());setProperty("pgn_capture_saved",saved);
@@ -226,7 +257,11 @@ public:
   // One manual sample is a recording. An instant report must stay separate
   // so another instant report gets a fresh reading, even after a failure.
   auto rows=samples_;
-  if(rows.isEmpty()){qsizetype bytes=0;appendSample(rows,bytes);}
+  if(rows.isEmpty()){
+   qsizetype bytes=0;
+   if(!appendSample(rows,bytes))rows.append(QJsonObject{
+      {"observed_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},{"sample_too_large",true}});
+  }
   QJsonObject capture{{"schema","PGN_DIAGNOSTIC_CAPTURE_V1"},{"samples",rows}};
   QJsonObject localPaths;
   if(context_){
@@ -250,7 +285,10 @@ public:
   const auto finish=[this,process,deadline,output,done,file,capture](bool success,const QString& error){
    if(*done)return;*done=true;deadline->stop();if(process->state()!=QProcess::NotRunning)process->kill();
    process->deleteLater();
-   const auto archive=success&&output->startsWith("PK")&&output->size()<=CaptureBudget?*output:QByteArray{};
+   // The engine stream is bounded. Validate its payload and CRC too. A malformed
+   // stream must not block a full in-process report from the retained samples.
+   const auto archive=success&&output->size()<=CaptureBudget&&completeCaptureZip(*output)&&
+      !pgn::diagnostics::readZipArchive(*output,CaptureBudget).isEmpty()?*output:QByteArray{};
    if(!report_){finishExport(file,archive,error);return;}
    // The report never depends on the exporter: it is saved without its samples.
    state("Testing the nodes and collecting the history…");

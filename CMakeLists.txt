@@ -568,7 +568,7 @@ add_test(NAME diagnostic-timeline-view COMMAND pgn-diagnostic-timeline-view-test
 set_tests_properties(diagnostic-timeline-view PROPERTIES TIMEOUT 60 LABELS "diagnostics;no-gpu" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_executable(pgn-diagnostic-retention-test tests/diagnostic_capture_retention_test.cpp src/ui/diagnostic_capture_view.cpp)
 target_include_directories(pgn-diagnostic-retention-test PRIVATE src)
-target_link_libraries(pgn-diagnostic-retention-test PRIVATE Qt6::Core Qt6::Widgets Qt6::Concurrent)
+target_link_libraries(pgn-diagnostic-retention-test PRIVATE pgn-diagnostics Qt6::Core Qt6::Widgets Qt6::Concurrent)
 add_test(NAME diagnostic-retention COMMAND pgn-diagnostic-retention-test)
 set_tests_properties(diagnostic-retention PROPERTIES TIMEOUT 105 LABELS "diagnostics;no-gpu" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_executable(pgn-diagnostic-capture-test tests/diagnostic_capture_view_test.cpp src/ui/diagnostic_capture_view.cpp)
