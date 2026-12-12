@@ -69,5 +69,63 @@ class CheckTest(unittest.TestCase):
         self.assertIn("not valid for this host", report["reason"])
 
 
+SEEDS = """#pragma once
+namespace pgn::core {
+inline std::vector<uint8_t> PgnTestnetFirstContactSeeds()
+{
+    return {
+        0x01,0x04, 0x52,0x42,0xcb,0xa9, 0x7b,0x51, // 82.66.203.169:31569
+        0x02,0x10, 0x20,0x01,0x0d,0xb8,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x01, 0x7b,0x51, // [2001:db8::1]:31569
+    };
+}
+} // namespace pgn::core
+"""
+
+
+class CoreSeedsTest(unittest.TestCase):
+    """Since plan 81 the first contacts are compiled into the Core; the checker reads them there."""
+
+    def test_reads_ipv4_and_ipv6_records_in_order(self):
+        self.assertEqual(checker.core_seeds(SEEDS), [("82.66.203.169", 31569), ("2001:db8::1", 31569)])
+
+    def test_the_shipped_core_list_parses(self):
+        shipped = Path(__file__).resolve().parents[1] / "wallet/riecoin-core-upstream-v2606/src/pgn/first_contact_seeds.h"
+        if not shipped.exists():
+            self.skipTest("Core sources absent")
+        self.assertTrue(checker.core_seeds(shipped.read_text(encoding="utf-8")))
+
+    def test_comments_never_count_as_bytes(self):
+        text = SEEDS.replace("// 82.66.203.169:31569", "// 0x01,0x04 0xff")
+        self.assertEqual(checker.core_seeds(text)[0], ("82.66.203.169", 31569))
+
+    def test_malformed_lists_are_refused(self):
+        for bad in ("no list here", SEEDS.replace("0x01,0x04, 0x52", "0x03,0x04, 0x52"),
+                    SEEDS.replace("0x7b,0x51, // 82", "0x7b, // 82"),
+                    "return {\n};", SEEDS.replace("0x7b,0x51, // 82", "0x00,0x00, // 82")):
+            with self.subTest(bad=bad[:40]), self.assertRaises(ValueError):
+                checker.core_seeds(bad)
+
+    def test_a_contact_is_judged_by_its_tcp_answer_only(self):
+        with mock.patch.object(checker.socket, "create_connection", return_value=mock.MagicMock()):
+            self.assertTrue(checker.check_tcp("82.66.203.169", 31569, 1.0)["ok"])
+        with mock.patch.object(checker.socket, "create_connection", side_effect=ConnectionRefusedError(111, "refused")):
+            report = checker.check_tcp("82.66.203.169", 31569, 1.0)
+        self.assertFalse(report["ok"])
+        self.assertIn("unreachable", report["reason"])
+
+    def test_one_host_passes_but_is_flagged_too_few(self):
+        with mock.patch("builtins.open", mock.mock_open(read_data=SEEDS.encode())), \
+                mock.patch.object(checker, "check_tcp", side_effect=lambda h, p, t: {"host": h, "port": p, "ok": True, "connect_seconds": 0.01}), \
+                mock.patch("builtins.print") as printed:
+            code = checker.main(["--core-seeds", "seeds.h", "--min-entries", "4"])
+        self.assertEqual(code, 0)
+        self.assertTrue(any("TOO FEW: 2 distinct host(s)" in str(call) for call in printed.call_args_list))
+
+    def test_bootstrap_and_core_seeds_are_exclusive(self):
+        for argv in ([], ["b.json", "--core-seeds", "s.h"]):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                checker.main(argv)
+
+
 if __name__ == "__main__":
     unittest.main()
