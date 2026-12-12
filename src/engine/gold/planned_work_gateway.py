@@ -600,7 +600,7 @@ class PlannedWorkGateway(LightGateway):
         core_offset, core_limit = payload["offset"], payload["limit"]
         pending = []
         pending_rank = None
-        assigned, assigned_page = [], []
+        assigned, assigned_page, own = [], [], []
         claims, claims_page = [], []
         if self.archive_free_gold and self.audit_queue is None:
             request_id = payload.get("request_id")
@@ -615,6 +615,10 @@ class PlannedWorkGateway(LightGateway):
                     reported = {row[2].request for row in pending}
                     assigned = [row for row in self.ticket_assignments.live_unreported(self.genesis, int(time()))
                                 if row[0] not in reported]
+                    held = {row[0] for row in assigned}
+                    own = [row for row in self._own_reservation_rows(int(time()))
+                           if row[0] not in reported and row[0] not in held]
+                    assigned = own + assigned
             if request_id is not None:
                 pending_rank = next((index for index, row in enumerate(pending)
                                      if row[2].request == request_id), None)
@@ -662,6 +666,7 @@ class PlannedWorkGateway(LightGateway):
             self._place_reports_on_gold_blocks(view)
             self._append_compact_pending_work(view, pending_page, len(pending))
             self._prepend_assigned_work(view, assigned_page, len(assigned))
+            self._time_own_reservations(view, own if payload["kind"] == "tickets" else ())
             if pending_rank is not None:
                 state["leases"][0]["work_page_offset"] = pending_rank // 100 * 100
             state["work_order"] = "live_then_confirmed"
@@ -1017,6 +1022,35 @@ class PlannedWorkGateway(LightGateway):
         state["leases"] = pending_leases + leases
         view["reports"] = pending_reports + view["reports"]
         view["audits"] = pending_audits + view["audits"]
+
+    def _own_reservation_rows(self, now):
+        """This node's own live reservation on an issuer-free chain, held without a report yet.
+
+        Robert, 11 Dec 2026: a miner that had not found a Gold yet saw none of its tickets, because the page
+        listed only an issuer's tickets. Each row is (request, owner, range, issue time), as live_unreported.
+        """
+        assignments = self.ticket_assignments
+        if not rules_for(self.genesis).self_reservation or assignments is None:
+            return []
+        try:
+            store, signer = assignments.self_store(self.genesis), assignments.self_signer(self.genesis)
+            if store is None or signer is None:
+                return []
+            pieces = store.live(now).values()
+        except (AttributeError, sqlite3.Error, CoreObservationError):
+            return []
+        return sorted(((piece.request, piece.owner, piece.range, piece.issued)
+                       for piece in pieces if piece.owner == signer.script), key=lambda row: -row[3])
+
+    @staticmethod
+    def _time_own_reservations(view, rows):
+        """The hour of an own reservation is signed in it: issue, and E = issue + 1 h. Nothing moves it."""
+        hours = {request: issued for request, _, _, issued in rows}
+        for lease in view["state"].get("leases", ()):
+            issued = hours.get(lease.get("request")) if lease.get("source") == "gateway_pending" else None
+            if type(issued) is int and issued > 0:
+                lease.update(issued_time=issued, issued_time_source="issuer_wall", deadline_clock="issuer_time",
+                             deadline_time=issued + TICKET_HOUR_SECONDS, compute_deadline_source="issuer_hour")
 
     def _prepend_assigned_work(self, view, rows, assigned_count):
         """Put the tickets issued here and still held without a report at the top of the page."""

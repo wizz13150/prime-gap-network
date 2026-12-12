@@ -128,5 +128,79 @@ class Page(unittest.TestCase):
         self.assertEqual(found["leases"][0]["work_page_offset"], 0)
 
 
+class OwnReservation(unittest.TestCase):
+    """Robert, 11 Dec 2026 (#dev, 23:04): "None of my ranges are appearing in the tickets and audits tab".
+
+    On the issuer-free chain each miner signs its own reservation, kept in the node's self store, not in an
+    issuer's register: the page never listed it, so a miner without a Gold yet saw nothing of its work."""
+
+    FREE = "61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c"
+
+    def gateway(self, pieces, reported=()):
+        head = {"head_hash": "b" * 64, "head_height": 9}
+
+        def core(method, params):
+            kind, offset, limit, request = params
+            return {"schema": "PGN_WORK_VIEW_V1", "kind": kind, "offset": offset, "limit": limit,
+                    "request_id": request, "reports": [], "audits": [],
+                    "state": {"genesis": self.FREE, "height": 9, "bestblockhash": "b" * 64, "leases": [],
+                              "active_lease_count": 0, "range_origin": "100", "ticket_width": "10",
+                              "range_limit": "100000"}}
+
+        pending = [(None, 1, SimpleNamespace(request=request, owner=OWNER, identity=bytes(32), assigned_ticket=""), None) for request in reported]
+        gateway = object.__new__(PlannedWorkGateway)
+        gateway.genesis, gateway.archive_free_gold, gateway.audit_queue = self.FREE, True, None
+        gateway._ready_head = lambda expected, why: head
+        gateway._call = core
+        gateway.gold_settlement = SimpleNamespace(batches=SimpleNamespace(
+            pending_work=lambda h, newest_first: (len(pending), list(pending))))
+        gateway.ticket_assignments = SimpleNamespace(
+            public_deadlines=lambda genesis, requests, display=False: {},
+            live_unreported=lambda genesis, now, request=None: [],
+            self_signer=lambda genesis: SimpleNamespace(script=OWNER),
+            self_store=lambda genesis: SimpleNamespace(live=lambda now: {piece.range: piece for piece in pieces}))
+        gateway._add_report_display_times = lambda leases, roots: None
+        gateway._append_chain_claims = lambda view, rows, count: None
+        gateway._chain_claim_rows = lambda head, known: []
+        gateway._place_reports_on_gold_blocks = lambda view: None
+        gateway._append_compact_pending_work = lambda view, rows, count: None
+        gateway._scientific_coverage_at = lambda head: None
+        gateway._next_unissued_tickets = lambda head: None
+        return gateway
+
+    @staticmethod
+    def piece(request, owner, number, issued):
+        return SimpleNamespace(request=request, owner=owner, range=number, issued=issued)
+
+    def page(self, gateway, **extra):
+        return gateway.work_view({"head_hash": "b" * 64, "kind": "tickets", "offset": 0, "limit": 20, **extra})
+
+    def test_own_reservation_leads_the_page_with_its_hour(self):
+        mine = self.piece("1" * 64, OWNER, 196, START)
+        other = self.piece("2" * 64, ISSUER, 40, START)  # another miner's reservation relayed here
+        state = self.page(self.gateway([mine, other]))["view"]["state"]
+        self.assertEqual([lease["request"] for lease in state["leases"]], ["1" * 64])
+        lease = state["leases"][0]
+        self.assertEqual((lease["ticket_number"], lease["start"], lease["end"], lease["state"]),
+                         ("197", "2060", "2070", "assigned"))
+        self.assertEqual((lease["issued_time"], lease["deadline_time"]), (START, START + HOUR))
+        self.assertEqual(state["active_lease_count"], 1)
+
+    def test_a_reported_ticket_is_listed_once(self):
+        mine = self.piece("1" * 64, OWNER, 196, START)
+        state = self.page(self.gateway([mine], reported=["1" * 64]))["view"]["state"]
+        self.assertEqual(state["leases"], [])
+
+    def test_an_issuer_chain_lists_no_self_reservation(self):
+        gateway = self.gateway([self.piece("1" * 64, OWNER, 196, START)])
+        gateway.genesis = GENESIS
+        self.assertEqual(gateway._own_reservation_rows(START), [])
+
+    def test_a_store_without_self_identity_lists_nothing(self):
+        gateway = self.gateway([])
+        gateway.ticket_assignments.self_store = lambda genesis: None
+        self.assertEqual(gateway._own_reservation_rows(START), [])
+
+
 if __name__ == "__main__":
     unittest.main()
