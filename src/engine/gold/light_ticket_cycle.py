@@ -1075,6 +1075,9 @@ class LightTicketCycle:
         if quiet is None or quiet[0] != parent:
             quiet = self.__dict__["_gold_followups_quiet"] = (parent, set())
 
+        end_scan = object()
+        previous = None
+
         def publish(journal):
             if stopping():
                 return None
@@ -1092,6 +1095,12 @@ class LightTicketCycle:
                 raise ValueError("Retained Gold follow-up intent differs from the owned ticket")
             try:
                 confirmed = self.client.settled_compact_report(parent, request, self.script)
+            except WorkHeadChanged:
+                if previous is None:
+                    raise
+                # A stale lookup never gave this ticket its turn. Start with it next time.
+                self._last_gold_followup = previous
+                return end_scan
             except WorkConfirmedReportMismatch:
                 # The hour of this ticket ran out here and another miner finished it.
                 return _FOLLOWUP_QUIET
@@ -1156,10 +1165,15 @@ class LightTicketCycle:
                 if "publication_gateway" in offer:
                     submission["gateway"] = list(offer["publication_gateway"])
                 with publication_lock if publication_lock is not None else nullcontext():
-                    if stopping() or pending.is_file() or self._ready_head() != parent:
-                        return None
+                    if stopping() or pending.is_file():
+                        return end_scan
+                    if self._ready_head() != parent:
+                        self._last_gold_followup = journal.name
+                        return end_scan
                     atomic_bytes(pending, canonical_bytes(submission) + b"\n", replace=False)
-                    return self._recover_genesis_publication(pending)
+                    receipt = self._recover_genesis_publication(pending)
+                    # Recovery discarded an obsolete submission, not the catalogue.
+                    return end_scan if receipt is None else receipt
             return None if stopping() else _FOLLOWUP_QUIET
 
         failure = None
@@ -1180,6 +1194,9 @@ class LightTicketCycle:
             except (KeyError, OSError, TypeError, ValueError, SubprocessError) as error:
                 failure, receipt = failure or error, None
                 quiet[1].add(journal.name)
+            if receipt is end_scan:
+                return None
+            previous = journal.name
             if receipt is _FOLLOWUP_QUIET:
                 quiet[1].add(journal.name)
                 continue
@@ -1460,6 +1477,8 @@ class LightTicketCycle:
                 except (ValueError, FileNotFoundError) as error:
                     raise ValueError("The Gold parent changed and the signed report remains in its pending journal") from error
             pending.unlink()
+            if "gold_candidate" in intent:
+                self._last_gold_followup = journal.name
             return None
         folder = self.outbox.root / "tickets" / ticket
         candidate = intent.get("gold_candidate")

@@ -300,6 +300,69 @@ class MinerTest(unittest.TestCase):
         self.assertIsNotNone(self.publish(), "a ticket given to another miner holds all the other Golds")
         self.assertEqual(self.submitted, ["2" * 64])
 
+    def stale_turn(self, when):
+        a, b = "1" * 64, "5" * 64
+        head = [TIP]
+        seen = []
+        self.miner._ready_head = lambda: head[0]
+        self.miner.client.gold_followup_head = TIP
+        for request in (a, b):
+            self.keep_golds_of(request)
+        def settled(parent, request, owner):
+            seen.append(request)
+            if parent != head[0]:
+                raise client.WorkHeadChanged("obsolete lookup")
+            return self.settled_report(parent, request, owner)
+        def work(parent, request, **scope):
+            result = self.gold_work(parent, request, **scope)
+            if when == "claimed" and request == a:
+                result["work"]["claimed_gold_block"] = BLOCK
+                head[0] = BLOCK
+            return result
+        def sign(*args, **kwargs):
+            if when == "sign" and head[0] == TIP:
+                head[0] = BLOCK
+            return "proof"
+        def submit(parent, request, *rest, **options):
+            if request == a and when in ("pending", "send"):
+                if when == "pending" and head[0] == TIP:
+                    raise client.WorkServiceUnavailable("reply lost")
+                head[0] = BLOCK
+                raise client.WorkHeadChanged("replaced")
+            return self.submit(parent, request, *rest, **options)
+        self.miner.client.settled_compact_report = settled
+        self.miner.client.planned_gold_work = work
+        self.miner.client.submit_planned_gold = submit
+        with mock.patch.object(cycle, "sign_publication", sign):
+            if when == "pending":
+                self.assertIsNone(self.publish())
+                self.assertTrue(self.pending.is_file())
+                head[0] = BLOCK
+            self.assertIsNone(self.publish())
+            self.assertFalse(self.pending.exists())
+            self.assertEqual(self.submitted, [])
+            self.assertEqual(seen, [a, b] if when == "claimed" else [a])
+            self.assertTrue((self.root / "gold-followups" / (a + ".json")).is_file())
+            self.miner.client.gold_followup_head = BLOCK
+            self.assertTrue(self.publish()["accepted"])
+            self.assertEqual(self.submitted, [b])
+            self.assertEqual(seen, [a, b, b] if when == "claimed" else [a, b])
+            if when == "sign":
+                self.assertTrue(self.publish()["accepted"])
+                self.assertEqual(self.submitted, [b, a])
+
+    def test_head_changed_when_signing_a(self):
+        self.stale_turn("sign")
+
+    def test_head_changed_when_submitting_a(self):
+        self.stale_turn("send")
+
+    def test_head_changed_when_recovering_a(self):
+        self.stale_turn("pending")
+
+    def test_head_changed_after_claimed_a(self):
+        self.stale_turn("claimed")
+
     def test_one_ticket_in_trouble(self):
         for request in ("1" * 64, "2" * 64):
             self.keep_golds_of(request)
