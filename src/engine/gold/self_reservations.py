@@ -452,7 +452,7 @@ class SelfReservations:
                 raise
         return verdict
 
-    def draw(self, window, now=None, *, owner=None, exclude=()):
+    def draw(self, window, now=None, *, owner=None, exclude=(), offer_request=None):
         """A range among the 100 lowest free ones, minus the live reservations of others.
 
         Two equal-chance draws, the older (lower) range kept: the "pouce" draw Alex chose for the
@@ -464,6 +464,18 @@ class SelfReservations:
             raise ValueError("Expected the chain window as range numbers")
         taken = {number for number, piece in self.live(now).items() if piece.owner != owner}
         spent = self.spent(owner) | set(exclude)
+        if offer_request is not None:
+            # A fresh door signature cannot resume a withdrawn ticket. Exclude only the
+            # matching request until E. Local reserve can still recover the original piece.
+            with closing(sqlite3.connect(self.path)) as db:
+                rows = db.execute("""SELECT range,request FROM retired_reservation_hours
+                                     WHERE genesis=? AND owner=? AND deadline>?""",
+                                  (self.genesis, owner, now))
+                eligible = set(window)
+                for number, request in rows:
+                    number = int(number)
+                    if number in eligible and offer_request(number) == request:
+                        spent.add(number)
         free = sorted(set(window) - spent)
         hinted = self.hinted()
         for candidates in ([number for number in free if number not in hinted], free):

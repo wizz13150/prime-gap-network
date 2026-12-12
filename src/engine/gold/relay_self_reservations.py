@@ -214,7 +214,8 @@ class SelfReservationService:
         if (store.strangers(now, open_ranges=open_ranges) >= door.strangers
                 and (proven_range is None or not door.proven(self.gateway, owner, proven_range, head))):
             raise CoreObservationError("light_door_full")
-        number = store.draw(list(ranges), now, owner=owner, exclude={int(value) for value in payload["done"]})
+        number = store.draw(list(ranges), now, owner=owner, exclude={int(value) for value in payload["done"]},
+                            offer_request=lambda n: lane_request(self.gateway.genesis, anchor, n))
         if number is None:
             raise CoreObservationError("issuer_work_window_unavailable")
         return {**offer, "range": str(number), "request": lane_request(self.gateway.genesis, anchor, number)}

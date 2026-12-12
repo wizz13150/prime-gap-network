@@ -287,6 +287,17 @@ class SelfReservationTest(unittest.TestCase):
             self.assertIs(store.receive(second, NOW+10, open_ranges={39}), True)
         return self.reopen(store), signer, first
 
+    def test_withdrawn_door_offer(self):
+        store, signer, first = self._before_adoption("relay")
+        now = first.deadline - 1
+        fresh = dict(owner=OWNER_ONE, offer_request=request_for)
+        self.assertIsNone(store.draw([38], now, **fresh))
+        self.assertEqual(store.draw([38, 40], now, **fresh), 40)
+        self.assertEqual(store.draw([38], now, owner=OWNER_TWO, offer_request=request_for), 38)
+        self.assertEqual(store.draw([38], now, owner=OWNER_ONE, offer_request=lambda n: "fe"*32), 38)
+        self.assertEqual(store.draw([38], first.deadline, **fresh), 38)
+        self.assertEqual(store.reserve(signer, [38], request_for, now), first)
+
     def _returns_before_adoption(self, mode):
         store, signer, first = self._before_adoption(mode)
         self.assertNotIn(38, store.live(NOW+11))
