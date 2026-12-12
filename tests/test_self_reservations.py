@@ -273,6 +273,53 @@ class SelfReservationTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT owner,deadline FROM own_reservation_hours").fetchall(),
                              [(OWNER_ONE, first.deadline)])
 
+    def _before_adoption(self, replacement):
+        store, signer = self.store(), Signer(OWNER_ONE)
+        first = piece(OWNER_ONE, 38, NOW + HOUR)
+        if replacement == "served":
+            self.assertIs(store.serve(first, NOW, open_ranges={38}, strangers=1), True)
+        else:
+            self.assertIs(store.receive(first, NOW, open_ranges={38}), True)
+        if replacement == "local":
+            self.assertEqual(store.reserve(signer, [39], request_for, NOW + 10).range, 39)
+        else:
+            second = piece(OWNER_ONE, 39, NOW + HOUR + 10, "12"*16)
+            self.assertIs(store.receive(second, NOW+10, open_ranges={39}), True)
+        return self.reopen(store), signer, first
+
+    def _returns_before_adoption(self, mode):
+        store, signer, first = self._before_adoption(mode)
+        self.assertNotIn(38, store.live(NOW+11))
+        self.assertEqual(store.strangers(NOW+11, open_ranges={38}), 0)
+        self.assertEqual(store.reserve(signer, [38], request_for, NOW+30), first)
+        self.assertEqual(store.reserve(signer, [38], request_for, first.deadline-1), first)
+        again = store.reserve(signer, [38], request_for, first.deadline)
+        self.assertNotEqual(again.generation, first.generation)
+        self.assertEqual(again.deadline, first.deadline+HOUR)
+
+    def test_early_withdrawal_local(self):
+        self._returns_before_adoption("local")
+
+    def test_early_withdrawal_relay(self):
+        self._returns_before_adoption("relay")
+
+    def test_early_withdrawal_served(self):
+        self._returns_before_adoption("served")
+
+    def test_early_withdrawal_no_second_hour(self):
+        store, signer, first = self._before_adoption("relay")
+        later = piece(OWNER_ONE, 38, NOW+HOUR+30, "13"*16)
+        self.assertEqual(store.judge(later, NOW+30, open_ranges={38}), STALE)
+        self.assertEqual(store.receive(later, NOW+30, open_ranges={38}), STALE)
+        self.assertIs(store.receive(first, NOW+30, open_ranges={38}), True)
+        self.assertEqual(store.reserve(signer, [38], request_for, NOW+31), first)
+
+    def test_early_withdrawal_other_miner_is_independent(self):
+        store, _, first = self._before_adoption("relay")
+        other = store.reserve(Signer(OWNER_TWO), [38], request_for, NOW+30)
+        self.assertEqual(other.owner, OWNER_TWO)
+        self.assertEqual(other.deadline, NOW+30+HOUR)
+
     def test_claimed_range_spends_the_ticket(self):
         # Seen on the phase 5 bench: after its own Gold was in a block, the node kept offering the
         # claimed range until E, and Core refused it. A range out of the window is closed: next ticket.

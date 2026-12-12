@@ -155,6 +155,14 @@ class SelfReservations:
                 genesis TEXT NOT NULL, owner TEXT NOT NULL, range TEXT NOT NULL, request TEXT NOT NULL,
                 deadline INTEGER NOT NULL, generation TEXT NOT NULL, signature TEXT NOT NULL,
                 PRIMARY KEY (genesis,owner,range,request))""")
+            # A signed ticket can be relayed and withdrawn before this node ever
+            # draws with its owner. Retain the hour outside live inventory and quota.
+            db.execute("""CREATE TABLE IF NOT EXISTS retired_reservation_hours (
+                genesis TEXT NOT NULL, owner TEXT NOT NULL, range TEXT NOT NULL, request TEXT NOT NULL,
+                deadline INTEGER NOT NULL, generation TEXT NOT NULL, signature TEXT NOT NULL,
+                PRIMARY KEY (genesis,owner,range,request))""")
+            db.execute("""CREATE INDEX IF NOT EXISTS retired_reservation_expiry
+                ON retired_reservation_hours(genesis,deadline)""")
             db.execute("""CREATE TABLE IF NOT EXISTS searched_hints (
                 genesis TEXT NOT NULL, range TEXT NOT NULL, PRIMARY KEY (genesis, range))""")
 
@@ -211,7 +219,7 @@ class SelfReservations:
         if verdict is not True:
             return verdict
         with closing(sqlite3.connect(self.path)) as db:
-            return self._judge_known(piece, self._rows(db, now), now, open_ranges, self._spent(db, piece.owner))
+            return self._judge_known(db, piece, self._rows(db, now), now, open_ranges, self._spent(db, piece.owner))
 
     def authentic(self, piece, now=None):
         """True when the piece alone is valid (chain, hour, its owner's signature); else the verdict of judge."""
@@ -229,7 +237,7 @@ class SelfReservations:
             return False
         return True
 
-    def _judge_known(self, piece, known, now, open_ranges, spent=frozenset()):
+    def _judge_known(self, db, piece, known, now, open_ranges, spent=frozenset()):
         """The verdict against the stored live pieces (read in the caller's transaction).
         spent: the ranges this node holds the piece owner's report for (rule 6)."""
         if any(other == piece for other in known):
@@ -247,6 +255,9 @@ class SelfReservations:
         # The hour cannot be moved: no second piece for the same range and owner before E.
         if any(other.range == piece.range for other in same_owner):
             return False
+        saved = self._withdrawn(db, piece.owner, piece.range, piece.request, now)
+        if saved is not None and (saved.generation, saved.deadline) != (piece.generation, piece.deadline):
+            return STALE  # a retired hour cannot be renewed through a different relay
         # An owner holds one live range; a piece that lost its range no longer counts.
         winners = self._winners(known)
         if any(winners.get(other.range) == other for other in same_owner):
@@ -267,7 +278,7 @@ class SelfReservations:
         with closing(sqlite3.connect(self.path, timeout=30, isolation_level=None)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                verdict = self._judge_known(piece, self._rows(db, now), now, open_ranges,
+                verdict = self._judge_known(db, piece, self._rows(db, now), now, open_ranges,
                                             self._spent(db, piece.owner))
                 if verdict is True:
                     self._keep(db, piece, now, open_ranges)
@@ -279,15 +290,30 @@ class SelfReservations:
 
     def _remember_own(self, db, owner, now):
         db.execute("DELETE FROM own_reservation_hours WHERE genesis=? AND deadline<=?", (self.genesis, now))
+        db.execute("DELETE FROM retired_reservation_hours WHERE genesis=? AND deadline<=?", (self.genesis, now))
         db.execute("""INSERT OR IGNORE INTO own_reservation_hours
             SELECT genesis,owner,range,request,deadline,generation,signature FROM self_reservations
             WHERE genesis=? AND owner=? AND local=? AND deadline>? ORDER BY deadline,generation""",
                    (self.genesis, owner, OWN, now))
 
+    def _retire(self, db, owner, now, number=None):
+        # Same transaction as the removal. Only unexpired pieces that already
+        # passed admission are eligible. Never extend an earlier retained hour.
+        where = " AND range=?" if number is not None else ""
+        key = (self.genesis, owner, OWN, now) + ((str(number),) if number is not None else ())
+        db.execute("""INSERT OR IGNORE INTO retired_reservation_hours
+            SELECT genesis,owner,range,request,deadline,generation,signature
+            FROM self_reservations WHERE genesis=? AND owner=? AND local<>? AND deadline>?"""
+                   + where + " ORDER BY deadline,generation", key)
+
     def _withdrawn(self, db, owner, number, request, now):
         row = db.execute("""SELECT deadline,generation,signature FROM own_reservation_hours
             WHERE genesis=? AND owner=? AND range=? AND request=? AND deadline>?""",
                          (self.genesis, owner, str(number), request, now)).fetchone()
+        if row is None:
+            row = db.execute("""SELECT deadline,generation,signature FROM retired_reservation_hours
+                WHERE genesis=? AND owner=? AND range=? AND request=? AND deadline>?""",
+                             (self.genesis, owner, str(number), request, now)).fetchone()
         return None if row is None else SelfReservation(self.genesis, owner, number, request, *row)
 
     def _keep(self, db, piece, now, open_ranges, origin=RECEIVED):
@@ -301,6 +327,7 @@ class SelfReservations:
         for number, in db.execute("SELECT DISTINCT range FROM self_reservations WHERE genesis=? AND owner=?",
                                   (self.genesis, piece.owner)).fetchall():
             if int(number) in spent or (open_ranges is not None and int(number) not in open_ranges):
+                self._retire(db, piece.owner, now, number)
                 db.execute("DELETE FROM self_reservations WHERE genesis=? AND owner=? AND range=?",
                            (self.genesis, piece.owner, number))
         db.execute("""INSERT OR IGNORE INTO self_reservations
@@ -408,7 +435,7 @@ class SelfReservations:
             db.execute("BEGIN IMMEDIATE")
             try:
                 known = self._rows(db, now)
-                verdict = self._judge_known(piece, known, now, open_ranges, self._spent(db, piece.owner))
+                verdict = self._judge_known(db, piece, known, now, open_ranges, self._spent(db, piece.owner))
                 if verdict is STALE:
                     verdict = EXPIRED
                 elif verdict is False:
@@ -514,6 +541,7 @@ class SelfReservations:
             if any(p.owner == owner and p not in previous for p in rows):
                 return None  # a different head or concurrent request: let the caller refresh
             self._remember_own(db, owner, current)
+            self._retire(db, owner, current)
             db.execute("DELETE FROM self_reservations WHERE genesis=? AND (owner=? OR deadline<=?)",
                        (self.genesis, owner, current))
             if (piece is None or piece.deadline <= current or number not in admitted or number in spent
