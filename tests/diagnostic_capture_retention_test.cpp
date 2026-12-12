@@ -1,4 +1,5 @@
 #include "ui/diagnostic_capture_view.h"
+#include "diagnostics/zip_archive.h"
 #include <QApplication>
 #include <QProcess>
 #include <QElapsedTimer>
@@ -32,6 +33,14 @@ int fakeExporter(){
     payload.value("context").toObject()!=QJsonObject{{"synthetic",true}}||
     QJsonDocument(payload).toJson().contains("PRIVATE_SYNTHETIC_PATH"))return 3;
  if(qEnvironmentVariable("FIXTURE_MODE")=="refuse")return 4;
+ const auto mode=qEnvironmentVariable("FIXTURE_MODE");
+ if(mode=="max_json"||mode=="large_json"||mode=="large_readme"){
+  const int bytes=mode=="large_readme"?2:2*1024*1024+(mode=="large_json"?1:0);
+  const auto json=QByteArray("{}")+QByteArray(bytes-2,' ');
+  const auto readme=QByteArray(mode=="large_readme"?1025:217,'r');
+  const auto zip=pgn::diagnostics::zipArchive({{"diagnostics.json",json},{"README.txt",readme}});
+  return std::fwrite(zip.constData(),1,zip.size(),stdout)==size_t(zip.size())?0:6;
+ }
  if(qEnvironmentVariable("FIXTURE_MODE")=="short_zip")return std::fwrite("PKxx",1,4,stdout)==4?0:6;
  if(qEnvironmentVariable("FIXTURE_MODE")=="torn_zip")return std::fwrite(fixture.constData(),1,fixture.size()-1,stdout)==size_t(fixture.size()-1)?0:6;
  if(qEnvironmentVariable("FIXTURE_MODE")=="wrong_crc"){
@@ -156,6 +165,17 @@ void malformed(){
  need(rows.size()==1&&rows.at(0).toObject().value("sample_too_large").toBool()&&
       instant.count()==0&&instant.saved(),"missing bounded instant status");
 }
+void exporterLimits(){
+ Panel p;p.start->click();p.stop->click();p.sentinel();
+ for(const auto mode:{"large_json","large_readme"}){
+  qputenv("FIXTURE_MODE",mode);p.launch();qunsetenv("FIXTURE_MODE");p.wait();
+  need(!p.saved()&&contents(p.path())=="old"&&p.count()==1,"oversized member replaced destination");
+ }
+ qputenv("FIXTURE_MODE","max_json");p.launch();qunsetenv("FIXTURE_MODE");p.wait();
+ const auto entries=pgn::diagnostics::readZipArchive(contents(p.path()));
+ need(p.saved()&&entries.size()==2&&entries.at(0).data.size()==2*1024*1024&&
+      entries.at(1).data.size()==217&&p.count()==1,"valid full-size export with README refused");
+}
 void deadlines(){
  Panel old,fresh,stall;
  old.start->click();old.stop->click();old.report(true);old.launch();
@@ -195,6 +215,7 @@ int main(int argc,char** argv){
  };
  run("D04",recording);run("D05-brief",brief);run("D05-instant",instant);run("D05-cancel-refuse-retry",failure);
  run("D07-invalid-archive",malformed);
+ run("D07-exporter-limits",exporterLimits);
  if(argc==1)run("T27",deadlines);
  return failed?1:0;
 }

@@ -62,6 +62,19 @@ bool completeCaptureZip(const QByteArray& data){
  }
  return at==end&&local==directory;
 }
+bool validCaptureStream(const QByteArray& data){
+ // The Python exporter bounds diagnostics.json and the packed ZIP separately.
+ // Its README is a second member. readZipArchive limits their combined size.
+ constexpr qsizetype readmeBudget=1024;
+ if(data.size()>CaptureBudget||!completeCaptureZip(data))return false;
+ const auto entries=pgn::diagnostics::readZipArchive(data,CaptureBudget+readmeBudget);
+ qsizetype payload=0,readme=0;
+ for(const auto& entry:entries){
+  if(entry.name==QStringLiteral("README.txt"))readme+=entry.data.size();
+  else payload+=entry.data.size();
+ }
+ return !entries.isEmpty()&&payload<=CaptureBudget&&readme<=readmeBudget;
+}
 class DiagnosticCaptureView final:public QWidget {
  QString exporter_;std::function<QJsonObject()> sample_;QTimer timer_;QJsonArray samples_;qsizetype bytes_{};bool exporting_{},confirming_{};
  QLabel *status_{},*description_{};QPushButton *start_{},*stop_{},*save_{};
@@ -297,8 +310,7 @@ public:
    }
    // The engine stream is bounded. Validate its payload and CRC too. A malformed
    // stream must not block a full in-process report from the retained samples.
-   const auto archive=success&&output->size()<=CaptureBudget&&completeCaptureZip(*output)&&
-      !pgn::diagnostics::readZipArchive(*output,CaptureBudget).isEmpty()?*output:QByteArray{};
+   const auto archive=success&&validCaptureStream(*output)?*output:QByteArray{};
    if(!report_){finishExport(file,archive,error);return;}
    // The report never depends on the exporter: it is saved without its samples.
    state("Testing the nodes and collecting the history…");
