@@ -69,6 +69,24 @@ def _write_audit_rails(path, packet):
             temporary.unlink(missing_ok=True)
 
 
+
+def _audit_id(step):
+    ref = step.get("audit_ref") if isinstance(step, dict) else None
+    return ref.get("audit_id") if isinstance(ref, dict) else None
+
+
+def _by_slot(steps):
+    """At most one step per slot (0, 1), the first given wins; an earlier slot never run shows as pending."""
+    placed = [None, None]
+    for step in steps:
+        ref = step.get("audit_ref") if isinstance(step, dict) else None
+        slot = ref.get("slot") if isinstance(ref, dict) else None
+        if type(slot) is int and 0 <= slot < 2 and placed[slot] is None:
+            placed[slot] = step
+    while placed and placed[-1] is None:
+        placed.pop()
+    return [step if step is not None else {"state": "pending"} for step in placed]
+
 class OwnedTicketProgress:
     def __init__(self, state, read_object, emit):
         self.state = state
@@ -129,8 +147,8 @@ class OwnedTicketProgress:
                     saved = packet
                     self.cycle_id = cycle_id
                     seen = {step["audit_ref"]["audit_id"] for step in verified}
-                    self.audit_steps = (verified + [step for step in self.audit_steps
-                                                    if step["audit_ref"]["audit_id"] not in seen])[:3]
+                    self.audit_steps = _by_slot(verified + [step for step in self.audit_steps
+                                                            if _audit_id(step) not in seen])
         except (OSError, ValueError, TypeError, RecursionError):
             pass
         completed = [value for step in self.audit_steps if (value := self.completed_audit_step(step)) is not None]
@@ -161,13 +179,14 @@ class OwnedTicketProgress:
                 regular.append(self.audit_steps[index])
             else:
                 regular.append({"state": "pending" if active >= 0 else "unavailable"})
-        extra = self.audit_steps[2:3]
+        # Every audit of this chain is audit 1 or 2 of the ticket it checks (its slot): no catch-up segment.
+        extra = []
         return {"mode": "two_regular_one_catchup", "cycle": {
             "schema": "PGN_MINING_CYCLE_VIEW_V1", "request_id": self.cycle_id,
             "ticket_number": number, "active_index": active if active >= 0 else 2,
             "active_audit_id": self.audit_steps[active]["audit_ref"]["audit_id"] if active >= 0 else "",
             "search_positions": width, "audits": regular, "physical_audits": True,
-            "physical_slots": 3, "catch_up": active == 2,
+            "physical_slots": 2, "catch_up": False,
             "extra_audit_ids": [step["audit_ref"]["audit_id"] for step in extra],
             "extra_audit_refs": [step["audit_ref"] for step in extra],
             "completed_extra_audit_ids": [step["audit_ref"]["audit_id"] for step in extra
@@ -343,19 +362,17 @@ class OwnedTicketProgress:
             raise ValueError("Invalid owned audit interval")
         attempt = assignment["attempt"]
         audit_id = sha256(b"".join(bytes.fromhex(folder.name) for folder, _ in partitions)).hexdigest()
-        display_slot = min(len(self.audit_steps), 2)
+        # 12 Dec 2026 (Robert): an audit is shown as audit 1 or 2 of the ticket it checks (its slot), not by its
+        # rank since this miner's last ticket: the third audit in a row was called "extra" / "catch-up".
+        display_slot = slot
         step = dict(state="computing", positions=str(sum(widths)),
                     audit_ref=dict(request=request, slot=slot, attempt=attempt, audit_id=audit_id))
-        if len(self.audit_steps) == 3:
-            # The last segment shows the current catch-up job. Keep the first
-            # two completed segments until the next search cycle begins.
-            self.audit_steps[2] = step
-        else:
-            self.audit_steps.append(step)
+        self.audit_steps = _by_slot([step, *self.audit_steps])
         scope = dict(work_role="audit", request_id=request, ticket_id=audit_id, audited_ticket_id=ticket,
                      ticket_number=_display_ticket_number(assignment.get("range")), audit_slot=slot,
                      start=jobs[0]["start"], end=jobs[-1]["end"],
-                     positions_total=str(sum(widths)), audit_service=self.audit_service(active=display_slot))
+                     positions_total=str(sum(widths)), audit_service=self.audit_service(
+                         active=display_slot, number=_display_ticket_number(assignment.get("range"))))
         epoch = monotonic_ns()
         stop = Event()
         results = {}

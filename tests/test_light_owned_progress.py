@@ -149,12 +149,12 @@ class AuditService(Case):
         idle = self.progress.audit_service(number="3", width="10")["cycle"]
         self.assertEqual([a["state"] for a in idle["audits"]], ["unavailable", "unavailable"])
         self.assertEqual((idle["active_index"], idle["active_audit_id"], idle["catch_up"]), (2, "", False))
-        self.progress.audit_steps = [audit_step(1), audit_step(2, "computing"), audit_step(3, "computing")]
-        busy = self.progress.audit_service(active=2)["cycle"]
-        self.assertTrue(busy["catch_up"])
-        self.assertEqual(busy["active_audit_id"], "03" * 32)
-        self.assertEqual(busy["extra_audit_ids"], ["03" * 32])
-        self.assertEqual(busy["completed_extra_audit_ids"], [])
+        self.assertEqual(idle["physical_slots"], 2)  # audit 1 and audit 2 of a ticket, no catch-up segment
+        self.progress.audit_steps = [audit_step(2), audit_step(1, "computing")]
+        busy = self.progress.audit_service(active=1)["cycle"]
+        self.assertFalse(busy["catch_up"])
+        self.assertEqual(busy["active_audit_id"], "01" * 32)
+        self.assertEqual((busy["extra_audit_ids"], busy["completed_extra_audit_ids"]), ([], []))
 
     def test_a_completed_step_is_checked_field_by_field(self):
         good = audit_step(1)
@@ -178,7 +178,8 @@ class Rails(Case):
         self.assertEqual(saved["schema"], "PGN_COMPLETED_AUDIT_RAILS_V1")
         restarted = self.fresh()
         restarted.announce("computing", work())
-        self.assertEqual([s["audit_ref"]["audit_id"] for s in restarted.audit_steps], ["01" * 32, "02" * 32])
+        # each in the box of its slot: audit_step(2) is slot 0, audit_step(1) slot 1
+        self.assertEqual([s["audit_ref"]["audit_id"] for s in restarted.audit_steps], ["02" * 32, "01" * 32])
         self.assertEqual(restarted.cycle_id, self.progress.cycle_id)
 
     def test_rails_of_another_ticket_or_tampered_rails_are_not_shown(self):
@@ -324,20 +325,38 @@ class LiveAudit(Case):
         message, fields = self.lines[-1]
         self.assertEqual(message, "Light Miner audit calculation finished")
         self.assertEqual((fields["audit_slot"], fields["ticket_number"], fields["positions_total"]), (1, "8", "250"))
-        self.assertEqual(self.progress.audit_steps[0]["state"], "computed")
+        self.assertEqual(self.progress.audit_steps[1]["state"], "computed")  # audit 2 of its ticket (slot 1)
 
     def test_an_interrupted_audit_is_announced_as_such(self):
         with self.assertRaises(KeyboardInterrupt):
             with self.progress.monitor_audit(self.assignment(), self.jobs()):
                 raise KeyboardInterrupt
         self.assertEqual(self.lines[-1][0], "Light Miner audit calculation interrupted")
-        self.assertEqual(self.progress.audit_steps[0]["state"], "interrupted")
+        self.assertEqual(self.progress.audit_steps[1]["state"], "interrupted")
 
-    def test_a_fourth_audit_replaces_the_catch_up_segment(self):
-        for _ in range(4):
-            with self.progress.monitor_audit(self.assignment(), self.jobs()):
+    def test_an_audit_is_shown_as_audit_1_or_2_of_its_ticket_however_many_came_before(self):
+        # 12 Dec 2026 (Robert): the third audit in a row was shown as "EXTRA AUDIT" / "Catch-up audit 1" although
+        # it was audit 1 or 2 of another miner's ticket.
+        for slot in (1, 0, 1, 1, 0):
+            with self.progress.monitor_audit(dict(self.assignment(), slot=slot), self.jobs()):
                 pass
-        self.assertEqual(len(self.progress.audit_steps), 3)
+            service = self.lines[-1][1]["audit_service"]["cycle"]  # "audit calculation finished"
+            self.assertEqual((service["active_index"], service["catch_up"], service["extra_audit_ids"]), (slot, False, []))
+            self.assertEqual(service["ticket_number"], "8")
+            self.assertEqual(self.progress.audit_steps[slot]["audit_ref"]["slot"], slot)  # in the box of its slot
+        self.assertEqual(len(self.progress.audit_steps), 2)
+
+    def test_audit_2_alone_leaves_audit_1_pending_and_survives_a_restart(self):
+        with self.progress.monitor_audit(self.assignment(), self.jobs()):  # slot 1
+            pass
+        self.assertEqual([s["state"] for s in self.progress.audit_steps], ["pending", "computed"])
+        self.assertEqual([a["state"] for a in self.progress.audit_service()["cycle"]["audits"]], ["pending", "computed"])
+        frame = dict(ticket_id="cd" * 32, request_id=REQUEST, start=str(START), end=str(START + WIDTH))
+        self.progress.retain_audit_rails(work(), frame)
+        restarted = self.fresh()
+        restarted.retain_audit_rails(work(), frame)
+        self.assertEqual([s["state"] for s in restarted.audit_steps], ["pending", "computed"])
+        self.assertEqual(restarted.audit_steps[1]["audit_ref"]["slot"], 1)
 
     def test_malformed_audits_are_refused_before_any_thread(self):
         for jobs, assignment in ((self.jobs()[:3], self.assignment()), (self.jobs(), dict(self.assignment(), slot=2)),
