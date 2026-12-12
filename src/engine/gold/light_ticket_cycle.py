@@ -31,6 +31,8 @@ from native_ticket_job import prepare_native_ticket
 from pgn_session import atomic_bytes
 from report_commitment import (MAX_REPORT_BYTES, canonical_bytes, hash_text, seal_report, validate_computed_report,
                                verify_report_reveal)
+from gold_chain_rules import rules_for
+from self_reservations import HOUR, self_reservation_identity
 from ticket_intent import planned_report_intent
 
 HANDOFF_HEAD_FRESH_SECONDS = 1.0
@@ -74,9 +76,29 @@ class TicketHourOver(WorkServiceUnavailable):
     """The issuer gave this ticket back to the pool: the next request draws a new one."""
 
 
-def with_ticket_hour(planned):
-    """Turn the issuer's remaining seconds into a local deadline; an older issuer sends none."""
-    left = planned.get("ticket_hour_left") if type(planned) is dict else None
+def signed_ticket_hour(genesis, proof):
+    """Only self reservations encode E itself. Historical epoch leases can encode a 24 h lease."""
+    if not rules_for(genesis).self_reservation:
+        return None
+    reference = epoch_lease_reference(proof)
+    if reference is None or reference[1] != self_reservation_identity(genesis):
+        raise WorkServiceUnavailable("Missing self reservation for this chain")
+    deadline = int.from_bytes(canonical_hex(proof)[:8], "little")
+    if not HOUR < deadline < 1 << 63:  # Same domain as SelfReservation.__post_init__.
+        raise WorkServiceUnavailable("Invalid self reservation deadline")
+    return deadline
+
+
+def with_ticket_hour(planned, genesis=None):
+    """Use the self reservation's absolute E even after transport delay, reconnect or restart."""
+    if type(planned) is not dict:
+        return planned
+    deadline = signed_ticket_hour(genesis, planned.get("assigned_ticket"))
+    if deadline is not None:
+        # Keep a monotonic stop even if the wall clock steps back during computation.
+        stop = monotonic() + min(HOUR, max(0, deadline - time()))
+        return {**planned, TICKET_HOUR_ENDS: stop}
+    left = planned.get("ticket_hour_left")
     if type(left) is not int or not 0 <= left <= 24 * 60 * 60:
         return planned
     return {**planned, TICKET_HOUR_ENDS: monotonic() + left}
@@ -378,7 +400,7 @@ class LightTicketCycle:
         def observe(number, **observation):
             head, planned = self.client.observe_planned_work(anchor, self.script, number, include_head=True,
                                                              engine_contract=True, **plan_requirement, **observation)
-            return head, with_ticket_hour(planned)
+            return head, with_ticket_hour(planned, self.client.genesis)
 
         def finish_round(number):
             atomic_bytes(cursor, canonical_bytes({**identity, "round": number + 1}) + b"\n")
@@ -949,8 +971,8 @@ class LightTicketCycle:
     def _remember_ticket_hour(self, request, hour_ends):
         """Keep the ticket's hour E, as its issuer fixed it, in its retained compact report.
 
-        `hour_ends` is on the monotonic clock; the state keeps wall-clock seconds, rounded up, so
-        that a later audit worker (or a restarted miner) can tell when the hour has passed.
+        Read E from the retained self reservation itself. Only legacy issuers require a
+        conversion from the monotonic clock. Never derive an hour from a different generation.
         Returns True once the state holds an hour (written now or before).
         """
         path = compact_report_path(self.outbox.root, hash_text(request))
@@ -959,8 +981,13 @@ class LightTicketCycle:
                 current = read_state(path)
             except FileNotFoundError:
                 return False
-            if "ticket_hour_ends" not in current:
-                current["ticket_hour_ends"] = int(time() + (hour_ends - monotonic())) + 1
+            deadline = signed_ticket_hour(current.get("genesis"), current.get("assigned_ticket"))
+            if deadline is None:
+                if "ticket_hour_ends" in current:
+                    return True
+                deadline = int(time() + (hour_ends - monotonic())) + 1
+            if current.get("ticket_hour_ends") != deadline:
+                current["ticket_hour_ends"] = deadline
                 atomic_bytes(path, canonical_bytes(current) + b"\n")
         return True
 

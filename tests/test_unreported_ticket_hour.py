@@ -406,6 +406,74 @@ class Display(unittest.TestCase):
 
 
 class MinerSide(unittest.TestCase):
+    @staticmethod
+    def self_ticket():
+        from self_reservations import SelfReservation
+        genesis = "61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c"
+        piece = SelfReservation(genesis, OWNER, 7, REQUEST, START + HOUR, "01" * 16, "c2ln")
+        return piece, {"assigned_ticket": piece.lease_wire(), "genesis": genesis, "request": REQUEST}
+
+    def test_self_reservation_wire_is_the_beta_100_report_clock(self):
+        # Beta 100 retained the scope (genesis, assigned_ticket) along with the report.
+        piece, scope = self.self_ticket()
+        wire = bytes.fromhex(scope["assigned_ticket"])
+        self.assertEqual(wire[:8], pack("<Q", piece.deadline))
+        self.assertEqual(cycle.signed_ticket_hour(scope["genesis"], scope["assigned_ticket"]), piece.deadline)
+        for value in (0, HOUR, 1 << 63, (1 << 64) - 1):
+            with self.assertRaises(cycle.WorkServiceUnavailable):
+                cycle.signed_ticket_hour(piece.genesis, pack("<Q", value).hex() + piece.lease_wire()[16:])
+        # Old issuer leases can encode 24 hours. Their relative hour must stay separate.
+        self.assertIsNone(cycle.signed_ticket_hour(client.PRIVATE_FRESH_GOLD_GENESIS, PROOF))
+        self.assertIsNone(cycle.signed_ticket_hour(None, None))
+
+    def test_signed_stop_through_stream_after_delay(self):
+        piece, quote = self.self_ticket()
+        with tempfile.TemporaryDirectory() as folder:
+            work = mock.Mock(genesis=piece.genesis)
+            work.observe_planned_work.return_value = (TIP, dict(quote, ticket=REQUEST, ticket_hour_left=30))
+            miner = cycle.LightTicketCycle(work, actor="actor", actor_script=OWNER, sign=None, state=Path(folder))
+            stops = []
+
+            def compute(assignment, *_):
+                stops.append(assignment.get(cycle.TICKET_HOUR_ENDS))
+                return assignment, REQUEST
+
+            miner.compute_planned = compute
+            with mock.patch.object(cycle, "time", return_value=piece.deadline - 3.25), \
+                    mock.patch.object(cycle, "monotonic", return_value=40.0):
+                miner.stream_planned(TIP, 0, None, lambda: False, follow_gold_plan=True,
+                                    round_limit=1, publish_report=lambda *a, **k: None)
+            self.assertEqual(stops, [43.25])
+
+    def test_report_hour_exact_even_after_clock_step(self):
+        piece, quote = self.self_ticket()
+        with tempfile.TemporaryDirectory() as folder:
+            work = mock.Mock(genesis=piece.genesis)
+            miner = cycle.LightTicketCycle(work, actor="actor", actor_script=OWNER, sign=None, state=Path(folder))
+            path = cycle.compact_report_path(Path(folder), REQUEST)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(cycle.canonical_bytes(quote))
+            with mock.patch.object(cycle, "time", return_value=piece.deadline - 80), \
+                    mock.patch.object(cycle, "monotonic", return_value=140):
+                self.assertTrue(miner._remember_ticket_hour(REQUEST, 160))
+            self.assertEqual(cycle.read_state(path)["ticket_hour_ends"], piece.deadline)
+            stale = dict(quote, ticket_hour_ends=piece.deadline + 1)
+            path.write_bytes(cycle.canonical_bytes(stale))
+            self.assertTrue(miner._remember_ticket_hour(REQUEST, 1000))
+            self.assertEqual(cycle.read_state(path)["ticket_hour_ends"], piece.deadline)
+
+    def test_signed_hour_on_resume_without_relative_timer(self):
+        piece, quote = self.self_ticket()
+        with mock.patch.object(cycle, "time", return_value=piece.deadline - 3), \
+                mock.patch.object(cycle, "monotonic", return_value=100):
+            resumed = cycle.with_ticket_hour(quote, piece.genesis)
+            self.assertEqual(resumed[cycle.TICKET_HOUR_ENDS], 103)
+        with mock.patch.object(cycle, "time", return_value=piece.deadline - 90), \
+                mock.patch.object(cycle, "monotonic", return_value=103):
+            self.assertTrue(cycle.ticket_hour_over(resumed))
+        with mock.patch.object(cycle, "time", return_value=piece.deadline):
+            self.assertTrue(cycle.ticket_hour_over(cycle.with_ticket_hour(quote, piece.genesis)))
+
     def test_hour_left_becomes_a_local_stop(self):
         planned = cycle.with_ticket_hour({"ticket_hour_left": 30})
         self.assertAlmostEqual(planned[cycle.TICKET_HOUR_ENDS], monotonic() + 30, delta=1)
