@@ -86,11 +86,12 @@ ScientificCoveragePresentation scientificCoveragePresentation(const QJsonObject&
   result.text=QStringLiteral("Confirmed tickets: %1 · First unconfirmed ticket: %2").arg(confirmed,first);
  }
  const auto label=[](const QString& title,const QString& value,const char* titleColor,const char* valueColor,const char* width){
-  return QStringLiteral("<td width='%1'><span style='font-size:12px;color:%2'>%3</span><br>"
-                        "<span style='font-size:22px;font-weight:600;color:%4'>%5</span></td>")
+  // One line per figure (Alex, 13 Dec 2026: the band was far too tall); the figure stays the brightest thing.
+  return QStringLiteral("<td width='%1'><span style='font-size:12px;color:%2'>%3</span>&nbsp; "
+                        "<span style='font-size:15px;font-weight:600;color:%4'>%5</span></td>")
    .arg(QLatin1String(width),QLatin1String(titleColor),title,QLatin1String(valueColor),value.toHtmlEscaped());
  };
- result.richText=QStringLiteral("<table width='100%' cellspacing='0' cellpadding='3'><tr>")
+ result.richText=QStringLiteral("<table width='100%' cellspacing='0' cellpadding='1'><tr>")
   +label(QStringLiteral("Confirmed tickets"),confirmed,"#a8c8cb","#d8f3ee",next.isEmpty()?"50%":"28%")
   +label(QStringLiteral("First unconfirmed ticket"),first,"#f3d49a","#f3d49a",next.isEmpty()?"50%":"28%")
   +(next.isEmpty()?QString{}:label(QStringLiteral("Next unissued tickets"),cell,"#a8c8cb","#d8f3ee","44%"))
