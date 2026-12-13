@@ -87,11 +87,11 @@ public:
  WalletAccountPanel(WalletAccountRequest request,std::function<bool()> ready,NetworkMetricsHub* metrics,
                     bool testnet,bool light,QWidget* parent):QWidget(parent),request_(std::move(request)),ready_(std::move(ready)),
                     unit_(pgn::wallet::currencyTicker(testnet)),light_(light){
-  setObjectName("pgn-wallet-account");auto* box=new QVBoxLayout(this);box->setContentsMargins(20,12,20,16);box->setSpacing(12);
+  setObjectName("pgn-wallet-account");auto* box=new QVBoxLayout(this);box->setContentsMargins(20,4,20,8);box->setSpacing(6);
   setStyleSheet(WalletAccountStyle());
   account_=new QLabel("Reading the verified wallet…");account_->setObjectName("pgn-wallet-account-status");account_->setWordWrap(true);box->addWidget(account_);
   tabs_=new QTabWidget;auto* overview=new QWidget;auto* overviewBox=new QVBoxLayout(overview);
-  overviewBox->setContentsMargins(4,18,4,4);overviewBox->setSpacing(14);
+  overviewBox->setContentsMargins(4,8,4,4);overviewBox->setSpacing(8);
   // The available balance is the one large thing on the page, and Send the one filled button.
   auto* hero=new QHBoxLayout;hero->setSpacing(12);auto* heroText=new QVBoxLayout;heroText->setSpacing(2);
   auto* availableCaption=new QLabel("Available");availableCaption->setStyleSheet(WalletCaptionStyle());heroText->addWidget(availableCaption);
@@ -206,7 +206,7 @@ public:
     // Money on its way is the one figure worth a warning colour.
     if(i==1){const auto style=WalletFigureStyle(amount&&*amount>0);if(weak->balances_[i]->styleSheet()!=style)weak->balances_[i]->setStyleSheet(style);}}
    weak->sendAvailable_->setText("Available to send: "+weak->balances_[0]->text());
-   showHint(weak->balanceHint_,!complete?QString("The node did not give exact balances. Nothing is shown rather than a guess."):funded?QString{}:QString("Nothing received yet. Open Receive to create an address and be paid."));
+   showHint(weak->balanceHint_,!complete?QString("The node did not give exact balances. Nothing is shown rather than a guess."):QString{});// Alex 13 Dec 2026: no "Nothing received yet" line.
    weak->available_=complete||weak->light_?pgn::wallet::exactAtomicField(mine,"trusted").value_or(0):0;weak->send_->setEnabled(weak->available_>0);if(!complete&&!weak->light_)weak->account_->setText("Exact native wallet balances are unavailable");
   });
   request_("listtransactions",walletHistoryParameters(),[weak,generation](QJsonValue value,QString error){if(!weak||weak->refreshGeneration_!=generation)return;--weak->pending_;if(!error.isEmpty()){weak->historyStatus_->setText("History could not refresh: "+error);return;}if(!value.isArray()||!presentWalletHistory(weak->transactions_,value.toArray())){weak->historyStatus_->setText("History response is invalid; the last verified entries are retained.");return;}weak->historyStatus_->setText(QString("%1 latest entries · newest first · dates in local time").arg(value.toArray().size()));showHint(weak->historyEmpty_,value.toArray().isEmpty()?QString("No transactions yet. Payments you receive or send are listed here."):QString{});weak->setProperty("pgn_wallet_history_rows",value.toArray().size());});
@@ -289,9 +289,9 @@ public:
                         WalletAccountRequest protectedWallet,bool hasProtectedWallet){
   setObjectName("pgn-wallet-core-view");setProperty("pgn_wallet_frontend_loaded",false);
   auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
-  auto* header=new QWidget(this);auto* headerBox=new QVBoxLayout(header);headerBox->setContentsMargins(20,18,20,8);layout->addWidget(header);
+  auto* header=new QWidget(this);auto* headerBox=new QVBoxLayout(header);headerBox->setContentsMargins(20,8,20,4);layout->addWidget(header);
   auto* heading=new QLabel("PGN WALLET",this);
-  heading->setStyleSheet("font:600 22px 'Segoe UI';color:#e8fffb");auto* headingRow=new QHBoxLayout;headingRow->addWidget(heading);headingRow->addStretch();auto* manageWallets=new QPushButton("Manage wallets…");manageWallets->setObjectName("pgn-wallet-manage");headingRow->addWidget(manageWallets);headerBox->addLayout(headingRow);
+  heading->setStyleSheet("font:600 15px 'Segoe UI';letter-spacing:1px;color:#e8fffb");auto* headingRow=new QHBoxLayout;headingRow->addWidget(heading);headingRow->addStretch();auto* manageWallets=new QPushButton("Manage wallets…");manageWallets->setObjectName("pgn-wallet-manage");headingRow->addWidget(manageWallets);headerBox->addLayout(headingRow);
   status_=new QLabel("No wallet is connected yet. Click Create node and wallet below to use the suggested folder and connect.",this);
   status_->setStyleSheet("color:#ffad4a;font:13px 'Segoe UI'");status_->setWordWrap(true);headerBox->addWidget(status_);
   auto* workspace=new QTabWidget;workspace->setObjectName("pgn-wallet-subtabs");auto* walletPage=new QWidget;auto* walletPageBox=new QVBoxLayout(walletPage);walletPageBox->setContentsMargins(0,0,0,0);auto* walletScroll=new QScrollArea;walletScroll->setObjectName("pgn-wallet-content-scroll");walletScroll->setWidgetResizable(true);walletScroll->setFrameShape(QFrame::NoFrame);auto* walletContent=new QWidget;viewport_=new QVBoxLayout(walletContent);viewport_->setContentsMargins(0,0,0,0);walletScroll->setWidget(walletContent);auto* walletPages=new QStackedWidget(walletPage);walletPages->setObjectName("pgn-wallet-pages");walletPageBox->addWidget(walletPages);walletPages->addWidget(walletScroll);auto* managementScroll=new QScrollArea;managementScroll->setObjectName("pgn-wallet-management-scroll");managementScroll->setWidgetResizable(true);managementScroll->setFrameShape(QFrame::NoFrame);managementScroll->setAlignment(Qt::AlignTop);auto* managementContent=new QWidget;auto* managementBox=new QVBoxLayout(managementContent);managementBox->setContentsMargins(20,8,20,16);managementBox->setSpacing(10);auto* backToOverview=new QPushButton("← Back to overview");backToOverview->setObjectName("pgn-wallet-overview");managementBox->addWidget(backToOverview,0,Qt::AlignLeft);managementScroll->setWidget(managementContent);walletPages->addWidget(managementScroll);walletPages->setCurrentIndex(0);connect(manageWallets,&QPushButton::clicked,this,[walletPages]{walletPages->setCurrentIndex(1);});connect(backToOverview,&QPushButton::clicked,this,[walletPages]{walletPages->setCurrentIndex(0);});workspace->addTab(walletPage,"Wallet");

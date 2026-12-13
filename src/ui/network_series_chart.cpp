@@ -18,6 +18,8 @@
 #include <limits>
 #include <utility>
 
+#include <QTimer>
+
 namespace pgn::ui {
 namespace {
 const double Absent = std::numeric_limits<double>::quiet_NaN();
@@ -29,6 +31,7 @@ QColor gridColor() { return QColor("#12343d"); }
 QColor frameColor() { return QColor("#256573"); }
 QColor textColor() { return QColor("#9fc4c4"); }
 QColor quietColor() { return QColor("#6f9296"); }
+QColor railColor() { return QColor("#9fb3b6"); }
 
 QDateTime chartDate(double timeMs, bool utc)
 {
@@ -207,6 +210,8 @@ void NetworkSeriesChart::setWholeChain(bool value)
 
 void NetworkSeriesChart::resetZoom()
 {
+    zoomTarget_.reset();
+    if (zoomTimer_) zoomTimer_->stop();
     view_.reset();
     drag_ = Drag::None;
     unsetCursor();
@@ -219,15 +224,16 @@ NetworkSeriesChart::Layout NetworkSeriesChart::layout() const
 {
     Layout out;
     out.card = QRectF(rect()).adjusted(1, 1, -1, -1);
-    // One plot, as before 9 Dec 2026 (Alex): the search rate on the left axis, the difficulty on the right axis.
-    const double left = std::round(out.card.left() + 74.), right = std::round(out.card.right() - 74.);
-    const double top = std::round(out.card.top() + 26.);
-    const bool strip = out.card.height() >= 250.;
-    const double bottom = std::round(out.card.bottom() - (strip ? 62. : 28.));
-    const double height = std::max(1., bottom - top);
-    out.merit = QRectF(left, top, std::max(1., right - left), height);
-    out.rate = out.merit;
-    if (strip) out.overview = QRectF(left, out.rate.bottom() + 28., std::max(1., right - left), 26.);
+    // Mockup v5 validated by Alex (13 Dec 2026): the info line on top, the search rate in the upper tier, the difficulty
+    // in its own lower tier right under it (no lost space), the block rail, then the time axis. No overview strip: it
+    // repeated the difficulty; the wheel zooms and a drag moves the view.
+    const double left = std::round(out.card.left() + 62.), right = std::round(out.card.right() - 46.);
+    const double top = std::round(out.card.top() + InfoRowPx + 10.);
+    const double bottom = std::round(out.card.bottom() - RailPx - AxisPx);
+    const double free = std::max(2., bottom - top - TierGapPx);
+    const double lower = std::clamp(std::round(free * .27), 1., 120.);
+    out.rate = QRectF(left, top, std::max(1., right - left), std::max(1., free - lower));
+    out.merit = QRectF(left, out.rate.bottom() + TierGapPx, std::max(1., right - left), lower);
     return out;
 }
 
@@ -351,10 +357,12 @@ NetworkSeriesChart::Axis NetworkSeriesChart::meritAxis(const FrontierGraphView& 
         for (std::size_t index = 0; index < meritSize(); ++index) take(meritValue(index));
     }
     if (!(low <= high)) low = high = 0.;
-    const int intervals = std::clamp(int(pixels / 26.), 2, 8);
-    const double padding = std::max(.025, (high - low) * .08);
-    const double step = FrontierReadableNumericStep((high - low + 2. * padding) / intervals);
-    return {std::max(0., std::floor((low - padding) / step) * step), std::ceil((high + padding) / step) * step, step};
+    // Round half merits around the values on screen, a hair of room so a line is never drawn on the frame.
+    const double floorHalf = std::floor(low * 2. + 1.e-9) / 2., ceilHalf = std::max(floorHalf + .5, std::ceil(high * 2. - 1.e-9) / 2.);
+    const int intervals = std::clamp(int(pixels / 22.), 1, 6);
+    const double step = ceilHalf - floorHalf <= .5 * intervals ? .5 : FrontierReadableNumericStep((ceilHalf - floorHalf) / intervals);
+    const double room = (ceilHalf - floorHalf) * .12;
+    return {std::max(0., floorHalf - room), ceilHalf + room, step};
 }
 
 NetworkSeriesChart::Axis NetworkSeriesChart::rateAxis(double pixels) const
@@ -481,40 +489,49 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
     // The title says what each axis shows and how many real values it is showing.
     const QFont text = ChartTextFont(TextPx), strong = ChartTextFont(TextPx, true);
     const QFontMetricsF metrics(text);
-    // One title line: the left axis' series on the left, the right axis' series on the right, each in its colour.
+    // The info line (Alex, 13 Dec 2026: "je préfère ça aux infobulles", and it must stand out): the values under the
+    // pointer, each in the colour of its curve; without a pointer, what each mark is and how many real values are shown.
     {
-        const double y = area.merit.top() - 21.;
-        const QString rateName = "◀ Network search rate · positions/s";
-        const QString meritName = "Difficulty · merit target ▶";
-        const QFontMetricsF strongMetrics(strong);
-        const QRectF line(area.card.left() + 12., y, area.card.width() - 24., 18.);
-        // The details share what the two names leave free, measured, never by a fixed width: the longest forms that fit
-        // together are kept (audit of 9 Dec 2026: two details aligned from both edges could overlap in the middle).
-        const QString rateCount = QString("  %1 measured").arg(QLocale::c().toString(qulonglong(rateShown)));
-        const QString rateSmooth = smooth_ ? QString(" · dashed: average hashrate over ~%1").arg(averageSpanText(filterSeconds_)) : QString{};
-        const QString meritLong = blockDifficulty() ? QString("every block · %1 in view  ").arg(QLocale::c().toString(qulonglong(meritShown)))
-                                                    : QString("%1 Core samples in view  ").arg(QLocale::c().toString(qulonglong(meritShown)));
-        const QString meritShort = QString("%1 in view  ").arg(QLocale::c().toString(qulonglong(meritShown)));
-        const double room = line.width() - strongMetrics.horizontalAdvance(rateName) - strongMetrics.horizontalAdvance(meritName) - 16.;
-        QString rateDetail, meritDetail;
-        for (const auto& [left, right] : {std::pair{rateCount + rateSmooth, meritLong}, std::pair{rateCount, meritLong},
-                                          std::pair{rateCount, meritShort}, std::pair{QString{}, meritShort},
-                                          std::pair{QString{}, QString{}}}) {
-            if (metrics.horizontalAdvance(left) + metrics.horizontalAdvance(right) <= room) {
-                rateDetail = left;
-                meritDetail = right;
-                break;
+        const QRectF line(area.card.left() + 8., area.card.top() + 5., area.card.width() - 16., InfoRowPx);
+        painter.setPen(QPen(QColor("#2c6b66"), 1.));
+        painter.setBrush(QColor("#0c2a2c"));
+        painter.drawRoundedRect(line, 6., 6.);
+        struct Part { QString text; QColor colour; bool strong; };
+        std::vector<Part> parts;
+        QString title;
+        const auto rows = hover_ ? hoverRows(title) : std::vector<ChartBubbleRow>{};
+        if (!title.isEmpty()) {
+            parts.push_back({title, QColor("#e8f4f2"), true});
+            for (const auto& row : rows) {
+                if (row.label == "Exact target" || row.label == "In this pixel" || row.label == "Measured over") continue;
+                parts.push_back({"  ·  " + row.label + " ", quietColor(), false});
+                parts.push_back({row.value, row.color, true});
             }
+        } else {
+            parts.push_back({"●", rateColor(), true});
+            parts.push_back({QString(" Search rate · %1 measured   ").arg(QLocale::c().toString(qulonglong(rateShown))), quietColor(), false});
+            if (smooth_) {
+                parts.push_back({"━", smoothColor(), true});
+                parts.push_back({QString(" Average over ~%1   ").arg(averageSpanText(filterSeconds_)), quietColor(), false});
+            }
+            parts.push_back({"━", meritColor(), true});
+            parts.push_back({QString(" Difficulty · %1 blocks in view   ").arg(QLocale::c().toString(qulonglong(meritShown))), quietColor(), false});
+            parts.push_back({"●", railColor(), true});
+            parts.push_back({" Blocks · point at one to read it", quietColor(), false});
         }
-        painter.setFont(strong);
-        painter.setPen(rateColor());
-        painter.drawText(line, Qt::AlignLeft | Qt::AlignVCenter, rateName);
-        painter.setPen(meritColor());
-        painter.drawText(line, Qt::AlignRight | Qt::AlignVCenter, meritName);
-        painter.setFont(text);
-        painter.setPen(quietColor());
-        painter.drawText(line.adjusted(strongMetrics.horizontalAdvance(rateName), 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, rateDetail);
-        painter.drawText(line.adjusted(0, 0, -strongMetrics.horizontalAdvance(meritName), 0), Qt::AlignRight | Qt::AlignVCenter, meritDetail);
+        const QFont info = ChartTextFont(TextPx + 1), infoStrong = ChartTextFont(TextPx + 1, true);
+        double x = line.left() + 10.;
+        const double end = line.right() - 10.;
+        for (const auto& part : parts) {
+            painter.setFont(part.strong ? infoStrong : info);
+            const QFontMetricsF partMetrics(painter.font());
+            const QString shown = partMetrics.elidedText(part.text, Qt::ElideRight, std::max(0., end - x));
+            if (shown.isEmpty()) break;
+            painter.setPen(part.colour);
+            painter.drawText(QRectF(x, line.top(), end - x, line.height()), Qt::AlignLeft | Qt::AlignVCenter, shown);
+            x += partMetrics.horizontalAdvance(shown);
+            if (shown != part.text) break;
+        }
     }
 
     // One time axis for both bands.
@@ -524,17 +541,10 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
     const double labelWidth = metrics.horizontalAdvance(date(time.maxTimeMs).toString(format)) + 8.;
     const double stepMs = FrontierNiceTimeStepMs(.7 * span / std::max(2., std::floor(bands.width() / (labelWidth + 8.))));
     std::vector<double> roundedTimes;
-    if (stepMs >= 86400000.) {
-        const auto stepDays = std::max(1, int(std::round(stepMs / 86400000.)));
-        auto day = date(time.minTimeMs).date().addDays(1);
-        for (auto stamp = day.startOfDay(); stamp.toMSecsSinceEpoch() < time.maxTimeMs; stamp = day.startOfDay()) {
-            if (stamp.isValid()) roundedTimes.push_back(double(stamp.toMSecsSinceEpoch()));
-            day = day.addDays(stepDays);
-        }
-    } else {
-        const auto offset = date(time.minTimeMs).offsetFromUtc() * 1000.;
-        const auto first = std::ceil((time.minTimeMs + offset) / stepMs) * stepMs - offset;
-        for (double stamp = first; stamp < time.maxTimeMs; stamp += stepMs) roundedTimes.push_back(stamp);
+    {
+        // The same UTC instants in both zones: switching to local time only rewrites the labels (Alex, 13 Dec 2026).
+        const double first = std::ceil(time.minTimeMs / stepMs - 1.e-9) * stepMs;
+        for (double stamp = first; stamp <= time.maxTimeMs; stamp += stepMs) roundedTimes.push_back(stamp);
     }
     // Alex, 10 Dec 2026: every round time inside the view gets its mark, the first and last ones too (12:20 after a
     // 12:10 start, 17:40 before a 17:46 end). The ends of the data are not written: the frame shows them.
@@ -547,12 +557,12 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
     for (const auto stamp : ticks) {
         const double x = mapX(stamp);
         painter.setPen(gridColor());
-        for (const auto& band : {area.merit, area.rate}) painter.drawLine(QPointF(x, band.top()), QPointF(x, band.bottom()));
+        painter.drawLine(QPointF(x, area.rate.top()), QPointF(x, area.merit.bottom() + RailPx - 4.));
         const auto label = date(stamp).toString(format);
         if (label != previousLabel) {
             const double labelLeft = std::clamp(x - labelWidth / 2., area.card.left() + 2., area.card.right() - labelWidth - 2.);
             painter.setPen(textColor());
-            painter.drawText(QRectF(labelLeft, area.rate.bottom() + 5., labelWidth, 18.), Qt::AlignHCenter | Qt::AlignVCenter, label);
+            painter.drawText(QRectF(labelLeft, area.merit.bottom() + RailPx + 2., labelWidth, 18.), Qt::AlignHCenter | Qt::AlignVCenter, label);
             displayedTicks.append(stamp);
             previousLabel = label;
         }
@@ -605,6 +615,27 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
     painter.drawRect(area.merit);
     painter.drawRect(area.rate);
     painter.setRenderHint(QPainter::Antialiasing);
+
+    // The block rail (mockup v5): every block found in view, under the difficulty; point at one to read it.
+    {
+        const double y = area.merit.bottom() + RailPx / 2. + 1.;
+        painter.setPen(Qt::NoPen);
+        auto dot = railColor();
+        dot.setAlphaF(.8);
+        painter.setBrush(dot);
+        double lastX = -1.e9;
+        for (const auto& block : blocks_) {
+            if (block.timeMs < time.minTimeMs || block.timeMs > time.maxTimeMs) continue;
+            const double x = mapX(block.timeMs);
+            if (x - lastX < 3.) continue;
+            painter.drawEllipse(QPointF(x, y), 2.6, 2.6);
+            lastX = x;
+        }
+        if (hover_ && hover_->block) {
+            painter.setBrush(QColor("#ffffff"));
+            painter.drawEllipse(QPointF(mapX(blocks_[*hover_->block].timeMs), y), 4.5, 4.5);
+        }
+    }
 
     if (!area.overview.isEmpty()) {
         // The whole period in small, with the part on screen framed; drag the frame to move.
@@ -690,7 +721,9 @@ NetworkSeriesChart::Hover NetworkSeriesChart::hoverAt(const Layout& area, const 
 {
     Hover found;
     const auto bands = area.bands();
-    if (!hasData() || !bands.contains(position)) return found;
+    const bool onRail = position.y() > area.merit.bottom() && position.y() <= area.merit.bottom() + RailPx
+                        && position.x() >= bands.left() && position.x() <= bands.right();
+    if (!hasData() || (!bands.contains(position) && !onRail)) return found;
     const auto visible = visibleView();
     const double at = visible.minTimeMs + (position.x() - bands.left()) / bands.width() * (visible.maxTimeMs - visible.minTimeMs);
     found.timeMs = at;
@@ -717,6 +750,7 @@ NetworkSeriesChart::Hover NetworkSeriesChart::hoverAt(const Layout& area, const 
             }
         }
     }
+    if (onRail) found.sample.reset();
     return found;
 }
 
@@ -823,9 +857,7 @@ void NetworkSeriesChart::paintHover(QPainter& painter, const Layout& area, const
         marker(area.rate, at, rateColor());
         if (!hover_->block) anchor.setY((anchor.y() + at.y()) / 2.);
     }
-    QString title;
-    const auto rows = hoverRows(title);
-    PaintChartBubble(painter, area.card.adjusted(4, 4, -4, -4), anchor, title, rows);
+    // The values themselves are written in the info line above the chart (no bubble over the curves).
 }
 
 void NetworkSeriesChart::clearHover()
@@ -936,7 +968,29 @@ void NetworkSeriesChart::wheelEvent(QWheelEvent* event)
     const double steps = event->pixelDelta().isNull() ? event->angleDelta().y() / 120. : event->pixelDelta().y() / 50.;
     if (steps != 0.) {
         clearHover();
-        setView(FrontierZoomGraphView(visibleView(), (event->position().x() - bands.left()) / bands.width(), .5, steps, 1000.));
+        // Fluid zoom (Alex, 13 Dec 2026: "très fluides et pas par à-coups"): each notch moves a target, the view glides
+        // to it in a few frames; notches given during the glide add up on the target.
+        const auto from = zoomTarget_ ? *zoomTarget_ : visibleView();
+        zoomTarget_ = clampView(FrontierZoomGraphView(from, (event->position().x() - bands.left()) / bands.width(), .5, steps, 1000.));
+        if (!zoomTimer_) {
+            zoomTimer_ = new QTimer(this);
+            zoomTimer_->setInterval(15);
+            connect(zoomTimer_, &QTimer::timeout, this, [this] {
+                if (!zoomTarget_) { zoomTimer_->stop(); return; }
+                const auto now = visibleView();
+                auto next = *zoomTarget_;
+                const double span = next.maxTimeMs - next.minTimeMs;
+                const bool close = std::abs(now.minTimeMs - next.minTimeMs) < span * .002
+                                   && std::abs(now.maxTimeMs - next.maxTimeMs) < span * .002;
+                if (!close) {
+                    next.minTimeMs = now.minTimeMs + (next.minTimeMs - now.minTimeMs) * .35;
+                    next.maxTimeMs = now.maxTimeMs + (next.maxTimeMs - now.maxTimeMs) * .35;
+                }
+                setView(next);
+                if (close) { zoomTarget_.reset(); zoomTimer_->stop(); }
+            });
+        }
+        zoomTimer_->start();
     }
     event->accept();
 }

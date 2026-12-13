@@ -41,7 +41,13 @@ inline QString WalletAccountStyle()
         "selection-color:#ffffff;}"
         "QTableWidget::item{padding:5px 8px;}"
         "QHeaderView::section{font:600 12px 'Segoe UI';color:#9fc4c4;background:#0a2830;border:0;"
-        "border-bottom:1px solid #17434d;padding:7px 8px;}");
+        "border-bottom:1px solid #17434d;padding:7px 8px;}"
+        // Balances, Send, Receive, History read as tabs (mockup v5, Alex 13 Dec 2026): framed, the open one filled.
+        "QTabWidget::pane{border:0;border-top:1px solid #163236;top:-1px;}"
+        "QTabBar::tab{font:600 13px 'Segoe UI';padding:4px 16px;margin:0 6px 0 0;color:#8aa7ab;background:transparent;"
+        "border:1px solid #23474b;border-radius:6px;}"
+        "QTabBar::tab:selected{color:#e8fffb;background:#0c2a2c;border:1px solid #3fb89a;}"
+        "QTabBar::tab:hover{color:#e8fffb;border-color:#3fb89a;}");
 }
 
 // The big balance, the caption above a figure, a smaller figure, and the line

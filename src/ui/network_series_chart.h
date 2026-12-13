@@ -1,4 +1,5 @@
 #pragma once
+#include <QTimer>
 #include "ui/render/graph_view.h"
 #include "ui/render/series_columns.h"
 #include "wallet/difficulty_history.h"
@@ -45,6 +46,8 @@ public:
     std::function<void(bool)> zoomChanged;
 
     static constexpr int TextPx = 12;
+    // Mockup v5 (Alex, 13 Dec 2026): info line, gap between the two tiers, block rail, time axis.
+    static constexpr double InfoRowPx = 26., TierGapPx = 8., RailPx = 16., AxisPx = 24.;
 
 protected:
     void paintEvent(QPaintEvent*) override;
@@ -113,6 +116,8 @@ private:
     std::shared_ptr<const pgn::wallet::DifficultySeries> series_;
     std::optional<Hover> hover_;
     std::optional<FrontierGraphView> view_;
+    std::optional<FrontierGraphView> zoomTarget_; // where a wheel zoom is gliding to
+    QTimer* zoomTimer_{};
     FrontierGraphView dragView_;
     QPointF dragOrigin_;
     Qt::MouseButton dragButton_{Qt::NoButton};
