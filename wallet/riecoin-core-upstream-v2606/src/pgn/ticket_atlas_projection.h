@@ -17,7 +17,8 @@ class TicketAtlasProjection {
     bool m_previous{};
     std::vector<AtlasBin> m_bins;
     std::array<AtlasAmount,5> m_totals;
-    uint64_t m_all{};
+    uint64_t m_all{},m_overlapping{};
+    bool m_covered{};Integer m_covered_end{};
 public:
     TicketAtlasProjection(Integer start,Integer end,size_t requested)
         :m_start(std::move(start)),m_end(std::move(end)),m_span(m_end-m_start){
@@ -70,5 +71,16 @@ public:
     const std::vector<AtlasBin>& Bins()const{return m_bins;}
     const std::array<AtlasAmount,5>& Totals()const{return m_totals;}
     uint64_t AllAssignments()const{return m_all;}
+    // A range settled twice (two miners on one range) is covered once (13 Dec 2026: the second copy threw in
+    // Add and froze the whole map). Ranges come sorted by start: an exact or contained copy adds nothing, a
+    // partial overlap adds only its uncovered part, so the map stays exact. Every overlap is counted.
+    // Returns what Add returns for the part drawn, false when nothing new was added.
+    bool AddCovered(const Integer& start,const Integer& end,AtlasStage stage){
+        Integer drawn=start;
+        if(m_covered&&start<m_covered_end){++m_overlapping;if(end<=m_covered_end)return false;drawn=m_covered_end;}
+        m_covered=true;m_covered_end=end;
+        return Add(drawn,end,stage);
+    }
+    uint64_t OverlappingAssignments()const{return m_overlapping;}
 };
 }

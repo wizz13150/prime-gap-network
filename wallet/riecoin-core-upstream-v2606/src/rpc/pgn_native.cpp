@@ -1632,19 +1632,13 @@ RPCMethod getpgnticketatlas(){
    if(start<origin||end>limit||start>=end||bins<1||bins>512)throw JSONRPCError(RPC_INVALID_PARAMETER,"Atlas viewport outside policy or display budget");
    const auto ledger=ReadRpcAuditLedger(manager,history,tip);if(!ledger)throw JSONRPCError(RPC_MISC_ERROR,"Authenticated audit state held");
    TicketAtlasProjection projection(start,end,size_t(bins));UniValue details{UniValue::VARR};uint64_t visible{};
-   std::optional<Integer> observed_start,observed_end,covered_end;uint64_t overlapping{};
+   std::optional<Integer> observed_start,observed_end;
    const auto add=[&](const uint256& request_id,const Integer& first,const Integer& last,
                       const CScript& miner,AtlasStage stage,const NativeReportAudit* report){
     if(!observed_start)observed_start=first;
     observed_end=last;
-    // A range settled twice (two miners on one range) is covered once. Before 13 Dec 2026 the second
-    // copy threw "Invalid ordered atlas assignment" and froze the whole map near ticket 199 (Alex).
-    // An exact or contained copy adds nothing; a partial overlap keeps only its uncovered part, so the
-    // map stays exact. The count is published: an overlap is shown, never hidden (Astra, borne 10).
-    Integer drawn=first;
-    if(covered_end&&first<*covered_end){++overlapping;if(last<=*covered_end)return;drawn=*covered_end;}
-    covered_end=last;
-    if(!projection.Add(drawn,last,stage))return;
+    // A range settled twice is covered once (TicketAtlasProjection::AddCovered, Astra borne 10).
+    if(!projection.AddCovered(first,last,stage))return;
     ++visible;if(details.size()>=100)return;
     UniValue row{UniValue::VOBJ};row.pushKV("request",request_id.GetHex());
     row.pushKV("start",first.convert_to<std::string>());row.pushKV("end",last.convert_to<std::string>());
@@ -1685,7 +1679,7 @@ RPCMethod getpgnticketatlas(){
    const auto amounts=[](const std::array<AtlasAmount,5>& stages){UniValue out{UniValue::VOBJ};for(size_t s=0;s<stages.size();++s){UniValue value{UniValue::VOBJ};value.pushKV("tickets",stages[s].tickets);value.pushKV("positions",stages[s].positions.convert_to<std::string>());out.pushKV(AtlasStageNames[s],value);}return out;};
    UniValue out{UniValue::VOBJ};out.pushKV("schema","PGN_TICKET_ATLAS_V1");out.pushKV("genesis",manager.GetConsensus().hashGenesisBlock.GetHex());out.pushKV("bestblockhash",tip.GetBlockHash().GetHex());out.pushKV("height",tip.nHeight);
    out.pushKV("range_origin",origin.convert_to<std::string>());out.pushKV("range_limit",limit.convert_to<std::string>());out.pushKV("ticket_width",definition.width.convert_to<std::string>());
-   out.pushKV("start",start.convert_to<std::string>());out.pushKV("end",end.convert_to<std::string>());out.pushKV("tracked_assignments",projection.AllAssignments());out.pushKV("overlapping_assignments",overlapping);out.pushKV("visible_assignments",visible);
+   out.pushKV("start",start.convert_to<std::string>());out.pushKV("end",end.convert_to<std::string>());out.pushKV("tracked_assignments",projection.AllAssignments());out.pushKV("overlapping_assignments",projection.OverlappingAssignments());out.pushKV("visible_assignments",visible);
    out.pushKV("current_assignments_complete",true);out.pushKV("details_truncated",visible>details.size());out.pushKV("details",details);out.pushKV("totals",amounts(projection.Totals()));
    if(observed_start){out.pushKV("observed_start",observed_start->convert_to<std::string>());out.pushKV("observed_end",observed_end->convert_to<std::string>());}
    UniValue values{UniValue::VARR};for(const auto& bin:projection.Bins()){UniValue value{UniValue::VOBJ};value.pushKV("start",bin.start.convert_to<std::string>());value.pushKV("end",bin.end.convert_to<std::string>());value.pushKV("stages",amounts(bin.stages));values.push_back(value);}out.pushKV("bins",values);
