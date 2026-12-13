@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QColor>
 #include <functional>
+#include <optional>
 #include "wallet/chain_observation.h"
 #include "verification/journal_reader.h"
 
@@ -40,6 +41,10 @@ void presentTestDevice(QWidget*,const FrontierTelemetrySnapshot&);
 void presentCpuInventory(QWidget*, const QJsonObject&);
 void presentCpuController(QWidget*, const QJsonObject& inventory, const QJsonObject& status, bool connected=true);
 void presentResources(QWidget*, const FrontierResourceTelemetrySnapshot&);
+// RR: display-only live values for a card the 5 s inventory already presented (no history point).
+bool presentLiveResourceValues(QWidget*, const QString& deviceId, std::optional<double> utilizationPercent,
+    std::optional<double> powerWatts, std::optional<double> temperatureC, std::optional<double> smClockMhz,
+    std::optional<double> memoryClockMhz);
 void presentNetwork(QWidget*,const std::optional<pgn::wallet::ChainObservation>&);
 void presentVerificationReceipt(QWidget*,const pgn::verification::LatestReceipt&);
 void presentLocalSourceProofStatus(QWidget*,const QJsonObject&);

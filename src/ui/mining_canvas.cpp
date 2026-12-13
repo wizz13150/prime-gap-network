@@ -932,6 +932,27 @@ public:
         update();
     }
 
+    // RR (Robert, 12 Dec 2026): display-only live values between two 5 s inventories.
+    // Patches only a card the inventory already presented; never adds a history point and never
+    // renews the inventory's receipt time, so freshness and graph spans keep their single owner.
+    bool patchResourceLiveValues(const QString& deviceId, std::optional<double> utilizationPercent,
+                                 std::optional<double> powerWatts, std::optional<double> temperatureC,
+                                 std::optional<double> smClockMhz, std::optional<double> memoryClockMhz)
+    {
+        if (!m_hasResourceTelemetry || !m_resourceTelemetry.valid || m_resourceTelemetry.stale) return false;
+        for (FrontierResourceDevice& device : m_resourceTelemetry.devices) {
+            if (device.deviceId.compare(deviceId, Qt::CaseInsensitive) != 0) continue;
+            if (utilizationPercent) device.utilizationPercent = utilizationPercent;
+            if (powerWatts) device.powerWatts = powerWatts;
+            if (temperatureC) device.temperatureC = temperatureC;
+            if (smClockMhz) device.smClockMhz = smClockMhz;
+            if (memoryClockMhz) device.memoryClockMhz = memoryClockMhz;
+            update();
+            return true;
+        }
+        return false;
+    }
+
     void setTargetCurve(const FrontierTargetCurveLoadResult& curve)
     {
         if (curve.accepted == m_targetCurve.accepted &&
@@ -7260,6 +7281,11 @@ void presentCpuController(QWidget* widget,const QJsonObject& inventory,const QJs
 void presentResources(QWidget* widget, const FrontierResourceTelemetrySnapshot& sample) {
 widget->setProperty("pgn_diagnostic_hardware",pgn::ui::diagnosticResourceSnapshot(sample));
 static_cast<ObservatoryCanvas*>(widget)->setResourceTelemetry(sample); }
+bool presentLiveResourceValues(QWidget* widget, const QString& deviceId, std::optional<double> utilizationPercent,
+    std::optional<double> powerWatts, std::optional<double> temperatureC, std::optional<double> smClockMhz,
+    std::optional<double> memoryClockMhz) {
+ auto* canvas=dynamic_cast<ObservatoryCanvas*>(widget);
+ return canvas&&canvas->patchResourceLiveValues(deviceId,utilizationPercent,powerWatts,temperatureC,smClockMhz,memoryClockMhz); }
 void presentGap(QWidget* widget, const FrontierGapEvent& event, bool secondary) {
 static_cast<ObservatoryCanvas*>(widget)->addGapEvent(event, secondary); }
 void bindMiningResourceControls(QWidget* widget,std::function<void(const QString&,const QString&,bool,int)> handler){

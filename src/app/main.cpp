@@ -1,4 +1,5 @@
 #include "ui/render/network_status_label.h"
+#include "app/live_gpu_sampler.h"
 #include "app/horizon_user_paths.h"
 #include "app/horizon_startup.h"
 #include "app/horizon_c3_executor.h"
@@ -2624,6 +2625,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    };
    QObject::connect(hardwareTimer,&QTimer::timeout,lightWorker,readHardware);
    hardwareTimer->start();QTimer::singleShot(0,lightWorker,readHardware);
+   // RR: live GPU numbers on screen 01 once per second, display only; the 5 s path above is unchanged.
+   if(!paired)new pgn::app::LiveGpuSampler(canvas,[canvas,pgn]{pgn->present(pgn::ui::miningCardStates(canvas));},lightWorker);
    pgn::ui::bindMiningResourceControls(canvas,[canvas,lightWorker,device,pendingControl,requestLightMining,
        localWorkKey,needsLocalWallet=!pairedWallet,major,walletButton,toolsButton,inspectWallet]
        (const QString& deviceId,const QString& id,bool on,int){
