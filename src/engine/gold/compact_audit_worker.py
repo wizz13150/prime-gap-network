@@ -214,6 +214,7 @@ class CompactAuditHandoff:
         self._open_asked = OrderedDict()  # issuer-free Golds: request -> monotonic time it was last shown to the node
         self._open_after = ["", ""]  # last active request shown in each queue (waiting, opened)
         self._open_resume = None  # last saved waiting cursor, not a settlement or an offer
+        self._restart_hint = ""
         self._more_active = False
         self._settled_seen = OrderedDict()  # issuer-free Golds: request -> head height its settlement was first seen
         self._served_local_slots = deque(maxlen=2 * MAX_PENDING_REPORTS)
@@ -888,13 +889,14 @@ class CompactAuditHandoff:
         return None
 
     @staticmethod
-    def _archive_pages(folder, origin):
+    def _archive_pages(folder, origin, repeat=False):
         # Directory enumeration has no stable order. Keep 64 names and one lookahead
         # per scan, never the history or its contents. A removed cursor still works.
         previous = None
         while True:
             with scandir(folder) as entries:
-                names = ((entry.name <= origin, entry.name) for entry in entries
+                names = ((entry.name < origin or (entry.name == origin and not repeat), entry.name)
+                         for entry in entries
                          if _ARCHIVE_NAME.fullmatch(entry.name))
                 page = nsmallest(65, (key for key in names if previous is None or key > previous))
             if not page:
@@ -909,7 +911,10 @@ class CompactAuditHandoff:
         if not folder.is_dir():
             return
         attempts = 0
-        for page in self._archive_pages(folder, self._cold_after):
+        # Include the last filename first only for a just-opened archive.
+        # Always enumerate the directory. Never construct a path from the cursor.
+        repeat = self._cold_after if self._restart_hint.startswith("cold:") else ""
+        for page in self._archive_pages(folder, self._cold_after, bool(repeat)):
             for _, name in page:
                 if attempts == 8:
                     self._cold_after = last  # eight unusable records, retry them on the next circuit
@@ -941,6 +946,8 @@ class CompactAuditHandoff:
                         digest = sha256(canonical_bytes(state) + b"\n").hexdigest()[:16]
                         if path.name != expected + "-" + digest:
                             continue
+                    if name == repeat and "cold:" + self._opening_hint(report) != self._restart_hint:
+                        continue
                     attempts = 0
                     yield path, state, report
                 except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
@@ -952,7 +959,8 @@ class CompactAuditHandoff:
 
     def _resume_open_scan(self):
         # Only the queue order survives a restart. Every record still needs a fresh draw.
-        self._open_resume = ("", None, "")
+        self._restart_hint = ""
+        self._open_resume = ("", None, "", "")
         path = self._open_cursor()
         if path is None:
             return
@@ -967,24 +975,36 @@ class CompactAuditHandoff:
                     raise ValueError("Invalid archive cursor")
                 self._open_after[False], self._last_archive_request = after, archive
                 self._cold_after = cold
-                self._open_resume = (after, archive, cold)
+                hint = row.get("hint", "")
+                if isinstance(hint, str) and re.fullmatch("(?:cold:)?[0-9a-f]{64}", hint):
+                    self._restart_hint = hint
+                self._open_resume = (after, archive, cold, self._restart_hint)
         except FileNotFoundError:
             pass
         except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
             self._attention("Open audit scan will restart at the beginning", error)
 
-    def _save_open_scan(self):
+    def _opening_hint(self, report):
+        # Recheck the report even if the chain advanced. The new head decides its
+        # eligibility. Never persist an opening, a draw, or permission to answer.
+        return sha256(canonical_bytes([report.chain, report.owner, report.request, report.range_number,
+                                       report.round_index, report.count_root, report.scientific_root,
+                                       report.assigned_ticket])).hexdigest()
+
+    def _save_open_scan(self, hint=""):
         after = self._open_after[False] if self._more_active else ""
         archive, cold = self._last_archive_request, self._cold_after
-        if (after, archive, cold) == self._open_resume:
+        if (after, archive, cold, hint) == self._open_resume:
             return
         path = self._open_cursor()
         if path is None:
             return
         try:
             item = dict(genesis=self.client.genesis, owner=self.cycle.script, after=after, archive=archive, cold=cold)
+            if hint:
+                item["hint"] = hint
             atomic_bytes(path, canonical_bytes(item) + b"\n")
-            self._open_resume = (after, archive, cold)
+            self._open_resume = (after, archive, cold, hint)
         except (OSError, TypeError, ValueError) as error:
             self._attention("Open audit scan continues in memory", error)
 
@@ -1010,6 +1030,15 @@ class CompactAuditHandoff:
             (opened if is_open else waiting).append((order, request))
         waiting.sort()
         opened.sort()
+        # The last opening can be lost at every joint restart. Reconsult
+        # at most one exact record on the first successful work exchange.
+        retry_active = None
+        if self._restart_hint and not self._restart_hint.startswith("cold:"):
+            for i, (_, request) in enumerate(waiting):
+                if self._opening_hint(held[request][2]) == self._restart_hint:
+                    retry_active = request
+                    waiting.insert(0, waiting.pop(i))
+                    break
         # Reserve one of eight places for an archive only when available.
         # A concurrent re-publication of the same request has its own blind.
         limit = 7 if archive else 8
@@ -1020,7 +1049,13 @@ class CompactAuditHandoff:
             request = archive[2].request
             # A matching active request can carry a different blind: alternate
             # the archive and active copy, each checked against the node.
-            if request not in reports or self._last_archive_request != request:
+            # A different archive of the same request remains pending while
+            # we retry the active copy. Even with a restart every call the
+            # same retry cannot renew itself and defer the archive forever.
+            retry_archive = (self._restart_hint and
+                             self._restart_hint.removeprefix("cold:") == self._opening_hint(archive[2]))
+            if retry_archive or (request != retry_active and
+                                 (request not in reports or self._last_archive_request != request)):
                 reports[request] = archive
                 self._last_archive_request = request
             else:
@@ -1078,6 +1113,9 @@ class CompactAuditHandoff:
                             scientific_root=report.scientific_root, ticket=report.assigned_ticket)
                        for _, _, report in held.values()]
             work = self._open_audit_exchange(head, "work", dict(reports=reports))
+            retried = self._restart_hint.removeprefix("cold:")
+            self._restart_hint = ""
+            hint = ""
             asked = monotonic()
             displaced = None
             for request, item in held.items():
@@ -1122,6 +1160,10 @@ class CompactAuditHandoff:
                     self._attention("Open Gold audit needs attention", error)
                     continue
                 self._mark_open(report.request, "opened")
+                if not hint and (self._more_active or (archive and archive[2].request == report.request)):
+                    digest = self._opening_hint(report)
+                    if digest != retried:
+                        hint = ("cold:" if held[report.request] is archive else "") + digest
             jobs = []
             for job in work.get("answer", ()):
                 opening = OpenGoldAuditOpening.from_wire(job["opening"])
@@ -1130,8 +1172,8 @@ class CompactAuditHandoff:
                 if opening.report.owner == self.cycle.script and dict(job["work"]).get("solo") is not True:
                     continue  # its own Gold only under the solo bootstrap, as its node says
                 jobs.append(OpenAuditJob(opening, dict(job["work"])))
-            if self._more_active or self._cold_after:
-                self._save_open_scan()
+            if self._more_active or self._cold_after or hint or retried:
+                self._save_open_scan(hint)
             return tuple(jobs)
         except WorkServiceUnavailable:
             return ()
