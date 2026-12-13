@@ -7,6 +7,7 @@
 #include <QTimer>
 #include <QWidget>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <cmath>
 #include <functional>
 #include <optional>
@@ -21,17 +22,26 @@ namespace pgn::app {
 //   (readHardware in main.cpp, unchanged). It only patches the live numbers of a card the 5 s
 //   inventory already presented, adds no history point and never renews the inventory's receipt
 //   time, so card freshness and graph spans keep their single owner.
-// - Any failure (no utility, crash, unparsable line) only stops the live numbers; the 5 s view
-//   goes on as before. Restarts are spaced by 30 s, then 5 min after three failures in a row.
+// - Any failure (no utility, crash, a reader that stays silent, lines that are all N/A or name
+//   no presented card) only stops the live numbers; the 5 s view goes on as before. A reader
+//   without a usable line for 5 s (monotonic clock) is stopped. Restarts are spaced by 30 s,
+//   then 5 min after three failures in a row; only an applied value resets the failure count.
+// - Never blocks the UI thread: a stopped reader is killed and deleted when it has exited.
 class LiveGpuSampler final : public QObject {
 public:
- LiveGpuSampler(QWidget* canvas,std::function<void()> presented,QObject* parent)
-  :QObject(parent),m_canvas(canvas),m_presented(std::move(presented)){
+ static constexpr qint64 kSilentMs=5000;
+ LiveGpuSampler(QWidget* canvas,std::function<void()> presented,QObject* parent,
+                QString program={},QStringList arguments={})
+  :QObject(parent),m_canvas(canvas),m_presented(std::move(presented)),
+   m_program(std::move(program)),m_arguments(std::move(arguments)){
+  m_clock.start();
   m_watch.setInterval(1000);
   QObject::connect(&m_watch,&QTimer::timeout,this,[this]{tick();});
   m_watch.start();
  }
  ~LiveGpuSampler() override{stop();}
+ bool running()const{return m_process!=nullptr;}
+ int failures()const{return m_failures;}
 
  // Parses one CSV row: uuid, utilization %, power W, temperature C, SM MHz, memory MHz.
  struct Row{QString id;std::optional<double> utilization,power,temperature,sm,memory;};
@@ -56,18 +66,23 @@ private:
  }
  void tick(){
   if(!onScreen()){stop();return;}
-  if(m_process)return;
-  if(QDateTime::currentMSecsSinceEpoch()<m_retryAfterMs)return;
+  if(m_process){
+   if(m_clock.elapsed()-m_lastUsableMs>kSilentMs){stop();failed();}
+   return;
+  }
+  if(m_clock.elapsed()<m_retryAfterMs)return;
   start();
  }
  void start(){
-  const auto program=QStandardPaths::findExecutable(QStringLiteral("nvidia-smi"));
+  const auto program=m_program.isEmpty()?QStandardPaths::findExecutable(QStringLiteral("nvidia-smi")):m_program;
   if(program.isEmpty()){failed();return;}
   m_buffer.clear();
+  m_lastUsableMs=m_clock.elapsed();
   m_process=new QProcess(this);
   m_process->setProgram(program);
-  m_process->setArguments({QStringLiteral("--query-gpu=uuid,utilization.gpu,power.draw,temperature.gpu,clocks.sm,clocks.mem"),
-                           QStringLiteral("--format=csv,noheader,nounits"),QStringLiteral("-lms"),QStringLiteral("1000")});
+  m_process->setArguments(m_program.isEmpty()?QStringList{
+                           QStringLiteral("--query-gpu=uuid,utilization.gpu,power.draw,temperature.gpu,clocks.sm,clocks.mem"),
+                           QStringLiteral("--format=csv,noheader,nounits"),QStringLiteral("-lms"),QStringLiteral("1000")}:m_arguments);
   m_process->setStandardInputFile(QProcess::nullDevice());
   m_process->setStandardErrorFile(QProcess::nullDevice());
 #ifdef Q_OS_WIN
@@ -82,8 +97,11 @@ private:
   if(!m_process)return;
   auto* process=m_process;m_process=nullptr;
   QObject::disconnect(process,nullptr,this,nullptr);
-  if(process->state()!=QProcess::NotRunning){process->kill();process->waitForFinished(1000);}
-  process->deleteLater();
+  if(process->state()==QProcess::NotRunning)process->deleteLater();
+  else{
+   QObject::connect(process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),process,&QObject::deleteLater);
+   process->kill();
+  }
   m_buffer.clear();
  }
  void ended(){
@@ -93,10 +111,11 @@ private:
  }
  void failed(){
   ++m_failures;
-  m_retryAfterMs=QDateTime::currentMSecsSinceEpoch()+(m_failures>=3?300000:30000);
+  m_retryAfterMs=m_clock.elapsed()+(m_failures>=3?300000:30000);
  }
  void consume(){
   if(!m_process)return;
+  if(!onScreen()){stop();return;}
   m_buffer.append(m_process->readAllStandardOutput());
   if(m_buffer.size()>65536){stop();failed();return;}
   bool changed=false;
@@ -104,15 +123,19 @@ private:
    const auto line=m_buffer.left(end);m_buffer.remove(0,end+1);
    const auto row=parse(line);
    if(!row)continue;
-   m_failures=0;
-   if(pgn::ui::presentLiveResourceValues(m_canvas,row->id,row->utilization,row->power,row->temperature,row->sm,row->memory))
-    changed=true;
+   if(pgn::ui::presentLiveResourceValues(m_canvas,row->id,row->utilization,row->power,row->temperature,row->sm,row->memory)){
+    changed=true;m_failures=0;m_lastUsableMs=m_clock.elapsed();
+   }
   }
   if(changed&&m_presented)m_presented();
  }
 
  QPointer<QWidget> m_canvas;
  std::function<void()> m_presented;
+ QString m_program;
+ QStringList m_arguments;
+ QElapsedTimer m_clock;
+ qint64 m_lastUsableMs{0};
  QProcess* m_process{nullptr};
  QTimer m_watch;
  QByteArray m_buffer;

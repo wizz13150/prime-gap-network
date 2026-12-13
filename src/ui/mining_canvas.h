@@ -45,6 +45,8 @@ void presentResources(QWidget*, const FrontierResourceTelemetrySnapshot&);
 bool presentLiveResourceValues(QWidget*, const QString& deviceId, std::optional<double> utilizationPercent,
     std::optional<double> powerWatts, std::optional<double> temperatureC, std::optional<double> smClockMhz,
     std::optional<double> memoryClockMhz);
+// RR test hook: the utilization a presented card currently shows.
+std::optional<double> liveResourceUtilization(QWidget*, const QString& deviceId);
 void presentNetwork(QWidget*,const std::optional<pgn::wallet::ChainObservation>&);
 void presentVerificationReceipt(QWidget*,const pgn::verification::LatestReceipt&);
 void presentLocalSourceProofStatus(QWidget*,const QJsonObject&);

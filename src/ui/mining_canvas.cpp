@@ -906,6 +906,8 @@ public:
         }
         m_resourceTelemetry = snapshot;
         m_hasResourceTelemetry = snapshot.valid;
+        m_resourceInventoryDevices = snapshot.devices;
+        m_liveValueStampMs.clear();
         if (snapshot.valid && !snapshot.stale) {
             for (const FrontierResourceDevice& device : snapshot.devices) {
                 QVector<LaneSample>& history = m_resourceHistories[device.deviceId];
@@ -933,24 +935,65 @@ public:
     }
 
     // RR (Robert, 12 Dec 2026): display-only live values between two 5 s inventories.
-    // Patches only a card the inventory already presented; never adds a history point and never
-    // renews the inventory's receipt time, so freshness and graph spans keep their single owner.
+    // Patches only a card the inventory already presented and only while that inventory is
+    // fresh (resourceSampleFresh, 15 s); never adds a history point and never renews the
+    // inventory's receipt time, so freshness and graph spans keep their single owner.
+    // A live value older than kLiveValueMaxAgeMs falls back to the inventory's own value.
+    static constexpr qint64 kLiveValueMaxAgeMs = 3000;
     bool patchResourceLiveValues(const QString& deviceId, std::optional<double> utilizationPercent,
                                  std::optional<double> powerWatts, std::optional<double> temperatureC,
                                  std::optional<double> smClockMhz, std::optional<double> memoryClockMhz)
     {
-        if (!m_hasResourceTelemetry || !m_resourceTelemetry.valid || m_resourceTelemetry.stale) return false;
+        if (!resourceSampleFresh()) return false;
         for (FrontierResourceDevice& device : m_resourceTelemetry.devices) {
             if (device.deviceId.compare(deviceId, Qt::CaseInsensitive) != 0) continue;
+            if (!utilizationPercent && !powerWatts && !temperatureC && !smClockMhz && !memoryClockMhz) return false;
             if (utilizationPercent) device.utilizationPercent = utilizationPercent;
             if (powerWatts) device.powerWatts = powerWatts;
             if (temperatureC) device.temperatureC = temperatureC;
             if (smClockMhz) device.smClockMhz = smClockMhz;
             if (memoryClockMhz) device.memoryClockMhz = memoryClockMhz;
+            if (!m_liveValueClock.isValid()) m_liveValueClock.start();
+            m_liveValueStampMs.insert(device.deviceId, m_liveValueClock.elapsed());
+            if (!m_liveValueExpiry) {
+                m_liveValueExpiry = new QTimer(this);
+                m_liveValueExpiry->setInterval(1000);
+                connect(m_liveValueExpiry, &QTimer::timeout, this, [this] { expireLiveResourceValues(); });
+            }
+            if (!m_liveValueExpiry->isActive()) m_liveValueExpiry->start();
             update();
             return true;
         }
         return false;
+    }
+    std::optional<double> shownUtilization(const QString& deviceId) const
+    {
+        for (const FrontierResourceDevice& device : m_resourceTelemetry.devices)
+            if (device.deviceId.compare(deviceId, Qt::CaseInsensitive) == 0) return device.utilizationPercent;
+        return std::nullopt;
+    }
+    void expireLiveResourceValues()
+    {
+        if (m_liveValueStampMs.isEmpty()) { if (m_liveValueExpiry) m_liveValueExpiry->stop(); return; }
+        const qint64 now = m_liveValueClock.elapsed();
+        bool changed = false;
+        for (auto it = m_liveValueStampMs.begin(); it != m_liveValueStampMs.end();) {
+            if (now - it.value() <= kLiveValueMaxAgeMs) { ++it; continue; }
+            for (FrontierResourceDevice& device : m_resourceTelemetry.devices) {
+                if (device.deviceId != it.key()) continue;
+                for (const FrontierResourceDevice& inventory : m_resourceInventoryDevices) {
+                    if (inventory.deviceId != device.deviceId) continue;
+                    device.utilizationPercent = inventory.utilizationPercent;
+                    device.powerWatts = inventory.powerWatts;
+                    device.temperatureC = inventory.temperatureC;
+                    device.smClockMhz = inventory.smClockMhz;
+                    device.memoryClockMhz = inventory.memoryClockMhz;
+                }
+            }
+            it = m_liveValueStampMs.erase(it);
+            changed = true;
+        }
+        if (changed) update();
     }
 
     void setTargetCurve(const FrontierTargetCurveLoadResult& curve)
@@ -7002,6 +7045,11 @@ private:
     bool m_hasVerifierTelemetry{false};
     FrontierResourceTelemetrySnapshot m_resourceTelemetry;
     bool m_hasResourceTelemetry{false};
+    // RR: the 5 s inventory as received, the live-value stamps and their expiry check.
+    QVector<FrontierResourceDevice> m_resourceInventoryDevices;
+    QHash<QString, qint64> m_liveValueStampMs;
+    QElapsedTimer m_liveValueClock;
+    QTimer* m_liveValueExpiry{nullptr};
     FrontierTargetCurveLoadResult m_targetCurve;
     QHash<QString, QVector<LaneSample>> m_resourceHistories;
     HorizonDifficultyMode* m_difficultyMode{};
@@ -7286,6 +7334,9 @@ bool presentLiveResourceValues(QWidget* widget, const QString& deviceId, std::op
     std::optional<double> memoryClockMhz) {
  auto* canvas=dynamic_cast<ObservatoryCanvas*>(widget);
  return canvas&&canvas->patchResourceLiveValues(deviceId,utilizationPercent,powerWatts,temperatureC,smClockMhz,memoryClockMhz); }
+std::optional<double> liveResourceUtilization(QWidget* widget, const QString& deviceId) {
+ auto* canvas=dynamic_cast<ObservatoryCanvas*>(widget);
+ return canvas?canvas->shownUtilization(deviceId):std::nullopt; }
 void presentGap(QWidget* widget, const FrontierGapEvent& event, bool secondary) {
 static_cast<ObservatoryCanvas*>(widget)->addGapEvent(event, secondary); }
 void bindMiningResourceControls(QWidget* widget,std::function<void(const QString&,const QString&,bool,int)> handler){
