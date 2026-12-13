@@ -451,6 +451,7 @@ int main(int argc,char** argv){
             // The zoom glides to its target (v5): let it land, frame by frame.
             for(int frame=0;frame<120;++frame){QCoreApplication::processEvents();QThread::msleep(4);}
         }
+        reads.clear(); // waiting for the glide lets the hub's own refresh timer run: those reads are not the zoom's
         require(geometry()["merit_values_in_view"].toInt()<=40&&geometry()["merit_values_in_view"].toInt()>=2,"Zoom did not reach single blocks");
         exact=hoverTime(double(origin+qint64(spike)*28));
         require(exact["block_height"].toInt()==spike&&!chart->property("pgn_network_chart_hover_text").toString().contains("In this pixel"),

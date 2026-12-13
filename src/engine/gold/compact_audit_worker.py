@@ -56,6 +56,8 @@ SUPERSEDED_ARCHIVE_DEPTH = 6
 # kept until the settlement is this deep. Below relay_open_audits.SETTLE_DEPTH (16), so this path always clears
 # the record (and offers its rosettes) before the node names the request settled for good.
 OPEN_SETTLED_KEEP_DEPTH = 12
+# A settled Gold's rosettes are offered at most this many idle times, then given up: never an endless retry.
+ROSETTE_ATTEMPTS = 6
 # After this many disagreeing looks in a row, a new block no longer cuts the wait short.
 CONFIRMATION_PATIENT_ATTEMPTS = 10
 SETTLED_ELSEWHERE = "Gold ticket settled for its next holder. Local report set aside."
@@ -210,6 +212,11 @@ class CompactAuditHandoff:
         self._open_asked = OrderedDict()  # issuer-free Golds: request -> monotonic time it was last shown to the node
         self._open_after = ["", ""]  # last active request shown in each queue (waiting, opened)
         self._settled_seen = OrderedDict()  # issuer-free Golds: request -> head height its settlement was first seen
+        # Settled Golds set aside by the open audit round whose rosettes are still to offer: request ->
+        # [set-aside path, state, report, failures]. Offered only when no audit is waiting (rosettes never delay an
+        # audit), at most ROSETTE_ATTEMPTS times each. Before 8 Dec 2026 (f946026) the round left settled Golds to the
+        # settlement path, which offers rosettes first; since then no rosette reached a block.
+        self._rosettes_due = OrderedDict()
         self._served_local_slots = deque(maxlen=2 * MAX_PENDING_REPORTS)
         # Requests from the ticket loop for a relay lookup now (request_lookup).
         self._lookup_lock = Lock()
@@ -459,6 +466,27 @@ class CompactAuditHandoff:
         if raw:
             self.client.stage_rosette_claims(head, raw.decode("ascii"))
         prepared.unlink(missing_ok=True)
+
+    def _offer_due_rosettes(self, cancelled):
+        """Idle only (no audit to open, answer or take): the rosettes of one settled Gold the round set aside."""
+        with self._files:
+            if not self._rosettes_due or cancelled():
+                return
+            request, due = next(iter(self._rosettes_due.items()))
+            self._rosettes_due.move_to_end(request)
+        path, state, report, failures = due
+        detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
+        try:
+            self._offer_rosettes(path, state, report, self.cycle._ready_head(), detailed)
+        except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError, SubprocessError,
+                WorkConnectionError, WorkServiceUnavailable):
+            due[3] = failures + 1
+            if due[3] < ROSETTE_ATTEMPTS:
+                self.status("Gold accepted · rosette publication will retry")
+                return
+            self.status("Gold accepted · its rosettes could not be published")
+        with self._files:
+            self._rosettes_due.pop(request, None)
 
     @staticmethod
     def _scope(inclusion):
@@ -776,6 +804,7 @@ class CompactAuditHandoff:
                     warned = True
             if prepared:
                 return tuple(prepared)
+            self._offer_due_rosettes(cancelled)
             self._lookup_found_nothing()
             remaining = idle * uniform(0.85,1.15)
             idle = min(60.0,idle*2)
@@ -1013,10 +1042,14 @@ class CompactAuditHandoff:
             failures = (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError)
             for request in work.get("settled", ()):
                 if request in held and held[request] is not archive:
-                    path, state, _ = held[request]
+                    path, state, report = held[request]
                     try:
                         if self._set_settled_aside(path, state):
                             self._mark_open(request, "settled")
+                            if self.rosette_builder is not None:
+                                with self._files:
+                                    self._rosettes_due[request] = [path.with_name(f"{path.name}.settled"), state,
+                                                                   report, 0]
                     except failures as error:
                         self._attention("Open Gold audit needs attention", error)
             for item in work.get("open", ()):

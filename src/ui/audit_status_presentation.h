@@ -37,7 +37,8 @@ inline AuditStatusPresentation ticketStagePresentation(const QString& state){
 }
 inline QString ticketStageLegendText(){
     QStringList entries;
-    for(const auto* state:{"assigned","pending_audits","audits_assigned","audits_committed","audits_passed","audit_failed"}){
+    // No "Searching" (Alex, 13 Dec 2026: never seen): the chain learns of a ticket only with its report, already orange.
+    for(const auto* state:{"pending_audits","audits_assigned","audits_committed","audits_passed","audit_failed"}){
         auto status=ticketStagePresentation(state);
         if(QString(state)=="audits_committed")status={"Audits committed","",auditStatusPresentation("committed").color};
         entries.append(QString("<span style='color:%1'>● %2</span>").arg(status.color.name(),status.text));
