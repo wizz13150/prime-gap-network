@@ -18,6 +18,7 @@ static int fakeSmi(const QString& mode){
  for(int i=0;i<200;++i){
   if(mode=="ok")std::cout<<kGpu.toStdString()<<", 77, 123.5, 61, 1500, 5001\n"<<std::flush;
   else if(mode=="na")std::cout<<kGpu.toStdString()<<", [N/A], [N/A], [N/A], [N/A], [N/A]\n"<<std::flush;
+  else if(mode=="mixed")std::cout<<kGpu.toStdString()<<", [N/A], 150.0, [N/A], [N/A], [N/A]\n"<<std::flush;
   else if(mode=="unknown")std::cout<<"GPU-ffffffff-ffff-ffff-ffff-ffffffffffff, 50, 100, 60, 1500, 5001\n"<<std::flush;
   QThread::msleep(200);
  }
@@ -54,6 +55,19 @@ int main(int argc,char** argv){
 
  // 2. A live value older than 3 s falls back to the inventory's own value.
  if(!waitFor(app,[&]{return pgn::ui::liveResourceUtilization(canvas.get(),kGpu)==std::optional<double>(10);},6000))return 5;
+
+ // 2b. Mixed line (Astra 14:00): inventory 10, live 77, then 4 s of lines with utilization N/A and
+ //     a valid power: the card must show the inventory's 10, never the old live 77.
+ pgn::ui::presentResources(canvas.get(),inventory(0));
+ if(!pgn::ui::presentLiveResourceValues(canvas.get(),kGpu,77,123.5,61,1500,5001))return 14;
+ {
+  pgn::app::LiveGpuSampler mixed(canvas.get(),[]{},nullptr,self,{"--fake-smi","mixed"});
+  waitFor(app,[]{return false;},4000);
+  if(pgn::ui::liveResourceUtilization(canvas.get(),kGpu)!=std::optional<double>(10)){
+   std::cerr<<"mixed shows "<<pgn::ui::liveResourceUtilization(canvas.get(),kGpu).value_or(-1)<<"\n";return 15;
+  }
+  if(mixed.failures()!=0)return 16;
+ }
 
  // 3. Inventory lost for 16 s: no live value may be applied.
  pgn::ui::presentResources(canvas.get(),inventory(16000));

@@ -948,11 +948,19 @@ public:
         for (FrontierResourceDevice& device : m_resourceTelemetry.devices) {
             if (device.deviceId.compare(deviceId, Qt::CaseInsensitive) != 0) continue;
             if (!utilizationPercent && !powerWatts && !temperatureC && !smClockMhz && !memoryClockMhz) return false;
-            if (utilizationPercent) device.utilizationPercent = utilizationPercent;
-            if (powerWatts) device.powerWatts = powerWatts;
-            if (temperatureC) device.temperatureC = temperatureC;
-            if (smClockMhz) device.smClockMhz = smClockMhz;
-            if (memoryClockMhz) device.memoryClockMhz = memoryClockMhz;
+            // Each of the five fields comes from this line or, when the line lacks it, from the
+            // fresh inventory of the same card: never from an older live line (Astra 14:00).
+            const FrontierResourceDevice* inventory = nullptr;
+            for (const FrontierResourceDevice& candidate : m_resourceInventoryDevices)
+                if (candidate.deviceId == device.deviceId) inventory = &candidate;
+            const auto field = [](const std::optional<double>& live, const std::optional<double>& stored) {
+                return live ? live : stored;
+            };
+            device.utilizationPercent = field(utilizationPercent, inventory ? inventory->utilizationPercent : std::nullopt);
+            device.powerWatts = field(powerWatts, inventory ? inventory->powerWatts : std::nullopt);
+            device.temperatureC = field(temperatureC, inventory ? inventory->temperatureC : std::nullopt);
+            device.smClockMhz = field(smClockMhz, inventory ? inventory->smClockMhz : std::nullopt);
+            device.memoryClockMhz = field(memoryClockMhz, inventory ? inventory->memoryClockMhz : std::nullopt);
             if (!m_liveValueClock.isValid()) m_liveValueClock.start();
             m_liveValueStampMs.insert(device.deviceId, m_liveValueClock.elapsed());
             if (!m_liveValueExpiry) {
