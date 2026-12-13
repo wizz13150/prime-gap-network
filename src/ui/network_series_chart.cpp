@@ -94,7 +94,9 @@ void NetworkSeriesChart::setSnapshot(const QJsonObject& snapshot)
         ? values.last().toObject().value("time").toDouble() - values.first().toObject().value("time").toDouble()
         : 0.;
     const double cadence = std::max(1., observedSeconds / double(pgn::wallet::NetworkMetricsPoints - 1));
-    const double tau = std::max(3. * sourceWindow, cadence);
+    // The white average spans the hour the difficulty rule measures (Alex, 13 Dec 2026: "why 2 h when the rule is 1 h"),
+    // never less than the spacing of the samples themselves; its legend says the span it really has.
+    const double tau = std::max(3600., cadence);
     const double gapSeconds = std::max(3. * cadence, sourceWindow);
     for (const auto& value : values) {
         const auto source = value.toObject();
