@@ -228,6 +228,75 @@ class RelayOpenAuditsTest(unittest.TestCase):
             out.append(dict(slot=slot, actor=actor, counts=values, signature=sign(actor, challenge)))
         return out
 
+    def test_gateway_first_opening_and_reannouncement(self):
+        """Schedule one complete exchange the instant the gateway starts reading offers."""
+        import audit_payments
+        import gold_gateway_server as gs
+        import work_relay as wire
+
+        for bad in (False, True):
+            with self.subTest(noncanonical=bad), ExitStack() as stack:
+                # Socket-free gateway. Only the scheduler and the local Core are doubles.
+                server = object.__new__(gs.GoldGatewayServer)
+                server.neighbour_relay = True
+                core = FakeCore()
+                gateway = server.gateway = HeightGateway(core, AUDITOR)
+                gateway.ticket_assignments = mock.Mock()
+                gateway.relay_active_work = lambda: None
+                stack.enter_context(mock.patch.object(audit_payments, "AuditPayments"))
+                for cls in (gs.ReplyRouter, gs.NeighbourRelay, OpenAuditService):
+                    for name in ("start", "stop"):
+                        stack.enter_context(mock.patch.object(cls, name))
+                raw = self.data + (b" " if bad else b"")
+                kind = OpeningKind.name
+                item = wire.piece_id(kind, raw).hex()
+                inv = wire._frame("inv", h=item, s=[len(raw)])
+                data = wire._frame("data", p=[[kind, b64encode(raw).decode()]], r="", w="")
+                peer, sent, snapshots = 7, [], []
+                original_call = core.call
+
+                def rpc(method, args=None):
+                    if method == "getpgnworkpeers":
+                        return [peer]
+                    if method == "pgnworkpoll":
+                        self.assertEqual(args, [False, 250])
+                        return dict(peer=peer, id="a" * 32, payload=inv)
+                    if method == "pgnworksend":
+                        sent.append(args)
+                        return True
+                    return original_call(method, args)
+                core.call = rpc
+
+                def exchange(*_):
+                    relay = server.relay
+                    stop = mock.Mock()
+                    stop.is_set.side_effect = [False, True]
+                    server._poll_native_work(stop)
+                    self.assertEqual(sent.pop(0), [peer, "a" * 32, True, wire._frame("ack")])
+                    relay.relay.flush()
+                    if sent:
+                        recipient, xid, reply, payload = sent.pop(0)
+                        self.assertEqual((recipient, reply, json.loads(payload)["t"]), (peer, False, "get"))
+                        self.assertEqual(json.loads(payload)["h"], item)
+                        self.assertTrue(relay.transport.router.route(dict(peer=peer, id=xid, payload=data)))
+                        self.assertEqual(relay.step(0), 1)
+                    self.assertFalse(sent)
+                    counters = relay.relay.stats
+                    snapshots.append((relay.stats.get(kind + "_in", 0), counters["stale"], counters["invalid"]))
+
+                def schedule(*, target, args, name, daemon):
+                    job = mock.Mock()
+                    if name == "gold-native-work":
+                        job.start.side_effect = exchange
+                    return job
+
+                stack.enter_context(mock.patch.object(gs, "Thread", side_effect=schedule))
+                stack.enter_context(mock.patch.object(gs._PooledTlsServer, "serve_forever", side_effect=exchange))
+                server.serve_forever()
+                self.assertEqual(snapshots, [(0, 0, 1) if bad else (1, 0, 0)] * 2)
+                self.assertEqual(REQUEST in gateway.open_audits.openings, not bad)
+                self.assertEqual(sum(m == "pgnpreviewearlyaudit" for m, _ in core.calls), int(not bad))
+
     def test_opening_judged_by_signatures_and_core(self):
         service, opening, _, _ = node(self.core, AUDITOR)
         self.assertIs(opening.verify(self.data), True)

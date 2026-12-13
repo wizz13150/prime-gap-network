@@ -719,11 +719,6 @@ class GoldGatewayServer(_PooledTlsServer):
                 router.start()
                 self.relay = NeighbourRelay(rpc, router, self.gateway.relay_active_work)
                 register_report_kinds(self.relay, self.gateway)  # reports and audit offers (relay_reports)
-                self.relay.start()
-            discovery = Thread(target=self._discover_work_peers, args=(stop,), name="gold-work-peers", daemon=True)
-            discovery.start()
-            native_work = Thread(target=self._poll_native_work, args=(stop,), name="gold-native-work", daemon=True)
-            native_work.start()
             from audit_payments import AuditPayments
             payments = AuditPayments(self.gateway)
             self.gateway.audit_payment_votes = payments.exchange
@@ -737,6 +732,14 @@ class GoldGatewayServer(_PooledTlsServer):
             # Phase 6: the open audit dialogue (opening, answers, receipt) travels the same relay.
             from relay_open_audits import add_open_audit_kinds
             add_open_audit_kinds(self.relay, self.gateway)
+            # The first offer can finish before the next instruction. An unknown
+            # kind is cached as stale, preventing a later reannouncement.
+            if self.relay is not None:
+                self.relay.start()
+            discovery = Thread(target=self._discover_work_peers, args=(stop,), name="gold-work-peers", daemon=True)
+            discovery.start()
+            native_work = Thread(target=self._poll_native_work, args=(stop,), name="gold-native-work", daemon=True)
+            native_work.start()
             Thread(target=payments.run, args=(stop,), name="gold-audit-payments", daemon=True).start()
         try:
             super().serve_forever(poll_interval)
