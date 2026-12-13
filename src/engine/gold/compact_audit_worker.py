@@ -803,7 +803,7 @@ class CompactAuditHandoff:
         try:
             self._require_live_lease(planned)
             if isinstance(planned,OpenAuditJob):
-                self._compute_open(planned, submit=submit)
+                return self._compute_open(planned, submit=submit)
             elif isinstance(planned,RemoteCompactAudit):
                 self._compute_remote(planned, submit=submit)
             else:
@@ -1218,16 +1218,32 @@ class CompactAuditHandoff:
                              for a in answers])
 
         def send():
+            # Only a positive reply for this exact subject confirms delivery to
+            # this relay. Neither that reply nor the calculation is a receipt.
+            label = f"Ticket {job.opening.audit.report.range_number + 1}"
             try:
-                self._open_audit_exchange(self.cycle._ready_head(), "answer", body)
-            except WorkServiceUnavailable:
-                # The head moved between the reading and the signing: once more on the new head.
-                self._open_audit_exchange(self.cycle._ready_head(), "answer", body)
+                try:
+                    reply = self._open_audit_exchange(self.cycle._ready_head(), "answer", body)
+                except WorkServiceUnavailable:
+                    reply = self._open_audit_exchange(self.cycle._ready_head(), "answer", body)
+            except (OSError, ValueError, SubprocessError, WorkConnectionError):
+                # Open answers have no durable sender queue. Do not promise
+                # a retained answer or an automatic retry to the operator.
+                self.status(label + " audit answer delivery unconfirmed")
+                return False
+            if type(reply) is dict and reply.get("request") == body["request"]:
+                if reply.get("accepted") is True:
+                    return True
+                if reply.get("accepted") is False:
+                    self.status(label + " audit answers declined by relay")
+                    return False
+            self.status(label + " audit answer delivery unconfirmed")
+            return False
 
         if submit is None:
-            send()
-        else:
-            submit(send)
+            return send()
+        submit(send)
+        return True
 
     def _store_receipt(self,path,inclusion,audit,commitment,auditors,signatures,*,submit=None):
         receipt = audit.receipt(commitment.open_for(audit),auditors,signatures,inclusion["signature"],

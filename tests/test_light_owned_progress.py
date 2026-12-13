@@ -439,7 +439,10 @@ class LiveAudit(Case):
         handoff = CompactAuditHandoff(cycle, fake.run_jobs, fake.verify, lambda *_: None,
                                       observe=self.progress.monitor_audit)
         sent = []
-        handoff._open_audit_exchange = lambda head, action, body: sent.append((head, action, body))
+        def acknowledge(head, action, body):
+            sent.append((head, action, body))
+            return dict(request=body["request"], accepted=True)
+        handoff._open_audit_exchange = acknowledge
         handoff._compute_open(OpenAuditJob(opening, source))
         answers = [{k: row[k] for k in ("slot", "counts", "signature")} for row in expected]
         self.assertEqual(sent, [(fake.HEAD, "answer", dict(request=opening.subject, answers=answers))])
