@@ -25,6 +25,7 @@ import test_open_audit_handoff as handoff_fakes  # noqa: E402  (FakeCycle)
 import test_relay_open_audits as base  # noqa: E402  (fake Core, signer, reports, fake engine)
 import test_self_reservations as reservations  # noqa: E402  (signed pieces)
 import compact_audit_worker  # noqa: E402
+from compact_audit_worker import WorkConnectionError, WorkServiceUnavailable  # noqa: E402
 import gold_audit_proof  # noqa: E402
 import open_gold_audits  # noqa: E402
 import relay_open_audits  # noqa: E402
@@ -198,6 +199,41 @@ class SettledStateTest(unittest.TestCase):
         self.assertEqual(offered[0], (path.name + ".settled", REQUEST, self.core.head))
         self.assertEqual(len(handoff._rosettes_due), 0)
 
+    def test_failed_audit_search_never_spends_rosette_attempts(self):
+        """Real round, real errors: an unreachable node (its "work" exchange fails, the round returns nothing) never
+        leads to a rosette offer; only a pass whose round got its node's answer does. A network failure of the
+        offer itself is not an attempt."""
+        report = base.report()
+        root = self.folder / "light"
+        cycle = handoff_fakes.FakeCycle(mock.Mock(genesis=CHAIN), self.core, base.OWNER, root)
+        cycle._ready_head = lambda: self.core.head
+        handoff = CompactAuditHandoff(cycle, base.run_jobs, base.verify, lambda text, **_: None)
+        answers = iter([WorkServiceUnavailable("down"), WorkConnectionError("down"),
+                        dict(challenger=base.CHALLENGER, answer=[], open=[], settled=[])])
+
+        def exchange(head, action, body):
+            item = next(answers)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        handoff._open_audit_exchange = exchange
+        handoff.try_one = lambda cancelled, head: None
+        handoff._lookup_found_nothing = lambda: None
+        offered = []
+
+        def offer(p, st, rp, head, detailed):
+            offered.append(1)
+            raise WorkConnectionError("gateway down")
+
+        handoff._offer_rosettes = offer
+        handoff._rosettes_due["ab" * 32] = [root / "x.json.settled", dict(ticket="7e" * 32), report, 0]
+        passes = []
+        handoff._sleep_until_requested = lambda remaining, cancelled: passes.append(handoff._round_reached)
+        handoff.prepare_audits(lambda: len(passes) >= 3, 1)
+        self.assertEqual(passes, [False, False, True], "the real round reports whether its node answered")
+        self.assertEqual(offered, [1], "two unreachable passes offer nothing; the answered one offers once")
+        self.assertEqual(handoff._rosettes_due["ab" * 32][3], 0, "a network failure is not an attempt")
 
 if __name__ == "__main__":
     unittest.main()

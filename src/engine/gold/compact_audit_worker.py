@@ -217,6 +217,7 @@ class CompactAuditHandoff:
         # audit), at most ROSETTE_ATTEMPTS times each. Before 8 Dec 2026 (f946026) the round left settled Golds to the
         # settlement path, which offers rosettes first; since then no rosette reached a block.
         self._rosettes_due = OrderedDict()
+        self._round_reached = False
         self._served_local_slots = deque(maxlen=2 * MAX_PENDING_REPORTS)
         # Requests from the ticket loop for a relay lookup now (request_lookup).
         self._lookup_lock = Lock()
@@ -478,8 +479,10 @@ class CompactAuditHandoff:
         detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
         try:
             self._offer_rosettes(path, state, report, self.cycle._ready_head(), detailed)
-        except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError, SubprocessError,
-                WorkConnectionError, WorkServiceUnavailable):
+        except (WorkConnectionError, WorkServiceUnavailable):
+            self.status("Gold accepted · rosette publication will retry")
+            return  # the node or its gateway is unreachable: not an attempt, the Gold is already set aside
+        except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError, SubprocessError):
             due[3] = failures + 1
             if due[3] < ROSETTE_ATTEMPTS:
                 self.status("Gold accepted · rosette publication will retry")
@@ -781,8 +784,10 @@ class CompactAuditHandoff:
         warned = False
         while not cancelled():
             prepared = []
+            searched = False  # True only when this pass's open audit round got its node's answer (_round_reached)
             try:
                 prepared.extend(self.open_audit_round(self.cycle._ready_head())[:limit])
+                reached = self._round_reached  # the round turns an unreachable node into "nothing": read it now
                 if prepared:
                     return tuple(prepared)
                 if limit == 1:
@@ -796,6 +801,7 @@ class CompactAuditHandoff:
                     head = prepared_batch[0] if prepared_batch is not None else self.cycle._ready_head()
                     prepared.extend(self.take_gold_batch(cancelled, limit, prepared_batch, expected_head=head) or ())
                 warned = False
+                searched = reached
             except WorkServiceUnavailable:
                 pass
             except (KeyError,OSError,TypeError,ValueError,WorkConnectionError,SubprocessError) as error:
@@ -804,7 +810,8 @@ class CompactAuditHandoff:
                     warned = True
             if prepared:
                 return tuple(prepared)
-            self._offer_due_rosettes(cancelled)
+            if searched:  # never after a failed search: an unreachable node must not use up the rosette attempts
+                self._offer_due_rosettes(cancelled)
             self._lookup_found_nothing()
             remaining = idle * uniform(0.85,1.15)
             idle = min(60.0,idle*2)
@@ -1009,6 +1016,7 @@ class CompactAuditHandoff:
         """One look at the open audit dialogue of this miner's full node: open its own claimed Golds whose
         beacon exists (its count opening, its acknowledgement; the node adds its challenger's pledge), and
         return the drawn audits it should answer, computed later by compute() on the same engine."""
+        self._round_reached = False  # True only once this round's node answered its "work" exchange
         if not rules_for(self.client.genesis).open_audits:
             return ()
         try:
@@ -1019,6 +1027,7 @@ class CompactAuditHandoff:
                             scientific_root=report.scientific_root, ticket=report.assigned_ticket)
                        for _, _, report in held.values()]
             work = self._open_audit_exchange(head, "work", dict(reports=reports))
+            self._round_reached = True
             asked = monotonic()
             displaced = None
             for request, item in held.items():
