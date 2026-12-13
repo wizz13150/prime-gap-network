@@ -104,12 +104,32 @@ RPCMethod getpgngoldticketplan()
                     result.pushKV("self_closed_count",frontier->closed);
                     if (frontier->top) result.pushKV("self_top",std::to_string(*frontier->top));
                     if (wants_window) {
+                        // Where the drawing list starts (node-local, not a validity rule). Until 13 Dec 2026 it started
+                        // half a window below the highest Gold and climbed with every higher Gold, so the free ranges
+                        // left below were never drawn again: holes for ever and a drift to the end (Alex, tab 02 bar).
+                        // As before 9 Dec, the list starts from the lowest range: a range closed by a Gold, or searched
+                        // by a qualified settled report of the audit ledger at this tip, is skipped and not counted,
+                        // so the list never fills with searched ranges (the reason of 67030b6). Without the ledger
+                        // the former start is kept: drawing never stops (Astra, borne 11).
+                        std::set<uint64_t> searched;
+                        bool from_ledger{false};
+                        if (const auto ledger=ReadRpcAuditLedger(manager,history,tip)) {
+                            from_ledger=true;
+                            for (const auto& entry:*ledger) {
+                                if (!NativeAuditReportQualified(*ledger,entry.second)) continue;
+                                if (const auto searched_range=GoldPhysicalRange(ranges.policy->Definition(),entry.second.range.start))
+                                    searched.insert(*searched_range);
+                            }
+                        }
+                        result.pushKV("self_draw_from",from_ledger?"lowest_unsearched":"frontier");
                         UniValue window{UniValue::VARR};
                         uint64_t free_ranges{0};
-                        for (auto range=GoldSelfDrawStart(plan->first_range,rules.self_window,*frontier);
+                        // Bounded: every step either adds one of self_window free ranges or passes a range that is
+                        // closed (at most self_closed_count) or searched (at most the ledger size).
+                        for (auto range=from_ledger?plan->first_range:GoldSelfDrawStart(plan->first_range,rules.self_window,*frontier);
                              free_ranges<rules.self_window && range<std::numeric_limits<uint64_t>::max(); ++range) {
                             const bool closed=GoldRangeClosedOnBranch(view,chain,range);
-                            if (closed) continue;
+                            if (closed || searched.count(range)) continue;
                             if (!GoldRangeInReach(plan->first_range,range,rules.self_reach,*frontier,closed)) break;
                             ++free_ranges;
                             if (!after_range || range>*after_range) window.push_back(std::to_string(range));
