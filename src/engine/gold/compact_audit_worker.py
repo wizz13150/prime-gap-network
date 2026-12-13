@@ -216,6 +216,9 @@ class CompactAuditHandoff:
         self._open_resume = None  # last saved waiting cursor, not a settlement or an offer
         self._restart_hint = ""
         self._more_active = False
+        # A scheduling hint only. The original, settlement depth and archive
+        # checks remain live. A new tip or a new commitment gets a fresh turn.
+        self._open_paid_at = OrderedDict()
         self._settled_seen = OrderedDict()  # issuer-free Golds: request -> head height its settlement was first seen
         self._served_local_slots = deque(maxlen=2 * MAX_PENDING_REPORTS)
         # Requests from the ticket loop for a relay lookup now (request_lookup).
@@ -382,6 +385,20 @@ class CompactAuditHandoff:
                             inclusion = observation.get("inclusion")
             settled = observation.get("confirmed_report") is not None or (
                 inclusion is not None and "settlement" in inclusion)
+            if (state.get("early_proof") is not None and report.assigned_ticket is not None
+                    and rules_for(self.client.genesis).open_audits):
+                # observe_compact_report checks owner, report and requested tip.
+                # A retained inclusion, missing height or failed read alone is
+                # never a reason to suppress a presentation.
+                with self._files:
+                    self._open_paid_at.pop(report.request, None)
+                    if ((observation.get("confirmed_report") is not None
+                         or "settlement" in (observation.get("inclusion") or {}))
+                            and observation.get("head_hash") == head
+                            and type(observation.get("head_height")) is int):
+                        self._open_paid_at[report.request] = (head, self._opening_hint(report))
+                        if len(self._open_paid_at) > 4096:
+                            self._open_paid_at.popitem(last=False)
             if settled and self._settled_too_recently(report, state, observation, inclusion):
                 continue  # kept: its audit can still be opened again if the settling block leaves the chain
             if inclusion is None and not settled:
@@ -1008,7 +1025,7 @@ class CompactAuditHandoff:
         except (OSError, TypeError, ValueError) as error:
             self._attention("Open audit scan continues in memory", error)
 
-    def _open_audit_reports(self, archive=None):
+    def _open_audit_reports(self, archive=None, *, head=None):
         """The retained early reports of this miner that may still need their open audit (at most 8): never one
         its node saw settled, those already opened last, and in each group the one shown longest ago first.
         Most retained reports never became a Gold (their range has no claim), so the node neither opens nor
@@ -1019,6 +1036,11 @@ class CompactAuditHandoff:
         for path, state, report in self._active():
             if (state.get("early_proof") is not None and report.assigned_ticket is not None
                     and (self._open_marks.get(report.request) != "settled" or path.is_file())):
+                if head is not None and self._open_paid_at:
+                    with self._files:
+                        paid = self._open_paid_at.get(report.request)
+                    if paid and paid[0] == head and paid[1] == self._opening_hint(report):
+                        continue
                 held[report.request] = (path, state, report)
         self._more_active = len(held) > (7 if archive else 8)
         waiting, opened = [], []
@@ -1107,7 +1129,7 @@ class CompactAuditHandoff:
             if self._open_resume is None:
                 self._resume_open_scan()
             archive = self._archive_candidate(head)
-            held = self._open_audit_reports(archive)
+            held = self._open_audit_reports(archive, head=head)
             reports = [dict(chain=report.chain, request=report.request, range=report.range_number,
                             round=report.round_index, owner=report.owner, count_root=report.count_root,
                             scientific_root=report.scientific_root, ticket=report.assigned_ticket)
@@ -1147,13 +1169,15 @@ class CompactAuditHandoff:
                             self._mark_open(request, "settled")
                     except failures as error:
                         self._attention("Open Gold audit needs attention", error)
+            opened_here = False
             for item in work.get("open", ()):
                 if challenger is None or item.get("request") not in held:
                     continue
                 path, state, report = held[item["request"]]
                 try:
-                    self._open_own_gold(head, state, report, item["beacon"], challenger,
-                                        **({"place": item["place"]} if "place" in item else {}))
+                    confirmed = self._open_own_gold(head, state, report, item["beacon"], challenger,
+                                                    **({"place": item["place"]} if "place" in item else {}))
+                    opened_here = opened_here or confirmed is True
                 except WorkServiceUnavailable:
                     continue  # keep the independent jobs already handed to us
                 except failures as error:
@@ -1164,6 +1188,13 @@ class CompactAuditHandoff:
                     digest = self._opening_hint(report)
                     if digest != retried:
                         hint = ("cold:" if held[report.request] is archive else "") + digest
+            if self._more_active or self._cold_after or hint or retried:
+                self._save_open_scan(hint)
+            # Work was selected BEFORE the opening. One signed answer-only
+            # lookup at the same tip avoids sleeping through a newly available
+            # job. Only the normal relay draw can return it, including in solo.
+            if opened_here and not work.get("answer"):
+                work = self._open_audit_exchange(head, "work", dict(reports=[]))
             jobs = []
             for job in work.get("answer", ()):
                 opening = OpenGoldAuditOpening.from_wire(job["opening"])
@@ -1172,8 +1203,6 @@ class CompactAuditHandoff:
                 if opening.report.owner == self.cycle.script and dict(job["work"]).get("solo") is not True:
                     continue  # its own Gold only under the solo bootstrap, as its node says
                 jobs.append(OpenAuditJob(opening, dict(job["work"])))
-            if self._more_active or self._cold_after or hint or retried:
-                self._save_open_scan(hint)
             return tuple(jobs)
         except WorkServiceUnavailable:
             return ()
@@ -1206,8 +1235,11 @@ class CompactAuditHandoff:
                                 scientific_root=report.scientific_root, ticket=report.assigned_ticket),
                     beacon=beacon, nonce=nonce, acknowledgement=acknowledgement, opening=opening,
                     **({} if place is None else {"place": place}))
-        self._open_audit_exchange(head, "open", dict(opening=wire))
+        reply = self._open_audit_exchange(head, "open", dict(opening=wire))
+        if type(reply) is not dict or reply.get("request") != draft.subject or reply.get("opened") is not True:
+            return False
         self.status("Gold audit opened at its beacon" if place is None else "Ticket audit opened at its beacon")
+        return True
 
     def _compute_open(self, job, *, submit=None):
         # A non-Gold ticket and a Gold claim can have the same request and different audit subjects.
