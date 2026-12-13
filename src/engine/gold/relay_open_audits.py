@@ -199,7 +199,6 @@ class OpenAuditService:
         # Keyed by what an audit settles (OpenGoldAuditOpening.subject): a Gold's request, or the owned leaf of a
         # ticket without a Gold on a chain that audits every report.
         self.openings = {}       # subject -> (OpenGoldAuditOpening, piece bytes)
-        self._place_retry = {}  # insertion order, subject only, never a stored opening
         self.answers = {}        # subject -> {actor: (answers, piece bytes)}
         self.receipt_pieces = {}  # subject -> piece bytes
         self.own = {}            # request -> (GoldReport, EarlyGoldCountProof): claimed here, not opened yet
@@ -227,7 +226,6 @@ class OpenAuditService:
         self._display_members = {}  # read-only projection of local, verified, still-unsettled reports
         self._lock = threading.RLock()
         self._busy = set()
-        self._answer_after = {}  # actor -> first offered subject, bounded even on a door
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gold-open-audit-answer")
         self._stop = threading.Event()
         self._thread = None
@@ -673,14 +671,7 @@ class OpenAuditService:
         answer, to_open, settled = [], [], []
         height = self._height()
         try:
-            # The worker may consume just the FIRST job. Keep unanswered jobs eligible,
-            # but a failed handoff must not hide every later one. One cursor per actor.
-            with self._lock:
-                items = list(self.openings.items())
-                after = self._answer_after.get(actor)
-            start = next((i + 1 for i, (subject, _) in enumerate(items) if subject == after), 0)
-            for offset in range(len(items)):
-                request, (opening, _) = items[(start + offset) % len(items)]
+            for request, (opening, _) in list(self.openings.items()):
                 if len(answer) >= MAX_MINER_JOBS:
                     break
                 if (actor == opening.challenger or actor in self.answers.get(request, {})
@@ -707,8 +698,6 @@ class OpenAuditService:
                 work = _work_of(draw, opening.report.request)
                 if own:
                     work["solo"] = True  # compact_audit_worker answers its own Gold only when told so
-                if not answer:
-                    first = request
                 answer.append(dict(opening=opening.to_wire(), work=work))
             for wire in reports:
                 report = report_from_wire(wire, self.genesis)
@@ -749,60 +738,8 @@ class OpenAuditService:
                                         **({} if place is None else {"place": place_wire(place)})))
         except CoreRpcError as error:
             raise CoreObservationError("Open audit draw unavailable") from error
-        if answer:
-            with self._lock:
-                self._answer_after.pop(actor, None)
-                self._answer_after[actor] = first
-                if len(self._answer_after) > MAX_OPEN_AUDITS:
-                    self._answer_after.pop(next(iter(self._answer_after)))
         return dict(challenger=self.challenger.script if self.challenger is not None else None,
                     answer=answer, open=to_open, settled=settled)
-
-    def _defer_place(self, subject, observed_head=None):
-        # Caller holds the lock. A branch mismatch needs a different tip, not repeated I/O.
-        self._place_retry[subject] = observed_head
-        if len(self._place_retry) > MAX_OPEN_AUDITS:
-            self._place_retry.pop(next(iter(self._place_retry)))
-
-    def _remember_place(self, opening, *, retry_only=False):
-        """Keep the original proof. Retry transient failures and wait for a new tip on branch mismatch."""
-        if opening.place is None:
-            return
-        batches = getattr(getattr(self.gateway, "gold_settlement", None), "batches", None)
-        if batches is None:
-            return
-        subject = opening.subject
-        with self._lock:
-            held = self.openings.get(subject)
-            if held is None or held[0] != opening or (retry_only and subject not in self._place_retry):
-                return
-            self._place_retry.pop(subject, None)
-        observed_head = None
-        try:
-            height = self._height()
-            if height is not None:
-                before = self._head()
-                if batches.opening_place(opening.report, opening.place, height) is not None:
-                    return
-                observed_head = before
-        except (CoreRpcError, *READ_UNAVAILABLE):
-            pass
-        with self._lock:
-            held = self.openings.get(subject)
-            if held is not None and held[0] == opening:
-                self._defer_place(subject, observed_head)
-
-    def _retry_one_place(self, head):
-        # No worker, timer or extra storage. Stale subjects are discarded.
-        with self._lock:
-            subject = next((key for key, last in self._place_retry.items() if last != head), None)
-            if subject is None:
-                return
-            held = self.openings.get(subject)
-            if held is None:
-                self._place_retry.pop(subject, None)
-                return
-        self._remember_place(held[0], retry_only=True)
 
     def _report_place(self, report, height):
         """Where a block of this branch carries this ticket in its report batch (chains that audit every report)."""
@@ -812,16 +749,7 @@ class OpenAuditService:
         if batches is None:
             return None
         try:
-            found = batches.report_place(report.request, report.owner, height, report)
-            if found is None:
-                # A peer may have verified the opening without ever staging the whole batch.
-                # Only consult the subject already accepted by this service. Do no I/O under this lock.
-                with self._lock:
-                    held = self.openings.get(ticket_subject(report.request, report.owner))
-                if held is not None and held[0].place is not None:
-                    opening = held[0]
-                    if opening.report.owned_leaf == report.owned_leaf:
-                        found = batches.opening_place(report, opening.place, height)
+            found = batches.report_place(report.request, report.owner, height)
         except (CoreRpcError, *READ_UNAVAILABLE):
             return None
         if found is None or not rules_for(self.genesis).reports_audited(found["height"]):
@@ -878,8 +806,6 @@ class OpenAuditService:
             if held is None:
                 self.openings[request] = (opening, data)
                 self.stats["opened"] += 1
-        if held is None or held[1] == data:
-            self._remember_place(opening, retry_only=held is not None)
         return dict(request=request, opened=held is None)
 
     def _beacon_moved(self, opening):
@@ -983,7 +909,6 @@ class OpenAuditService:
         self._restore_aside()
         self._reopen_moved()
         self._drop_settled()
-        self._retry_one_place(head)
 
     def _drop_settled(self):
         """Receipts whose range Core already says is audited at this head (a block carried one), or claimed by
@@ -1072,8 +997,6 @@ class OpenAuditService:
                 return False
             back = self.aside[subject].pop(beacon)
             self.openings[subject] = (back[0], back[1])
-            if back[0].place is not None:
-                self._defer_place(subject)
             if back[2]:
                 self.answers[subject] = back[2]
         return True
@@ -1241,11 +1164,6 @@ class OpeningKind:
             if held is None or _digest(bytes(data)) < _digest(held[1]):
                 service._back(opening.subject)
                 service.openings[opening.subject] = (opening, bytes(data))
-                held = None
-
-            elif held[1] != bytes(data):
-                return
-        service._remember_place(opening, retry_only=held is not None)
 
     def pieces(self):
         with self.service._lock:

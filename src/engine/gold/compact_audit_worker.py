@@ -4,12 +4,10 @@ from collections import OrderedDict, deque
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from hashlib import sha256
-from heapq import nsmallest
 from itertools import chain
 import json
 from os import scandir
 from random import uniform
-import re
 from secrets import token_hex
 from subprocess import SubprocessError
 from threading import Event, Lock
@@ -53,7 +51,6 @@ def error_detail(error):
 # folder once that confirmation is this many blocks deep. Until then it is only rechecked
 # once per new block, in case a reorganization drops the other confirmation.
 SUPERSEDED_ARCHIVE_DEPTH = 6
-_ARCHIVE_NAME = re.compile(r"[0-9a-f]{64}\.json\.(?:settled(?:-[0-9a-f]{16})?|superseded-[0-9a-f]{64})")
 # Issuer-free chains audit a Gold in the open (relay_open_audits): if the block that settled its audit leaves the
 # chain, its miner opens the audit again, from this record and the full calculation of its ticket folder. Both are
 # kept until the settlement is this deep. Below relay_open_audits.SETTLE_DEPTH (16), so this path always clears
@@ -203,7 +200,6 @@ class CompactAuditHandoff:
         self._archive_retry = (None, 0.0)
         self._archive_lock = Lock()
         self._last_archive_request = None
-        self._cold_after = ""  # filename, including the exact version of a repeated request
         self._reply_in_flight = set()
         self._announced = {}
         self._settled_conflicts = (None, set())
@@ -213,12 +209,6 @@ class CompactAuditHandoff:
         self._open_marks = OrderedDict()  # issuer-free Golds: request -> "opened" or "settled" (open_audit_round)
         self._open_asked = OrderedDict()  # issuer-free Golds: request -> monotonic time it was last shown to the node
         self._open_after = ["", ""]  # last active request shown in each queue (waiting, opened)
-        self._open_resume = None  # last saved waiting cursor, not a settlement or an offer
-        self._restart_hint = ""
-        self._more_active = False
-        # A scheduling hint only. The original, settlement depth and archive
-        # checks remain live. A new tip or a new commitment gets a fresh turn.
-        self._open_paid_at = OrderedDict()
         self._settled_seen = OrderedDict()  # issuer-free Golds: request -> head height its settlement was first seen
         self._served_local_slots = deque(maxlen=2 * MAX_PENDING_REPORTS)
         # Requests from the ticket loop for a relay lookup now (request_lookup).
@@ -260,27 +250,17 @@ class CompactAuditHandoff:
             seconds -= interval
 
     def _active(self):
-        warned = False
         for path in sorted((self.cycle.outbox.root / "compact-audits").glob("*.json")):
             try:
                 state = read_state(path)
-                if (state["genesis"],state["owner"]) != (self.client.genesis,self.cycle.script):
-                    raise ValueError("Active compact audit belongs to another miner")
-                report = GoldReport(state["genesis"],state["request"],state["range"],state["round"],state["owner"],
-                                    state["count_root"],state["scientific_root"],state.get("assigned_ticket"))
-                if path != compact_report_path(self.cycle.outbox.root,report.request):
-                    raise ValueError("Active compact audit has a different request path")
             except FileNotFoundError:
                 continue
-            except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
-                if not rules_for(self.client.genesis).open_audits:
-                    raise
-                # One unreadable active report must not hide the rest of the queue.
-                # Preserve the original and retry it at the next scan.
-                if not warned:
-                    self._attention("Open Gold audit needs attention", error)
-                    warned = True
-                continue
+            if (state["genesis"],state["owner"]) != (self.client.genesis,self.cycle.script):
+                raise ValueError("Active compact audit belongs to another miner")
+            report = GoldReport(state["genesis"],state["request"],state["range"],state["round"],state["owner"],
+                                state["count_root"],state["scientific_root"],state.get("assigned_ticket"))
+            if path != compact_report_path(self.cycle.outbox.root,report.request):
+                raise ValueError("Active compact audit has a different request path")
             yield path,state,report
 
     def _inspect(self, head, *, rebind, cancelled=None, deferred_unstaged=None):
@@ -385,20 +365,6 @@ class CompactAuditHandoff:
                             inclusion = observation.get("inclusion")
             settled = observation.get("confirmed_report") is not None or (
                 inclusion is not None and "settlement" in inclusion)
-            if (state.get("early_proof") is not None and report.assigned_ticket is not None
-                    and rules_for(self.client.genesis).open_audits):
-                # observe_compact_report checks owner, report and requested tip.
-                # A retained inclusion, missing height or failed read alone is
-                # never a reason to suppress a presentation.
-                with self._files:
-                    self._open_paid_at.pop(report.request, None)
-                    if ((observation.get("confirmed_report") is not None
-                         or "settlement" in (observation.get("inclusion") or {}))
-                            and observation.get("head_hash") == head
-                            and type(observation.get("head_height")) is int):
-                        self._open_paid_at[report.request] = (head, self._opening_hint(report))
-                        if len(self._open_paid_at) > 4096:
-                            self._open_paid_at.popitem(last=False)
             if settled and self._settled_too_recently(report, state, observation, inclusion):
                 continue  # kept: its audit can still be opened again if the settling block leaves the chain
             if inclusion is None and not settled:
@@ -820,7 +786,7 @@ class CompactAuditHandoff:
         try:
             self._require_live_lease(planned)
             if isinstance(planned,OpenAuditJob):
-                return self._compute_open(planned, submit=submit)
+                self._compute_open(planned, submit=submit)
             elif isinstance(planned,RemoteCompactAudit):
                 self._compute_remote(planned, submit=submit)
             else:
@@ -905,44 +871,20 @@ class CompactAuditHandoff:
                 self._attention("Open Gold audit needs attention", error)
         return None
 
-    @staticmethod
-    def _archive_pages(folder, origin, repeat=False):
-        # Directory enumeration has no stable order. Keep 64 names and one lookahead
-        # per scan, never the history or its contents. A removed cursor still works.
-        previous = None
-        while True:
-            with scandir(folder) as entries:
-                names = ((entry.name < origin or (entry.name == origin and not repeat), entry.name)
-                         for entry in entries
-                         if _ARCHIVE_NAME.fullmatch(entry.name))
-                page = nsmallest(65, (key for key in names if previous is None or key > previous))
-            if not page:
-                return
-            yield page[:64]
-            if len(page) <= 64:
-                return
-            previous = page[63]
-
     def _archives(self, root):
         folder = root / "compact-audits"
         if not folder.is_dir():
             return
-        attempts = 0
-        # Include the last filename first only for a just-opened archive.
-        # Always enumerate the directory. Never construct a path from the cursor.
-        repeat = self._cold_after if self._restart_hint.startswith("cold:") else ""
-        for page in self._archive_pages(folder, self._cold_after, bool(repeat)):
-            for _, name in page:
-                if attempts == 8:
-                    self._cold_after = last  # eight unusable records, retry them on the next circuit
-                    attempts = 0
-                    yield None
-                attempts += 1
-                last = name
+        with scandir(folder) as entries:
+            for index, entry in enumerate(entries):
+                if index and index % 64 == 0:
+                    yield None  # also bound walks through unrelated files
+                if ".json.settled" not in entry.name:
+                    continue
                 try:
-                    path = folder / name
-                    if path.is_symlink() or not path.is_file():
+                    if not entry.is_file(follow_symlinks=False):
                         continue
+                    path = folder / entry.name
                     state = read_state(path)
                     if (state["genesis"] != self.client.genesis or state["owner"] != self.cycle.script
                             or state.get("early_proof") is None or state.get("assigned_ticket") is None):
@@ -952,80 +894,16 @@ class CompactAuditHandoff:
                                         state["assigned_ticket"])
                     hash_text(state["ticket"])
                     hash_text(state["report_root"])
-                    filename = compact_report_path(root, report.request).name
-                    expected = filename + ".settled"
-                    prefix = filename + ".superseded-"
-                    if path.name.startswith(prefix):
-                        # A competing branch can disappear. Recheck only the exact archive
-                        # name written by _set_aside. The live draw and proof are still required.
-                        hash_text(path.name[len(prefix):])
-                    elif path.name != expected:
+                    expected = compact_report_path(root, report.request).name + ".settled"
+                    if path.name != expected:
                         digest = sha256(canonical_bytes(state) + b"\n").hexdigest()[:16]
                         if path.name != expected + "-" + digest:
                             continue
-                    if name == repeat and "cold:" + self._opening_hint(report) != self._restart_hint:
-                        continue
-                    attempts = 0
                     yield path, state, report
-                except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
+                except (KeyError, OSError, TypeError, ValueError) as error:
                     self._attention("Open Gold audit needs attention", error)
 
-    def _open_cursor(self):
-        root = getattr(getattr(self.cycle, "outbox", None), "root", None)
-        return root / "compact-audits" / "open-scan.cursor" if root is not None else None
-
-    def _resume_open_scan(self):
-        # Only the queue order survives a restart. Every record still needs a fresh draw.
-        self._restart_hint = ""
-        self._open_resume = ("", None, "", "")
-        path = self._open_cursor()
-        if path is None:
-            return
-        try:
-            row = read_state(path)
-            if (isinstance(row, dict) and row.get("genesis") == self.client.genesis
-                    and row.get("owner") == self.cycle.script):
-                after = hash_text(row["after"]) if row["after"] != "" else ""
-                archive = hash_text(row["archive"]) if row["archive"] is not None else None
-                cold = row.get("cold", "")
-                if cold != "" and not _ARCHIVE_NAME.fullmatch(cold):
-                    raise ValueError("Invalid archive cursor")
-                self._open_after[False], self._last_archive_request = after, archive
-                self._cold_after = cold
-                hint = row.get("hint", "")
-                if isinstance(hint, str) and re.fullmatch("(?:cold:)?[0-9a-f]{64}", hint):
-                    self._restart_hint = hint
-                self._open_resume = (after, archive, cold, self._restart_hint)
-        except FileNotFoundError:
-            pass
-        except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
-            self._attention("Open audit scan will restart at the beginning", error)
-
-    def _opening_hint(self, report):
-        # Recheck the report even if the chain advanced. The new head decides its
-        # eligibility. Never persist an opening, a draw, or permission to answer.
-        return sha256(canonical_bytes([report.chain, report.owner, report.request, report.range_number,
-                                       report.round_index, report.count_root, report.scientific_root,
-                                       report.assigned_ticket])).hexdigest()
-
-    def _save_open_scan(self, hint=""):
-        after = self._open_after[False] if self._more_active else ""
-        archive, cold = self._last_archive_request, self._cold_after
-        if (after, archive, cold, hint) == self._open_resume:
-            return
-        path = self._open_cursor()
-        if path is None:
-            return
-        try:
-            item = dict(genesis=self.client.genesis, owner=self.cycle.script, after=after, archive=archive, cold=cold)
-            if hint:
-                item["hint"] = hint
-            atomic_bytes(path, canonical_bytes(item) + b"\n")
-            self._open_resume = (after, archive, cold, hint)
-        except (OSError, TypeError, ValueError) as error:
-            self._attention("Open audit scan continues in memory", error)
-
-    def _open_audit_reports(self, archive=None, *, head=None):
+    def _open_audit_reports(self, archive=None):
         """The retained early reports of this miner that may still need their open audit (at most 8): never one
         its node saw settled, those already opened last, and in each group the one shown longest ago first.
         Most retained reports never became a Gold (their range has no claim), so the node neither opens nor
@@ -1036,13 +914,7 @@ class CompactAuditHandoff:
         for path, state, report in self._active():
             if (state.get("early_proof") is not None and report.assigned_ticket is not None
                     and (self._open_marks.get(report.request) != "settled" or path.is_file())):
-                if head is not None and self._open_paid_at:
-                    with self._files:
-                        paid = self._open_paid_at.get(report.request)
-                    if paid and paid[0] == head and paid[1] == self._opening_hint(report):
-                        continue
                 held[report.request] = (path, state, report)
-        self._more_active = len(held) > (7 if archive else 8)
         waiting, opened = [], []
         for request in held:
             # Older timestamps still win. For ties, including records evicted
@@ -1052,15 +924,6 @@ class CompactAuditHandoff:
             (opened if is_open else waiting).append((order, request))
         waiting.sort()
         opened.sort()
-        # The last opening can be lost at every joint restart. Reconsult
-        # at most one exact record on the first successful work exchange.
-        retry_active = None
-        if self._restart_hint and not self._restart_hint.startswith("cold:"):
-            for i, (_, request) in enumerate(waiting):
-                if self._opening_hint(held[request][2]) == self._restart_hint:
-                    retry_active = request
-                    waiting.insert(0, waiting.pop(i))
-                    break
         # Reserve one of eight places for an archive only when available.
         # A concurrent re-publication of the same request has its own blind.
         limit = 7 if archive else 8
@@ -1071,13 +934,7 @@ class CompactAuditHandoff:
             request = archive[2].request
             # A matching active request can carry a different blind: alternate
             # the archive and active copy, each checked against the node.
-            # A different archive of the same request remains pending while
-            # we retry the active copy. Even with a restart every call the
-            # same retry cannot renew itself and defer the archive forever.
-            retry_archive = (self._restart_hint and
-                             self._restart_hint.removeprefix("cold:") == self._opening_hint(archive[2]))
-            if retry_archive or (request != retry_active and
-                                 (request not in reports or self._last_archive_request != request)):
+            if request not in reports or self._last_archive_request != request:
                 reports[request] = archive
                 self._last_archive_request = request
             else:
@@ -1126,18 +983,13 @@ class CompactAuditHandoff:
         if not rules_for(self.client.genesis).open_audits:
             return ()
         try:
-            if self._open_resume is None:
-                self._resume_open_scan()
             archive = self._archive_candidate(head)
-            held = self._open_audit_reports(archive, head=head)
+            held = self._open_audit_reports(archive)
             reports = [dict(chain=report.chain, request=report.request, range=report.range_number,
                             round=report.round_index, owner=report.owner, count_root=report.count_root,
                             scientific_root=report.scientific_root, ticket=report.assigned_ticket)
                        for _, _, report in held.values()]
             work = self._open_audit_exchange(head, "work", dict(reports=reports))
-            retried = self._restart_hint.removeprefix("cold:")
-            self._restart_hint = ""
-            hint = ""
             asked = monotonic()
             displaced = None
             for request, item in held.items():
@@ -1145,8 +997,6 @@ class CompactAuditHandoff:
                 if item is archive:
                     with self._archive_lock:
                         if self._archive_pending is item:
-                            # Never advance past a deferred copy or a failed exchange.
-                            self._cold_after = getattr(item[0], "name", "")
                             self._archive_pending = None
                     # A matching archive can replace an active copy in-place.
                     # Do not advance this queue past the unseen copy on a tie.
@@ -1169,32 +1019,19 @@ class CompactAuditHandoff:
                             self._mark_open(request, "settled")
                     except failures as error:
                         self._attention("Open Gold audit needs attention", error)
-            opened_here = False
             for item in work.get("open", ()):
                 if challenger is None or item.get("request") not in held:
                     continue
                 path, state, report = held[item["request"]]
                 try:
-                    confirmed = self._open_own_gold(head, state, report, item["beacon"], challenger,
-                                                    **({"place": item["place"]} if "place" in item else {}))
-                    opened_here = opened_here or confirmed is True
+                    self._open_own_gold(head, state, report, item["beacon"], challenger,
+                                        **({"place": item["place"]} if "place" in item else {}))
                 except WorkServiceUnavailable:
                     continue  # keep the independent jobs already handed to us
                 except failures as error:
                     self._attention("Open Gold audit needs attention", error)
                     continue
                 self._mark_open(report.request, "opened")
-                if not hint and (self._more_active or (archive and archive[2].request == report.request)):
-                    digest = self._opening_hint(report)
-                    if digest != retried:
-                        hint = ("cold:" if held[report.request] is archive else "") + digest
-            if self._more_active or self._cold_after or hint or retried:
-                self._save_open_scan(hint)
-            # Work was selected BEFORE the opening. One signed answer-only
-            # lookup at the same tip avoids sleeping through a newly available
-            # job. Only the normal relay draw can return it, including in solo.
-            if opened_here and not work.get("answer"):
-                work = self._open_audit_exchange(head, "work", dict(reports=[]))
             jobs = []
             for job in work.get("answer", ()):
                 opening = OpenGoldAuditOpening.from_wire(job["opening"])
@@ -1235,11 +1072,8 @@ class CompactAuditHandoff:
                                 scientific_root=report.scientific_root, ticket=report.assigned_ticket),
                     beacon=beacon, nonce=nonce, acknowledgement=acknowledgement, opening=opening,
                     **({} if place is None else {"place": place}))
-        reply = self._open_audit_exchange(head, "open", dict(opening=wire))
-        if type(reply) is not dict or reply.get("request") != draft.subject or reply.get("opened") is not True:
-            return False
+        self._open_audit_exchange(head, "open", dict(opening=wire))
         self.status("Gold audit opened at its beacon" if place is None else "Ticket audit opened at its beacon")
-        return True
 
     def _compute_open(self, job, *, submit=None):
         # A non-Gold ticket and a Gold claim can have the same request and different audit subjects.
@@ -1250,32 +1084,16 @@ class CompactAuditHandoff:
                              for a in answers])
 
         def send():
-            # Only a positive reply for this exact subject confirms delivery to
-            # this relay. Neither that reply nor the calculation is a receipt.
-            label = f"Ticket {job.opening.audit.report.range_number + 1}"
             try:
-                try:
-                    reply = self._open_audit_exchange(self.cycle._ready_head(), "answer", body)
-                except WorkServiceUnavailable:
-                    reply = self._open_audit_exchange(self.cycle._ready_head(), "answer", body)
-            except (OSError, ValueError, SubprocessError, WorkConnectionError):
-                # Open answers have no durable sender queue. Do not promise
-                # a retained answer or an automatic retry to the operator.
-                self.status(label + " audit answer delivery unconfirmed")
-                return False
-            if type(reply) is dict and reply.get("request") == body["request"]:
-                if reply.get("accepted") is True:
-                    return True
-                if reply.get("accepted") is False:
-                    self.status(label + " audit answers declined by relay")
-                    return False
-            self.status(label + " audit answer delivery unconfirmed")
-            return False
+                self._open_audit_exchange(self.cycle._ready_head(), "answer", body)
+            except WorkServiceUnavailable:
+                # The head moved between the reading and the signing: once more on the new head.
+                self._open_audit_exchange(self.cycle._ready_head(), "answer", body)
 
         if submit is None:
-            return send()
-        submit(send)
-        return True
+            send()
+        else:
+            submit(send)
 
     def _store_receipt(self,path,inclusion,audit,commitment,auditors,signatures,*,submit=None):
         receipt = audit.receipt(commitment.open_for(audit),auditors,signatures,inclusion["signature"],

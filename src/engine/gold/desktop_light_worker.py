@@ -85,12 +85,11 @@ def work_identity(work_wallet, client, profile, announce):
 
 
 def status(message, **packet):
-    line = json.dumps({"schema": "PGN_LIGHT_WORKER_V1", "message": message, **packet})
     try:
-        # Keep serialization failures distinct from a closed status stream.
+        # Threads report too: one whole line at a time.
         with _output:
-            print(line, flush=True)
-    except (OSError, ValueError):
+            print(json.dumps({"schema": "PGN_LIGHT_WORKER_V1", "message": message, **packet}), flush=True)
+    except OSError:
         # The lifecycle channel still owns cancellation when the UI disappears.
         pass
 
