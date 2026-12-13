@@ -59,3 +59,21 @@ class AnswerAck(unittest.TestCase):
             ok, events = self.exercise([WorkServiceUnavailable('head moved'), WorkServiceUnavailable('head moved')], queued)
             self.assertIs(ok, False)
             self.assertIn("unconfirmed", events[0])
+
+
+    def test_closed_status_does_not_change_delivery(self):
+        import contextlib
+        import io
+        import desktop_light_worker
+        closed = io.StringIO()
+        closed.close()
+        with contextlib.redirect_stdout(closed):
+            desktop_light_worker.status("answer declined")
+        circular = []
+        circular.append(circular)
+        with self.assertRaises(ValueError):
+            desktop_light_worker.status("bad payload", data=circular)
+        sink = io.StringIO()
+        with contextlib.redirect_stdout(sink):
+            desktop_light_worker.status("status restored")
+        self.assertIn("status restored", sink.getvalue())
