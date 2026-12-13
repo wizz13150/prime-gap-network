@@ -163,6 +163,41 @@ class SettledStateTest(unittest.TestCase):
         handoff.open_audit_round(self.core.head)
         self.assertEqual(sent, [("work", [REQUEST]), ("work", [])], "no immediate retry at this head")
 
+    def test_settled_gold_offers_its_rosettes_only_when_idle(self):
+        """Since f946026 (8 Dec 2026) the round set settled Golds aside without their rosettes (Q/S/B/R stayed 0).
+        Now the round still sets them aside at once, queues the rosettes, and offers them only when idle, a bounded
+        number of times; a failing offer never blocks the round."""
+        report = base.report()
+        root = self.folder / "light"
+        cycle = handoff_fakes.FakeCycle(mock.Mock(genesis=CHAIN), self.core, base.OWNER, root)
+        cycle._ready_head = lambda: self.core.head
+        handoff = CompactAuditHandoff(cycle, base.run_jobs, base.verify, lambda text, **_: None)
+        handoff.rosette_builder = root / "builder"
+        path = compact_report_path(root, REQUEST)
+        path.parent.mkdir(parents=True)
+        state = dict(genesis=CHAIN, owner=base.OWNER, request=REQUEST, range=report.range_number,
+                     round=report.round_index, count_root=report.count_root, scientific_root=report.scientific_root,
+                     assigned_ticket=report.assigned_ticket, ticket="7e" * 32, report_root="7f" * 32,
+                     early_proof={"blind": "00" * 32, "count_root": report.count_root})
+        atomic_bytes(path, canonical_bytes(state) + b"\n")
+        handoff._open_audit_exchange = lambda head, action, body: dict(
+            challenger=base.CHALLENGER, answer=[], open=[], settled=[REQUEST])
+        offered = []
+
+        def offer(p, st, rp, head, detailed):
+            offered.append((p.name, st["request"], head))
+            raise OSError("gateway down")
+
+        handoff._offer_rosettes = offer
+        self.assertEqual(handoff.open_audit_round(self.core.head), ())
+        self.assertEqual(offered, [], "the round itself never offers rosettes")
+        self.assertTrue(path.with_name(path.name + ".settled").exists(), "set aside at once, as before")
+        for _ in range(10):
+            handoff._offer_due_rosettes(lambda: False)
+        self.assertEqual(len(offered), compact_audit_worker.ROSETTE_ATTEMPTS, "bounded retries, then given up")
+        self.assertEqual(offered[0], (path.name + ".settled", REQUEST, self.core.head))
+        self.assertEqual(len(handoff._rosettes_due), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

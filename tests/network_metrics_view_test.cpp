@@ -1,3 +1,4 @@
+#include <QThread>
 #include "ui/network_metrics_view.h"
 #include "ui/network_metrics_caption.h"
 #include "ui/panel_style.h"
@@ -212,6 +213,7 @@ int main(int argc,char** argv){
     const auto unzoomed=bounds();
     QWheelEvent wheel(center,screen,{},QPoint(0,480),Qt::NoButton,Qt::NoModifier,Qt::ScrollUpdate,false);
     QCoreApplication::sendEvent(walletChart,&wheel);
+    for(int frame=0;frame<120;++frame){QCoreApplication::processEvents();QThread::msleep(4);} // the zoom glides (v5)
     draw(home);
     const auto zoomed=bounds();
     require(zoomed[1].toDouble()-zoomed[0].toDouble()<unzoomed[1].toDouble()-unzoomed[0].toDouble(),"Wallet scroll did not zoom");
@@ -388,9 +390,10 @@ int main(int argc,char** argv){
         require(geometry()["merit_source"].toString()=="samples"&&geometry()["merit_values_in_view"].toInt()==133,
                 "Without an archive the difficulty band must show the Core's samples");
         require(geometry()["upper_axis"].toString().contains("difficulty")&&geometry()["lower_axis"].toString().contains("hashrate")
-                &&band("merit_band")==band("rate_band")&&geometry()["left_axis"].toString().contains("hashrate")
-                &&geometry()["right_axis"].toString().contains("difficulty"),
-                "One plot as before 9 Dec 2026: the rate on the left axis, the difficulty on the right axis");
+                &&band("merit_band").top()>band("rate_band").bottom()&&band("merit_band").top()-band("rate_band").bottom()<=12.
+                &&band("merit_band").left()==band("rate_band").left()&&band("merit_band").width()==band("rate_band").width()
+                &&band("rate_band").height()>2.*band("merit_band").height(),
+                "Mockup v5 (Alex, 13 Dec 2026): the rate on top, the difficulty in its own tier right under it, one time axis");
         require(geometry()["axis_font_px"].toInt()>=12,"Chart text must be at least 12 px");
         for(auto* label:full->findChildren<QLabel*>()){label->ensurePolished();require(QFontInfo(label->font()).pixelSize()>=12,"Chart caption must be at least 12 px");}
         for(auto* button:full->findChildren<QPushButton*>()){button->ensurePolished();require(QFontInfo(button->font()).pixelSize()>=12,"Chart buttons must be at least 12 px");}
@@ -439,12 +442,14 @@ int main(int argc,char** argv){
 
         // Zoom until blocks stand apart: each is then its own dot and shares its pixel with no other.
         const auto unzoomed=meritBounds();
-        require(geometry().contains("overview")&&!full->findChild<QPushButton*>("pgn-wallet-network-chart-reset")->isEnabled(),"Overview strip or idle reset state missing");
+        require(!geometry().contains("overview")&&!full->findChild<QPushButton*>("pgn-wallet-network-chart-reset")->isEnabled(),"No overview strip (v5) and an idle reset");
         for(int turn=0;turn<12&&geometry()["merit_values_in_view"].toInt()>40;++turn){
             const auto b=meritBounds();const auto plot=band("merit_band");
             const QPointF at(plot.left()+(double(origin+qint64(spike)*28)*1000.-b[0].toDouble())*plot.width()/(b[1].toDouble()-b[0].toDouble()),plot.center().y());
             QWheelEvent wheel(at,chart->mapToGlobal(at.toPoint()),{},QPoint(0,360),Qt::NoButton,Qt::NoModifier,Qt::ScrollUpdate,false);
             QCoreApplication::sendEvent(chart,&wheel);
+            // The zoom glides to its target (v5): let it land, frame by frame.
+            for(int frame=0;frame<120;++frame){QCoreApplication::processEvents();QThread::msleep(4);}
         }
         require(geometry()["merit_values_in_view"].toInt()<=40&&geometry()["merit_values_in_view"].toInt()>=2,"Zoom did not reach single blocks");
         exact=hoverTime(double(origin+qint64(spike)*28));
@@ -452,12 +457,6 @@ int main(int argc,char** argv){
                 "A zoomed block must stand alone in its pixel");
         require(full->findChild<QPushButton*>("pgn-wallet-network-chart-reset")->isEnabled(),"Reset must wake up once zoomed");
         if(argc>1)require(frame().save(QString::fromLocal8Bit(argv[1])+"/network-bands-zoom.png"),"Zoom render receipt failed");
-        // Dragging the framed part of the overview strip moves the view; nothing is requested.
-        const auto strip=band("overview");
-        send(QEvent::MouseButtonPress,QPointF(strip.left()+1,strip.center().y()),Qt::LeftButton,Qt::LeftButton);
-        send(QEvent::MouseButtonRelease,QPointF(strip.left()+1,strip.center().y()),Qt::LeftButton,Qt::NoButton);
-        require(meritBounds()[0].toDouble()==unzoomed[0].toDouble()&&meritBounds()[1].toDouble()<unzoomed[1].toDouble()&&reads.empty(),
-                "The overview strip did not move the view to the start of the period");
         send(QEvent::MouseButtonDblClick,band("merit_band").center(),Qt::LeftButton,Qt::LeftButton);
         require(meritBounds()==unzoomed,"Double-click did not restore the whole period");
 
