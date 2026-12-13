@@ -1639,9 +1639,12 @@ RPCMethod getpgnticketatlas(){
     observed_end=last;
     // A range settled twice (two miners on one range) is covered once. Before 13 Dec 2026 the second
     // copy threw "Invalid ordered atlas assignment" and froze the whole map near ticket 199 (Alex).
-    if(covered_end&&first<*covered_end){++overlapping;return;}
+    // An exact or contained copy adds nothing; a partial overlap keeps only its uncovered part, so the
+    // map stays exact. The count is published: an overlap is shown, never hidden (Astra, borne 10).
+    Integer drawn=first;
+    if(covered_end&&first<*covered_end){++overlapping;if(last<=*covered_end)return;drawn=*covered_end;}
     covered_end=last;
-    if(!projection.Add(first,last,stage))return;
+    if(!projection.Add(drawn,last,stage))return;
     ++visible;if(details.size()>=100)return;
     UniValue row{UniValue::VOBJ};row.pushKV("request",request_id.GetHex());
     row.pushKV("start",first.convert_to<std::string>());row.pushKV("end",last.convert_to<std::string>());

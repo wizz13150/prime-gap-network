@@ -211,9 +211,9 @@ int main(int argc,char** argv){
     const auto center=plot.center();
     const auto screen=walletChart->mapToGlobal(center.toPoint());
     const auto unzoomed=bounds();
+    walletChart->setProperty("pgn_network_chart_instant_zoom",true); // the glide itself is drawn, not waited for, here
     QWheelEvent wheel(center,screen,{},QPoint(0,480),Qt::NoButton,Qt::NoModifier,Qt::ScrollUpdate,false);
     QCoreApplication::sendEvent(walletChart,&wheel);
-    for(int frame=0;frame<120;++frame){QCoreApplication::processEvents();QThread::msleep(4);} // the zoom glides (v5)
     draw(home);
     const auto zoomed=bounds();
     require(zoomed[1].toDouble()-zoomed[0].toDouble()<unzoomed[1].toDouble()-unzoomed[0].toDouble(),"Wallet scroll did not zoom");
@@ -441,17 +441,14 @@ int main(int argc,char** argv){
         if(argc>1){hoverTime(double(origin+qint64(spike)*28));require(frame().save(QString::fromLocal8Bit(argv[1])+"/network-bands-1100.png"),"Band render receipt failed");}
 
         // Zoom until blocks stand apart: each is then its own dot and shares its pixel with no other.
-        const auto unzoomed=meritBounds();
+        const auto unzoomed=meritBounds();chart->setProperty("pgn_network_chart_instant_zoom",true);
         require(!geometry().contains("overview")&&!full->findChild<QPushButton*>("pgn-wallet-network-chart-reset")->isEnabled(),"No overview strip (v5) and an idle reset");
         for(int turn=0;turn<12&&geometry()["merit_values_in_view"].toInt()>40;++turn){
             const auto b=meritBounds();const auto plot=band("merit_band");
             const QPointF at(plot.left()+(double(origin+qint64(spike)*28)*1000.-b[0].toDouble())*plot.width()/(b[1].toDouble()-b[0].toDouble()),plot.center().y());
             QWheelEvent wheel(at,chart->mapToGlobal(at.toPoint()),{},QPoint(0,360),Qt::NoButton,Qt::NoModifier,Qt::ScrollUpdate,false);
             QCoreApplication::sendEvent(chart,&wheel);
-            // The zoom glides to its target (v5): let it land, frame by frame.
-            for(int frame=0;frame<120;++frame){QCoreApplication::processEvents();QThread::msleep(4);}
         }
-        reads.clear(); // waiting for the glide lets the hub's own refresh timer run: those reads are not the zoom's
         require(geometry()["merit_values_in_view"].toInt()<=40&&geometry()["merit_values_in_view"].toInt()>=2,"Zoom did not reach single blocks");
         exact=hoverTime(double(origin+qint64(spike)*28));
         require(exact["block_height"].toInt()==spike&&!chart->property("pgn_network_chart_hover_text").toString().contains("In this pixel"),

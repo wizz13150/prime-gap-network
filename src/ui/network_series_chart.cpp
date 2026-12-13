@@ -972,6 +972,8 @@ void NetworkSeriesChart::wheelEvent(QWheelEvent* event)
         // to it in a few frames; notches given during the glide add up on the target.
         const auto from = zoomTarget_ ? *zoomTarget_ : visibleView();
         zoomTarget_ = clampView(FrontierZoomGraphView(from, (event->position().x() - bands.left()) / bands.width(), .5, steps, 1000.));
+        // Tests read the landed view at once; a glide would let unrelated timers of the page run.
+        if (property("pgn_network_chart_instant_zoom").toBool()) { setView(*zoomTarget_); zoomTarget_.reset(); event->accept(); return; }
         if (!zoomTimer_) {
             zoomTimer_ = new QTimer(this);
             zoomTimer_->setInterval(15);
