@@ -83,7 +83,9 @@ inline TicketIssuedPresentation ticketIssuedPresentation(const QJsonObject& leas
     if(bound<=0){bound=record(lease,"settlement_height");where=QStringLiteral("it settled");}
     if(bound>0&&blockTimes.value(bound,-1)>0){
         const auto date=QDateTime::fromSecsSinceEpoch(blockTimes.value(bound),zone);
-        return {QStringLiteral("Issued by (block time, local)"),date.toString("yyyy-MM-dd HH:mm"),
+        // "by": this is the latest possible issue time, not the issue time. Without the word, twenty reports recorded in
+        // one block all read as issued in the same minute (Alex, 13 Dec 2026: "colonne issued identique", block 165).
+        return {QStringLiteral("Issued by (block time, local)"),"by "+date.toString("yyyy-MM-dd HH:mm"),
                 QStringLiteral("Issued by %1 at the latest: the time of ledger record %2, where %3.\n"
                                "Only an issuer keeps the exact issue time, and no issuer gave it on this chain.")
                     .arg(date.toString("yyyy-MM-dd HH:mm:ss")).arg(bound).arg(where)};
