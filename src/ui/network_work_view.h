@@ -573,6 +573,9 @@ private:
                 }
             }
             const auto audits=value.value("audits").toArray();if(audits.isEmpty())field("Audits","Waiting for a committed report");else{const auto audit=audits.first().toObject();presentAuditStatus(field("Audit verdict",{}),auditReportPresentation(audit));const auto jobs=audit.value("jobs").toArray();if(jobs.isEmpty())field("Audit allocation","No auditor assigned");for(const auto& item:jobs){const auto job=item.toObject();auto* parent=field(QString("Audit %1 · attempt %2").arg(job.value("slot").toInt()+1).arg(job.value("attempt").toInt()+1),job.value("state").toString());presentAuditStatus(parent,auditStatusPresentation(job.value("state").toString()));new QTreeWidgetItem(parent,{"Auditor",job.value("actor").toString()});const auto leaseLine=auditAssignmentLeaseLine(job);new QTreeWidgetItem(parent,{leaseLine.first,leaseLine.second});for(const auto& r:job.value("ranges").toArray()){const auto range=r.toObject();positionRangeItem(parent,QString("Partition %1").arg(range.value("index").toInt()),range.value("start").toString(),range.value("end").toString(),true);}parent->setExpanded(true);}}
+            {QString number,status;for(int i=0;i<guard->details_->topLevelItemCount();++i){auto* row=guard->details_->topLevelItem(i);if(row->text(0)=="Ticket")number=row->text(1);else if(row->text(0)=="Report status")status=row->text(1);}
+             // The panel's title says what it is about (Alex, mockup v3.2): "Ticket 667 · Settled".
+             guard->details_->setHeaderLabels({number.isEmpty()?QStringLiteral("Evidence"):"Ticket "+number,status.isEmpty()?QStringLiteral("Value"):status});}
             guard->details_->verticalScrollBar()->setValue(scroll);guard->details_->setUpdatesEnabled(true);guard->presentStatus(QString("Evidence verified at ledger record %1 · %2").arg(value.value("height").toInteger()).arg(value.value("bestblockhash").toString().left(12)));
         };
         // The atomic page already carries the matching reports and audit jobs.
@@ -705,7 +708,7 @@ public:
         auditPay_->setObjectName("pgn-weekly-audit-pay");
         auditPay_->setToolTip("12.5 tPGN per Gold goes into the shared audit pool. An audit pass alone does not confirm payment.");
         auditPay_->setWordWrap(true);auditPay_->hide();tableBox->insertWidget(2,auditPay_);
-        details_=new QTreeWidget;details_->setObjectName("pgn-network-ticket-evidence");details_->setHeaderLabels({"Evidence","Value"});details_->setColumnWidth(0,175);details_->setWordWrap(true);details_->setMinimumSize(280,140);details_->setStyleSheet("QTreeWidget{font:12px 'Segoe UI';} QTreeWidget::item{padding:1px 1px;}");details_->setIndentation(12);
+        details_=new QTreeWidget;details_->setObjectName("pgn-network-ticket-evidence");details_->setHeaderLabels({"Evidence","Value"});details_->setColumnWidth(0,175);details_->setWordWrap(true);details_->setTextElideMode(Qt::ElideNone);details_->setUniformRowHeights(false);details_->setMinimumSize(280,140);details_->setStyleSheet("QTreeWidget{font:12px 'Segoe UI';} QTreeWidget::item{padding:1px 1px;}");details_->setIndentation(12);
         // The eye goes first to what a beginner needs (Alex, 13 Dec 2026): the ticket, its stage, the audits and who ran
         // them stand out; long proofs and hashes stay readable but quiet.
         connect(details_->model(),&QAbstractItemModel::rowsInserted,details_,[this](const QModelIndex& parent,int first,int last){
@@ -717,7 +720,10 @@ public:
                 const bool proof=value.size()>=32&&QRegularExpression("^[0-9a-fA-F]+$").match(value).hasMatch();
                 if(key.contains(name)||name.startsWith("Audit")){auto font=item->font(0);font.setBold(true);item->setFont(0,font);item->setFont(1,font);
                     item->setForeground(0,QColor("#9fd8cf"));item->setForeground(1,QColor("#e8fffb"));}
-                else if(proof){item->setForeground(0,QColor("#6f9296"));item->setForeground(1,QColor("#6f9296"));}
+                else if(proof){item->setForeground(0,QColor("#6f9296"));item->setForeground(1,QColor("#6f9296"));
+                    // Never cut (Alex, 13 Dec 2026): a long proof may break every 16 digits; the copy is the JSON, not this text.
+                    QString shown;for(qsizetype at=0;at<value.size();at+=16){if(at)shown+=QChar(0x200B);shown+=value.mid(at,16);}
+                    item->setData(1,Qt::DisplayRole,shown);item->setData(1,Qt::UserRole,value);item->setToolTip(1,value);}
                 else if(parent.isValid())item->setForeground(0,QColor("#8aa7ab"));
             }
         });content_->addWidget(details_);content_->setStretchFactor(0,2);content_->setStretchFactor(1,1);content_->setSizes({850,420});if(atlas_){workspace_->setStretchFactor(0,0);workspace_->setStretchFactor(1,1);workspace_->setSizes({200,650});}
