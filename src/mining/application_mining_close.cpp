@@ -298,7 +298,20 @@ public:
 ApplicationMiningClose::ApplicationMiningClose(QWidget* w,QCoreApplication* a,NativeBridge* b,QString db,QString label,QObject* parent,bool finiteManaged)
     :QObject(parent?parent:w),d_(std::make_unique<Impl>(*this,w,a,b,std::move(db),std::move(label))){d_->finiteManaged=finiteManaged;}
 ApplicationMiningClose::~ApplicationMiningClose()=default;
-void ApplicationMiningClose::requestClose(){if(d_->phase!=Impl::Phase::MaintenanceDraining&&d_->phase!=Impl::Phase::MaintenanceReady)d_->begin();}
+void ApplicationMiningClose::requestClose(){
+    if(d_->phase==Impl::Phase::MaintenanceDraining||d_->phase==Impl::Phase::MaintenanceReady)return;
+    if(onBeforeStop&&!beforeStopDone_&&d_->phase==Impl::Phase::Idle){
+        if(beforeStopWaiting_)return;  // a second Close while the audits are sent: the same wait
+        beforeStopWaiting_=true;const QPointer<ApplicationMiningClose> weak(this);
+        try{onBeforeStop([weak]{if(weak)QMetaObject::invokeMethod(weak,[weak]{
+            if(!weak||!weak->beforeStopWaiting_)return;
+            weak->beforeStopWaiting_=false;weak->beforeStopDone_=true;weak->requestClose();
+        },Qt::QueuedConnection);});}
+        catch(const std::exception&){beforeStopWaiting_=false;beforeStopDone_=true;d_->begin();}
+        return;
+    }
+    d_->begin();
+}
 bool ApplicationMiningClose::requestMaintenanceDetach(){
     if(QThread::currentThread()!=thread())return false;
     if(d_->phase==Impl::Phase::MaintenanceDraining||d_->phase==Impl::Phase::MaintenanceReady)return true;

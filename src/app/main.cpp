@@ -2234,6 +2234,31 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    };
    const QPointer<pgn::mining::NativeApplicationRuntime> runtimeOwner(nativeRuntime.get());
    const QPointer<pgn::verification::SourceProofRuntime> proofOwner(proofRuntime.get());
+   if(issuerFreeChain&&useLocalCore)applicationClose->onBeforeStop=[&window,status](auto done){
+    // 14 Dec 2026: miner 7c9af504 closed right after blocks 201 and 296; the audits of its tickets could not start
+    // without its opening. Mining goes on until this node says none of its tickets in a block waits for one
+    // (open_audits_pending 0), 30 minutes at most; with no answer for 3 minutes, Close goes on.
+    const QPointer<pgn::app::HorizonLightStatus> light(window.findChild<pgn::app::HorizonLightStatus*>());
+    auto* poll=new QTimer(&window);auto clock=std::make_shared<QElapsedTimer>();clock->start();
+    auto silent=std::make_shared<QElapsedTimer>();silent->start();auto asking=std::make_shared<bool>(false);
+    auto finish=std::make_shared<std::function<void()>>(std::move(done));
+    poll->setInterval(3000);
+    auto tick=std::make_shared<std::function<void()>>();
+    *tick=[poll,light,status,clock,silent,asking,finish]{
+     if(*asking)return;
+     const auto close=[poll,finish]{poll->stop();poll->deleteLater();if(*finish){auto go=std::move(*finish);*finish=nullptr;go();}};
+     if(!light||clock->elapsed()>30*60*1000){close();return;}
+     *asking=true;
+     light->readOpenAuditsPending([poll=QPointer<QTimer>(poll),status,silent,asking,close](int pending){
+      *asking=false;if(!poll)return;
+      if(pending==0||(pending<0&&silent->elapsed()>3*60*1000)){close();return;}
+      if(pending>0){silent->restart();
+       status->setText(QString("Sending the audit of your last ticket before closing (%1 waiting)").arg(pending));}
+     });
+    };
+    QObject::connect(poll,&QTimer::timeout,poll,[tick]{(*tick)();});
+    poll->start();QTimer::singleShot(0,poll,[tick]{(*tick)();});
+   };
    applicationClose->onDrainBeforeQuit=[runtimeOwner,proofOwner,status](auto done){
     if(!runtimeOwner)throw std::runtime_error("Native runtime unavailable during observer cleanup");
     const auto drainNative=[runtimeOwner,status,done=std::move(done)]{

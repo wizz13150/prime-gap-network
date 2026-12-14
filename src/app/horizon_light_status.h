@@ -144,6 +144,18 @@ public:
         }
     }
 
+    // This node's own tickets in a block whose audit opening is not made yet (open_audits_pending of its own
+    // gateway); -1 when there is no answer. Horizon closes only at 0 (14 Dec 2026, blocks 201 and 296).
+    void readOpenAuditsPending(std::function<void(int)> consume)
+    {
+        if (m_request.url().isEmpty() || m_endpoints.isEmpty()) { consume(-1); return; }
+        const auto own = m_endpoints.front().origin.host();
+        read(m_request, MaxOpenStatusBytes, [consume = std::move(consume), own](QNetworkReply& reply, bool pinned) {
+            const auto value = QJsonDocument::fromJson(reply.readAll()).object().value(QStringLiteral("open_audits_pending"));
+            consume(pinned && reply.url().host() == own && value.isDouble() ? value.toInt() : -1);
+        });
+    }
+
     void readTicketAtlas(std::function<void(QJsonObject, QString)> consume)
     {
         readTicketAtlas({}, {}, 256, std::move(consume));
@@ -743,6 +755,7 @@ private:
     }
 
     static constexpr qint64 MaxStatusBytes = 4096;
+    static constexpr qint64 MaxOpenStatusBytes = 64 * 1024;
     static constexpr qint64 MaxAtlasBytes = 528 * 1024;
     QNetworkAccessManager m_network;
     QNetworkRequest m_request;

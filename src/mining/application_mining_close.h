@@ -33,9 +33,15 @@ public:
     // drains its own SOURCE worker/clients before calling done. Until then,
     // Close/Quit remain intercepted. Duplicate/late completions are harmless.
     std::function<void(std::function<void()>)> onDrainBeforeQuit;
+    // Called once on a normal Close, before mining stops; Close goes on when it calls done. Horizon waits there
+    // until its node's own tickets in a block have their audit opening (14 Dec 2026: a miner closed right after
+    // blocks 201 and 296 and nobody could audit its tickets until it came back).
+    std::function<void(std::function<void()>)> onBeforeStop;
 protected:
     bool eventFilter(QObject*,QEvent*) override;
 private:
+    bool beforeStopWaiting_{false};
+    bool beforeStopDone_{false};
     class Impl;
     std::unique_ptr<Impl> d_;
 };
