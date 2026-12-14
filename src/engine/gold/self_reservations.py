@@ -340,7 +340,20 @@ class SelfReservations:
         if db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='compact_gold_reports'").fetchone() is None:
             return set()
-        rows = db.execute("SELECT range_hex FROM compact_gold_reports WHERE genesis=?", (self.genesis,)).fetchall()
+        tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"compact_gold_batch_members", "compact_gold_report_display_times"} <= tables:
+            rows = db.execute("SELECT range_hex FROM compact_gold_reports WHERE genesis=?", (self.genesis,)).fetchall()
+            return {int(value, 16) for value, in rows}
+        # The hour is ultimate (Alex, 14 December 2026): a report that is in no block an hour after it reached
+        # this node no longer holds its range, which returns to the pool. On 12 Dec 02:28-02:39 three reports
+        # of miner 655b726c on ranges 26, 70 and 91 never reached a block and kept them out of every draw.
+        rows = db.execute("""SELECT c.range_hex FROM compact_gold_reports c WHERE c.genesis=? AND (
+                EXISTS (SELECT 1 FROM compact_gold_batch_members m WHERE m.genesis=c.genesis AND m.request_id=c.request_id)
+                OR NOT EXISTS (SELECT 1 FROM compact_gold_report_display_times t
+                    WHERE t.genesis=c.genesis AND t.request_id=c.request_id)
+                OR (SELECT min(t.received) FROM compact_gold_report_display_times t
+                    WHERE t.genesis=c.genesis AND t.request_id=c.request_id) + ? > ?)""",
+                          (self.genesis, HOUR, int(self.clock()))).fetchall()
         return {int(value, 16) for value, in rows}
 
     def spent(self, owner):
