@@ -329,6 +329,23 @@ class LiveAudit(Case):
         self.assertEqual((fields["audit_slot"], fields["ticket_number"], fields["positions_total"]), (1, "8", "250"))
         self.assertEqual(self.progress.audit_steps[1]["state"], "computed")  # audit 2 of its ticket (slot 1)
 
+    def test_an_audit_finished_during_the_search_survives_a_restart(self):
+        # Alex, 14 Dec 2026: after a restart the ticket came back without the audit bars of audits already done.
+        self.progress.announce("computing", work())
+        with self.progress.monitor_audit(self.assignment(), self.jobs()):
+            pass
+        restarted = self.fresh()
+        restarted.announce("computing", work())
+        self.assertEqual(restarted.audit_steps[1]["state"], "computed")
+        self.assertEqual(restarted.audit_steps[1]["audit_ref"]["slot"], 1)
+
+    def test_an_audit_between_two_tickets_is_not_saved_on_the_finished_one(self):
+        self.progress.announce("computing", work())
+        self.progress.announce("computed", work(), root="ab" * 32)
+        with self.progress.monitor_audit(self.assignment(), self.jobs()):
+            pass
+        self.assertFalse(self.rails().exists())
+
     def test_an_interrupted_audit_is_announced_as_such(self):
         with self.assertRaises(KeyboardInterrupt):
             with self.progress.monitor_audit(self.assignment(), self.jobs()):

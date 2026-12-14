@@ -114,6 +114,7 @@ class OwnedTicketProgress:
         self.audit_steps = []
         self.retained_service = None
         self.pending_preparation = None
+        self.rails_work = None  # the ticket in search, whose audit bars are kept across a restart
 
     @staticmethod
     def completed_audit_step(step):
@@ -235,6 +236,7 @@ class OwnedTicketProgress:
             self.rows = {}
         self.frame = frame
         if phase == "computing":
+            self.rails_work = work
             self.retain_audit_rails(work, frame)
             # A verified assignment alone is not evidence that CUDA is running.
             # The first accepted owned SEARCHING sample opens the live frame.
@@ -265,6 +267,7 @@ class OwnedTicketProgress:
             self.emit(message, phase=phase, positions=str(width), report_root=hash_text(root),
                       audit_service=self.retained_service, **timing, **self.measurements, **frame)
             if phase == "computed":
+                self.rails_work = None
                 self.cycle_id = token_hex(32)
                 self.audit_steps = []
 
@@ -497,6 +500,10 @@ class OwnedTicketProgress:
                     remember_completed(index)
                 self.emit("Light Miner audit calculation finished", phase="audit_computed",
                           positions=scope["positions_total"], **scope, **self.audit_result_scope(results))
+                # Alex, 14 Dec 2026: an audit finished while a ticket is searched was shown live but saved only at the
+                # next ticket's start, so a restart brought the ticket back without its audit bars. Save it now.
+                if self.rails_work is not None and self.frame:
+                    self.retain_audit_rails(self.rails_work, self.frame)
             else:
                 self.emit("Light Miner audit calculation interrupted", phase="audit_closed",
                           work_role="audit", request_id=request, ticket_id=audit_id)
