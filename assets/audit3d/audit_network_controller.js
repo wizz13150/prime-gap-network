@@ -11,14 +11,16 @@ window.pgnCreateAuditController=function(scene,entity,prototype){
 
  function palmCenter(a){return world(a.hand).addScaledVector(a.finger.clone().applyQuaternion(worldQ(a.hand)),a.palm)}
  function captureTorso(){
-  const points=[],origin=world(hips);rig.traverse(mesh=>{if(!mesh.isSkinnedMesh)return;const attributes=mesh.geometry.attributes,indices=attributes.skinIndex,weights=attributes.skinWeight;
+  scene.updateMatrixWorld(true);
+  const points=[],origin=world(hips);rig.traverse(mesh=>{if(!mesh.isSkinnedMesh)return;mesh.skeleton.update();const attributes=mesh.geometry.attributes,indices=attributes.skinIndex,weights=attributes.skinWeight;
    for(let i=0;i<indices.count;i++){let weight=0;for(const part of ['getX','getY','getZ','getW'])if(/(?:Hips|Spine[0-9]*)$/.test(mesh.skeleton.bones[indices[part](i)].name))weight+=weights[part](i);if(weight<.5)continue;
     const p=mesh.getVertexPosition(i,v());mesh.localToWorld(p);p.sub(origin);points.push([p.dot(side),p.y,p.dot(front)]);
    }
   });if(!points.length)throw Error('Torso envelope unavailable '+entity);
   let low=Infinity,high=-Infinity;for(const p of points){low=Math.min(low,p[1]);high=Math.max(high,p[1])}
+  if(!Number.isFinite(low)||!Number.isFinite(high)||!(high>low))throw Error('Torso envelope has no height '+entity);
   const bands=Array.from({length:6},()=>({min:[Infinity,Infinity,Infinity],max:[-Infinity,-Infinity,-Infinity]}));
-  for(const p of points){const box=bands[Math.min(5,Math.floor((p[1]-low)/(high-low)*6))];for(let axis=0;axis<3;axis++){box.min[axis]=Math.min(box.min[axis],p[axis]);box.max[axis]=Math.max(box.max[axis],p[axis])}}
+  for(const p of points){const index=Math.min(5,Math.max(0,Math.floor((p[1]-low)/(high-low)*6))),box=bands[index];for(let axis=0;axis<3;axis++){box.min[axis]=Math.min(box.min[axis],p[axis]);box.max[axis]=Math.max(box.max[axis],p[axis])}}
   torsoProfile={hips,side:side.clone(),front:front.clone(),bands:bands.filter(b=>Number.isFinite(b.min[0])),margin:.07,vertices:points.length};
   if(!scene.userData.auditTorsoProfiles)scene.userData.auditTorsoProfiles=new Map();scene.userData.auditTorsoProfiles.set(entity,torsoProfile);
  }

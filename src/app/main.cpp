@@ -1422,7 +1422,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  auto socialBinding=std::make_shared<QString>();auto socialPreparing=std::make_shared<bool>(false);auto socialEpoch=std::make_shared<quint64>(0);
  auto syncSocial=std::make_shared<std::function<void()>>();const QPointer<pgn::ui::SocialView> socialWeak(social);
  // The protected key mines in every Gold mode, so it also signs the native side of a name link in Full Node.
- const auto pairedNameWallet=hasProtectedWallet?protectedWallet:pgn::ui::WalletAccountRequest{};
+ // Do not freeze its existence at startup: the key is created when mining starts, and the
+ // social/profile binding timers retry once the protected wallet can sign.
+ const auto pairedNameWallet=goldOnlyTestnet?protectedWallet:pgn::ui::WalletAccountRequest{};
  // A Full Node that does not mine has no mining address: its public name rides on an address of its own wallet
  // (label "Horizon Public Name"), read once per wallet binding (9 Dec 2026: Alex's pseudo never showed on ALEX).
  auto nodeName=std::make_shared<QPair<QString,QString>>();auto nodeNameReading=std::make_shared<bool>(false);

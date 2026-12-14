@@ -52,7 +52,7 @@ AuditAnimationView::AuditAnimationView(Reader reader,Projection projection,QWidg
  impl_->surface->onPreview=[this]{preview();};
  impl_->surface->onAtlas=[this](const QJsonObject& command){if(onAtlasCommand)onAtlasCommand(command);reproject();};
  impl_->surface->onWatched=[this](const QJsonArray& ids){if(!impl_->preview)impl_->displayed=ids;};
- impl_->surface->onReady=[this]{impl_->ready=true;impl_->previewButton->setEnabled(true);if(!isVisible()&&!impl_->warming)impl_->surface->suspend();refresh();};
+ impl_->surface->onReady=[this]{impl_->ready=true;setProperty("pgn_audit_animation_error",QString{});impl_->previewButton->setEnabled(true);if(!isVisible()&&!impl_->warming)impl_->surface->suspend();refresh();};
  impl_->surface->onError=[this](const QString& error){impl_->previewButton->setEnabled(false);impl_->status->setText(error);setProperty("pgn_audit_animation_error",error);};
 #else
  impl_->status->setText("The articulated audit renderer is currently available on Windows");previewButton->setEnabled(false);box->addStretch();
