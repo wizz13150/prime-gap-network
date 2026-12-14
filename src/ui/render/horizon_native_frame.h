@@ -20,8 +20,8 @@ inline void ApplyFrontierNativeFrame(QWidget* window)
     // A recreated native window can lose its shell icon while Qt still owns
     // a non-null QIcon. Repair that exact HWND from our compiled PE resource.
     struct AppIcons {
-        HICON small=static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(1),IMAGE_ICON,GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),0));
-        HICON large=static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(1),IMAGE_ICON,GetSystemMetrics(SM_CXICON),GetSystemMetrics(SM_CYICON),0));
+        HICON small=static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),L"IDI_ICON1",IMAGE_ICON,GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),0));
+        HICON large=static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),L"IDI_ICON1",IMAGE_ICON,GetSystemMetrics(SM_CXICON),GetSystemMetrics(SM_CYICON),0));
         ~AppIcons(){if(small)DestroyIcon(small);if(large)DestroyIcon(large);}
     };
     static AppIcons icons;

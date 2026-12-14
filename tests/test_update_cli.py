@@ -3,7 +3,7 @@ from pathlib import Path
 from copy import deepcopy
 from unittest.mock import patch
 import contextlib,errno,io,json,sys,unittest
-P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tools'),str(P/'src/update')]
+P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tools'),str(P/'src/update'),str(P/'tests')]
 import horizon_update_cli as cli
 from test_component_install import InstallTests
 import test_authenticated_updates as fixtures

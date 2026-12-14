@@ -781,7 +781,8 @@ void SocialView::warmLeaderboard(){
 }
 
 // The Chat is read even when another page is open, so a new message lights its channel and the SOCIAL tab.
-void SocialView::refresh(){read(tabs_->currentIndex());if(tabs_->currentIndex()!=0)read(0);}
+// The visible page is requested last so its loading state and pending reply stay the active surface.
+void SocialView::refresh(){const int active=tabs_->currentIndex();if(active!=0)read(0);read(active);}
 void SocialView::setLeaderboardNameReader(social::LeaderboardNameReader reader){
     ++leaderboardNameGeneration_;
     ++leaderboardNameEpoch_;

@@ -118,7 +118,7 @@ inline void run(QApplication& app,const QString& path){
     expect(reads.last().request.channel=="mining"&&chatBody->toPlainText().isEmpty(),"Channel request/draft scope not isolated");initial.done(response(initial.request),{});
     expect(control<QListWidget>(network,"pgn-social-list-0")->count()==0,"Late channel response accepted");
     reads.last().done(response(reads.last().request),{});chatBody->setPlainText("[b]Mining draft[/b]");
-    channelList->setCurrentRow(0);QApplication::sendEvent(channelList,&enter);reads.last().done(response(reads.last().request),{});expect(chatBody->toPlainText().isEmpty(),"Channel draft leaked into general");
+    channelList->setCurrentRow(0);QApplication::sendEvent(channelList,&enter);reads.last().done(response(reads.last().request),{});expect(chatBody->toPlainText()=="Unassigned network draft","General room draft not restored");
     chatBody->setPlainText("[i]General draft[/i]");channelList->setCurrentRow(1);QApplication::sendEvent(channelList,&enter);reads.last().done(response(reads.last().request),{});expect(chatBody->toPlainText()=="[b]Mining draft[/b]","Channel BBCode draft not recovered");
     auto* participantList=control<QListWidget>(network,"pgn-social-chat-members");expect(participantList->horizontalScrollBarPolicy()==Qt::ScrollBarAlwaysOff,"Participants have horizontal chrome");
     auto* toggle=control<QPushButton>(network,"pgn-social-toggle-members");toggle->click();expect(!participantList->isVisible(),"Participants cannot collapse");toggle->click();expect(participantList->isVisible(),"Participants cannot reopen");

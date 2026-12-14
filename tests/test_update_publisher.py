@@ -5,7 +5,7 @@ wallet, remote request or GPU is used.
 """
 from pathlib import Path
 import json,os,sys,unittest
-P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tools'),str(P/'src/update')]
+P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tools'),str(P/'src/update'),str(P/'tests')]
 import publish_update_metadata as publisher
 from horizon_update_client import AuthenticatedUpdates,digest
 from test_authenticated_updates import Transport

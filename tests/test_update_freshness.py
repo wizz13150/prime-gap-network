@@ -7,7 +7,7 @@ No production key, no network (local fetcher, local bare git remote), no GPU.
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
 import argparse,json,os,shutil,subprocess,sys,unittest
-P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tools'),str(P/'src/update')]
+P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tools'),str(P/'src/update'),str(P/'tests')]
 import publish_update_metadata as publisher
 import refresh_update_freshness as refresh
 import run_daily_freshness as runner

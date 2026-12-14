@@ -7,7 +7,7 @@ from pathlib import Path
 import json,sys,unittest
 from unittest.mock import patch
 P=Path(__file__).resolve().parents[1]
-sys.path[:0]=[str(P/'tools'),str(P/'src/update')]
+sys.path[:0]=[str(P/'tools'),str(P/'src/update'),str(P/'tests')]
 import horizon_cohort_lifecycle as cohort
 import horizon_component_install as installer
 import horizon_windows_install as native

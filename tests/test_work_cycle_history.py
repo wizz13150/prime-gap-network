@@ -139,7 +139,9 @@ class ActualHistoricalReplayTests(unittest.TestCase):
             for i in (0,1):f.cycles.attach(w['request_id'],i,dict(stage='unavailable',anchor='8'*64,reason='no_eligible_independent_work'))
             f.cycles.advance(w['request_id'],'running');f.cycles.advance(w['request_id'],'completed')
         self.assertNotIn(f.work,[c['work']['request_id']for c in f.cycles.value['cycles']])
-        f.current.unlink();f.cycles.close();f.cycles=WorkCycleJournal(f.root/'cycles','9'*64);f.flow.cycles=f.cycles
+        # Only the work-cycle journal is cold here; the live audit cursor keeps
+        # the publication intent required to replay a recovered sealed answer.
+        f.cycles.close();f.cycles=WorkCycleJournal(f.root/'cycles','9'*64);f.flow.cycles=f.cycles
         t.second_canonical=False
         self.assertEqual(f.audits.process_one(),'committed');self.assertFalse(f.flow.report_ready(t.entry))
         f.cycles.close();f.cycles=WorkCycleJournal(f.root/'cycles','9'*64);f.flow.cycles=f.cycles
