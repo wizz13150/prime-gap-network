@@ -52,6 +52,7 @@ jobs:
             mingw-w64-ucrt-x86_64-sqlite3
             mingw-w64-ucrt-x86_64-zlib
             mingw-w64-ucrt-x86_64-boost
+            git
 
       - name: Install pinned updater test dependencies
         shell: pwsh
