@@ -131,6 +131,18 @@ class OpeningPlace(unittest.TestCase):
             before_delivery()
         kind.deliver(piece)
 
+    def test_own_ticket_in_a_block_holds_the_close_until_opened(self):
+        # 14 Dec 2026: miner 7c9af504 closed right after blocks 201 and 296; nobody could audit its tickets.
+        # Horizon closes only when its node says no own ticket in a block waits for its opening.
+        self.assertEqual(self.a.service.own_openings_pending(), 1, "the ticket of block BLOCK waits for its opening")
+        kind = OpeningKind(self.a.service)
+        piece = kind.encode(CHAIN, self.opening)
+        self.assertIs(kind.verify(piece), True)
+        kind.deliver(piece)
+        self.assertEqual(self.a.service.own_openings_pending(), 0, "opened: Horizon may close")
+        self.assertIsNone(self.b.service.own_openings_pending(), "a node whose miner never asked has no answer")
+        self.assertIsNone(self.a.service.own_openings_pending(fresh=-1), "an old answer is no answer")
+
     def test_restart_after_delivery_before_any_work_query(self):
         self.receive()
         self.b.service.stop()

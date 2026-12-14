@@ -169,6 +169,10 @@ class PlannedWorkGateway(LightGateway):
                 status["gold_audit_centiles"] = self.gold_audit_centiles_at(status)
                 if self.gold_followups_at(status):
                     status["gold_followups"] = True
+                pending = getattr(getattr(self, "open_audits", None), "own_openings_pending", None)
+                if pending is not None:
+                    # Horizon closes only at 0: the audits of this miner's tickets in a block must start first.
+                    status["open_audits_pending"] = pending()
                 if self.plan_approvals is not None:
                     status["gold_plan_renewal"] = True
                 if self.gold_settlement.rosettes is not None:
