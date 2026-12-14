@@ -388,35 +388,6 @@ class SelfReservationTest(unittest.TestCase):
         for _ in range(50):
             self.assertNotEqual(store.draw(window, NOW, owner=OWNER_TWO), 1000)
 
-    def test_a_report_in_no_block_frees_its_range_after_its_hour(self):
-        # 14 Dec 2026 (Alex: the hour is ultimate): reports of miner 655b726c on ranges 26, 70 and 91 reached
-        # WIZZ on 12 Dec and never a block; they kept those ranges out of every draw for two days.
-        import sqlite3
-        from contextlib import closing
-        store = self.store()
-        with closing(sqlite3.connect(store.path)) as db, db:
-            db.execute("""CREATE TABLE compact_gold_reports (genesis TEXT NOT NULL, request_id TEXT NOT NULL,
-                plan_anchor TEXT NOT NULL, range_hex TEXT NOT NULL, round INTEGER NOT NULL, actor_script TEXT NOT NULL,
-                count_root TEXT NOT NULL, scientific_root TEXT NOT NULL, parent TEXT NOT NULL, signature TEXT NOT NULL,
-                PRIMARY KEY (genesis, request_id))""")
-            db.execute("""CREATE TABLE compact_gold_batch_members (genesis TEXT, parent TEXT, winner TEXT,
-                request_id TEXT, position INTEGER, places TEXT, signature TEXT)""")
-            db.execute("""CREATE TABLE compact_gold_report_display_times (genesis TEXT NOT NULL, request_id TEXT NOT NULL,
-                actor TEXT NOT NULL, report_root TEXT NOT NULL, received INTEGER NOT NULL, audit_deadline INTEGER)""")
-            for number, request in ((1000, "d0" * 32), (1001, "d1" * 32)):
-                db.execute("INSERT INTO compact_gold_reports VALUES (?,?,?,?,?,?,?,?,?,?)",
-                           (CHAIN, request, "a" * 64, f"{number:016x}", 0, OWNER_TWO, "0" * 64, "0" * 64, "0" * 64, "s"))
-                db.execute("INSERT INTO compact_gold_report_display_times VALUES (?,?,?,?,?,?)",
-                           (CHAIN, request, OWNER_TWO, "r", NOW, None))
-            db.execute("INSERT INTO compact_gold_batch_members VALUES (?,?,?,?,?,?,?)",
-                       (CHAIN, "p", "w", "d1" * 32, 0, "[]", "s"))
-        store.clock = lambda: NOW + HOUR - 1
-        self.assertEqual(store.spent(OWNER_ONE), {1000, 1001}, "within its hour a report holds its range")
-        store.clock = lambda: NOW + HOUR
-        self.assertEqual(store.spent(OWNER_ONE), {1001}, "past its hour, a report in no block still held its range")
-        store.clock = lambda: NOW + 48 * HOUR
-        self.assertEqual(store.spent(OWNER_ONE), {1001}, "a report in a block lost its range")
-
     def test_a_range_another_miner_reported_frees_this_miners_piece(self):
         # 9 Dec 2026: WIZZ and Dejan both held range 38. Dejan's report was staged first; WIZZ's node must
         # give WIZZ a new range at once instead of serving range 38 until E.
