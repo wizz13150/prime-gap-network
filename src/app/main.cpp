@@ -2599,6 +2599,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
         lightWorker->running()?device->deviceId:pgn::app::lightProfileGpu(environment);
       if(!paired&&profileGpu.isEmpty()&&environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty()){
        const auto reported=value.value("devices").toArray();
+       // Alex, 14 Dec 2026: a GPU is chosen by its UUID, never by its index (indexes change at each reboot).
+       // <state>/mining-gpu.txt may name one UUID; otherwise the compatible GPU with the most memory mines.
+       QString preferred;
+       {QFile choice(QDir(state).filePath("mining-gpu.txt"));
+        if(choice.open(QIODevice::ReadOnly))preferred=QString::fromLatin1(choice.read(128)).trimmed();}
+       QJsonObject chosen;double chosenMemory=-1;
        for(const auto& row:reported){
         const auto adapter=row.toObject();
         const auto architecture=adapter.value("implementation_architecture").toInt();
@@ -2606,10 +2612,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
         // only a GPU that runs one of them can hold the local Light Miner profile.
         constexpr int shippedWorkerArchitectures[]{86,120};
         if(std::find(std::begin(shippedWorkerArchitectures),std::end(shippedWorkerArchitectures),architecture)==std::end(shippedWorkerArchitectures))continue;
-        profileGpu=adapter.value("id").toString();
+        if(!preferred.isEmpty()&&adapter.value("id").toString().compare(preferred,Qt::CaseInsensitive)==0){chosen=adapter;break;}
+        const double memory=adapter.value("memory_total_bytes").toString().toDouble();
+        if(memory>chosenMemory){chosen=adapter;chosenMemory=memory;}
+       }
+       if(!chosen.isEmpty()){
+        profileGpu=chosen.value("id").toString();
         environment.insert("PGN_HORIZON_LIGHT_LOCAL_GPU",profileGpu);
-        environment.insert("PGN_HORIZON_LIGHT_LOCAL_ARCH",QString::number(architecture));
-        break;
+        environment.insert("PGN_HORIZON_LIGHT_LOCAL_ARCH",QString::number(chosen.value("implementation_architecture").toInt()));
        }
       }
       const auto match=std::find_if(sample->devices.cbegin(),sample->devices.cend(),[&profileGpu](const auto& gpu){
