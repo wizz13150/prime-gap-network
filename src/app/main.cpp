@@ -2641,8 +2641,18 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
         const auto choice=value.toObject();
         return choice.value("kind")=="gpu"&&choice.value("device").toString().compare(device->deviceId,Qt::CaseInsensitive)==0;
        });
-       if(!switchTo->isEmpty()&&switchTo->compare(device->deviceId,Qt::CaseInsensitive)==0&&!lightWorker->running()){
-        switchTo->clear();requestLightMining(true,"device card switch");
+       if(!switchTo->isEmpty()&&!lightWorker->running()&&!lightWorker->reconnecting()){
+        // Mining never stays off after an ON: on the chosen GPU when this engine can mine on it, otherwise again on
+        // the GPU that was mining (a GPU this engine cannot drive is never attached, e.g. Volta before its image).
+        const bool moved=switchTo->compare(device->deviceId,Qt::CaseInsensitive)==0;
+        if(!moved){
+         QFile choice(QDir(state).filePath("mining-gpu.txt"));
+         if(choice.open(QIODevice::ReadOnly)&&QString::fromLatin1(choice.read(128)).trimmed().compare(*switchTo,Qt::CaseInsensitive)==0){
+          choice.close();choice.remove();
+         }
+         pgn::diagnostics::recordEvent("mining_gpu_switch_refused",{{"to",*switchTo},{"mining",device->deviceId}});
+        }
+        switchTo->clear();requestLightMining(true,moved?"device card switch":"device card switch refused");
        }
        else if(saved&&resumeWindow->elapsed()<=120000)requestLightMining(true,resumeAfterInterruption?"resume after interruption":"resume after update");
        // The first-start wish: as soon as the GPU is ready and a receiving address exists.
