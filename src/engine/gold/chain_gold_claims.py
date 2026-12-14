@@ -201,6 +201,18 @@ class ChainGoldClaims:
                 result[key] = None if key in result else (h, block)
             return result
 
+    def signed_hours(self):
+        """{(request, owner): E} for every Gold claim already followed, read from the claim block itself: every node
+        reads the same hour from the same chain (Alex, 14 Dec 2026: Expires empty on 3 rows of WIZZ, never on ALEX)."""
+        with self._lock:
+            hours = {}
+            for height, block, number in self._blocks:
+                scope, deadline = self._scopes.get(height), self._deadlines.get(block)
+                if number is None or not scope or scope[0] != block or type(deadline) is not int or deadline <= 3600:
+                    continue
+                hours[(scope[1], scope[3])] = deadline
+            return hours
+
     def gold_blocks(self):
         """{ticket number: (height, block hash)} of the block where each ticket's Gold was claimed, as followed by
         the last pending() call. Read from the blocks already followed: no Core call."""

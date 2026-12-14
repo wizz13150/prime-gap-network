@@ -695,6 +695,7 @@ class PlannedWorkGateway(LightGateway):
             view["limit"] = payload["limit"]
             if self.ticket_assignments is not None:
                 self._add_ticket_issue_times(view, head, pending_page)
+            self._add_claim_signed_hours(view)
             if payload["kind"] == "tickets":
                 self._ticket_display_keys(view, payload.get("request_id"))
         if payload["kind"] == "tickets" and "request_id" not in payload:
@@ -706,6 +707,25 @@ class PlannedWorkGateway(LightGateway):
                 state["next_unissued_tickets"] = unissued
         self._ready_head(head["head_hash"], "public work page")
         return {"schema": "PGN_LIGHT_WORK_VIEW_V1", **head, "view": view}
+
+    def _add_claim_signed_hours(self, view):
+        """A row not yet settled that still has no hour takes E signed in its Gold's claim block, as a chain_claim row
+        does: issued = E - 1 h, never another deadline. A settled row keeps "Settled" (Alex, 11 Dec 2026)."""
+        claims = getattr(self, "_chain_claims", None)
+        if claims is None or not hasattr(claims, "signed_hours"):
+            return
+        hours = None
+        for lease in view["state"]["leases"]:
+            if "settlement_height" in lease or lease.get("issued_time") or lease.get("deadline_time"):
+                continue
+            if hours is None:
+                hours = claims.signed_hours()
+            deadline = hours.get((lease.get("request"), lease.get("miner_script")))
+            if deadline is None and lease.get("ticket_request"):
+                deadline = hours.get((lease.get("ticket_request"), lease.get("miner_script")))
+            if deadline is not None:
+                lease.update(deadline_time=deadline, deadline_clock="issuer_time", issued_time=deadline - 3600,
+                             issued_time_source="issuer_wall", compute_deadline_source="issuer_hour")
 
     def _add_ticket_issue_times(self, view, head, pending=()):
         state = view["state"]
