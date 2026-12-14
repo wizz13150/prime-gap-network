@@ -107,36 +107,24 @@ class IssuerTest(unittest.TestCase):
         self.assertEqual(self.expire(), [])
         self.assertEqual(self.read("SELECT count(*) FROM compact_gold_audit_leases"), 1)
 
-    def test_ticket_with_a_block_keeps_its_other_golds(self):
+    def test_ticket_with_a_block_expires_at_its_hour(self):
+        # The hour is ultimate (Alex, 14 December 2026): a ticket already in a block is archived at E like any other.
         self.record_block(BLOCK)
-        for _ in range(24):
+        self.now += HOUR
+        self.assertEqual(self.expire(), [REQUEST], "a ticket in a block outlived its hour")
+        self.assertEqual(self.read("SELECT count(*) FROM expired_gold_reports"), 1)
+        self.assertEqual(self.read("SELECT count(*) FROM challenges WHERE audit_relaunch IS NOT NULL"), 0, "its auditors got a new hour")
+        for _ in range(3):
             self.now += HOUR
             self.assertEqual(self.expire(), [])
-            self.assertEqual(self.read("SELECT count(*) FROM compact_gold_reports"), 1, "the other Golds are lost")
-            self.assertEqual(self.read("SELECT count(*) FROM compact_gold_audit_slots WHERE answer='answer'"), 1)
-            self.assertEqual(self.read("SELECT count(*) FROM compact_gold_audit_leases"), 0,
-                             "the silent auditor still holds the missing audit")
-            # The ticket's hour never moves (Alex, 7 December 2026): only its auditors get a new hour.
-            self.assertEqual(self.read("SELECT audit_deadline FROM challenges"), START + HOUR, "the ticket's hour moved")
-            self.assertEqual(self.read("SELECT audit_relaunch FROM challenges"), self.now)
-            self.give_audit()
-        # A day after its hour without its miner's final receipt, the ticket is closed (FV, 7 December 2026):
-        # its auditors are no longer relaunched, its hour stays, and none of its Golds is deleted.
-        last = self.now
-        for _ in range(48):
-            self.now += HOUR
-            self.assertEqual(self.expire(), [])
-            self.assertEqual(self.read("SELECT count(*) FROM compact_gold_reports"), 1, "the other Golds are lost")
-            self.assertEqual(self.read("SELECT audit_deadline FROM challenges"), START + HOUR, "the ticket's hour moved")
-            self.assertEqual(self.read("SELECT audit_relaunch FROM challenges"), last, "a closed ticket was relaunched")
-        self.assertEqual(self.read("SELECT count(*) FROM expired_gold_reports"), 0)
+            self.assertEqual(self.read("SELECT count(*) FROM challenges WHERE audit_relaunch IS NOT NULL"), 0, "its auditors got a new hour")
 
     def test_block_this_node_did_not_record(self):
         self.record_block(None)
         self.published = True
         self.now += HOUR
-        self.assertEqual(self.expire(), [], "the issuer stopped right after publishing, and the other Golds are lost")
-        self.assertEqual(self.read("SELECT count(*) FROM compact_gold_reports"), 1)
+        self.assertEqual(self.expire(), [REQUEST], "a ticket in a block outlived its hour")
+        self.assertEqual(self.read("SELECT count(*) FROM expired_gold_reports"), 1)
 
     def test_ticket_without_a_block_changes_miner(self):
         for published in (False, None):

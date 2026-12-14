@@ -285,7 +285,10 @@ class OneHourForGood(IssuerBase):
             self.report(HOUR)
         self.assertEqual(self.rows("SELECT report FROM challenges"), [(None,)])
 
-    def test_audit_restart_keeps_the_hour(self):
+    def test_ticket_in_block_expires_at_its_hour(self):
+        """The hour is ultimate (Alex, 14 December 2026): a ticket already in a block expires at E like any other.
+
+        Ticket d4a7214e (block 201) kept its audits from 23:00 to 07:30 under the old in-block exception."""
         self.pledge(5)
         self.report(HOUR - 60)
         self.gateway._call = self.core_with_block
@@ -295,42 +298,13 @@ class OneHourForGood(IssuerBase):
                    (GENESIS, TIP, REQUEST, REQUEST, 0, "[]", "s"))
         relay = CompactAuditRelay(self.gateway, self.gateway.gold_settlement, self.database)
         job = {"early": True, "request_id": REQUEST, "report_block": "d" * 64, "seed_block": TIP}
-        for after in (HOUR, 2 * HOUR, 2 * HOUR + 10, 3 * HOUR):
+        for after in (HOUR, 2 * HOUR, 3 * HOUR, 30 * HOUR):
             self.at(after)
-            self.assertEqual(self.hour(), START + HOUR, "an audit restart moved the ticket's hour")
-            self.assertEqual(self.rows("SELECT count(*) FROM expired_gold_reports"), [(0,)], "its other Golds are lost")
+            self.assertEqual(self.rows("SELECT count(*) FROM expired_gold_reports"), [(1,)], "a ticket in a block outlived its hour")
+            self.assertEqual(self.rows("SELECT count(*) FROM challenges WHERE audit_relaunch IS NOT NULL"), [(0,)],
+                             "its auditors got a new hour")
             with closing(sqlite3.connect(self.database)) as db:
-                self.assertTrue(relay._reply_window_open(db, job, self.now), "the auditors of a ticket in a block stopped")
-                self.assertGreater(relay._lease_deadline(db, OWNER, job, self.now), self.now)
-        self.assertEqual(self.rows("SELECT audit_relaunch FROM challenges"), [(START + 3 * HOUR,)])
-        self.assertEqual(self.store.reports_in_block(GENESIS, [REQUEST]), {REQUEST})
-
-    def test_ticket_in_block_closes_a_day_after_its_hour(self):
-        """Only its miner can file the final receipt. A day after E without it, the ticket is closed (FV, 288 and 301)."""
-        from lease_epoch import FINAL_RECEIPT_GRACE_SECONDS
-        self.pledge(5)
-        self.report(HOUR - 60)
-        self.gateway._call = self.core_with_block
-        self.gateway.gold_lease_epoch_at = lambda head: None
-        self.write("INSERT INTO compact_gold_batches VALUES (?,?,?,?,?,?)", (GENESIS, TIP, REQUEST, "root", "b" * 64, 80))
-        self.write("INSERT INTO compact_gold_batch_members VALUES (?,?,?,?,?,?,?)",
-                   (GENESIS, TIP, REQUEST, REQUEST, 0, "[]", "s"))
-        last = HOUR + FINAL_RECEIPT_GRACE_SECONDS - HOUR  # the last relaunch before the day is over
-        for after in range(HOUR, last + 1, HOUR):
-            self.at(after)
-        self.assertEqual(self.rows("SELECT audit_relaunch FROM challenges"), [(START + last,)])
-        self.assertEqual(self.store.reports_in_block(GENESIS, [REQUEST], closed_before=START + last - FINAL_RECEIPT_GRACE_SECONDS),
-                         set(), "closed before its day was over")
-        for after in (last + HOUR, last + 2 * HOUR, last + 30 * HOUR):
-            self.at(after)
-            self.assertEqual(self.rows("SELECT audit_relaunch FROM challenges"), [(START + last,)],
-                             "its auditors are still relaunched a day after its hour")
-            self.assertEqual(self.hour(), START + HOUR, "closing moved the ticket's hour")
-        closed_before = self.now - FINAL_RECEIPT_GRACE_SECONDS
-        self.assertEqual(self.store.reports_in_block(GENESIS, [REQUEST], closed_before=closed_before), {REQUEST})
-        self.assertEqual(self.store.reports_in_block(GENESIS, [REQUEST]), {REQUEST}, "closing deleted the ticket")
-        self.assertEqual(self.rows("SELECT count(*) FROM expired_gold_reports"), [(0,)], "its other Golds are lost")
-        self.assertEqual(self.rows("SELECT receipt IS NULL FROM challenges"), [(1,)])
+                self.assertFalse(relay._reply_window_open(db, job, self.now), "its auditors still answer after its hour")
 
     def core_with_block(self, method, arguments=None):
         if method == "getblockhash":

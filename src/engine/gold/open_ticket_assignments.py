@@ -34,12 +34,12 @@ LOCAL_TICKET_REGISTRIES = TICKET_REGISTRIES[:-1]
 
 
 def audits_continue_in_block():
-    """A ticket already in a block when its hour ends keeps auditing its other Golds (Alex, 7 December 2026).
+    """Never: the hour is ultimate (Alex, 14 December 2026: « l'expiration est issued + 1 heure. RIEN NE PEUT CHANGER ÇA »).
 
-    Its hour never moves: only its auditors are relaunched, on their own clock, and the screen says
-    "In a block". Return False to archive such a ticket at its hour like any other.
+    On 14 December ticket d4a7214e, already in block 201, kept its audits from 23:00 to 07:30 under the old
+    exception. A ticket in a block is archived at its hour like any other.
     """
-    return True
+    return False
 
 
 class OpenTicketAssignments:
