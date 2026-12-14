@@ -776,6 +776,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        QUrl(statusEnvironment.value("PGN_HORIZON_LIGHT_ORIGIN"),QUrl::StrictMode),
        statusEnvironment.value("PGN_HORIZON_LIGHT_PIN").toLatin1(),authoritiesOf(statusEnvironment),!useLocalCore,
        pgn::app::lightStatusFallbacks(statusEnvironment,installedGenesis,applicationDirectory));
+   gatewayStatus->setObjectName("pgn-gateway-status");  // found by the Close wait (onBeforeStop)
    if(ownGateway&&!gatewayStatus->configured()){
     // A new node provisions its gateway after Horizon starts: the status learns it then, in this session.
     auto* provisioned=new QTimer(gatewayStatus);
@@ -2238,7 +2239,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     // 14 Dec 2026: miner 7c9af504 closed right after blocks 201 and 296; the audits of its tickets could not start
     // without its opening. Mining goes on until this node says none of its tickets in a block waits for one
     // (open_audits_pending 0), 30 minutes at most; with no answer for 3 minutes, Close goes on.
-    const QPointer<pgn::app::HorizonLightStatus> light(window.findChild<pgn::app::HorizonLightStatus*>());
+    const QPointer<QObject> light(window.findChild<QObject*>("pgn-gateway-status"));
     auto* poll=new QTimer(&window);auto clock=std::make_shared<QElapsedTimer>();clock->start();
     auto silent=std::make_shared<QElapsedTimer>();silent->start();auto asking=std::make_shared<bool>(false);
     auto finish=std::make_shared<std::function<void()>>(std::move(done));
@@ -2249,7 +2250,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      const auto close=[poll,finish]{poll->stop();poll->deleteLater();if(*finish){auto go=std::move(*finish);*finish=nullptr;go();}};
      if(!light||clock->elapsed()>30*60*1000){close();return;}
      *asking=true;
-     light->readOpenAuditsPending([poll=QPointer<QTimer>(poll),status,silent,asking,close](int pending){
+     static_cast<pgn::app::HorizonLightStatus*>(light.data())->readOpenAuditsPending([poll=QPointer<QTimer>(poll),status,silent,asking,close](int pending){
       *asking=false;if(!poll)return;
       if(pending==0||(pending<0&&silent->elapsed()>3*60*1000)){close();return;}
       if(pending>0){silent->restart();
