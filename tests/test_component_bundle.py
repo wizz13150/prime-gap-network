@@ -84,6 +84,10 @@ class ComponentBundleTests(unittest.TestCase):
   name='EngineRuntime/network/bootstrap.json';file=self.code/name;file.parent.mkdir(parents=True);paths.add(name)
   file.write_text(json.dumps(dict(schema='PGN_TESTNET_BOOTSTRAP_V1',genesis='6'*64)))
   with self.assertRaisesRegex(ValueError,'different network'):builder.validate_network_bootstrap(self.code,paths,context)
-  file.write_text(json.dumps(dict(schema='PGN_TESTNET_BOOTSTRAP_V1',genesis=context['genesis_hash'])))
+  value=dict(schema='PGN_TESTNET_BOOTSTRAP_V1',genesis=context['genesis_hash'])
+  for extra in ({},dict(checkpoint=dict(height=0,hash='1'*64)),dict(checkpoint=dict(height=True,hash='1'*64))):
+   file.write_text(json.dumps(dict(value,**extra)))
+   with self.assertRaisesRegex(ValueError,'checkpoint'):builder.validate_network_bootstrap(self.code,paths,context)
+  file.write_text(json.dumps(dict(value,checkpoint=dict(height=1,hash='1'*64))))
   builder.validate_network_bootstrap(self.code,paths,context)
 if __name__=='__main__':unittest.main()

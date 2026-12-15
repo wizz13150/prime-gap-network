@@ -59,6 +59,16 @@ def validate_network_bootstrap(root, declared_paths, context):
     stage.require(value.get('schema')=='PGN_TESTNET_BOOTSTRAP_V1'
                   and value.get('genesis')==context['genesis_hash'],
                   'Network bootstrap belongs to a different network')
+    # Horizon talks to its own node. Compiled Core seeds handle discovery.
+    # An old TLS/gateway descriptor can have an entirely valid genesis.
+    allowed={'schema','genesis','checkpoint'}
+    stage.require(set(value)<=allowed, 'Network bootstrap must not add a first contact')
+    # Match the local runtime, including its CPU-only preparation path.
+    anchor=value.get('checkpoint')
+    stage.require(type(anchor) is dict and set(anchor)=={'height','hash'} and
+                  type(anchor['height']) is int and anchor['height']>=1 and
+                  type(anchor['hash']) is str and stage.DIGEST.fullmatch(anchor['hash']),
+                  'Expected a chain checkpoint without a first contact')
 
 
 
@@ -79,6 +89,19 @@ def validate_core_deployment(root, declared_paths, context):
     stage.require(not any(k in deployment for k in (
         'wallet','data_directory','approved_data_directory','create_wallet','rpc_user','rpc_password')),
         'Core portable descriptor contains user settings')
+    if context.get('network') != 'main':
+        # Legacy descriptors can repeat the sole compiled seed. Validate
+        # against Core's source rather than keeping a second address here.
+        allowed={'chain','executable','executable_sha256','frontend','genesis_hash',
+                 'peer_port','peers','product','rpc_port','pgn_work_transport'}
+        error='Core deployment must not add a first contact'
+        peers=deployment.get('peers',[])
+        stage.require(set(deployment)<=allowed and type(peers) is list, error)
+        if peers:
+            from check_first_contacts import core_seeds
+            header=Path(__file__).resolve().parents[1]/'wallet/riecoin-core-upstream-v2606/src/pgn/first_contact_seeds.h'
+            seeds=core_seeds(header.read_text(encoding='utf-8'))
+            stage.require(len(seeds)==1 and peers==[f'{seeds[0][0]}:{seeds[0][1]}'],error)
     records = bundle.get('files')
     stage.require(type(records) is list and 1 <= len(records) <= 64, 'Core bounded file manifest required')
     seen = set()
