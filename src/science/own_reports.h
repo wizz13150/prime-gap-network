@@ -16,9 +16,12 @@
 // hashing); OwnReportRead runs it on a worker thread, then compares each
 // root with the one the chain holds, through a lookup the caller provides.
 
+#include "own_report_page.h"
+
 #include <QByteArray>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -40,13 +43,24 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <utility>
 
 namespace pgn::science {
 
 inline const QString OwnReportLabel = QStringLiteral("Your report · not published on the chain");
 
+// Single-use continuation. The worker hands the iterator to its successor
+// without keeping a handle per page or enumerating the directory again.
+struct OwnReportCursor {
+    QString folder, genesis;
+    quint64 page = 1;
+    std::unique_ptr<QDirIterator> entries;
+    std::atomic_bool used{false};
+};
+
 struct OwnReportPolicy {
     bool showUnpublished = true;  // false hides every own report body
+    std::shared_ptr<OwnReportCursor> resume{};
 };
 
 struct OwnGap {
@@ -71,11 +85,12 @@ struct OwnReportScan {
     QStringList skipped;         // "<ticket>: why", for files that are not a valid own report
     bool hidden = false;         // the policy hides own report bodies
     bool cancelled = false;
+    quint64 page = 1;
+    std::shared_ptr<OwnReportCursor> next{};
 };
 
 namespace own_reports_detail {
 inline constexpr qint64 MaxReportBytes = 65537;  // the miner's own bound for this file
-inline constexpr int MaxTickets = 16384;
 inline constexpr int RetainedPairs = 100;
 
 struct Invalid : std::runtime_error {
@@ -160,7 +175,7 @@ inline OwnReport parse(const QJsonObject& sealed, const QString& folderTicket, c
 }
 }  // namespace own_reports_detail
 
-// Reads every own report under <stateFolder>/tickets. Blocking: call it off the UI thread.
+// One bounded page under <stateFolder>/tickets. Return next in policy.resume to continue off the UI thread.
 inline OwnReportScan readOwnReports(const QString& stateFolder, const QString& genesis, OwnReportPolicy policy = {},
                                     const std::atomic_bool* cancelled = nullptr,
                                     const std::function<void(int read, int total)>& progress = {})
@@ -174,33 +189,66 @@ inline OwnReportScan readOwnReports(const QString& stateFolder, const QString& g
     const QFileInfo tickets(QDir(stateFolder).filePath(QStringLiteral("tickets")));
     if (!tickets.isDir() || tickets.isSymLink() || tickets.isJunction()) return scan;  // no tickets yet
     static const QRegularExpression ticketName(QStringLiteral("\\A[0-9a-f]{64}\\z"));
-    QStringList folders;
-    for (const auto& name : QDir(tickets.filePath()).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name))
-        if (ticketName.match(name).hasMatch()) folders.append(name);
-    if (folders.size() > MaxTickets) {
-        scan.skipped.append(QStringLiteral("more than %1 ticket folders; the newest names were left out").arg(MaxTickets));
-        folders = folders.mid(0, MaxTickets);
+    const QString folder = tickets.absoluteFilePath();
+    std::unique_ptr<QDirIterator> entries;
+    if (policy.resume) {
+        auto& cursor = *policy.resume;
+        if (cursor.folder != folder || cursor.genesis != genesis || cursor.used.exchange(true) || !cursor.entries) {
+            scan.cancelled = true;
+            return scan;
+        }
+        entries = std::move(cursor.entries);
+        scan.page = cursor.page;
+    } else {
+        entries = std::make_unique<QDirIterator>(folder, QDir::AllEntries | QDir::NoDotAndDotDot |
+                                                        QDir::Hidden | QDir::System);
     }
+    QStringList folders;
+    const auto page = takeReportPage(*entries, [&](const QString& path) {
+        const QFileInfo dir(path);
+        if (!ticketName.match(dir.fileName()).hasMatch() || dir.isSymLink() || dir.isJunction() || !dir.isDir())
+            return false;
+        if (!QFileInfo::exists(QDir(path).filePath(QStringLiteral("network-report.json"))))
+            return false;
+        folders.append(dir.fileName());
+        return true;
+    }, [&] { return cancelled && cancelled->load(); });
+    if (page.cancelled) {
+        scan.cancelled = true;
+        return scan;
+    }
+    folders.sort();
     for (int i = 0; i < folders.size(); ++i) {
         if (cancelled && cancelled->load()) {
             scan.cancelled = true;
             return scan;
         }
         const auto& ticket = folders[i];
-        const QFileInfo file(QDir(tickets.filePath()).filePath(ticket + QStringLiteral("/network-report.json")));
-        if (!file.exists()) continue;  // a ticket still being mined, or an audit partition
         try {
+            const QFileInfo dir(QDir(folder).filePath(ticket));
+            if (dir.isSymLink() || dir.isJunction() || !dir.isDir()) throw Invalid("ticket folder changed");
+            const QFileInfo file(QDir(dir.filePath()).filePath(QStringLiteral("network-report.json")));
             QFile input(file.filePath());
-            if (!file.isFile() || file.isSymLink() || file.size() > MaxReportBytes || !input.open(QIODevice::ReadOnly))
+            if (file.isSymLink() || !file.isFile() || file.size() > MaxReportBytes || !input.open(QIODevice::ReadOnly))
+                throw Invalid("unreadable or oversized file");
+            const auto raw = input.read(MaxReportBytes + 1);
+            if (input.error() != QFileDevice::NoError || raw.size() > MaxReportBytes)
                 throw Invalid("unreadable or oversized file");
             QJsonParseError error;
-            const auto document = QJsonDocument::fromJson(input.read(MaxReportBytes + 1), &error);
+            const auto document = QJsonDocument::fromJson(raw, &error);
             if (error.error != QJsonParseError::NoError || !document.isObject()) throw Invalid("not JSON");
             scan.reports.append(parse(document.object(), ticket, genesis));
         } catch (const std::exception& why) {
             scan.skipped.append(ticket + QStringLiteral(": ") + QString::fromUtf8(why.what()));
         }
         if (progress) progress(i + 1, int(folders.size()));
+    }
+    if (page.more) {
+        scan.next = std::make_shared<OwnReportCursor>();
+        scan.next->folder = folder;
+        scan.next->genesis = genesis;
+        scan.next->page = scan.page + 1;
+        scan.next->entries = std::move(entries);
     }
     return scan;
 }

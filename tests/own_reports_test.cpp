@@ -150,6 +150,31 @@ int main(int argc, char** argv)
                                    "report_root does not match the body", "ticket differs from its folder"})
             require(skipped.contains(reason), std::string("missing skip reason: ") + reason);
 
+        // The real reader can advance past a full page of malformed files.
+        // No assumption about filesystem order, and no duplicate or lost entry.
+        QTemporaryDir paged;
+        require(paged.isValid(), "no temporary page folder");
+        const auto many = QDir(paged.path()).filePath("tickets");
+        writeJson(many + "/" + expected.ticket + "/network-report.json", sealed);
+        const auto capacity = int(own_reports_detail::MaxPageFiles);
+        for (int i = 0; i < capacity; ++i) {
+            const auto folder = hashOf(("malformed-" + std::to_string(i)).c_str());
+            writeJson(many + "/" + folder + "/network-report.json", QJsonObject{});
+        }
+        auto first = readOwnReports(paged.path(), expected.genesis);
+        require(first.next && first.page == 1 && first.reports.size() + first.skipped.size() == capacity,
+                "the first local page was not bounded");
+        OwnReportPolicy policy;
+        policy.resume = first.next;
+        require(readOwnReports(paged.path(), hashOf("other chain"), policy).cancelled,
+                "a cursor crossed a chain boundary");
+        auto last = readOwnReports(paged.path(), expected.genesis, policy);
+        require(!last.next && last.page == 2 && last.reports.size() + last.skipped.size() == 1,
+                "the second local page was lost");
+        require(first.reports.size() + last.reports.size() == 1 &&
+                    first.skipped.size() + last.skipped.size() == capacity, "pagination changed the sealed corpus");
+        require(readOwnReports(paged.path(), expected.genesis, policy).cancelled, "a cursor was consumed twice");
+
         // The single switch hides everything.
         scan = readOwnReports(state.path(), expected.genesis, OwnReportPolicy{.showUnpublished = false});
         require(scan.hidden && scan.reports.isEmpty(), "the policy switch did not hide own reports");

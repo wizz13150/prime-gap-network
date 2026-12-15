@@ -32,6 +32,9 @@
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QHash>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPushButton>
 #include <QPointer>
 #include <QSet>
 #include <QtConcurrent/QtConcurrentRun>
@@ -101,7 +104,8 @@ protected:
     void refreshExtremes(bool force) {
         if (!ready_ || (!force && extremesAsked_.isValid() && !extremesAsked_.hasExpired(60000))) return;
         extremesAsked_.start();
-        readOwnExtremes();
+        // An automatic refresh of another chart must not reset a local page.
+        if (force || !ownPaged_) readOwnExtremes();
         readChainExtremes();
     }
 
@@ -319,11 +323,18 @@ protected:
     // tickets and Your gaps at a glance (study of 9 Dec 2026, step 9), and Spacing of large gaps (step 11); from the
     // reports' 100 counts, Rhythms along a ticket (step 10); the Map of tickets and the Persistence diagram (step 12).
     void analyseExtremes(const QString& source, science::ExtremeInput input) {
+        // Keep only one local page in flight until all three groups of
+        // charts have been replaced. Published-chain jobs are independent.
+        const auto finished = [this, local = source == QStringLiteral("own")] {
+            if (local && --ownJobs_ == 0) ownPager_->setEnabled(true);
+        };
+        if (source == QStringLiteral("own")) ownJobs_ = 3;
         // The shapes take a few seconds (a map, and a diagram per world): their own job too.
         auto* shapes = new QFutureWatcher<QJsonObject>(this);
-        connect(shapes, &QFutureWatcherBase::finished, this, [this, shapes] {
+        connect(shapes, &QFutureWatcherBase::finished, this, [this, shapes, finished] {
             present(shapes->result());
             shapes->deleteLater();
+            finished();
         });
         shapes->setFuture(QtConcurrent::run([source, tickets = input.tickets, lnX = input.lnX, width = input.width, counts = input.counts,
                                              error = input.error] {
@@ -337,9 +348,10 @@ protected:
         }));
         // The rhythms take a few seconds (a thousand shuffled worlds): their own job, so the others do not wait.
         auto* rhythms = new QFutureWatcher<QJsonObject>(this);
-        connect(rhythms, &QFutureWatcherBase::finished, this, [this, rhythms] {
+        connect(rhythms, &QFutureWatcherBase::finished, this, [this, rhythms, finished] {
             present(rhythms->result());
             rhythms->deleteLater();
+            finished();
         });
         rhythms->setFuture(QtConcurrent::run([source, positional = std::move(input.positional), wheel = std::move(input.positionalWheel),
                                               counts = input.counts, error = input.error] {
@@ -352,9 +364,10 @@ protected:
         }));
         using Packets = std::array<QJsonObject, 6>;
         auto* watcher = new QFutureWatcher<Packets>(this);
-        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, finished] {
             for (const auto& packet : watcher->result()) present(packet);
             watcher->deleteLater();
+            finished();
         });
         watcher->setFuture(QtConcurrent::run([source, input = std::move(input)] {
             return Packets{science::extremesFor(source, input), science::lengthsFor(source, input), science::residuesFor(source, input),
@@ -362,20 +375,56 @@ protected:
         }));
     }
 
-    void readOwnExtremes() {
+    void addOwnPager(QVBoxLayout* layout) {
+        ownPager_ = new QWidget(this);
+        auto* row = new QHBoxLayout(ownPager_);
+        ownStatus_ = new QLabel(ownPager_);
+        ownStatus_->setWordWrap(true);
+        row->addWidget(ownStatus_, 1);
+        auto* first = new QPushButton(tr("First page"), ownPager_);
+        ownNext_ = new QPushButton(tr("Next page"), ownPager_);
+        row->addWidget(first);
+        row->addWidget(ownNext_);
+        connect(first, &QPushButton::clicked, this, [this] { readOwnExtremes(); });
+        connect(ownNext_, &QPushButton::clicked, this, [this] { readOwnExtremes(true); });
+        ownPager_->hide();
+        layout->addWidget(ownPager_);
+    }
+
+    void readOwnExtremes(bool resume = false) {
         if (sources_.minerState.isEmpty() || sources_.genesis.isEmpty()) {
             presentExtremes("own", "unavailable", "This computer has no miner folder for the current chain.");
             return;
         }
-        if (ownRead_ && ownRead_->running()) return;
+        if (ownJobs_ || (ownRead_ && ownRead_->running()) || (resume && !ownCursor_)) return;
+        science::OwnReportPolicy policy;
+        if (resume) policy.resume = std::move(ownCursor_);
+        else ownCursor_.reset();
+        ownPager_->setEnabled(false);
+        ownStatus_->setText(tr("Reading local reports…"));
         presentExtremes("own", "loading");
         const QPointer<LensHost> owner(this);
         // No lookup: the report bodies are read here and never leave this machine.
-        ownRead_ = science::OwnReportRead::start(sources_.minerState, sources_.genesis, {}, {}, {},
+        ownRead_ = science::OwnReportRead::start(sources_.minerState, sources_.genesis, policy, {}, {},
             [owner](science::OwnReportScan scan, QString error) {
                 if (!owner) return;
-                if (!error.isEmpty()) owner->presentExtremes("own", "unavailable", error);
-                else owner->analyseExtremes("own", science::ownExtremeInput(scan));
+                owner->ownCursor_ = std::move(scan.next);
+                owner->ownPaged_ = scan.page > 1 || bool(owner->ownCursor_);
+                owner->ownPager_->setVisible(owner->ownPaged_ || !error.isEmpty());
+                owner->ownNext_->setEnabled(bool(owner->ownCursor_));
+                if (!error.isEmpty()) {
+                    owner->ownStatus_->setText(tr("Local scan interrupted. Start again from the first page."));
+                    owner->ownPager_->setEnabled(true);
+                    owner->presentExtremes("own", "unavailable", error);
+                    return;
+                }
+                owner->ownStatus_->setText(tr("Your reports · page %1 · %2 read · %3 skipped. "
+                                               "Local charts cover this page only.")
+                    .arg(scan.page).arg(scan.reports.size()).arg(scan.skipped.size()));
+                auto input = science::ownExtremeInput(scan);
+                if (owner->ownPaged_ && scan.reports.isEmpty())
+                    input.error = tr("This page has no readable local reports.");
+                owner->analyseExtremes("own", std::move(input));
             });
     }
 
@@ -570,6 +619,12 @@ private:
     std::shared_ptr<wallet::RevealedCorpusBuild> corpus_;
     std::shared_ptr<science::PublishedGapIndex> gapIndex_;  // cached blocks: later reads start at the last one
     std::shared_ptr<science::OwnReportRead> ownRead_;
+    std::shared_ptr<science::OwnReportCursor> ownCursor_;
+    QWidget* ownPager_{};
+    QLabel* ownStatus_{};
+    QPushButton* ownNext_{};
+    int ownJobs_{};
+    bool ownPaged_{};
     QElapsedTimer extremesAsked_;
     bool ready_{}, busy_{}, readingDisclosures_{}, chainWaiting_{};
 };
@@ -590,6 +645,7 @@ public:
         : LensHost(std::move(sources), parent), assets_(std::move(assets)) {
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
+        addOwnPager(layout);
         surface_ = new audit3d::Surface(this);
         surface_->onReady = [this] { pageReady(); };
         surface_->onLensRefresh = [this] { refresh(); };
@@ -681,6 +737,7 @@ public:
     explicit LinuxNumberLensView(NumberLensSources sources, QWidget* parent) : LensHost(std::move(sources), parent) {
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
+        addOwnPager(layout);
         view_ = new QWebEngineView(this);
         auto* profile = new QWebEngineProfile(this);
         profile->setUrlRequestInterceptor(new LensRequests(profile));
