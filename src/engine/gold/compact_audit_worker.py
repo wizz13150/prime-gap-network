@@ -31,6 +31,7 @@ from open_gold_audits import OpenGoldAuditOpening, place_from_wire
 from gold_chain_rules import rules_for
 from pgn_session import atomic_bytes
 from report_commitment import canonical_bytes, hash_text
+from self_reservations import SelfReservation
 from ticket_intent import _script
 
 
@@ -400,12 +401,35 @@ class CompactAuditHandoff:
                     if observation.get("unbound_ticket") == dict(owner=report.owner,
                             report_root=report.identity[::-1].hex(), details_root=report.scientific_root):
                         continue
+                    # H440: the gateway may have archived this reservation while its miner
+                    # still holds the report. E governs only a fresh staging attempt, never
+                    # the inclusion/receipt checks above or an audit after a reorganisation.
+                    rules = rules_for(report.chain)
+                    reserved = rules.self_reservation and rules.report_audits_from and report.assigned_ticket is not None
+                    if reserved:
+                        try:
+                            lease = SelfReservation.from_lease(report.chain, report.request, report.range_number,
+                                                               report.owner, report.assigned_ticket)
+                        except ValueError as error:
+                            self._attention("Retained reservation needs attention", error)
+                            continue
+                        if lease.deadline <= time():
+                            continue
                     signature = self.cycle.sign(report.challenge(head))
                     try:
                         self.client.stage_compact_report(state["anchor"],head,report,signature)
                     except WorkPlanInactive:
                         # Keep the report for a possible reorg, while this plan
                         # is ineligible at the exact requested head.
+                        continue
+                    except WorkConnectionError as error:
+                        # E can pass in flight. A refusal to re-stage this retained
+                        # report must not veto an unrelated winner. Retry next scan.
+                        response = error.observation or {}
+                        if (not reserved or response.get("route") != "/v1/planned-report"
+                                or response.get("http_status") not in (400, 503)):
+                            raise
+                        self._attention("Retained report not re-staged. Will recheck inclusion.", error)
                         continue
                     state["staged_parent"] = head
                     atomic_bytes(path,canonical_bytes(state)+b"\n")
