@@ -1573,7 +1573,7 @@ class LightTicketCycle:
             raise WorkHeadChanged("The worker needs to re-sign against the new Gold parent")
         return accepted
 
-    def _expired_winner(self, intent):
+    def _retire_refused_batch(self, intent):
         """Use the signed generation in the original claim, never a later lease or the file date."""
         if not (intent.get("claim") and rules_for(self.client.genesis).report_audits_from
                 and self.verify is not None):
@@ -1583,10 +1583,21 @@ class LightTicketCycle:
             report, signature, _, _ = read_claim(self.client.genesis, canonical_hex(intent["claim"]))
             lease = SelfReservation.from_lease(report.chain, report.request, report.range_number,
                                                report.owner, report.assigned_ticket)
-            return (report.request == intent["request_id"] and report.owner == self.script
-                    and lease.deadline <= time()
-                    and self.verify(self.script, lease.challenge(), lease.signature)
-                    and self.verify(self.script, report.challenge(intent["parent"]), signature))
+            if (report.request != intent["request_id"] or report.owner != self.script
+                    or not self.verify(self.script, lease.challenge(), lease.signature)
+                    or not self.verify(self.script, report.challenge(intent["parent"]), signature)):
+                return False
+            if lease.deadline <= time():
+                return True
+            if not rules_for(report.chain).autonomous_audits_active(intent["height"]):
+                return False
+            # At autonomous heights an expired deposit cannot be submitted.
+            # Only a verified new path for the same winner and parent can
+            # release the journal for a fresh signature before its own E.
+            batch = self.client.planned_gold_batch(intent["parent"], report)
+            return (batch["head_hash"] == intent["parent"] and batch["request_id"] == report.request
+                    and batch["commitment"] != intent["commitment"]
+                    and report.batch_root(batch["position"], batch["path"], owned=True) == batch["commitment"])
         except (ValueError, KeyError, TypeError):
             return False
 
@@ -1624,10 +1635,10 @@ class LightTicketCycle:
         except WorkConnectionError as error:
             # First retry the exact submission: even after E a lost reply can
             # still yield the original receipt. Only an explicit refusal of
-            # this expired generation releases the single publication slot.
+            # an expired generation or a replaced autonomous batch releases the slot.
             observed = error.observation or {}
             if (observed.get("route") == "/v1/planned-gold-submit"
-                    and observed.get("http_status") == 400 and self._expired_winner(intent)):
+                    and observed.get("http_status") == 400 and self._retire_refused_batch(intent)):
                 archive = pending.parent / "gold-declined" / (sha256(raw).hexdigest() + ".json")
                 archive.parent.mkdir(parents=True, exist_ok=True)
                 pending.replace(archive)

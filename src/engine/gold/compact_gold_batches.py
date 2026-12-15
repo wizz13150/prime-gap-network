@@ -164,6 +164,22 @@ class CompactGoldBatches:
             with closing(sqlite3.connect(self.database)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 batch = self._find(db, key)
+                if batch is not None and rules_for(g.genesis).autonomous_audits_active(head["head_height"] + 1):
+                    # An autonomous template must carry a live deposit for every member.
+                    # Discard only the unplaced composition, never the reports, their
+                    # placement evidence or a batch already accepted by Core.
+                    scope = g.genesis, parent, batch[0]
+                    now = int(getattr(g.ticket_assignments, "clock", time)())
+                    expired = db.execute("""SELECT 1 FROM compact_gold_batch_members m
+                        JOIN compact_gold_batches b USING(genesis,parent,winner)
+                        JOIN compact_gold_assignments a USING(genesis,request_id)
+                        JOIN compact_gold_deposits d USING(genesis,request_id,proof)
+                        WHERE m.genesis=? AND m.parent=? AND m.winner=? AND b.block IS NULL
+                        AND d.deadline<=? LIMIT 1""", (*scope, now)).fetchone()
+                    if expired:
+                        db.execute("DELETE FROM compact_gold_batch_members WHERE genesis=? AND parent=? AND winner=?", scope)
+                        db.execute("DELETE FROM compact_gold_batches WHERE genesis=? AND parent=? AND winner=?", scope)
+                        batch = None
                 if batch is None:
                     batch_owner = winner
                     root = self._create(db, key, head["head_height"] + 1)
