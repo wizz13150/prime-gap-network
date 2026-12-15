@@ -160,7 +160,21 @@ class ProductionCycle(unittest.TestCase):
         challenger = SimpleNamespace(script=actors.OUTSIDER, sign=exp.sign)
         f.g.open_audits = self.service = OpenAuditService(f.g, challenger=challenger, handoff=True)
         self.proof = CountProof()
-        self.enterContext(patch.object(audit.EarlyGoldCountProof, "create", side_effect=lambda *a, **k: self.proof))
+        proofs = {}
+
+        def count_proof(helper, counts, *, retained=None):
+            # Like the native helper, reopen the saved commitment, even after
+            # the next generation has selected a different blinding factor.
+            self.assertEqual(tuple(map(int, counts)), tuple(COUNTS))
+            if retained is None:
+                proofs[self.proof.count_root] = self.proof
+                return self.proof
+            self.assertIn(retained["count_root"], proofs)
+            saved = proofs[retained["count_root"]]
+            self.assertEqual(retained, saved.pending_state())
+            return saved
+
+        self.enterContext(patch.object(audit.EarlyGoldCountProof, "create", side_effect=count_proof))
         self.enterContext(patch("light_ticket_cycle.time", side_effect=lambda: f.now))
         p.client.status.side_effect = core.head
         p.client.stage_compact_report.side_effect = self.stage
@@ -464,7 +478,8 @@ class ProductionCycle(unittest.TestCase):
         draw = self.core.call("getpgngoldauditdraw", [old.range, exp.FORK])
         self.assertEqual(draw["report_id"], report.identity[::-1].hex())
         self.assertEqual(draw["beacon"], exp.FORK)
-        worker = audit.CompactAuditHandoff(self.p.miner, None, self.verify, self.fail)
+        notes = []
+        worker = audit.CompactAuditHandoff(self.p.miner, None, self.verify, notes.append)
         observed = []
 
         def exchange(head, action, payload):
@@ -477,6 +492,8 @@ class ProductionCycle(unittest.TestCase):
             worker.open_audit_round(exp.FORK)
         self.assertTrue(old.lease_wire() in observed, "Archived generation missing from both audit rounds")
         self.assertIn(old.request, self.service.openings)
+        self.assertEqual(self.service.openings[old.request][0].report, report)
+        self.assertEqual(notes, ["Gold audit opened at its beacon"])
 
     def test_archive_reopens_after_settlement_reorg_without_rosettes_control(self):
         self.check_archive(rosettes=False)
