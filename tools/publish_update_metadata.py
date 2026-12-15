@@ -111,16 +111,17 @@ def release_role_versions(version,live=None):
     return dict(targets=version,snapshot=max(version,live['snapshot']+1),timestamp=max(version,live['timestamp']+1))
 
 
-def publish(directory,bundle,build_receipt,output,version,now=None,*,previous_targets=None,live_metadata=None):
+def publish(directory,bundle,build_receipt,output,version,now=None,*,previous_targets=None,live_metadata=None,ui_release=None):
+    """For a UI payload, pass check_ui_provenance.UiRelease from the release plan."""
     # Serialize reservations, including failed signing attempts. A later build
     # must not reuse the same signed metadata version for different contents.
     with stage.owned_lock(stage._plain_chain(directory)):
         return _publish(directory,bundle,build_receipt,output,version,now,previous_targets=previous_targets,
-                        live_metadata=live_metadata)
+                        live_metadata=live_metadata,ui_release=ui_release)
 
 
 def publish_in_memory(directory,archive,build_receipt,output,version,now=None,*,
-                      previous_targets=None,live_targets_version=None,live_metadata=None):
+                      previous_targets=None,live_targets_version=None,live_metadata=None,ui_release=None):
     """Verify bounded archive bytes and prepare metadata without a disk copy.
 
     The caller must upload the exact archive as a separate immutable target
@@ -131,7 +132,7 @@ def publish_in_memory(directory,archive,build_receipt,output,version,now=None,*,
     with stage.owned_lock(stage._plain_chain(directory)):
         return _publish(directory,None,build_receipt,output,version,now,memory=archive,
                         previous_targets=previous_targets,live_targets_version=live_targets_version,
-                        live_metadata=live_metadata)
+                        live_metadata=live_metadata,ui_release=ui_release)
 
 
 class _MemoryArchive:
@@ -166,26 +167,33 @@ def retained_platform_targets(root,raw,previous_version,platform):
 
 
 def _publish(directory,bundle,build_receipt,output,version,now=None,*,
-             memory=None,previous_targets=None,live_targets_version=None,live_metadata=None):
+             memory=None,previous_targets=None,live_targets_version=None,live_metadata=None,ui_release=None):
     directory=stage._plain_chain(directory);bundle=stage._plain_chain(bundle)if memory is None else _MemoryArchive(memory);output=stage._plain_chain(output)
     stage.require(not output.exists()and output.parent.is_dir(),'New publication output required')
     stage.require(not output.is_relative_to(directory)and not directory.is_relative_to(output),'Public output overlaps private key store')
     stage.require(type(version)is int and 1<=version<=2**31-1,'Bounded positive metadata version required')
+    # Check the final publisher input before asking for a signer or reserving
+    # a sequence. A self-consistent inventory alone cannot date a UI build.
+    from check_ui_provenance import check_ui
+    manifest=build_receipt['manifest']
+    stage.require(bundle.stat().st_size==build_receipt['bytes'],'Publication bundle size differs')
+    with bundle.open('rb')as stream:
+        actual=hashlib.file_digest(stream,'sha256').hexdigest()
+        stage.require(actual==build_receipt['archive_sha256'],'Publication bundle fingerprint differs')
+        stage._zip_preflight(stream)
+        with zipfile.ZipFile(stream)as archive:
+            index=stage._zip_index(archive)
+            embedded=stage._json(archive.read(index['component-bundle.json']))
+            stage.require(all(embedded[k]==manifest[k]for k in ('network','genesis_hash')),'Receipt chain differs from bundle')
+            stage.require(embedded==manifest,'Publication receipt describes another archive')
+            check_ui(archive,manifest,ui_release)
     _,store=_signer(directory,'root');root=stage._read_plain(directory/'root.json',262144)
     stage.require(stage.sha(root)==store['root_sha256'],'Publisher root differs')
+    stage.require(manifest['network']==store['network']and manifest['genesis_hash']==store['genesis_hash'],'Publisher chain differs from bundle')
     # live_metadata: the channel's current metadata directory (after pulling
     # main). Freshness renewals may have raised timestamp/snapshot above the
     # release sequence; verified before any reservation is written.
     roles=release_role_versions(version,None if live_metadata is None else live_role_versions(root,live_metadata))
-    manifest=build_receipt['manifest']
-    stage.require(manifest['network']==store['network']and manifest['genesis_hash']==store['genesis_hash'],'Publisher chain differs from bundle')
-    stage.require(bundle.stat().st_size==build_receipt['bytes'],'Publication bundle size differs')
-    with bundle.open('rb')as stream:actual=hashlib.file_digest(stream,'sha256').hexdigest()
-    stage.require(actual==build_receipt['archive_sha256'],'Publication bundle fingerprint differs')
-    with bundle.open('rb')as stream:stage._zip_preflight(stream)
-    with bundle.open('rb')as archive_stream,zipfile.ZipFile(archive_stream)as archive:
-        entry=archive.getinfo('component-bundle.json');stage.require(entry.file_size<=stage.MAX_MANIFEST,'Bundle manifest exceeds bound')
-        stage.require(stage._json(archive.read(entry))==manifest,'Publication receipt describes another archive')
     platform=manifest['platform'];stage.require(platform in ('windows-x86_64','linux-x86_64'),'Unsupported publication platform')
     catalogue='components-linux-x86_64.json'if platform=='linux-x86_64'else'components.json'
     counter=directory/'publication-state.json';prior=None;retained={}
