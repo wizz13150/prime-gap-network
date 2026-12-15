@@ -191,7 +191,7 @@ def _digest(data):
     return sha256(data).digest()
 
 
-OWN_PENDING_FRESH = 120  # seconds: the light miner asks miner_work every few seconds
+OWN_PENDING_FRESH = 120  # seconds a local observation can supply a count
 
 
 class OpenAuditService:
@@ -244,6 +244,7 @@ class OpenAuditService:
         # the next page (even after a new block) cannot clear an unseen subject or refresh its age.
         self._own_seen = None
         self._own_pending = {}
+        self._own_incomplete = False
         # Own Golds opened here, kept in memory until settled: when a reorganisation moves the beacon, the audit is
         # opened again at the new one (banc 20, 10 Dec 2026: a miner kept carrying a receipt of the lost branch).
         self.opened_own = {}     # request -> (GoldReport, EarlyGoldCountProof)
@@ -866,14 +867,22 @@ class OpenAuditService:
             return
 
     def own_openings_pending(self, fresh=OWN_PENDING_FRESH):
-        """How many reports of this node's own miner, in a block, still wait for their opening: None when its miner
-        has not asked lately (no answer to give). Horizon waits for 0 before it closes."""
+        """Only a confirmed zero authorizes an immediate close. A long round can leave
+        an older, unresolved subject on a later page. Such a subject makes a zero
+        unknown, without renewing a positive count or Horizon's wait for the miner."""
         with self._lock:
             now = time.monotonic()
             if self._own_seen is None or now - self._own_seen > fresh:
                 return None
-            return sum(now - seen <= fresh and subject not in self.openings
-                       for subject, seen in self._own_pending.items())
+            count, stale = 0, self._own_incomplete
+            for subject, seen in self._own_pending.items():
+                if subject in self.openings:
+                    continue
+                if now - seen <= fresh:
+                    count += 1
+                else:
+                    stale = True
+            return None if stale and not count else count
 
     def own_members_for_display(self, head_hash):
         with self._lock:
@@ -923,7 +932,7 @@ class OpenAuditService:
         if type(reports) is not list or len(reports) > MAX_MINER_REPORTS:
             raise InvalidScope("Expected at most %d retained reports" % MAX_MINER_REPORTS)
         answer, to_open, settled = [], [], []
-        pending, audited = set(), set()
+        pending, resolved = set(), set()
         height = self._height()
         try:
             # The worker may consume just the FIRST job. Keep unanswered jobs eligible,
@@ -995,7 +1004,7 @@ class OpenAuditService:
                             or draw.get("owner") != report.owner or draw.get("report_id") != report_id):
                         continue
                 if draw.get("audited") is True:
-                    audited.add(subject)
+                    resolved.add(subject)
                     if self._gone(subject, height):
                         settled.append(report.request)
                     continue
@@ -1003,6 +1012,7 @@ class OpenAuditService:
                     self._show_own_member(report, found, member, draw)
                 self._back(subject)
                 if draw.get("autonomous") is True:
+                    resolved.add(subject)
                     continue  # Keep settlement tracking but never ask the owner to open it.
                 if subject not in self.openings:
                     pending.add(subject)
@@ -1032,10 +1042,20 @@ class OpenAuditService:
             with self._lock:
                 now = time.monotonic()
                 self._own_seen = now
+                # The worker sends [] only for an empty inventory. Any nonempty
+                # page may be followed by the report that went stale between rounds.
+                if not reports:
+                    self._own_incomplete = False
                 self._own_pending = {subject: seen for subject, seen in self._own_pending.items()
-                                     if now - seen <= OWN_PENDING_FRESH
-                                     and subject not in audited and subject not in self.openings}
+                                     if (reports or now - seen <= OWN_PENDING_FRESH)
+                                     and subject not in resolved and subject not in self.openings
+                                     and subject not in pending}
                 self._own_pending.update(dict.fromkeys(pending, now))
+                # Bound retained draw identities even if a series of forks leaves
+                # unreachable subjects. Dropping evidence cannot authorize a close.
+                while len(self._own_pending) > MAX_DRAWS_PER_HEAD:
+                    self._own_pending.pop(next(iter(self._own_pending)))
+                    self._own_incomplete = True
         return dict(challenger=self.challenger.script if self.challenger is not None else None,
                     answer=answer, open=to_open, settled=settled)
 
