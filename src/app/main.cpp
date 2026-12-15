@@ -2502,7 +2502,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    canvas->setProperty("pgn_source_only_control",true);
    const auto resumeWindow=std::make_shared<QElapsedTimer>();resumeWindow->start();
    // Alex, 14 Dec 2026: ON on any GPU card mines on that card (named by its UUID, kept in mining-gpu.txt); one GPU at a time.
-   const auto switchTo=std::make_shared<QString>();
+   const auto switchTo=std::make_shared<QString>(),switchFrom=std::make_shared<QString>();
    if(!pendingUpdateResume->isEmpty())QTimer::singleShot(120000,&window,[pendingUpdateResume,status,&window,resumeAfterInterruption]{
     bool expired=false;
     for(qsizetype i=pendingUpdateResume->size();i-->0;){
@@ -2556,7 +2556,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto scanInProgress=std::make_shared<bool>(false);
    auto* hardwareTimer=new QTimer(lightWorker);
    hardwareTimer->setInterval(5000);
-   const auto readHardware=[localHost,usesPairedGpu=paired.has_value(),scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo]{
+   const auto readHardware=[localHost,usesPairedGpu=paired.has_value(),scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo,switchFrom]{
     if(*scanInProgress)return;
     const auto paired=usesPairedGpu?pgn::app::horizonC3Executor(state,installedGenesis):std::nullopt;
     if(usesPairedGpu&&!paired){
@@ -2571,7 +2571,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     }
     *scanInProgress=true;
     pgn::engine::localRuntimeQuery(lightWorker,hardware.program,hardware.arguments,{},
-     [paired,remotelyConfigured,scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo](QJsonObject value,QString error){
+     [paired,remotelyConfigured,scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo,switchFrom](QJsonObject value,QString error){
       *scanInProgress=false;
       auto sample=pgn::engine::localHardwareSnapshot(value);
       if(!sample){
@@ -2603,8 +2603,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        const auto reported=value.value("devices").toArray();
        // Alex, 14 Dec 2026: a GPU is chosen by its UUID, never by its index (indexes change at each reboot).
        // <state>/mining-gpu.txt may name one UUID; otherwise the compatible GPU with the most memory mines.
+       // The GPU that was mining before an update or an interruption resumes first (Astra M1, 15 Dec 2026: on a
+       // computer with two compatible GPUs the biggest one replaced it and its saved resume expired, mining off).
        QString preferred;
-       {QFile choice(QDir(state).filePath("mining-gpu.txt"));
+       for(const auto& saved:*pendingUpdateResume){
+        const auto choice=saved.toObject();
+        if(choice.value("kind")=="gpu"&&!choice.value("device").toString().isEmpty()){preferred=choice.value("device").toString();break;}
+       }
+       if(preferred.isEmpty()){QFile choice(QDir(state).filePath("mining-gpu.txt"));
         if(choice.open(QIODevice::ReadOnly))preferred=QString::fromLatin1(choice.read(128)).trimmed();}
        QJsonObject chosen;double chosenMemory=-1;
        for(const auto& row:reported){
@@ -2635,6 +2641,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        *device=*match;
        canvas->setProperty("pgn_managed_source_device",device->deviceId);
        pgn::ui::registerMiningSourceDevice(canvas,device->deviceId);
+       // Every local GPU this engine can drive gets a working On/Off button, not only the attached one (Astra M1).
+       if(!paired)for(const auto& row:value.value("devices").toArray()){
+        const auto adapter=row.toObject();const auto architecture=adapter.value("implementation_architecture").toInt();
+        if(architecture==86||architecture==120)pgn::ui::registerMiningSourceDevice(canvas,adapter.value("id").toString());
+       }
        pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"ready",{});
        if(attached&&lightMining->changed)lightMining->changed();
        const auto saved=std::any_of(pendingUpdateResume->cbegin(),pendingUpdateResume->cend(),[device](const auto& value){
@@ -2642,17 +2653,17 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
         return choice.value("kind")=="gpu"&&choice.value("device").toString().compare(device->deviceId,Qt::CaseInsensitive)==0;
        });
        if(!switchTo->isEmpty()&&!lightWorker->running()&&!lightWorker->reconnecting()){
-        // Mining never stays off after an ON: on the chosen GPU when this engine can mine on it, otherwise again on
-        // the GPU that was mining (a GPU this engine cannot drive is never attached, e.g. Volta before its image).
-        const bool moved=switchTo->compare(device->deviceId,Qt::CaseInsensitive)==0;
-        if(!moved){
-         QFile choice(QDir(state).filePath("mining-gpu.txt"));
-         if(choice.open(QIODevice::ReadOnly)&&QString::fromLatin1(choice.read(128)).trimmed().compare(*switchTo,Qt::CaseInsensitive)==0){
-          choice.close();choice.remove();
-         }
-         pgn::diagnostics::recordEvent("mining_gpu_switch_refused",{{"to",*switchTo},{"mining",device->deviceId}});
+        // Mining never stays off after an ON: on the chosen GPU when this engine can mine on it, otherwise back on
+        // the GPU that was mining (Astra M1, 15 Dec 2026). The request is kept until mining really starts.
+        if(switchTo->compare(device->deviceId,Qt::CaseInsensitive)==0){
+         if(requestLightMining(true,switchFrom->isEmpty()?"device card switch back":"device card switch")){switchTo->clear();switchFrom->clear();}
+        }else{
+         pgn::diagnostics::recordEvent("mining_gpu_switch_refused",{{"to",*switchTo},{"mining",device->deviceId},{"back_to",*switchFrom}});
+         QSaveFile choice(QDir(state).filePath("mining-gpu.txt"));
+         const auto back=switchFrom->isEmpty()?device->deviceId:*switchFrom;
+         if(choice.open(QIODevice::WriteOnly)&&choice.write(back.toLatin1()+"\n")>=0&&choice.commit()){*switchTo=back;switchFrom->clear();}
+         else if(requestLightMining(true,"device card switch refused")){switchTo->clear();switchFrom->clear();}
         }
-        switchTo->clear();requestLightMining(true,moved?"device card switch":"device card switch refused");
        }
        else if(saved&&resumeWindow->elapsed()<=120000)requestLightMining(true,resumeAfterInterruption?"resume after interruption":"resume after update");
        // The first-start wish: as soon as the GPU is ready and a receiving address exists.
@@ -2678,7 +2689,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    hardwareTimer->start();QTimer::singleShot(0,lightWorker,readHardware);
    // RR: live GPU numbers on screen 01 once per second, display only; the 5 s path above is unchanged.
    if(!paired)new pgn::app::LiveGpuSampler(canvas,[canvas,pgn]{pgn->present(pgn::ui::miningCardStates(canvas));},lightWorker);
-   pgn::ui::bindMiningResourceControls(canvas,[canvas,lightWorker,device,pendingControl,requestLightMining,switchTo,state,
+   pgn::ui::bindMiningResourceControls(canvas,[canvas,lightWorker,device,pendingControl,requestLightMining,switchTo,switchFrom,state,
        localWorkKey,needsLocalWallet=!pairedWallet,major,walletButton,toolsButton,inspectWallet]
        (const QString& deviceId,const QString& id,bool on,int){
     if(on&&deviceId==device->deviceId&&needsLocalWallet&&!QFileInfo(localWorkKey).isFile()){
@@ -2698,6 +2709,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,"Could not save the GPU choice");return;
      }
      pgn::diagnostics::recordEvent("mining_gpu_switch",{{"to",deviceId},{"from",device->deviceId}});
+     if(switchTo->isEmpty())*switchFrom=device->deviceId;
      *switchTo=deviceId;
      if(lightWorker->running())requestLightMining(false,"device card switch");
      pgn::ui::resolveDeviceControl(canvas,deviceId,id,true,"Mining moves to this GPU");return;
