@@ -1,7 +1,7 @@
 """Schedule compact Gold audits on the same owned engine as the next ticket."""
 
 from collections import OrderedDict, deque
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from heapq import nsmallest
@@ -11,6 +11,7 @@ from os import scandir
 from random import uniform
 import re
 from secrets import token_hex
+import sqlite3
 from subprocess import SubprocessError
 from threading import Event, Lock
 from time import monotonic, time
@@ -63,6 +64,9 @@ _ROSETTE_NAME = re.compile(r"[0-9a-f]{64}\.json\.rosettes(?:-[0-9a-f]{16})?")
 OPEN_SETTLED_KEEP_DEPTH = 12
 # The published node's MAX_MINER_REPORTS limits a single signed work request, not the whole round.
 OPEN_REPORTS_PER_REQUEST = 8
+# Two signed slots per draw. As with the open-report cursor, retain a bounded
+# working set. Eviction costs a recalculation, never a skipped response.
+OPEN_ANSWER_SLOTS = 2 * 4096
 # Only local failures spend this budget. A lost connection is not an attempt.
 ROSETTE_ATTEMPTS = 6
 # After this many disagreeing looks in a row, a new block no longer cuts the wait short.
@@ -137,12 +141,17 @@ def answer_open_audit(audit, work, actor, run_jobs, sign, *, observe=None):
     """A drawn auditor's two answers to an issuer-free Gold audit (open_gold_audits): both slots, so the
     receipt needs only one other drawn author. work is read from the auditor's own Core
     (getpgngoldauditdraw), never from the miner."""
+    return _open_slots(audit, work, actor, lambda slot: calculate_audit_slot(
+        audit, work, slot, actor, None, run_jobs, sign, observe=observe))
+
+
+def _open_slots(audit, work, actor, answer):
     # work["solo"] comes from the auditor's own Core draw (a bootstrap draw from the solo height on).
     if actor == audit.report.owner and work.get("solo") is not True:
         raise ValueError("The miner never audits its own Gold")
     answers = []
     for slot in range(2):
-        counts, signature = calculate_audit_slot(audit, work, slot, actor, None, run_jobs, sign, observe=observe)
+        counts, signature = answer(slot)
         answers.append(dict(slot=slot, actor=actor, counts=[int(count) for count in counts], signature=signature))
     return answers
 
@@ -1072,9 +1081,75 @@ class CompactAuditHandoff:
         self.cycle.note_completed_computation()
         return answer
 
+    def _read_open_slot(self, path, draw, audit, actor, slot):
+        try:
+            if not path.is_file():
+                return None
+            with closing(sqlite3.connect(path, timeout=1)) as db:
+                row = db.execute("SELECT payload FROM slots WHERE draw=? AND slot=? AND length(payload)<=16384",
+                                 (draw, slot)).fetchone()
+            if row is None:
+                return None
+            # The signature verifies the answer, not the complete local work
+            # description. Also reject an intact payload stored under a different key.
+            saved_draw, saved_slot, counts, signature = json.loads(row[0])
+            if saved_draw != draw.hex() or type(saved_slot) is not int or saved_slot != slot:
+                return None
+            if (type(counts) is not list or len(counts) != audit.centiles
+                    or any(type(c) is not int or not 0 <= c < 1 << 64 for c in counts)
+                    or type(signature) is not str or len(signature) > 2048
+                    or not re.fullmatch(r"[a-zA-Z0-9+/]+={0,2}", signature)):
+                return None
+            challenge = audit.answer_challenge(slot, actor, tuple(map(str, counts)))
+            if self.verify(actor, challenge, signature) is True:
+                return counts, signature
+        except (ValueError, TypeError, RecursionError, sqlite3.Error, OSError, SubprocessError):
+            pass
+        return None
+
+    def _save_open_slot(self, path, draw, slot, counts, signature):
+        # Commit each slot before running the next one or queueing the send.
+        # No transaction spans a native calculation, signature or Work exchange.
+        try:
+            payload = canonical_bytes([draw.hex(), slot, [int(c) for c in counts], signature])
+            # A drawn auditor may not have computed any ticket locally yet.
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with closing(sqlite3.connect(path, timeout=1)) as db, db:
+                db.execute("CREATE TABLE IF NOT EXISTS slots (draw BLOB, slot INTEGER, payload BLOB,"
+                           " PRIMARY KEY(draw,slot))")
+                written = db.execute("INSERT OR REPLACE INTO slots VALUES (?,?,?)", (draw, slot, payload))
+                db.execute("DELETE FROM slots WHERE rowid<=?", (written.lastrowid - OPEN_ANSWER_SLOTS,))
+        except (OSError, sqlite3.Error) as error:
+            self._attention("Audit calculation could not be saved for reuse", error)
+
     def answer_open_audit(self, audit, work):
-        """Both slots of an issuer-free Gold audit, computed and signed by this miner's own engine."""
-        return answer_open_audit(audit, work, self.cycle.script, self.run_jobs, self.cycle.sign, observe=self.observe)
+        """Only reuse this miner's signed slots on a fresh assignment for the exact same draw."""
+        actor = self.cycle.script
+        root = getattr(getattr(self.cycle, "outbox", None), "root", None)
+        path = root / "open-audit-answers.sqlite3" if root is not None else None
+        # Include the owned report, lease, subject and native task. The tip at
+        # delivery and a replacement opening's nonce do not change the answer.
+        draw = sha256(canonical_bytes([actor, vars(audit.report), audit.seed_block,
+                                       audit.seed_material, audit.partitions, work])).digest()
+        computed = False
+
+        def answer(slot):
+            nonlocal computed
+            if path is not None:
+                saved = self._read_open_slot(path, draw, audit, actor, slot)
+                if saved is not None:
+                    return saved
+            counts, signature = calculate_audit_slot(audit, work, slot, actor, None, self.run_jobs,
+                                                     self.cycle.sign, observe=self.observe)
+            computed = True
+            if path is not None:
+                self._save_open_slot(path, draw, slot, counts, signature)
+            return counts, signature
+
+        answers = _open_slots(audit, work, actor, answer)
+        if computed:
+            self.cycle.note_completed_computation()
+        return answers
 
     # ------------------------------------------------------------------ issuer-free chains (plan 81, phase 7)
     def _open_audit_exchange(self, head, action, body):
@@ -1512,7 +1587,6 @@ class CompactAuditHandoff:
     def _compute_open(self, job, *, submit=None):
         # A non-Gold ticket and a Gold claim can have the same request and different audit subjects.
         answers = self.answer_open_audit(job.opening.audit, dict(job.work, display_audit_subject=job.opening.subject))
-        self.cycle.note_completed_computation()
         body = dict(request=job.opening.subject,
                     answers=[dict(slot=a["slot"], counts=[int(c) for c in a["counts"]], signature=a["signature"])
                              for a in answers])
@@ -1527,8 +1601,8 @@ class CompactAuditHandoff:
                 except WorkServiceUnavailable:
                     reply = self._open_audit_exchange(self.cycle._ready_head(), "answer", body)
             except (OSError, ValueError, SubprocessError, WorkConnectionError):
-                # Open answers have no durable sender queue. Do not promise
-                # a retained answer or an automatic retry to the operator.
+                # The local calculation cache is not a delivery queue. Only a
+                # fresh assignment may ask for these answers again.
                 self.status(label + " audit answer delivery unconfirmed")
                 return False
             if type(reply) is dict and reply.get("request") == body["request"]:
