@@ -1005,6 +1005,8 @@ class LightTicketCycle:
                 commitment = CountCommitment(self.client.genesis, request, counts)
                 state = dict(scope, count_root=commitment.root, salts=commitment.salts)
             state["scientific_root"] = scientific_root
+            if self_issued and rules.report_audits_from:
+                self._retain_generation(ticket, root, body)
             path.parent.mkdir(parents=True,exist_ok=True)
             with self._report_state_lock:
                 latest = read_state(path) if path.is_file() else None
@@ -1743,8 +1745,27 @@ class LightTicketCycle:
     def _planned_report_path(self, ticket):
         return self.outbox.root / "tickets" / ticket / "network-report.json"
 
+    def _retain_generation(self, ticket, root, body):
+        # The lane ticket and network-report.json are reused. The sealed
+        # report belongs to one generation only, including after a reorg.
+        current = self._planned_report_path(ticket)
+        if not current.is_file():
+            return
+        saved = current.with_name(f"network-report-{hash_text(root)}.json")
+        sealed = dict(body=body, report_root=root, scientific_accepted=False)
+        verify_report_reveal(sealed, root)
+        try:
+            atomic_bytes(saved, canonical_bytes(sealed) + b"\n", replace=False)
+        except FileExistsError:
+            self._retained_report(ticket, root)
+
     def _retained_report(self, ticket, root=None):
-        with (self.outbox.root / "tickets" / ticket / "network-report.json").open("rb") as stream:
+        path = self._planned_report_path(ticket)
+        if root is not None:
+            saved = path.with_name(f"network-report-{hash_text(root)}.json")
+            if saved.is_file():
+                path = saved
+        with path.open("rb") as stream:
             raw = stream.read(MAX_REPORT_BYTES + 2)
         if len(raw) > MAX_REPORT_BYTES + 1:
             raise ValueError("Retained report exceeds its size limit")
