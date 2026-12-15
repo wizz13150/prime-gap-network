@@ -2517,8 +2517,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      status->setText(message);window.setProperty("pgn_update_resume_error",message);
     }
    });
-   const auto requestLightMining=[canvas,lightWorker,device,pendingUpdateResume,&window,recordMiningRequested](bool on,const char* by){
+   const auto requestLightMining=[canvas,lightWorker,device,pendingUpdateResume,&window,recordMiningRequested,switchTo,switchFrom,switchStarted,switchRun](bool on,const char* by){
     pgn::diagnostics::recordEvent("mining_request",{{"on",on},{"by",by}});
+    // Astra M1 sexies: an OFF that does not come from a card switch itself ends the switch, so nothing starts again.
+    if(!on&&!QByteArray(by).startsWith("device card switch")&&!switchTo->isEmpty()){
+     auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();
+     intents.insert(*switchTo,QJsonObject{{"wanted",false}});canvas->setProperty("pgn_update_gpu_intents",intents);
+     switchTo->clear();switchFrom->clear();*switchStarted=false;switchRun->invalidate();
+    }
     const auto id=device->deviceId;
     if(on&&(id.isEmpty()||window.property("pgn_closing").toBool()||window.property("pgn_update_shutdown").toBool()||
             !canvas->property("pgn_vanity_gpu_lease").toString().isEmpty()||!lightWorker->start())){
@@ -2740,8 +2746,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      pgn::diagnostics::recordEvent("mining_gpu_switch",{{"to",deviceId},{"from",device->deviceId}});
      // Astra M1 quinquies: the way back exists only to a GPU that was mining or asked to mine, and a miner waiting in
      // its restart countdown is stopped too, so it cannot start again on the previous GPU.
-     const bool wasMining=lightWorker->running()||lightWorker->requested()||lightWorker->restarting();
+     const bool wasMining=!lightWorker->stopping()&&(lightWorker->running()||lightWorker->requested()||lightWorker->restarting());
      if(switchTo->isEmpty())*switchFrom=wasMining?device->deviceId:QString{};
+     else if(switchTo->compare(deviceId,Qt::CaseInsensitive)!=0){
+      auto previous=canvas->property("pgn_update_gpu_intents").toJsonObject();
+      previous.insert(*switchTo,QJsonObject{{"wanted",false}});canvas->setProperty("pgn_update_gpu_intents",previous);
+     }
      *switchTo=deviceId;*switchStarted=false;switchRun->invalidate();
      if(wasMining)requestLightMining(false,"device card switch");
      // An update or a cut during the switch resumes mining on the chosen GPU (Astra M1 ter).
