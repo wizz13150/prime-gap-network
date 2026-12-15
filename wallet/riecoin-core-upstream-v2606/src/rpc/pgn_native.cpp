@@ -1688,6 +1688,39 @@ RPCMethod getpgnticketatlas(){
 }
 #include "native_detached_audit_preview.inc"
 #include "native_ticket_lane_preview.inc"
+
+// Mirror only the time cutoff in PrepareNativeAuditSettlement. Running the full
+// settlement here would rebuild the ledger and group every recipient per RPC page.
+struct RpcAuditWindow { uint64_t golds; int32_t height; };
+
+std::optional<RpcAuditWindow> RpcClosedAuditWindow(const CCoinsView& view, const CBlockIndex& parent,
+                                                   const AuditSettlementBalances& done, uint32_t pay_seconds)
+{
+    const auto period = [&](const CBlockIndex& index) {
+        return (index.GetMedianTimePast() - 345600) / int64_t(pay_seconds); // Monday 00:00 UTC
+    };
+    const auto now = period(parent);
+    int32_t low = done.completed_height, high = parent.nHeight;
+    while (low < high) {
+        const int32_t middle = low + (high - low + 1) / 2;
+        const auto* ancestor = parent.GetAncestor(middle);
+        if (!ancestor) return {};
+        if (period(*ancestor) < now) low = middle;
+        else high = middle - 1;
+    }
+    // End the credit window at the last Gold, even if later blocks closed the week.
+    for (const auto* index = parent.GetAncestor(low); index && index->nHeight > done.completed_height; index = index->pprev) {
+        const auto step = view.GetPgnIssuanceForward(index->GetBlockHash());
+        if (!step || !step->Valid() || !step->before || !step->after.epochs ||
+            step->after.tip != index->GetBlockHash()) return {};
+        const auto golds = step->after.epochs->golds;
+        if (golds == (step->before->epochs ? step->before->epochs->golds : 0)) continue;
+        if (golds < done.completed_golds) return {};
+        return RpcAuditWindow{golds, index->nHeight};
+    }
+    return RpcAuditWindow{done.completed_golds, done.completed_height};
+}
+
 RPCMethod getpgnauditpaymentstate()
 {
     return RPCMethod{"getpgnauditpaymentstate",
@@ -1725,13 +1758,30 @@ RPCMethod getpgnauditpaymentstate()
                 throw JSONRPCError(RPC_MISC_ERROR, "No active Gold parent for certified audit payments");
             const auto& state = *money->audit_settlement;
             const auto& cursor = state.active;
-            const uint64_t cutoff = cursor ? cursor->golds
-                : money->epochs->golds / definition.audit_period * definition.audit_period;
-            const int32_t through = cursor ? cursor->height : tip.nHeight;
+            const auto pay_seconds = GoldChainRulesFor(policy.policy->Chain()).audit_pay_seconds;
+            uint64_t cutoff;
+            int32_t through;
+            if (cursor) {
+                cutoff = cursor->golds;
+                through = cursor->height;
+            } else if (pay_seconds) {
+                const auto closed = RpcClosedAuditWindow(coins, tip, state, pay_seconds);
+                if (!closed)
+                    throw JSONRPCError(RPC_MISC_ERROR, "Weekly audit payment history unavailable");
+                cutoff = closed->golds;
+                through = closed->height;
+            } else {
+                cutoff = money->epochs->golds / definition.audit_period * definition.audit_period;
+                through = tip.nHeight;
+            }
             const auto reserved = QuoteCumulativeAuditAccrual(definition, cutoff);
             if (!reserved)
                 throw JSONRPCError(RPC_MISC_ERROR, "Certified audit accrual unavailable");
-            const CAmount pot = cursor ? cursor->pot : std::max<CAmount>(0, *reserved - state.total_paid);
+            // A closed week with no recipients carries its reserve to the next cutoff.
+            CAmount pot{};
+            if (cursor) pot = cursor->pot;
+            else if (!pay_seconds || cutoff > state.completed_golds)
+                pot = std::max<CAmount>(0, *reserved - state.total_paid);
             if ((!cursor && pot > money->pools->audit) ||
                 (cursor && (!tip.GetAncestor(through) || tip.GetAncestor(through)->GetBlockHash() != cursor->cutoff)))
                 throw JSONRPCError(RPC_MISC_ERROR, "Certified audit cursor is inconsistent with this branch");
