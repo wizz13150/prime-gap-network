@@ -16,7 +16,7 @@ from time import perf_counter, time
 from urllib.parse import urlsplit
 
 from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET
-from gold_audit_proof import MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES
+from gold_audit_proof import GoldReport, MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES, _signature
 from gold_chain_rules import rules_for
 from lease_epoch import PRIVATE_FRESH_GOLD_GENESIS, epoch_lease_reference
 from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, pushed_payload, validate_gold_candidate,
@@ -84,6 +84,10 @@ class WorkConnectionError(RuntimeError):
             host, port, _ = endpoint
             self.observation = {"host": host, "port": port, "route": route, "http_status": http_status}
         return self
+
+
+class WorkOtherReportIncluded(WorkConnectionError):
+    """A different report for this range has a batch path, without confirming our report."""
 
 
 class WorkConfirmedReportMismatch(WorkConnectionError):
@@ -1388,9 +1392,8 @@ class LightWorkClient:
                                           details_root=report.scientific_root, early_anchor=early_anchor)
         if inclusion is None:
             return (result, gateway) if include_gateway else result
-        if (type(inclusion) is not dict or inclusion.get("count_root") != report.count_root
-                or inclusion.get("scientific_root") != report.scientific_root or inclusion.get("owner") != report.owner
-                or inclusion.get("range") != str(report.range_number) or inclusion.get("round") != report.round_index
+        if (type(inclusion) is not dict or inclusion.get("range") != str(report.range_number)
+                or type(inclusion.get("round")) is not int or inclusion["round"] != report.round_index
                 or type(inclusion.get("height")) is not int or not 0 < inclusion["height"] <= result["head_height"]
                 or type(inclusion.get("signature")) is not str):
             raise WorkConnectionError("Gold report inclusion differs from the signed report")
@@ -1411,6 +1414,22 @@ class LightWorkClient:
                 _id(settlement["block"])
         except (KeyError,TypeError,ValueError):
             raise WorkConnectionError("Invalid Gold report inclusion anchors") from None
+        if (inclusion.get("owner") != report.owner or inclusion.get("count_root") != report.count_root
+                or inclusion.get("scientific_root") != report.scientific_root):
+            # A request names the same range across reissues. Distinguish another
+            # owned leaf from a corrupt response, without accepting it as ours.
+            rules = rules_for(report.chain)
+            if (confirmed is not None or not rules.self_reservation or not rules.reports_audited(inclusion["height"])
+                    or lane_request(report.chain, inclusion["anchor"], report.range_number) != report.request):
+                raise WorkConnectionError("Gold report inclusion differs from the signed report")
+            try:
+                _signature(inclusion["signature"])
+                other = GoldReport(report.chain, report.request, report.range_number, report.round_index,
+                                   inclusion["owner"], inclusion["count_root"], inclusion["scientific_root"])
+            except (KeyError, TypeError, ValueError):
+                raise WorkConnectionError("Invalid competing Gold report") from None
+            self._verify_compact_report_path(other, inclusion)
+            raise WorkOtherReportIncluded("Another report for this range is included at this head")
         self._verify_compact_report_path(report,inclusion)
         return (result, gateway) if include_gateway else result
 

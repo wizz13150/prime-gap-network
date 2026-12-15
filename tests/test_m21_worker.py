@@ -1,4 +1,5 @@
 """M21. The request names a range, not a particular retained calculation."""
+from dataclasses import replace
 from hashlib import sha256
 import unittest
 
@@ -61,3 +62,48 @@ class RosetteRetention(RosetteFlow):
         self.assertFalse(self.prepared.exists())
         self.assertEqual(self.block(), self.raw)
         self.assertEqual(self.detail.read_bytes(), before)
+
+
+class OtherInclusion(unittest.TestCase):
+    def setUp(self):
+        self.fx = rebind.RetainedReport()
+        self.addCleanup(self.fx.doCleanups)
+        self.fx.setUp()
+        self.fx.f.now = self.fx.old.deadline
+        self.path, _, self.local = next(self.fx.handoff._active())
+        reader = object.__new__(exp.LightWorkClient)
+        reader.genesis = exp.CHAIN
+        reader._exchange = lambda *a: self.current
+        self.fx.pub.client.observe_compact_report = reader.observe_compact_report
+        self.fx.pub.client.settled_compact_report = reader.settled_compact_report
+
+    def record(self, report, head=exp.FORK):
+        inclusion = dict(count_root=report.count_root, scientific_root=report.scientific_root,
+                         owner=report.owner, range=str(report.range_number), round=report.round_index,
+                         anchor=exp.ANCHOR, parent=exp.PARENT, block=exp.BLOCK, height=441,
+                         signature=exp.sign(report.owner, report.challenge(exp.PARENT)), position=0,
+                         path=[], commitment=report.batch_root(owned=True),
+                         seed=dict(block=head, material="77" * 32))
+        return dict(ready=True, head_hash=head, head_height=442, request_id=report.request,
+                    confirmed_report=None, inclusion=inclusion)
+
+    def test_inclusion_alone_cannot_retire_a_copy_or_hide_a_reorg(self):
+        before = self.path.read_bytes()
+        for other in (replace(self.local, owner=exp.BOB), replace(self.local, count_root="ab" * 32)):
+            self.current = self.record(other)
+            self.assertEqual(list(self.fx.handoff._inspect(exp.FORK, rebind=True)), [])
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertFalse(self.path.with_suffix(".inclusion").exists())
+        self.fx.pub.client.stage_compact_report.assert_not_called()
+        self.current = self.record(self.local, "99" * 32)
+        planned, = self.fx.handoff._inspect(self.current["head_hash"], rebind=True)
+        self.assertEqual(planned[2:], (self.local, self.current["inclusion"]))
+
+    def test_malformed_competing_leaf_is_still_an_error(self):
+        for change in (dict(owner="x"), dict(anchor=exp.PARENT), dict(path=["12" * 32]),
+                       dict(range="1"), dict(height=443), dict(count_root="ab" * 32), dict(signature="")):
+            with self.subTest(change=change):
+                self.current = self.record(replace(self.local, owner=exp.BOB))
+                self.current["inclusion"].update(change)
+                with self.assertRaises(worker.WorkConnectionError):
+                    list(self.fx.handoff._inspect(exp.FORK, rebind=True))

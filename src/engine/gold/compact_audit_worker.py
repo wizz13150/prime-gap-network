@@ -22,7 +22,7 @@ from gold_audit_proof import (CountCommitment, EarlyGoldAudit, GoldAudit, GoldRe
 from horizon_gold_proof import build, canonical_hex
 from light_work_client import (LightWorkClient, WorkAuditAnswerRefused, WorkAuditPoolUnavailable,
                                WorkConfirmedForAnotherMiner, WorkConfirmedOtherReport, WorkConfirmedReportMismatch,
-                               WorkConnectionError,
+                               WorkConnectionError, WorkOtherReportIncluded,
                                WorkAuditOfferRejected, WorkPlanInactive, WorkReceiptRejected,
                                WorkServiceUnavailable)
 from merit_policy import minimum_gap_ratio
@@ -323,6 +323,10 @@ class CompactAuditHandoff:
                         head, report, early_anchor=early_anchor, include_gateway=True)
                 else:
                     observation = self.client.observe_compact_report(head, report, early_anchor=early_anchor)
+            except WorkOtherReportIncluded:
+                # Inclusion of a different generation is not settlement. Preserve
+                # our files and query again, including after a reorganisation.
+                continue
             except WorkServiceUnavailable:
                 raise
             except WorkConnectionError as observation_error:
@@ -397,7 +401,10 @@ class CompactAuditHandoff:
                         if saved["head"] == head:
                             inclusion = saved["inclusion"]
                         elif observation.get("audit_anchor_recovery") is True:
-                            observation = self.client.observe_compact_report(head,report,retained=saved["inclusion"])
+                            try:
+                                observation = self.client.observe_compact_report(head, report, retained=saved["inclusion"])
+                            except WorkOtherReportIncluded:
+                                continue
                             inclusion = observation.get("inclusion")
             settled = observation.get("confirmed_report") is not None or (
                 inclusion is not None and "settlement" in inclusion)
