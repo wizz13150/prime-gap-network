@@ -1233,13 +1233,21 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  };
   pgn::ui::WalletAccountRequest protectedWallet;
   const auto pairedWallet=pairedExecutor?pairedExecutor->wallet(installedGenesis):std::nullopt;
-  const bool hasProtectedWallet=goldOnlyTestnet&&(pairedWallet||QFileInfo(QDir(lightState).filePath(
+  // Keep the native consent route local once a protected wallet has been seen,
+  // even if its key becomes temporarily unavailable before consent is requested.
+  const auto protectedWalletSeen=std::make_shared<bool>(false);
+  const auto hasProtectedWallet=[goldOnlyTestnet,protectedWalletSeen,paired=pairedWallet.has_value(),keyFile=QDir(lightState).filePath(
 #ifdef Q_OS_WIN
       "work-key.dpapi"
 #else
       "work-key.secret-ref"
 #endif
-  )).isFile());
+  )]{
+   const bool present=goldOnlyTestnet&&(paired||QFileInfo(keyFile).isFile());
+   if(present)*protectedWalletSeen=true;
+   return present;
+  };
+  const bool protectedAtStartup=hasProtectedWallet();
   const auto presentWalletIdentity=[toolsButton,installedGenesis,attachAuditIdentity]
       (const QJsonValue& value,const QString& error){
    if(error.isEmpty()&&value.isString()&&toolsButton->property("pgn_public_audit_address").toString().isEmpty())
@@ -1282,7 +1290,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   pgn::ui::presentNetwork(canvas,observation);
   identity->setText(observation?"PRIME GAP NETWORK · VERIFIED WALLET CORE · GPU SOURCE / INDEPENDENT PROOF":
    "PRIME GAP NETWORK · GPU SOURCE / INDEPENDENT PROOF · WALLET SERVICE NOT CONNECTED");
- },testnetMode,protectedWallet,hasProtectedWallet);
+ },testnetMode,protectedWallet,protectedAtStartup);
   else{
    auto* hub=new pgn::ui::NetworkMetricsHub([lightStatus](int span,auto consume){
     if(lightStatus)lightStatus->readNetworkHistory(span,std::move(consume));
@@ -1425,7 +1433,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  auto socialBinding=std::make_shared<QString>();auto socialPreparing=std::make_shared<bool>(false);auto socialEpoch=std::make_shared<quint64>(0);
  auto syncSocial=std::make_shared<std::function<void()>>();const QPointer<pgn::ui::SocialView> socialWeak(social);
  // The protected key mines in every Gold mode, so it also signs the native side of a name link in Full Node.
- const auto pairedNameWallet=hasProtectedWallet?protectedWallet:pgn::ui::WalletAccountRequest{};
+ // A migrated or newly created key may appear after the Social session was bound.
+ // Resolve it when consent is needed. The wallet verifies the exact script and certificate.
+ const auto pairedNameWallet=[protectedWallet,protectedWalletSeen,hasProtectedWallet]{
+  return (*protectedWalletSeen||hasProtectedWallet())?protectedWallet:pgn::ui::WalletAccountRequest{};
+ };
  // A Full Node that does not mine has no mining address: its public name rides on an address of its own wallet
  // (label "Horizon Public Name"), read once per wallet binding (9 Dec 2026: Alex's pseudo never showed on ALEX).
  auto nodeName=std::make_shared<QPair<QString,QString>>();auto nodeNameReading=std::make_shared<bool>(false);
@@ -1475,11 +1487,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      const auto sign=[inspectWallet,current,owner,root,identity,side,script,source,done,pairedNameWallet,activity](const QString& walletScript){
      pgn::ui::signWalletDisplayLink(inspectWallet,walletScript,identity.genesis,side,script,source,[current,owner,root,identity,side,script,source,done,pairedNameWallet,activity](QString signature,QString error){
       if(!current()){done({},"The wallet connection changed; the name confirmation was discarded.");return;}
-      if(error=="PGN_NATIVE_CONSENT_OTHER_WALLET"&&side==pgn::social::NameLinkSide::Native&&pairedNameWallet){
-       pairedNameWallet(activity?"signProfileBinding":"signPublicName",{script,"operator",QString::fromUtf8(source)},[current,done](QJsonValue reply,QString failure){
-        if(!current()){done({},"The wallet connection changed; the name confirmation was discarded.");return;}
-        done(reply.toObject().value("signature").toString(),std::move(failure));
-       });return;
+      if(error=="PGN_NATIVE_CONSENT_OTHER_WALLET"&&side==pgn::social::NameLinkSide::Native){
+       if(const auto wallet=pairedNameWallet()){
+        wallet(activity?"signProfileBinding":"signPublicName",{script,"operator",QString::fromUtf8(source)},[current,done](QJsonValue reply,QString failure){
+         if(!current()){done({},"The wallet connection changed; the name confirmation was discarded.");return;}
+         done(reply.toObject().value("signature").toString(),std::move(failure));
+        });return;
+       }
       }
       if(!activity&&error=="PGN_NATIVE_CONSENT_OTHER_WALLET"&&(side==pgn::social::NameLinkSide::Native||side==pgn::social::NameLinkSide::Transition)){
        pgn::ui::requestRemoteNameConsent(owner.data(),pgn::app::mutableDataRoot(root)+"/testnet/ui-runtime/worker-stream.json",identity,side,script,source,current,done);return;
@@ -1562,25 +1576,17 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // 10 Dec (Robert, Beta 86: "Waiting for the mining address"): asked once at start, the question was lost when the
   // wallet was busy reading its summary, or when the key did not exist yet (first run). Ask again until it is shown.
   if(goldOnlyTestnet&&protectedWallet){
-   const auto keyFile=QDir(lightState).filePath(
-#ifdef Q_OS_WIN
-       "work-key.dpapi"
-#else
-       "work-key.secret-ref"
-#endif
-   );
    auto* identityRetry=new QTimer(&window);identityRetry->setInterval(10000);
-   const bool paired=pairedWallet.has_value();
    auto asked=std::make_shared<int>(0);
-   const auto askIdentity=[toolsButton,protectedWallet,presentWalletIdentity,paired,keyFile,identityRetry,asked]{
+   const auto askIdentity=[toolsButton,protectedWallet,presentWalletIdentity,hasProtectedWallet,identityRetry,asked]{
     if(!toolsButton->property("pgn_public_audit_address").toString().isEmpty()){identityRetry->stop();return;}
-    if(!paired&&!QFileInfo(keyFile).isFile())return;
+    if(!hasProtectedWallet())return;
     // After six questions without an answer, ask once a minute: each question briefly holds the wallet (a payment waits).
     if(++*asked==6)identityRetry->setInterval(60000);
     protectedWallet("miningIdentity",{},presentWalletIdentity);
    };
    QObject::connect(identityRetry,&QTimer::timeout,&window,askIdentity);
-   if(hasProtectedWallet)askIdentity();
+   if(protectedAtStartup)askIdentity();
    identityRetry->start();
   }
  }

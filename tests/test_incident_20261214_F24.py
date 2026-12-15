@@ -10,7 +10,11 @@ class F24(unittest.TestCase):
         self.observed = data["binding_after"]
         self.assertEqual(self.observed[:2], (0, 1))
 
-    @unittest.expectedFailure
-    def test_defaut_ouvert_lier_profil_apres_creation_dans_la_session(self):
+    def test_lier_profil_apres_creation_dans_la_session(self):
         self.assertEqual(self.observed[2:], (1, 0, 1),
                          "F24 · l’identité apparaît mais le signataire reste absent")
+
+    def test_no_binding_without_consent(self):
+        data = readings()
+        self.assertEqual(data["binding_missing"], (0, 0, 0, 0, 0))
+        self.assertEqual(data["binding_refused"], (0, 1, 1, 0, 0))
