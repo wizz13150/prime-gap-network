@@ -567,7 +567,12 @@ class PlannedGoldSettlement:
                 archived = db.execute("""SELECT 1 FROM expired_self_reports
                     WHERE genesis=? AND request_id=?""", (g.genesis, claim.request)).fetchone()
             if (prior or archived) and prior != (claim.assigned_ticket,):
-                service.admission_ranges(service.window(), claim.range_number)
+                window = service.window()
+                if window is None or window[0] != parent or window[1] != payload["anchor"]:
+                    raise HeadChanged("The self-reservation plan moved before staging")
+                if (claim.range_number not in window[2] and
+                        claim.range_number not in service.admission_ranges(window, claim.range_number)):
+                    raise InvalidScope("This reservation expired or its range was included")
         confirmed = self.batches.has_canonical(claim.request, observation)
         g._ready_head(parent, "compact report staging")
         if g.ticket_assignments is not None:

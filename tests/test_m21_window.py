@@ -55,6 +55,22 @@ class OutsideDraw(Memory):
             kind.deliver(wire)
         self.assertFalse(self.store.live())
 
+    def test_settlement_after_expiry_blocks_reissue_even_with_unpinned_archive(self):
+        self.new("lowest_unsearched")
+        old = self.stage(exp.reservation(self.g.window[-1]))
+        self.now = old.deadline
+        self.service.window()
+        self.assertEqual([row[0] for row in self.archive()], [old.lease_wire()])
+        self.assertNotIn(old.range, self.store.spent(None))
+        # A different report was qualified later. The simulated claim RPC
+        # still admits this non-Gold range, while the settled ledger excludes it.
+        self.g.tip = exp.BLOCK
+        self.settled.append(old.range)
+        self.assertNotIn(old.range, self.service.open_ranges(self.service.window(), old.range))
+        with self.assertRaises(exp.InvalidScope):
+            self.stage(exp.reservation(old.range, exp.BOB, self.now))
+        self.assertNotIn(old.range, self.store.spent(None))
+
 
 class LegacyWindow(Memory):
     def test_only_admitted_unsettled_range_released_at_e_on_cached_tip(self):
