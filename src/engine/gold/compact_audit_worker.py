@@ -440,8 +440,12 @@ class CompactAuditHandoff:
                             raise
                         self._attention("Retained report not re-staged. Will recheck inclusion.", error)
                         continue
-                    state["staged_parent"] = head
-                    atomic_bytes(path,canonical_bytes(state)+b"\n")
+                    # The request path can be reused by a new lease while the
+                    # acknowledgement is in flight. Never restore an old snapshot.
+                    with self._files:
+                        if path.is_file() and read_state(path) == state and state["staged_parent"] != head:
+                            state["staged_parent"] = head
+                            atomic_bytes(path, canonical_bytes(state) + b"\n")
                 continue
             if settled:
                 detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
@@ -467,7 +471,7 @@ class CompactAuditHandoff:
                     current = dict(head=head,inclusion=inclusion)
                     if self._retained_inclusion(path,report) != current:
                         with self._files:
-                            if path.is_file():
+                            if path.is_file() and read_state(path) == state:
                                 atomic_bytes(path.with_suffix(".inclusion"),canonical_bytes(current)+b"\n")
                 yield path,state,report,inclusion
 
