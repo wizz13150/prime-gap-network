@@ -76,6 +76,19 @@ class TicketHourOver(WorkServiceUnavailable):
     """The issuer gave this ticket back to the pool: the next request draws a new one."""
 
 
+def prepare_inclusion_report(rules, height, historical, *, curve, lease, scientific_root,
+                             completed_centiles, sign, parent=None):
+    """Offline report boundary shared by Gold and ordinary self-reservations.
+
+    Only the active format consumes the private science stream. The returned
+    report contains no traces, and no continuation owned by the sender.
+    """
+    if not rules.autonomous_audits_active(height):
+        return historical()
+    from autonomous_audits import prepare_report
+    return prepare_report(curve, rules, height, lease, 0, scientific_root, completed_centiles, sign, parent=parent)
+
+
 def signed_ticket_hour(genesis, proof):
     """Only self reservations encode E itself. Historical epoch leases can encode a 24 h lease."""
     if not rules_for(genesis).self_reservation:

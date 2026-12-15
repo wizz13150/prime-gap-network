@@ -254,6 +254,55 @@ def qualify(call, opening, answers, solo=False):
     return encoded
 
 
+def reports_in_block(rules, block, chain, curve, verify, admits, historical):
+    """Recover audit work from a locally validated getblock(..., 2) snapshot.
+
+    Dispatch only on the placing block. A follow-up carries no new reports.
+    An incomplete activated block must never fall back to a miner opening.
+    """
+    height = block["height"]
+    _require(type(height) is int and height >= 0, "Missing report height")
+    if not rules.autonomous_audits_active(height):
+        return historical()
+    from autonomous_audits import read_inclusion
+    from autonomous_deposit import DEPOSIT_TAG
+    from gold_audit_proof import ASSIGNED_CLAIM_TAG
+    from gold_publication import pushed_payload
+    from horizon_gold_proof import push
+
+    batch_tag = b"PGN-GOLD-AUDIT-REPORTS-1"
+    claims, roots, outputs = [], [], []
+    for output in block["tx"][0]["vout"]:
+        script = bytes.fromhex(output["scriptPubKey"]["hex"])
+        if script.startswith(b"\x6a" + push(DEPOSIT_TAG)):
+            _require(output["value"] == 0, "Nonzero deposit")
+            outputs.append((0, script))
+        elif script.startswith(b"\x6a" + push(ASSIGNED_CLAIM_TAG)):
+            claims.append(script.hex())
+        elif script.startswith(b"\x6a" + push(batch_tag)):
+            roots.append(pushed_payload(script, batch_tag).hex())
+    if not claims and not roots and not outputs:
+        return ()
+    _require(len(claims) == len(roots) == 1, "Missing or duplicate Gold or batch")
+    return read_inclusion(curve, rules, height, chain, block["hash"], block["previousblockhash"],
+                          claims[0], roots[0], outputs, verify, admits)
+
+
+def qualify_autonomous(job, curve, answers, verify, preview):
+    """Return only exact bytes independently qualified for the active branch."""
+    wire = job.assemble(curve, answers, verify)
+    encoded = wire.hex()
+    checked = preview("pgnpreviewearlyaudit", [None] * 7 + [encoded])
+    r = job.draw.report
+    _require(type(checked) is dict and checked.get("answers_verified") is True
+             and checked.get("autonomous_opening_verified") is True
+             and checked.get("request_id") == r.request
+             and checked.get("report_id") == r.identity[::-1].hex()
+             and checked.get("challenge_anchor") == job.draw.beacon
+             and checked.get("receipt_hex") == encoded, "Unconfirmed autonomous receipt")
+    return encoded
+
+
 class OpenReceipts:
     """Receipts verified by Core and waiting for a Gold block: any miner carries them."""
 

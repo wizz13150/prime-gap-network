@@ -87,6 +87,7 @@ struct GoldChainRules {
     //    Auditors read the target of the claim block's parent (getpgngoldauditdraw) and the rosettes the target of
     //    their own block (science_at), so a target change never leaves a ticket unaudited.
     int64_t hourly_target_from{0};
+    int32_t autonomous_audits_from{0}; // Claim height. Zero leaves existing networks unchanged.
 
     constexpr bool SelfReservation() const
     {
@@ -127,6 +128,13 @@ constexpr bool HourlyGoldTargetActive(const GoldChainRules& rules, int64_t paren
 constexpr bool ReportAuditsActive(const GoldChainRules& rules, int32_t claim_height)
 {
     return rules.report_audits_from > 0 && claim_height >= rules.report_audits_from;
+}
+
+constexpr bool AutonomousAuditsActive(const GoldChainRules& rules, int32_t claim_height)
+{
+    return rules.SelfReservation() && rules.audits == GoldAuditRule::DrawnRecentWork &&
+           ReportAuditsActive(rules, claim_height) && rules.autonomous_audits_from > 0 &&
+           claim_height >= rules.autonomous_audits_from;
 }
 
 struct GoldChainRuleEntry {

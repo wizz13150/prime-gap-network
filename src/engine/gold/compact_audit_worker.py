@@ -121,6 +121,13 @@ def calculate_audit_slot(audit, work, slot, actor, salts, run_jobs, sign, *, obs
     return counts, sign(audit.answer_challenge(slot,actor,tuple(map(str,counts)),salts))
 
 
+def answer_placed_report(rules, placed, tip_height, draw, curve, actor, slot, compute_centile, sign):
+    """A2 from the local block and draw. No call to the original miner."""
+    from autonomous_audits import AuditJob
+    job = AuditJob.from_draw(rules, placed, tip_height, draw)
+    return job.answer(curve, actor, slot, sign, compute=compute_centile)
+
+
 def answer_open_audit(audit, work, actor, run_jobs, sign, *, observe=None):
     """A drawn auditor's two answers to an issuer-free Gold audit (open_gold_audits): both slots, so the
     receipt needs only one other drawn author. work is read from the auditor's own Core

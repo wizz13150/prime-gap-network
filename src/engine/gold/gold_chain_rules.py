@@ -59,6 +59,12 @@ class GoldChainRules:
     report_audits_from: int = 0
     audit_pay_seconds: int = 0
     hourly_target_from: int = 0
+    autonomous_audits_from: int = 0  # Zero keeps all existing networks on their original receipt.
+
+    def autonomous_audits_active(self, claim_height):
+        """Version by inclusion, including when a later block carries the receipt."""
+        return (self.open_audits and self.reports_audited(claim_height)
+                and 0 < self.autonomous_audits_from <= claim_height)
 
     def reports_audited(self, claim_height):
         """Core ReportAuditsActive: the batch of a block at claim_height audits every report."""

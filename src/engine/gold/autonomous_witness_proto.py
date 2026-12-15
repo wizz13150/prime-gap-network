@@ -14,7 +14,7 @@ The test-only curve adapter is test_framework.key. No production imports.
 from dataclasses import dataclass
 
 from autonomous_opening_proto import _PublicTree, _pack, _public_nodes, _require
-from gold_audit_proof import (GoldReport, PARTITION_COUNT, _actor, _digest,
+from gold_audit_proof import (GoldReport, MAX_SIGNATURE_BYTES, PARTITION_COUNT, _actor, _digest,
                               _gold_audit_partitions, _leaf, verify_count_opening)
 from gold_chain_rules import open_audit_seed, rules_for
 from open_gold_audits import choose_answers
@@ -130,7 +130,7 @@ def answer(curve, draw, actor, slot, samples, sign):
 def _check_answer(curve, draw, item, keys, verify):
     scope = draw.scope(item.actor, item.slot)
     _require(type(item.proofs) is bytes and len(item.proofs) == 4 * 64 and
-             type(item.signature) is bytes and len(item.signature) == 64 and
+             type(item.signature) is bytes and 0 < len(item.signature) <= MAX_SIGNATURE_BYTES and
              verify(item.actor, item.signature, _digest(b"PGN/A2/ANSWER/2", scope, item.proofs)),
              "Invalid actor signature")
     for pos, index in enumerate(draw.partitions[item.slot]):

@@ -12,8 +12,8 @@ from compact_gold_batches import CompactGoldBatches
 from compact_receipt_queue import CompactReceiptQueue
 from compact_gold_rosettes import CompactGoldRosettes
 from gold_audit_dialogue import serialize
-from gold_audit_proof import (ASSIGNED_CLAIM_TAG, CLAIM_TAG, GoldReport, MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES, RECEIPT_TAG,
-                              publication_receipt_budget)
+from gold_audit_proof import (ASSIGNED_CLAIM_TAG, CLAIM_TAG, GOLD_MAX_BASE_BYTES, GoldReport, MAX_GOLD_CLAIM_HEX,
+                              MAX_GOLD_SCRIPT_BYTES, MAX_REPORT_BATCH, RECEIPT_TAG, publication_receipt_budget)
 from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, pushed_payload,
                               validate_gold_candidate)
 from horizon_gold_proof import canonical_hex, push
@@ -21,10 +21,62 @@ from light_gateway import CoreObservationError, HeadChanged, InvalidScope, _hash
 from ticket_intent import _id
 
 
+def with_autonomous_deposits(parameters, rules, claim_height, scripts: tuple[bytes, ...]) -> list:
+    """Attach the verified batch in its original order, after all other template fields.
+
+    Only a new claim (argument 4) needs deposits. A further Gold on an existing
+    ticket uses its original inclusion. The batch provider verifies the reports.
+    """
+    result = list(parameters)
+    if len(result) > 14 and result[14] is not None:
+        raise ValueError("Template already contains deposits")
+    if type(scripts) is not tuple or len(scripts) > MAX_REPORT_BATCH:
+        raise ValueError("Expected a bounded tuple of deposit scripts")
+    needs_deposits = len(result) > 4 and result[4] is not None and rules.autonomous_audits_active(claim_height)
+    if needs_deposits != bool(scripts):
+        raise ValueError("Deposits do not match the claim and inclusion height")
+    if not scripts:
+        return result
+
+    from autonomous_deposit import DEPOSIT_TAG
+
+    remaining = GOLD_MAX_BASE_BYTES
+    for script in scripts:
+        if (type(script) is not bytes or len(script) > min(remaining, MAX_GOLD_SCRIPT_BYTES)
+                or not pushed_payload(script, DEPOSIT_TAG)):
+            raise ValueError("Expected a bounded A2 deposit script")
+        remaining -= len(script)
+    result.extend([None] * (15 - len(result)))
+    result[14] = [script.hex() for script in scripts]
+    return result
+
+
+def report_template(parameters, rules, height, chain, parent, submissions, curve, verify, admits):
+    """Build the normal template arguments from the delivered reports, entirely offline.
+
+    Historical callers pass their existing claim and root. After activation
+    these fields are computed together with the deposits, never independently.
+    A follow-up Gold uses with_autonomous_deposits directly without a new claim.
+    """
+    if not rules.autonomous_audits_active(height):
+        if submissions:
+            raise ValueError("Unexpected autonomous reports before activation")
+        return list(parameters)
+    from autonomous_audits import template_reports
+
+    claim, root, scripts = template_reports(curve, rules, height, chain, parent, submissions, verify, admits)
+    result = list(parameters)
+    result.extend([None] * (6 - len(result)))
+    if result[4] not in (None, claim) or result[5] not in (None, root):
+        raise ValueError("Different report batch in template")
+    result[4:6] = [claim, root]
+    return with_autonomous_deposits(result, rules, height, scripts)
+
+
 def gold_template_attempts(parameters):
     """The getpgnscientifictemplate parameter lists tried for one Gold, in order: as built, then without the
     open audit witness (index 10), then without the rosette claims (index 9) too. Each is (what was left out,
-    parameters). The Gold itself, its claim, batch and own receipts are in every attempt."""
+    parameters). The Gold, its claim, batch, deposits and own receipts are in every attempt."""
     attempts, current = [(None, list(parameters))], list(parameters)
     for index, label in ((10, "the open audit witness"), (9, "the rosette claims")):
         if len(current) > index and current[index] is not None:

@@ -3,6 +3,8 @@
 #include <pgn/native_compact_gold_claim.h>
 #include <pgn/native_compact_gold_early_scope.h>
 #include <pgn/native_compact_gold_kzg_carrier_preview.h>
+#include <pgn/native_compact_gold_early_projection.h>
+#include <pgn/native_audit_settlement.h>
 #include <pgn/gold_chain_rules.h>
 #include <pgn/native_gold_self_reservation.h>
 #include <pgn/native_gold_open_audit.h>
@@ -677,6 +679,174 @@ static void ReportAudits()
     Need(!kzg_preview::DecodeCompactEarlyReceipt(forged, limits), "A first-form body never reads as the second form");
     report.proof.report_index = 2;
     Need(!kzg_preview::EncodeCompactEarlyReceipt(receipt, limits), "A place past its path is refused");
+
+    // Wire vector only. Python GoldReport.claim is 283 bytes including the
+    // assigned ticket, so even the nested CompactSize encoding is checked.
+    report.proof.report_index = 1;
+    report.lease = GoldClaimLease{f.deadline, report.owner, f.generation, {8, 9},
+                                  GoldLeaseEpochReference{f.chain, f.range}};
+    receipt.sampled_counts.clear();
+    terms.nonce.SetNull();
+    terms.opening = {first, second};
+    auto& answers = receipt.autonomous.emplace();
+    for (size_t i = 0; i < answers[0].size(); ++i) {
+        answers[0][i] = static_cast<uint8_t>(i);
+        answers[1][i] = static_cast<uint8_t>(255 - i);
+    }
+    Need(!kzg_preview::EncodeCompactEarlyReceipt(receipt, limits), "A2 excludes the old challenge pledge");
+    terms.pledge.clear();
+    const auto wire = kzg_preview::EncodeCompactEarlyReceipt(receipt, limits);
+    Need(wire && wire->size() == 984 &&
+         HexStr(AuditSha(*wire)) == "b20c4ca25ff2e14ee4cbba1bc732b8f1bc5160898123aa6871f8c019f9047950",
+         "The full receipt encoding agrees with the engine");
+}
+
+static void AutonomousReceipts()
+{
+    namespace kg = pgn::core::compact_gold_audit::kzg_preview;
+    namespace tree = pgn::core::compact_gold_audit::detail;
+    using Node = compact_gold_audit::Hash;
+    auto rules = WeeklyAuditGoldRules;
+    Need(!AutonomousAuditsActive(rules, 1), "Existing networks keep their receipts");
+    rules.autonomous_audits_from = 500;
+    Need(!AutonomousAuditsActive(rules, 499) && AutonomousAuditsActive(rules, 500),
+         "Activation is inclusive at the report block");
+
+    // Independent Python _digest vectors, including the byte order of the beacon.
+    const auto vector_scope = kg::AutonomousAnswerScope(Node{1}, Work(9, 1), Author(2), Author(3), 1, {2, 4, 36, 99});
+    kg::AutonomousSlotProofs sequence{};
+    for (size_t i = 0; i < sequence.size(); ++i) sequence[i] = static_cast<uint8_t>(i);
+    Need(HexStr(vector_scope) == "49548fbaf393f91acdf09926dded5f01fc884f0f667f3cc16ff8bb7e0f977d95" &&
+         HexStr(kg::AutonomousCentileChallenge(vector_scope, 36)) ==
+            "b7441c4980e555cd45cf0666e982685ee947ba301165992cdc4cd7d952194059" &&
+         HexStr(kg::AutonomousAnswerDigest(vector_scope, sequence)) ==
+            "bc033cd32d69fbb0c76a088c5221cd1c273598d3f1ff189b18e033a18f967a08",
+         "The actor and centile challenges agree with the engine");
+
+    NativeAuditLedger paid;
+    for (const bool ticket : {false, true}) {
+        Fixture f;
+        if (ticket) {
+            f.request = Work(8, 2);
+            ++f.range;
+        }
+        const WireBudget limits{100000, 1, Budget};
+        kg::CompactEarlyReceipt receipt;
+        auto& proofs = receipt.autonomous.emplace();
+        auto& terms = receipt.terms;
+        auto& report = terms.report;
+        report.request = f.request;
+        report.range = f.range;
+        const auto owner = Key(200);
+        report.owner = GetScriptForDestination(WitnessV0KeyHash(owner.GetPubKey()));
+        report.lease = SelfLease(f, owner, report.owner, report.owner, GoldSelfReservationIdentity(f.chain), f.range);
+        report.proof.scientific_root[0] = 4;
+        std::array<Node, 2 * TreeWidth> nodes{};
+        for (size_t i = 0; i < PartitionCount; ++i) {
+            const XOnlyPubKey point{Key(static_cast<uint8_t>(i + 1)).GetPubKey()};
+            std::ranges::copy(point, nodes[TreeWidth + i].begin());
+        }
+        std::fill(nodes.begin() + TreeWidth + PartitionCount, nodes.end(),
+                  tree::Final(tree::Domain("PGN/GOLD/AUDIT-PAD/1")));
+        for (size_t i = TreeWidth - 1; i > 0; --i) nodes[i] = tree::Parent(nodes[2*i], nodes[2*i+1]);
+        report.proof.count_root = nodes[1];
+        const auto identity = ReportIdentity({ToHash(f.chain), ToHash(f.request)}, nodes[1], report.proof.scientific_root);
+        const auto owner_work = ScriptWorkChallenge({f.chain, uint256{identity}, f.request}, report.owner, Budget);
+        Need(owner_work.has_value(), "The owner signs before the beacon");
+        report.proof.owner_signature = Sign(*owner_work, owner);
+        Need(VerifyAutonomousReportSignature(f.chain, report, Budget), "The initial report verifies");
+
+        terms.challenge_anchor = Work(9, 1);
+        terms.challenger = Author(2);
+        const auto sample = kg::AutonomousSample(f.chain, terms, identity);
+        const auto prefix = tree::Prefix(sample.indices);
+        Need(prefix.has_value(), "The beacon draws two centile samples");
+        const auto open = [&](auto& self, size_t node, size_t first, size_t end) -> void {
+            if (first + 1 == end || (*prefix)[first] == (*prefix)[end]) {
+                terms.opening.push_back(nodes[node]);
+                return;
+            }
+            const auto middle = (first + end) / 2;
+            self(self, 2 * node, first, middle);
+            self(self, 2 * node + 1, middle, end);
+        };
+        open(open, 1, 0, TreeWidth);
+        const auto sign_slot = [&](size_t slot, bool prepare_proofs) {
+            const auto actor = Key(static_cast<uint8_t>(201 + slot));
+            terms.auditors[slot] = GetScriptForDestination(WitnessV0KeyHash(actor.GetPubKey()));
+            const auto scope = kg::AutonomousAnswerScope(ReportOwnedLeaf(identity, report.owner), terms.challenge_anchor,
+                terms.challenger, terms.auditors[slot], static_cast<uint8_t>(slot), sample.indices[slot]);
+            if (prepare_proofs) {
+                for (size_t i = 0; i < SamplesPerSlot; ++i) {
+                    const auto index = sample.indices[slot][i];
+                    const uint256 message{kg::AutonomousCentileChallenge(scope, index)};
+                    Need(Key(static_cast<uint8_t>(index + 1)).SignSchnorr(message,
+                        std::span{proofs[slot]}.subspan(i * 64, 64), nullptr, uint256{}), "The centile proof signs");
+                }
+            }
+            const uint256 digest{kg::AutonomousAnswerDigest(scope, proofs[slot])};
+            const auto work = ScriptWorkChallenge({f.chain, digest, terms.challenge_anchor}, terms.auditors[slot], Budget);
+            Need(work.has_value(), "The answer has a signing challenge");
+            terms.answers[slot] = Sign(*work, actor);
+        };
+        sign_slot(0, true);
+        sign_slot(1, true);
+        if (ticket) {
+            report.proof.report_index = 1;
+            report.proof.report_path = {Node{7}};
+        }
+        const auto wire = kg::EncodeCompactEarlyReceipt(receipt, limits);
+        Need(wire && kg::IsAutonomousReceipt(*wire) && kg::IsCompactEarlyGoldWitness(*wire),
+             "The native witness recognizes either kind of report");
+        const auto decoded = kg::DecodeCompactEarlyReceipt(*wire, limits);
+        Need(decoded && kg::EncodeCompactEarlyReceipt(*decoded, limits) == wire &&
+             kg::VerifyAutonomousSampleAnswers(f.chain, identity, *decoded, sample.indices, Budget),
+             "Both signed answers verify after decoding");
+        const auto history = kg::DecodeAcceptedGoldHistoryEntry(*wire, f.chain, limits);
+        Need(history && history->proof.seed == sample.seed && history->proof.indices == sample.indices &&
+             history->receipt.terms.auditors == terms.auditors, "Replay projects the original draw and authors");
+        NativeReportAudit row;
+        row.report.commitment.root = uint256{identity};
+        row.owner = report.owner;
+        ProjectVerifiedJobs(row, history->receipt.terms, history->proof, 501, 502);
+        const auto subject = ticket ? EarlyReportAuditKey(f.chain, TicketAuditSubject(f.request, report.owner)) : f.request;
+        Need(paid.emplace(subject, std::move(row)).second, "A batch ticket and a Gold have separate audit rows");
+        const auto reserved = GoldAuditWitnessReservation(*wire);
+        CMutableTransaction tx;
+        tx.vin.resize(1);
+        tx.vin[0].scriptWitness.stack = {Bytes{reserved.begin(), reserved.end()}, *wire};
+        CBlock block;
+        block.vtx.push_back(MakeTransactionRef(std::move(tx)));
+        const auto facts = kg::ReadEarlyGoldFacts(block, f.chain, limits);
+        Need(facts && facts->size() == 1 && facts->front().batch_member == ticket &&
+             facts->front().auditors == terms.auditors && facts->front().report == uint256{identity} &&
+             facts->front().leaf == (ticket ? TicketAuditSubject(f.request, report.owner) : uint256{}),
+             "The historical audit facts retain the correct subject and both authors");
+        auto extra = *wire;
+        extra.push_back(0);
+        Need(!kg::DecodeCompactEarlyReceipt(extra, limits) &&
+             !kg::DecodeCompactEarlyReceipt(std::span{*wire}.first(wire->size() - 1), limits),
+             "A receipt consumes exactly its canonical bytes");
+        const auto verified = [&] { return kg::VerifyAutonomousSampleAnswers(f.chain, identity, receipt, sample.indices, Budget); };
+        terms.opening.push_back(Node{1});
+        Need(!verified(), "Unexpected frontier data is refused");
+        terms.opening.pop_back();
+        terms.challenge_anchor = Work(9, 2);
+        Need(!verified(), "Changing the beacon invalidates the signed answers");
+        terms.challenge_anchor = Work(9, 1);
+        proofs[1][64] ^= 1;
+        sign_slot(1, false);
+        Need(!verified(), "A valid actor signature cannot replace a missing centile proof");
+    }
+    constexpr int64_t monday = 345600 + 3000 * int64_t{604800};
+    Need(rules.audit_pay_seconds == 604800 && AuditPayPeriod(monday-1, rules.audit_pay_seconds) == 2999 &&
+         AuditPayPeriod(monday, rules.audit_pay_seconds) == 3000, "Monday UTC still changes the payment period");
+    const auto entitlements = GroupAuditEntitlements(paid, 500, 502, 100);
+    Need(entitlements.tasks == 4 && entitlements.recipients.size() == 2 &&
+         entitlements.recipients[0].nValue == 50 && entitlements.recipients[1].nValue == 50 &&
+         AuditSettlementTaskCommitment(paid, 500, 501).first == 0 &&
+         AuditSettlementTaskCommitment(paid, 502, 503).first == 0,
+         "Both slots per report are payable exactly once and grouped by auditor");
 }
 
 int main()
@@ -693,6 +863,7 @@ int main()
         LeaseWire();
         OwnerCache();
         ReportAudits();
+        AutonomousReceipts();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return 1;

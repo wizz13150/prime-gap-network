@@ -48,7 +48,8 @@ from horizon_core_rpc import CoreRpcError, CoreRpcUnavailable
 from http.client import HTTPException
 from light_gateway import SCRIPT, CoreObservationError, InvalidScope, _validate_signature
 from open_gold_audits import (OpenGoldAuditError, OpenGoldAuditOpening, OpenReceipts, member_subject, open_audit,
-                              place_from_wire, place_wire, qualify, ticket_subject)
+                              place_from_wire, place_wire, qualify, qualify_autonomous, reports_in_block,
+                              ticket_subject)
 from relay_gold import decode_piece, encode_piece
 from work_relay import STALE
 
@@ -533,8 +534,8 @@ class OpenAuditService:
                     self._forget_own(request)
                 continue
             self._back(request)
-            if "beacon" not in draw:
-                continue  # the claim block is the tip: the beacon is the next block
+            if draw.get("autonomous") is True or "beacon" not in draw:
+                continue  # No owner opening for a deposited report or before the beacon.
             opening = open_audit(report, draw["beacon"], self.challenger.script, self._sign, proof)
             if opening.seed != draw.get("seed"):
                 raise OpenGoldAuditError("The engine's audit seed differs from Core's")
@@ -601,6 +602,53 @@ class OpenAuditService:
         with self._lock:
             self._busy.add(request)
         self._worker.submit(self._answer_one, opening, work)
+
+    def jobs_from_block(self, block, curve, admits, historical):
+        """One local block snapshot. A2 needs no work exchange with its author.
+
+        The caller supplies the branch assignment check and the old path.
+        Nothing is retired on a missing draw, a missing beacon or a moving tip.
+        """
+        rules = rules_for(self.genesis)
+        if type(block["height"]) is not int or block["height"] < 0:
+            raise OpenGoldAuditError("Invalid placing height")
+        if not rules.autonomous_audits_active(block["height"]):
+            return historical()
+        from autonomous_audits import AuditJob
+
+        head = self.gateway._head()
+        if not head.get("ready") or head["head_height"] <= block["height"]:
+            return ()
+        tip = head["head_hash"]
+        jobs = []
+        for placed in reports_in_block(rules, block, self.genesis, curve, self._verify, admits, historical):
+            draw = self._draw_at(tip, placed.deposit.report.range_number, None, placed.member)
+            if draw and not draw["audited"] and draw.get("beacon"):
+                jobs.append(AuditJob.from_draw(rules, placed, head["head_height"], draw))
+        return tuple(jobs) if self._head() == tip else ()
+
+    def qualify_placed(self, job, curve, answers):
+        """Verify both answers and enter the ordinary branch-aware receipt queue."""
+        r = job.draw.report
+        head = self._head()
+        if (head is None or self.genesis != r.chain or
+                not rules_for(self.genesis).autonomous_audits_active(job.placed.height)):
+            return None
+        draw = self._draw_at(head, r.range_number, None, job.placed.member)
+        if (not draw or draw["audited"] or draw.get("beacon") != job.draw.beacon or
+                draw.get("claim_block") != job.placed.block or draw.get("report_id") != r.identity[::-1].hex()):
+            return None
+        encoded = qualify_autonomous(job, curve, answers, self._verify, self.rpc.call)
+        if self._head() != head:
+            return None
+        subject = job.placed.subject
+        piece = ReceiptKind.encode(self.genesis, r.request, r.range_number, encoded, job.placed.member)
+        with self._lock:
+            self._back(subject)
+            self.anchors[subject] = (encoded, job.draw.beacon)
+            self.receipt_pieces[subject] = piece
+            self.stats["qualified"] += 1
+        return encoded
 
     def _qualify(self, opening, draw=None):
         request = opening.subject
@@ -753,6 +801,8 @@ class OpenAuditService:
                 if not served and place is not None:
                     self._show_own_member(report, found, member, draw)
                 self._back(subject)
+                if draw.get("autonomous") is True:
+                    continue  # Keep settlement tracking but never ask the owner to open it.
                 if subject not in self.openings:
                     pending.add(subject)
                 if subject not in self.openings and "beacon" in draw:

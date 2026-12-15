@@ -6,6 +6,7 @@
 #define PGN_PREVIEW_COMPACT_ADMISSION 1
 #include <pgn/native_planned_audit_witness.h>
 #include <pgn/native_compact_gold_claim.h>
+#include <pgn/native_autonomous_deposits.h>
 #include <pgn/native_gold_rosette_claims.h>
 #include <pgn/native_audit_settlement.h>
 #include <pgn/gold_testnet_scope.h>
@@ -586,7 +587,9 @@ RPCMethod getpgnscientifictemplate(){
         {"amount_atomic",RPCArg::Type::STR,RPCArg::Optional::NO,"Positive amount in atomic units"},
       {"script",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"Spendable native recipient script"}}}}}}},
   {"header_time",RPCArg::Type::NUM,RPCArg::Optional::OMITTED,"Exact header time from getpgnscientificwork"},
-  {"lease_handover",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Branch-authorized Gold lease handover output script (PGN/GOLD/LEASE-EPOCH/3, PGN/GOLD/LEASE-EPOCH/4, lease_handover_multi_proof, Gold lease successor)"}},
+  {"lease_handover",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Branch-authorized Gold lease handover output script (PGN/GOLD/LEASE-EPOCH/3, PGN/GOLD/LEASE-EPOCH/4, lease_handover_multi_proof, Gold lease successor)"},
+  {"a2_deposits",RPCArg::Type::ARR,RPCArg::Optional::OMITTED,"Assigned report deposits in internal request order",{
+    {"deposit",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"Canonical A2 deposit script"}}}},
  RPCResult{RPCResult::Type::OBJ,"","Verified candidate only",{
   {RPCResult::Type::STR,"schema","Schema"},{RPCResult::Type::STR_HEX,"parent","Current parent"},{RPCResult::Type::NUM,"height","Candidate height"},
   {RPCResult::Type::STR_HEX,"hash","Candidate hash"},{RPCResult::Type::STR_HEX,"block","Whole native block"},{RPCResult::Type::STR,"winner_atomic","Exact native payout including configured fee share"},
@@ -651,6 +654,23 @@ RPCMethod getpgnscientifictemplate(){
       cb.vout.emplace_back(0,*audits);
       if (!compact_gold_audit::HasReceiptScript(CTransaction{cb}))
         throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected self-contained Gold audit proofs");
+    }
+  }
+  const bool needs_deposits = !request.params[4].isNull() &&
+      AutonomousAuditsActive(GoldChainRulesFor(manager.GetConsensus().hashGenesisBlock), tip.nHeight + 1);
+  if (needs_deposits != !request.params[14].isNull())
+    throw JSONRPCError(RPC_INVALID_PARAMETER,"Deposit version does not match the claim height");
+  if (needs_deposits) {
+    const auto& deposits = request.params[14].get_array();
+    if (deposits.empty() || deposits.size() > budget.maximum_coinbase_outputs)
+      throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected one deposit per report");
+    uint64_t remaining = MAX_BLOCK_WEIGHT / WITNESS_SCALE_FACTOR;
+    for (const auto& value : deposits.getValues()) {
+      const auto script = ReadNativeGoldScript(value, std::min(remaining, budget.maximum_script_bytes));
+      if (!script || !compact_gold_audit::IsAutonomousDeposit(*script))
+        throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected a bounded A2 deposit script");
+      remaining -= script->size();
+      cb.vout.emplace_back(0, *script);
     }
   }
   if (!request.params[7].isNull() || !request.params[8].isNull()) {
@@ -1108,6 +1128,7 @@ RPCMethod getpgngoldauditdraw()
    {"owner",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"The report's owner, never drawn"}}}},
  RPCResult{RPCResult::Type::OBJ,"","Open audit draw",{
   {RPCResult::Type::STR_HEX,"claim_block","Block carrying the claim"},
+  {RPCResult::Type::BOOL,"autonomous",true,"The placing block supplies the opening"},
   {RPCResult::Type::STR_HEX,"request_id","Claimed request"},
   {RPCResult::Type::STR_HEX,"report_id","Claimed report identity"},
   {RPCResult::Type::STR_HEX,"owner","Gold owner, never drawn"},
@@ -1186,6 +1207,7 @@ RPCMethod getpgngoldauditdraw()
   const auto& audited_owner=batch_member ? member_owner : open->claim.owner;
   UniValue result{UniValue::VOBJ};
   result.pushKV("claim_block",claimed_at->GetBlockHash().GetHex());
+  if (AutonomousAuditsActive(rules, claimed_at->nHeight)) result.pushKV("autonomous", true);
   result.pushKV("request_id",audited_request.GetHex());
   result.pushKV("report_id",report.GetHex());
   result.pushKV("owner",HexStr(audited_owner));
