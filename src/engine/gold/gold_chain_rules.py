@@ -59,6 +59,19 @@ class GoldChainRules:
     report_audits_from: int = 0
     audit_pay_seconds: int = 0
     hourly_target_from: int = 0
+    autonomous_audits_from: int = 0  # Zero keeps all existing networks on their original receipt.
+
+    # Permission is judged at the height carrying the receipt, never by counting live peers.
+    universal_auditors_from: int = 0
+
+    def universal_auditors_active(self, receipt_height):
+        return (self.open_audits and type(receipt_height) is int and
+                0 < self.universal_auditors_from <= receipt_height)
+
+    def autonomous_audits_active(self, claim_height):
+        """Version by inclusion, including when a later block carries the receipt."""
+        return (self.open_audits and self.reports_audited(claim_height)
+                and 0 < self.autonomous_audits_from <= claim_height)
 
     def reports_audited(self, claim_height):
         """Core ReportAuditsActive: the batch of a block at claim_height audits every report."""

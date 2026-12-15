@@ -158,7 +158,7 @@ class ReportKind:
 
     def _exact(self, payload):
         fields = self._fields()
-        if (type(payload) is not dict or not fields.issubset(payload) or set(payload) - fields - {"assigned_ticket"}
+        if (type(payload) is not dict or not fields.issubset(payload) or set(payload) - fields - {"assigned_ticket", "deposit"}
                 or any(not _hash(payload[key]) for key in ("count_root", "scientific_root"))):
             return False
         try:
@@ -192,6 +192,11 @@ class ReportKind:
         work, parent = observation["work"], observation["head_hash"]
         if parent != payload["head_hash"]:
             return None
+        height = observation["head_height"] + 1
+        rules = rules_for(genesis)
+        autonomous = rules.autonomous_audits_active(height)
+        if autonomous != ("deposit" in payload) or (autonomous and early_pledges(g)):
+            return False
         try:
             claim = GoldReport(g.genesis, work["request_id"], int(work["range"]), payload["round"],
                                payload["actor_script"], payload["count_root"], payload["scientific_root"],
@@ -209,7 +214,7 @@ class ReportKind:
                     g.ticket_assignments.require_current(db, claim, early=early_pledges(g))
                 except InvalidScope:
                     return STALE  # reissued or past its lease: time, not a forgery
-        if rules_for(g.genesis).report_audits_from:
+        if rules.report_audits_from:
             try:
                 piece = SelfReservation.from_lease(g.genesis, claim.request, claim.range_number,
                                                    claim.owner, claim.assigned_ticket)
@@ -217,6 +222,13 @@ class ReportKind:
                 return False
             if piece.deadline <= int(self.clock()):
                 return STALE
+        if autonomous:
+            try:
+                g.gold_settlement.check_report_deposit(payload["deposit"], claim, parent, height)
+            except (HeadChanged, CoreObservationError):
+                return None
+            except InvalidScope:
+                return False
         if early_pledges(g):
             return self._early_ack(claim, payload["early_ack"])
         return True
@@ -254,6 +266,9 @@ class ReportKind:
 
     def observe(self, payload):
         """Remember a report this node staged (from a miner or a neighbour) so it is announced."""
+        if type(payload) is dict and "deposit" in payload:
+            # Only the durable row can still attest that this exact reservation is live.
+            return
         try:
             piece = encode_report(self.gateway.genesis, payload)
         except (TypeError, ValueError):
@@ -280,14 +295,15 @@ class ReportKind:
         if not head["ready"]:
             return []
         current = head["head_hash"]
+        autonomous = rules_for(g.genesis).autonomous_audits_active(head["head_height"] + 1)
         with self._lock:
             for piece in [piece for piece, signed_on in self._held.items() if signed_on != current]:
                 del self._held[piece]  # signed on an older head: the miner signs again on the new one
-            held = list(self._held)
-        held.extend(self._stored(current))
+            held = [] if autonomous else list(self._held)
+        held.extend(self._stored(current, autonomous))
         return list(dict.fromkeys(held))
 
-    def _stored(self, current):
+    def _stored(self, current, autonomous=False):
         """Staged reports signed on the current head, rebuilt from the store. Under early audit each
         needs the owner's acknowledgement stage_report kept (compact_gold_report_acks); a report staged
         before that table existed has none and is announced only by the node that saw it arrive."""
@@ -295,22 +311,34 @@ class ReportKind:
         early = early_pledges(g)
         ack = ",k.early_ack" if early else ",NULL"
         acks = " JOIN compact_gold_report_acks k USING(genesis,request_id)" if early else ""
+        deposit = ",d.script" if autonomous else ",NULL"
+        deposits = ""
+        params = (g.genesis, current, HELD_REPORTS)
+        if autonomous:
+            from autonomous_deposit import _MAX_SCRIPT
+            deposits = """ JOIN compact_gold_deposits d ON d.genesis=r.genesis AND d.request_id=r.request_id
+                            AND d.proof=a.proof AND d.deadline>? AND length(d.script) BETWEEN 1 AND ?"""
+            params = (int(self.clock()), _MAX_SCRIPT, *params)
         try:
             with closing(sqlite3.connect(g.gold_settlement.database, timeout=0.2)) as db:
                 rows = db.execute(f"""SELECT r.plan_anchor,r.round,r.actor_script,r.count_root,r.scientific_root,
-                        r.signature,a.proof{ack} FROM compact_gold_reports r LEFT JOIN compact_gold_assignments a
-                        USING(genesis,request_id){acks} WHERE r.genesis=? AND r.parent=?
-                        ORDER BY r.rowid DESC LIMIT ?""", (g.genesis, current, HELD_REPORTS)).fetchall()
+                        r.signature,a.proof{ack}{deposit} FROM compact_gold_reports r LEFT JOIN compact_gold_assignments a
+                        USING(genesis,request_id){acks}{deposits} WHERE r.genesis=? AND r.parent=?
+                        ORDER BY r.rowid DESC LIMIT ?""", params).fetchall()
         except sqlite3.Error:
             return []
         pieces = []
-        for anchor, round_index, actor, count_root, scientific_root, signature, proof, early_ack in rows:
+        for anchor, round_index, actor, count_root, scientific_root, signature, proof, early_ack, script in rows:
             payload = {"anchor": anchor, "actor_script": actor, "round": round_index, "head_hash": current,
                        "count_root": count_root, "scientific_root": scientific_root, "signature": signature}
             if proof is not None:
                 payload["assigned_ticket"] = proof
             if early:
                 payload["early_ack"] = early_ack
+            if autonomous:
+                if type(script) is not bytes:
+                    continue
+                payload["deposit"] = script.hex()
             piece = encode_report(g.genesis, payload)
             if len(piece) <= MAX_REPORT_BYTES:
                 pieces.append(piece)

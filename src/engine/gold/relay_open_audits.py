@@ -48,7 +48,8 @@ from horizon_core_rpc import CoreRpcError, CoreRpcUnavailable
 from http.client import HTTPException
 from light_gateway import SCRIPT, CoreObservationError, InvalidScope, _validate_signature
 from open_gold_audits import (OpenGoldAuditError, OpenGoldAuditOpening, OpenReceipts, member_subject, open_audit,
-                              place_from_wire, place_wire, qualify, ticket_subject)
+                              place_from_wire, place_wire, qualify, qualify_autonomous, reports_in_block,
+                              ticket_subject)
 from relay_gold import decode_piece, encode_piece
 from self_reservations import SelfReservation
 from work_relay import STALE
@@ -128,8 +129,22 @@ def open_audit_route(gateway, action, payload):
         raise InvalidScope("The open audit request is not signed by its actor")
     if action == "work":
         result = service.miner_work(actor, payload["reports"])
+        if getattr(service, "autonomous", None) is not None:
+            from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET
+            # A historical job already contains both slots. Preserve the old
+            # wire response when there are no autonomous reports to process.
+            capacity = AUDIT_SLOTS_PER_TICKET - (2 if result["answer"] else 0)
+            offers = service.autonomous.offers(actor, head["head_hash"], capacity)
+            if offers:
+                result["answer"] = result["answer"][:1]
+                result["autonomous"] = offers
     elif action == "open":
         result = service.miner_open(actor, payload["opening"])
+    elif (getattr(service, "autonomous", None) is not None and type(payload["answers"]) is dict
+          and payload["answers"].keys() == {"autonomous"}):
+        service._require_served(actor)
+        result = service.autonomous.receive(actor, head["head_hash"], payload["request"],
+                                            payload["answers"]["autonomous"])
     else:
         result = service.miner_answers(actor, payload["request"], payload["answers"])
     return {"schema": ROUTE_SCHEMA, **head, **result}
@@ -193,12 +208,18 @@ class OpenAuditService:
     routes to any miner whose request is signed by its own key: each check below is made for that actor."""
 
     def __init__(self, gateway, *, challenger=None, answer=None, sign=None, count_helper=None, database=None,
-                 identity=None, handoff=False):
+                 identity=None, handoff=False, autonomous_curve=None, autonomous_admits=None):
         self.gateway, self.challenger, self.answer = gateway, challenger, answer
         self.rpc = getattr(gateway, "rpc", None) or gateway.work_signer.rpc
         self._sign_owner = sign or gateway.work_signer.sign
         self.count_helper, self.database = count_helper, database
         self.identity, self.handoff = identity, handoff
+        self.autonomous = None
+        if autonomous_curve is not None:
+            if not callable(autonomous_admits):
+                raise ValueError("Missing canonical placement check")
+            from autonomous_rounds import AutonomousRounds
+            self.autonomous = AutonomousRounds(self, autonomous_curve, autonomous_admits)
         if challenger is not None and challenger.script == (identity or gateway.work_signer.script):
             raise ValueError("The challenger key must differ from the Work identity")
         # Keyed by what an audit settles (OpenGoldAuditOpening.subject): a Gold's request, or the owned leaf of a
@@ -420,6 +441,18 @@ class OpenAuditService:
                         self._audited_draws[member_subject(member)] = result
         return result
 
+    def _universal(self, draw):
+        """Both local activation and the explicit Core verdict are required.
+        Old openings retain their original format and still need Core preview.
+        """
+        if not draw or draw.get("universal") is not True:
+            return False
+        height = self._height()
+        return height is not None and rules_for(self.genesis).universal_auditors_active(height + 1)
+
+    def _single_signer(self, draw):
+        return bool(draw and (draw.get("solo") is True or self._universal(draw)))
+
     def draw_of(self, opening, actor=None):
         """The draw of what an opening audits: its Gold, or its ticket without a Gold."""
         draw = self.draw(opening.report.range_number, actor, opening.member)
@@ -429,7 +462,7 @@ class OpenAuditService:
                 draw.get("beacon") != opening.beacon or draw.get("audited") is not False
                 or draw.get("request_id") != opening.report.request
                 or draw.get("report_id") != opening.report_id or draw.get("owner") != opening.report.owner
-                or (actor == opening.report.owner and draw.get("solo") is not True)):
+                or (actor == opening.report.owner and not self._single_signer(draw))):
             return dict(draw, drawn=False)
         return draw
 
@@ -537,8 +570,8 @@ class OpenAuditService:
                     self._forget_own(request)
                 continue
             self._back(request)
-            if "beacon" not in draw:
-                continue  # the claim block is the tip: the beacon is the next block
+            if draw.get("autonomous") is True or "beacon" not in draw:
+                continue  # No owner opening for a deposited report or before the beacon.
             opening = open_audit(report, draw["beacon"], self.challenger.script, self._sign, proof)
             if opening.seed != draw.get("seed"):
                 raise OpenGoldAuditError("The engine's audit seed differs from Core's")
@@ -588,8 +621,7 @@ class OpenAuditService:
 
     def _answer_drawn(self, opening, draw):
         request = opening.subject
-        # The miner answers its own Gold only under the solo bootstrap (Core decides it: draw["solo"]).
-        own = self.me == opening.report.owner and draw.get("solo") is not True
+        own = self.me == opening.report.owner and not self._single_signer(draw)
         if (self.answer is None or self.handoff or own or self.me == opening.challenger
                 or self.me in self.answers.get(request, {}) or request in self._busy
                 or (request, self.me) in self.dissent):
@@ -601,16 +633,69 @@ class OpenAuditService:
         # The range and the target come from this node's own Core; the ticket id only names the native jobs.
         work = dict(ticket=opening.report.request, start=draw["start"], end=draw["end"],
                     target_numerator=draw["target_numerator"], target_denominator=draw["target_denominator"],
-                    solo=draw.get("solo") is True)
+                    solo=self._single_signer(draw))
         with self._lock:
             self._busy.add(request)
         self._worker.submit(self._answer_one, opening, work)
+
+    def jobs_from_block(self, block, curve, admits, historical):
+        """One local block snapshot. A2 needs no work exchange with its author.
+
+        The caller supplies the branch assignment check and the old path.
+        Nothing is retired on a missing draw, a missing beacon or a moving tip.
+        """
+        rules = rules_for(self.genesis)
+        if type(block["height"]) is not int or block["height"] < 0:
+            raise OpenGoldAuditError("Invalid placing height")
+        if not rules.autonomous_audits_active(block["height"]):
+            return historical()
+        from autonomous_audits import AuditJob
+
+        head = self.gateway._head()
+        if not head.get("ready") or head["head_height"] <= block["height"]:
+            return ()
+        tip = head["head_hash"]
+        jobs = []
+        for placed in reports_in_block(rules, block, self.genesis, curve, self._verify, admits, historical):
+            draw = self._draw_at(tip, placed.deposit.report.range_number, None, placed.member)
+            if draw and not draw["audited"] and draw.get("beacon"):
+                jobs.append(AuditJob.from_draw(rules, placed, head["head_height"], draw))
+        return tuple(jobs) if self._head() == tip else ()
+
+    def qualify_placed(self, job, curve, answers):
+        """Verify both answers and enter the ordinary branch-aware receipt queue."""
+        r = job.draw.report
+        head = self._head()
+        if (head is None or self.genesis != r.chain or
+                not rules_for(self.genesis).autonomous_audits_active(job.placed.height)):
+            return None
+        draw = self._draw_at(head, r.range_number, None, job.placed.member)
+        if (not draw or draw["audited"] or draw.get("beacon") != job.draw.beacon or
+                draw.get("claim_block") != job.placed.block or draw.get("report_id") != r.identity[::-1].hex()):
+            return None
+        from autonomous_audits import AuditJob
+        current = AuditJob.from_draw(rules_for(self.genesis), job.placed, self._height(), draw)
+        encoded = qualify_autonomous(current, curve, answers, self._verify, self.rpc.call)
+        if self._head() != head:
+            return None
+        subject = job.placed.subject
+        piece = ReceiptKind.encode(self.genesis, r.request, r.range_number, encoded, job.placed.member)
+        with self._lock:
+            # A reorg can change the beacon while retaining this subject.
+            # Only a receipt already checked for this same beacon is redundant.
+            if subject in self.receipt_pieces and self.anchors.get(subject, (None, None))[1] == job.draw.beacon:
+                return None
+            self._back(subject)
+            self.anchors[subject] = (encoded, job.draw.beacon)
+            self.receipt_pieces[subject] = piece
+            self.stats["qualified"] += 1
+        return encoded
 
     def _qualify(self, opening, draw=None):
         request = opening.subject
         if request in self.receipt_pieces:
             return
-        solo = (draw or {}).get("solo") is True
+        solo = self._single_signer(draw)
         answers = [answer for answers, _ in self.answers.get(request, {}).values() for answer in answers]
         if len({answer["actor"] for answer in answers}) < (1 if solo else 2):
             return
@@ -751,9 +836,9 @@ class OpenAuditService:
                     continue
                 own = actor == opening.report.owner
                 # The same post-beacon Core draw governs local and served miners.
-                if own and draw.get("solo") is not True:
+                if own and not self._single_signer(draw):
                     continue
-                if served and not self._may_be_drawn(draw, actor):
+                if served and not (self._may_be_drawn(draw, actor) or self._universal(draw)):
                     continue
                 try:
                     if not (self.draw_of(opening, actor) or {}).get("drawn"):
@@ -805,6 +890,8 @@ class OpenAuditService:
                 if not served and place is not None:
                     self._show_own_member(report, found, member, draw)
                 self._back(subject)
+                if draw.get("autonomous") is True:
+                    continue  # Keep settlement tracking but never ask the owner to open it.
                 if subject not in self.openings:
                     pending.add(subject)
                 if subject not in self.openings and "beacon" in draw:
@@ -990,7 +1077,7 @@ class OpenAuditService:
         if actor == opening.report.owner:
             # The actor still needs both signatures and a fresh Core draw below.
             try:
-                solo = (self.draw_of(opening) or {}).get("solo") is True
+                solo = self._single_signer(self.draw_of(opening))
             except CoreRpcError as error:
                 raise CoreObservationError("Open audit draw unavailable") from error
             if not solo:
@@ -1050,6 +1137,11 @@ class OpenAuditService:
                 except Exception:
                     self.stats["errors"] += 1
         self._open_own()
+        if self.autonomous is not None:
+            try:
+                self.autonomous.refresh()
+            except READ_UNAVAILABLE + (CoreRpcError, KeyError, TypeError, ValueError):
+                self.stats["errors"] += 1
         height = self._height()
         for request, (opening, _) in list(self.openings.items()):
             try:
@@ -1387,14 +1479,14 @@ class AnswerKind:
         if actor == opening.challenger:
             return False
         if actor == opening.report.owner:
-            # The miner's own answers travel only under the solo bootstrap, as this node's Core draw says.
+            # Authorisation comes from the current Core draw, never the sender.
             try:
                 solo = service.draw_of(opening)
             except CoreRpcError as error:
                 return service._core_verdict(error)
             if solo is None:
                 return None
-            if solo.get("solo") is not True:
+            if not service._single_signer(solo):
                 return False
         kept = service.answers.get(request, {})
         if actor in kept and kept[actor][1] == bytes(data):
@@ -1512,6 +1604,11 @@ class ReceiptKind:
             if checked.get("request_id") not in (None, item["request"]):
                 return False
             return service.foreign_beacon(checked.get("challenge_anchor"))
+        if draw.get("autonomous") is True:
+            if (not isinstance(checked, dict) or checked.get("autonomous_opening_verified") is not True
+                    or checked.get("request_id") != item["request"]
+                    or checked.get("report_id") != draw.get("report_id")):
+                return False
         return True if (type(checked) is dict and checked.get("answers_verified") is True
                         and checked.get("receipt_hex") == item["receipt"]
                         and checked.get("challenge_anchor") == draw.get("beacon")) else False

@@ -6,7 +6,7 @@ from itertools import islice
 import json
 import sqlite3
 from threading import Lock
-from time import monotonic
+from time import monotonic, time
 
 from genesis_audit_queue import exact_audit_states, settled_audit_requests
 from gold_audit_proof import GoldReport, MAX_GOLD_CLAIM_HEX, MAX_REPORT_BATCH, ReportBatch
@@ -78,6 +78,15 @@ class CompactGoldBatches:
                 ON compact_gold_batches(genesis,height) WHERE height IS NOT NULL""")
             db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_ready_reports
                 ON compact_gold_reports(genesis,parent,range_hex)""")
+            # Keep the canonical deposit independent of the renewable parent signature.
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_deposits (
+                genesis TEXT NOT NULL, request_id TEXT NOT NULL, report_id TEXT NOT NULL,
+                proof TEXT NOT NULL, deadline INTEGER NOT NULL, script BLOB NOT NULL,
+                PRIMARY KEY(genesis,request_id,report_id)) WITHOUT ROWID""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS compact_gold_deposit_retired
+                AFTER DELETE ON compact_gold_reports BEGIN
+                    DELETE FROM compact_gold_deposits WHERE genesis=OLD.genesis AND request_id=OLD.request_id;
+                END""")
             # Batches other nodes prepared, received through the neighbour relay: kept apart, only to
             # judge a Gold claim whose commitment is one of these roots (require(..., relayed=True)).
             # They never become this node's own batch, and they expire with their parent.
@@ -143,7 +152,7 @@ class CompactGoldBatches:
                 batch = self._find(db, key)
                 if batch is None:
                     batch_owner = winner
-                    root = self._create(db, key)
+                    root = self._create(db, key, head["head_height"] + 1)
                 else:
                     batch_owner, root = batch
                 position,path = db.execute("""SELECT position,path FROM compact_gold_batch_members
@@ -506,8 +515,32 @@ class CompactGoldBatches:
             raise CoreObservationError("Gold report batch unavailable") from error
         return [(winner, root, json.loads(members)) for winner, root, members in rows]
 
-    def _create(self, db, key):
+    def deposit_rows(self, key, root):
+        """Frozen membership for this parent, even if a different member prepared the batch."""
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("BEGIN")
+            batch = self._find(db, key)
+            if batch is None or batch[1] != root:
+                raise InvalidScope("No local deposit batch on this parent")
+            rows = db.execute("""SELECT m.request_id,d.report_id,d.script,a.proof
+                FROM compact_gold_batch_members m
+                LEFT JOIN compact_gold_assignments a USING(genesis,request_id)
+                LEFT JOIN compact_gold_deposits d ON d.genesis=m.genesis AND d.request_id=m.request_id
+                    AND d.proof=a.proof
+                WHERE m.genesis=? AND m.parent=? AND m.winner=? ORDER BY m.position""",
+                (*key[:2], batch[0]))
+            from gold_audit_proof import GOLD_MAX_BASE_BYTES
+            remaining = GOLD_MAX_BASE_BYTES
+            for request, identity, script, proof in rows:
+                if type(script) is not bytes or not 0 < len(script) <= remaining:
+                    raise InvalidScope("Missing or oversized autonomous deposit")
+                remaining -= len(script)
+                yield request, identity, script, proof
+
+    def _create(self, db, key, height=None):
         genesis,parent,winner=key
+        if height is None and rules_for(genesis).autonomous_audits_from:
+            height = self.gateway._call("getblockheader", [parent])["height"] + 1
         fields = self.REPORT_FIELDS
         selected = db.execute(f"""SELECT {fields} FROM compact_gold_reports
                                  WHERE genesis=? AND parent=? AND request_id=?""", key).fetchone()
@@ -518,6 +551,30 @@ class CompactGoldBatches:
         frozen = db.execute("SELECT 1 FROM compact_gold_batches WHERE genesis=? AND parent=? LIMIT 1",
                             (genesis,parent)).fetchone()
         early = _early_pledges(self.gateway)
+        if rules_for(genesis).autonomous_audits_active(height):
+            # Freeze only a batch that fits with a maximal proof, claim and payment reserve.
+            from gold_audit_proof import GOLD_BLOCK_RESERVE_BYTES, GOLD_MAX_BASE_BYTES
+            from gold_publication import MAX_PROOF_HEX
+            budget = GOLD_MAX_BASE_BYTES - GOLD_BLOCK_RESERVE_BYTES - (MAX_PROOF_HEX + MAX_GOLD_CLAIM_HEX) // 2
+            now = int(getattr(self.gateway.ticket_assignments, "clock", time)())
+            limit = 1 if frozen or early else MAX_REPORT_BATCH
+            candidates = []
+            columns = ",".join("r." + field for field in fields.split(","))
+            for *row, size in db.execute(f"""SELECT {columns},length(d.script)
+                    FROM compact_gold_reports r JOIN compact_gold_assignments a USING(genesis,request_id)
+                    JOIN compact_gold_deposits d USING(genesis,request_id,proof)
+                    WHERE r.genesis=? AND r.parent=? AND d.deadline>?
+                    ORDER BY r.request_id<>?,r.range_hex,r.request_id LIMIT ?""",
+                    (genesis,parent,now,winner,limit)):
+                budget -= size + 11  # zero amount and CompactSize script length
+                if budget < 0:
+                    break
+                candidates.append(row)
+            if not candidates or candidates[0][0] != winner:
+                raise InvalidScope("Missing or expired winning deposit")
+            batch = self.report_batch(genesis, candidates, owned=True)
+            self._store(db, key, batch, candidates, owned=True)
+            return batch.root
         others = [] if frozen or early else db.execute(f"""SELECT {fields} FROM compact_gold_reports r
                                 WHERE r.genesis=? AND r.parent=? AND r.request_id<>?
                                 ORDER BY r.range_hex,r.request_id LIMIT ?""", (*key,MAX_REPORT_BATCH-1)).fetchall()

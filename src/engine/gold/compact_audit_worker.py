@@ -125,6 +125,13 @@ def calculate_audit_slot(audit, work, slot, actor, salts, run_jobs, sign, *, obs
     return counts, sign(audit.answer_challenge(slot,actor,tuple(map(str,counts)),salts))
 
 
+def answer_placed_report(rules, placed, tip_height, draw, curve, actor, slot, compute_centile, sign):
+    """A2 from the local block and draw. No call to the original miner."""
+    from autonomous_audits import AuditJob
+    job = AuditJob.from_draw(rules, placed, tip_height, draw)
+    return job.answer(curve, actor, slot, sign, compute=compute_centile)
+
+
 def answer_open_audit(audit, work, actor, run_jobs, sign, *, observe=None):
     """A drawn auditor's two answers to an issuer-free Gold audit (open_gold_audits): both slots, so the
     receipt needs only one other drawn author. work is read from the auditor's own Core
@@ -189,7 +196,8 @@ class AuditLookupRequest:
 
 class CompactAuditHandoff:
     def __init__(self, cycle, run_jobs, verify, status, observe=None, *, auditors=(), rosette_builder=None,
-                 worker_device="", detailed_status=False):
+                 worker_device="", detailed_status=False, autonomous=None):
+        self.autonomous = autonomous
         self.cycle, self.client = cycle, cycle.client
         self.run_jobs, self.verify, self.status, self.observe = run_jobs, verify, status, observe
         # detailed_status: the status callable takes a detail= keyword (the desktop worker's JSON line).
@@ -417,7 +425,8 @@ class CompactAuditHandoff:
                             continue
                     signature = self.cycle.sign(report.challenge(head))
                     try:
-                        self.client.stage_compact_report(state["anchor"],head,report,signature)
+                        extras = {"deposit": state["deposit"]} if state.get("deposit") else {}
+                        self.client.stage_compact_report(state["anchor"], head, report, signature, **extras)
                     except WorkPlanInactive:
                         # Keep the report for a possible reorg, while this plan
                         # is ineligible at the exact requested head.
@@ -451,6 +460,8 @@ class CompactAuditHandoff:
                         detailed.unlink(missing_ok=True)
                         self._retire_files(path, report.request)
                 continue
+            if state.get("deposit"):
+                continue  # block-backed audit, never issue a legacy opening
             if "seed" in inclusion:
                 if rebind and not self.auditors:
                     current = dict(head=head,inclusion=inclusion)
@@ -864,6 +875,10 @@ class CompactAuditHandoff:
     def compute(self, planned, *, submit=None):
         try:
             self._require_live_lease(planned)
+            if self.autonomous is not None:
+                from autonomous_rounds import Slot
+                if isinstance(planned, Slot):
+                    return self.autonomous.perform(self, planned, submit)
             if isinstance(planned,OpenAuditJob):
                 return self._compute_open(planned, submit=submit)
             elif isinstance(planned,RemoteCompactAudit):
@@ -1267,6 +1282,11 @@ class CompactAuditHandoff:
                 if opening.report.owner == self.cycle.script and dict(job["work"]).get("solo") is not True:
                     continue  # its own Gold only under the solo bootstrap, as its node says
                 jobs.append(OpenAuditJob(opening, dict(job["work"])))
+            if self.autonomous is not None and work.get("autonomous"):
+                try:
+                    jobs.extend(self.autonomous.assignments(self, head, work))
+                except (KeyError, TypeError, ValueError) as error:
+                    self._attention("Autonomous audit needs attention", error)
             return tuple(jobs)
         except WorkServiceUnavailable:
             return ()

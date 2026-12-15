@@ -1098,7 +1098,7 @@ class LightWorkClient:
             return dict(result, publication_gateway=gateway)
         return result
 
-    def stage_compact_report(self, anchor, head_hash, report, signature, *, early_ack=None):
+    def stage_compact_report(self, anchor, head_hash, report, signature, *, early_ack=None, deposit=None):
         _id(anchor)
         _id(head_hash)
         if report.chain != self.genesis:
@@ -1109,6 +1109,11 @@ class LightWorkClient:
             payload["assigned_ticket"] = report.assigned_ticket
         if early_ack is not None:
             payload["early_ack"] = early_ack
+        if deposit is not None:
+            from autonomous_deposit import _MAX_SCRIPT
+            if early_ack is not None or type(deposit) is not str or not 0 < len(deposit) <= 2 * _MAX_SCRIPT:
+                raise ValueError("Expected one bounded autonomous deposit")
+            payload["deposit"] = deposit
         gateway = self._assigned_work_gateway(head_hash, report)
         params = ("POST", "/v1/planned-report", "PGN_LIGHT_PLANNED_WORK_V1", payload)
         result = self._exchange(*params) if gateway is None else self._exchange_at(gateway, *params)
@@ -1116,7 +1121,8 @@ class LightWorkClient:
         if (not result["ready"] or result["head_hash"] != head_hash or result.get("report_staged") is not True
                 or type(assignment) is not dict or assignment.get("anchor") != anchor
                 or assignment.get("request_id") != report.request or assignment.get("range") != str(report.range_number)
-                or result.get("count_root") != report.count_root or result.get("scientific_root") != report.scientific_root):
+                or result.get("count_root") != report.count_root or result.get("scientific_root") != report.scientific_root
+                or (deposit is not None and result.get("deposit_report") != report.identity[::-1].hex())):
             raise WorkConnectionError("Compact report confirmation differs from the signed commitment")
         if self._door_tickets is not None:
             self._door_tickets.reported(report.request, report.assigned_ticket)

@@ -76,6 +76,19 @@ class TicketHourOver(WorkServiceUnavailable):
     """The issuer gave this ticket back to the pool: the next request draws a new one."""
 
 
+def prepare_inclusion_report(rules, height, historical, *, curve, lease, scientific_root,
+                             completed_centiles, sign, parent=None):
+    """Offline report boundary shared by Gold and ordinary self-reservations.
+
+    Only the active format consumes the private science stream. The returned
+    report contains no traces, and no continuation owned by the sender.
+    """
+    if not rules.autonomous_audits_active(height):
+        return historical()
+    from autonomous_audits import prepare_report
+    return prepare_report(curve, rules, height, lease, 0, scientific_root, completed_centiles, sign, parent=parent)
+
+
 def signed_ticket_hour(genesis, proof):
     """Only self reservations encode E itself. Historical epoch leases can encode a 24 h lease."""
     if not rules_for(genesis).self_reservation:
@@ -142,7 +155,8 @@ def _wait_to_retry(seconds, stopping):
 
 class LightTicketCycle:
     def __init__(self, client, *, actor, actor_script, sign, state, observe=None, on_unassigned=None,
-                 count_proof_helper=None, verify=None, on_publication_wait=None):
+                 count_proof_helper=None, verify=None, on_publication_wait=None,
+                 autonomous_curve=None, completed_centiles=None):
         self.client = client
         self.actor = actor
         self.script = actor_script
@@ -153,6 +167,7 @@ class LightTicketCycle:
         self.on_unassigned = on_unassigned
         self.on_publication_wait = on_publication_wait
         self.count_proof_helper, self.verify = count_proof_helper, verify
+        self.autonomous_curve, self.completed_centiles = autonomous_curve, completed_centiles
         self._report_state_lock = Lock()
         self._completed_computations = 0
         # One deadline per computing thread: concurrent computations never overwrite each other's.
@@ -889,7 +904,7 @@ class LightTicketCycle:
         return True
 
     def _owned_compact_report(self, anchor, work, root, round_index, builder, body, evidence,
-                              membership=None, *, refresh_reissue=False):
+                              membership=None, *, refresh_reissue=False, placement_height=None):
         request, ticket = work["request_id"], work["ticket"]
         client_round = round_index
         round_index = work.get("issued_round", round_index)
@@ -904,7 +919,12 @@ class LightTicketCycle:
         pledge = work.get("early_audit")
         reference = epoch_lease_reference(scope.get("assigned_ticket"))
         self_issued = reference is not None and reference[0] == self.script
-        early = pledge is not None or self_issued
+        rules = rules_for(self.client.genesis)
+        autonomous = rules.autonomous_audits_active(placement_height)
+        if autonomous and (not self_issued or round_index != 0 or pledge is not None or
+                           self.autonomous_curve is None or self.verify is None):
+            raise ValueError("Expected a signed self reservation and native autonomous verification")
+        early = not autonomous and (pledge is not None or self_issued)
         if early and (self.count_proof_helper is None or self.verify is None):
             raise ValueError("The early Gold audit requires a local proof helper and signature verifier")
         if pledge is not None:
@@ -919,6 +939,8 @@ class LightTicketCycle:
         def matches(saved):
             if saved is None or any(saved.get(name) != value for name, value in scope.items()
                                     if name != "early_pledge"):
+                return False
+            if autonomous != ("deposit" in saved):
                 return False
             previous = saved.get("early_pledge")
             return (previous == pledge or (self_issued and (previous is None or pledge is None))) and (
@@ -954,7 +976,29 @@ class LightTicketCycle:
                                        else scientific_commitment(builder, work, body["computed"]))
                 except RuntimeError as error:
                     raise GoldProofPending("Gold report retained. " + _proof_error(error)) from error
-            if early:
+            if autonomous:
+                if self.completed_centiles is None:
+                    raise ValueError("Missing native centile stream for autonomous report")
+                lease = SelfReservation.from_lease(self.client.genesis, request, scope["range"],
+                                                   self.script, scope["assigned_ticket"])
+
+                def samples():
+                    # The native stream belongs to this sealed report. Never send or persist its traces.
+                    stream = self.completed_centiles(work, body["computed"])
+                    for expected, (count, trace) in zip(counts, stream, strict=True):
+                        if str(count) != str(expected):
+                            raise ValueError("Centile count differs from the sealed report")
+                        yield count, trace
+
+                submission = prepare_inclusion_report(
+                    rules, placement_height, None, curve=self.autonomous_curve, lease=lease,
+                    scientific_root=scientific_root, completed_centiles=samples(),
+                    sign=lambda owner, message: self.sign(message))
+                from autonomous_deposit import Deposit
+                deposit = Deposit.read(self.client.genesis, submission.script, self.autonomous_curve,
+                                       lambda owner, sig, msg: self.verify(owner, msg, sig))
+                state = dict(scope, count_root=deposit.report.count_root, deposit=submission.script.hex())
+            elif early:
                 proof = EarlyGoldCountProof.create(self.count_proof_helper, counts)
                 state = dict(scope, count_root=proof.count_root, early_proof=proof.pending_state())
             else:
@@ -972,7 +1016,7 @@ class LightTicketCycle:
                     ):
                         raise ValueError("Retained compact report belongs to a different ticket")
                     atomic_bytes(path, canonical_bytes(state) + b"\n")
-        if retained:
+        if retained and not autonomous:
             if early:
                 count_root = EarlyGoldCountProof.create(self.count_proof_helper, counts,
                                                        retained=state["early_proof"]).count_root
@@ -988,8 +1032,15 @@ class LightTicketCycle:
             membership["legacy_root"], membership["root"]
         ):
             raise ValueError("Gold catalogue differs from the staged scientific commitment")
-        return (GoldReport(self.client.genesis, request, int(work["range"]), round_index, self.script,
-                           state["count_root"], state["scientific_root"], scope.get("assigned_ticket")),path,state)
+        report = GoldReport(self.client.genesis, request, int(work["range"]), round_index, self.script,
+                            state["count_root"], state["scientific_root"], scope.get("assigned_ticket"))
+        if autonomous and retained:
+            from autonomous_deposit import Deposit
+            saved = Deposit.read(report.chain, canonical_hex(state["deposit"]), self.autonomous_curve,
+                                 lambda owner, sig, msg: self.verify(owner, msg, sig))
+            if saved.report != report:
+                raise ValueError("Retained deposit differs from the sealed ticket")
+        return report, path, state
 
     def _remember_ticket_hour(self, request, hour_ends):
         """Keep the ticket's hour E, as its issuer fixed it, in its retained compact report.
@@ -1016,7 +1067,7 @@ class LightTicketCycle:
 
     def _merge_compact_report(self, path, expected, **publication):
         identity = ("genesis", "owner", "request", "ticket", "report_root", "count_root", "scientific_root",
-                    "assigned_ticket", "early_pledge")
+                    "assigned_ticket", "early_pledge", "deposit")
         with self._report_state_lock:
             try:
                 current = read_state(path)
@@ -1311,7 +1362,7 @@ class LightTicketCycle:
     def _stage_owned_compact_report(self, anchor, parent, owned, path, state, audit_handoff):
         signature = self.sign(owned.challenge(parent))
         pledge = state.get("early_pledge")
-        options = {}
+        options = {"deposit": state["deposit"]} if "deposit" in state else {}
         if pledge is not None:
             quoted = EarlyAuditScope(owned.chain, pledge["anchor"], owned.request, owned.owner, pledge["challenger"])
             acknowledgement = state.get("early_ack")
@@ -1362,7 +1413,14 @@ class LightTicketCycle:
         sealed, body = self._retained_report(ticket, root)
         if body["genesis"] != self.client.genesis or body["request_id"] != request or body["ticket"] != ticket:
             raise ValueError("Compact Gold report differs from the local ticket")
-        parent = self._ready_head()
+        placement_height = None
+        if rules_for(self.client.genesis).autonomous_audits_from:
+            status = self.client.status()
+            if not status["ready"] or type(status.get("head_height")) is not int:
+                raise WorkServiceUnavailable("Missing the exact Gold parent height")
+            parent, placement_height = status["head_hash"], status["head_height"] + 1
+        else:
+            parent = self._ready_head()
         followups = getattr(self.client, "gold_followup_head", None) == parent
         retained = compact_report_path(self.outbox.root, request)
         prior = read_state(retained) if retained.is_file() else None
@@ -1407,7 +1465,7 @@ class LightTicketCycle:
             # For a catalogue the certificate proves just one pair. Its private details root
             # must never replace the commitment to the entire archive and rosette.
             anchor, work, root, round_index, builder, body, evidence if membership is None else None,
-            membership, refresh_reissue=True)
+            membership, refresh_reissue=True, placement_height=placement_height)
         if followups and membership is None and (certification_failed or len(self._legacy_gold_candidates(body)) > 1):
             target_terms = dict(numerator=str(body["target_numerator"]), denominator=str(body["target_denominator"]))
             self._retain_gold_followups(work, sealed, target_terms, owned.scientific_root,

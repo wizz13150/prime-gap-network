@@ -15,8 +15,8 @@ from genesis_audit_queue import exact_audit_states
 from gold_chain_rules import rules_for
 from gold_audit_dialogue import serialize
 from self_reservations import SelfReservation, lane_request
-from gold_audit_proof import (ASSIGNED_CLAIM_TAG, CLAIM_TAG, GoldReport, MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES, RECEIPT_TAG,
-                              publication_receipt_budget)
+from gold_audit_proof import (ASSIGNED_CLAIM_TAG, CLAIM_TAG, GOLD_MAX_BASE_BYTES, GoldReport, MAX_GOLD_CLAIM_HEX,
+                              MAX_GOLD_SCRIPT_BYTES, MAX_REPORT_BATCH, RECEIPT_TAG, publication_receipt_budget)
 from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, pushed_payload,
                               validate_gold_candidate)
 from horizon_gold_proof import canonical_hex, push
@@ -24,10 +24,62 @@ from light_gateway import CoreObservationError, HeadChanged, InvalidScope, _hash
 from ticket_intent import _id, _script, _tagged_hash
 
 
+def with_autonomous_deposits(parameters, rules, claim_height, scripts: tuple[bytes, ...]) -> list:
+    """Attach the verified batch in its original order, after all other template fields.
+
+    Only a new claim (argument 4) needs deposits. A further Gold on an existing
+    ticket uses its original inclusion. The batch provider verifies the reports.
+    """
+    result = list(parameters)
+    if len(result) > 14 and result[14] is not None:
+        raise ValueError("Template already contains deposits")
+    if type(scripts) is not tuple or len(scripts) > MAX_REPORT_BATCH:
+        raise ValueError("Expected a bounded tuple of deposit scripts")
+    needs_deposits = len(result) > 4 and result[4] is not None and rules.autonomous_audits_active(claim_height)
+    if needs_deposits != bool(scripts):
+        raise ValueError("Deposits do not match the claim and inclusion height")
+    if not scripts:
+        return result
+
+    from autonomous_deposit import DEPOSIT_TAG
+
+    remaining = GOLD_MAX_BASE_BYTES
+    for script in scripts:
+        if (type(script) is not bytes or len(script) > min(remaining, MAX_GOLD_SCRIPT_BYTES)
+                or not pushed_payload(script, DEPOSIT_TAG)):
+            raise ValueError("Expected a bounded A2 deposit script")
+        remaining -= len(script)
+    result.extend([None] * (15 - len(result)))
+    result[14] = [script.hex() for script in scripts]
+    return result
+
+
+def report_template(parameters, rules, height, chain, parent, submissions, curve, verify, admits):
+    """Build the normal template arguments from the delivered reports, entirely offline.
+
+    Historical callers pass their existing claim and root. After activation
+    these fields are computed together with the deposits, never independently.
+    A follow-up Gold uses with_autonomous_deposits directly without a new claim.
+    """
+    if not rules.autonomous_audits_active(height):
+        if submissions:
+            raise ValueError("Unexpected autonomous reports before activation")
+        return list(parameters)
+    from autonomous_audits import template_reports
+
+    claim, root, scripts = template_reports(curve, rules, height, chain, parent, submissions, verify, admits)
+    result = list(parameters)
+    result.extend([None] * (6 - len(result)))
+    if result[4] not in (None, claim) or result[5] not in (None, root):
+        raise ValueError("Different report batch in template")
+    result[4:6] = [claim, root]
+    return with_autonomous_deposits(result, rules, height, scripts)
+
+
 def gold_template_attempts(parameters):
     """The getpgnscientifictemplate parameter lists tried for one Gold, in order: as built, then without the
     open audit witness (index 10), then without the rosette claims (index 9) too. Each is (what was left out,
-    parameters). The Gold itself, its claim, batch and own receipts are in every attempt."""
+    parameters). The Gold, its claim, batch, deposits and own receipts are in every attempt."""
     attempts, current = [(None, list(parameters))], list(parameters)
     for index, label in ((10, "the open audit witness"), (9, "the rosette claims")):
         if len(current) > index and current[index] is not None:
@@ -137,12 +189,16 @@ class RecentGoldReports:
 
 
 class PlannedGoldSettlement:
-    def __init__(self, gateway, database, approved_report_batch=None, *, plan_approvals=None, rosettes=False):
+    def __init__(self, gateway, database, approved_report_batch=None, *, plan_approvals=None, rosettes=False,
+                 autonomous_curve=None, autonomous_verify=None, autonomous_admits=None):
         if approved_report_batch is not None and (
                 type(approved_report_batch) is not tuple or len(approved_report_batch) != 2
                 or not all(_hash(value) for value in approved_report_batch)):
             raise ValueError("Expected an approved report plan and exact Gold parent")
         self.gateway = gateway
+        self.autonomous_curve = autonomous_curve
+        self.autonomous_verify = autonomous_verify
+        self.autonomous_admits = autonomous_admits
         self.database = database
         self.approved_report_batch = approved_report_batch
         self.plan_approvals = plan_approvals
@@ -420,6 +476,59 @@ class PlannedGoldSettlement:
                                 raise HeadChanged("The self-reservation window moved during expiry")
                             self._retire_self_report(db, key, current[0], piece.deadline, now, tip, links)
 
+    def _deposit_admission(self, parent, height):
+        if self.autonomous_curve is None or self.autonomous_verify is None or self.autonomous_admits is None:
+            raise CoreObservationError("Native autonomous report validation unavailable")
+        clock = getattr(self.gateway.ticket_assignments, "clock", time)
+
+        def admits(report, lease):
+            return (lease.deadline > int(clock()) and
+                    self.autonomous_admits(parent, height, report, lease) is True)
+        return admits
+
+    def check_report_deposit(self, raw, claim, parent, height):
+        """One read-only check for the relay verdict and the gateway's final admission."""
+        from autonomous_audits import reservation
+        from autonomous_deposit import Deposit, _MAX_SCRIPT
+        if type(raw) is not str or not 0 < len(raw) <= 2 * _MAX_SCRIPT:
+            raise InvalidScope("Expected a bounded autonomous deposit")
+        admits = self._deposit_admission(parent, height)
+        try:
+            script = canonical_hex(raw)
+            item = Deposit.read(self.gateway.genesis, script, self.autonomous_curve, self.autonomous_verify)
+            lease = reservation(item.report, self.autonomous_verify)
+            if item.report != claim or not admits(claim, lease):
+                raise InvalidScope("Different report or assignment")
+        except ValueError as error:
+            raise InvalidScope("Invalid autonomous report deposit") from error
+        return script, lease
+
+    def _deposit_template(self, parent, height, request, claim, root):
+        from autonomous_audits import SubmittedReport
+        from autonomous_deposit import read_claim
+        chain = self.gateway.genesis
+        admits = self._deposit_admission(parent, height)
+        try:
+            winner, signature, _, _ = read_claim(chain, bytes.fromhex(claim))
+            if winner.request != request:
+                raise InvalidScope("Different winning request")
+            rows = list(self.batches.deposit_rows((chain, parent, request), root))
+            expected = {key: (identity, proof) for key, identity, _, proof in rows}
+
+            def bound(report, lease):
+                return (expected.get(report.request) == (report.identity[::-1].hex(), report.assigned_ticket)
+                        and admits(report, lease))
+
+            submissions = [SubmittedReport(script, signature if key == request else None)
+                           for key, _, script, _ in rows]
+            verified = report_template([None] * 4 + [claim, root], rules_for(chain), height, chain, parent,
+                                       submissions, self.autonomous_curve, self.autonomous_verify, bound)
+            if verified[14] != [script.hex() for _, _, script, _ in rows]:
+                raise InvalidScope("Deposit order differs from frozen membership")
+            return verified[14]
+        except ValueError as error:
+            raise InvalidScope("Invalid autonomous report batch") from error
+
     def stage_report(self, payload):
         scope = {"anchor", "actor_script", "round", "head_hash"}
         g = self.gateway
@@ -427,7 +536,7 @@ class PlannedGoldSettlement:
         early = getattr(g, "early_pledges", g.early_audit_challenges is not None)
         if early:
             fields.add("early_ack")
-        if (type(payload) is not dict or not fields.issubset(payload) or set(payload) - fields - {"assigned_ticket"}
+        if (type(payload) is not dict or not fields.issubset(payload) or set(payload) - fields - {"assigned_ticket", "deposit"}
                 or any(not _hash(payload[key]) for key in ("count_root", "scientific_root"))):
             raise InvalidScope("Expected signed compact report roots")
         _validate_signature(payload["signature"])
@@ -439,6 +548,12 @@ class PlannedGoldSettlement:
         actor = payload["actor_script"]
         claim = GoldReport(g.genesis, work["request_id"], int(work["range"]), payload["round"], actor,
                            payload["count_root"], payload["scientific_root"], payload.get("assigned_ticket"))
+        height = observation["head_height"] + 1
+        autonomous = rules_for(g.genesis).autonomous_audits_active(height)
+        if autonomous != ("deposit" in payload) or (autonomous and early):
+            raise InvalidScope("Wrong deposit format for this placement height")
+        if autonomous:
+            script, lease = self.check_report_deposit(payload["deposit"], claim, parent, height)
         address = g._call("decodescript", [actor]).get("address")
         _wire(isinstance(address, str) and bool(address), "compact Gold signer address")
         if g._call("verifymessage", [address, signature, claim.challenge(parent)]) is not True:
@@ -496,6 +611,14 @@ class PlannedGoldSettlement:
                     db.execute("""UPDATE compact_gold_reports SET parent=?,signature=?
                                   WHERE genesis=? AND request_id=? AND parent<>?""",
                                (parent,signature,*key,parent))
+                if autonomous:
+                    identity = claim.identity[::-1].hex()
+                    db.execute("INSERT OR IGNORE INTO compact_gold_deposits VALUES (?,?,?,?,?,?)",
+                               (*key, identity, claim.assigned_ticket, lease.deadline, script))
+                    kept = db.execute("""SELECT report_id,proof,script FROM compact_gold_deposits
+                                         WHERE genesis=? AND request_id=?""", key).fetchall()
+                    if kept != [(identity, claim.assigned_ticket, script)]:
+                        raise InvalidScope("Different autonomous deposit already staged")
                 if early:
                     # Verified just above by acknowledge; it covers the report, not the parent.
                     db.execute("INSERT OR IGNORE INTO compact_gold_report_acks VALUES (?,?,?)",
@@ -506,6 +629,8 @@ class PlannedGoldSettlement:
             raise CoreObservationError("Compact report staging unavailable") from error
         result = {**observation, "report_staged": True, "count_root": claim.count_root,
                   "scientific_root": claim.scientific_root, "report_included": confirmed}
+        if autonomous:
+            result["deposit_report"] = identity
         if opening is not None:
             result["early_audit"] = opening
             if stored is None:
@@ -707,8 +832,15 @@ class PlannedGoldSettlement:
                                  and g._head()["head_hash"] == parent)
             if stored[0] is None or retry_after_reorg:
                 head = g._ready_head(parent, "Gold publication")
+                deposits = None
                 if compact:
                     budget = publication_receipt_budget(proof, claim)
+                    height = head["head_height"] + 1
+                    if rules_for(g.genesis).autonomous_audits_active(height):
+                        deposits = self._deposit_template(parent, height, request, claim, root)
+                        budget -= sum(11 + len(script) // 2 for script in deposits)
+                        if budget < 0:
+                            raise InvalidScope("Autonomous deposits exceed the Gold block budget")
                     successor = ()
                     if self.plan_approvals is not None:
                         claim_payload = _claim_payload(claim)
@@ -760,6 +892,10 @@ class PlannedGoldSettlement:
                 if header_time is not None:
                     parameters.extend([None] * (12 - len(parameters)))
                     parameters.append(header_time)
+                if deposits is not None:
+                    parameters.extend([None] * (14 - len(parameters)))
+                    parameters.append(deposits)
+                    g._ready_head(parent, "Autonomous Gold publication")
                 template = (_gold_template(parent, parameters) if (compact or followup) else
                             g._call("getpgnscientifictemplate", parameters))
                 _wire(type(template) is dict and template.get("work_verified") is True
