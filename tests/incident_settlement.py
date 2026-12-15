@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import incident_native as native
+from incident_ranges import TICKETS, exp, observed_pairs
 
 
 def part(file, first, beyond):
@@ -64,18 +65,24 @@ void RequireAudit(bool ok,const char* why){if(!ok)throw std::runtime_error(why);
     src += r'''
  const int64_t monday=345600+pay_seconds;
  if(period({monday-1})+1!=period({monday}))return 2;
- int ticket,h1,h2,owner;
- std::vector<std::array<int,4>> events;
- while(std::cin>>ticket>>h1>>h2>>owner)events.push_back({ticket,h1,h2,owner});
+ int ticket,h1,h2,left,right;
+ std::vector<std::array<int,5>> events;
+ while(std::cin>>ticket>>h1>>h2>>left>>right)events.push_back({ticket,h1,h2,left,right});
  if(events.empty()) return 3;
  // Rows sharing a physical range share the request but may have different audit subjects.
  for(int mode=0;mode<5;mode++){
     CCoinsView view;
     NativeAuditLedger ledger;
     std::vector<int> atlas;
-    for(const auto &[num,a,b,other]:events){
+    for(const auto &[num,a,b,owner1,owner2]:events){
         const unsigned n=num;
-        EarlyGoldAuditFact first{true,n-1,{n},{n},{2*n}}, second{true,n-1,{n+1},{n},{2*n+unsigned(other)}};
+        // A subject is identified by the request and its owner. The two
+        // synthetic audit payees below are independent of these four owners.
+        auto member=[&](unsigned owner){
+            const unsigned id=4*n+owner;
+            return EarlyGoldAuditFact{true,n-1,{id},{n},{id}};
+        };
+        auto first=member(owner1), second=member(owner2);
         auto accept=[&](auto fact,int h,bool rival){
             view.paid.insert(fact.leaf);
             atlas.push_back(num);
@@ -97,6 +104,8 @@ void RequireAudit(bool ok,const char* why){if(!ok)throw std::runtime_error(why);
     std::sort(atlas.begin(),atlas.end());
     TicketAtlasProjection p(0,200000,8);
     for(auto number:atlas)p.AddCovered(number-1,number,AtlasStage::Passed);
+    // H338 separates the two samples even though every row is in the H420 quote.
+    const auto through338=AuditSettlementTaskCommitment(ledger,0,338).first;
     const auto quote=GroupAuditEntitlements(ledger,0,420,1250000001);
     CAmount mine=0,rival=0;
     for(auto out:quote.recipients)(out.actor=="first"?mine:rival)+=out.value;
@@ -104,22 +113,35 @@ void RequireAudit(bool ok,const char* why){if(!ok)throw std::runtime_error(why);
     // Compare the same observation window with and without repeated receipts.
     std::array<Batch,1> batches{Batch{monday-3900,monday-300,ledger.size()}};
     std::cout<<p.AllAssignments()<<" "<<p.OverlappingAssignments()<<" "<<ledger.size()<<" "
-      <<quote.tasks<<" "<<mine<<" "<<rival<<" "<<replay.tasks<<" "<<Target(monday,batches,275).value()<<"\n";
+      <<quote.tasks<<" "<<mine<<" "<<rival<<" "<<replay.tasks<<" "<<Target(monday,batches,275).value()
+      <<" "<<through338<<"\n";
  }
 }
 '''
     return src
 
 
-def replay(pairs):
+def replay_cases(cases):
+    results = {}
     with tempfile.TemporaryDirectory() as d:
         source = Path(d)/'facts.cpp'
         source.write_text(probe(), encoding='utf-8')
         exe, env = native.build(source, Path(d))
-        payload = ''.join(f"{n} {a} {b} {int(distinct)}\n" for n,a,b,distinct in pairs)
-        rows = subprocess.check_output([exe], cwd=d, env=env, input=payload, text=True)
-    uniform, forward, reverse, same_block, rollback = [tuple(map(int, x.split())) for x in rows.splitlines()]
-    return uniform, forward, reverse, same_block, rollback
+        for label, pairs in cases.items():
+            owners = sorted({s for _, _, _, x, y in pairs for s in (x, y)})
+            if len(owners) > 4:
+                raise ValueError('Too many owners for the opaque subject encoding')
+            payload = ''.join(f"{n} {a} {b} {owners.index(x)} {owners.index(y)}\n"
+                              for n, a, b, x, y in pairs)
+            rows = subprocess.check_output([exe], cwd=d, env=env, input=payload, text=True, timeout=30)
+            uniform, forward, reverse, same_block, rollback = [tuple(map(int, x.split())) for x in rows.splitlines()]
+            results[label] = uniform, forward, reverse, same_block, rollback
+    return results
+
+
+def cases():
+    return dict(M12=tuple((n, a, b, exp.ALICE, exp.BOB) for n, a, b, _ in history(TICKETS)),
+                H487=observed_pairs())
 
 
 def history(tickets):

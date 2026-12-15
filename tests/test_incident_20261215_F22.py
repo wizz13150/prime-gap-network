@@ -1,19 +1,29 @@
 import unittest
-from incident_ranges import TICKETS
-from incident_settlement import history, replay
+from incident_settlement import cases, replay_cases
 
 
 class Monday(unittest.TestCase):
     def setUp(self):
-        self.control, *self.rivals, rollback = replay(history(TICKETS))
-        self.assertEqual(rollback, self.control)
-        self.assertEqual(self.control[3], 58)
-        for row in [self.control, *self.rivals]:
-            self.assertEqual(sum(row[4:6]), 1250000001)
-            self.assertEqual(row[6], 0, 'same cutoff charged twice')
+        self.controls, self.rivals = {}, {}
+        for label, (control, *rivals, rollback) in replay_cases(cases()).items():
+            self.assertEqual(rollback, control)
+            self.assertEqual(control[3], 58)
+            self.assertEqual(control[8], 58)
+            for rival in rivals[:2]:
+                if rival[2] == 58:
+                    # Both placements counted. At H338 there are 51 and 55 receipts respectively.
+                    self.assertEqual(rival[8], {'M12': 102, 'H487': 110}[label])
+            for row in [control, *rivals]:
+                self.assertEqual(sum(row[4:6]), 1250000001)
+                self.assertEqual(row[6], 0, 'same cutoff charged twice')
+            self.controls[label] = [control[3:]]*3
+            self.rivals[label] = [row[3:] for row in rivals]
+        self.assertEqual(set(self.controls), {'M12', 'H487'})
+        self.assertEqual(self.rivals['M12'] == self.controls['M12'],
+                         self.rivals['H487'] == self.controls['H487'])
 
     @unittest.expectedFailure
     def test_defaut_ouvert_parts_beneficiaires_et_cible_apres_doublons(self):
         # Real grouped payment and hourly target on simulated qualified receipts.
         # These are batch reports only: no Gold or rosette output is asserted.
-        self.assertEqual([row[3:] for row in self.rivals], [self.control[3:]]*3)
+        self.assertEqual(self.rivals, self.controls)
