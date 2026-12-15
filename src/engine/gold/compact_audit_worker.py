@@ -55,6 +55,7 @@ def error_detail(error):
 # once per new block, in case a reorganization drops the other confirmation.
 SUPERSEDED_ARCHIVE_DEPTH = 6
 _ARCHIVE_NAME = re.compile(r"[0-9a-f]{64}\.json\.(?:settled(?:-[0-9a-f]{16})?|(?:expired|superseded)-[0-9a-f]{64})")
+_ROSETTE_NAME = re.compile(r"[0-9a-f]{64}\.json\.rosettes(?:-[0-9a-f]{16})?")
 # Issuer-free chains audit a Gold in the open (relay_open_audits): if the block that settled its audit leaves the
 # chain, its miner opens the audit again, from this record and the full calculation of its ticket folder. Both are
 # kept until the settlement is this deep. Below relay_open_audits.SETTLE_DEPTH (16), so this path always clears
@@ -62,7 +63,7 @@ _ARCHIVE_NAME = re.compile(r"[0-9a-f]{64}\.json\.(?:settled(?:-[0-9a-f]{16})?|(?
 OPEN_SETTLED_KEEP_DEPTH = 12
 # The published node's MAX_MINER_REPORTS limits a single signed work request, not the whole round.
 OPEN_REPORTS_PER_REQUEST = 8
-# A settled Gold's rosettes are offered at most this many idle times, then given up: never an endless retry.
+# Only local failures spend this budget. A lost connection is not an attempt.
 ROSETTE_ATTEMPTS = 6
 # After this many disagreeing looks in a row, a new block no longer cuts the wait short.
 CONFIRMATION_PATIENT_ATTEMPTS = 10
@@ -230,11 +231,11 @@ class CompactAuditHandoff:
         self._restart_hint = ""
         self._more_active = False
         self._settled_seen = OrderedDict()  # issuer-free Golds: request -> head height its settlement was first seen
-        # Settled Golds set aside by the open audit round whose rosettes are still to offer: request ->
-        # [set-aside path, state, report, failures]. Offered only when no audit is waiting (rosettes never delay an
-        # audit), at most ROSETTE_ATTEMPTS times each. Before 8 Dec 2026 (f946026) the round left settled Golds to the
-        # settlement path, which offers rosettes first; since then no rosette reached a block.
+        # Fresh settlements and idle recovery share a queue, one key per exact archive.
         self._rosettes_due = OrderedDict()
+        self._rosette_after = ""
+        self._rosette_scan = self._pending_rosettes()
+        self._rosette_lock = Lock()
         self._round_reached = False
         self._served_local_slots = deque(maxlen=2 * MAX_PENDING_REPORTS)
         # Requests from the ticket loop for a relay lookup now (request_lookup).
@@ -455,6 +456,11 @@ class CompactAuditHandoff:
                             atomic_bytes(path, canonical_bytes(state) + b"\n")
                 continue
             if settled:
+                if rules_for(self.client.genesis).open_audits:
+                    # The settlement poll can win the race with open_audit_round.
+                    # Neither path waits for the proof builder or the gateway.
+                    self._set_settled_aside(path, state, report)
+                    continue
                 detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
                 if self.rosette_builder is not None:
                     try:
@@ -462,14 +468,9 @@ class CompactAuditHandoff:
                     except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError, SubprocessError):
                         self.status("Gold accepted · rosette publication will retry")
                         continue
-                # The sealed local report feeds Number Lens and is needed to
-                # reopen this exact commitment if the settling block disappears.
-                if rules_for(self.client.genesis).open_audits:
-                    self._set_settled_aside(path, state)
-                else:
-                    with self._files:
-                        detailed.unlink(missing_ok=True)
-                        self._retire_files(path, report.request)
+                with self._files:
+                    detailed.unlink(missing_ok=True)
+                    self._retire_files(path, report.request)
                 continue
             if state.get("deposit"):
                 continue  # block-backed audit, never issue a legacy opening
@@ -500,11 +501,55 @@ class CompactAuditHandoff:
             return None
         return saved
 
+    @staticmethod
+    def _rosette_path(path):
+        # Preserve .json.rosettes from older miners, including the version
+        # suffix when another blind for the same request was set aside.
+        if path.suffix.startswith(".settled"):
+            return path.with_suffix(path.suffix.replace(".settled", ".rosettes"))
+        return path.with_suffix(".rosettes")
+
+    @staticmethod
+    def _rosette_key(path, report):
+        return report.request + path.suffix.removeprefix(".settled")
+
+    @staticmethod
+    def _retained_rosette_script(raw, report):
+        """Check the request of every retained entry. The node still verifies the proof at the new tip."""
+        from gold_audit_proof import ROSETTE_TAG
+        from gold_publication import pushed_payload
+        from horizon_gold_publications import Reader
+
+        script = raw.decode("ascii")
+        payload = pushed_payload(canonical_hex(script), ROSETTE_TAG)
+        reader = Reader(payload)
+        combined = payload.startswith(b"PGN/GOLD-ROSETTE-CLAIMS/2\0")
+        reader.domain(b"PGN/GOLD-ROSETTE-CLAIMS/2\0" if combined else b"PGN/GOLD-ROSETTE-CLAIMS/1\0")
+        # Follow the same entry boundaries as horizon_range_awards.rosette_claims,
+        # stopping at the last identity. Never interpret a scientific proof locally.
+        for remaining in range(reader.count(), 0, -1):
+            if reader.take(32)[::-1].hex() != report.request:
+                raise ValueError("Retained rosette belongs to another request")
+            if remaining == 1:
+                return script
+            opens_roots = int.from_bytes(reader.take(4), "little") >> 31
+            reader.count()
+            reader.take(32 * reader.count())
+            reader.field(len(payload))
+            reader.field(len(payload))
+            if opens_roots:
+                reader.take(64)
+        raise ValueError("Empty retained rosette batch")
+
     def _offer_rosettes(self, path, state, report, head, detailed):
-        prepared = path.with_suffix(".rosettes")
-        if not prepared.is_file():
-            if not detailed.is_file():
+        prepared = self._rosette_path(path)
+        if prepared.is_symlink():
+            raise ValueError("Unexpected rosette proof link")
+        if not prepared.is_file() or (path.suffix.startswith(".settled") and not prepared.stat().st_size):
+            if path.suffix == ".json" and not detailed.is_file():
                 return
+            # The exact generation may survive under network-report-<root>.json
+            # even if a newer ticket has replaced the unversioned report.
             _, body = self.cycle._retained_report(state["ticket"], state["report_root"])
             computed = body["computed"]
             start, end = int(computed["start"]), int(computed["end"])
@@ -530,29 +575,125 @@ class CompactAuditHandoff:
         # A rosette proof cannot reopen a ticket after a settlement reorg.
         # Only the legacy settlement path retires the sealed calculation.
         if raw:
-            self.client.stage_rosette_claims(head, raw.decode("ascii"))
+            self.client.stage_rosette_claims(head, self._retained_rosette_script(raw, report))
         prepared.unlink(missing_ok=True)
 
+    def _pending_rosettes(self):
+        """One pass on restart, paged independently of the open audit draw."""
+        folder = self.cycle.outbox.root / "compact-audits"
+        try:
+            row = read_state(folder / "rosettes.cursor")
+            if row["genesis"] == self.client.genesis and row["owner"] == self.cycle.script:
+                if _ROSETTE_NAME.fullmatch(row["after"]):
+                    self._rosette_after = row["after"]
+        except FileNotFoundError:
+            pass
+        except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
+            self._attention("Rosette scan will restart at the beginning", error)
+        if folder.is_dir():
+            for page in self._archive_pages(folder, self._rosette_after, pattern=_ROSETTE_NAME):
+                for _, name in page:
+                    yield folder / name
+
+    def _save_rosette_turn(self, prepared):
+        # A failed offer must give the next proof a turn even if the worker
+        # restarts between every pair of idle passes. Never trust a cursor as a path.
+        if self._rosette_after == prepared.name:
+            return
+        try:
+            row = dict(genesis=self.client.genesis, owner=self.cycle.script, after=prepared.name)
+            atomic_bytes(prepared.parent / "rosettes.cursor", canonical_bytes(row))
+            self._rosette_after = prepared.name
+        except (OSError, TypeError, ValueError) as error:
+            self._attention("Rosette scan continues in memory", error)
+
+    def _resume_rosette(self):
+        prepared = next(self._rosette_scan, None)
+        if prepared is None:
+            return
+        path = prepared.with_suffix(prepared.suffix.replace(".rosettes", ".settled"))
+        try:
+            if prepared.is_symlink() or not prepared.is_file():
+                self._save_rosette_turn(prepared)
+                return
+            archived = self._archived_report(self.cycle.outbox.root, path, rosettes=True)
+            if archived is None:
+                raise ValueError("No matching settled report for retained rosette")
+            _, state, report = archived
+            with self._files:
+                key = self._rosette_key(path, report)
+                if key not in self._rosettes_due:
+                    self._rosettes_due[key] = [path, state, report, 0]
+                    self._rosettes_due.move_to_end(key, last=False)
+        except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
+            self._attention("Retained rosette needs attention", error)
+            self._save_rosette_turn(prepared)
+
     def _offer_due_rosettes(self, cancelled):
-        """Idle only (no audit to open, answer or take): the rosettes of one settled Gold the round set aside."""
+        """Only one idle caller, never hold the audit lock over a scan, build or offer."""
+        if cancelled() or not self._rosette_lock.acquire(blocking=False):
+            return
+        try:
+            if self.rosette_builder is not None:
+                try:
+                    self._resume_rosette()
+                except OSError as error:
+                    self._rosette_scan = self._pending_rosettes()
+                    self._attention("Rosette scan will retry", error)
+            self._offer_next_rosette(cancelled)
+        finally:
+            self._rosette_lock.release()
+
+    def _offer_next_rosette(self, cancelled):
         with self._files:
             if not self._rosettes_due or cancelled():
                 return
             request, due = next(iter(self._rosettes_due.items()))
             self._rosettes_due.move_to_end(request)
         path, state, report, failures = due
-        detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
+        prepared = self._rosette_path(path)
+        attempts = prepared.with_name(prepared.name + ".attempts")
         try:
-            self._offer_rosettes(path, state, report, self.cycle._ready_head(), detailed)
+            if attempts.is_symlink():
+                raise ValueError("Unexpected rosette retry link")
+            if attempts.is_file():
+                count = read_state(attempts)
+                if type(count) is not int or not 0 <= count <= ROSETTE_ATTEMPTS:
+                    raise ValueError("Invalid rosette retry count")
+                failures = max(failures, count)
+        except (OSError, ValueError, RecursionError) as error:
+            self._attention("Rosette retry count needs attention", error)
+            self._save_rosette_turn(prepared)
+            with self._files:
+                self._rosettes_due.pop(request, None)
+            return  # Preserve the proof and unreadable counter for a later restart.
+        try:
+            if failures < ROSETTE_ATTEMPTS:
+                detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
+                self._offer_rosettes(path, state, report, self.cycle._ready_head(), detailed)
         except (WorkConnectionError, WorkServiceUnavailable):
+            self._save_rosette_turn(prepared)
             self.status("Gold accepted · rosette publication will retry")
             return  # the node or its gateway is unreachable: not an attempt, the Gold is already set aside
         except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError, SubprocessError):
             due[3] = failures + 1
+            try:
+                atomic_bytes(attempts, canonical_bytes(due[3]))
+            except OSError as error:
+                self._attention("Rosette retry count kept in memory", error)
+            self._save_rosette_turn(prepared)
             if due[3] < ROSETTE_ATTEMPTS:
                 self.status("Gold accepted · rosette publication will retry")
                 return
             self.status("Gold accepted · its rosettes could not be published")
+        else:
+            if failures == ROSETTE_ATTEMPTS:
+                self._save_rosette_turn(prepared)
+            elif failures:
+                try:
+                    attempts.unlink(missing_ok=True)
+                except OSError as error:
+                    self._attention("Rosette retry count needs attention", error)
         with self._files:
             self._rosettes_due.pop(request, None)
 
@@ -977,7 +1118,7 @@ class CompactAuditHandoff:
         return None
 
     @staticmethod
-    def _archive_pages(folder, origin, repeat=False):
+    def _archive_pages(folder, origin, repeat=False, *, pattern=_ARCHIVE_NAME):
         # Directory enumeration has no stable order. Keep 64 names and one lookahead
         # per scan, never the history or its contents. A removed cursor still works.
         previous = None
@@ -985,7 +1126,7 @@ class CompactAuditHandoff:
             with scandir(folder) as entries:
                 names = ((entry.name < origin or (entry.name == origin and not repeat), entry.name)
                          for entry in entries
-                         if _ARCHIVE_NAME.fullmatch(entry.name))
+                         if pattern.fullmatch(entry.name))
                 page = nsmallest(65, (key for key in names if previous is None or key > previous))
             if not page:
                 return
@@ -993,6 +1134,41 @@ class CompactAuditHandoff:
             if len(page) <= 64:
                 return
             previous = page[63]
+
+    def _archived_report(self, root, path, *, rosettes=False):
+        """Check the miner, chain, request and exact version before reusing local work."""
+        if path.is_symlink() or not path.is_file():
+            return None
+        state = read_state(path)
+        if (state["genesis"] != self.client.genesis or state["owner"] != self.cycle.script
+                or state.get("assigned_ticket") is None):
+            return None
+        # A deposit can have rosettes but must never reenter the legacy draw.
+        if state.get("early_proof") is None and not (rosettes and state.get("deposit")):
+            return None
+        report = GoldReport(state["genesis"], state["request"], state["range"], state["round"],
+                            state["owner"], state["count_root"], state["scientific_root"],
+                            state["assigned_ticket"])
+        hash_text(state["ticket"])
+        hash_text(state["report_root"])
+        filename = compact_report_path(root, report.request).name
+        expected = filename + ".settled"
+        prefix = filename + ".superseded-"
+        if path.name.startswith(prefix):
+            # A competing branch can disappear. Recheck only the exact archive
+            # name written by _set_aside. The live draw and proof are still required.
+            hash_text(path.name[len(prefix):])
+        elif path.name.startswith(filename + ".expired-"):
+            # Reissue closes staging only. A late block can still require
+            # the exact lease and count proof saved by _keep_expired_commitment.
+            previous = sha256(canonical_hex(report.assigned_ticket)).hexdigest()
+            if path.name != filename + ".expired-" + previous:
+                return None
+        elif path.name != expected:
+            digest = sha256(canonical_bytes(state) + b"\n").hexdigest()[:16]
+            if path.name != expected + "-" + digest:
+                return None
+        return path, state, report
 
     def _archives(self, root):
         folder = root / "compact-audits"
@@ -1011,39 +1187,13 @@ class CompactAuditHandoff:
                 attempts += 1
                 last = name
                 try:
-                    path = folder / name
-                    if path.is_symlink() or not path.is_file():
+                    archived = self._archived_report(root, folder / name)
+                    if archived is None:
                         continue
-                    state = read_state(path)
-                    if (state["genesis"] != self.client.genesis or state["owner"] != self.cycle.script
-                            or state.get("early_proof") is None or state.get("assigned_ticket") is None):
-                        continue
-                    report = GoldReport(state["genesis"], state["request"], state["range"], state["round"],
-                                        state["owner"], state["count_root"], state["scientific_root"],
-                                        state["assigned_ticket"])
-                    hash_text(state["ticket"])
-                    hash_text(state["report_root"])
-                    filename = compact_report_path(root, report.request).name
-                    expected = filename + ".settled"
-                    prefix = filename + ".superseded-"
-                    if path.name.startswith(prefix):
-                        # A competing branch can disappear. Recheck only the exact archive
-                        # name written by _set_aside. The live draw and proof are still required.
-                        hash_text(path.name[len(prefix):])
-                    elif path.name.startswith(filename + ".expired-"):
-                        # Reissue closes staging only. A late block can still require
-                        # the exact lease and count proof saved by _keep_expired_commitment.
-                        previous = sha256(canonical_hex(report.assigned_ticket)).hexdigest()
-                        if path.name != filename + ".expired-" + previous:
-                            continue
-                    elif path.name != expected:
-                        digest = sha256(canonical_bytes(state) + b"\n").hexdigest()[:16]
-                        if path.name != expected + "-" + digest:
-                            continue
-                    if name == repeat and "cold:" + self._opening_hint(report) != self._restart_hint:
+                    if name == repeat and "cold:" + self._opening_hint(archived[2]) != self._restart_hint:
                         continue
                     attempts = 0
-                    yield path, state, report
+                    yield archived
                 except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
                     self._attention("Open Gold audit needs attention", error)
 
@@ -1161,7 +1311,7 @@ class CompactAuditHandoff:
                              if request not in reports or reports[request][2] != item[2])
         return reports
 
-    def _set_settled_aside(self, path, state):
+    def _set_settled_aside(self, path, state, report):
         """An issuer-free Gold whose audit a block settled (its node says so at the head): its active record
         changes name (".settled" after ".json") and leaves the active queue. The file is
         never deleted, like an answer set aside; the reports of the ticket folder stay as they are.
@@ -1180,12 +1330,32 @@ class CompactAuditHandoff:
                 atomic_bytes(archived, content, replace=False)
             except FileExistsError:
                 if read_state(archived) != state:
-                    again = path.with_name(f"{archived.name}-{sha256(content).hexdigest()[:16]}")
+                    archived = path.with_name(f"{archived.name}-{sha256(content).hexdigest()[:16]}")
                     try:
-                        atomic_bytes(again, content, replace=False)
+                        atomic_bytes(archived, content, replace=False)
                     except FileExistsError:
-                        if read_state(again) != state:
+                        if read_state(archived) != state:
                             raise OSError("Another settled report was already set aside under this name")
+            if self.rosette_builder is not None:
+                # Empty until built at idle. A restart can discover the job
+                # before its first offer. Never overwrite an unacknowledged proof.
+                try:
+                    prepared = self._rosette_path(archived)
+                    previous = self._rosette_path(path)
+                    if not previous.is_symlink() and previous.is_file():
+                        # The former synchronous poll used <request>.rosettes
+                        # and may already have removed the sealed calculation.
+                        # Link before dropping its old name, without replacing
+                        # a proof already retained by the open audit round.
+                        prepared.hardlink_to(previous)
+                        previous.unlink(missing_ok=True)
+                    else:
+                        atomic_bytes(prepared, b"", replace=False)
+                except FileExistsError:
+                    pass
+                except OSError as error:
+                    self._attention("Rosette offer kept in memory", error)
+                self._rosettes_due.setdefault(self._rosette_key(archived, report), [archived, state, report, 0])
             self._retire_files(path, state.get("request"))
         self.status("Gold audit settled in a block")
         return True
@@ -1211,12 +1381,8 @@ class CompactAuditHandoff:
             if request in held and held[request] is not archive:
                 path, state, report = held[request]
                 try:
-                    if self._set_settled_aside(path, state):
+                    if self._set_settled_aside(path, state, report):
                         self._mark_open(request, "settled")
-                        if self.rosette_builder is not None:
-                            with self._files:
-                                self._rosettes_due[request] = [path.with_name(f"{path.name}.settled"), state,
-                                                               report, 0]
                 except failures as error:
                     self._attention("Open Gold audit needs attention", error)
         for item in work.get("open", ()):

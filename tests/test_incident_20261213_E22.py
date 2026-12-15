@@ -1,5 +1,4 @@
 """La preuve conservée sur disque doit repartir après fermeture du mineur."""
-import unittest
 from incident_gold_rosettes import RosetteFlow
 
 
@@ -16,7 +15,10 @@ class E22(RosetteFlow):
             self.idle()
         self.carried = self.block()
 
-    @unittest.expectedFailure
     def test_defaut_ouvert_reprise_des_rosettes_apres_redemarrage(self):
-        # The .rosettes bytes survived, the in-memory publication queue did not.
         self.assertEqual(self.carried, self.raw, "E22 · la preuve du Gold rangé ne repart pas")
+        self.assertEqual(self.sent, [self.raw] * 3)
+        self.assertFalse(self.prepared.exists())
+        self.delivery = self.new_worker()
+        self.idle()
+        self.assertEqual(self.sent, [self.raw] * 3)
