@@ -149,11 +149,15 @@ public:
     void readOpenAuditsPending(std::function<void(int)> consume)
     {
         if (m_request.url().isEmpty() || m_endpoints.isEmpty()) { consume(-1); return; }
-        const auto own = m_endpoints.front().origin.host();
-        read(m_request, MaxOpenStatusBytes, [consume = std::move(consume), own](QNetworkReply& reply, bool pinned) {
-            const auto value = QJsonDocument::fromJson(reply.readAll()).object().value(QStringLiteral("open_audits_pending"));
-            consume(pinned && reply.url().host() == own && value.isDouble() ? value.toInt() : -1);
-        });
+        // A peer (including a second local instance on a different port)
+        // cannot vouch for the openings of this miner.
+        readAt(m_request, MaxOpenStatusBytes, [this, consume = std::move(consume)](QNetworkReply& reply, bool pinned) {
+            if (!pinned || !validResponse(reply, MaxOpenStatusBytes)) { consume(-1); return; }
+            const auto body = reply.readAll();
+            const auto head = parseStatus(body);
+            const int count = QJsonDocument::fromJson(body).object().value(QStringLiteral("open_audits_pending")).toInt(-1);
+            consume(head && head->ready && count >= 0 ? count : -1);
+        }, {}, {0}, 0);
     }
 
     void readTicketAtlas(std::function<void(QJsonObject, QString)> consume)

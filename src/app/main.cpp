@@ -64,6 +64,7 @@
 #include "ui/mining_ticket_progress.h"
 #include "ui/mining_own_miners.h"
 #include "ui/mining_worker_close_guard.h"
+#include "ui/mining_audit_close.h"
 #include "ui/mining_worker_close_attempt.h"
 #include "ui/mining_update_abort_resume.h"
 #include "ui/record_submission_view.h"
@@ -776,7 +777,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        QUrl(statusEnvironment.value("PGN_HORIZON_LIGHT_ORIGIN"),QUrl::StrictMode),
        statusEnvironment.value("PGN_HORIZON_LIGHT_PIN").toLatin1(),authoritiesOf(statusEnvironment),!useLocalCore,
        pgn::app::lightStatusFallbacks(statusEnvironment,installedGenesis,applicationDirectory));
-   gatewayStatus->setObjectName("pgn-gateway-status");  // found by the Close wait (onBeforeStop)
+   gatewayStatus->setObjectName("pgn-gateway-status");
    if(ownGateway&&!gatewayStatus->configured()){
     // A new node provisions its gateway after Horizon starts: the status learns it then, in this session.
     auto* provisioned=new QTimer(gatewayStatus);
@@ -2236,31 +2237,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    };
    const QPointer<pgn::mining::NativeApplicationRuntime> runtimeOwner(nativeRuntime.get());
    const QPointer<pgn::verification::SourceProofRuntime> proofOwner(proofRuntime.get());
-   if(issuerFreeChain&&useLocalCore)applicationClose->onBeforeStop=[&window,status](auto done){
-    // 14 Dec 2026: miner 7c9af504 closed right after blocks 201 and 296; the audits of its tickets could not start
-    // without its opening. Mining goes on until this node says none of its tickets in a block waits for one
-    // (open_audits_pending 0), 30 minutes at most; with no answer for 3 minutes, Close goes on.
-    const QPointer<QObject> light(window.findChild<QObject*>("pgn-gateway-status"));
-    auto* poll=new QTimer(&window);auto clock=std::make_shared<QElapsedTimer>();clock->start();
-    auto silent=std::make_shared<QElapsedTimer>();silent->start();auto asking=std::make_shared<bool>(false);
-    auto finish=std::make_shared<std::function<void()>>(std::move(done));
-    poll->setInterval(3000);
-    auto tick=std::make_shared<std::function<void()>>();
-    *tick=[poll,light,status,clock,silent,asking,finish]{
-     if(*asking)return;
-     const auto close=[poll,finish]{poll->stop();poll->deleteLater();if(*finish){auto go=std::move(*finish);*finish=nullptr;go();}};
-     if(!light||clock->elapsed()>30*60*1000){close();return;}
-     *asking=true;
-     static_cast<pgn::app::HorizonLightStatus*>(light.data())->readOpenAuditsPending([poll=QPointer<QTimer>(poll),status,silent,asking,close](int pending){
-      *asking=false;if(!poll)return;
-      if(pending==0||(pending<0&&silent->elapsed()>3*60*1000)){close();return;}
-      if(pending>0){silent->restart();
-       status->setText(QString("Sending the audit of your last ticket before closing (%1 waiting)").arg(pending));}
-     });
-    };
-    QObject::connect(poll,&QTimer::timeout,poll,[tick]{(*tick)();});
-    poll->start();QTimer::singleShot(0,poll,[tick]{(*tick)();});
-   };
    applicationClose->onDrainBeforeQuit=[runtimeOwner,proofOwner,status](auto done){
     if(!runtimeOwner)throw std::runtime_error("Native runtime unavailable during observer cleanup");
     const auto drainNative=[runtimeOwner,status,done=std::move(done)]{
@@ -2844,6 +2820,16 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     pgn::diagnostics::recordEvent("mining_request",{{"on",false},{"by","closing Horizon"}});
     *closing=true;lightWorker->requestStop(true);return false;
    });
+   if(issuerFreeChain&&useLocalCore&&!paired&&gatewayStatus){
+    // Full Node mining uses this worker on both platforms. Wait before
+    // requesting a stop, never after the process that opens reports exits.
+    new pgn::ui::MiningAuditClose(&window,
+     [lightWorker]{return lightWorker->running()&&!lightWorker->stopping();},
+     [gatewayStatus](auto consume){gatewayStatus->readOpenAuditsPending(std::move(consume));},
+     [status,canvas](const QString& text){
+      status->setText(text);canvas->setProperty("pgn_application_close_status",text);
+     },closeOwned);
+   }
   }else{
    testnetSummary->setText("The Light Miner worker is missing from this Horizon installation.");
    pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"light_unavailable","Miner file missing");
