@@ -37,15 +37,13 @@ class F35(unittest.TestCase):
         self.assertEqual(after['animation'], '')
         self.assertTrue(after['frame'])
 
-    @unittest.expectedFailure
-    def test_defaut_ouvert_f35_global_error_reaches_linux_once(self):
+    def test_f35_global_error_reaches_linux_once(self):
         before, after = self.results['global']
         self.assertEqual(before['signals'], ['scene'])
         self.assertEqual(after['signals'], before['signals'])
         self.assertEqual((after['renderer'], after['animation']), ('', ''))
 
-    @unittest.expectedFailure
-    def test_defaut_ouvert_f35_rejected_promise_reaches_linux_once(self):
+    def test_f35_rejected_promise_reaches_linux_once(self):
         before, after = self.results['async']
         self.assertEqual(before['signals'], ['late'])
         self.assertEqual(after['signals'], before['signals'])
