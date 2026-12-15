@@ -40,6 +40,17 @@ int main(int argc, char** argv) {
     check(messages.last()["done"].toBool());
     reader.observe(a, 2100);
     check(requests == 2);
+    reader.winner(52, c);
+    check(requests == 2);
+    reader.winner(52, a);
+    check(requests == 3 && offset == 2048 && limit == 1);
+    reply({{"state",QJsonObject{{"bestblockhash",a},{"height",2100}}},
+           {"offset",offset},{"winner_script",QString(44,'f')},{"winner_name","Miner One"}}, {});
+    check(messages.last()["label"] == "Miner One");
+    reader.winner(53, a);
+    reply({{"state",QJsonObject{{"bestblockhash",b},{"height",2100}}},
+           {"offset",offset},{"winner_script",QString(44,'f')},{"winner_name","Other fork"}}, {});
+    check(messages.last()["label"].toString().isEmpty());
     reader.observe(b, 2101);
     check(offset == 0 && limit == 1);
     answer(b, 2101, a);

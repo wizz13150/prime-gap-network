@@ -51,7 +51,8 @@ globalThis.document={body:element(),createElement:tag=>tag==='section'?host:elem
 globalThis.window={devicePixelRatio:1};
 globalThis.ResizeObserver=class{observe(){}};
 globalThis.requestAnimationFrame=cb=>frames.push(cb);
-const graph=mountTicketGraph();
+let winnerRequest;
+const graph=mountTicketGraph((height,tip)=>{winnerRequest=[height,tip];});
 function paint(){while(frames.length)frames.shift()();}
 graph.receive({action:'show'});
 graph.receive({action:'blocks',...chunk,height:2,blocks:[[1700003600,3],[1700000000,0]],done:true});
@@ -60,6 +61,14 @@ assert.ok(graph.visible && ticks.includes('0/h') && ticks.includes('3/h'));
 canvas.onpointermove({offsetX:925,offsetY:80});
 paint();
 assert.match(info.textContent,/Block 2 .*UTC.*Tickets settled 3/);
+await new Promise(resolve=>setTimeout(resolve,350));
+assert.deepEqual(winnerRequest,[2,'A']);
+graph.receive({action:'winner',tip:'B',height:2,label:'Other fork'});
+paint();
+assert.doesNotMatch(info.textContent,/Other fork/);
+graph.receive({action:'winner',tip:'A',height:2,label:'Miner One'});
+paint();
+assert.match(info.textContent,/Winner Miner One/);
 canvas.onwheel({offsetX:800,deltaY:-200,preventDefault(){}});
 canvas.ondblclick();
 zones.lastElementChild.click();

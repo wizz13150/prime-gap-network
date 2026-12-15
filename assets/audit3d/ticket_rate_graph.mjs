@@ -32,6 +32,7 @@ export class BlockSeries {
             throw Error('Incomplete block series');
         const next = p.rows.reverse();
         this.blocks = extend ? this.blocks.concat(next) : next;
+        this.tip = tip;
         this.points = rates(this.blocks);
         this.pending = null;
         return true;
@@ -60,14 +61,14 @@ function lower(points, t) {
     return a;
 }
 
-export function mountTicketGraph() {
+export function mountTicketGraph(requestWinner) {
     const series = new BlockSeries();
     const host = document.createElement('section');
     host.id='pgn-ticket-graph';
     host.hidden=true;
     host.innerHTML = `<style>
       #pgn-ticket-graph{position:absolute;inset:0 0 64px;z-index:10;background:#03141b;
-        padding:0 14px;box-sizing:border-box;font:12px "Segoe UI",sans-serif;color:#cfe3e6;user-select:none}
+        padding:0 26px;box-sizing:border-box;font:13px "Segoe UI",sans-serif;color:#cfe3e6;user-select:none}
       #pgn-ticket-graph:not([hidden]){display:flex;flex-direction:column}
       #pgn-ticket-graph .bar,#pgn-ticket-graph .keys,#pgn-ticket-graph .choices{display:flex;align-items:center;gap:6px}
       #pgn-ticket-graph .bar{justify-content:space-between;flex-wrap:wrap}
@@ -77,21 +78,34 @@ export function mountTicketGraph() {
       #pgn-ticket-graph button:hover{border-color:#9fd8cf}
       #pgn-ticket-graph button[aria-pressed=true]{color:#e8fffb;background:#123d3d;border-color:#5fd3a8}
       #pgn-ticket-graph canvas{width:100%;height:0;flex:1;cursor:crosshair;touch-action:none}
-      #pgn-ticket-graph output{display:block;color:#a5c3c6;line-height:18px;text-align:center}
+      #pgn-ticket-graph output{display:block;color:#e8f4f2;margin:4px 0;padding:3px 10px;line-height:18px;
+        background:#0c2a2c;border:1px solid #2c6b66;border-radius:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       @media(max-width:720px){#pgn-ticket-graph{font-size:10px}#pgn-ticket-graph .keys{gap:6px}
         #pgn-ticket-graph button{padding:1px 5px}}
       </style><div class="bar"><div class="keys">
-      <span style="color:#5fd3a8">● Tickets settled per hour</span><span style="color:white">━ 2 h average</span>
+      <span style="color:#5fd3a8">— Tickets settled per hour</span><span style="color:white">━ 2 h average</span>
       <span style="color:#9fb3b6">● Blocks</span></div>
       <div class="choices" aria-label="Period"></div><div class="choices" aria-label="Time zone"></div></div>
-      <canvas role="img" aria-label="Tickets settled per hour, two-hour average and block times"></canvas>
-      <output></output>`;
+      <output></output>
+      <canvas role="img" aria-label="Tickets settled per hour, two-hour average and block times"></canvas>`;
     document.body.appendChild(host);
     const canvas=host.querySelector('canvas'), ctx=canvas.getContext('2d');
     const info=host.querySelector('output');
     const [periods,zones]=host.querySelectorAll('.choices');
     let period=7*86400, local=false, from=0, to=1, first=0, last=1;
     let message='Waiting for the verified chain…', hover=null, dragging=null, frame=0;
+    let winnerTimer=0, selectedBlock=0;
+    const winners=new Map();
+    function focusBlock(height=0) {
+        if(height===selectedBlock)return;
+        selectedBlock=height;
+        clearTimeout(winnerTimer);
+        if(!height||!requestWinner||winners.has(height))return;
+        const tip=series.tip;
+        winnerTimer=setTimeout(()=>{
+            if(!host.hidden&&!message&&tip===series.tip&&height===selectedBlock)requestWinner(height,tip);
+        },300);
+    }
     const hint='Hover the chart or a block · Wheel to zoom · Drag to pan · Double-click for all';
     function choices(container, items, selected, update) {
         for(const [label,value] of items){
@@ -142,6 +156,15 @@ export function mountTicketGraph() {
         repaint();
     }
     function receive(m) {
+        if(m.action==='winner'){
+            if(m.tip===series.tip){
+                winners.set(m.height,m.label||'Unavailable');
+                if(winners.size>128)winners.delete(winners.keys().next().value);
+                repaint();
+            }
+            return;
+        }
+        focusBlock();
         switch(m.action) {
         case 'show': host.hidden=false;message='Waiting for the verified chain…';break;
         case 'hide': host.hidden=true;hover=dragging=null;return;
@@ -150,14 +173,14 @@ export function mountTicketGraph() {
         case 'cached': complete();return;
         case 'blocks':
             try {
-                if(series.append(m)){complete();return;}
+                if(series.append(m)){winners.clear();complete();return;}
                 message='Reading confirmed blocks · '+(m.offset+m.blocks.length)+' received';
             } catch { message='Incomplete ticket history'; }
             break;
         }
         repaint();
     }
-    const left=64, right=35;
+    const left=64, right=39;
     function draw() {
         frame=0;
         const w=canvas.clientWidth, h=canvas.clientHeight, ratio=window.devicePixelRatio || 1;
@@ -198,7 +221,7 @@ export function mountTicketGraph() {
         const style=dt<60?'short':duration<86400?'hours':duration>31536000?'years':dt>=86400?'days':'fullHour';
         for(let t=Math.ceil(from/dt)*dt;t<=to;t+=dt){
             line(x(t),top,x(t),rail+4,'#143039');
-            ctx.fillStyle='#96afb1';ctx.fillText(date(t,style),Math.min(w-36,x(t)),h-2);
+            ctx.fillStyle='#96afb1';ctx.fillText(date(t,style),Math.min(w-right,x(t)),h-2);
         }
         const curve=(name,color,weight)=>{
             ctx.beginPath();ctx.lineWidth=weight;ctx.strokeStyle=color;ctx.lineJoin='round';
@@ -220,16 +243,17 @@ export function mountTicketGraph() {
         curve('average','#06161b',4.5);
         curve('average','#fff',2.2);
         if(end===start+1)dot(x(pts[start].time),y(pts[start].average),2.2,'#fff');
-        if(!hover||start===end||dragging)return;
+        if(!hover||start===end||dragging){focusBlock();return;}
         const t=from+Math.max(0,Math.min(1,(hover.x-left)/width))*duration;
         let index=Math.min(end-1,Math.max(start,lower(pts,t)));
         if(index>start&&t-pts[index-1].time<pts[index].time-t)index--;
         const p=pts[index],px=x(p.time),onRail=Math.abs(hover.y-rail)<10;
         line(px,top,px,rail+5,'#8aa7ab');
         dot(px,y(p.rate),3,'#5fd3a8');dot(px,y(p.average),3,'#fff');
+        focusBlock(onRail?p.height:0);
         if(onRail)dot(px,rail,4.5,'white');
         info.textContent='Block '+p.height+' · '+date(p.time,'full')+(onRail?
-            ' · Tickets settled '+p.count:
+            ' · Tickets settled '+p.count+' · Winner '+(winners.get(p.height)??'…'):
             ' · Rate '+p.rate+' tickets/h · 2 h average '+p.average.toFixed(1)+' tickets/h');
     }
     const custom=(begin,span)=>{

@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QLabel>
 #include <QPointer>
+#include <QPainter>
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QSet>
@@ -22,6 +23,36 @@
 #endif
 namespace pgn::ui{
 namespace {
+// v3.2 uses a single keyboard-operable switch, not two independent modes.
+class TicketModeSwitch final : public QPushButton {
+public:
+ explicit TicketModeSwitch(QWidget* parent):QPushButton(parent){
+  setObjectName("pgn-audit-mode-graph");
+  setAccessibleName("Graph instead of animation");
+  setCheckable(true);setCursor(Qt::PointingHandCursor);
+  setFixedHeight(26);setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
+ }
+ QSize sizeHint()const override{
+  const QFontMetrics m(labelFont());
+  return {m.horizontalAdvance("Animation")+m.horizontalAdvance("Graph")+62,26};
+ }
+private:
+ QFont labelFont()const{auto f=font();f.setPixelSize(13);return f;}
+ void paintEvent(QPaintEvent*)override{
+  QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setFont(labelFont());
+  const int left=3+p.fontMetrics().horizontalAdvance("Animation")+8;
+  const auto text=[&](int x,const char* label,bool active){
+   p.setPen(QColor(active?"#e8fffb":"#829fa3"));
+   p.drawText(QRect(x,0,width()-x,height()),Qt::AlignVCenter|Qt::AlignLeft,QString::fromLatin1(label));
+  };
+  if(!isEnabled())p.setOpacity(0.55);
+  text(3,"Animation",!isChecked());text(left+48,"Graph",isChecked());
+  p.setPen(QColor(hasFocus()||underMouse()?"#8ae2cd":"#2f6f66"));
+  p.setBrush(QColor("#1f4f4a"));p.drawRoundedRect(QRectF(left,3,40,20),10,10);
+  p.setPen(Qt::NoPen);p.setBrush(QColor("#77e8ca"));
+  p.drawEllipse(QRectF(left+(isChecked()?23:3),6,14,14));
+ }
+};
 constexpr int auditPollMs=2000;
 constexpr int backedOffPollMs=10000;
 constexpr int slowReplyMs=350;
@@ -35,7 +66,7 @@ void AuditAnimationView::registerLocalRenderer(){
 }
 struct AuditAnimationView::Impl{
  TicketSeriesReader series;
- QPushButton *graph{}, *animation{};
+ QPushButton* graph{};
  Reader reader;Projection projection;QTimer timer;QLabel* status{};QPushButton* previewButton{};qint64 height{};QString hash;QJsonArray watched,displayed;QJsonObject last;
  bool busy{},reset{true},started{},ready{},preview{},warming{};quint64 generation{};int fastReplies{};
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
@@ -52,7 +83,15 @@ AuditAnimationView::AuditAnimationView(Reader reader,Projection projection,QWidg
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
  impl_->surface=new pgn::audit3d::Surface(this);box->addWidget(impl_->surface,1);
  impl_->surface->onPreview=[this]{preview();};
- impl_->surface->onAtlas=[this](const QJsonObject& command){if(onAtlasCommand)onAtlasCommand(command);reproject();};
+ impl_->surface->onAtlas=[this](const QJsonObject& command){
+  if(command.value("action")=="graph_winner"){
+   if(impl_->graph&&impl_->graph->isChecked()&&isVisible())
+    impl_->series.winner(command.value("height").toInt(),command.value("tip").toString());
+   return;
+  }
+  if(onAtlasCommand)onAtlasCommand(command);
+  reproject();
+ };
  impl_->surface->onWatched=[this](const QJsonArray& ids){if(!impl_->preview)impl_->displayed=ids;};
  impl_->surface->onReady=[this]{
   impl_->series.reset();
@@ -76,19 +115,9 @@ void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
   impl_->surface->project({{"__ticketGraph",message}});
  };
  auto* line=layout()->itemAt(0)->layout();
- const auto button=[this,line](const char* title,const char* name){
-  auto* b=new QPushButton(title,this);
-  b->setObjectName(name);b->setCheckable(true);b->setAutoExclusive(true);
-  b->setStyleSheet("QPushButton{min-width:0;min-height:0;font:12px 'Segoe UI';color:#8aa7ab;"
-                   "border:1px solid #23474b;border-radius:10px;padding:2px 10px;}"
-                   "QPushButton:checked{background:#123d3d;color:#dcfff8;border-color:#5fd3a8;}"
-                   "QPushButton:hover{border-color:#9fd8cf;}");
-  line->addWidget(b);
-  return b;
- };
- impl_->animation=button("Animation","pgn-audit-mode-animation");
- impl_->graph=button("Graph","pgn-audit-mode-graph");
- impl_->animation->setChecked(true);impl_->graph->setEnabled(impl_->ready);
+ impl_->graph=new TicketModeSwitch(this);
+ impl_->graph->setEnabled(impl_->ready);
+ line->addWidget(impl_->graph);
  connect(impl_->graph,&QPushButton::toggled,this,[this](bool show){
   auto& d=*impl_;
   d.series.stop();

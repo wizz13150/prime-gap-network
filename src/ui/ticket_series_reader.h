@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QTimer>
+#include <QRegularExpression>
 #include <functional>
 
 namespace pgn::ui {
@@ -16,8 +17,44 @@ public:
     Read read;
     std::function<void(QJsonObject)> publish;
 
-    void stop() { ++generation_; active_ = false; }
+    void stop() { ++generation_; active_ = false; pendingWinner_ = 0; }
     void reset() { stop(); cachedTip_.clear(); cachedHeight_ = 0; }
+
+    void winner(int height, const QString& tip) {
+        if (!active_ || tip != cachedTip_ || tip != tip_ || height < 1 || height > height_) return;
+        if (winnerBusy_) { pendingWinner_ = height; return; }
+        const QPointer<TicketSeriesReader> guard(this);
+        const auto token = generation_;
+        winnerBusy_ = true;
+        read(height_ - height, 1, [this, guard, token, height](QJsonObject view, QString error) {
+            if (!guard) return;
+            winnerBusy_ = false;
+            if (pendingWinner_) {
+                const int next = pendingWinner_;
+                pendingWinner_ = 0;
+                QTimer::singleShot(0, this, [this, next, current=generation_] {
+                    if (current == generation_) winner(next, tip_);
+                });
+            }
+            if (token != generation_) return;
+            const auto state = view.value("state").toObject();
+            QString label;
+            if (error.isEmpty() && state.value("bestblockhash") == cachedTip_ &&
+                state.value("height").toInteger(-1) == cachedHeight_ &&
+                view.value("offset").toInteger(-1) == cachedHeight_ - height) {
+                const auto script = view.value("winner_script").toString();
+                const auto name = view.value("winner_name").toString();
+                static const QRegularExpression validScript("^([0-9a-f]{2}){20,128}\\z");
+                static const QRegularExpression validName("^[\\p{L}\\p{M}\\p{N} ._'-]{1,48}\\z",
+                                                         QRegularExpression::UseUnicodePropertiesOption);
+                if (validScript.match(script).hasMatch()) {
+                    label = validName.match(name).hasMatch() && !name.trimmed().isEmpty()
+                        ? name : script.left(12) + QStringLiteral("…") + script.right(8);
+                }
+            }
+            publish({{"action","winner"},{"tip",cachedTip_},{"height",height},{"label",label}});
+        });
+    }
 
     void observe(const QString& tip, int height) {
         if (!read || !publish || tip.isEmpty() || height < 0) return;
@@ -35,10 +72,10 @@ public:
     }
 
 private:
-    bool active_{};
+    bool active_{}, winnerBusy_{};
     quint64 generation_{};
     QString tip_, cachedTip_;
-    int height_{}, cachedHeight_{};
+    int height_{}, cachedHeight_{}, pendingWinner_{};
 
     void request(int offset, bool extend) {
         const int remaining = height_ - offset - (extend ? cachedHeight_ : 0);

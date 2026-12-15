@@ -1642,6 +1642,37 @@ RPCMethod getpgnworkview(){
    UniValue out{UniValue::VOBJ};out.pushKV("schema","PGN_WORK_VIEW_V1");out.pushKV("kind",kind);
    out.pushKV("offset",offset);out.pushKV("limit",limit);out.pushKV("state",std::move(state));
    out.pushKV("previous",block->GetBlockHash().GetHex());out.pushKV("blocks",std::move(blocks));
+   // A single-block hover may also show the public winner. Settlement
+   // recipients need not include the winner. Use the same evidence as the
+   // leaderboard, including a follow-up Gold of an earlier request.
+   if(limit==1&&high>0){
+    const auto& budget=*manager.m_options.pgn_candidate_science_budget;
+    try{
+     const auto loaded=history.archive.Load(manager.ActiveChainstate().CoinsTip(),tip,high,budget.schedule.archive);
+     if(loaded.block&&loaded.block->Coinbase()&&loaded.block->Block()==tip.GetAncestor(high)->GetBlockHash()){
+      const auto& coinbase=*loaded.block->Coinbase();
+      const auto winner=ReadLeaderboardWinner(coinbase,{0,budget.maximum_payload_bytes,32,0});
+      const auto claim=compact_gold_audit::ReadGoldClaim(coinbase,{budget.maximum_payload_bytes,1,budget.signature});
+      const auto it=ledger->find(winner.request);
+      const auto* report=it==ledger->end()?nullptr:&it->second;
+      std::string miner;
+      if(claim&&claim->request==winner.request)miner=HexStr(claim->owner);
+      else if(!claim&&!compact_gold_audit::HasGoldClaim(coinbase)&&report&&report->report.height<high&&
+              report->details_root==winner.report_root&&NativeAuditReportQualified(*ledger,*report)&&
+              NativeGoldFollowupsActive(manager.GetConsensus().hashGenesisBlock,*block,budget))
+       miner=HexStr(report->owner);
+      if(!miner.empty()){
+       out.pushKV("winner_script",miner);
+       if(report&&HexStr(report->owner)==miner&&report->details_root==winner.report_root){
+        const auto label=DisclosedPublicAttribution(report->owner_reveal,report->report.commitment.root.GetHex(),
+            [](std::string_view raw){return HexStr(AuditSha(Bytes{raw.begin(),raw.end()}));});
+        if(label)out.pushKV("winner_name",(*label)["name"].get_str());
+       }
+      }
+     }
+    }catch(const std::invalid_argument&){ /* Optional attribution unavailable. */ }
+     catch(const std::runtime_error&){ /* Keep independently verified counts. */ }
+   }
    return out;
   }
   UniValue parameters{UniValue::VARR};parameters.push_back(kind=="tickets"&&!goldOnly?offset:0);parameters.push_back(kind=="tickets"&&!goldOnly?limit:1);parameters.push_back(goldOnly?UniValue{}:request.params[3]);
