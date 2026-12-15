@@ -2440,6 +2440,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   };
   lightWorker->onReconnecting=[canvas,lightMining,device,pendingControl,testnetSummary](int delay){
    canvas->setProperty("pgn_worker_reconnect_delay_ms",delay);
+   // A restart countdown is a failure of the running miner; a card switch reads it even between two hardware
+   // readings (Astra M1 terdecies). Waiting for this node's gateway passes 0 and is no failure.
+   if(delay>0)canvas->setProperty("pgn_switch_launch_failed",true);
    // The ON request stands during the wait, so the card must still offer OFF.
    if(!pendingControl->isEmpty()){
     pgn::ui::resolveDeviceControl(canvas,device->deviceId,*pendingControl,true,testnetSummary->text());
@@ -2678,18 +2681,20 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
         if(std::none_of(reported.cbegin(),reported.cend(),[&wanted](const auto& row){
              return row.toObject().value("id").toString().compare(wanted,Qt::CaseInsensitive)==0;})){saved=true;break;}
        }
-       if(!switchTo->isEmpty()&&switchTo->compare(device->deviceId,Qt::CaseInsensitive)==0&&lightWorker->running()&&!lightWorker->stopping()){
+       const bool switchCrashed=!switchTo->isEmpty()&&*switchStarted&&canvas->property("pgn_switch_launch_failed").toBool();
+       if(!switchCrashed&&!switchTo->isEmpty()&&switchTo->compare(device->deviceId,Qt::CaseInsensitive)==0&&lightWorker->running()&&!lightWorker->stopping()){
         // The switch ends only once the miner has run 60 s on the chosen GPU (Astra M1 ter).
         if(!switchRun->isValid())switchRun->start();
         else if(switchRun->elapsed()>=60000){switchTo->clear();switchFrom->clear();*switchStarted=false;switchRun->invalidate();}
-       }else if(!switchTo->isEmpty()&&!lightWorker->running()&&(!lightWorker->reconnecting()||(*switchStarted&&!lightWorker->preparing()))){
+       }else if(switchCrashed||(!switchTo->isEmpty()&&!lightWorker->running()&&(!lightWorker->reconnecting()||(*switchStarted&&!lightWorker->preparing())))){
         // Mining never stays off after an ON (Astra M1, M1 bis, M1 ter, 15 Dec 2026): it starts on the chosen GPU; when
         // that GPU cannot be attached, or its start is refused, or it fails after launch (the worker restarts it), it
         // goes back once to the GPU that was mining. When that fails too, mining stops and says so: never a loop.
         const bool here=switchTo->compare(device->deviceId,Qt::CaseInsensitive)==0;
         // A restart countdown after a launch is a failure of this GPU (Astra M1 quater: reconnecting() also covers it);
         // waiting for this node's own gateway (preparing) is not.
-        const bool failed=*switchStarted&&!lightWorker->preparing()&&(lightWorker->restarting()||lightWorker->reconnecting()||!lightWorker->requested());
+        const bool failed=switchCrashed||(*switchStarted&&!lightWorker->preparing()&&(lightWorker->restarting()||lightWorker->reconnecting()||!lightWorker->requested()));
+        if(here&&!*switchStarted)canvas->setProperty("pgn_switch_launch_failed",false);
         if(here&&!*switchStarted)*switchStarted=requestLightMining(true,switchFrom->isEmpty()?"device card switch back":"device card switch");
         if(failed||!(here&&*switchStarted)){
          pgn::diagnostics::recordEvent("mining_gpu_switch_refused",{{"to",*switchTo},{"mining",device->deviceId},{"back_to",*switchFrom}});
