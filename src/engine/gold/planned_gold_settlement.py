@@ -699,7 +699,7 @@ class PlannedGoldSettlement:
         if "claim" in payload:
             claim = _compact_claim(payload, request)
             # A batch received from a neighbour judges the claim too; submit still requires this node's own.
-            self.batches.require((g.genesis,parent,request), root, relayed=True)
+            self.batches.require((g.genesis,parent,request), root, relayed=True, claim=claim)
             parameters = [request, scientific_root, None, claim, root]
         else:
             if candidate is None or root != scientific_root:
@@ -723,6 +723,8 @@ class PlannedGoldSettlement:
             with closing(sqlite3.connect(self.database)) as db, db:
                 db.execute("""INSERT OR IGNORE INTO genesis_gold_publications (genesis,request_id,parent,root)
                               VALUES (?,?,?,?)""", (g.genesis, request, parent, root))
+                if "claim" in payload and rules_for(g.genesis).report_audits_from:
+                    self.batches.remember_quote(db, (g.genesis, parent, request), root, claim)
         except sqlite3.Error as error:
             raise CoreObservationError("Gold publication storage unavailable") from error
         return {"schema": "PGN_LIGHT_GOLD_WORK_V1", **head, "commitment": root, "work": work,
@@ -810,7 +812,7 @@ class PlannedGoldSettlement:
         claim = audits = None
         if compact:
             claim = _compact_claim(payload, request)
-            self.batches.require((g.genesis,parent,request),root)
+            self.batches.require((g.genesis,parent,request), root, claim=claim)
             audits = payload["audit_receipts"]
             if audits is not None:
                 _compact_envelope(audits, RECEIPT_TAG, 2 * MAX_GOLD_SCRIPT_BYTES)

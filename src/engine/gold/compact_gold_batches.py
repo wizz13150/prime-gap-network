@@ -78,6 +78,20 @@ class CompactGoldBatches:
                 ON compact_gold_batches(genesis,height) WHERE height IS NOT NULL""")
             db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_ready_reports
                 ON compact_gold_reports(genesis,parent,range_hex)""")
+            # A quoted winner remains bound to its exact signed claim even
+            # when expiry removes a *different* report from the active pool.
+            # No entry here can put a report back into the draw or a new lot.
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_quotes (
+                genesis TEXT NOT NULL, parent TEXT NOT NULL, request_id TEXT NOT NULL, root TEXT NOT NULL,
+                claim TEXT NOT NULL, proof TEXT NOT NULL, position INTEGER, path TEXT, signature TEXT,
+                block TEXT, height INTEGER, PRIMARY KEY(genesis,parent,request_id,root)) WITHOUT ROWID""")
+            db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_quote_request
+                ON compact_gold_quotes(genesis,request_id)""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS compact_gold_quote_expired
+                AFTER DELETE ON compact_gold_assignments BEGIN
+                    DELETE FROM compact_gold_quotes WHERE genesis=OLD.genesis AND request_id=OLD.request_id
+                        AND proof=OLD.proof AND block IS NULL;
+                END""")
             # Keep the canonical deposit independent of the renewable parent signature.
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_deposits (
                 genesis TEXT NOT NULL, request_id TEXT NOT NULL, report_id TEXT NOT NULL,
@@ -591,13 +605,31 @@ class CompactGoldBatches:
                              WHERE m.genesis=? AND m.parent=? AND m.request_id=?
                              ORDER BY b.winner LIMIT 1""", key).fetchone()
 
-    def require(self, key, root, *, relayed=False):
+    @staticmethod
+    def remember_quote(db, key, root, claim):
+        # Only the winner's active generation may be preserved. NULL position
+        # means the batch was verified by relay only and cannot be submitted here.
+        db.execute("""INSERT OR IGNORE INTO compact_gold_quotes
+            (genesis,parent,request_id,root,claim,proof,position,path,signature)
+            SELECT a.genesis,?,a.request_id,?,?,a.proof,m.position,m.path,m.signature
+            FROM compact_gold_assignments a
+            LEFT JOIN compact_gold_batches b ON b.genesis=a.genesis AND b.parent=? AND b.root=?
+            LEFT JOIN compact_gold_batch_members m ON m.genesis=b.genesis AND m.parent=b.parent
+                AND m.winner=b.winner AND m.request_id=a.request_id
+            WHERE a.genesis=? AND a.request_id=?""", (key[1], root, claim, key[1], root, key[0], key[2]))
+
+    def require(self, key, root, *, relayed=False, claim=None):
         """The claim's commitment is this node's own batch for key; with relayed, a batch received
         through the neighbour relay on that parent with that root and member also judges it."""
         try:
             with closing(sqlite3.connect(self.database)) as db:
                 batch = self._find(db, key)
                 if batch is not None and batch[1] == root:
+                    return
+                if claim is not None and db.execute("""SELECT 1 FROM compact_gold_quotes q
+                        JOIN compact_gold_assignments a USING(genesis,request_id,proof)
+                        WHERE q.genesis=? AND q.parent=? AND q.request_id=? AND q.root=? AND q.claim=?
+                        AND (q.position IS NOT NULL OR ?)""", (*key, root, claim, relayed)).fetchone():
                     return
                 kept = db.execute("""SELECT members FROM compact_gold_relayed_batches
                                      WHERE genesis=? AND parent=? AND root=?""", (*key[:2],root)).fetchone() if relayed else None
@@ -610,6 +642,11 @@ class CompactGoldBatches:
         genesis,parent,_ = key
         batch = self._find(db, key)
         if batch is None or batch[1] != root:
+            kept = db.execute("""UPDATE compact_gold_quotes SET block=?,height=?
+                WHERE genesis=? AND parent=? AND request_id=? AND root=? AND position IS NOT NULL""",
+                              (block, height, *key, root))
+            if kept.rowcount:
+                return
             raise CoreObservationError("Accepted Gold is missing its active report batch")
         result = db.execute("""UPDATE compact_gold_batches SET block=?,height=?
                                WHERE genesis=? AND parent=? AND winner=? AND root=?""",
@@ -624,7 +661,9 @@ class CompactGoldBatches:
                 entries = db.execute("""SELECT b.block,b.height FROM compact_gold_batch_members m
                                        JOIN compact_gold_batches b USING(genesis,parent,winner)
                                        WHERE m.genesis=? AND m.request_id=? AND b.block IS NOT NULL AND b.height<=?
-                                       ORDER BY b.height DESC""", (g.genesis,request,head["head_height"])).fetchall()
+                                       UNION ALL SELECT block,height FROM compact_gold_quotes
+                                       WHERE genesis=? AND request_id=? AND height<=? AND block IS NOT NULL
+                                       ORDER BY height DESC""", (g.genesis,request,head["head_height"])*2).fetchall()
         except sqlite3.Error as error:
             raise CoreObservationError("Gold report inclusion unavailable") from error
         return any(g._call("getblockhash",[height]) == block for block,height in entries)
@@ -932,7 +971,13 @@ class CompactGoldBatches:
                                      FROM compact_gold_batch_members m JOIN compact_gold_batches b USING(genesis,parent,winner)
                                      JOIN compact_gold_reports r USING(genesis,request_id)
                                      WHERE m.genesis=? AND m.request_id=? AND b.height<=? AND b.block IS NOT NULL
-                                     ORDER BY b.height DESC""", (g.genesis,request,head["head_height"])).fetchall()
+                                     UNION ALL
+                                     SELECT q.root,q.block,q.height,q.parent,q.position,q.path,q.signature,
+                                            r.count_root,r.scientific_root,r.actor_script,r.range_hex,r.round,r.plan_anchor
+                                     FROM compact_gold_quotes q JOIN compact_gold_assignments USING(genesis,request_id,proof)
+                                     JOIN compact_gold_reports r USING(genesis,request_id)
+                                     WHERE q.genesis=? AND q.request_id=? AND q.height<=? AND q.block IS NOT NULL
+                                     ORDER BY height DESC""", (g.genesis,request,head["head_height"])*2).fetchall()
         except sqlite3.Error as error:
             raise CoreObservationError("Gold report inclusion unavailable") from error
         inclusion = None
