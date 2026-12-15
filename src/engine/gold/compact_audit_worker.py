@@ -19,7 +19,7 @@ from compact_audit_dialogue import MAX_PENDING_REPORTS, audit_draw_key, dialogue
 from early_gold_count_proof import EarlyGoldCountProof
 from gold_audit_proof import (CountCommitment, EarlyGoldAudit, GoldAudit, GoldReport, MAX_GOLD_SCRIPT_BYTES,
                               receipt_batch, rosette_batch, rosette_claim)
-from horizon_gold_proof import build
+from horizon_gold_proof import build, canonical_hex
 from light_work_client import (LightWorkClient, WorkAuditAnswerRefused, WorkAuditPoolUnavailable,
                                WorkConfirmedForAnotherMiner, WorkConfirmedOtherReport, WorkConfirmedReportMismatch,
                                WorkConnectionError,
@@ -54,7 +54,7 @@ def error_detail(error):
 # folder once that confirmation is this many blocks deep. Until then it is only rechecked
 # once per new block, in case a reorganization drops the other confirmation.
 SUPERSEDED_ARCHIVE_DEPTH = 6
-_ARCHIVE_NAME = re.compile(r"[0-9a-f]{64}\.json\.(?:settled(?:-[0-9a-f]{16})?|superseded-[0-9a-f]{64})")
+_ARCHIVE_NAME = re.compile(r"[0-9a-f]{64}\.json\.(?:settled(?:-[0-9a-f]{16})?|(?:expired|superseded)-[0-9a-f]{64})")
 # Issuer-free chains audit a Gold in the open (relay_open_audits): if the block that settled its audit leaves the
 # chain, its miner opens the audit again, from this record and the full calculation of its ticket folder. Both are
 # kept until the settlement is this deep. Below relay_open_audits.SETTLE_DEPTH (16), so this path always clears
@@ -1023,6 +1023,12 @@ class CompactAuditHandoff:
                         # A competing branch can disappear. Recheck only the exact archive
                         # name written by _set_aside. The live draw and proof are still required.
                         hash_text(path.name[len(prefix):])
+                    elif path.name.startswith(filename + ".expired-"):
+                        # Reissue closes staging only. A late block can still require
+                        # the exact lease and count proof saved by _keep_expired_commitment.
+                        previous = sha256(canonical_hex(report.assigned_ticket)).hexdigest()
+                        if path.name != filename + ".expired-" + previous:
+                            continue
                     elif path.name != expected:
                         digest = sha256(canonical_bytes(state) + b"\n").hexdigest()[:16]
                         if path.name != expected + "-" + digest:

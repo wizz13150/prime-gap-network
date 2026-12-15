@@ -1,7 +1,9 @@
 """M21. The request names a range, not a particular retained calculation."""
+from hashlib import sha256
 import unittest
 
 import compact_audit_worker as worker
+import test_audit_cold as cold
 import test_compact_gold_expired_rebind as rebind
 import test_expired_self_reports as exp
 from report_commitment import canonical_bytes
@@ -31,3 +33,17 @@ class StageAcknowledgement(unittest.TestCase):
         self.fx.pub.client.stage_compact_report.reset_mock()
         self.inspect(lambda *a: self.path.unlink())
         self.assertFalse(self.path.exists())
+
+
+class ExpiredArchive(unittest.TestCase):
+    def test_only_exact_previous_lease_reaches_draw_across_restarts(self):
+        fx = cold.ResumeCold()
+        self.addCleanup(fx.doCleanups)
+        fx.setUp()
+        suffix = ".expired-" + sha256(b"previous").hexdigest()
+        valid = fx.store(1, "previous", suffix)
+        other = fx.store(0, "wrong", suffix)
+        for _ in range(2):
+            self.assertEqual(fx.visit(), ["previous"])
+        self.assertTrue(valid.is_file() and other.is_file())
+        self.assertFalse(fx.errors)
