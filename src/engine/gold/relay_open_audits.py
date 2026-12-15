@@ -50,6 +50,7 @@ from light_gateway import SCRIPT, CoreObservationError, InvalidScope, _validate_
 from open_gold_audits import (OpenGoldAuditError, OpenGoldAuditOpening, OpenReceipts, member_subject, open_audit,
                               place_from_wire, place_wire, qualify, ticket_subject)
 from relay_gold import decode_piece, encode_piece
+from self_reservations import SelfReservation
 from work_relay import STALE
 
 OPENING, ANSWER, RECEIPT = "open-opening", "open-answer", "open-receipt"
@@ -233,6 +234,7 @@ class OpenAuditService:
         self.stats = dict.fromkeys(("opened", "answered", "qualified", "settled", "dissent", "errors", "rebased"), 0)
         self._draws = (None, {})
         self._display_members = {}  # read-only projection of local, verified, still-unsettled reports
+        self._display_places = {}  # subject -> (verified opening, height), bounded by held openings
         self._lock = threading.RLock()
         self._busy = set()
         self._answer_after = {}  # actor -> (first offered subject, first page, end of sorted tail)
@@ -682,6 +684,41 @@ class OpenAuditService:
                 return {}
             return dict(self._display_members)
 
+    def relayed_members_for_display(self, head_hash):
+        """A draw alone never proves inclusion. Join the verified path and the
+        current, owner-specific draw without making a new RPC from the page."""
+        with self._lock:
+            if head_hash != self._draws[0]:
+                return {}
+            matched = []
+            for subject, (opening, height) in self._display_places.items():
+                held = self.openings.get(subject)
+                if held is None or held[0] != opening:
+                    continue
+                report, member = opening.report, opening.member
+                key = (report.range_number, None, tuple(sorted(member.items())))
+                draw = self._draws[1].get(key)
+                if (draw is None or draw.get("audited") is not False or draw.get("beacon") != opening.beacon
+                        or draw.get("request_id") != report.request or draw.get("owner") != report.owner
+                        or draw.get("report_id") != member["report_id"]):
+                    continue
+                matched.append((report, member, height, draw))
+
+        # Decode outside the audit lock. pgnpreviewearlyaudit verified this
+        # opening's lease. A raw miner_work report alone does not bind an hour.
+        rows = {}
+        for report, member, height, draw in matched:
+            deadline = None
+            if rules_for(self.genesis).self_reservation:
+                try:
+                    deadline = SelfReservation.from_lease(self.genesis, report.request, report.range_number,
+                                                          report.owner, report.assigned_ticket).deadline
+                except (TypeError, ValueError, IndexError):
+                    pass
+            row = (report.range_number, report.owner, member["report_id"], member["block"], height, draw)
+            rows[report.request, report.owner] = row, deadline
+        return rows
+
     def miner_work(self, actor, reports):
         """What the light miner does next: the drawn audits it should answer (opening and work read from this
         node's Core) and, among the reports it still holds, its claimed Golds whose beacon exists (to open)."""
@@ -827,7 +864,12 @@ class OpenAuditService:
             height = self._height()
             if height is not None:
                 before = self._head()
-                if batches.opening_place(opening.report, opening.place, height) is not None:
+                found = batches.opening_place(opening.report, opening.place, height)
+                if found is not None:
+                    with self._lock:
+                        current = self.openings.get(subject)
+                        if current is not None and current[0] == opening and isinstance(found, dict):
+                            self._display_places[subject] = opening, found.get("height")
                     return
                 observed_head = before
         except (CoreRpcError, *READ_UNAVAILABLE):
@@ -983,6 +1025,7 @@ class OpenAuditService:
             while len(self.settled) > MAX_SETTLED:
                 del self.settled[next(iter(self.settled))]
             self.openings.pop(request, None)
+            self._display_places.pop(request, None)
             self.answers.pop(request, None)
             self.receipt_pieces.pop(request, None)
             self.anchors.pop(request, None)
@@ -1100,6 +1143,7 @@ class OpenAuditService:
         with self._lock:
             if self.openings.get(subject) is held:
                 del self.openings[subject]
+                self._display_places.pop(subject, None)
             answers = self.answers.pop(subject, None)
             self._busy.discard(subject)
             for key in [key for key in self.dissent if key[0] == subject]:

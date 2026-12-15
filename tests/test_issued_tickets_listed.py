@@ -162,7 +162,7 @@ class OwnReservation(unittest.TestCase):
                                                        spent=lambda owner: set(spent)))
         listed = tuple(window)
         gateway.self_reservations = SimpleNamespace(
-            window=lambda: ("b" * 64, ANCHOR, listed),
+            window=lambda *, display_only: ("b" * 64, ANCHOR, listed),
             open_ranges=lambda observed, *candidates: set(listed) | (set(candidates) & set(admitted)))
         gateway._add_report_display_times = lambda leases, roots: None
         gateway._append_chain_claims = lambda view, rows, count: None
@@ -206,6 +206,9 @@ class OwnReservation(unittest.TestCase):
         self.assertEqual([lease["ticket_number"] for lease in view["state"]["leases"]], ["251"])
         self.assertEqual(view["state"]["active_lease_count"], 1)
         self.assertEqual(view["reports"][0]["commitment_block"], head["head_hash"])
+        # Before the opening the batch leaf gives no verified hour.
+        self.assertNotIn("issued_time", view["state"]["leases"][0])
+        self.assertNotIn("deadline_time", view["state"]["leases"][0])
         self.assertFalse(view["audits"][0]["audited"])
         self.assertEqual(view["audits"][0]["jobs"], [])
         key = view["state"]["leases"][0]["request"]
@@ -214,6 +217,7 @@ class OwnReservation(unittest.TestCase):
             exact = self.page(gateway, request_id=lookup, limit=1)["view"]
             self.assertEqual(exact["state"]["leases"][0]["request"], lookup)
             self.assertEqual(exact["state"]["leases"][0]["ticket_request"], report.request)
+            self.assertNotIn("issued_time", exact["state"]["leases"][0])
             self.assertEqual(exact["reports"][0]["request_id"], lookup)
             self.assertEqual(exact["audits"][0]["request_id"], lookup)
         self.assertEqual(service.own_members_for_display("f" * 64), {})

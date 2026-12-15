@@ -621,7 +621,7 @@ class PlannedWorkGateway(LightGateway):
                     assigned = [row for row in self.ticket_assignments.live_unreported(self.genesis, int(time()))
                                 if row[0] not in reported]
                     held = {row[0] for row in assigned}
-                    own = [row for row in self._own_reservation_rows(int(time()))
+                    own = [row for row in self._own_reservation_rows(int(time()), head)
                            if row[0] not in reported and row[0] not in held]
                     assigned = own + assigned
             if request_id is not None:
@@ -749,8 +749,8 @@ class PlannedWorkGateway(LightGateway):
             legacy = next((owner for (_, owner), (_, _, chain_clock, _, _) in times.items() if not chain_clock), None)
             duration = self.ticket_assignments.ticket_duration(self, head, legacy) if legacy else 0
         for lease in leases:
-            if lease.get("source") == "chain_claim" and "deadline_time" in lease:
-                continue  # the hour signed in the chain's claim is E: no registry time replaces it
+            if lease.get("ticket_in_block") and "deadline_time" in lease:
+                continue  # Never replace the hour signed in a Gold claim or a verified opening.
             timing = times.get((lease["request"], lease.get("miner_script")))
             if timing is None:
                 continue
@@ -929,15 +929,21 @@ class PlannedWorkGateway(LightGateway):
             view["audits"].append({"request_id": request_id, "audited": False, "jobs": []})
 
     def _own_placed_rows(self, head, exclude, request_id):
-        """Own reports verified by miner_work on this exact head, before Core lists their settlement.
+        """Reports verified locally or from a peer on this exact head, before settlement.
 
         These rows are display-only. They never enter pending_work or reserve any ticket or audit.
         """
-        read = getattr(getattr(self, "open_audits", None), "own_members_for_display", None)
+        service = getattr(self, "open_audits", None)
+        read = getattr(service, "own_members_for_display", None)
         if read is None:
             return []
+        members = {(request, row[1]): (row, None) for request, row in read(head["head_hash"]).items()}
+        relayed = getattr(service, "relayed_members_for_display", None)
+        if relayed is not None:
+            members.update(relayed(head["head_hash"]))
         rows = []
-        for request, (number, owner, root, block, height, draw) in read(head["head_hash"]).items():
+        for (request, _), (member, deadline) in members.items():
+            number, owner, root, block, height, draw = member
             # Same native key as EarlyReportAuditKey(chain, TicketAuditSubject(request, owner)).
             # This is distinct from the off-chain dialogue's subject.
             subject = _tagged_hash("PGN/GOLD/TICKET-AUDIT/1", _id(request) + _script(owner))
@@ -952,12 +958,16 @@ class PlannedWorkGateway(LightGateway):
             lease = dict(request=request, ticket_number=str(number + 1), start=start, end=end,
                          miner_script=owner, report_root=root, state="submitted_pending_audits",
                          ticket_in_block=True, source="gateway_pending")
+            if deadline is not None:
+                lease.update(deadline_time=deadline, deadline_clock="issuer_time",
+                             issued_time=deadline - TICKET_HOUR_SECONDS, issued_time_source="issuer_wall",
+                             compute_deadline_source="issuer_hour")
             report = dict(request_id=key, ticket_request=request, report_root=root, miner_script=owner,
                           scientific_accepted=False, source="gateway_pending", commitment_height=height,
                           commitment_block=block)
             audit = dict(request_id=key, audited=False, jobs=_drawn_audit_jobs(draw, height))
             rows.append((lease, report, audit))
-        return sorted(rows, key=lambda row: (-row[1]["commitment_height"], row[0]["request"]))
+        return sorted(rows, key=lambda row: (-row[1]["commitment_height"], row[0]["request"], row[0]["miner_script"]))
 
     @staticmethod
     def _ticket_display_keys(view, exact):
@@ -1139,8 +1149,8 @@ class PlannedWorkGateway(LightGateway):
         view["reports"] = pending_reports + view["reports"]
         view["audits"] = pending_audits + view["audits"]
 
-    def _own_reservation_rows(self, now):
-        """This node's own live reservation on an issuer-free chain, held without a report yet.
+    def _own_reservation_rows(self, now, head=None):
+        """Live winning reservations learned locally or from peers, without a known report.
 
         Robert, 11 Dec 2026: a miner that had not found a Gold yet saw none of its tickets, because the page
         listed only an issuer's tickets. Each row is (request, owner, range, issue time), as live_unreported.
@@ -1152,27 +1162,35 @@ class PlannedWorkGateway(LightGateway):
             store, signer = assignments.self_store(self.genesis), assignments.self_signer(self.genesis)
             if store is None or signer is None:
                 return []
-            pieces = [piece for piece in store.live(now).values() if piece.owner == signer.script]
+            pieces = list(store.live(now).values())
             # A piece stays stored until its owner's next one or its hour: once its range is reported here
             # (rule 6) or claimed in the chain (it left the window), it is no longer held (review of c912007).
             spent = store.spent(signer.script) if pieces else set()
             service = getattr(self, "self_reservations", None)
-            observed = service.window() if pieces and service is not None else None
+            observed = service.window(display_only=True) if pieces and service is not None else None
+            if observed is None or (head is not None and observed[0] != head["head_hash"]):
+                return []
             # The rule the miner uses: on a chain whose window follows the highest Gold, a free range
             # leaves the drawing list while its ticket is still valid; Core says if it is (open_ranges).
-            window = (set() if observed is None
-                      else service.open_ranges(observed, *(piece.range for piece in pieces)))
-        except (AttributeError, sqlite3.Error, CoreObservationError):
+            # Only the local piece gets priority. The normal bounded admission
+            # cache covers the other reservations kept here.
+            window = service.open_ranges(observed, *(p.range for p in pieces if p.owner == signer.script))
+            pieces = [p for p in pieces if p.range not in spent and p.range in window]
+            placed = getattr(self.gold_settlement.batches, "placed_reservations", None)
+            included = placed(pieces, head["head_height"]) if placed and head is not None else set()
+        except (AttributeError, sqlite3.Error, CoreRpcError, CoreObservationError):
             return []
-        return sorted(((piece.request, piece.owner, piece.range, piece.issued) for piece in pieces
-                       if piece.range not in spent and piece.range in window), key=lambda row: -row[3])
+        return sorted(((p.request, p.owner, p.range, p.issued) for p in pieces if p.request not in included),
+                      key=lambda row: (-row[3], row[0], row[1]))
 
     @staticmethod
     def _time_own_reservations(view, rows):
         """The hour of an own reservation is signed in it: issue, and E = issue + 1 h. Nothing moves it."""
-        hours = {request: issued for request, _, _, issued in rows}
+        hours = {(request, owner): issued for request, owner, _, issued in rows}
         for lease in view["state"].get("leases", ()):
-            issued = hours.get(lease.get("request")) if lease.get("source") == "gateway_pending" else None
+            if lease.get("state") != "assigned" or lease.get("source") != "gateway_pending":
+                continue
+            issued = hours.get((lease.get("request"), lease.get("miner_script")))
             if type(issued) is int and issued > 0:
                 lease.update(issued_time=issued, issued_time_source="issuer_wall", deadline_clock="issuer_time",
                              deadline_time=issued + TICKET_HOUR_SECONDS, compute_deadline_source="issuer_hour")

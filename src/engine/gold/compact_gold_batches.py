@@ -323,6 +323,20 @@ class CompactGoldBatches:
         except sqlite3.Error as error:
             raise CoreObservationError("Gold report places unavailable") from error
 
+    def placed_reservations(self, pieces, height):
+        """A peer may have the accepted batch, but missed the original report.
+        The index also contains candidates. Only a canonical place ends Searching.
+        Check the index in one read before looking up any block."""
+        keys = {(piece.request, piece.owner) for piece in pieces}
+        if not keys:
+            return set()
+        with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+            indexed = db.execute("""SELECT DISTINCT request_id,owner FROM compact_gold_report_places
+                WHERE genesis=? AND request_id IN (SELECT value FROM json_each(?))""",
+                (self.gateway.genesis, json.dumps([request for request, _ in keys]))).fetchall()
+        return {request for request, owner in keys.intersection(indexed)
+                if self.report_place(request, owner, height) is not None}
+
     def report_place(self, request, owner, head_height, report=None):
         """Where a block of this branch carries the report (request, owner) in its report batch, on a chain that
         audits every report: dict(block, height, position, path), or None. The block is the child of the batch's

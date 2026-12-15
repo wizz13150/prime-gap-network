@@ -100,7 +100,7 @@ class SelfReservationService:
         assignments = self.gateway.ticket_assignments
         return None if assignments is None else assignments.self_store(self.gateway.genesis)
 
-    def window(self):
+    def window(self, *, display_only=False):
         """(head, plan anchor, ranges) at the ready head, read once per head; None when not ready."""
         head = self.gateway._head()
         if not head["ready"]:
@@ -113,7 +113,7 @@ class SelfReservationService:
                 self._window, self._ledger_tip = current, ledger_tip
         # The chain view is cacheable by tip. Signed hours can expire at this very same tip.
         settlement = getattr(self.gateway, "gold_settlement", None)
-        if ledger_tip == current[0] and settlement is not None:
+        if not display_only and ledger_tip == current[0] and settlement is not None:
             store = self.store
             if store is not None and store.rules.report_audits_from:
                 try:
