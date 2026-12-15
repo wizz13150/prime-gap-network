@@ -1,6 +1,7 @@
 """Two builds with one sequence. Change the common input after the Linux inventory."""
 import io
 import unittest
+from unittest.mock import patch
 import zipfile
 
 import incident_updates_packages as pkg
@@ -34,6 +35,27 @@ class G18(pkg.Package):
         self.assertTrue(self.windows.endswith(pkg.FRESH))
         self.mixed = not blob.endswith(pkg.FRESH) or pkg.stage.sha(blob) != row['files'][0]['sha256']
 
-    @unittest.expectedFailure
-    def test_defaut_ouvert_g18_source_changes_during_second_build(self):
+    def test_g18_source_changes_during_second_build(self):
         self.assertFalse(self.mixed, 'Linux archive emitted after its verified input changed')
+
+
+class FinalArchive(pkg.Package):
+    def test_replaced_or_resized_payload_never_publishes_output(self):
+        for platform in (pkg.WIN, pkg.LINUX):
+            for replacement in (pkg.STALE, pkg.FRESH[:-1], pkg.FRESH + b'X'):
+                with self.subTest(platform=platform, size=len(replacement)):
+                    folder, context, *version = self.assembled(platform)
+                    ui = folder / pkg.builder.primary_programs(platform)['ui']
+                    output = self.root / 'components.zip'
+                    prepare = pkg.builder._prepare
+
+                    def replace(*args):
+                        inputs = prepare(*args)
+                        ui.write_bytes(self.header[platform] + replacement)
+                        return inputs
+
+                    with patch.object(pkg.builder, '_prepare', side_effect=replace):
+                        with self.assertRaisesRegex(pkg.stage.StageError, 'fingerprint'):
+                            pkg.builder.build(folder, context, output, *version)
+                    self.assertFalse(output.exists())
+                    self.assertFalse(list(self.root.glob('.pgn-bundle-*')))

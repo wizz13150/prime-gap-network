@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import tempfile
 import zipfile
 import stage_component_bundle as stage
@@ -198,10 +199,26 @@ def _prepare(cohort, context_path, sequence, release_version, abi):
 
 def _build_archive(stream, inputs):
     manifest, encoded, sources, context_hash, omitted = inputs
+    expected = {item['path']: item for part in manifest['components'] for item in part['files']}
+    stage.require(expected.keys() == sources.keys(), 'Component inventory differs')
     with zipfile.ZipFile(stream,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=6) as archive:
         archive.writestr('component-bundle.json',encoded)
         for name,path in sorted(sources.items()):
-            archive.write(path,name)
+            # A build may replace files after inventory. Hash the exact bytes
+            # sent to the compressor, including when replacement preserves size.
+            item = expected[name]
+            info = zipfile.ZipInfo.from_file(path, name)
+            info.compress_type = archive.compression
+            digest = hashlib.sha256()
+            size = 0
+            with path.open('rb') as source, archive.open(info,'w') as destination:
+                while chunk := source.read(shutil.COPY_BUFSIZE):
+                    size += len(chunk)
+                    stage.require(size <= item['bytes'], 'Source fingerprint differs during packaging')
+                    digest.update(chunk)
+                    destination.write(chunk)
+            stage.require(size == item['bytes'] and digest.hexdigest() == item['sha256'],
+                          'Source fingerprint differs during packaging')
             stage.require(stream.tell() <= stage.MAX_ARCHIVE,'Compressed update archive exceeds bound')
     size = stream.seek(0, os.SEEK_END)
     stage.require(size <= stage.MAX_ARCHIVE,'Compressed update archive exceeds bound')
