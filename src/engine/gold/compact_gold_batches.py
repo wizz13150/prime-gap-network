@@ -78,8 +78,9 @@ class CompactGoldBatches:
                 ON compact_gold_batches(genesis,height) WHERE height IS NOT NULL""")
             db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_ready_reports
                 ON compact_gold_reports(genesis,parent,range_hex)""")
-            # A placed report stays on its original parent until it actually
-            # competes for a first Gold. One renewal per signed generation.
+            # A placed report may compete for its own first Gold only. Keep the
+            # marker until retirement or reorg, including after its signed hour:
+            # a new node may only know a signature on the current parent.
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_member_retries (
                 genesis TEXT NOT NULL, request_id TEXT NOT NULL, proof TEXT NOT NULL,
                 parent TEXT NOT NULL, signature TEXT NOT NULL, deadline INTEGER NOT NULL,
@@ -165,6 +166,13 @@ class CompactGoldBatches:
                     ON CONFLICT(genesis) DO UPDATE SET revision=revision+1,changed_height=excluded.changed_height;
                 END""")
 
+    @staticmethod
+    def _member_retry(db, genesis, winner):
+        return db.execute("""SELECT m.parent,m.signature,m.deadline,r.plan_anchor,r.range_hex
+            FROM compact_gold_member_retries m JOIN compact_gold_assignments a USING(genesis,request_id,proof)
+            JOIN compact_gold_reports r USING(genesis,request_id)
+            WHERE m.genesis=? AND m.request_id=?""", (genesis, winner)).fetchone()
+
     def prepare(self, payload):
         if type(payload) is not dict or payload.keys() != {"head_hash", "request_id"} or not all(map(_hash, payload.values())):
             raise InvalidScope("Expected a Gold winner and exact parent")
@@ -174,7 +182,25 @@ class CompactGoldBatches:
         key = g.genesis,parent,winner
         try:
             with closing(sqlite3.connect(self.database)) as db, db:
+                # An accepted place may have arrived after the ordinary staging
+                # check. Read this winner's admission before taking the write lock.
+                retry = self._member_retry(db, g.genesis, winner)
+                if retry:
+                    service = getattr(g, "self_reservations", None)
+                    if service is None:
+                        raise CoreObservationError("The Gold claim window is unavailable")
+                    window = service.window(display_only=True)
+                    if window is None or window[0] != parent:
+                        raise CoreObservationError("The Gold claim window moved before preparation")
+                    number = int(retry[4], 16)
+                    if (retry[0] != parent or window[1] != retry[3]
+                            or number not in service.open_ranges(window, number)):
+                        raise InvalidScope("The placed report cannot claim this Gold range")
                 db.execute("BEGIN IMMEDIATE")
+                if retry != self._member_retry(db, g.genesis, winner):
+                    raise CoreObservationError("The winning report placement changed")
+                if retry and retry[2] <= int(getattr(g.ticket_assignments, "clock", time)()):
+                    raise InvalidScope("The winning report needs a live signature on this parent")
                 batch = self._find(db, key)
                 if batch is not None and rules_for(g.genesis).autonomous_audits_active(head["head_height"] + 1):
                     # An autonomous template must carry a live deposit for every member.
@@ -194,7 +220,7 @@ class CompactGoldBatches:
                         batch = None
                 if batch is None:
                     batch_owner = winner
-                    root = self._create(db, key, head["head_height"] + 1)
+                    root = self._create(db, key, head["head_height"] + 1, retry=retry)
                 else:
                     batch_owner, root = batch
                 position,path = db.execute("""SELECT position,path FROM compact_gold_batch_members
@@ -299,6 +325,30 @@ class CompactGoldBatches:
 
     MAX_PLACED_CHUNKS = 8192
 
+    @staticmethod
+    def placement_version(db, genesis, request, owner):
+        # _keep_places inserts or refreshes the exact owner's paths by rowid.
+        return db.execute("""SELECT rowid,parent,root FROM compact_gold_report_places
+            WHERE genesis=? AND request_id=? AND owner=? ORDER BY rowid DESC LIMIT 1""",
+            (genesis, request, owner)).fetchone()
+
+    @staticmethod
+    def _exclude_placed_members(db, genesis, parent, rows):
+        """The verified placement may arrive after the owner's next signature."""
+        from self_reservations import SelfReservation
+        leaves = {row[0]: tuple(row[3:6]) for row in rows}
+        staged = db.execute("""SELECT r.request_id,r.actor_script,r.count_root,r.scientific_root,
+                r.range_hex,a.proof,r.parent,r.signature
+            FROM compact_gold_reports r JOIN compact_gold_assignments a USING(genesis,request_id)
+            WHERE r.genesis=? AND r.parent<>? AND r.request_id IN (SELECT value FROM json_each(?))""",
+            (genesis, parent, json.dumps(list(leaves))))
+        for request, actor, count, science, number, proof, signed_on, signature in staged:
+            if leaves[request] != (actor, count, science):
+                continue
+            lease = SelfReservation.from_lease(genesis, request, int(number, 16), actor, proof)
+            db.execute("INSERT OR IGNORE INTO compact_gold_member_retries VALUES (?,?,?,?,?,?)",
+                       (genesis, request, proof, signed_on, signature, lease.deadline))
+
     def keep_placed(self, block, parent, height, batch, rows, piece, first=None):
         """Keep the report places of an accepted block's batch another node built (its root checked against
         the block's coinbase by the caller), and the piece, to announce it on. first: the position of the piece's
@@ -309,6 +359,9 @@ class CompactGoldBatches:
             with closing(sqlite3.connect(self.database)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 self._keep_places(db, g.genesis, parent, batch, rows)
+                rules = rules_for(g.genesis)
+                if rules.report_audits_from and not rules.autonomous_audits_active(height):
+                    self._exclude_placed_members(db, g.genesis, parent, rows)
                 if first is None:
                     db.execute("INSERT OR IGNORE INTO compact_gold_placed_batches VALUES (?,?,?,?)",
                                (g.genesis, block, height, bytes(piece)))
@@ -388,7 +441,7 @@ class CompactGoldBatches:
         return {request for request, owner in keys.intersection(indexed)
                 if self.report_place(request, owner, height) is not None}
 
-    def report_place(self, request, owner, head_height, report=None):
+    def report_place(self, request, owner, head_height, report=None, *, strict=False):
         """Where a block of this branch carries the report (request, owner) in its report batch, on a chain that
         audits every report: dict(block, height, position, path), or None. The block is the child of the batch's
         parent on this branch, and its coinbase must commit exactly that batch root."""
@@ -412,10 +465,16 @@ class CompactGoldBatches:
                     for parent, in parents:
                         try:
                             header = g._call("getblockheader", [parent])
+                            if strict and (type(header) is not dict or type(header.get("height")) is not int
+                                           or header["height"] < 0 or type(header.get("confirmations")) is not int
+                                           or header.get("hash", parent) != parent):
+                                raise CoreObservationError("Incomplete report placement header")
                             height = header["height"] + 1
                             if height > head_height or not header.get("confirmations", 0) > 0:
                                 continue
                             block = g._call("getblockhash", [height])
+                            if strict and not _hash(block):
+                                raise CoreObservationError("Invalid report placement block")
                             root = self.block_report_root(block)
                             row = db.execute("""SELECT position,path FROM compact_gold_report_places
                                                WHERE genesis=? AND request_id=? AND owner=? AND parent=? AND root=?""",
@@ -426,7 +485,9 @@ class CompactGoldBatches:
                                         or report.batch_root(row[0], path, owned=True) != root):
                                     continue
                                 return dict(block=block, height=height, position=row[0], path=path)
-                        except (KeyError, TypeError, ValueError):
+                        except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
+                            if strict:
+                                raise CoreObservationError("Report placement unavailable") from error
                             continue
                     if len(parents) < 16:
                         return None
@@ -579,25 +640,18 @@ class CompactGoldBatches:
                 remaining -= len(script)
                 yield request, identity, script, proof
 
-    def _create(self, db, key, height=None):
+    def _create(self, db, key, height=None, *, retry=None):
         genesis,parent,winner=key
         if height is None and rules_for(genesis).autonomous_audits_from:
             height = self.gateway._call("getblockheader", [parent])["height"] + 1
         fields = self.REPORT_FIELDS
-        selected = db.execute(f"""SELECT {fields} FROM compact_gold_reports
-                                 WHERE genesis=? AND parent=? AND request_id=?""", key).fetchone()
-        if selected is None and rules_for(genesis).report_audits_from:
-            retry = db.execute("""SELECT signature,deadline FROM compact_gold_member_retries
-                JOIN compact_gold_assignments USING(genesis,request_id,proof)
-                WHERE genesis=? AND parent=? AND request_id=?""", key).fetchone()
-            if retry and retry[1] > int(self.gateway.ticket_assignments.clock()):
-                # The ordinary placement (including its original path) is
-                # retained. Only the winning claim needs a new parent signature.
-                selected = db.execute(f"""UPDATE compact_gold_reports SET parent=?,signature=?
-                    WHERE genesis=? AND request_id=? RETURNING {fields}""",
-                    (parent, retry[0], genesis, winner)).fetchone()
-                db.execute("DELETE FROM compact_gold_member_retries WHERE genesis=? AND request_id=?",
-                           (genesis, winner))
+        if retry:
+            selected = db.execute(f"""UPDATE compact_gold_reports SET parent=?,signature=?
+                WHERE genesis=? AND request_id=? RETURNING {fields}""",
+                (parent, retry[1], genesis, winner)).fetchone()
+        else:
+            selected = db.execute(f"""SELECT {fields} FROM compact_gold_reports
+                                     WHERE genesis=? AND parent=? AND request_id=?""", key).fetchone()
         if selected is None:
             raise InvalidScope("Stage the signed winning report on the exact Gold parent")
         # Contenders covered by the shared snapshot reuse it. A winner that
@@ -631,6 +685,8 @@ class CompactGoldBatches:
             return batch.root
         others = [] if frozen or early else db.execute(f"""SELECT {fields} FROM compact_gold_reports r
                                 WHERE r.genesis=? AND r.parent=? AND r.request_id<>?
+                                AND NOT EXISTS (SELECT 1 FROM compact_gold_member_retries m
+                                    WHERE m.genesis=r.genesis AND m.request_id=r.request_id)
                                 ORDER BY r.range_hex,r.request_id LIMIT ?""", (*key,MAX_REPORT_BATCH-1)).fetchall()
         candidates = [selected, *others]
         owned = self.owned(parent)

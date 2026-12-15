@@ -8,6 +8,7 @@ import test_expired_self_reports as f
 import test_compact_gold_expired_rebind as publication
 from gold_publication import AUDITED_GOLD_BLOCK
 from horizon_gold_proof import push
+from light_gateway import CoreObservationError
 from light_work_client import LightWorkClient, WorkServiceUnavailable
 from relay_gold import PlacedBatchKind
 
@@ -16,6 +17,7 @@ class D41(unittest.TestCase):
     # Reuse M11's URI-backed store plus a distinct in-memory database for the winner.
     restart = f.Expiry.restart
     payload = f.Expiry.payload
+    archive = f.Expiry.archive
 
     def setUp(self):
         f.Expiry.setUp(self)
@@ -95,6 +97,153 @@ class D41(unittest.TestCase):
         self.assertFalse(item.get("initial_gold_retry"))
         self.assertEqual(self.batch(f.reservation(26))["head_hash"], f.FORK)
 
+    def new_gateway(self, *, late=False):
+        # A new node learned the accepted batch before receiving A's signed report.
+        packet, = self.settlement.batches.placed_relayed(0, 1)
+        roots = self.g.roots
+        self.path = "file:m15-newgateway?mode=memory&cache=shared"
+        self.db = sqlite3.connect(self.path)
+        self.addCleanup(self.db.close)
+        self.restart()
+        self.move(self.g, f.BLOCK)
+        self.g.roots = roots
+        placed = PlacedBatchKind(self.g)
+        self.assertIs(placed.verify(packet), True)
+        self.deliver_place = lambda: placed.deliver(packet)
+        if not late:
+            self.deliver_place()
+        self.assertFalse(self.db.execute("SELECT 1 FROM compact_gold_assignments").fetchall())
+        self.g.planned_report = self.settlement.stage_report
+        self.relay = f.ReportKind(self.g, clock=lambda: self.now)
+        self.alice = f.reservation(26)
+        self.announcement = f.encode_report(f.CHAIN, self.payload(self.alice))
+        self.assertIs(self.relay.verify(self.announcement), True)
+
+    def test_new_gateway_keeps_placed_member_out_of_another_winners_batch(self):
+        self.new_gateway()
+        observed = self.relay.deliver(self.announcement)
+        other = self.batch(self.stage(f.reservation(70, f.BOB)))
+        self.assertEqual(other["path"], [])
+        self.assertTrue(observed["report_included"])
+        self.assertTrue(observed["initial_gold_retry"])
+        self.assertNotEqual(other["commitment"], self.batch(self.alice)["commitment"])
+
+    def test_placement_arriving_after_the_announcement_still_excludes_the_member(self):
+        self.new_gateway(late=True)
+        self.assertFalse(self.relay.deliver(self.announcement)["report_included"])
+        self.deliver_place()
+        other = self.batch(self.stage(f.reservation(70, f.BOB)))
+        self.assertEqual(other["path"], [])
+        self.assertTrue(self.relay.deliver(self.announcement)["initial_gold_retry"])
+        self.assertNotEqual(other["commitment"], self.batch(self.alice)["commitment"])
+
+    def test_same_range_other_owner_is_not_the_verified_member(self):
+        self.new_gateway(late=True)
+        bob = self.stage(f.reservation(self.alice.range, f.BOB))
+        self.deliver_place()
+        item = self.settlement.stage_report(self.payload(bob))
+        self.assertFalse(item["report_included"])
+        self.assertFalse(item.get("initial_gold_retry"))
+        self.assertEqual(self.batch(bob)["head_hash"], f.BLOCK)
+
+    def test_placement_between_the_read_and_the_write_requires_a_fresh_check(self):
+        self.new_gateway(late=True)
+        check = self.g._ready_head
+        def place_now(head, operation):
+            verdict = check(head, operation)
+            if operation == "compact report staging":
+                self.deliver_place()
+            return verdict
+        with patch.object(self.g, "_ready_head", place_now), self.assertRaises(CoreObservationError):
+            self.relay.deliver(self.announcement)
+        self.assertFalse(self.db.execute("SELECT 1 FROM compact_gold_reports").fetchall())
+        self.assertTrue(self.relay.deliver(self.announcement)["initial_gold_retry"])
+
+    def test_fresh_gateway_cannot_promote_an_expired_retry_after_restart_or_reorg(self):
+        self.new_gateway()
+        self.relay.deliver(self.announcement)
+        self.restart()
+        self.move(self.g, f.BLOCK)
+        self.now = self.alice.deadline
+        with self.assertRaises(f.InvalidScope):
+            self.batch(self.alice)
+        other = self.stage(f.reservation(70, f.BOB, issued=self.now))
+        self.assertEqual(self.batch(other)["path"], [])
+        self.move(self.g, f.FORK)
+        with self.assertRaises(f.InvalidScope):
+            self.stage(self.alice)
+        self.service.window()
+        self.assertEqual(self.archive()[0][:2], (self.alice.lease_wire(), self.alice.deadline))
+
+    def test_prepared_path_cannot_start_another_attempt_at_e(self):
+        self.new_gateway()
+        self.relay.deliver(self.announcement)
+        self.now = self.alice.deadline - 1
+        self.batch(self.alice)
+        self.now += 1
+        with self.assertRaises(f.InvalidScope):
+            self.batch(self.alice)
+
+    def test_reorg_while_live_restores_normal_staging_on_the_replacement_branch(self):
+        self.new_gateway()
+        self.relay.deliver(self.announcement)
+        self.move(self.g, f.FORK)
+        self.now = self.alice.deadline - 1
+        item = self.settlement.stage_report(self.payload(self.alice))
+        self.assertFalse(item.get("initial_gold_retry"))
+        self.assertFalse(item["report_included"])
+        self.assertEqual(self.batch(self.alice)["head_hash"], f.FORK)
+
+    def test_unavailable_placement_or_qualified_page_cannot_promote_a_member(self):
+        self.new_gateway()
+        original = self.g._call
+        self.g.window.remove(self.alice.range)
+        def partial(op, args):
+            if op == "getpgngoldticketplan" and len(args) == 6:
+                return dict(head_hash=f.BLOCK, self_admitted=["26"])
+            if op == "getpgnworkview":
+                page = original(op, args)
+                page["state"]["active_lease_count"] = 1
+                return page
+            return original(op, args)
+        for read in (lambda op, args: {} if op == "getblockheader" else original(op, args), partial):
+            with patch.object(self.g, "_call", read), self.assertRaises(CoreObservationError):
+                self.relay.deliver(self.announcement)
+            self.assertFalse(self.db.execute("SELECT 1 FROM compact_gold_reports").fetchall())
+        self.assertEqual(self.batch(self.stage(f.reservation(70, f.BOB)))["path"], [])
+
+    def check_qualified_range(self, late):
+        self.new_gateway(late=late)
+        original = self.g._call
+        self.g.window.remove(self.alice.range)
+        def admitted(op, args):
+            if op == "getpgngoldticketplan" and len(args) == 6:
+                return dict(head_hash=f.BLOCK, self_admitted=["26"])
+            if op == "getpgnworkview":
+                page = original(op, args)
+                page["state"].update(active_lease_count=1,
+                                     leases=[dict(ticket_number="27", state="audits_passed")])
+                return page
+            return original(op, args)
+        with patch.object(self.g, "_call", admitted):
+            if late:
+                self.assertFalse(self.relay.deliver(self.announcement)["report_included"])
+                self.deliver_place()
+                with self.assertRaises(f.InvalidScope):
+                    self.batch(self.alice)
+            placed = self.relay.deliver(self.announcement)
+            self.assertTrue(placed["report_included"])
+            self.assertFalse(placed.get("initial_gold_retry"))
+            with self.assertRaises(f.InvalidScope):
+                self.batch(self.alice)
+            self.assertEqual(self.batch(self.stage(f.reservation(70, f.BOB)))["path"], [])
+
+    def test_settled_non_gold_range_cannot_return_to_a_batch(self):
+        self.check_qualified_range(False)
+
+    def test_late_placement_does_not_authorize_a_qualified_range(self):
+        self.check_qualified_range(True)
+
 
 class FirstGold(unittest.TestCase):
     """Worker, client, SQLite, quote, admission and receipt. No network or native processes."""
@@ -105,8 +254,6 @@ class FirstGold(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         self.worker, self.alice, self.store = fixture.pub, fixture.win, fixture.f
         self.store.now = self.alice.deadline - f.HOUR
-        self.gateway = gateway = self.store.g
-        self.settlement = settlement = self.store.settlement
         self.paid = "cc" * 32
         self.submissions = []
         self.reserved = None
@@ -118,6 +265,11 @@ class FirstGold(unittest.TestCase):
             b"\x6a" + push(b"PGNPROOF-UNAPPROVED-1") + push(proof)).hex()
         self.branch = f.BLOCK
         self.heights = {f.PARENT: 21, f.BLOCK: 22, f.FORK: 22, self.paid: 23}
+        self.bind_gateway()
+
+    def bind_gateway(self):
+        self.gateway = gateway = self.store.g
+        self.settlement = settlement = self.store.settlement
         self.native = gateway._call
         gateway._call = self.rpc
         gateway._head = lambda: dict(ready=True, genesis=f.CHAIN, head_hash=gateway.tip,
@@ -160,7 +312,8 @@ class FirstGold(unittest.TestCase):
             return {22: self.branch, 23: self.paid}[args[0]]
         if op == "getblockheader":
             orphan = self.heights[args[0]] == 22 and args[0] != self.branch
-            return dict(height=self.heights[args[0]], confirmations=-1 if orphan else 1)
+            return dict(hash=args[0], height=self.heights[args[0]], confirmations=-1 if orphan else 1,
+                        previousblockhash=f.PARENT if self.heights[args[0]] == 22 else self.branch)
         if op == "getpgngoldticketplan" and len(args) == 6:
             self.assertEqual(g.tip, self.paid)
             return dict(head_hash=g.tip, self_admitted=[])
@@ -211,6 +364,26 @@ class FirstGold(unittest.TestCase):
         result = self.publish()
         self.assertTrue(result["accepted"])
         self.assertEqual(result["block"], self.paid)
+        self.assertTrue(self.publish()["report_included"])
+        self.assertEqual(self.quotes, [f.PARENT, f.BLOCK])
+        self.assertEqual(self.submissions, [f.BLOCK])
+
+    def test_first_gold_on_a_new_gateway_with_only_the_verified_placement(self):
+        self.placed_by_other_winner()
+        packet, = PlacedBatchKind(self.gateway).pieces()
+        self.store.path = "file:m15-switch?mode=memory&cache=shared"
+        self.store.db = sqlite3.connect(self.store.path)
+        self.addCleanup(self.store.db.close)
+        self.store.restart()
+        self.store.g.tip = f.BLOCK
+        self.store.g.roots = self.gateway.roots
+        self.store.g.window = [self.alice.range]
+        self.bind_gateway()
+        receiver = PlacedBatchKind(self.gateway)
+        self.assertIs(receiver.verify(packet), True)
+        receiver.deliver(packet)
+        self.store.now = self.alice.deadline - 1
+        self.assertEqual(self.publish()["block"], self.paid)
         self.assertTrue(self.publish()["report_included"])
         self.assertEqual(self.quotes, [f.PARENT, f.BLOCK])
         self.assertEqual(self.submissions, [f.BLOCK])

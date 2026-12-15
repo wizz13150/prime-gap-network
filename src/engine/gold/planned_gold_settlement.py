@@ -561,12 +561,14 @@ class PlannedGoldSettlement:
         # A report can arrive before this node's next draw or reservation announcement.
         service = getattr(g, "self_reservations", None)
         prior = None
-        if service is not None and rules_for(g.genesis).report_audits_from:
+        self_report = service is not None and rules_for(g.genesis).report_audits_from
+        if self_report:
             with closing(sqlite3.connect(self.database)) as db:
                 prior = db.execute("""SELECT proof FROM compact_gold_assignments
                     WHERE genesis=? AND request_id=?""", (g.genesis, claim.request)).fetchone()
                 archived = db.execute("""SELECT 1 FROM expired_self_reports
                     WHERE genesis=? AND request_id=?""", (g.genesis, claim.request)).fetchone()
+                before_place = self.batches.placement_version(db, g.genesis, claim.request, actor)
             if (prior or archived) and prior != (claim.assigned_ticket,):
                 window = service.window()
                 if window is None or window[0] != parent or window[1] != payload["anchor"]:
@@ -575,24 +577,27 @@ class PlannedGoldSettlement:
                         claim.range_number not in service.admission_ranges(window, claim.range_number)):
                     raise InvalidScope("This reservation expired or its range was included")
         confirmed = self.batches.has_canonical(claim.request, observation)
-        retry = None
-        if prior == (claim.assigned_ticket,) and not autonomous:
+        reservation = retry = None
+        if self_report and not autonomous:
             # A peer's placement proves this exact report, not a Gold for its
-            # owner. Conversely even a local batch may have been won by another
-            # member. The original signed hour and Core's open physical range
-            # determine whether a first claim is still possible at this tip.
-            placed = self.batches.report_place(claim.request, actor, height - 1, claim)
+            # owner. On a new node its proof can arrive before the first local
+            # assignment. Only a verified placement on this branch counts.
+            placed = (self.batches.report_place(claim.request, actor, height - 1, claim, strict=True)
+                      if before_place is not None else None)
+            try:
+                reservation = SelfReservation.from_lease(g.genesis, claim.request, claim.range_number,
+                                                         actor, claim.assigned_ticket)
+            except (TypeError, ValueError) as error:
+                raise InvalidScope("Expected the signed self reservation") from error
             if placed is not None:
                 confirmed = True
-                lease = SelfReservation.from_lease(g.genesis, claim.request, claim.range_number,
-                                                   actor, claim.assigned_ticket)
-                if lease.deadline > int(g.ticket_assignments.clock()):
+                if reservation.deadline > int(getattr(g.ticket_assignments, "clock", time)()):
                     window = service.window(display_only=True)
                     if window is None or window[0] != parent:
                         raise HeadChanged("The Gold claim window moved after report inclusion")
                     if (window[1] == payload["anchor"] and
                             claim.range_number in service.open_ranges(window, claim.range_number)):
-                        retry = lease
+                        retry = reservation
         g._ready_head(parent, "compact report staging")
         if g.ticket_assignments is not None:
             with closing(sqlite3.connect(self.database)) as db:
@@ -614,12 +619,21 @@ class PlannedGoldSettlement:
                                               key).fetchone()
                 if stored is not None and (prior_assignment[0] if prior_assignment else None) != claim.assigned_ticket:
                     raise InvalidScope("This report belongs to an earlier ticket assignment")
-                if retry is not None and stored is None:
+                if (reservation is not None and not confirmed and
+                        before_place != self.batches.placement_version(db, *key, actor)):
+                    raise CoreObservationError("Report placement changed during staging")
+                if retry is not None and prior == (claim.assigned_ticket,) and stored is None:
                     raise InvalidScope("The placed report changed before its Gold retry")
-                if stored is None:
+                if reservation is not None and reservation.deadline <= int(getattr(g.ticket_assignments, "clock", time)()):
+                    if not confirmed:
+                        raise InvalidScope("This reservation expired or its range was included")
+                    retry = None
+                # With no local assignment and no eligible first claim, the
+                # authenticated placement alone already answers the caller.
+                if stored is None and (reservation is None or not confirmed or retry is not None):
                     if rules_for(g.genesis).report_audits_from:
                         try:
-                            piece = SelfReservation.from_lease(*key, claim.range_number, actor, claim.assigned_ticket)
+                            piece = reservation or SelfReservation.from_lease(*key, claim.range_number, actor, claim.assigned_ticket)
                         except (TypeError, ValueError) as error:
                             raise InvalidScope("Expected the signed self reservation") from error
                         if (piece.deadline <= int(getattr(g.ticket_assignments, "clock", time)())
@@ -633,21 +647,18 @@ class PlannedGoldSettlement:
                         db.execute("INSERT INTO compact_gold_assignments VALUES (?,?,?)", (*key,claim.assigned_ticket))
                     self.recent_reports.record(db, claim.request, int(work["end"]) - int(work["start"]), actor,
                                                report_root=claim.identity[::-1].hex(), early=early)
-                elif retry is not None:
-                    # Do not place an ordinary member in every later batch.
-                    # Only an explicit winner preparation consumes this signature.
-                    now = int(g.ticket_assignments.clock())
-                    db.execute("DELETE FROM compact_gold_member_retries WHERE genesis=? AND deadline<=?",
-                               (g.genesis, now))
-                    if retry.deadline <= now:
-                        retry = None
-                    else:
-                        db.execute("""INSERT OR REPLACE INTO compact_gold_member_retries
-                            VALUES (?,?,?,?,?,?)""", (*key, claim.assigned_ticket, parent, signature, retry.deadline))
                 elif not confirmed:
+                    # The placing block left the branch. A still-live report
+                    # can again join an ordinary batch signed on this parent.
+                    db.execute("DELETE FROM compact_gold_member_retries WHERE genesis=? AND request_id=?", key)
                     db.execute("""UPDATE compact_gold_reports SET parent=?,signature=?
                                   WHERE genesis=? AND request_id=? AND parent<>?""",
                                (parent,signature,*key,parent))
+                if retry is not None:
+                    # Do not place an ordinary member in every later batch.
+                    # Only an explicit winner preparation consumes this signature.
+                    db.execute("""INSERT OR REPLACE INTO compact_gold_member_retries
+                        VALUES (?,?,?,?,?,?)""", (*key, claim.assigned_ticket, parent, signature, retry.deadline))
                 if autonomous:
                     identity = claim.identity[::-1].hex()
                     db.execute("INSERT OR IGNORE INTO compact_gold_deposits VALUES (?,?,?,?,?,?)",
