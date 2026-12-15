@@ -82,7 +82,10 @@ class ResumeCold(unittest.TestCase):
         self.store(7,"A")
         self.store(7,"B",".settled-")
         self.store(7,"C",".superseded-"+q.key(8))
-        self.assertEqual([self.visit() for _ in range(6)], [["A"],["current"],["B"],["current"],["C"],["current"]])
+        # The first page alternates versions. M5 also presents the displaced
+        # active proof on a separate page, never omitting it for a whole round.
+        self.assertEqual([self.visit() for _ in range(6)],
+                         [["A","current"],["current"],["B","current"],["current"],["C","current"],["current"]])
 
     def test_retry_changed_directory_and_older_cursor(self):
         first=self.store(7,"first")

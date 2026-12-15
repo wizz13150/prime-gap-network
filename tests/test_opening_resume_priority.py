@@ -22,6 +22,7 @@ class Reopen(unittest.TestCase):
         self.archive = q.record(100, "archive")
         self.target = 34
         self.request_opening = True
+        self.expected_report = None
         self.reject_work = self.reject_open = False
         self.open_calls = []
         self.restart()
@@ -43,6 +44,14 @@ class Reopen(unittest.TestCase):
             if self.reject_work:
                 raise q.WorkServiceUnavailable("moved")
             if self.request_opening and self.target in page:
+                # A draw is for one exact proof. M5 presents other versions of
+                # that request too, including a displaced active copy.
+                if self.expected_report is not None:
+                    offered = next(r for r in reports if r["range"] == self.target)
+                    expected = self.expected_report
+                    if (offered["count_root"], offered["scientific_root"], offered["ticket"], offered["round"]) != (
+                            expected.count_root, expected.scientific_root, expected.assigned_ticket, expected.round_index):
+                        return {}
                 return dict(challenger="c", open=[dict(request=q.key(self.target), beacon="b")])
             return {}
 
@@ -72,13 +81,15 @@ class Reopen(unittest.TestCase):
     def test_exact_active_report_reconsulted_once(self):
         self.before_stop()
         self.assertEqual(self.open_calls, [("head", q.key(34))])
-        self.assertEqual(self.turn(), [34, 0, 1, 2, 3, 4, 5, 100])
+        # Only the first page advanced the waiting cursor before shutdown.
+        self.assertEqual(self.turn(), [34, *range(7, 13), 100])
         self.assertEqual(self.open_calls, [("head", q.key(34))]*2)
         self.request_opening = False  # The restarted service has retained this fresh opening.
-        self.assertEqual(self.turn()[:6], list(range(6, 12)))
+        self.assertEqual(self.turn()[:6], list(range(13, 19)))
         self.assertNotIn("hint", json.loads(self.file.read_bytes()))
 
     def test_report_changed(self):
+        self.expected_report = self.rows[34][2]
         self.before_stop()
         before = self.file.read_bytes()
         for field in ("count_root", "scientific_root", "assigned_ticket", "round_index"):
@@ -87,7 +98,9 @@ class Reopen(unittest.TestCase):
                 setattr(self.rows[34][2], field, "other")
                 self.file.write_bytes(before)
                 self.restart()
-                self.assertEqual(self.turn(), [*range(7), 100])
+                self.assertEqual(self.turn(), [*range(7, 14), 100])
+                self.assertIn(34, self.pages[-1])
+                self.assertNotIn("hint", json.loads(self.file.read_bytes()))
                 self.assertEqual(self.open_calls, [("head", q.key(34))])
 
     def test_new_head_needs_fresh_work(self):
@@ -121,13 +134,13 @@ class Reopen(unittest.TestCase):
     def test_disappeared_or_foreign_active_not_resurrected(self):
         self.before_stop()
         self.rows.pop()
-        self.assertEqual(self.turn(), [*range(7), 100])
+        self.assertEqual(self.turn(), [*range(7, 14), 100])
         self.assertEqual(self.open_calls, [("head", q.key(34))])
 
     def test_rejected_opening_has_no_scheduling_effect(self):
         self.reject_open = True
         self.before_stop()
-        self.assertEqual(self.turn(), [*range(7), 100])
+        self.assertEqual(self.turn(), [*range(7, 14), 100])
         self.assertFalse(self.open_calls)
 
     def test_archive_collision_defers_other_identity_once(self):
@@ -144,12 +157,15 @@ class Reopen(unittest.TestCase):
 
     def test_archive_precedes_conflicting_active_after_archive_opened(self):
         self.archive = q.record(0, "archive")
+        self.expected_report = self.archive[2]
         self.target = 0
         self.turn()
         self.assertEqual(self.tickets[0], "archive")
         self.restart()
         self.turn()
         self.assertEqual(self.tickets[0], "archive")
+        self.assertEqual(self.pages[1][0], "active")
+        self.assertEqual(self.open_calls, [("head", q.key(0))] * 2)
         self.assertNotIn("hint", json.loads(self.file.read_bytes()))
         self.restart()
         self.turn()

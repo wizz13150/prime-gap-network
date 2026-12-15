@@ -57,7 +57,7 @@ class Recovery(unittest.TestCase):
         self.detail.write_bytes(canonical_bytes(sealed) + b"\n")
         return state
 
-    def test_paid_at_this_head_keeps_files_but_frees_the_work_page(self):
+    def test_recent_payment_keeps_files_and_consults_the_current_draw(self):
         state = self.saved()
         before = self.path.read_bytes(), self.detail.read_bytes()
         miner = self.miner()
@@ -68,7 +68,11 @@ class Recovery(unittest.TestCase):
             sent = []
             miner._open_audit_exchange = lambda head, op, body: sent.append(body["reports"]) or {}
             miner.open_audit_round(f.HEAD)
-            self.assertEqual(sent, [[]])
+            # A local settlement observation is not permission to hide
+            # this record from the current draw. The full M5 scan lets
+            # every other report through on this round as well.
+            self.assertEqual(sent, [[relay.report_wire(self.report)]])
+            self.assertNotIn(f.REQUEST, miner._open_marks)
             self.assertEqual((self.path.read_bytes(), self.detail.read_bytes()), before)
             miner.open_audit_round("ef" * 32)
             self.assertEqual(sent[-1][0]["request"], f.REQUEST)
@@ -104,7 +108,7 @@ class Recovery(unittest.TestCase):
                 miner.open_audit_round(f.HEAD)
                 self.assertEqual(ask.call_args.args[2]["reports"][0]["request"], f.REQUEST)
 
-    def test_open_job_can_start_before_the_next_ticket(self):
+    def test_solo_job_comes_from_the_first_exchange_of_the_next_round(self):
         self.saved()
         self.core.solo = self.core.bootstrap = True
         miner = self.miner()
@@ -116,25 +120,33 @@ class Recovery(unittest.TestCase):
             return self.service.miner_work(f.OWNER, body["reports"])
         miner._open_audit_exchange = exchange
         with mock.patch.object(worker.EarlyGoldCountProof, "create", return_value=f.FakeCountProof()):
+            self.assertEqual(miner.open_audit_round(f.HEAD), ())
+            self.assertEqual(calls, [(f.HEAD, "work", 1), (f.HEAD, "open", 0)])
+            self.assertIn(f.REQUEST, self.service.openings)
             jobs = miner.open_audit_round(f.HEAD)
-        self.assertEqual(calls, [(f.HEAD, "work", 1), (f.HEAD, "open", 0), (f.HEAD, "work", 0)])
+        self.assertEqual(calls, [(f.HEAD, "work", 1), (f.HEAD, "open", 0), (f.HEAD, "work", 1)])
         self.assertEqual([j.opening.subject for j in jobs], [f.REQUEST])
         self.assertFalse(self.service.answers)
         self.assertFalse(self.service.receipt_pieces)
 
     def test_followup_requires_new_ack_and_never_grants_solo_by_itself(self):
         self.saved()
-        for ack, expected in (({}, 2), (dict(opened=True, request=f.REQUEST2), 2),
-                              (dict(opened=False, request=f.REQUEST), 2),
-                              (dict(opened=True, request=f.REQUEST), 3)):
+        for ack, expected in (({}, False), (dict(opened=True, request=f.REQUEST2), False),
+                              (dict(opened=False, request=f.REQUEST), False),
+                              (dict(opened=True, request=f.REQUEST), True)):
+            self.notes.clear()
             miner = self.miner()
             rows = [dict(challenger=f.CHALLENGER, open=[dict(request=f.REQUEST, beacon=f.BEACON)]),
                     ack, dict(answer=[dict(opening=self.open.to_wire(), work={})])]
             with mock.patch.object(worker.EarlyGoldCountProof, "create", return_value=f.FakeCountProof()), \
                     mock.patch.object(miner, "_open_audit_exchange", side_effect=rows) as ask:
                 self.assertEqual(miner.open_audit_round(f.HEAD), ())
-                self.assertEqual(ask.call_count, expected)
-                self.assertEqual(self.notes.count("Gold audit opened at its beacon"), int(expected == 3))
+                self.assertEqual(ask.call_count, 2)
+                self.assertEqual(self.notes.count("Gold audit opened at its beacon"), int(expected))
+                self.assertEqual(miner._open_marks.get(f.REQUEST), "opened" if expected else None)
+                # The next draw must explicitly authorize solo work.
+                self.assertEqual(miner.open_audit_round(f.HEAD), ())
+                self.assertEqual(ask.call_count, 3)
         self.assertTrue(self.path.is_file())
 
     def test_science_and_proof_survive_cleanup_and_restart(self):
