@@ -44,8 +44,8 @@ void verify(const QString& executable,const QString& input){
     // Resource-only mapping: NEVER invokes WinMain, DLL entry points or the GUI.
     ResourceImage mapped{LoadLibraryExW(native.c_str(),nullptr,LOAD_LIBRARY_AS_DATAFILE|LOAD_LIBRARY_AS_IMAGE_RESOURCE)};
     require(mapped.module!=nullptr,"Cannot resource-map executable");
-    const auto group=FindResourceW(mapped.module,MAKEINTRESOURCEW(1),MAKEINTRESOURCEW(14));
-    require(group!=nullptr,"Missing native ICON group1 (Qt window icon alone cannot supply it)");
+    const auto group=FindResourceW(mapped.module,L"IDI_ICON1",MAKEINTRESOURCEW(14));
+    require(group!=nullptr,"Missing native IDI_ICON1 icon group (Qt window icon alone cannot supply it)");
     const auto data=LoadResource(mapped.module,group);const auto* p=static_cast<const unsigned char*>(LockResource(data));
     const auto bytes=SizeofResource(mapped.module,group);
     require(p&&bytes==6+14*7&&word(p)==0&&word(p+2)==1&&word(p+4)==7,"Native ICON group structure/sizes");

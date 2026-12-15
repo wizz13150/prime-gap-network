@@ -21,7 +21,7 @@ import time
 import unittest
 
 SOURCE = Path(os.environ.get("PGN_GOLD_SOURCE") or Path(__file__).resolve().parents[1] / "src/engine/gold")
-sys.path[:0] = [str(SOURCE), str(SOURCE.parents[1] / "protocol"), str(SOURCE.parent / "runtime_host")]
+sys.path[:0] = [str(SOURCE), str(SOURCE.parents[1] / "protocol"), str(SOURCE.parent / "runtime_host"), str(Path(__file__).resolve().parent)]
 
 from light_owned_progress import OwnedTicketProgress  # noqa: E402
 

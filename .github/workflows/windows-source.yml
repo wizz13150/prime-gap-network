@@ -24,7 +24,7 @@ jobs:
   source-build:
     name: UCRT64 all targets and isolated tests
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     defaults:
       run:
         shell: msys2 {0}
@@ -52,6 +52,7 @@ jobs:
             mingw-w64-ucrt-x86_64-sqlite3
             mingw-w64-ucrt-x86_64-zlib
             mingw-w64-ucrt-x86_64-boost
+            git
 
       - name: Install pinned updater test dependencies
         shell: pwsh

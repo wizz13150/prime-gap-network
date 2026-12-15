@@ -39,7 +39,13 @@ public:
   QObject::connect(&m_watch,&QTimer::timeout,this,[this]{tick();});
   m_watch.start();
  }
- ~LiveGpuSampler() override{stop();}
+ ~LiveGpuSampler() override{
+  if(!m_process)return;
+  auto* process=m_process;m_process=nullptr;
+  QObject::disconnect(process,nullptr,this,nullptr);
+  if(process->state()!=QProcess::NotRunning){process->kill();process->waitForFinished(1000);}
+  delete process;
+ }
  bool running()const{return m_process!=nullptr;}
  int failures()const{return m_failures;}
 
@@ -99,6 +105,8 @@ private:
   QObject::disconnect(process,nullptr,this,nullptr);
   if(process->state()==QProcess::NotRunning)process->deleteLater();
   else{
+   // Detach so destroying this sampler cannot destroy the still-running child.
+   process->setParent(nullptr);
    QObject::connect(process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),process,&QObject::deleteLater);
    process->kill();
   }

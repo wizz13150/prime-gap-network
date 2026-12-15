@@ -245,8 +245,8 @@
 
 ### M13. The engine host version is maintained by hand
 - **Where:** `horizon_engine_host.py:38` sets `ENGINE_HOST_VERSION = "2026.11.24.114"`.
-- **What:** `tools/build_audit_batch233_host.py:8` asserts that it equals `tools/component_versions.json` `"gpu": "1.0.0"`.
-- **Fix:** keep a single source for this version.
+- **What:** `tools/component_versions.json` declares `"gpu": "2026.11.24.114"`, and `tests/test_engine_host_builder.py` enforces that the builder receipt matches it. The obsolete `tools/build_audit_batch233_host.py` still pins an older qualification cohort.
+- **Fix:** keep the declaration and `ENGINE_HOST_VERSION` aligned whenever the engine changes.
 - **SUPPOSÉ** (that this build path is obsolete)
 
 ### M14. The PGN worker reports a Scout version number

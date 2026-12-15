@@ -32,7 +32,7 @@ class CoreOutageTests(unittest.TestCase):
             return original(*args,**kwargs)
         fixture.audits.apply=apply
         worker=fixture.audits.worker;worker.quitting=threading.Event()
-        flow=SimpleNamespace(worker=worker,pending_audit=lambda _:None)
+        flow=SimpleNamespace(worker=worker,pending_audit=lambda _:None,fresh_boundary=lambda:None)
         process=fixture.audits.process_one
         def one():
             result=process()

@@ -62,6 +62,16 @@ class MiningFlowCycleTests(unittest.TestCase):
                                     state=dict(genesis=work['genesis'],
                                                bestblockhash='a' * 64, height=100),
                                     reports=[], audits=[])
+                    if method == 'getpgnauditactivity':
+                        return dict(schema='PGN_AUDIT_ACTIVITY_V1',
+                                    scope='global_counts_with_bounded_public_job_rows',
+                                    after_height=0, rebase=True, truncated=False,
+                                    state=dict(genesis=work['genesis'],
+                                               bestblockhash='a' * 64, height=100),
+                                    totals=dict(active_reports=0, active_jobs=0,
+                                                recent_reports=0, passed_audits_since_height=0,
+                                                selected_active_reports=0, selected_recent_reports=0),
+                                    audits=[])
                     if method == 'signmessage': return 'fixture-signature'
                     if method == 'getpgnauditevent':
                         if len(args)>7:

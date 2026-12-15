@@ -9,7 +9,7 @@ from random import Random
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 import io,json,sys,unittest,zipfile
-P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tools'),str(P/'src/update')]
+P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tools'),str(P/'src/update'),str(P/'tests')]
 from tuf.api.exceptions import DownloadError,DownloadHTTPError
 from tuf.api.metadata import Metadata,Targets,Snapshot,Timestamp,MetaFile,TargetFile
 from urllib3.exceptions import ProtocolError

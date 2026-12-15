@@ -144,7 +144,8 @@ public:
         bridge.setSourceCode(QStringLiteral(R"JS(
             window.chrome = window.chrome || {};
             window.chrome.webview = {postMessage(message) {
-                if (typeof message === 'string' && message.length <= 32757) console.info('pgn-audit:' + message);
+                const text = typeof message === 'string' ? message : JSON.stringify(message);
+                if (typeof text === 'string' && text.length <= 32757) console.info('pgn-audit:' + text);
             }};
             // Qt 6.4 cannot use fetch on a custom scheme. Its same-origin GET
             // via XMLHttpRequest can stream the packaged model without a local server.
@@ -178,9 +179,7 @@ public:
         setPage(page_);
         setContextMenuPolicy(Qt::NoContextMenu);
         setUrl(entryUrl);
-        QTimer::singleShot(20000, this, [this] {
-            if (!ready_ && property("pgn_audit3d_error").toString().isEmpty()) fail("The 3D renderer did not become ready");
-        });
+        armReadyCheck();
     }
 
     void setPrewarming(bool) {}
@@ -201,10 +200,24 @@ private:
         if (onError) onError(error);
     }
 
+    // Hidden prewarm surfaces do not paint or finish loading until their tab is
+    // shown. Do not turn that expected suspension into a permanent startup error.
+    void armReadyCheck() {
+        QTimer::singleShot(20000, this, [this] {
+            if (ready_ || !property("pgn_audit3d_error").toString().isEmpty()) return;
+            if (!isVisible()) {
+                armReadyCheck();
+                return;
+            }
+            fail("The 3D renderer did not become ready");
+        });
+    }
+
     void observe(const QJsonObject& packet) {
         const auto event = packet.value("event").toString();
         if (event == "ready" && !ready_) {
             ready_ = true;
+            setProperty("pgn_audit3d_error", QString{});
             setProperty("pgn_audit3d_ready", true);
             if (onReady) onReady();
         } else if (event == "presented") {

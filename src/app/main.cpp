@@ -1145,7 +1145,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    ".exe"
 #endif
    ;
-  if(QFileInfo::exists(localProbe))cpuEndpoints->append({localProbe,{"--inventory"},{}});
+  if(QFileInfo::exists(localProbe))cpuEndpoints->append(pgn::mining::CpuInventoryEndpoint{localProbe,QStringList{QStringLiteral("--inventory")},QString{}});
  }
  cpuInventoryProfile.close();
  auto* cpuFleet=new pgn::mining::CpuNormalResources(&window);
@@ -1230,13 +1230,15 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  };
   pgn::ui::WalletAccountRequest protectedWallet;
   const auto pairedWallet=pairedExecutor?pairedExecutor->wallet(installedGenesis):std::nullopt;
-  const bool hasProtectedWallet=goldOnlyTestnet&&(pairedWallet||QFileInfo(QDir(lightState).filePath(
+  const QString protectedKeyFile=QDir(lightState).filePath(
 #ifdef Q_OS_WIN
       "work-key.dpapi"
 #else
       "work-key.secret-ref"
 #endif
-  )).isFile());
+  );
+  const bool hasProtectedWallet=goldOnlyTestnet&&(pairedWallet||QFileInfo(protectedKeyFile).isFile());
+  const auto protectedNameSignerAvailable=[pairedWallet,protectedKeyFile]{return pairedWallet.has_value()||QFileInfo(protectedKeyFile).isFile();};
   const auto presentWalletIdentity=[toolsButton,installedGenesis,attachAuditIdentity]
       (const QJsonValue& value,const QString& error){
    if(error.isEmpty()&&value.isString()&&toolsButton->property("pgn_public_audit_address").toString().isEmpty())
@@ -1422,11 +1424,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  auto socialBinding=std::make_shared<QString>();auto socialPreparing=std::make_shared<bool>(false);auto socialEpoch=std::make_shared<quint64>(0);
  auto syncSocial=std::make_shared<std::function<void()>>();const QPointer<pgn::ui::SocialView> socialWeak(social);
  // The protected key mines in every Gold mode, so it also signs the native side of a name link in Full Node.
- const auto pairedNameWallet=hasProtectedWallet?protectedWallet:pgn::ui::WalletAccountRequest{};
+ // Do not freeze its existence at startup: the key is created when mining starts, and the
+ // social/profile binding timers retry once the protected wallet can sign.
+ const auto pairedNameWallet=goldOnlyTestnet?protectedWallet:pgn::ui::WalletAccountRequest{};
  // A Full Node that does not mine has no mining address: its public name rides on an address of its own wallet
  // (label "Horizon Public Name"), read once per wallet binding (9 Dec 2026: Alex's pseudo never showed on ALEX).
  auto nodeName=std::make_shared<QPair<QString,QString>>();auto nodeNameReading=std::make_shared<bool>(false);
- *syncSocial=[socialConnection,displayConnection,accessConnection,socialBinding,socialPreparing,socialEpoch,socialWeak,inspectWallet,root,testnetMode,toolsButton,pairedNameWallet,portableProfile,useLocalCore,nodeName,nodeNameReading]{
+ *syncSocial=[socialConnection,displayConnection,accessConnection,socialBinding,socialPreparing,socialEpoch,socialWeak,inspectWallet,root,testnetMode,toolsButton,pairedNameWallet,protectedNameSignerAvailable,portableProfile,useLocalCore,nodeName,nodeNameReading]{
   if(!socialWeak)return;const auto binding=pgn::ui::walletSocialBinding(inspectWallet);
   const auto profileSlot=portableProfile?portableProfile->binding():QString{};
   const auto wanted=binding+'|'+profileSlot;
@@ -1435,7 +1439,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   }
   if(*socialBinding==wanted&&*socialConnection){if(*accessConnection&&toolsButton->property("pgn_public_mining_genesis").toString()==(*socialConnection)->identity().genesis)(*accessConnection)->ensureNative(toolsButton->property("pgn_public_audit_address").toString());if(*displayConnection&&toolsButton->property("pgn_public_mining_genesis").toString()==(*socialConnection)->identity().genesis)(*displayConnection)->ensureMiningName(toolsButton->property("pgn_public_audit_address").toString());else if(*displayConnection&&useLocalCore&&toolsButton->property("pgn_public_audit_address").toString().isEmpty()){if(nodeName->first==binding&&!nodeName->second.isEmpty())(*displayConnection)->ensureNodeName(nodeName->second);else if(!*nodeNameReading){*nodeNameReading=true;const auto genesis=(*socialConnection)->identity().genesis;pgn::ui::readWalletPublicNameIdentity(inspectWallet,[nodeName,nodeNameReading,binding,genesis](QJsonObject value,QString error){*nodeNameReading=false;if(error.isEmpty()&&value.value("genesis").toString()==genesis)*nodeName={binding,value.value("address").toString()};});}}return;}if(*socialPreparing)return;displayConnection->clear();accessConnection->clear();*socialPreparing=true;const auto e=++*socialEpoch;
   if(*socialConnection){(*socialConnection)->stop();(*socialConnection)->deleteLater();socialConnection->clear();socialWeak->setIdentity({});socialWeak->setProperty("pgn_social_identity",QJsonObject{});}
-  const auto applyIdentity=[socialConnection,displayConnection,accessConnection,socialBinding,socialPreparing,socialEpoch,socialWeak,inspectWallet,root,wanted,binding,e,testnetMode,pairedNameWallet,portableProfile,profileSlot](QJsonObject verified,QString error){
+  const auto applyIdentity=[socialConnection,displayConnection,accessConnection,socialBinding,socialPreparing,socialEpoch,socialWeak,inspectWallet,root,wanted,binding,e,testnetMode,pairedNameWallet,protectedNameSignerAvailable,portableProfile,profileSlot](QJsonObject verified,QString error){
    *socialPreparing=false;if(!socialWeak||e!=*socialEpoch||pgn::ui::walletSocialBinding(inspectWallet)!=binding||
       (portableProfile&&portableProfile->binding()!=profileSlot)||!error.isEmpty())return;
    const auto address=verified.value("address").toString(),genesis=verified.value("genesis").toString();
@@ -1457,7 +1461,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    auto* service=new pgn::social::CoreSocialService(std::move(context),std::move(crypto),std::move(rpc),outbox,socialWeak.data());*socialConnection=service;*socialBinding=wanted;
    service->leaderboard=[inspectWallet](pgn::social::ReadRequest request,pgn::social::Services::Reply done){QJsonArray args;if(!pgn::social::leaderboardArguments(request,args,true)){done({},"Choose all recorded activity and a valid leaderboard page.");return;}pgn::ui::requestWalletSocial(inspectWallet,"getpgnprofileleaderboard",args,[request,done](QJsonValue value,QString error){if(!error.isEmpty()){done({},error);return;}pgn::social::Snapshot snapshot;const auto failure=pgn::social::decodeLeaderboard(request,value.toObject(),snapshot,true);done(std::move(snapshot),failure);});};
    pgn::social::PublicDisplayRpc displayRpc=[inspectWallet](QString method,QJsonArray args,auto done){pgn::ui::requestWalletDisplayLink(inspectWallet,method,args,std::move(done));};
-   pgn::social::NameLinkWalletSigner displaySigner=[inspectWallet,root,socialConnection,pairedNameWallet,portableProfile,profileSlot,owner=QPointer<pgn::social::CoreSocialService>(service)](pgn::social::Identity identity,pgn::social::NameLinkSide side,QString script,QByteArray source,auto done){
+   pgn::social::NameLinkWalletSigner displaySigner=[inspectWallet,root,socialConnection,pairedNameWallet,protectedNameSignerAvailable,portableProfile,profileSlot,owner=QPointer<pgn::social::CoreSocialService>(service)](pgn::social::Identity identity,pgn::social::NameLinkSide side,QString script,QByteArray source,auto done){
      const auto binding=pgn::ui::walletSocialBinding(inspectWallet);
      const auto current=[inspectWallet,socialConnection,owner,identity,binding,portableProfile,profileSlot]{return owner&&*socialConnection==owner&&owner->identity()==identity&&pgn::ui::walletSocialBinding(inspectWallet)==binding&&(!portableProfile||portableProfile->binding()==profileSlot);};
      if(!profileSlot.isEmpty()&&side==pgn::social::NameLinkSide::Social){
@@ -1469,10 +1473,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       return;
      }
      const bool activity=QJsonDocument::fromJson(source).object()["statement"].toObject()["scope"]==pgn::social::activityProfileScope;
-     const auto sign=[inspectWallet,current,owner,root,identity,side,script,source,done,pairedNameWallet,activity](const QString& walletScript){
-     pgn::ui::signWalletDisplayLink(inspectWallet,walletScript,identity.genesis,side,script,source,[current,owner,root,identity,side,script,source,done,pairedNameWallet,activity](QString signature,QString error){
+     const auto sign=[inspectWallet,current,owner,root,identity,side,script,source,done,pairedNameWallet,protectedNameSignerAvailable,activity](const QString& walletScript){
+     pgn::ui::signWalletDisplayLink(inspectWallet,walletScript,identity.genesis,side,script,source,[current,owner,root,identity,side,script,source,done,pairedNameWallet,protectedNameSignerAvailable,activity](QString signature,QString error){
       if(!current()){done({},"The wallet connection changed; the name confirmation was discarded.");return;}
-      if(error=="PGN_NATIVE_CONSENT_OTHER_WALLET"&&side==pgn::social::NameLinkSide::Native&&pairedNameWallet){
+      if(error=="PGN_NATIVE_CONSENT_OTHER_WALLET"&&side==pgn::social::NameLinkSide::Native&&pairedNameWallet&&protectedNameSignerAvailable()){
        pairedNameWallet(activity?"signProfileBinding":"signPublicName",{script,"operator",QString::fromUtf8(source)},[current,done](QJsonValue reply,QString failure){
         if(!current()){done({},"The wallet connection changed; the name confirmation was discarded.");return;}
         done(reply.toObject().value("signature").toString(),std::move(failure));

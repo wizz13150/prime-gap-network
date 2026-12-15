@@ -7,7 +7,7 @@ started, fixture programs never run.
 from copy import deepcopy
 from pathlib import Path
 import json,os,stat,sys,unittest
-P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tools'),str(P/'src/update')]
+P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tools'),str(P/'src/update'),str(P/'tests')]
 from build_component_bundle import PRIMARY
 from horizon_update_client import digest
 import horizon_update_cli as cli

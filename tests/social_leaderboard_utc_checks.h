@@ -405,8 +405,13 @@ inline void runStartupCache(const QString& scratch)
     first.reply({},"Transient timeout");
     expect(table->rowCount()==1 && stack->currentIndex()==0 && status->text().contains("Saved ranking"),
         "Transient read failure hid the startup cache");
+    const auto beforeRefresh = calls.size();
     view.refresh();
-    auto next = calls.last();
+    int rankingCall = -1;
+    for (int n = int(beforeRefresh); n < calls.size(); ++n)
+        if (calls[n].request.section == Section::Miners) rankingCall = n;
+    expect(rankingCall >= 0, "Verified refresh did not request the ranking");
+    auto next = calls[rankingCall];
     apply(next, modified("Live Miner", 102));
     expect(table->rowCount()==1 && table->item(0,0)->text().startsWith("Live Miner · ") && stack->currentIndex()==0 &&
         status->text().startsWith("Updated") && more->isEnabled(), "Verified refresh did not replace stale data");

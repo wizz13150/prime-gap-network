@@ -13,6 +13,16 @@ from horizon_audit_recovery import retain_changed_assignment
 from report_commitment import digest
 from test_work_cycle import work
 
+def absence_rpc(tip='a'*64, genesis='a'*64):
+ def call(method,args=None,**kwargs):
+  if method=='getbestblockhash':return tip
+  if method=='getpgnworkview':
+   return dict(schema='PGN_WORK_VIEW_V1',kind='audits',request_id=args[3],offset=0,limit=1,
+               state=dict(genesis=genesis,bestblockhash=tip,height=1),reports=[],audits=[])
+  if method=='getpgnreports':return []
+  raise AssertionError(method)
+ return SimpleNamespace(call=call)
+
 class PublicationRecoveryTests(unittest.TestCase):
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)
@@ -93,7 +103,7 @@ class PublicationRecoveryTests(unittest.TestCase):
   cycles.prepare(w)
   request='b'*64
   cycles.attach(w['request_id'],0,dict(stage='assigned',request=request,slot=0,attempt=0))
-  worker=SimpleNamespace(root=self.root,rpc=SimpleNamespace(call=lambda *_:'a'*64))
+  worker=SimpleNamespace(root=self.root,rpc=absence_rpc(),network_lock=threading.RLock())
   def retire(value,_):
    return cycles.retire_assignment(value['work_cycle'],0,value['request_id'],value['slot'],value['attempt'])
   def new_lane():
@@ -102,7 +112,7 @@ class PublicationRecoveryTests(unittest.TestCase):
    return lane
   lane=new_lane()
   journal=lane.folder/'current.json'
-  stale=dict(work_cycle=w['request_id'],request_id=request,slot=0,attempt=0,counts=[1,2])
+  stale=dict(work_cycle=w['request_id'],request_id=request,slot=0,attempt=0,counts=[1,2],ticket='2'*64,report_root='3'*64)
   save(journal,stale)
   original=journal.read_bytes()
   unlink=Path.unlink
@@ -123,9 +133,9 @@ class PublicationRecoveryTests(unittest.TestCase):
   self.assertFalse(cycles.may_search(w['request_id']))
 
  def test_real_audit_cursor_retires_stale_attempt_before_requesting_new_work(self):
-  rpc=SimpleNamespace(call=lambda *_:'a'*64);w=SimpleNamespace(root=self.root,rpc=rpc)
+  rpc=absence_rpc();w=SimpleNamespace(root=self.root,rpc=rpc,network_lock=threading.RLock())
   retired=[];a=NetworkAudits(w,on_committed=lambda *_:self.fail('Stale result was credited'),on_retired=lambda *args:retired.append(args))
-  stale=dict(request_id='b'*64,slot=0,attempt=0,counts=[1,2]);save(a.folder/'current.json',stale);a.state=lambda _:dict(jobs=[])
+  stale=dict(request_id='b'*64,slot=0,attempt=0,counts=[1,2],ticket='2'*64,report_root='3'*64);save(a.folder/'current.json',stale);a.state=lambda _:dict(jobs=[])
   self.assertEqual(a.process_one(),'retired');self.assertEqual(len(retired),1)
   self.assertFalse((a.folder/'current.json').exists());self.assertEqual(len(list((a.folder/'retained-assignments').glob('*.json'))),1)
 

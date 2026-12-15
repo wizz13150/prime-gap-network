@@ -1653,10 +1653,26 @@ RPCMethod getpgnticketatlas(){
     for(const auto& entry:*ledger){
      if(NativeAuditReportQualified(*ledger,entry.second))settled.push_back(&entry.second);
     }
-    std::sort(settled.begin(),settled.end(),[](const auto* left,const auto* right){return left->range.start<right->range.start;});
+    // Two qualified reports can exist for the same historical ticket. Keep the
+    // freshest one per range so the atlas counts every settled range once and
+    // the strict ordered projection invariant is preserved.
+    const auto passedHeight=[](const NativeReportAudit& row)->int32_t{
+     return std::max(row.jobs[0]->passed_height,row.jobs[1]->passed_height);
+    };
+    std::sort(settled.begin(),settled.end(),[&](const auto* left,const auto* right){
+     if(left->range.start!=right->range.start)return left->range.start<right->range.start;
+     if(left->range.length!=right->range.length)return left->range.length<right->range.length;
+     const auto l=passedHeight(*left),r=passedHeight(*right);
+     if(l!=r)return l>r;
+     return left->report.commitment.request.GetHex()<right->report.commitment.request.GetHex();
+    });
+    Integer previous_end{};bool have_previous=false;
     for(const auto* report:settled){
-     add(report->report.commitment.request,report->range.start,report->range.start+report->range.length,
-         report->owner,AtlasStage::Passed,report);
+     const Integer first=report->range.start;
+     const Integer last=first+report->range.length;
+     if(have_previous&&first<previous_end)continue;
+     add(report->report.commitment.request,first,last,report->owner,AtlasStage::Passed,report);
+     previous_end=last;have_previous=true;
     }
    }else{
     const auto complete=VisitCandidateRangeSchedule(active.CoinsTip(),tip,*policy.policy,history.archive,budget.schedule,[&](const CandidateRangeLease& lease){

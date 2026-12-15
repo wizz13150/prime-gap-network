@@ -8,7 +8,7 @@ from copy import deepcopy
 from pathlib import Path
 import contextlib,errno,hashlib,json,sys,tempfile,unittest,zipfile
 from unittest.mock import patch
-P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tools'),str(P/'src/update')]
+P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tools'),str(P/'src/update'),str(P/'tests')]
 import stage_component_bundle as stage
 import horizon_component_install as install
 from test_component_staging import pe

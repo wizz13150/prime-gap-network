@@ -86,7 +86,7 @@ def run(args,log,now=None):
         return 0
     repo=Path(args.repo)
     git(repo,'fetch','--quiet','--no-tags',args.remote,f'+refs/heads/{args.branch}:refs/remotes/{args.remote}/{args.branch}')
-    old=text(repo,'rev-parse','--verify',f'refs/remotes/{args.remote}/{args.branch}^{{commit}}')
+    old=text(repo,'rev-parse','--verify',f'refs/remotes/{args.remote}/{args.branch}')
     with tempfile.TemporaryDirectory(prefix='pgn-freshness-')as folder:
         metadata=Path(folder)/'metadata';metadata.mkdir()
         extract(repo,old,args.channel,metadata)

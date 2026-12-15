@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 import json, os, subprocess, sys, unittest
 P = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(P/'tools'), str(P/'src/update')]
+sys.path[:0] = [str(P/'tools'), str(P/'src/update'), str(P/'tests')]
 import horizon_update_client as client_module
 import test_authenticated_updates as fixtures
 import stage_component_bundle as stage
