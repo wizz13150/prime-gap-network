@@ -1,6 +1,7 @@
 """Hold independently verified near-miss claims until a Gold block carries them."""
 
 from contextlib import closing
+from itertools import chain
 import sqlite3
 
 from gold_audit_proof import MAX_GOLD_SCRIPT_BYTES, ROSETTE_TAG, rosette_batch
@@ -8,6 +9,11 @@ from gold_publication import pushed_payload
 from horizon_core_rpc import CoreRpcError
 from horizon_gold_proof import canonical_hex, compact
 from light_gateway import CoreObservationError, InvalidScope, _hash, _wire
+from relay_open_audits import SETTLE_DEPTH as _KEEP_DEPTH
+
+# One new confirmation head per tip plus one older head to catch up after
+# downtime. Queue scheduling never determines eligibility or payment.
+_ANCHORS_PER_BLOCK = 1 + 1
 
 
 def claim_wire_key(entry):
@@ -29,6 +35,62 @@ class CompactGoldRosettes:
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_rosette_claims (
                        genesis TEXT NOT NULL, gap TEXT NOT NULL, entry BLOB NOT NULL,
                        PRIMARY KEY(genesis,gap))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_rosette_reserve (
+                       genesis TEXT NOT NULL, gap TEXT NOT NULL, entry BLOB NOT NULL, anchor TEXT NOT NULL,
+                       PRIMARY KEY(genesis,gap))""")
+            db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_rosette_anchor
+                       ON compact_gold_rosette_reserve(genesis,anchor,gap)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_rosette_heads (
+                       genesis TEXT NOT NULL, anchor TEXT NOT NULL, checked TEXT NOT NULL,
+                       PRIMARY KEY(genesis,anchor))""")
+
+    @staticmethod
+    def _confirmed(db, genesis, head, gap, wire, *, staged=False):
+        # A concurrent offer may have replaced our snapshot. Never remove its
+        # new entry or a pending alternative for the same gap.
+        removed = db.execute("""DELETE FROM compact_gold_rosette_claims
+                                WHERE genesis=? AND gap=? AND entry=?""", (genesis, gap, wire))
+        returned = db.execute("""DELETE FROM compact_gold_rosette_reserve
+                                 WHERE genesis=? AND gap=? AND entry=? AND anchor=''""", (genesis, gap, wire))
+        if not staged and not removed.rowcount and not returned.rowcount:
+            return
+        added = db.execute("INSERT OR IGNORE INTO compact_gold_rosette_reserve VALUES (?,?,?,?)",
+                           (genesis, gap, wire, head))
+        if added.rowcount:
+            db.execute("INSERT OR IGNORE INTO compact_gold_rosette_heads VALUES (?,?,?)", (genesis, head, head))
+
+    def _recover(self, head, genesis):
+        """Check a bounded number of confirmation heads. Never call Core under a write lock."""
+        with closing(sqlite3.connect(self.database, timeout=0)) as db:
+            anchors = db.execute("""SELECT rowid,anchor FROM compact_gold_rosette_heads
+                                    WHERE genesis=? AND anchor<>? AND checked<>? ORDER BY rowid LIMIT ?""",
+                                 (genesis, head, head, _ANCHORS_PER_BLOCK)).fetchall()
+            for row, anchor in anchors:
+                if not _hash(anchor):
+                    continue
+                depth = None
+                try:
+                    header = self.gateway._call("getblockheader", [anchor])
+                    if (type(header) is dict and header.get("hash") == anchor
+                            and type(header.get("confirmations")) is int):
+                        depth = header["confirmations"]
+                except CoreObservationError:
+                    pass  # Leave it in reserve. The active queue still gets a turn.
+                with db:
+                    key = (genesis, anchor)
+                    if not db.execute("""DELETE FROM compact_gold_rosette_heads
+                                         WHERE genesis=? AND anchor=? AND rowid=?""", (*key, row)).rowcount:
+                        continue
+                    if depth == -1:
+                        # A displaced proof can be invalid on this branch. Leave it behind
+                        # active claims until it passes the ordinary verifier again.
+                        db.execute("""UPDATE compact_gold_rosette_reserve SET anchor=''
+                                      WHERE genesis=? AND anchor=?""", key)
+                    elif depth is not None and depth > _KEEP_DEPTH:
+                        db.execute("DELETE FROM compact_gold_rosette_reserve WHERE genesis=? AND anchor=?", key)
+                    else:
+                        # Reinsert at the tail. A busy or unreadable old anchor cannot starve the others.
+                        db.execute("INSERT INTO compact_gold_rosette_heads VALUES (?,?,?)", (*key, head))
 
     def _checked(self, head, script):
         try:
@@ -68,12 +130,20 @@ class CompactGoldRosettes:
         genesis = self.gateway.genesis
         try:
             with closing(sqlite3.connect(self.database)) as db, db:
+                removed = False
                 for gap, _, wire, confirmed in rows:
                     if confirmed:
-                        db.execute("DELETE FROM compact_gold_rosette_claims WHERE genesis=? AND gap=?", (genesis, gap))
+                        self._confirmed(db, genesis, head["head_hash"], gap, wire, staged=True)
                     else:
+                        if db.execute("DELETE FROM compact_gold_rosette_reserve WHERE genesis=? AND gap=?",
+                                      (genesis, gap)).rowcount:
+                            removed = True
                         db.execute("""INSERT INTO compact_gold_rosette_claims VALUES (?,?,?)
                                    ON CONFLICT(genesis,gap) DO UPDATE SET entry=excluded.entry""", (genesis, gap, wire))
+                if removed:
+                    db.execute("""DELETE FROM compact_gold_rosette_heads WHERE genesis=? AND NOT EXISTS (
+                                  SELECT 1 FROM compact_gold_rosette_reserve WHERE genesis=?
+                                  AND anchor=compact_gold_rosette_heads.anchor)""", (genesis, genesis))
         except sqlite3.Error as error:
             raise CoreObservationError("Gold rosette claim queue is unavailable") from error
         return {"schema": "PGN_LIGHT_ROSETTE_CLAIMS_V1", **head, "verified": len(rows),
@@ -85,12 +155,23 @@ class CompactGoldRosettes:
         genesis = self.gateway.genesis
         selected = []
         keys = set()
+        returning = set()
         body = 0
         # Admission is bounded by the remaining base block bytes, after audits.
         try:
+            self._recover(head, genesis)
+        except sqlite3.Error:
+            pass  # A busy reserve must not withhold normal claims or a Gold.
+        try:
             with closing(sqlite3.connect(self.database)) as db:
-                for gap, wire in db.execute("""SELECT gap,entry FROM compact_gold_rosette_claims
-                                             WHERE genesis=? ORDER BY gap""", (genesis,)):
+                # Stream both indexes from one snapshot. A combined ORDER BY
+                # would copy the entire proof queue into a temporary sort.
+                db.execute("BEGIN")
+                active = db.execute("""SELECT gap,entry,0 FROM compact_gold_rosette_claims
+                                       WHERE genesis=? ORDER BY gap""", (genesis,))
+                retries = db.execute("""SELECT gap,entry,1 FROM compact_gold_rosette_reserve
+                                        WHERE genesis=? AND anchor='' ORDER BY gap""", (genesis,))
+                for gap, wire, retry in chain(active, retries):
                     if type(wire) is not bytes or body + len(wire) + 80 > max_bytes:
                         continue
                     # A damaged row or a second claim for the same record must not stop the
@@ -102,6 +183,8 @@ class CompactGoldRosettes:
                     if key in keys:
                         continue
                     keys.add(key)
+                    if retry:
+                        returning.add(gap)
                     selected.append((gap, key, wire))
                     body += len(wire)
         except sqlite3.Error as error:
@@ -122,11 +205,21 @@ class CompactGoldRosettes:
                 return qualified(entries[:middle]) + qualified(entries[middle:])
 
         verified = qualified(selected)
-        confirmed = [(genesis, gap) for gap, _, _, seen in verified if seen]
-        if confirmed:
+        confirmed = [(gap, wire) for gap, _, wire, seen in verified if seen]
+        if confirmed or returning:
             try:
                 with closing(sqlite3.connect(self.database)) as db, db:
-                    db.executemany("DELETE FROM compact_gold_rosette_claims WHERE genesis=? AND gap=?", confirmed)
+                    for gap, wire in confirmed:
+                        self._confirmed(db, genesis, head, gap, wire)
+                    for gap, _, wire, seen in verified:
+                        if seen or gap not in returning:
+                            continue
+                        removed = db.execute("""DELETE FROM compact_gold_rosette_reserve
+                                               WHERE genesis=? AND gap=? AND entry=? AND anchor=''""",
+                                             (genesis, gap, wire))
+                        if removed.rowcount:
+                            db.execute("INSERT OR IGNORE INTO compact_gold_rosette_claims VALUES (?,?,?)",
+                                       (genesis, gap, wire))
             except sqlite3.Error as error:
                 raise CoreObservationError("Gold rosette claim queue is unavailable") from error
         claims = [(key, wire) for _, key, wire, seen in verified if not seen]

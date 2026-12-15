@@ -56,7 +56,8 @@ def error_detail(error):
 # once per new block, in case a reorganization drops the other confirmation.
 SUPERSEDED_ARCHIVE_DEPTH = 6
 _ARCHIVE_NAME = re.compile(r"[0-9a-f]{64}\.json\.(?:settled(?:-[0-9a-f]{16})?|(?:expired|superseded)-[0-9a-f]{64})")
-_ROSETTE_NAME = re.compile(r"[0-9a-f]{64}\.json\.rosettes(?:-[0-9a-f]{16})?")
+_ROSETTE_NAME = re.compile(r"[0-9a-f]{64}\.json\.rosettes(?:-[0-9a-f]{16}|-(?:expired|superseded)-[0-9a-f]{64})?")
+_LATE_ARCHIVES = (".expired-", ".superseded-")
 # Issuer-free chains audit a Gold in the open (relay_open_audits): if the block that settled its audit leaves the
 # chain, its miner opens the audit again, from this record and the full calculation of its ticket folder. Both are
 # kept until the settlement is this deep. Below relay_open_audits.SETTLE_DEPTH (16), so this path always clears
@@ -516,11 +517,32 @@ class CompactAuditHandoff:
         # suffix when another blind for the same request was set aside.
         if path.suffix.startswith(".settled"):
             return path.with_suffix(path.suffix.replace(".settled", ".rosettes"))
+        if path.suffix.startswith(_LATE_ARCHIVES):
+            return path.with_suffix(".rosettes-" + path.suffix[1:])
         return path.with_suffix(".rosettes")
 
     @staticmethod
     def _rosette_key(path, report):
         return report.request + path.suffix.removeprefix(".settled")
+
+    @staticmethod
+    def _late_ack(path, state):
+        # Two archives can share a request, but have different blinding factors.
+        return path.with_suffix(".rosettes-done-" + sha256(canonical_bytes(state)).hexdigest())
+
+    def _late_rosettes(self, path, state, report):
+        """A reissued or superseded report can settle on a returning branch."""
+        if self.rosette_builder is None or not path.suffix.startswith(_LATE_ARCHIVES):
+            return
+        with self._files:
+            if self._late_ack(path, state).exists() or path.is_symlink() or read_state(path) != state:
+                return
+            try:
+                atomic_bytes(self._rosette_path(path), b"", replace=False)
+            except FileExistsError:
+                # The restart scan owns existing jobs and their six-attempt counters.
+                return
+            self._rosettes_due.setdefault(self._rosette_key(path, report), [path, state, report, 0])
 
     @staticmethod
     def _retained_rosette_script(raw, report):
@@ -554,7 +576,11 @@ class CompactAuditHandoff:
         prepared = self._rosette_path(path)
         if prepared.is_symlink():
             raise ValueError("Unexpected rosette proof link")
-        if not prepared.is_file() or (path.suffix.startswith(".settled") and not prepared.stat().st_size):
+        ack = self._late_ack(path, state) if path.suffix.startswith(_LATE_ARCHIVES) else None
+        if ack is not None and ack.exists():
+            prepared.unlink(missing_ok=True)
+            return
+        if not prepared.is_file() or (path.suffix != ".json" and not prepared.stat().st_size):
             if path.suffix == ".json" and not detailed.is_file():
                 return
             # The exact generation may survive under network-report-<root>.json
@@ -585,6 +611,10 @@ class CompactAuditHandoff:
         # Only the legacy settlement path retires the sealed calculation.
         if raw:
             self.client.stage_rosette_claims(head, self._retained_rosette_script(raw, report))
+        if ack is not None:
+            # Keep the original archive for a later draw. A second cold pass
+            # must not rebuild this generation after delivery or an empty result.
+            atomic_bytes(ack, b"")
         prepared.unlink(missing_ok=True)
 
     def _pending_rosettes(self):
@@ -620,7 +650,9 @@ class CompactAuditHandoff:
         prepared = next(self._rosette_scan, None)
         if prepared is None:
             return
-        path = prepared.with_suffix(prepared.suffix.replace(".rosettes", ".settled"))
+        suffix = prepared.suffix.removeprefix(".rosettes")
+        late = "." + suffix.removeprefix("-")
+        path = prepared.with_suffix(late if late.startswith(_LATE_ARCHIVES) else ".settled" + suffix)
         try:
             if prepared.is_symlink() or not prepared.is_file():
                 self._save_rosette_turn(prepared)
@@ -1509,10 +1541,12 @@ class CompactAuditHandoff:
         # One record that cannot be set aside or opened never stops the others, nor the audits to answer.
         failures = (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError)
         for request in work.get("settled", ()):
-            if request in held and held[request] is not archive:
+            if request in held:
                 path, state, report = held[request]
                 try:
-                    if self._set_settled_aside(path, state, report):
+                    if held[request] is archive:
+                        self._late_rosettes(path, state, report)
+                    elif self._set_settled_aside(path, state, report):
                         self._mark_open(request, "settled")
                 except failures as error:
                     self._attention("Open Gold audit needs attention", error)
