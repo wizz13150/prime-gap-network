@@ -112,17 +112,23 @@ def deposit(chain, request, samples):
     return tree.root, b"".join(tree._tree[TREE_WIDTH:TREE_WIDTH + PARTITION_COUNT])
 
 
+def _public_nodes(data):
+    """Tree layout shared by the M7 baseline and the M8 experiment."""
+    _require(type(data) is bytes and len(data) == DEPOSIT_SIZE, "Incomplete or oversized deposit")
+    tree = [b""] * TREE_WIDTH
+    tree.extend(data[i:i + 32] for i in range(0, len(data), 32))
+    tree.extend([_digest(b"PGN/GOLD/AUDIT-PAD/1")] * (TREE_WIDTH - PARTITION_COUNT))
+    for i in range(TREE_WIDTH - 1, 0, -1):
+        tree[i] = _tree_parent(tree[2 * i], tree[2 * i + 1])
+    return tree
+
+
 class _PublicTree(CountCommitment):
     """Rebuild CountCommitment's tree from hashes only; inherit its exact open_sample."""
 
     def __init__(self, report, data):
-        _require(type(data) is bytes and len(data) == DEPOSIT_SIZE, "Incomplete or oversized deposit")
         self.chain, self.request = report.chain, report.request
-        self._tree = [b""] * TREE_WIDTH
-        self._tree.extend(data[i:i + 32] for i in range(0, len(data), 32))
-        self._tree.extend([_digest(b"PGN/GOLD/AUDIT-PAD/1")] * (TREE_WIDTH - PARTITION_COUNT))
-        for i in range(TREE_WIDTH - 1, 0, -1):
-            self._tree[i] = _tree_parent(self._tree[2 * i], self._tree[2 * i + 1])
+        self._tree = _public_nodes(data)
         _require(self.root == report.count_root, "Deposit differs from anchored report")
 
 
