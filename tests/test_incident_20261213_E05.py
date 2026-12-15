@@ -201,6 +201,74 @@ class DurableAnswers(Cut):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM open_audit_outbox").fetchone()[0],
                                  int(depth < SETTLE_DEPTH))
 
+    def test_branch_ack_between_depth_proof_and_retirement_survives(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from dataclasses import replace
+        from open_gold_audits import open_audit
+        from relay_open_audits import SETTLE_DEPTH
+
+        self.assertTrue(self.send())
+        service = self.b.open_audits
+        original = service.openings[self.key][0]
+        self.core.settled.add(self.key)
+        self.core.move(92)
+        service.step()
+        self.assertIn(self.key, service.gone)
+        accepted = []
+
+        def accept_new_branch():
+            # The report stays in block 76, but the draw at 77 and the
+            # branch where its settlement was observed are both replaced.
+            self.core.chain[77] = "a3" * 32
+            self.core.chain[92] = "b8" * 32
+            self.core.settled.clear()
+            self.core.move(93 + SETTLE_DEPTH)
+            fresh = open_audit(original.report, self.core.at(77), original.challenger,
+                               f.sign, f.FakeCountProof(), nonce="19" * 32)
+            fresh = replace(fresh, place=original.place)
+            self.assertEqual(fresh.subject, self.key)
+            self.assertNotEqual(fresh.beacon, original.beacon)
+            arrivals = OpeningKind(service)
+            wire = arrivals.encode(service.genesis, fresh)
+            self.assertIs(arrivals.verify(wire), True)
+            arrivals.deliver(wire)
+            self.respond(self.b, f.AUDITOR, {self.key})
+            accepted.append(service.answers[self.key][f.AUDITOR][1])
+
+        def try_arrival():
+            if service._lock.acquire(blocking=False):
+                try:
+                    accept_new_branch()
+                finally:
+                    service._lock.release()
+
+        gone = service._gone
+        proved = False
+
+        def after_proof(*args, **kwargs):
+            nonlocal proved
+            result = gone(*args, **kwargs)
+            if result and not proved:
+                proved = True
+                # A writer serialized with the proof can run just after
+                # retirement. Otherwise it wins the gap before deletion.
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pool.submit(try_arrival).result()
+            return result
+
+        self.core.move(92 + SETTLE_DEPTH)
+        with patch.object(service, "_gone", side_effect=after_proof):
+            service.step()
+        self.assertTrue(proved, "The original branch must reach the settlement depth")
+        if not accepted:
+            accept_new_branch()
+        expected, = accepted
+        live = AnswerKind(service).pieces()
+        restarted = self.reboot_alone()
+        self.core.move(94 + SETTLE_DEPTH)
+        restarted.step()
+        self.assertEqual((live, AnswerKind(restarted).pieces()), ([expected], [expected]))
+
     def test_retiring_old_branch_cannot_erase_a_new_acknowledgement(self):
         from concurrent.futures import ThreadPoolExecutor
         from relay_open_audits import SETTLE_DEPTH

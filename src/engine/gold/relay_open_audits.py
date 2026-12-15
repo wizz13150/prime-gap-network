@@ -319,8 +319,8 @@ class OpenAuditService:
         return None
 
     def _gone(self, request, height):
-        """A missing height never authorizes retirement. Bind the first
-        observation and the final one to the tip used for the audit draw."""
+        """Return a retirement proof, or False. Recheck it under the mutation
+        lock: another branch may obtain an acknowledgement after this read."""
         from horizon_core_rpc import CoreRpcUnavailable
         from http.client import HTTPException
         if type(height) is not int or height < 0:
@@ -351,6 +351,8 @@ class OpenAuditService:
         if height is None:
             return False
         with self._lock:
+            if self._draws[0] != height[1] or self._retirement_draw(request) is not observed:
+                return False
             first = self.gone.setdefault(request, height)
             while len(self.gone) > MAX_SETTLED:
                 del self.gone[next(iter(self.gone))]
@@ -373,14 +375,31 @@ class OpenAuditService:
                         self._ancestors[1][level] = ancestor
             if ancestor == block:
                 with self._lock:
-                    return (self.gone.get(request) == first and self._draws[0] == tip
-                            and self._retirement_draw(request) is observed)
+                    proof = (first, tip, observed)
+                    return proof if self._still_gone(request, proof) else False
         # A rollback or a different ancestor starts a fresh observation.
         with self._lock:
             if (self.gone.get(request) == first and self._draws[0] == tip
                     and self._retirement_draw(request) is observed):
                 self.gone[request] = height
         return False
+
+    def _still_gone(self, request, proof):
+        # Caller holds the lock. A new observation, even at the same
+        # height and hash after _back(), starts a different depth check.
+        first, tip, observed = proof
+        return (self.gone.get(request) is first and self._draws[0] == tip
+                and self._retirement_draw(request) is observed)
+
+    def _settle_if_gone(self, request, height):
+        proof = self._gone(request, height)
+        if not proof:
+            return False
+        with self._lock:
+            if not self._still_gone(request, proof):
+                return False
+            self._settle(request)
+            return True
 
     def _back(self, request):
         """Open again on this branch (a reorganisation): the next time it is gone counts from zero."""
@@ -570,8 +589,10 @@ class OpenAuditService:
             if draw is None or draw.get("request_id") != report.request:
                 continue
             if draw.get("audited"):
-                if self._gone(request, self._height()):
-                    self._forget_own(request)
+                retirement = self._gone(request, self._height())
+                with self._lock:
+                    if retirement and self._still_gone(request, retirement):
+                        self._forget_own(request)
                 continue
             self._back(request)
             if draw.get("autonomous") is True or "beacon" not in draw:
@@ -650,11 +671,9 @@ class OpenAuditService:
                     if verdict is not True:
                         # Only a positive settlement plus the normal depth
                         # proof permits deletion. STALE alone may mean capacity.
-                        if (verdict is STALE and subject not in self.openings
+                        if not (verdict is STALE and subject not in self.openings
                                 and subject in self._audited_draws
-                                and self._gone(subject, self._height())):
-                            self._settle(subject)
-                        else:
+                                and self._settle_if_gone(subject, self._height())):
                             remaining = True
                             if verdict is None and subject not in self._audited_draws:
                                 retry = True
@@ -1290,8 +1309,7 @@ class OpenAuditService:
             if draw is None:
                 continue
             if draw.get("audited") or draw.get("request_id") != opening.report.request:
-                if self._gone(request, height):
-                    self._settle(request)
+                self._settle_if_gone(request, height)
                 continue  # kept until then: a reorganisation may need it again
             self._back(request)
             if "beacon" in draw and draw["beacon"] != opening.beacon:
@@ -1319,8 +1337,7 @@ class OpenAuditService:
                 skip.add(request)
             elif draw.get("audited") or draw.get("request_id") != item["request"]:
                 skip.add(request)
-                if self._gone(request, height):
-                    self._settle(request)
+                self._settle_if_gone(request, height)
             else:
                 self._back(request)
                 anchor = self._anchor(request, item["receipt"])
@@ -1427,8 +1444,7 @@ class OpenAuditService:
                 draw = self.draw(report.range_number)
             except CoreRpcError:
                 continue
-            if draw is not None and draw.get("audited") and self._gone(request, self._height()):
-                self._settle(request)  # its rows go too: never reloaded at the next start
+            if draw is not None and draw.get("audited") and self._settle_if_gone(request, self._height()):
                 continue
             if (draw is not None and draw.get("request_id") == report.request and not draw.get("audited")
                     and "beacon" in draw and draw["beacon"] != self.opened_beacons[request]
