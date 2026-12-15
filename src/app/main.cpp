@@ -2507,9 +2507,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto switchRun=std::make_shared<QElapsedTimer>();
    // Astra M1 bis, 15 Dec 2026: a saved GPU resume never expires. After 120 s without a GPU it only says so; it is
    // consumed when mining starts, and cancelled by OFF.
-   if(!pendingUpdateResume->isEmpty())QTimer::singleShot(120000,&window,[pendingUpdateResume,status,&window,resumeAfterInterruption,device]{
-    const bool expired=device->deviceId.isEmpty()&&std::any_of(pendingUpdateResume->cbegin(),pendingUpdateResume->cend(),
-        [](const auto& value){return value.toObject().value("kind")=="gpu";});
+   if(!pendingUpdateResume->isEmpty())QTimer::singleShot(120000,&window,[pendingUpdateResume,status,&window,resumeAfterInterruption,device,isPaired=paired.has_value()]{
+    // No GPU after 120 s, or a paired miner whose saved GPU is not its attached one (it never resumes on another GPU):
+    // say so; nothing starts on another GPU (Astra M1 duodecies).
+    const bool expired=std::any_of(pendingUpdateResume->cbegin(),pendingUpdateResume->cend(),[device,isPaired](const auto& value){
+        const auto choice=value.toObject();
+        return choice.value("kind")=="gpu"&&(device->deviceId.isEmpty()||
+            (isPaired&&choice.value("device").toString().compare(device->deviceId,Qt::CaseInsensitive)!=0));});
     if(expired){
      const QString message=resumeAfterInterruption?
          QStringLiteral("The GPU could not resume after Horizon was interrupted. Start it from its card."):
