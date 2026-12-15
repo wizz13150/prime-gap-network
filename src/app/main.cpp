@@ -1014,10 +1014,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   };
   if(!useLocalCore||goldOnlyTestnet)networkWork->setRefreshInterval(20000);
   // Issued column: on a chain without an issuer, the bounding ledger record's header time from the local Core.
-  if(useLocalCore)networkWork->setBlockTimeReader([&inspectWallet](qint64 height,std::function<void(qint64)> done){
+  if(useLocalCore)networkWork->setBlockTimeReader([&inspectWallet](qint64 height,std::function<void(QString,qint64)> done){
    auto* runtime=pgn::ui::walletNetworkRuntime(inspectWallet);
-   if(!runtime||height<=0||height>1000000000){done(-1);return;}
-   runtime->readBlockAtHeight(int(height),[done](QJsonObject block,QString error){done(error.isEmpty()?block.value("time").toInteger(-1):-1);});
+   if(!runtime||height<=0||height>1000000000){done({},-1);return;}
+   runtime->readBlockAtHeight(int(height),[done,height](QJsonObject block,QString error){
+    if(!error.isEmpty()||block.value("height").toInteger(-1)!=height){done({},-1);return;}
+    done(block.value("hash").toString(),block.value("time").toInteger(-1));
+   });
   });
   if(goldOnlyTestnet)networkWork->onNetworkTicketCounts=[miningResults](qint64 total,qint64 confirmed){
    pgn::ui::presentMiningNetworkTicketCounts(miningResults,total,confirmed);

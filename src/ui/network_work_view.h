@@ -221,23 +221,66 @@ private:
     }
     using TicketNumberReader=std::function<void(const QString&,Result,std::function<void(QJsonObject)>)>;
     TicketNumberReader numberReader_;
-    // Header time (UTC seconds) of a ledger record of the verified chain, or -1.
-    using BlockTimeReader=std::function<void(qint64,std::function<void(qint64)>)>;
+    // The verified header, identified by hash as well as height. A replacement
+    // block can occupy a height while its predecessor's lookup is in flight.
+    using BlockTimeReader=std::function<void(qint64,std::function<void(QString,qint64)>)>;
     BlockTimeReader blockTimeReader_;
-    QHash<qint64,qint64> blockTimes_;
-    QSet<qint64> blockTimesPending_;
+    QHash<qint64,QPair<QString,qint64>> blockTimes_;
+    QHash<qint64,QString> blockTimesPending_;
+    QSet<QString> missingBlockTimes_;
+    quint64 blockReaderGeneration_{};
     bool blockTimeRenderQueued_{};
-    // Reads the header time of each ledger record that bounds a shown ticket's issue, once.
-    void requestBlockTime(qint64 height){
-        if(height<=0||!blockTimeReader_||blockTimes_.contains(height)||blockTimesPending_.contains(height))return;
-        if(blockTimesPending_.size()>=16)return;
-        blockTimesPending_.insert(height);const QPointer<NetworkWorkView> self(this);
-        blockTimeReader_(height,[self,height](qint64 time){
-            if(!self)return;self->blockTimesPending_.remove(height);if(time<=0)return;
-            self->blockTimes_.insert(height,time);
+    TicketIssuedPresentation issuedFor(const QJsonObject& lease,const QJsonObject& report,bool read){
+        const auto height=ticketIssuedBoundRecord(lease,report);
+        QString hash;
+        if(height>0){
+            if(report.value("commitment_height").toInteger()==height)hash=report.value("commitment_block").toString();
+            if(hash.isEmpty()&&report.value("height").toInteger()==height)hash=report.value("block").toString();
+        }
+        const auto zone=QTimeZone::systemTimeZone();
+        if(hash.size()!=64)return ticketIssuedPresentation(lease,report,zone);
+        const auto cached=blockTimes_.value(height);
+        if(cached.first==hash)return ticketIssuedPresentation(lease,report,zone,{{height,cached.second}});
+        if(read)requestBlockTime(height,hash);
+        const auto result=blockTimes_.value(height); // The reader can also complete synchronously.
+        if(result.first==hash)return ticketIssuedPresentation(lease,report,zone,{{height,result.second}});
+        return ticketIssuedPresentation(lease,report,zone);
+    }
+    void requestBlockTime(qint64 height,const QString& hash){
+        if(!blockTimeReader_||blockTimesPending_.value(height)==hash||missingBlockTimes_.contains(hash))return;
+        if(blockTimesPending_.size()>=16&&!blockTimesPending_.contains(height))return;
+        blockTimesPending_.insert(height,hash);
+        const QPointer<NetworkWorkView> self(this);
+        const auto generation=blockReaderGeneration_;
+        blockTimeReader_(height,[self,height,hash,generation](QString observed,qint64 time){
+            if(!self||generation!=self->blockReaderGeneration_||self->blockTimesPending_.value(height)!=hash)return;
+            self->blockTimesPending_.remove(height);
+            // A gateway can already know the replacement while the local Core is catching up.
+            // Try each missing block only once per page read, even if it supplies many rows.
+            if(time<=0||observed!=hash)self->missingBlockTimes_.insert(hash);
+            else self->blockTimes_.insert(height,qMakePair(hash,time));
             if(self->blockTimeRenderQueued_)return;self->blockTimeRenderQueued_=true;
-            QTimer::singleShot(0,self,[self]{if(!self)return;self->blockTimeRenderQueued_=false;self->render();});
+            QTimer::singleShot(0,self,[self]{
+                if(!self)return;
+                self->blockTimeRenderQueued_=false;
+                self->render();
+                self->refreshIssuedDetail();
+            });
         });
+    }
+    void refreshIssuedDetail(){
+        const auto leases=selected_.value("leases").toArray(),reports=selected_.value("reports").toArray();
+        if(leases.isEmpty()||reports.isEmpty()||selectedId_.isEmpty()||
+           details_->property("pgn_evidence_id").toString()!=selectedId_)return;
+        const auto lease=leases.first().toObject(),report=reports.first().toObject();
+        if(!workRowForLease(report,lease))return;
+        const auto issued=issuedFor(lease,report,false);
+        for(int i=0;i<details_->topLevelItemCount();++i){
+            auto* item=details_->topLevelItem(i);
+            if(item->data(0,Qt::UserRole).toString()!="ticket-issued")continue;
+            item->setText(0,issued.heading);item->setText(1,issued.text);item->setToolTip(1,issued.tooltip);
+            break;
+        }
     }
     WorkSearchIndicator* searchProgress_{};
     QJsonObject exactSnapshot_;
@@ -293,12 +336,18 @@ private:
             guard->render();
         });
     }
-    void clearInspection(){
-        ++selectionGeneration_;
-        selectedId_.clear();block_.clear();seekRequest_.clear();revealRequested_=false;selected_={};
+    bool retryDetail_{};
+    void clearEvidence(){
+        block_.clear();selected_={};
         details_->clear();details_->setProperty("pgn_evidence_id",QString{});
+        details_->setHeaderLabels({"Evidence","Value"});
         setProperty("pgn_selected_ticket_evidence",QJsonObject{});
         openBlock_->setEnabled(false);copy_->setEnabled(false);
+    }
+    void clearInspection(){
+        ++selectionGeneration_;
+        selectedId_.clear();seekRequest_.clear();revealRequested_=false;retryDetail_=false;
+        clearEvidence();
     }
     void dismissSelection(){
         selectionDismissed_=true;
@@ -411,8 +460,7 @@ private:
                !lease.value("miner_script").toString().contains(query,Qt::CaseInsensitive))continue;
             const int row=renderedRows++;if(row>=table_->rowCount())table_->insertRow(row);const auto label=lease.value("ticket_number").toString();
             QJsonObject reportRow;for(const auto& report:display.value("reports").toArray())if(workRowForLease(report.toObject(),lease)){reportRow=report.toObject();break;}
-            requestBlockTime(ticketIssuedBoundRecord(lease,reportRow));
-            const auto issuedCell=ticketIssuedPresentation(lease,reportRow,QTimeZone::systemTimeZone(),blockTimes_);
+            const auto issuedCell=issuedFor(lease,reportRow,true);
             const auto& issued=issuedCell.text;
             const auto deadlineText=ticketExpiryText(lease,QTimeZone::systemTimeZone(),audited);
             const QStringList cells{label.isEmpty()?QStringLiteral("Ticket"):"Ticket "+label,lease.value("start").toString()+" → "+lease.value("end").toString(),QString{},QString{},audited?"Audits passed":submitted?"Report submitted":"Assigned",issued,deadlineText};
@@ -514,6 +562,7 @@ private:
         }
         const bool changed=selectedId_!=id;
         const auto generation=++selectionGeneration_;
+        retryDetail_=false;
         seekRequest_.clear();
         // A row chosen in the table means the user stays on the page a point led to.
         if(returnOffset_>=0&&id!=returnId_){if(revealRequested_)returnId_=id;else returnOffset_=-1;}
@@ -560,8 +609,9 @@ private:
                         field("Start · scientific / binary",coordinates.start.decimal+" · "+coordinates.start.binary);
                         field("End · scientific / binary",coordinates.end.decimal+" · "+coordinates.end.binary);
                     }else field("Owned interval","Unavailable");
-                    {const auto issued=ticketIssuedPresentation(lease,reports.isEmpty()?QJsonObject{}:reports.first().toObject(),QTimeZone::systemTimeZone(),guard->blockTimes_);
-                     field(issued.heading,issued.text)->setToolTip(1,issued.tooltip);}
+                    {const auto issued=guard->issuedFor(lease,reports.isEmpty()?QJsonObject{}:reports.first().toObject(),false);
+                     auto* item=field(issued.heading,issued.text);
+                     item->setData(0,Qt::UserRole,"ticket-issued");item->setToolTip(1,issued.tooltip);}
                     field(computeLeaseDeadlineHeading(lease),ticketDeadlineDetailText(lease));
                     if(const auto reported=lease.value("reported_time").toInteger();reported>0)
                         field("Report received (local)",QDateTime::fromSecsSinceEpoch(reported,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm:ss"));
@@ -607,16 +657,23 @@ private:
         const auto complete=!summary&&exactLeases.size()==1&&exactLeases.first().toObject().value("request")==id?exactSnapshot_:pageDetail(id);
         if(!complete.isEmpty()){consume(complete,{});return;}
         if(pageConflict(id)){
-            detailCache_.remove(id);block_.clear();selected_={};
-            details_->clear();details_->setProperty("pgn_evidence_id",QString{});
-            setProperty("pgn_selected_ticket_evidence",QJsonObject{});
-            openBlock_->setEnabled(false);copy_->setEnabled(false);
+            detailCache_.remove(id);clearEvidence();
             presentStatus("Ticket evidence differs from this page · waiting for refresh",true);
             return;
         }
-        const auto cached=detailCache_.value(id);if(!cached.isEmpty()){consume(cached,{});if(cached.value("bestblockhash")==snapshot_.value("bestblockhash"))return;presentStatus("Showing verified evidence · checking for updates…");}
+        const auto tip=snapshot_.value("bestblockhash").toString();
+        const auto cached=detailCache_.value(id);
+        if(!tip.isEmpty()&&cached.value("bestblockhash")==tip){consume(cached,{});return;}
+        detailCache_.remove(id);
+        if(!selected_.isEmpty()&&(changed||selected_.value("bestblockhash")!=tip))clearEvidence();
         detailReader_(id,[guard,id,generation,consume](QJsonObject value,QString error){
             if(!guard||!guard->currentSelection(id,generation))return;
+            const auto tip=guard->snapshot_.value("bestblockhash").toString();
+            if(error.isEmpty()&&!tip.isEmpty()&&value.value("bestblockhash")!=tip){
+                guard->clearEvidence();
+                error="Ticket evidence is from a different block · waiting for refresh";
+            }
+            guard->retryDetail_=!error.isEmpty();
             if(error.isEmpty()){
                     const auto leases=value.value("leases").toArray();
                     if(leases.size()==1&&leases.first().toObject().value("request").toString()==id)
@@ -672,11 +729,13 @@ private:
             guard->onNetworkTicketCounts(state.value("active_lease_count").toInteger(-1),coverage.confirmedTickets);
         if(guard->onNetworkGoldState&&total>=0)guard->onNetworkGoldState(state);
         const bool exact=guard->numberReader_&&!exactWorkTicketNumber(guard->search_->text()).isEmpty();
+        const bool retryTimes=!guard->missingBlockTimes_.isEmpty();
+        guard->missingBlockTimes_.clear();
         if(exact&&(changed||retryExact))guard->searchChanged(true);
-        else if(changed)guard->render();
+        else if(changed||retryTimes)guard->render();
         if(turned&&!exact)guard->table_->verticalScrollBar()->setValue(0);
         if(guard->selectedId_.isEmpty()&&!guard->selectionDismissed_&&guard->table_->rowCount()){guard->table_->selectRow(0);}
-        else if(!exact&&changed&&!guard->selectedId_.isEmpty())guard->inspect(guard->selectedId_);
+        else if(!exact&&(changed||guard->retryDetail_)&&!guard->selectedId_.isEmpty())guard->inspect(guard->selectedId_);
         if(!exact&&guard->isVisible())guard->prefetchVisible();
     });}
 
@@ -714,7 +773,7 @@ public:
         if(mine_)resetScope();
     }
     void setTicketNumberReader(TicketNumberReader reader){numberReader_=std::move(reader);}
-    void setBlockTimeReader(BlockTimeReader reader){blockTimeReader_=std::move(reader);blockTimes_.clear();blockTimesPending_.clear();}
+    void setBlockTimeReader(BlockTimeReader reader){++blockReaderGeneration_;blockTimeReader_=std::move(reader);blockTimes_.clear();blockTimesPending_.clear();missingBlockTimes_.clear();}
     void setTicketCacheAnchorValidator(std::function<bool(const QJsonObject&)> validator){
         ticketCacheAnchorValidator_=std::move(validator);
     }

@@ -77,7 +77,7 @@ def aux_source():
         'leases': region(workview, 'const auto leases=value.value("leases").toArray();',
                          'const auto field=[guard]', 'auto consume=[guard,id,generation]'),
         'range': region(workview, 'const auto first=lease.value("start").toString(),last=',
-                        '{const auto issued=ticketIssuedPresentation(', 'const auto field=[guard]'),
+                        '{const auto issued=guard->issuedFor(', 'const auto field=[guard]'),
         'update': region(service, 'bool componentUpdateNeedsRecovery(', 'std::optional<QString> componentUpdatePreviousVersion('),
         'dialog': region(dialog, 'const auto genesis=context_.genesisHash.isEmpty()', 'previousVersion_=recoveryNeeded_', 'void ComponentVersionsDialog::updateRecovery()'),
         'notice': region('app/main.cpp', 'const auto print=pgn::update::componentUpdateRollbackFingerprint(', '\n });'),
