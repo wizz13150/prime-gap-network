@@ -4170,7 +4170,7 @@ show(location.hash.slice(1));
   }
   function note(p) {
     if (p?.channel !== "extremes" || (p.source !== "chain" && p.source !== "own")) return;
-    if ((p.status === "loading" || p.status === "unavailable") && data[p.source].status !== "ready" && data[p.source].status !== "too_few") {
+    if (p.status === "unavailable" || (p.status === "loading" && data[p.source].status !== "ready" && data[p.source].status !== "too_few")) {
       data[p.source] = {source: p.source, status: p.status, error: p.error};
       if (!pane.hidden) draw();
     }
@@ -4304,7 +4304,7 @@ show(location.hash.slice(1));
   }
   function note(p) {
     if (p?.channel !== "extremes" || (p.source !== "chain" && p.source !== "own")) return;
-    if ((p.status === "loading" || p.status === "unavailable") && data[p.source].status !== "ready" && data[p.source].status !== "too_few") {
+    if (p.status === "unavailable" || (p.status === "loading" && data[p.source].status !== "ready" && data[p.source].status !== "too_few")) {
       data[p.source] = {source: p.source, status: p.status, error: p.error};
       if (!pane.hidden) draw();
     }
@@ -4410,7 +4410,7 @@ show(location.hash.slice(1));
   }
   function note(p) {
     if (p?.channel !== "extremes" || (p.source !== "chain" && p.source !== "own")) return;
-    if ((p.status === "loading" || p.status === "unavailable") && data[p.source].status !== "ready" && data[p.source].status !== "too_few") {
+    if (p.status === "unavailable" || (p.status === "loading" && data[p.source].status !== "ready" && data[p.source].status !== "too_few")) {
       data[p.source] = {source: p.source, status: p.status, error: p.error};
       if (!pane.hidden) draw();
     }
@@ -4523,7 +4523,7 @@ show(location.hash.slice(1));
   }
   function note(p) {
     if (p?.channel !== "extremes" || (p.source !== "chain" && p.source !== "own")) return;
-    if ((p.status === "loading" || p.status === "unavailable") && data[p.source].status !== "ready" && data[p.source].status !== "too_few") {
+    if (p.status === "unavailable" || (p.status === "loading" && data[p.source].status !== "ready" && data[p.source].status !== "too_few")) {
       data[p.source] = {source: p.source, status: p.status, error: p.error};
       if (!pane.hidden) draw();
     }

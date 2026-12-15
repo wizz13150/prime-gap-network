@@ -55,6 +55,10 @@ class NumberLensViews(unittest.TestCase):
         cls.volumes = payload["volumes"]
         cls.markup = text
 
+    def test_live_views_refresh_errors_and_recovery(self):
+        subprocess.run([NODE, str(ROOT / "tests/number_lens_live_test.cjs"), str(PAGE)],
+                       check=True, timeout=30)
+
     def test_every_listed_view_is_still_a_route(self):
         listed = [line.strip() for line in VIEWS.read_text(encoding="utf-8").splitlines()
                   if line.strip() and not line.startswith("#")]
