@@ -1,5 +1,6 @@
 """Ownership-specific acknowledgements. No network or real profile."""
 import unittest
+from threading import Lock
 from types import SimpleNamespace
 from compact_audit_worker import CompactAuditHandoff, OpenAuditJob
 from light_work_client import WorkServiceUnavailable, WorkConnectionError
@@ -9,14 +10,13 @@ class AnswerAck(unittest.TestCase):
     def exercise(self, replies, queued=False):
         subject = "12" * 32
         job = OpenAuditJob(SimpleNamespace(subject=subject, audit=SimpleNamespace(report=SimpleNamespace(range_number=219))), {})
-        handoff = object.__new__(CompactAuditHandoff)
         heads = iter(("21" * 32, "22" * 32))
-        handoff.cycle = SimpleNamespace(note_completed_computation=lambda: None, _ready_head=lambda: next(heads))
+        events, calls, pending = [], [], []
+        cycle = SimpleNamespace(client=None, _report_state_lock=Lock(),
+                                note_completed_computation=lambda: None, _ready_head=lambda: next(heads))
+        handoff = CompactAuditHandoff(cycle, None, None, events.append)
         handoff.answer_open_audit = lambda *a: [
             dict(slot=k, counts=[1, 2, 3, 4], signature="unused") for k in (0, 1)]
-        handoff._detailed_status = False
-        events, calls, pending = [], [], []
-        handoff.status = events.append
 
         def exchange(head, action, body):
             self.assertEqual((action, body["request"]), ("answer", subject))
