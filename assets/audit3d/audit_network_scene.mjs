@@ -80,7 +80,7 @@ function names() {
   if (label.dataset.working !== working) label.dataset.working = working;
  }
 }
-function staging(requestFit=true){if(!scene||layoutApplying)return;layoutApplying=true;try{const camera=scene.getCamera();camera.updateWorldMatrix(true,false);homeCamera??=camera.getWorldPosition(camera.position.clone());homeRotation??=camera.getWorldQuaternion(camera.quaternion.clone());
+function staging(requestFit=true){if(!scene||layoutApplying||!actor.clientWidth||!actor.clientHeight)return;layoutApplying=true;try{const camera=scene.getCamera();camera.updateWorldMatrix(true,false);homeCamera??=camera.getWorldPosition(camera.position.clone());homeRotation??=camera.getWorldQuaternion(camera.quaternion.clone());
  const v=(x=0,y=0,z=0)=>camera.position.clone().set(x,y,z),right=v(1,0,0).applyQuaternion(homeRotation),up=v(0,1,0).applyQuaternion(homeRotation),forward=v(0,0,-1).applyQuaternion(homeRotation),depth=13;
  // Decode the rest shape once. A pane resize must not CPU-skin every vertex.
  for(const n of entities){if(restLayouts.has(n))continue;const root=scene.getObjectByName('Actor'+n[0].toUpperCase()+n.slice(1));let head,face;root.traverse(node=>{if(node.isBone&&node.name.endsWith('Head'))head=node;if(node.isBone&&node.name.endsWith('headfront'))face=node});if(!head||!face)throw Error('Facing calibration missing '+n);const front=face.getWorldPosition(v()).sub(head.getWorldPosition(v()));front.y=0;front.normalize();const localFront=front.clone().applyQuaternion(root.getWorldQuaternion(root.quaternion.clone()).invert()),toward=forward.clone().negate();toward.y=0;const yaw=Math.atan2(toward.x,toward.z)-Math.atan2(front.x,front.z),turn=root.quaternion.clone().setFromAxisAngle(v(0,1,0),yaw),world=root.getWorldQuaternion(root.quaternion.clone());root.quaternion.copy(root.parent.getWorldQuaternion(root.quaternion.clone()).invert().multiply(turn.multiply(world)));root.updateWorldMatrix(false,true);const bounds=meshBounds(root),foot=bounds.min.clone().add(bounds.max).multiplyScalar(.5);foot.y=bounds.min.y;nameAnchors.set(n,root.worldToLocal(foot));restLayouts.set(n,{width:bounds.max.x-bounds.min.x,front:localFront});window.__auditNetwork.layoutMeshScans=(window.__auditNetwork.layoutMeshScans??0)+1;}
@@ -120,14 +120,32 @@ function display(snapshot){
  revealTogether();
  requestFrame();
 }
+let initializing=false;
 async function initialize(){
+ if(ready||initializing)return;
+ initializing=true;
+ try{
  actor.pause();await actor.updateComplete;
+ // A hidden tab has no projection. Do not initialize the rig with
+ // coordinates obtained by dividing by a zero viewport.
+ if(!actor.clientHeight||!actor.clientWidth){
+  if(!initialize.waiting){
+   const observer=new ResizeObserver(()=>{
+    if(!actor.clientHeight||!actor.clientWidth)return;
+    observer.disconnect();initialize.waiting=false;
+    return initialize().catch(e=>native({event:'error',message:String(e)}));
+   });
+   initialize.waiting=true;observer.observe(actor);
+  }
+  return;
+ }
  for(let p=actor;p;p=Object.getPrototypeOf(p))for(const symbol of Object.getOwnPropertySymbols(p))if(symbol.description==='scene'&&actor[symbol]?.getObjectByName)scene=actor[symbol];
  if(!scene)throw Error('3D scene unavailable');scene.mixer.stopAllAction();actor.minimumRenderScale=1;normalizeActors();
  staging();await actor.updateComplete;actor.jumpCameraToGoal();
  const prototype=scene.getObjectByName('ReportFromMining');if(!prototype)throw Error('Report geometry unavailable');prototype.visible=false;prototype.scale.setScalar(1);
  for(const entity of entities)controllers.set(entity,window.pgnCreateAuditController(scene,entity,prototype));
  ready=true;scene.queueRender();names();new ResizeObserver(()=>requestLayout()).observe(actor);native({event:'ready'});if(latest)display(latest);
+ }finally{initializing=false;}
 }
 window.pgnAuditApply=value=>{latest=value;if(ready)display(value)};
 window.pgnAuditProject=value=>{projection=value;for(const c of controllers.values()){const job=c.inspect().job;if(job)c.setEndpoints(points(job))}revealTogether()};

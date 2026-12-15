@@ -27,29 +27,31 @@ const camera={mixer:{stopAllAction(){}},userData:{},queueRender(){},
 const actor={clientHeight:0,clientWidth:960,updateComplete:Promise.resolve(),
  pause(){},jumpCameraToGoal(){},[Symbol('scene')]:camera};
 const document={body:actor};
+let initializing=false;
 function staging(){
  const {clientHeight:height,clientWidth:width}=actor;
  plan=auditProjectionLayoutPlan({width,height,bodyHeight:height,widths:[1,1,1,1]},[1,0,0,0,0,1]);
 }
 const normalizeActors=()=>{},names=()=>{},native=msg=>events.push(msg.event),requestLayout=staging;
-class ResizeObserver {constructor(fn){this.fn=fn}observe(){resize=this.fn}}
+class ResizeObserver {constructor(fn){this.fn=fn}observe(){resize=this.fn}disconnect(){resize=null}}
 window.pgnCreateAuditController=()=>{captureTorso();return torsoProfile};
-async function trial(height){
+async function trial(height,width=960){
+ actor.clientWidth=width;
  ready=false;plan=null;resize=null;controllers.clear();events.length=0;actor.clientHeight=height;
  let error='';
  try{await initialize()}catch(e){
    if(!(e instanceof TypeError && String(e).includes('min')))throw e;
    error=e.message;
  }
- const views=[];
+ const views=[],initial=ready;
  for(const h of [60,260]){
-   actor.clientHeight=h;
-   if(resize)resize();
+   actor.clientWidth=960;actor.clientHeight=h;
+   if(resize)await resize();
    views.push({input:h,layout:plan?.height,ready,finite:Number.isFinite(plan?.vertical)});
  }
- return {error,views,events:[...events],controllers:controllers.size};
+ return {initial,error,views,events:[...events],controllers:controllers.size};
 }
-(async()=>{const good=await trial(60),hidden=await trial(0);console.log(JSON.stringify({good,hidden}))})()
+(async()=>{const good=await trial(60),hidden=await trial(0);console.log(JSON.stringify({good,hidden,narrow:await trial(60,0)}))})()
   .catch(e=>{console.error(e);process.exitCode=1;});
 """)
 
@@ -61,9 +63,10 @@ class F26(unittest.TestCase):
         self.assertEqual(cases['good']['controllers'], 1)
         self.assertEqual(cases['good']['views'][-1]['layout'], 260)
         self.hidden = cases['hidden']
+        self.assertEqual(self.hidden, cases['narrow'])
+        self.assertFalse(self.hidden['initial'])
 
-    @unittest.expectedFailure
-    def test_defaut_ouvert_f26_zero_height_then_60_and_260(self):
+    def test_f26_zero_height_then_60_and_260(self):
         self.assertEqual(self.hidden['error'], '', self.hidden)
         self.assertEqual(self.hidden['events'], ['ready'])
         for frame in self.hidden['views']:
