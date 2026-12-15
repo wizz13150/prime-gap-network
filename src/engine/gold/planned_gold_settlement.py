@@ -560,6 +560,7 @@ class PlannedGoldSettlement:
             raise InvalidScope("Compact report signature differs from its assigned owner and parent")
         # A report can arrive before this node's next draw or reservation announcement.
         service = getattr(g, "self_reservations", None)
+        prior = None
         if service is not None and rules_for(g.genesis).report_audits_from:
             with closing(sqlite3.connect(self.database)) as db:
                 prior = db.execute("""SELECT proof FROM compact_gold_assignments
@@ -574,6 +575,24 @@ class PlannedGoldSettlement:
                         claim.range_number not in service.admission_ranges(window, claim.range_number)):
                     raise InvalidScope("This reservation expired or its range was included")
         confirmed = self.batches.has_canonical(claim.request, observation)
+        retry = None
+        if prior == (claim.assigned_ticket,) and not autonomous:
+            # A peer's placement proves this exact report, not a Gold for its
+            # owner. Conversely even a local batch may have been won by another
+            # member. The original signed hour and Core's open physical range
+            # determine whether a first claim is still possible at this tip.
+            placed = self.batches.report_place(claim.request, actor, height - 1, claim)
+            if placed is not None:
+                confirmed = True
+                lease = SelfReservation.from_lease(g.genesis, claim.request, claim.range_number,
+                                                   actor, claim.assigned_ticket)
+                if lease.deadline > int(g.ticket_assignments.clock()):
+                    window = service.window(display_only=True)
+                    if window is None or window[0] != parent:
+                        raise HeadChanged("The Gold claim window moved after report inclusion")
+                    if (window[1] == payload["anchor"] and
+                            claim.range_number in service.open_ranges(window, claim.range_number)):
+                        retry = lease
         g._ready_head(parent, "compact report staging")
         if g.ticket_assignments is not None:
             with closing(sqlite3.connect(self.database)) as db:
@@ -595,6 +614,8 @@ class PlannedGoldSettlement:
                                               key).fetchone()
                 if stored is not None and (prior_assignment[0] if prior_assignment else None) != claim.assigned_ticket:
                     raise InvalidScope("This report belongs to an earlier ticket assignment")
+                if retry is not None and stored is None:
+                    raise InvalidScope("The placed report changed before its Gold retry")
                 if stored is None:
                     if rules_for(g.genesis).report_audits_from:
                         try:
@@ -612,6 +633,17 @@ class PlannedGoldSettlement:
                         db.execute("INSERT INTO compact_gold_assignments VALUES (?,?,?)", (*key,claim.assigned_ticket))
                     self.recent_reports.record(db, claim.request, int(work["end"]) - int(work["start"]), actor,
                                                report_root=claim.identity[::-1].hex(), early=early)
+                elif retry is not None:
+                    # Do not place an ordinary member in every later batch.
+                    # Only an explicit winner preparation consumes this signature.
+                    now = int(g.ticket_assignments.clock())
+                    db.execute("DELETE FROM compact_gold_member_retries WHERE genesis=? AND deadline<=?",
+                               (g.genesis, now))
+                    if retry.deadline <= now:
+                        retry = None
+                    else:
+                        db.execute("""INSERT OR REPLACE INTO compact_gold_member_retries
+                            VALUES (?,?,?,?,?,?)""", (*key, claim.assigned_ticket, parent, signature, retry.deadline))
                 elif not confirmed:
                     db.execute("""UPDATE compact_gold_reports SET parent=?,signature=?
                                   WHERE genesis=? AND request_id=? AND parent<>?""",
@@ -634,6 +666,8 @@ class PlannedGoldSettlement:
             raise CoreObservationError("Compact report staging unavailable") from error
         result = {**observation, "report_staged": True, "count_root": claim.count_root,
                   "scientific_root": claim.scientific_root, "report_included": confirmed}
+        if retry is not None:
+            result["initial_gold_retry"] = True
         if autonomous:
             result["deposit_report"] = identity
         if opening is not None:

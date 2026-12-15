@@ -1504,7 +1504,11 @@ class LightTicketCycle:
             return ({**staged, "gold_proof_needs_attention": True, "gold_proof_error": certification_failed}
                     if certification_failed is not None else staged)
 
-        if evidence is None or staged.get("report_included") is True:
+        # A peer may have placed the report as a member without claiming
+        # its Gold. Ask Core for the exact gap on this parent, just as on
+        # the initial attempt. A claimed_gold_block still ends the attempt.
+        if evidence is None or (staged.get("report_included") is True and
+                                staged.get("initial_gold_retry") is not True):
             return staged_result()
         if audit_handoff is not None:
             audit_handoff.prepare_batch(parent,owned.request)

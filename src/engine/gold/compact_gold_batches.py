@@ -78,6 +78,18 @@ class CompactGoldBatches:
                 ON compact_gold_batches(genesis,height) WHERE height IS NOT NULL""")
             db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_ready_reports
                 ON compact_gold_reports(genesis,parent,range_hex)""")
+            # A placed report stays on its original parent until it actually
+            # competes for a first Gold. One renewal per signed generation.
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_member_retries (
+                genesis TEXT NOT NULL, request_id TEXT NOT NULL, proof TEXT NOT NULL,
+                parent TEXT NOT NULL, signature TEXT NOT NULL, deadline INTEGER NOT NULL,
+                PRIMARY KEY(genesis,request_id)) WITHOUT ROWID""")
+            db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_retry_hour
+                ON compact_gold_member_retries(genesis,deadline)""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS compact_gold_retry_retired
+                AFTER DELETE ON compact_gold_assignments BEGIN
+                    DELETE FROM compact_gold_member_retries WHERE genesis=OLD.genesis AND request_id=OLD.request_id;
+                END""")
             # A quoted winner remains bound to its exact signed claim even
             # when expiry removes a *different* report from the active pool.
             # No entry here can put a report back into the draw or a new lot.
@@ -574,6 +586,18 @@ class CompactGoldBatches:
         fields = self.REPORT_FIELDS
         selected = db.execute(f"""SELECT {fields} FROM compact_gold_reports
                                  WHERE genesis=? AND parent=? AND request_id=?""", key).fetchone()
+        if selected is None and rules_for(genesis).report_audits_from:
+            retry = db.execute("""SELECT signature,deadline FROM compact_gold_member_retries
+                JOIN compact_gold_assignments USING(genesis,request_id,proof)
+                WHERE genesis=? AND parent=? AND request_id=?""", key).fetchone()
+            if retry and retry[1] > int(self.gateway.ticket_assignments.clock()):
+                # The ordinary placement (including its original path) is
+                # retained. Only the winning claim needs a new parent signature.
+                selected = db.execute(f"""UPDATE compact_gold_reports SET parent=?,signature=?
+                    WHERE genesis=? AND request_id=? RETURNING {fields}""",
+                    (parent, retry[0], genesis, winner)).fetchone()
+                db.execute("DELETE FROM compact_gold_member_retries WHERE genesis=? AND request_id=?",
+                           (genesis, winner))
         if selected is None:
             raise InvalidScope("Stage the signed winning report on the exact Gold parent")
         # Contenders covered by the shared snapshot reuse it. A winner that
