@@ -77,6 +77,11 @@ class Gateway:
             assert args == [self.tip, None, False, True]
             return dict(head_hash=self.tip, anchor=ANCHOR, ticket_rule="self_reservation",
                         self_draw_from=self.mode, self_reservation_window=list(map(str, self.window)))
+        if method == "getpgnworkview":
+            assert args == ["tickets", 0, 100]
+            return dict(schema="PGN_WORK_VIEW_V1", kind="tickets", offset=0, limit=100,
+                        state=dict(genesis=CHAIN, bestblockhash=self.tip, lease_offset=0,
+                                   active_lease_count=0, leases=[]))
         if method == "getpgnauditstate":
             assert args[4] == self.tip and 1 <= args[1] == len(args[3]) <= 100
             return [dict(request_id=k, audited=self.audits[k]) for k in args[3] if k in self.audits]

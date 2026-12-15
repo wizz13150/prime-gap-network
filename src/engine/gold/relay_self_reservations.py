@@ -89,6 +89,8 @@ class SelfReservationService:
     def __init__(self, gateway):
         self.gateway = gateway
         self._ledger_tip = None
+        self._ledger_lock = threading.Lock()
+        self._settled = (None, frozenset())
         self._window = (None, None, ())  # head, plan anchor, ranges
         self._admitted = (None, {})      # head, {range outside the list: Core admits a claim on it}
         self._lock = threading.Lock()
@@ -120,6 +122,72 @@ class SelfReservationService:
                     raise CoreObservationError("Self reservation history unavailable") from error
         return current
 
+    def _qualified(self, tip):
+        """Physical ranges settled at one exact tip. A request can have several owners.
+        Core 1.0.23 exposes the qualified ledger in the gold-only tickets view, including
+        non-Gold reports. Only cache a complete read. Never use relay hints as evidence.
+        """
+        with self._ledger_lock:
+            if self._settled[0] == tip:
+                return self._settled[1]
+            covered = set()
+            offset, total = 0, None
+            size = 100  # getpgnworkview RPC page limit
+            while total is None or offset < total:
+                view = self.gateway._call("getpgnworkview", ["tickets", offset, size])
+                state = view.get("state") if isinstance(view, dict) else None
+                if (not isinstance(state, dict) or view.get("schema") != "PGN_WORK_VIEW_V1"
+                        or view.get("kind") != "tickets" or view.get("offset") != offset
+                        or view.get("limit") != size or state.get("genesis") != self.gateway.genesis
+                        or state.get("lease_offset") != offset):
+                    raise CoreObservationError("Invalid settled ticket page")
+                if state.get("bestblockhash") != tip:
+                    raise HeadChanged("Core moved while reading settled tickets")
+                count, rows = state.get("active_lease_count"), state.get("leases")
+                if (type(count) is not int or count < 0 or total is not None and count != total
+                        or type(rows) is not list or len(rows) != min(size, count - offset)):
+                    raise CoreObservationError("Incomplete settled ticket page")
+                for row in rows:
+                    number = row.get("ticket_number") if isinstance(row, dict) else None
+                    if (not _range_text(number) or not number.isascii() or number.startswith("0")
+                            or row.get("state") != "audits_passed"):
+                        raise CoreObservationError("Invalid settled ticket range")
+                    covered.add(int(number) - 1)  # tickets are 1-based, reservations are 0-based
+                offset += len(rows)  # a duplicate range is still a row on the next page boundary
+                total = count
+            self._settled = tip, frozenset(covered)
+            return self._settled[1]
+
+    def _admit(self, tip, page):
+        state = self.gateway._call("getpgngoldticketplan", [tip, None, False, False, None, page])
+        admitted = state.get("self_admitted") if type(state) is dict else None
+        if (type(state) is not dict or state.get("head_hash") != tip or type(admitted) is not list
+                or any(type(value) is not str for value in admitted) or not set(admitted) <= set(page)):
+            raise CoreObservationError("The self-reservation window is unavailable")
+        return set(admitted)
+
+    def _legacy_window(self, tip, ranges, rules):
+        """The old frontier already omits Golds. Replace qualified entries only
+        when the window was full. Ask Core itself about any additional candidates.
+        """
+        settled = self._qualified(tip)
+        free = [n for n in ranges if n not in settled]
+        if len(ranges) == rules.self_window and len(free) < len(ranges):
+            # The normal frontier ends above the highest Gold. Even when all
+            # 400 entries were searched, do not stop at an empty first page.
+            start = ranges[-1] + 1
+            stop = min(start + rules.self_reach, 1 << 64)
+            for first in range(start, stop, MAX_ADMITTED_QUERY):
+                page = [str(n) for n in range(first, min(first + MAX_ADMITTED_QUERY, stop))
+                        if n not in settled]
+                if not page:
+                    continue
+                admitted = self._admit(tip, page)
+                free.extend(int(n) for n in page if n in admitted)
+                if len(free) >= rules.self_window or not admitted:
+                    break
+        return tuple(free[:rules.self_window])
+
     def _read_window(self, head):
         state = self.gateway._call("getpgngoldticketplan", [head["head_hash"], None, False, True])
         ranges = state.get("self_reservation_window") if type(state) is dict else None
@@ -127,8 +195,15 @@ class SelfReservationService:
                 or state.get("ticket_rule") != "self_reservation" or type(ranges) is not list
                 or any(type(value) is not str or not value.isdigit() or len(value) > 20 for value in ranges)):
             raise CoreObservationError("The self-reservation window is unavailable")
-        current = head["head_hash"], state["anchor"], tuple(int(value) for value in ranges)
-        return current, current[0] if state.get("self_draw_from") == "lowest_unsearched" else None
+        tip = head["head_hash"]
+        numbers = tuple(map(int, ranges))
+        certified = state.get("self_draw_from") == "lowest_unsearched"
+        rules = rules_for(self.gateway.genesis)
+        if rules.report_audits_from and not certified:
+            numbers = self._legacy_window(tip, numbers, rules)
+        # Only the native ledger window authorizes M11 archival. Filtering
+        # an old drawing list never grants permission to discard a report.
+        return (tip, state["anchor"], numbers), tip if certified else None
 
     def open_ranges(self, observed, *candidates):
         """The ranges a Gold claim is still valid on at this head: the drawing list, and on a chain whose
@@ -162,12 +237,11 @@ class SelfReservationService:
         missing += sorted(kept - known.keys())[:room]
         for first in range(0, len(missing), MAX_ADMITTED_QUERY):
             page = [str(number) for number in missing[first:first + MAX_ADMITTED_QUERY]]
-            state = self.gateway._call("getpgngoldticketplan", [head, None, False, False, None, page])
-            admitted = state.get("self_admitted") if type(state) is dict else None
-            if (type(state) is not dict or state.get("head_hash") != head or type(admitted) is not list
-                    or any(type(value) is not str for value in admitted) or not set(admitted) <= set(page)):
-                raise CoreObservationError("The self-reservation window is unavailable")
-            known.update({int(number): number in admitted for number in page})
+            admitted = self._admit(head, page)
+            # Even Core 1.0.24 tests only Gold closure and reach in self_admitted.
+            # Do not let an old lease, a door or the relay undo the drawing filter.
+            settled = self._qualified(head) if admitted and rules_for(self.gateway.genesis).report_audits_from else ()
+            known.update({int(number): number in admitted and int(number) not in settled for number in page})
         if missing:
             with self._lock:
                 if self._admitted[0] == head:
@@ -224,6 +298,8 @@ class SelfReservationService:
         open_ranges = self.open_ranges((head, anchor, ranges), *(() if own is None else (own,)))
         held = store.held(owner, now, open_ranges=open_ranges)
         if held is not None:
+            if store.rules.report_audits_from:
+                self._check_tip(head)
             # The hour of a live ticket cannot be moved: the owner goes on with the piece it signed.
             return {**offer, "range": str(held.range), "request": held.request, "held": held.wire()}
         if (store.strangers(now, open_ranges=open_ranges) >= door.strangers
@@ -233,6 +309,8 @@ class SelfReservationService:
                             offer_request=lambda n: lane_request(self.gateway.genesis, anchor, n))
         if number is None:
             raise CoreObservationError("issuer_work_window_unavailable")
+        if store.rules.report_audits_from:
+            self._check_tip(head)
         return {**offer, "range": str(number), "request": lane_request(self.gateway.genesis, anchor, number)}
 
     def deposit(self, payload):
@@ -264,6 +342,8 @@ class SelfReservationService:
             # Core is asked about proven work only when the quota would refuse the owner.
             verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers, proven=True)
         if verdict is True:
+            if store.rules.report_audits_from:
+                self._check_tip(head)
             return {**result, "kept": True, "ticket_hour_left": max(0, piece.deadline - now)}
         return {**result, "kept": False, "refusal": verdict}
 
@@ -277,15 +357,26 @@ class SelfReservationService:
         assignments, store = self.gateway.ticket_assignments, self.store
         signer = assignments.self_signer(genesis)
         own = None if store is None or signer is None else store.own_range(signer.script, now)
-        return assignments.accept_self(
+        piece = assignments.accept_self(
             genesis, list(ranges), lambda number: lane_request(genesis, anchor, number), now,
             open_ranges=self.open_ranges(observed, *(() if own is None else (own,))))
+        if rules_for(genesis).report_audits_from:
+            self._check_tip(observed[0])
+        return piece
+
+    def _check_tip(self, tip):
+        current = self.gateway._head()
+        if not current["ready"] or current["head_hash"] != tip:
+            raise HeadChanged("The self-reservation window moved before delivery")
 
     def ticket(self, now=None):
         """This node's reservation resolved by Core as a Work range (pgnpreviewticketlane), at the head the
         window was read on: what the miner computes, and the lease its Gold claim carries."""
         piece = self.reserve(now)
-        head, anchor, _ = self.window()
+        observed = self.window()
+        if observed is None or piece.range not in self.open_ranges(observed, piece.range):
+            raise HeadChanged("Self reservation closed before lane resolution")
+        head, anchor, _ = observed
         lease = piece.lease_wire()
         lane = self.gateway._call("pgnpreviewticketlane", dict(
             anchor=anchor, plan_witness="", actor=piece.owner, round=0, expected_head=head,
