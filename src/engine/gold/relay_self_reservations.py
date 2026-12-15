@@ -88,7 +88,7 @@ class LightDoor:
 class SelfReservationService:
     def __init__(self, gateway):
         self.gateway = gateway
-        self._ledger_tip = None
+        self._expiry_ranges = ()  # cached with _window, never used to expand a draw
         self._ledger_lock = threading.Lock()
         self._settled = (None, frozenset())
         self._window = (None, None, ())  # head, plan anchor, ranges
@@ -106,14 +106,14 @@ class SelfReservationService:
         if not head["ready"]:
             return None
         with self._lock:
-            current, ledger_tip = self._window, self._ledger_tip
+            current, expiry_ranges = self._window, self._expiry_ranges
         if current[0] != head["head_hash"]:
-            current, ledger_tip = self._read_window(head)
+            current, expiry_ranges = self._read_window(head)
             with self._lock:
-                self._window, self._ledger_tip = current, ledger_tip
+                self._window, self._expiry_ranges = current, expiry_ranges
         # The chain view is cacheable by tip. Signed hours can expire at this very same tip.
-        if not display_only and ledger_tip == current[0]:
-            self._reconcile(head, current[1], current[2])
+        if not display_only and expiry_ranges:
+            self._reconcile(head, current[1], expiry_ranges)
         return current
 
     def _reconcile(self, head, anchor, ranges):
@@ -217,12 +217,19 @@ class SelfReservationService:
         tip = head["head_hash"]
         numbers = tuple(map(int, ranges))
         certified = state.get("self_draw_from") == "lowest_unsearched"
+        expiry_ranges = numbers if certified else ()
         rules = rules_for(self.gateway.genesis)
         if rules.report_audits_from and not certified:
             numbers = self._legacy_window(tip, numbers, rules)
-        # Only the native ledger window authorizes M11 archival. Filtering
-        # an old drawing list never grants permission to discard a report.
-        return (tip, state["anchor"], numbers), tip if certified else None
+            # The legacy list alone cannot attest absence. On a matching frontier
+            # plan, intersect M14's ledger-filtered ranges with Core's explicit
+            # claim admission at the same tip. M11 still checks both audit keys,
+            # the signed hour and all placement evidence before archiving.
+            if (numbers and rules.self_reach and state.get("self_window") == rules.self_window
+                    and state.get("self_reach") == rules.self_reach):
+                admitted = self._admit(tip, [str(n) for n in numbers])
+                expiry_ranges = tuple(n for n in numbers if str(n) in admitted)
+        return (tip, state["anchor"], numbers), expiry_ranges
 
     def open_ranges(self, observed, *candidates):
         """The ranges a Gold claim is still valid on at this head: the drawing list, and on a chain whose

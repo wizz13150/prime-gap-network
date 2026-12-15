@@ -54,3 +54,52 @@ class OutsideDraw(Memory):
         with self.assertRaises(ValueError):
             kind.deliver(wire)
         self.assertFalse(self.store.live())
+
+
+class LegacyWindow(Memory):
+    def test_only_admitted_unsettled_range_released_at_e_on_cached_tip(self):
+        self.new(None)
+        free, denied, pending, settled = [self.stage(exp.reservation(n)) for n in self.g.window[:4]]
+        self.settled.append(settled.range)
+        self.g.audits[pending.request] = False
+        rpc = self.g._call
+
+        def partial(method, args):
+            result = rpc(method, args)
+            if method == "getpgngoldticketplan" and len(args) == 6:
+                # The older drawing list alone cannot justify archiving.
+                result["self_admitted"] = [s for s in result["self_admitted"] if s != str(denied.range)]
+            return result
+
+        self.g._call = partial
+        self.now = free.deadline - 1
+        observed = self.service.window()
+        self.assertIn(denied.range, observed[2])
+        self.assertNotIn(settled.range, observed[2])
+        self.assertFalse(self.archive())
+        self.now = free.deadline
+        self.assertEqual(self.service.window(display_only=True), observed)
+        self.assertFalse(self.archive())
+        self.assertEqual(self.service.window(), observed)
+        self.assertEqual([row[0] for row in self.archive()], [free.lease_wire()])
+        self.assertEqual(self.store.spent(None), {denied.range, pending.range, settled.range})
+
+    def test_moving_admission_does_not_authorize_or_cache_release(self):
+        self.new("frontier")
+        old = self.stage(exp.reservation(self.g.window[0]))
+        self.now = old.deadline
+        rpc = self.g._call
+
+        def moved(method, args):
+            result = rpc(method, args)
+            if method == "getpgngoldticketplan" and len(args) == 6:
+                result["head_hash"] = exp.FORK
+            return result
+
+        self.g._call = moved
+        with self.assertRaises(exp.CoreObservationError):
+            self.service.window()
+        self.assertFalse(self.archive())
+        self.g._call = rpc
+        self.service.window()
+        self.assertEqual([row[0] for row in self.archive()], [old.lease_wire()])
