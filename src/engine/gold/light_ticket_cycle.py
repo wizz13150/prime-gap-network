@@ -1546,6 +1546,23 @@ class LightTicketCycle:
             raise WorkHeadChanged("The worker needs to re-sign against the new Gold parent")
         return accepted
 
+    def _expired_winner(self, intent):
+        """Use the signed generation in the original claim, never a later lease or the file date."""
+        if not (intent.get("claim") and rules_for(self.client.genesis).report_audits_from
+                and self.verify is not None):
+            return False
+        from autonomous_deposit import read_claim
+        try:
+            report, signature, _, _ = read_claim(self.client.genesis, canonical_hex(intent["claim"]))
+            lease = SelfReservation.from_lease(report.chain, report.request, report.range_number,
+                                               report.owner, report.assigned_ticket)
+            return (report.request == intent["request_id"] and report.owner == self.script
+                    and lease.deadline <= time()
+                    and self.verify(self.script, lease.challenge(), lease.signature)
+                    and self.verify(self.script, report.challenge(intent["parent"]), signature))
+        except (ValueError, KeyError, TypeError):
+            return False
+
     def _recover_genesis_publication(self, pending, *, audit_handoff=None):
         maximum = MAX_PROOF_HEX + MAX_GOLD_CLAIM_HEX + 2 * MAX_GOLD_SCRIPT_BYTES + MAX_REPORT_BYTES + 4096
         with pending.open("rb") as stream:
@@ -1578,6 +1595,16 @@ class LightTicketCycle:
             receipt = self.client.submit_planned_gold(intent["parent"], intent["request_id"], intent["commitment"],
                                                       intent["proof"], intent["height"], **options)
         except WorkConnectionError as error:
+            # First retry the exact submission: even after E a lost reply can
+            # still yield the original receipt. Only an explicit refusal of
+            # this expired generation releases the single publication slot.
+            observed = error.observation or {}
+            if (observed.get("route") == "/v1/planned-gold-submit"
+                    and observed.get("http_status") == 400 and self._expired_winner(intent)):
+                archive = pending.parent / "gold-declined" / (sha256(raw).hexdigest() + ".json")
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                pending.replace(archive)
+                return None
             # A block whose parent is gone can enter no chain, and its issuer forgets an expired ticket. Kept
             # for ever, it would stop every later report. A silent issuer keeps its hour to return the receipt.
             if not isinstance(error, WorkHeadChanged) and (
