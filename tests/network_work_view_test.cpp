@@ -144,7 +144,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  QJsonObject lease=leases.first().toObject();
  const auto a=lease.value("request").toString(),b=QString(64,'7');
  QJsonObject thin=page;thin.insert("leases",QJsonArray{lease});thin.insert("reports",QJsonArray{});thin.insert("audits",QJsonArray{});
- thin.insert("height",170);thin.insert("bestblockhash",QString(64,'8'));thin.insert("active_lease_count",1);
+ thin.insert("height",171);thin.insert("bestblockhash",QString(64,'9'));thin.insert("active_lease_count",1);
  QList<NetworkWorkView::Result> aCalls;
  NetworkWorkView raced([&](int,NetworkWorkView::Result done){done(thin,{});},
      [&](const QString& id,NetworkWorkView::Result done){if(id==a)aCalls.append(std::move(done));},
@@ -157,13 +157,18 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  need(aCalls.size()==2,"same ticket was selected again after another ticket");
  auto* racedTable=raced.findChild<QTableWidget*>("pgn-network-ticket-table");
  need(racedTable->currentRow()==0&&racedTable->item(0,0)->isSelected(),"current point is visible on the narrower table");
- auto fresh=thin;fresh.insert("height",171);fresh.insert("bestblockhash",QString(64,'9'));
+ // Both requests share the page tip. The selection generation alone must
+ // reject the delayed answer. A different tip is covered separately in D42.
+ auto fresh=thin;
  fresh.insert("reports",QJsonArray{QJsonObject{{"request_id",a},{"block",QString(64,'c')},{"height",171}}});
  aCalls[1](fresh,{});
  auto fromOlderClick=thin;
  fromOlderClick.insert("reports",QJsonArray{QJsonObject{{"request_id",a},{"block",QString(64,'d')},{"height",170}}});
  aCalls[0](fromOlderClick,{});
- const bool keptNewest=raced.property("pgn_selected_ticket_evidence").toJsonObject().value("height")==171;
+ const auto evidence=raced.property("pgn_selected_ticket_evidence").toJsonObject();
+ const auto keptReports=evidence.value("reports").toArray();
+ const bool keptNewest=evidence.value("height")==171&&keptReports.size()==1
+     &&keptReports.first().toObject().value("block").toString()==QString(64,'c');
  QPushButton* open=nullptr;QPushButton* reread=nullptr;
  for(auto* button:raced.findChildren<QPushButton*>()){
      if(button->text()=="Open block")open=button;
