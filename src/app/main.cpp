@@ -2667,16 +2667,20 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
         // The switch ends only once the miner has run 60 s on the chosen GPU (Astra M1 ter).
         if(!switchRun->isValid())switchRun->start();
         else if(switchRun->elapsed()>=60000){switchTo->clear();switchFrom->clear();*switchStarted=false;switchRun->invalidate();}
-       }else if(!switchTo->isEmpty()&&!lightWorker->running()&&!lightWorker->reconnecting()){
+       }else if(!switchTo->isEmpty()&&!lightWorker->running()&&(!lightWorker->reconnecting()||(*switchStarted&&!lightWorker->preparing()))){
         // Mining never stays off after an ON (Astra M1, M1 bis, M1 ter, 15 Dec 2026): it starts on the chosen GPU; when
         // that GPU cannot be attached, or its start is refused, or it fails after launch (the worker restarts it), it
         // goes back once to the GPU that was mining. When that fails too, mining stops and says so: never a loop.
         const bool here=switchTo->compare(device->deviceId,Qt::CaseInsensitive)==0;
-        const bool failed=*switchStarted&&(lightWorker->restarting()||(!lightWorker->requested()&&!lightWorker->preparing()));
+        // A restart countdown after a launch is a failure of this GPU (Astra M1 quater: reconnecting() also covers it);
+        // waiting for this node's own gateway (preparing) is not.
+        const bool failed=*switchStarted&&!lightWorker->preparing()&&(lightWorker->restarting()||lightWorker->reconnecting()||!lightWorker->requested());
         if(here&&!*switchStarted)*switchStarted=requestLightMining(true,switchFrom->isEmpty()?"device card switch back":"device card switch");
         if(failed||!(here&&*switchStarted)){
          pgn::diagnostics::recordEvent("mining_gpu_switch_refused",{{"to",*switchTo},{"mining",device->deviceId},{"back_to",*switchFrom}});
          if(lightWorker->restarting()||lightWorker->requested())requestLightMining(false,"device card switch refused");
+         auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();
+         intents.insert(*switchTo,QJsonObject{{"wanted",false}});canvas->setProperty("pgn_update_gpu_intents",intents);
          const auto back=*switchFrom;
          QSaveFile choice(QDir(state).filePath("mining-gpu.txt"));
          switchRun->invalidate();*switchStarted=false;
