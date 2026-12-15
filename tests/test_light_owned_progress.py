@@ -24,6 +24,7 @@ SOURCE = Path(os.environ.get("PGN_GOLD_SOURCE") or Path(__file__).resolve().pare
 sys.path[:0] = [str(SOURCE), str(SOURCE.parents[1] / "protocol"), str(SOURCE.parent / "runtime_host")]
 
 from light_owned_progress import OwnedTicketProgress  # noqa: E402
+from pgn_session import atomic_bytes  # noqa: E402
 
 NATIVE = "0a" + "bc" * 31
 REQUEST = "de" * 32
@@ -80,10 +81,9 @@ class Case(unittest.TestCase):
         return folder
 
     def write_status(self, folder, **packet):
-        path = folder / "engine-status.json"
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(packet), encoding="utf-8")
-        temporary.replace(path)
+        # Use the host's snapshot writer. Windows readers may briefly keep the
+        # previous file open while the monitor and this producer run together.
+        atomic_bytes(folder / "engine-status.json", (json.dumps(packet) + "\n").encode(), durable=False)
 
     def rails(self):
         return self.state / "completed-audit-rails.json"
