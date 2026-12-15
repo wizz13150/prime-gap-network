@@ -24,6 +24,7 @@ inline QString validateTicketAtlas(const QJsonObject& view,const QString& genesi
         const auto count=[](const QJsonValue& value){const auto n=value.toInteger(-1);if(!value.isDouble()||n<0||n>2147483647||value.toDouble()!=double(n))throw std::invalid_argument("Invalid atlas counter");return n;};
         if(view.value("schema")!="PGN_TICKET_ATLAS_V1"||view.value("genesis")!=genesis||!hash.match(genesis).hasMatch()||genesis==QString(64,'0')||!hash.match(view.value("bestblockhash").toString()).hasMatch()||view.value("bestblockhash")==QString(64,'0')||!view.value("current_assignments_complete").isBool()||!view.value("current_assignments_complete").toBool())return "Atlas chain or completeness unavailable";
         count(view.value("height"));
+        if(view.contains("overlapping_assignments"))count(view.value("overlapping_assignments"));
         const AtlasInteger origin=atlasInteger(view.value("range_origin")),limit=atlasInteger(view.value("range_limit")),width=atlasInteger(view.value("ticket_width"));
         const AtlasInteger first=atlasInteger(view.value("start")),last=atlasInteger(view.value("end")),span=last-first;
         if(width<=0||origin>=limit||first<origin||last>limit||first>=last||bins<1||bins>512)return "Invalid atlas domain";

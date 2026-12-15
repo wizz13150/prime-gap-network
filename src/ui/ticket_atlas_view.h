@@ -150,6 +150,12 @@ private:
             return {text(a),text(a+n*cell),n.convert_to<int>()};
         }
     }
+    static QString overlaps(const QJsonObject& snapshot){
+        const auto count=snapshot.value("overlapping_assignments").toInteger(-1);
+        if(count<=0)return {};
+        return count==1?QStringLiteral(" · 1 overlapping assignment")
+                       :QStringLiteral(" · %1 overlapping assignments").arg(count);
+    }
     void fetch(){
         if(!reader_||!readable())return;if(busy_){pending_=true;return;}
         const QString start=first_,end=last_;const auto asked=scope();busy_=true;pending_=false;const QPointer<TicketAtlasView> guard(this);
@@ -157,13 +163,19 @@ private:
             if(!guard)return;guard->busy_=false;
             if(start!=guard->first_||end!=guard->last_){guard->requestSoon();return;}
             if(error.isEmpty())error=pgn::wallet::validateTicketAtlas(value,value.value("genesis").toString(),asked.start,asked.end,asked.bins);
-            if(!error.isEmpty()){guard->status_->setText("Atlas unavailable · "+error);guard->setProperty("pgn_ticket_atlas_error",error);}
+            if(!error.isEmpty()){
+                const auto& kept=guard->snapshot_;
+                const auto last=kept.isEmpty()?QString{}:
+                    QStringLiteral(" · showing last map at block %1").arg(kept.value("height").toInteger())+overlaps(kept);
+                guard->status_->setText("Atlas unavailable"+last+" · "+error);
+                guard->setProperty("pgn_ticket_atlas_error",error);
+            }
             else{
                 guard->snapshot_=value;guard->setProperty("pgn_ticket_atlas_snapshot",value);guard->setProperty("pgn_ticket_atlas_error",QString{});
                 if(start.isEmpty())guard->viewport(pgn::wallet::atlasInteger(value.value("start")),pgn::wallet::atlasInteger(value.value("end")));
                 else guard->viewport(guard->first(),guard->last());
                 guard->readFirst_=guard->first_;guard->readLast_=guard->last_;
-                guard->status_->setText(QString("%1 tickets in view · %2 tracked · %3 · wheel to zoom, drag to move").arg(value.value("visible_assignments").toInteger()).arg(value.value("tracked_assignments").toInteger()).arg(value.value("details_truncated").toBool()?QString("Coverage groups: click a color to inspect its tickets"):QString("Individual tickets: click to inspect")));
+                guard->status_->setText(QString("%1 tickets in view · %2 tracked%3 · %4 · wheel to zoom, drag to move").arg(value.value("visible_assignments").toInteger()).arg(value.value("tracked_assignments").toInteger()).arg(overlaps(value)).arg(value.value("details_truncated").toBool()?QString("Coverage groups: click a color to inspect its tickets"):QString("Individual tickets: click to inspect")));
                 // Framed once an active area is known: before the table page arrives there is none, and the
                 // whole 68-95-bit domain stayed on screen (Alex, WIZZ, 9 Dec 2026).
                 if(!guard->autoFocused_){if(guard->followActive_)guard->autoFocused_=guard->fitActiveArea(true);}

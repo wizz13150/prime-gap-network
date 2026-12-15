@@ -56,7 +56,19 @@ int main(int argc,char** argv){
     phase=2;
     atlas.prepareStartup();
     auto end=snapshot();
+    QString current;
+    for(auto *label:atlas.findChildren<QLabel*>())
+        if(label->text().contains("tickets in view"))current+=label->text();
+    auto oldWire=end;
+    oldWire.remove("overlapping_assignments");
+    const auto validate=[](const QJsonObject& row){
+        return pgn::wallet::validateTicketAtlas(row,row.value("genesis").toString(),{}, {}, 1);
+    };
+    const bool legacyAccepted=validate(oldWire).isEmpty();
+    oldWire.insert("overlapping_assignments",-1);
+    const bool invalidRejected=!validate(oldWire).isEmpty();
     QJsonObject out{{"refused",refused},{"tracked",int(p.AllAssignments())},
+      {"current",current},{"legacy",legacyAccepted},{"invalidRejected",invalidRejected},
       {"overlaps",int(p.OverlappingAssignments())},
       {"positions",int(p.Totals()[size_t(AtlasStage::Passed)].positions)},
       {"before",start.value("height")},{"retained",kept==start},{"alert",alert},
