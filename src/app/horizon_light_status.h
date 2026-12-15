@@ -212,7 +212,7 @@ public:
     }
 
     void readWorkView(const QString& kind, int offset, int limit, const QString& id,
-                      std::function<void(QJsonObject, QString)> consume)
+                      std::function<void(QJsonObject, QString)> consume, bool newestOnly = false)
     {
         if (!ready() || m_tip.isEmpty()) {
             consume({}, QStringLiteral("Waiting for the verified network head"));
@@ -229,6 +229,7 @@ public:
         }
         auto merge = std::make_shared<WorkMerge>();
         merge->kind = kind;
+        merge->newestOnly = newestOnly && kind == "tickets" && offset == 0 && limit == WorkPageRows;
         merge->tip = m_tip;
         merge->offset = offset;
         merge->limit = limit;
@@ -393,6 +394,7 @@ private:
     struct WorkMerge
     {
         QString kind, tip;
+        bool newestOnly = false;
         int offset, limit;
         QList<qsizetype> order;
         QList<wallet::PublicWorkSource> sources;
@@ -461,7 +463,7 @@ private:
         readWorkPage({merge->order.at(source)}, merge->kind, offset, WorkPageRows, {},
                      [this, merge, source](QJsonObject view, QString error) {
             if (error.isEmpty()) {
-                if (merge->sources[source].append(view)) {
+                if (merge->sources[source].append(view, merge->newestOnly)) {
                     collectWork(merge, source);
                     return;
                 }
@@ -492,6 +494,12 @@ private:
             if (error.isEmpty()) merge->consume(workSnapshot(view), {});
             else merge->consume({}, error);
         };
+        if (merged.partial()) {
+            // At least one first window contains only pending rows. Do not
+            // walk its backlog to discover a count before drawing the table.
+            finish({});
+            return;
+        }
         const auto span = merged.confirmedSpan(merge->offset, merge->limit);
         const auto complete = [this, merge, sources, nodes, span, finish](const QList<wallet::PublicWorkSource::Row>& rows) {
             addWorkDates(merge, sources, nodes, span, rows, finish);

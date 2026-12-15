@@ -948,7 +948,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  if(testnetMode){
   const auto workReader=[&inspectWallet,&window,useLocalCore,goldOnlyTestnet,workGateway=goldOnlyTestnet?gatewayStatus:lightStatus,
                          seenWorkPage=std::make_shared<bool>(false)]
-      (int offset,const QString& id,std::function<void(QJsonObject,QString)> consume){
+      (int offset,const QString& id,std::function<void(QJsonObject,QString)> consume,bool newestOnly=false){
    // Said to the diagnostics: which source served the page, and why the gateway did not when it did not.
    const auto note=[shell=QPointer<QWidget>(&window)](const char* source,const QString& reason){
     if(!shell)return;
@@ -973,7 +973,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        note(fallBack?"core":"gateway",detail.isEmpty()?error:error+QStringLiteral(" (")+detail+QLatin1Char(')'));
        if(fallBack)local(std::move(consume));
        else consume(std::move(view),std::move(error));
-      });
+      },newestOnly);
    }else if(mayReadLocal()){
     note("core",!workGateway?QStringLiteral("no gateway status"):!workGateway->configured()?QStringLiteral("gateway not configured")
          :workGateway->issue().isEmpty()?QStringLiteral("gateway has no verified head yet"):workGateway->issue());
@@ -991,6 +991,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    if(lightStatus)lightStatus->readTicketAtlas(start,end,bins,std::move(consume));
    else pgn::ui::readWalletTicketAtlas(inspectWallet,start,end,bins,std::move(consume));
   });
+  networkWork->latestPageReader=[workReader](int offset,auto done){workReader(offset,{},std::move(done),true);};
   if(useLocalCore&&!goldOnlyTestnet)networkWork->setTicketNumberReader([&inspectWallet](const QString& number,auto done,auto summary){pgn::ui::readWalletTicketNumber(inspectWallet,number,std::move(done),std::move(summary));});
   else if(useLocalCore||lightStatus)networkWork->setTicketNumberReader([&inspectWallet,useLocalCore,lightStatus,workReader](const QString& number,auto done,auto summary){
    pgn::wallet::readTicketNumberFromAtlas(number,{},

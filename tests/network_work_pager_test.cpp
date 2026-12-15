@@ -157,6 +157,39 @@ struct Screen
     }
 };
 
+void latestWindow()
+{
+    Screen screen(1150);
+    int latest = 0, counts = 0, gold = 0;
+    screen.view.onNetworkTicketCounts = [&](qint64, qint64) { ++counts; };
+    screen.view.onNetworkGoldState = [&](const QJsonObject&) { ++gold; };
+    screen.view.latestPageReader = [&](int offset, NetworkWorkView::Result deliver) {
+        ++latest;
+        need(offset == 0, "only the first public page uses the latest window");
+        screen.ledger.page(offset, [&](QJsonObject state, QString error) {
+            if (error.isEmpty()) {
+                state.remove("active_lease_count");
+                state.insert("ticket_count_minimum", 230);
+            }
+            deliver(state, error);
+        });
+    };
+    screen.refresh();
+    need(latest == 1 && screen.at(1) && screen.table()->rowCount() == 100,
+         "display the newest window without requiring its full union");
+    need(screen.total() == "At least 3 pages" && !counts && !gold,
+         "a partial view never replaces exact network counters");
+    screen.ledger.error = "Outage";
+    screen.refresh();
+    need(screen.at(1) && screen.total() == "At least 3 pages" && !counts && !gold,
+         "a failed refresh keeps the last valid window");
+    screen.ledger.error.clear();
+    screen.point(655);
+    need(screen.at(7) && screen.selected() == 655 && screen.pager()->pages() == 12,
+         "an atlas selection beyond the lower bound still opens its actual page");
+    need(latest == 2 && counts == 1 && gold == 1, "navigation returns to exact network counts");
+}
+
 void places()
 {
     for (const int count : {5, 7, 9}) {
@@ -482,6 +515,7 @@ int main(int argc, char** argv)
             pictures(QString::fromLocal8Bit(argv[1]));
             return 0;
         }
+        latestWindow();
         places();
         clicks();
         typing();

@@ -68,6 +68,7 @@ public:
     std::function<void(qint64,qint64)> onNetworkTicketCounts;
     std::function<void(const QJsonObject&)> onNetworkGoldState;
     std::function<void()> onOpenAudits;
+    PageReader latestPageReader;
     void setRefreshInterval(int interval){ordinaryRefreshMilliseconds_=interval;}
     std::function<void()> onAtlasProjectionChanged;
 private:
@@ -117,7 +118,11 @@ private:
         refresh();
     }
     void readWindow(int first,int offset,quint64 generation,QJsonObject collected,Result done,QSet<QString> conflicts={}){
-        if(!mine_){pageReader_(offset,std::move(done));return;}
+        if(!mine_){
+            if(offset==0&&latestPageReader)latestPageReader(offset,std::move(done));
+            else pageReader_(offset,std::move(done));
+            return;
+        }
         const QPointer<NetworkWorkView> guard(this);
         pageReader_(offset,[guard,first,offset,generation,collected=std::move(collected),done=std::move(done),conflicts=std::move(conflicts)]
                     (QJsonObject state,QString error)mutable{
@@ -314,7 +319,11 @@ private:
         if(offset!=offset_&&returnOffset_<0){returnOffset_=offset_;returnId_=selectedId_;}
         offset_=offset;search_->clear();filter_->setCurrentIndex(0);presentPages();refresh();
     }
+    bool partialTickets()const{
+        return !snapshot_.contains("active_lease_count")&&snapshot_.contains("ticket_count_minimum");
+    }
     qint64 totalTickets()const{
+        if(partialTickets())return snapshot_.value("ticket_count_minimum").toInteger();
         return snapshot_.value("active_lease_count").toInteger(offset_+snapshot_.value("leases").toArray().size());
     }
     void presentPages(){
@@ -322,6 +331,10 @@ private:
         const int span=pageSpan();
         const int pages=int(std::clamp<qint64>((totalTickets()+span-1)/span,1,2147483647/span));
         pager_->setPages(offset_/span,pages,!exactLookup&&!snapshot_.isEmpty());
+        if(partialTickets()){
+            pageTotal_->setText(QString("At least %L1 pages").arg(pages));
+            return;
+        }
         pageTotal_->setText(snapshot_.isEmpty()?QString{}:pages==1?QStringLiteral("1 page"):QString("%L1 pages").arg(pages));
     }
     void searchChanged(bool bypassExactCache=false){
@@ -430,6 +443,8 @@ private:
         else if(mine_)summary_->setText(QString("%1 mine · rows %2–%3").arg(renderedRows)
             .arg(totalTickets()?offset_+1:0).arg(std::min<qint64>(qint64(offset_)+OwnWindow,totalTickets())));
         else if(exactReady&&leases.isEmpty())summary_->setText(QString("Ticket %1 has no assignment on this branch").arg(number));
+        else if(partialTickets())
+            summary_->setText(QString("%1 shown · at least %2 network tickets").arg(table_->rowCount()).arg(totalTickets()));
         else summary_->setText(QString("%1 shown · %2 network tickets").arg(table_->rowCount()).arg(totalTickets()));
     }
     // The coverage summary of the current page, its "Next unissued" cell fitted to the label's width.
@@ -449,9 +464,15 @@ private:
         if(!currentSelection(id,generation)||seekRequest_!=id)return;
         if(low>high||depth>20){seekRequest_.clear();presentStatus("Selected ticket details are available; its table page changed");return;}
         const int page=low+(high-low)/2;const QPointer<NetworkWorkView> guard(this);
-        pageReader_(page*PageRows,[guard,id,generation,lease,low,high,page,depth](QJsonObject state,QString error){
+        pageReader_(page*PageRows,[guard,id,generation,lease,low,high,page,depth](QJsonObject state,QString error)mutable{
             if(!guard||!guard->currentSelection(id,generation)||guard->seekRequest_!=id)return;
             if(!error.isEmpty()){guard->seekRequest_.clear();guard->presentStatus(error,true);return;}
+            // An atlas jump is explicit navigation. Its first exact read
+            // supplies the upper bound that the newest window cannot know.
+            if(depth==0&&guard->partialTickets()){
+                const auto total=state.value("active_lease_count").toInteger();
+                if(total>0)high=int(std::min<qint64>((total-1)/PageRows,2147483647/PageRows));
+            }
             const auto rows=state.value("leases").toArray();
             for(const auto& item:rows)if(item.toObject().value("request").toString()==id){guard->followTicket(page*PageRows);return;}
             if(rows.isEmpty()){guard->seekTicketPage(id,generation,lease,low,page-1,depth+1);return;}
@@ -625,15 +646,16 @@ private:
         const auto& previous=guard->snapshot_;
         const bool turned=guard->renderedOffset_!=page;
         const bool changed=turned||oldConflicts!=guard->ownConflicts_||previous.value("bestblockhash")!=state.value("bestblockhash")||
+            previous.value("ticket_count_minimum")!=state.value("ticket_count_minimum")||
             previous.value("active_lease_count")!=state.value("active_lease_count")||previous.value("leases")!=state.value("leases")||
             previous.value("reports")!=state.value("reports")||previous.value("audits")!=state.value("audits");
         // Gateway work can arrive, finish or expire while the Gold tip stays fixed.
         if(changed)guard->exactTicketCache_.clear();
         guard->snapshot_=state;guard->renderedOffset_=page;
         const auto coverage=guard->presentCoverage();
-        if(guard->onNetworkTicketCounts)
+        if(guard->onNetworkTicketCounts&&total>=0)
             guard->onNetworkTicketCounts(state.value("active_lease_count").toInteger(-1),coverage.confirmedTickets);
-        if(guard->onNetworkGoldState)guard->onNetworkGoldState(state);
+        if(guard->onNetworkGoldState&&total>=0)guard->onNetworkGoldState(state);
         const bool exact=guard->numberReader_&&!exactWorkTicketNumber(guard->search_->text()).isEmpty();
         if(exact&&(changed||retryExact))guard->searchChanged(true);
         else if(changed)guard->render();

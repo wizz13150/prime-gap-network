@@ -22,6 +22,7 @@ struct PublicWorkSource
     QJsonObject view;        // First page, kept for the chain state of that node.
     QList<Row> pending;
     QList<Row> confirmed;    // Confirmed rows already received, from the first one.
+    bool pendingPrefixOnly = false;
     qint64 received = 0;
     qint64 total = 0;
 
@@ -46,14 +47,16 @@ struct PublicWorkSource
     }
 
     // Returns true while the following page may still hold unsettled rows.
-    bool append(const QJsonObject& page)
+    bool append(const QJsonObject& page, bool newestOnly = false)
     {
         if (view.isEmpty()) view = page;
         total = page.value("state").toObject().value("active_lease_count").toInteger(-1);
         const auto received_rows = rows(page);
         for (const auto& row : received_rows) (unsettled(row.lease) ? pending : confirmed).append(row);
         received += received_rows.size();
-        return confirmed.isEmpty() && !received_rows.isEmpty() && received < total;
+        const bool more = confirmed.isEmpty() && !received_rows.isEmpty() && received < total;
+        pendingPrefixOnly = newestOnly && more;
+        return more && !newestOnly;
     }
 
     qint64 confirmedTotal() const { return std::max<qint64>(0, total - pending.size()); }
@@ -91,6 +94,12 @@ public:
             const auto next = source.view.value("state").toObject().value("next_unissued_tickets");
             if (next.isArray()) { m_unissued = next; break; }
         }
+        // The total of a union cannot be smaller than its largest source.
+        // Overlap beyond the first window is unknown until explicit navigation.
+        for (const auto& source : sources) {
+            m_partial |= source.pendingPrefixOnly;
+            m_minimum = std::max(m_minimum, source.total);
+        }
         QSet<QString> settled;
         for (const auto& source : sources)
             for (const auto& row : source.confirmed) settled.insert(row.lease.value("request").toString());
@@ -113,6 +122,7 @@ public:
         });
     }
 
+    bool partial() const { return m_partial; }
     struct Span { qint64 offset; qint64 count; };
 
     // Confirmed rows needed by a page, counted from the first confirmed row.
@@ -146,7 +156,12 @@ public:
         auto state = view.value("state").toObject();
         state.insert("leases", leases);
         state.insert("lease_offset", offset);
-        state.insert("active_lease_count", m_base.confirmedTotal() + m_pending.size());
+        if (m_partial) {
+            state.remove("active_lease_count");
+            state.insert("ticket_count_minimum", std::max<qint64>(m_minimum, m_pending.size()));
+        } else {
+            state.insert("active_lease_count", m_base.confirmedTotal() + m_pending.size());
+        }
         if (m_unissued.isArray()) state.insert("next_unissued_tickets", m_unissued);
         view.insert("state", state);
         view.insert("reports", reports);
@@ -168,6 +183,8 @@ private:
         return result;
     }
 
+    bool m_partial = false;
+    qint64 m_minimum = 0;
     PublicWorkSource m_base;
     QList<PublicWorkSource::Row> m_pending;
     QJsonValue m_unissued;

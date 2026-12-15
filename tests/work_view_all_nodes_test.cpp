@@ -150,9 +150,11 @@ public:
         QEventLoop loop;
         QJsonObject result;
         bool done = false;
+        // Same dispatch as NetworkWorkView::readWindow and the tab's workReader.
+        const bool newestOnly = offset == 0 && id.isEmpty();
         status->readWorkView("tickets", offset, id.isEmpty() ? 100 : 1, id, [&](QJsonObject view, QString issue) {
             result = view; error = issue; done = true; loop.quit();
-        });
+        }, newestOnly);
         QTimer::singleShot(15000, &loop, &QEventLoop::quit);
         if (!done) loop.exec();
         if (!done) error = "timeout";
@@ -188,7 +190,11 @@ public:
             }
             table.largest = std::max(table.largest, int(leases.size()));
             table.total = view.value("active_lease_count").toInteger(-1);
-            if (leases.isEmpty() || offset + leases.size() >= table.total) return table;
+            if (table.total < 0 && (offset != 0 || !view.contains("ticket_count_minimum"))) {
+                table.error = "Missing work total during navigation";
+                return table;
+            }
+            if (leases.isEmpty() || (table.total >= 0 && offset + leases.size() >= table.total)) return table;
         }
     }
 

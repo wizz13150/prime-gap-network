@@ -43,5 +43,12 @@ int main(int argc,char** argv){
     out["cold_rows"]=newest.value("leases").toArray().size();
     out["cold_first"]=newest.value("leases").toArray().first().toObject().value("ticket_number");
     out["cold_reads"]=firstNode.pages+secondNode.pages;
+    out["cold_exact"]=newest.contains("active_lease_count");
+    out["cold_minimum"]=newest.value("ticket_count_minimum");
+    const auto navigation=cold.all();
+    out["cold_total"]=navigation.total;
+    out["cold_bound"]=navigation.bound;
+    out["cold_all"]=navigation.error.isEmpty()&&navigation.rows.size()==navigation.total&&
+                    ids(navigation.rows)==expected({&firstNode,&secondNode});
     std::cout<<QJsonDocument(out).toJson(QJsonDocument::Compact).toStdString()<<std::endl;
 }

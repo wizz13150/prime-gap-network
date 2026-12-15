@@ -37,5 +37,24 @@ int main(int argc, char** argv)
     require(merged({source(), source(issuer)}) == QJsonValue(issuer));
     require(merged({source(QJsonArray{"9"}), source(issuer)}) == QJsonValue(QJsonArray{"9"}));
     require(merged({source(), source()}).isUndefined());
+    auto backlog = page();
+    auto state = backlog["state"].toObject();
+    QJsonArray live;
+    for (int i = 1; i <= 100; ++i) {
+        live.append(QJsonObject{{"source","gateway_pending"},
+            {"request",QString::number(i,16).rightJustified(64,'0')},{"reported_time",i}});
+    }
+    state["leases"] = live;
+    state["active_lease_count"] = 15000;
+    backlog["state"] = state;
+    pgn::wallet::PublicWorkSource initial, explicitPage;
+    require(!initial.append(backlog, true));
+    require(explicitPage.append(backlog)); // explicit navigation still resolves the overlap
+    const pgn::wallet::PublicWorkMerge latest({initial, initial});
+    require(latest.partial());
+    auto first = latest.page(0, 100, {}).value("state").toObject();
+    require(!first.contains("active_lease_count") && first.value("ticket_count_minimum") == 15000);
+    require(first["leases"].toArray().size() == 100);
+    require(first["leases"].toArray().first().toObject()["reported_time"] == 100);
     std::cout << "PASS " << checks << " unissued ticket merge checks\n";
 }
