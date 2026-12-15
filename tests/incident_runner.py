@@ -108,7 +108,7 @@ targets=set()
 for token in """F20-23 R01 R02 F16-19 C02 D05 F11-15 F36 D01-04 E05 E14-19 F10
  A66 A290 AJ3 C12-15 C35 D06-08 D41 D17 E20-22 AB AB201 AB202 D09-11 D25 D36-38
  A60-63 AUP1-8 D27-32 F01 G18 ATLS A81I C31 D24 F02 F07 A55 AGA E28-30 G01-17
- A46T A89 C16 D18-23 E23-24 F03-06 F24-35""".split():
+ A46T A89 C16 D18-23 E23-24 F03-06 F24-35 R03 R04 D13 D16 D42 E26 E27 A28 A29 C11 C23""".split():
     if '-' not in token:
         targets.add(token)
     else:
@@ -285,7 +285,8 @@ print(datetime.now().astimezone().isoformat(),rev,sys.argv,len(files),len(target
 # Start shared Qt probes early. Each module gets its own interpreter.
 def heavy(f):
     return f.endswith('.cpp') or f.startswith('test_incident_') and f.split('_')[-1].split('.')[0] in {
-        'A46T','A55','A62','AUP3','AUP7','D17','D23','C13','F24','F27','F29','F20','G01'}
+        'A46T','A55','A62','AUP3','AUP7','D17','D23','C13','F24','F27','F29','F20','G01',
+        'R03','R04','D16','D42','E26','E27','A28','A29','C11','C23'}
 queue=sorted(files,key=lambda f:(not f.startswith("test_incident_"),not heavy(f),f))
 with ThreadPoolExecutor(max_workers=2) as pool:
     records={r['file']:r for r in pool.map(execute,queue)}
