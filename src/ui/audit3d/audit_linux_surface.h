@@ -207,7 +207,8 @@ private:
             ready_ = true;
             setProperty("pgn_audit3d_ready", true);
             if (onReady) onReady();
-        } else if (event == "presented") {
+        } else if (event == "presented" && ready_) {
+            setProperty("pgn_audit3d_error", QString{});
             setProperty("pgn_audit3d_frame_ready", true);
         } else if (event == "error") {
             fail(packet.value("message").toString().left(500));

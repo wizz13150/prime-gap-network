@@ -13,6 +13,5 @@ class F27(unittest.TestCase):
         self.assertTrue(self.final['ready'] and self.final['frame'])
         self.assertEqual(self.final['renders'], 1)
 
-    @unittest.expectedFailure
-    def test_defaut_ouvert_f27_successful_refresh_should_clear_old_surface_error(self):
+    def test_f27_successful_refresh_should_clear_old_surface_error(self):
         self.assertEqual((self.final['animation'], self.final['renderer']), ('', ''))
