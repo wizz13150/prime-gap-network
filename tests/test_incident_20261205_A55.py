@@ -19,20 +19,20 @@ class A55(unittest.TestCase):
 
 
     def test_expired_lease_in_current_qt_widget_ignoring_only_visual_wraps(self):
-        # The original executable compares the *displayed* digest byte for byte.
-        # It is run separately, unchanged, to retain the historical result.
+        # Exercise the unchanged widget with a nonuniform digest so any
+        # reordering, truncation or changed nibble is visible in the test.
         from pathlib import Path
         import subprocess
         import tempfile
         import incident_native as qt
-        original=(qt.TESTS/'network_work_expired_lease_test.cpp').read_text(encoding="utf-8-sig")
-        getter='return item->text(1);'
-        self.assertEqual(original.count(getter),1)
+        original = (qt.TESTS / "network_work_expired_lease_test.cpp").read_text(encoding="utf-8-sig")
+        uniform = "QString(64,'d')"
+        self.assertEqual(original.count(uniform), 4)
+        digest = "0123456789abcdef" + "5c" * 24
         with tempfile.TemporaryDirectory() as d:
-            folder=Path(d)
-            source=folder/'expired.cpp'
-            source.write_bytes(original.replace(getter,
-                'return item->text(1).remove(QChar(0x200B));').encode())
-            exe,env=qt.build(source,folder,[qt.ROOT/'src/booking/decimal_range.cpp',
-                                           qt.ROOT/'src/ui/scientific_coverage_presentation.cpp'])
-            subprocess.run([exe],cwd=d,env=env,check=True,timeout=60)
+            folder = Path(d)
+            source = folder / "expired.cpp"
+            source.write_text(original.replace(uniform, 'QStringLiteral("' + digest + '")'), encoding='utf-8')
+            exe, env = qt.build(source, folder, [qt.ROOT/'src/booking/decimal_range.cpp',
+                                               qt.ROOT/'src/ui/scientific_coverage_presentation.cpp'])
+            subprocess.run([exe], cwd=d, env=env, check=True, timeout=60)

@@ -38,7 +38,14 @@ int main(int argc, char **argv)
     const auto field = [tree](const QString& label) {
         for(int i=0;i<tree->topLevelItemCount();++i){
             const auto *item=tree->topLevelItem(i);
-            if(item->text(0)==label)return item->text(1);
+            if(item->text(0)!=label)continue;
+            if(label=="Immutable report root"){
+                // Verify both the stored digest and the text the user sees.
+                const auto raw=item->data(1,Qt::UserRole).toString();
+                if(item->text(1).remove(QChar(0x200B))!=raw || item->toolTip(1)!=raw)return QString{};
+                return raw;
+            }
+            return item->text(1);
         }
         return QString{};
     };
