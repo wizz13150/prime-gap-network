@@ -1,0 +1,83 @@
+"""Mandatory production check. Test the supplied source even when it predates the bench."""
+import importlib.abc
+import importlib.util
+import os
+from pathlib import Path
+import sys
+import unittest
+
+
+def pin_one_cpu():
+    if sys.platform == "win32":
+        import ctypes as c
+        api = c.WinDLL("kernel32", use_last_error=True)
+        mask, system = c.c_size_t(), c.c_size_t()
+        if not api.GetProcessAffinityMask(c.c_void_p(-1), c.byref(mask), c.byref(system)):
+            raise c.WinError(c.get_last_error())
+        if not api.SetProcessAffinityMask(c.c_void_p(-1), c.c_size_t(mask.value & -mask.value)):
+            raise c.WinError(c.get_last_error())
+    elif hasattr(os, "sched_getaffinity"):
+        os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
+
+
+class Candidate(importlib.abc.MetaPathFinder):
+    """Existing fixtures add their own tree to sys.path. Never mix that engine with the candidate."""
+    def __init__(self, source):
+        harness = Path(__file__).resolve().parents[1]
+        self.files = {}
+        for folder in ("src/engine/gold", "src/engine/runtime_host", "src/protocol",
+                       "src/engine/cpu_auditor/shared_service", "src/engine/shared_composite"):
+            for root in (source, harness):
+                for path in (root/folder).glob("*.py"):
+                    if path.stem != "__init__":
+                        self.files.setdefault(path.stem, source/folder/path.name)
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname in self.files:
+            filename = self.files[fullname]
+            if not filename.is_file():
+                raise ImportError(f"Source candidate absente — {filename}")
+            return importlib.util.spec_from_file_location(fullname, filename)
+
+
+def main():
+    pin_one_cpu()
+    root = Path(sys.argv[1]).resolve(strict=True)
+    tests = Path(__file__).resolve().parent
+    sys.path[:0] = [str(tests), str(Path.cwd()/"deps14")]
+    source = Candidate(root)
+    sys.meta_path.insert(0, source)
+    print(f"M19 · Cycle de production · {root}", flush=True)
+    cycle = "test_gold_production_cycle.ProductionCycle.test_expired_reports_then_gold_child_and_two_audits"
+    names = [cycle] if sys.argv[2:] == ["--cycle-production"] else [
+        "test_gold_production_cycle", "test_production_reservation_history",
+        "test_compact_gold_expired_rebind", "test_expired_self_reports", "test_settled_draw",
+        "test_light_miner_door_client", "test_audit_cold", "test_open_audit_rotation",
+        "test_opening_resume_priority", "test_open_audit_recovery", "test_relay_open_audits",
+    ]
+    loader = unittest.TestLoader()
+    suite = loader.loadTestsFromNames(names)
+    if loader.errors:
+        print("\n".join(loader.errors), file=sys.stderr)
+        return 1
+    # A renamed, skipped or missing cycle must not turn a candidate green.
+    def ids(test):
+        if isinstance(test, unittest.TestSuite):
+            for item in test:
+                yield from ids(item)
+        else:
+            yield test.id()
+
+    if cycle not in set(ids(suite)):
+        raise RuntimeError("Scénario de production H440 introuvable")
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    for name in ("compact_audit_worker", "compact_gold_batches", "light_ticket_cycle",
+                 "light_work_client", "planned_gold_settlement", "relay_open_audits",
+                 "relay_self_reservations", "self_reservations", "merit_policy"):
+        if name not in sys.modules or Path(sys.modules[name].__file__).resolve() != source.files[name].resolve():
+            raise RuntimeError(f"Mélange de versions du moteur — {name}")
+    return int(not result.wasSuccessful() or not result.testsRun or bool(result.skipped or result.expectedFailures))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
