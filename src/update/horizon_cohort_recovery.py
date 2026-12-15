@@ -4,6 +4,7 @@ Platform adapters provide exact process ownership and the same data lease as
 its native UI. Recovery never mutates chain databases or wallet contents.
 """
 from pathlib import Path
+import hashlib
 import stage_component_bundle as stage
 from horizon_component_install import inventory
 from horizon_lifecycle import ProcessAbsentError
@@ -50,6 +51,61 @@ class NativeRecovery:
                 stage.require(value.get('genesis_hash')==store.context['genesis_hash'],'Recovery profile belongs to another genesis')
             self.profiles[path]=raw
 
+    def _external_core(self,previous,failed):
+        original=self.frame.get('Core')
+        pinned=self.frame.get('external_core')
+        path=self.core_runtime/'wallet-core.json'
+        had_core=self.frame.get('had_core')
+        stage.require(had_core is None or type(had_core)is bool,'Invalid recorded Core profile state')
+        if pinned is None:
+            if not original or Path(original['executable'])==previous/self.lifecycle_class.core_relative:
+                # A legacy journal with no original process cannot identify
+                # an external image. Only the original bundled path is known.
+                raw=self.profiles.get(path)
+                if raw is None and path.exists():raw=stage._read_plain(path,32768)
+                if raw is not None:
+                    profile=stage._json(raw)
+                    if (had_core is False and path not in self.profiles and
+                            Path(profile.get('executable',''))==failed/self.lifecycle_class.core_relative):
+                        # No previous profile existed. The failed candidate can
+                        # create its own first bundled profile during setup.
+                        key=self.lifecycle_class.core_relative.casefold()
+                        stage.require(profile.get('genesis_hash')==self.store.context['genesis_hash'] and
+                                      profile.get('executable_sha256')==inventory(failed)[1][key]['sha256'],
+                                      'Newly created Core profile differs from failed candidate')
+                        return None
+                    stage.require(profile.get('genesis_hash')==self.store.context['genesis_hash'] and
+                                  Path(profile.get('executable',''))==previous/self.lifecycle_class.core_relative,
+                                  'Missing original external Core identity')
+                else:
+                    stage.require(had_core is not True,'Original Core profile disappeared')
+                return None
+            stage.require('external_core' not in self.frame,'External Core was not recorded before shutdown')
+            # Legacy frames can only recover this identity with a corroborating
+            # process receipt, retained in the journal or still in its old place.
+            owner_path=self.core_runtime/'wallet-owned.json'
+            raw=self.profiles.get(owner_path)
+            if raw is None:raw=stage._read_plain(owner_path,32768)
+            owner=stage._json(raw)
+            stage.require(owner.get('genesis_hash')==self.store.context['genesis_hash'] and
+                          str(owner.get('pid'))==str(original['pid']) and str(owner.get('birth'))==str(original['birth']),
+                          'Original external Core owner differs')
+            pinned=dict(executable=owner['executable'],executable_sha256=owner['executable_sha256'])
+        stage._keys(pinned,'executable executable_sha256')
+        profile=stage._json(stage._read_plain(path,32768))
+        program=stage._plain_chain(pinned['executable'])
+        digest=pinned['executable_sha256']
+        stage.require(path not in self.profiles and Path(pinned['executable']).is_absolute() and
+                      not program.is_relative_to(previous) and not program.is_relative_to(failed) and
+                      (not original or Path(original['executable'])==program) and
+                      profile.get('genesis_hash')==self.store.context['genesis_hash'] and
+                      Path(profile.get('executable',''))==program and profile.get('executable_sha256')==digest and
+                      type(digest)is str and stage.DIGEST.fullmatch(digest),
+                      'Configured external Core differs from the original profile')
+        with program.open('rb') as stream:
+            stage.require(hashlib.file_digest(stream,'sha256').hexdigest()==digest,'External Core bytes changed')
+        return program,digest
+
     def _process(self,identity,sha256):
         stage.require(type(identity)is dict and type(identity.get('pid'))is int and
             type(identity.get('birth'))is str and self.lifecycle_class.valid_birth(identity['birth']),'Invalid recorded process identity')
@@ -59,6 +115,7 @@ class NativeRecovery:
 
     def __call__(self,previous,failed):
         frame=self.frame;old=self.store.source_inventory(previous)[1];new=inventory(failed)[1]
+        external=self._external_core(previous,failed)
         # A retry after the restored GUI became healthy must not stop it again.
         # Only a separate, matching recovery receipt can identify that GUI.
         recovery_journal=self.store.root/('recovery-'+self.lifecycle_class.journal_name)
@@ -87,12 +144,13 @@ class NativeRecovery:
         stage.require(len(live)<=1,'Multiple owned interfaces are active; recovery retained')
         owner_path=self.core_runtime/'wallet-owned.json';owner_raw=None;core=None;cores=[]
         if frame.get('Core'):
-            core=self._process(frame['Core'],old[self.lifecycle_class.core_relative.casefold()]['sha256']);cores.append(core)
+            digest=external[1] if external else old[self.lifecycle_class.core_relative.casefold()]['sha256']
+            core=self._process(frame['Core'],digest);cores.append(core)
         if owner_path.exists():
             owner_raw=stage._read_plain(owner_path,32768);owner=stage._json(owner_raw)
             stage.require(owner.get('genesis_hash')==self.store.context['genesis_hash'],'Current Core recovery genesis differs')
             program=Path(owner['executable']);permitted={previous/self.lifecycle_class.core_relative:old[self.lifecycle_class.core_relative.casefold()]['sha256'],failed/self.lifecycle_class.core_relative:new[self.lifecycle_class.core_relative.casefold()]['sha256']}
-            if frame.get('Core'):permitted[Path(frame['Core']['executable'])]=old[self.lifecycle_class.core_relative.casefold()]['sha256']
+            if external:permitted={external[0]:external[1]}
             stage.require(permitted.get(program)==owner.get('executable_sha256'),'Current Core is outside the recorded code scope')
             core=self._process(dict(pid=int(owner['pid']),birth=str(owner['birth']),executable=owner['executable']),owner['executable_sha256'])
             cores.append(core)
@@ -100,6 +158,7 @@ class NativeRecovery:
         stage.require(all(p.exited()for p in cores),'Close the owned Core before offline recovery; no foreign process was stopped')
         with self.scope_lease(self.data,self.store.context['genesis_hash']):
             stage.require(stage._read_plain(self.store.root/self.lifecycle_class.journal_name,stage.MAX_MANIFEST)==self.frame_raw,'Recovery frame changed')
+            stage.require(self._external_core(previous,failed)==external,'External Core changed during recovery')
             # Current ownership is disposable only after exact process death.
             # Never restore a stale PID receipt from before the update.
             if owner_raw is not None:
@@ -111,9 +170,13 @@ class NativeRecovery:
             life.explicit_root=bool(frame.get('explicit_root'));life.minimized=bool(frame.get('minimized'))
             life.profiles={p:raw for p,raw in self.profiles.items()if p.name!='wallet-owned.json'}
             life.ui=AbsentProcess(frame['UI']);life.core=None;life.new_ui=None
-            life.started=False;life.restored=False;life.had_core=(self.core_runtime/'wallet-core.json').exists()
+            life.base_files=old
+            life.external_core=dict(executable=str(external[0]),executable_sha256=external[1]) if external else None
+            life.started=False;life.restored=False;life.had_core=frame.get('had_core',(self.core_runtime/'wallet-core.json').exists())
             life.journal=recovery_journal
-            life.record('restoring_profiles');life.restore_profiles();life.record('profiles_restored')
+            life.record('restoring_profiles');life.restore_profiles()
+            life.check_core_profile(previous,failed=failed)
+            life.record('profiles_restored')
         # This launch verifies actual UI/genesis/data/Core readiness. It writes
         # a separate recovery journal and cannot destroy the original backups.
         return life.launch(previous)is True

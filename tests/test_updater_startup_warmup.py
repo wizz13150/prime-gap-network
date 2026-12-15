@@ -1,6 +1,7 @@
 """Bounded activation delay tests against the actual shared lifecycle."""
 from pathlib import Path
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -17,7 +18,7 @@ class ControlledClock:
         self.now += elapsed
 
 class StartupWarmupTest(unittest.TestCase):
-    def launch(self, *, ready_at=None, expected_core=True, status=None, expires_at=None):
+    def launch(self, *, ready_at=None, expected_core=True, status=None, expires_at=None, first_setup=None):
         clock = ControlledClock()
         data = Path("fixture/wallet")
         owner = SimpleNamespace(exited=lambda: expires_at is not None and clock.now >= expires_at)
@@ -33,7 +34,8 @@ class StartupWarmupTest(unittest.TestCase):
                 "pgn_core_link_detail": status(clock.now) if status else "Core RPC read failed (4): Operation timed out",
             }
         state = SimpleNamespace(
-            ui_relative="PGN-Horizon.exe", explicit_root=False, minimized=False, data=data, had_core=True,
+            ui_relative="PGN-Horizon.exe", explicit_root=False, minimized=False, data=data,
+            had_core=first_setup is None, core_runtime=first_setup,
             base=Path("fixture/original-code"),
             store=SimpleNamespace(context={"network": "testnet", "genesis_hash": "a" * 64}),
             launch_environment=dict, launch_options=dict,
@@ -60,6 +62,15 @@ class StartupWarmupTest(unittest.TestCase):
         self.assertEqual(self.launch(status=condition)[:2], (False, 120))
         self.assertEqual(self.launch(status=cycling)[:2], (False, 300))
         self.assertEqual(self.launch(status=condition, expires_at=17)[:2], (False, 17))
+
+    def test_first_profile_seen_at_health_check_requires_its_core_to_be_ready(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runtime = Path(folder)
+            self.assertEqual(self.launch(first_setup=runtime)[:2], (True, 0))
+            profile = runtime / "wallet-core.json"
+            profile.write_text("{}")
+            self.assertEqual(self.launch(first_setup=runtime, ready_at=5)[:2], (True, 5))
+            self.assertEqual(self.launch(first_setup=runtime)[:2], (False, 60))
 
 if __name__ == "__main__":
     unittest.main()

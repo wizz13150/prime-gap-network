@@ -75,6 +75,14 @@ class NativeCohortLifecycle:
                       or not self.core_runtime.is_relative_to(self.base)),
                       'Core configuration must be separate from installed code')
         self.had_core=(self.core_runtime/'wallet-core.json').exists()
+        # A separately installed Core stays outside both package inventories.
+        # Pin its configured identity before drain, even if it is already stopped.
+        self.external_core=None
+        if self.had_core:
+            profile=stage._json(stage._read_plain(self.core_runtime/'wallet-core.json',32768))
+            program=Path(profile.get('executable',''))
+            if program.is_absolute() and not program.is_relative_to(self.base):
+                self.external_core=dict(executable=str(program),executable_sha256=profile.get('executable_sha256'))
         self.owner_path=self.core_runtime/'wallet-owned.json'
         owner=self.owner_path
         if owner.exists():
@@ -90,6 +98,7 @@ class NativeCohortLifecycle:
         _write(self.journal,dict(schema=self.lifecycle_schema,state=state,
             activation_id=getattr(self.store,'activation_id',None),
             UI=self.ui.identity(),Core=self.core.identity() if self.core else None,
+            had_core=self.had_core,external_core=self.external_core,
             data_root=str(self.data),application_root=str(self.root),core_runtime_directory=str(self.core_runtime),explicit_root=self.explicit_root,minimized=self.minimized,
             before=self.current,profiles=[dict(path=str(p),text=raw.decode('utf-8'))for p,raw in self.profiles.items()],
             new_UI=self.new_ui.identity() if self.new_ui else None,error=str(error)[:512] if error else None))
@@ -152,16 +161,23 @@ class NativeCohortLifecycle:
         changes=[]
         for name in ('wallet-core.json','worker-stream.json','cpu-controllers.json'):
             path=(self.core_runtime if name=='wallet-core.json' else self.runtime)/name
-            if not path.exists():continue
+            if not path.exists():
+                stage.require(name!='wallet-core.json' or not self.had_core,'Original Core profile disappeared')
+                continue
             raw=stage._read_plain(path,32768);value=stage._json(raw)
             if name=='wallet-core.json':
                 stage.require(value.get('genesis_hash')==self.store.context['genesis_hash'],'Core profile genesis differs')
                 program=stage._plain_chain(value['executable'])
                 with program.open('rb')as stream:old_sha=hashlib.file_digest(stream,'sha256').hexdigest()
+                pinned=self.external_core
+                if pinned is not None:
+                    stage.require(pinned==dict(executable=str(program),executable_sha256=old_sha),
+                                  'Core profile uses an unrelated installation')
                 if program != self.base / self.core_relative:
                     # Preserve a configured external Core only if its existing
                     # profile pins these exact bytes for this genesis.
-                    stage.require(not program.is_relative_to(self.base) and value.get('executable_sha256')==old_sha,
+                    stage.require(pinned is not None and not program.is_relative_to(self.base) and
+                                  not program.is_relative_to(candidate) and value.get('executable_sha256')==old_sha,
                                   'Core profile uses an unrelated installation')
                     continue
                 stage.require(old_sha==self.base_files[self.core_relative.casefold()]['sha256'],'Core profile uses an unrelated installation')
@@ -223,6 +239,7 @@ class NativeCohortLifecycle:
         deadline=started+phase_limit
         hard_deadline=started+5*phase_limit
         confirmed_warmup=set()
+        require_core=self.had_core
         last_error=''
         while time.monotonic()<deadline:
             if self.new_ui.exited():raise RuntimeError('Updated UI exited before health confirmation')
@@ -239,7 +256,10 @@ class NativeCohortLifecycle:
             try:
                 if same_scope:
                     link=state.get('pgn_core_link_state')
-                    if not self.had_core or link=='ready':
+                    # A first setup can finish while the updated GUI is starting.
+                    # Do not change had_core: rollback needs the initial state.
+                    require_core=require_core or (self.core_runtime/'wallet-core.json').exists()
+                    if not require_core or link=='ready':
                         self.record('healthy');return True
                     # The exact owned application reports a verified RPC -28
                     # while its matching Core reads or verifies its chain.
@@ -253,8 +273,40 @@ class NativeCohortLifecycle:
             time.sleep(.25)
         raise RuntimeError('Updated client health was not confirmed: '+last_error[:200])
 
+    def check_core_profile(self, cohort, *, failed=None):
+        """Check the profile the UI will actually open, even on immediate rollback."""
+        path=self.core_runtime/'wallet-core.json'
+        if not path.exists():
+            stage.require(not self.had_core and self.external_core is None, 'Original Core profile disappeared')
+            return
+        raw=stage._read_plain(path,32768)
+        profile=stage._json(raw)
+        stage.require(profile.get('genesis_hash')==self.store.context['genesis_hash'],'Core profile genesis differs')
+        program=stage._plain_chain(profile['executable'])
+        if self.external_core is not None:
+            stage.require(self.external_core==dict(executable=str(program),executable_sha256=profile.get('executable_sha256'))
+                          and not program.is_relative_to(cohort) and (failed is None or not program.is_relative_to(failed)),
+                          'Core profile uses an unrelated installation')
+            with program.open('rb') as stream:
+                stage.require(hashlib.file_digest(stream,'sha256').hexdigest()==self.external_core['executable_sha256'],
+                              'Configured external Core bytes changed')
+            return
+        if program==cohort/self.core_relative:
+            return
+        # A first launch can legitimately create a profile when none existed
+        # at drain. Keep the newly selected data directory, wallet and ports.
+        stage.require(failed is not None and not self.had_core and program==failed/self.core_relative,
+                      'Core profile uses an unrelated installation')
+        key=self.core_relative.casefold()
+        stage.require(profile.get('executable_sha256')==inventory(failed)[1][key]['sha256'],
+                      'Newly created Core profile differs from failed candidate')
+        profile.update(executable=str(cohort/self.core_relative),executable_sha256=self.base_files[key]['sha256'])
+        stage.require(stage._read_plain(path,32768)==raw,'New Core profile changed during restoration')
+        _write(path,profile,32768)
+
     def start_and_verify(self,candidate, *, expected_inventory_sha256=None):
         self.rebind_profiles(candidate,expected_inventory_sha256=expected_inventory_sha256)
+        self.check_core_profile(candidate)
         return self.launch(candidate,expected_inventory_sha256=expected_inventory_sha256)
 
     def restore_previous(self, previous, failed):
@@ -275,6 +327,7 @@ class NativeCohortLifecycle:
         self.restore_profiles()
         if self.still_closing and not self.ui.exited():self.await_accepted_close()
         if self.ui.exited():
+            self.check_core_profile(previous,failed=failed)
             # launch() records new_UI. Recovery expects the failed candidate
             # in the activation frame and the previous UI in a separate
             # receipt, even if the helper exits before its final write.
