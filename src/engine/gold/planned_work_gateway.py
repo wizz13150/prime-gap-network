@@ -582,7 +582,34 @@ class PlannedWorkGateway(LightGateway):
             metrics = {**metrics, "gateway_recent_search": self.gold_settlement.recent_reports.snapshot()}
         return {"schema": "PGN_LIGHT_NETWORK_METRICS_V1", **head, "metrics": metrics}
 
+    def _ticket_series(self, payload):
+        # Settled rows come from the chain only. Never inspect the local queues.
+        if (payload.keys() != {"kind", "head_hash", "offset", "limit"}
+                or not _hash(payload["head_hash"]) or not _uint(payload["offset"], 1 << 31)
+                or type(payload["limit"]) is not int or not 1 <= payload["limit"] <= 2048):
+            raise InvalidScope("Expected a bounded ticket series at the current head")
+        head = self._ready_head(payload["head_hash"], "ticket series")
+        offset, limit = payload["offset"], payload["limit"]
+        high = head["head_height"] - offset
+        if high < 0:
+            raise InvalidScope("Ticket series outside current chain")
+        view = self._call("getpgnworkview", ["ticket_series", offset, limit])
+        _wire(type(view) is dict and view.get("schema") == "PGN_WORK_VIEW_V1"
+              and all(view.get(key) == payload[key] for key in ("kind", "offset", "limit"))
+              and type(view.get("state")) is dict and view["state"].get("genesis") == self.genesis
+              and _hash(view.get("previous")) and type(view.get("blocks")) is list
+              and len(view["blocks"]) == min(high, limit)
+              and all(type(pair) is list and len(pair) == 2 and _uint(pair[0], 1 << 32)
+                      and pair[0] > 0 and _uint(pair[1], 1 << 31) for pair in view["blocks"]),
+              "native ticket series")
+        if (view["state"].get("height") != head["head_height"]
+                or view["state"].get("bestblockhash") != head["head_hash"]):
+            raise HeadChanged("Core moved while reading the ticket series")
+        return {"schema": "PGN_LIGHT_WORK_VIEW_V1", **head, "view": view}
+
     def work_view(self, payload):
+        if type(payload) is dict and payload.get("kind") == "ticket_series":
+            return self._ticket_series(payload)
         if type(payload) is dict and payload.get("kind") == "head":
             if not self.archive_free_gold or payload.keys() != {"kind", "head_hash"} or not _hash(payload["head_hash"]):
                 raise InvalidScope("Expected an exact Gold Work head")

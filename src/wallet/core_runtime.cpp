@@ -1102,7 +1102,7 @@ void CoreRuntime::networkHeaders(const CoreEpoch& owner,QJsonObject state,const 
 }
 void CoreRuntime::readWorkView(const QString& kind,int offset,int limit,const QString& request,std::function<void(QJsonObject,QString)> consume){
  static const QRegularExpression canonical("^[0-9a-f]{64}$");
- if(!connected_||!processAlive()||offset<0||limit<1||limit>100||(!request.isEmpty()&&(!canonical.match(request).hasMatch()||request==QString(64,'0')||offset!=0||limit!=1))){consume({},"Verified Core connection and bounded work lookup required");return;}
+ if(!connected_||!processAlive()||offset<0||limit<1||limit>(kind=="ticket_series"?2048:100)||(!request.isEmpty()&&(!canonical.match(request).hasMatch()||request==QString(64,'0')||offset!=0||limit!=1))){consume({},"Verified Core connection and bounded work lookup required");return;}
  const auto owner=epoch();QJsonArray params{kind,offset,limit};if(!request.isEmpty())params.append(request);
  rpc("getpgnworkview",params,[this,owner,kind,offset,limit,request,consume=std::move(consume)](QJsonValue value,QString error){
   if(!error.isEmpty()||!owner.matches(epoch())||!connected_||!processAlive()){consume({},error.isEmpty()?QString("Core work view connection changed"):error);return;}

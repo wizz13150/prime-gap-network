@@ -1593,15 +1593,17 @@ RPCMethod getpgnauditactivity(){
 
 RPCMethod getpgnworkview(){
  return RPCMethod{"getpgnworkview","Read a bounded coherent public work projection under one native chain lock. No expected audit answers, report salts or wallet data.",{
-  {"kind",RPCArg::Type::STR,RPCArg::Optional::NO,"tickets or audits"},
+  {"kind",RPCArg::Type::STR,RPCArg::Optional::NO,"tickets, audits or ticket_series (block offset from tip)"},
   {"offset",RPCArg::Type::NUM,RPCArg::Default{0},"First row in current branch order"},
-  {"limit",RPCArg::Type::NUM,RPCArg::Default{100},"Page size, 1 through 100"},
+  {"limit",RPCArg::Type::NUM,RPCArg::Default{100},"Page size, 1 through 100 (2048 for ticket_series)"},
   {"request_id",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Exact request lookup"}},
  RPCResult{RPCResult::Type::OBJ_DYN,"","Bounded PGN_WORK_VIEW_V1 snapshot",{{RPCResult::Type::ELISION,"","Authenticated state, reports and matching public audit jobs at one tip"}}},RPCExamples{""},
  [](const RPCMethod&,const JSONRPCRequest& request)->UniValue{
-  const auto kind=request.params[0].get_str();if(kind!="tickets"&&kind!="audits")throw JSONRPCError(RPC_INVALID_PARAMETER,"Choose tickets or audits");
+  const auto kind=request.params[0].get_str();const bool series=kind=="ticket_series";
+  if(!series&&kind!="tickets"&&kind!="audits")throw JSONRPCError(RPC_INVALID_PARAMETER,"Unknown work projection");
   const auto offset=request.params[1].isNull()?0:request.params[1].getInt<int64_t>(),limit=request.params[2].isNull()?100:request.params[2].getInt<int64_t>();
-  if(offset<0||limit<1||limit>100)throw JSONRPCError(RPC_INVALID_PARAMETER,"Bounded work page required");
+  if(offset<0||limit<1||limit>(series?2048:100)||(series&&!request.params[3].isNull()))
+   throw JSONRPCError(RPC_INVALID_PARAMETER,"Bounded work page required");
   const bool exact=!request.params[3].isNull();if(exact){const auto text=request.params[3].get_str();const auto id=uint256::FromHex(text);if(!id||id->IsNull()||id->GetHex()!=text||offset!=0||limit!=1)throw JSONRPCError(RPC_INVALID_PARAMETER,"Exact lookup requires a canonical nonzero request, offset0 and limit1");}
   auto& manager=EnsureAnyChainman(request.context);LOCK(cs_main);RequireNative(manager);
   // Existing authenticated projections are reused inside this single recursive
@@ -1609,6 +1611,39 @@ RPCMethod getpgnworkview(){
   const auto invoke=[&](const char* method,const RPCMethod& handler,UniValue params){auto nested=request;nested.strMethod=method;nested.params=std::move(params);return handler.HandleRequest(nested);};
   const bool goldOnly=manager.m_options.pgn_candidate_bootstrap_budget->gold_only ||
        NativeArchiveFreeGold(manager.GetConsensus().hashGenesisBlock);
+  // Tab 02 only. Count the same ledger rows at the same settlement heights
+  // as the tickets projection. A zero is a read block with no settlements.
+  const auto settledHeight=[](const NativeReportAudit& row){return std::max(row.jobs[0]->passed_height,row.jobs[1]->passed_height);};
+  if(series){
+   const auto& tip=Tip(manager);
+   if(!goldOnly||offset>tip.nHeight)throw JSONRPCError(RPC_INVALID_PARAMETER,"Gold ticket series outside current chain");
+   const auto history=ReadOwnHistory(manager);
+   const auto ledger=ReadRpcAuditLedger(manager,history,tip);
+   if(!ledger)throw JSONRPCError(RPC_MISC_ERROR,"Authenticated audit history held");
+   const int high=tip.nHeight-static_cast<int>(offset);
+   const int low=std::max(0,high-static_cast<int>(limit)); // exclusive, never count genesis
+   std::vector<int64_t> counts(high-low);
+   for(const auto& entry:*ledger){
+    const auto& row=entry.second;
+    if(!row.jobs[0]||!row.jobs[1])continue;
+    const int64_t height=settledHeight(row);
+    if(height>low&&height<=high&&NativeAuditReportQualified(*ledger,row))++counts[high-height];
+   }
+   UniValue blocks{UniValue::VARR};
+   auto* block=tip.GetAncestor(high);
+   for(auto count:counts){
+    if(!block||!block->phashBlock)throw JSONRPCError(RPC_MISC_ERROR,"Missing series block");
+    UniValue point{UniValue::VARR};point.push_back(block->GetBlockTime());point.push_back(count);
+    blocks.push_back(std::move(point));block=block->pprev;
+   }
+   if(!block||!block->phashBlock)throw JSONRPCError(RPC_MISC_ERROR,"Missing series anchor");
+   UniValue state{UniValue::VOBJ};state.pushKV("genesis",manager.GetConsensus().hashGenesisBlock.GetHex());
+   state.pushKV("height",tip.nHeight);state.pushKV("bestblockhash",tip.GetBlockHash().GetHex());
+   UniValue out{UniValue::VOBJ};out.pushKV("schema","PGN_WORK_VIEW_V1");out.pushKV("kind",kind);
+   out.pushKV("offset",offset);out.pushKV("limit",limit);out.pushKV("state",std::move(state));
+   out.pushKV("previous",block->GetBlockHash().GetHex());out.pushKV("blocks",std::move(blocks));
+   return out;
+  }
   UniValue parameters{UniValue::VARR};parameters.push_back(kind=="tickets"&&!goldOnly?offset:0);parameters.push_back(kind=="tickets"&&!goldOnly?limit:1);parameters.push_back(goldOnly?UniValue{}:request.params[3]);
   auto state=invoke("getpgnstate",getpgnstate(),parameters);UniValue reports{UniValue::VARR},audits{UniValue::VARR};
   if(goldOnly){
@@ -1619,7 +1654,6 @@ RPCMethod getpgnworkview(){
    const auto policy=ReadChainRangePolicy(manager.ActiveChainstate().CoinsTip(),tip,history.archive,budget.schedule.archive,budget.policy);
    if(!policy.policy)throw JSONRPCError(RPC_MISC_ERROR,"Authenticated range policy held");
    const auto& domain=policy.policy->Definition();
-   const auto settledHeight=[](const NativeReportAudit& row){return std::max(row.jobs[0]->passed_height,row.jobs[1]->passed_height);};
    std::vector<const NativeReportAudit*> rows;
    std::map<const NativeReportAudit*,uint256> tickets;  // a ticket without a Gold, audited: its ledger key
    for(const auto& [id,row]:*ledger){
