@@ -53,6 +53,10 @@ class MiningFlowCycleTests(unittest.TestCase):
                     args = args or []
                     if method == 'validateaddress':
                         return dict(isvalid=True, scriptPubKey='0014' + '1' * 40)
+                    if method == 'getpgnauditactivity':
+                        # Legacy Core: require the actual fallback to the anchored work view.
+                        from horizon_core_rpc import CoreRpcError
+                        raise CoreRpcError(-32601, 'Method not found')
                     if method == 'getpgnworkview':
                         # The normal-flow fixture has no pre-existing assigned
                         # audits. It must answer the same anchored recovery read

@@ -86,6 +86,16 @@ class PublicationRecoveryTests(unittest.TestCase):
   self.assertEqual(cycles.snapshot(w['request_id']),before)
   self.assertTrue(cycles.retire_assignment(w['request_id'],0,'b'*64,0,0));self.assertIsNone(cycles.snapshot(w['request_id'])['audits'][0])
   self.assertFalse(cycles.may_search(w['request_id']))
+ def absent(self,method,args=None):
+  # A legacy cursor has no assignment anchor. Core must confirm absence
+  # twice on the same head before either the journal or slot can retire.
+  if method=='getbestblockhash':return 'a'*64
+  if method=='getpgnworkview':
+   self.assertEqual(args,['audits',0,1,'b'*64])
+   return dict(schema='PGN_WORK_VIEW_V1',kind='audits',request_id=args[3],
+               state=dict(genesis='f'*64,bestblockhash='a'*64),reports=[],audits=[])
+  self.assertEqual((method,args),('getpgnreports',[0,1,'b'*64]))
+  return []
  def test_restart_finishes_retirement_after_slot_is_already_released(self):
   w=work()
   cycles=WorkCycleJournal(self.root/'cycles',w['genesis'])
@@ -93,7 +103,7 @@ class PublicationRecoveryTests(unittest.TestCase):
   cycles.prepare(w)
   request='b'*64
   cycles.attach(w['request_id'],0,dict(stage='assigned',request=request,slot=0,attempt=0))
-  worker=SimpleNamespace(root=self.root,rpc=SimpleNamespace(call=lambda *_:'a'*64))
+  worker=SimpleNamespace(root=self.root,rpc=SimpleNamespace(call=self.absent),network_lock=threading.RLock())
   def retire(value,_):
    return cycles.retire_assignment(value['work_cycle'],0,value['request_id'],value['slot'],value['attempt'])
   def new_lane():
@@ -102,7 +112,7 @@ class PublicationRecoveryTests(unittest.TestCase):
    return lane
   lane=new_lane()
   journal=lane.folder/'current.json'
-  stale=dict(work_cycle=w['request_id'],request_id=request,slot=0,attempt=0,counts=[1,2])
+  stale=dict(work_cycle=w['request_id'],request_id=request,ticket='c'*64,report_root='d'*64,slot=0,attempt=0,counts=[1,2])
   save(journal,stale)
   original=journal.read_bytes()
   unlink=Path.unlink
@@ -123,9 +133,9 @@ class PublicationRecoveryTests(unittest.TestCase):
   self.assertFalse(cycles.may_search(w['request_id']))
 
  def test_real_audit_cursor_retires_stale_attempt_before_requesting_new_work(self):
-  rpc=SimpleNamespace(call=lambda *_:'a'*64);w=SimpleNamespace(root=self.root,rpc=rpc)
+  rpc=SimpleNamespace(call=self.absent);w=SimpleNamespace(root=self.root,rpc=rpc,network_lock=threading.RLock())
   retired=[];a=NetworkAudits(w,on_committed=lambda *_:self.fail('Stale result was credited'),on_retired=lambda *args:retired.append(args))
-  stale=dict(request_id='b'*64,slot=0,attempt=0,counts=[1,2]);save(a.folder/'current.json',stale);a.state=lambda _:dict(jobs=[])
+  stale=dict(request_id='b'*64,ticket='c'*64,report_root='d'*64,slot=0,attempt=0,counts=[1,2]);save(a.folder/'current.json',stale);a.state=lambda _:dict(jobs=[])
   self.assertEqual(a.process_one(),'retired');self.assertEqual(len(retired),1)
   self.assertFalse((a.folder/'current.json').exists());self.assertEqual(len(list((a.folder/'retained-assignments').glob('*.json'))),1)
 

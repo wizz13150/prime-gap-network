@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'tools/build_horizon_engine_host.py'
+sys.path[:0] = [str(ROOT / 'src/engine/runtime_host'), str(ROOT / 'src/protocol')]
 
 
 class EngineHostBuilderTests(unittest.TestCase):
@@ -37,7 +38,12 @@ class EngineHostBuilderTests(unittest.TestCase):
                 payload = self.build(platform, output)
                 raw = (output / 'ENGINE-HOST-SOURCE.json').read_bytes()
                 receipt = json.loads(raw)
-                self.assertEqual(receipt['component_version'],json.loads((ROOT/'tools/component_versions.json').read_bytes())['gpu'])
+                host = 'src/engine/runtime_host/horizon_engine_host.py'
+                source = (ROOT / host).read_bytes()
+                self.assertEqual(receipt['sources'][host], hashlib.sha256(source).hexdigest())
+                self.assertIn('ENGINE_HOST_VERSION', source.decode())
+                from horizon_engine_host import ENGINE_HOST_VERSION
+                self.assertEqual(receipt['component_version'], ENGINE_HOST_VERSION)
                 self.assertEqual(receipt['executable_sha256'], hashlib.sha256(payload).hexdigest())
                 self.assertEqual(receipt['sources']['tools/build_horizon_engine_host.py'],
                                  hashlib.sha256(SCRIPT.read_bytes()).hexdigest())

@@ -224,9 +224,12 @@ class ArchiveLaneTests(unittest.TestCase):
             return result
         with patch('horizon_ticket_archive.read_session_metadata', return_value=fixture.meta), \
              patch('horizon_status_stream.ticket_frame', return_value=fixture.frame), \
-             patch.object(lane_module, 'compact', side_effect=compact):
+             patch.object(lane_module, 'compact', side_effect=compact), \
+             patch.object(lane_module, 'compact_batch', return_value={'visited': 0}):
+            # The independent startup sweep can compact this very ticket before
+            # offer(). Isolate the explicit lane while keeping the real archive I/O.
             lane = self.lane()
-            lane.offer(fixture.folder.resolve())
+            self.assertTrue(lane.offer(fixture.folder.resolve()))
             self.assertTrue(finished.wait(2),self.notes)
             self.assertEqual(fixture.report,
                              archive_fixture.archive.result(fixture.folder, fixture.cfg))

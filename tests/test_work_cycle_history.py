@@ -130,7 +130,7 @@ class ColdHistoryTests(unittest.TestCase):
 
 
 class ActualHistoricalReplayTests(unittest.TestCase):
-    def test_cold_archived_orphan_replays_exact_answer_without_compute(self):
+    def evicted(self):
         t=replay.RunningReplayTests();t.setUp();self.addCleanup(t.doCleanups);t.complete();f=t.f
         # Force the actual original cycle out of the hot window using unrelated
         # completed bootstrap cycles. No additional physical auditor is claimed.
@@ -139,7 +139,22 @@ class ActualHistoricalReplayTests(unittest.TestCase):
             for i in (0,1):f.cycles.attach(w['request_id'],i,dict(stage='unavailable',anchor='8'*64,reason='no_eligible_independent_work'))
             f.cycles.advance(w['request_id'],'running');f.cycles.advance(w['request_id'],'completed')
         self.assertNotIn(f.work,[c['work']['request_id']for c in f.cycles.value['cycles']])
-        f.current.unlink();f.cycles.close();f.cycles=WorkCycleJournal(f.root/'cycles','9'*64);f.flow.cycles=f.cycles
+        f.cycles.close();f.cycles=WorkCycleJournal(f.root/'cycles','9'*64);f.flow.cycles=f.cycles
+        return t, f
+
+    def test_cold_archived_orphan_without_live_intent_retains_seal_and_hold(self):
+        # A registered answer must never restore a cached publication intent.
+        _, f = self.evicted()
+        f.current.unlink()
+        f.held_with_exact_seal()
+        f.cycles.close();f.cycles=WorkCycleJournal(f.root/'cycles','9'*64);f.flow.cycles=f.cycles
+        self.assertTrue(f.cycles.snapshot(f.work)['hold'])
+        self.assertEqual(f.cycles.snapshot(f.work)['stage'], 'completed')
+
+    def test_cold_archived_orphan_replays_exact_answer_without_compute(self):
+        # Cold cycle history and a live publication intent are independent.
+        t, f = self.evicted()
+        self.assertEqual(json.loads(f.current.read_bytes())['publication_intent'], f.old)
         t.second_canonical=False
         self.assertEqual(f.audits.process_one(),'committed');self.assertFalse(f.flow.report_ready(t.entry))
         f.cycles.close();f.cycles=WorkCycleJournal(f.root/'cycles','9'*64);f.flow.cycles=f.cycles
