@@ -1087,7 +1087,7 @@ class LightTicketCycle:
                 atomic_bytes(path, canonical_bytes(current) + b"\n")
             return current
 
-    def _catalogue_publication(self, work, body, sealed, builder):
+    def _catalogue_publication(self, work, body, sealed, builder, replaces=None):
         ticket = hash_text(work["ticket"])
         folder = self.outbox.root / "tickets" / ticket
         manifest = folder / "report.json"
@@ -1116,10 +1116,11 @@ class LightTicketCycle:
                 raise ValueError("The eligible Golds belong to different catalogues")
             membership["legacy_root"] = legacy
         root = combined_scientific_root(legacy, tree)
-        self._retain_gold_followups(work, sealed, issued_terms, root, legacy, tree, sha256(raw).hexdigest())
+        self._retain_gold_followups(work, sealed, issued_terms, root, legacy, tree, sha256(raw).hexdigest(), replaces)
         return frontier
 
-    def _retain_gold_followups(self, work, sealed, target, root, legacy_root, membership_root, manifest):
+    def _retain_gold_followups(self, work, sealed, target, root, legacy_root, membership_root, manifest,
+                               replaces=None):
         path = self.outbox.root / "gold-followups" / f'{hash_text(work["request_id"])}.json'
         path.parent.mkdir(parents=True, exist_ok=True)
         intent = dict(schema="PGN_GOLD_FOLLOWUP_INTENT_V1", genesis=self.client.genesis, owner=self.script,
@@ -1130,9 +1131,26 @@ class LightTicketCycle:
         try:
             atomic_bytes(path, exact, replace=False)
         except FileExistsError:
-            with path.open("rb") as stream:
-                if stream.read(len(exact) + 1) != exact:
+            with self._report_state_lock:
+                with path.open("rb") as stream:
+                    old = stream.read(MAX_REPORT_BYTES + 4097)
+                if old == exact:
+                    return
+                if replaces is None or len(old) > MAX_REPORT_BYTES + 4096:
                     raise ValueError("The immutable Gold follow-up intent differs from the retained catalogue")
+                previous = json.loads(old)
+                if (any(previous[k] != intent[k] for k in ("schema", "genesis", "request", "ticket", "owner"))
+                        or previous["commitment"] != replaces["scientific_root"]):
+                    raise ValueError("The previous catalogue belongs to a different generation")
+                verify_report_reveal(previous["sealed"], replaces["report_root"])
+                archived = path.with_name(path.name + ".expired-" + replaces["report_root"])
+                try:
+                    atomic_bytes(archived, old, replace=False)
+                except FileExistsError:
+                    with archived.open("rb") as stream:
+                        if stream.read(len(old) + 1) != old:
+                            raise ValueError("An archived Gold follow-up intent differs from the previous lease")
+                atomic_bytes(path, exact)
 
     @staticmethod
     def _legacy_gold_candidates(body):
@@ -1426,11 +1444,18 @@ class LightTicketCycle:
         followups = getattr(self.client, "gold_followup_head", None) == parent
         retained = compact_report_path(self.outbox.root, request)
         prior = read_state(retained) if retained.is_file() else None
+        replaces = None
+        if prior is not None and prior["ticket"] == ticket and "assigned_ticket" in work:
+            scope = dict(genesis=self.client.genesis, request=request, owner=self.script, anchor=anchor,
+                         range=int(work["range"]), round=work.get("issued_round", round_index),
+                         assigned_ticket=work["assigned_ticket"], early_pledge=work.get("early_audit"))
+            if self._self_reissue(prior, scope):
+                replaces, prior = prior, None
         frontier = ()
         if prior is not None and "gold_membership_root" in prior and not followups:
             raise WorkPlanInactive("The retained Gold catalogue is inactive at the current head")
         if followups and (prior is None or "gold_membership_root" in prior):
-            frontier = self._catalogue_publication(work, body, sealed, builder)
+            frontier = self._catalogue_publication(work, body, sealed, builder, replaces)
             if prior is not None and not frontier:
                 raise ValueError("The original audited Gold catalogue is unavailable")
         candidate, membership = frontier[0] if frontier else (None, None)
@@ -1471,7 +1496,7 @@ class LightTicketCycle:
         if followups and membership is None and (certification_failed or len(self._legacy_gold_candidates(body)) > 1):
             target_terms = dict(numerator=str(body["target_numerator"]), denominator=str(body["target_denominator"]))
             self._retain_gold_followups(work, sealed, target_terms, owned.scientific_root,
-                                       owned.scientific_root, None, None)
+                                       owned.scientific_root, None, None, replaces)
         staged, signature = self._stage_owned_compact_report(anchor, parent, owned, path, state, audit_handoff)
         if announce:
             self._announce("staged", work, root)
