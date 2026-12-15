@@ -32,7 +32,7 @@ from pgn_session import atomic_bytes
 from report_commitment import (MAX_REPORT_BYTES, canonical_bytes, hash_text, seal_report, validate_computed_report,
                                verify_report_reveal)
 from gold_chain_rules import rules_for
-from self_reservations import HOUR, self_reservation_identity
+from self_reservations import HOUR, SelfReservation, lane_request, self_reservation_identity
 from ticket_intent import planned_report_intent
 
 HANDOFF_HEAD_FRESH_SECONDS = 1.0
@@ -831,7 +831,26 @@ class LightTicketCycle:
         atomic_bytes(pending, canonical_bytes(intent) + b"\n")
         return self._recover_genesis_publication(pending)
 
+    def _self_reissue(self, state, scope):
+        """A new signed generation on the same lane after E needs no issuer's reissue pledge."""
+        if (not rules_for(scope["genesis"]).report_audits_from
+                or state.get("early_pledge") or scope.get("early_pledge")
+                or any(state.get(k) != scope[k] for k in ("genesis", "request", "owner", "anchor", "range", "round"))
+                or scope["request"] != lane_request(scope["genesis"], scope["anchor"], scope["range"])):
+            return False
+        try:
+            old, new = (SelfReservation.from_lease(scope["genesis"], scope["request"], scope["range"],
+                                                   self.script, item.get("assigned_ticket"))
+                        for item in (state, scope))
+        except (ValueError, TypeError):
+            return False
+        return (old.generation != new.generation and old.deadline <= new.issued and new.deadline > int(time())
+                and self.verify is not None
+                and all(self.verify(self.script, piece.challenge(), piece.signature) for piece in (old, new)))
+
     def _archive_expired_commitment(self, path, state, scope, reissue):
+        if self._self_reissue(state, scope):
+            return self._keep_expired_commitment(path, state, sha256(canonical_hex(state["assigned_ticket"])).hexdigest())
         if type(reissue) is not dict:
             return False
         fields = {"previous_lease", "signature"}
@@ -857,6 +876,10 @@ class LightTicketCycle:
                                        scope["round"], new_proof, previous, scoped=scoped)
         if not self.verify(issuer, signed, reissue["signature"]):
             return False
+        return self._keep_expired_commitment(path, state, previous)
+
+    @staticmethod
+    def _keep_expired_commitment(path, state, previous):
         archived = path.with_name(f"{path.name}.expired-{previous}")
         try:
             atomic_bytes(archived, canonical_bytes(state) + b"\n", replace=False)
@@ -905,7 +928,7 @@ class LightTicketCycle:
         retained = matches(state)
         if not retained:
             reissue = work.get("audit_reissue")
-            if state is not None:
+            if state is not None and not self._self_reissue(state, scope):
                 old_proof = state.get("assigned_ticket")
                 new_proof = scope.get("assigned_ticket")
                 if not old_proof or not new_proof or old_proof == new_proof or pledge is None:

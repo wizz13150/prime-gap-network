@@ -11,14 +11,17 @@ from time import time
 from compact_gold_batches import CompactGoldBatches
 from compact_receipt_queue import CompactReceiptQueue
 from compact_gold_rosettes import CompactGoldRosettes
+from genesis_audit_queue import exact_audit_states
+from gold_chain_rules import rules_for
 from gold_audit_dialogue import serialize
+from self_reservations import SelfReservation, lane_request
 from gold_audit_proof import (ASSIGNED_CLAIM_TAG, CLAIM_TAG, GoldReport, MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES, RECEIPT_TAG,
                               publication_receipt_budget)
 from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, pushed_payload,
                               validate_gold_candidate)
 from horizon_gold_proof import canonical_hex, push
 from light_gateway import CoreObservationError, HeadChanged, InvalidScope, _hash, _validate_signature, _wire
-from ticket_intent import _id
+from ticket_intent import _id, _script, _tagged_hash
 
 
 def gold_template_attempts(parameters):
@@ -165,6 +168,16 @@ class PlannedGoldSettlement:
                 db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_assignments (
                     genesis TEXT NOT NULL, request_id TEXT NOT NULL, proof TEXT NOT NULL,
                     PRIMARY KEY(genesis,request_id))""")
+                if rules_for(gateway.genesis).report_audits_from:
+                    db.execute("""CREATE TABLE IF NOT EXISTS expired_self_reports (
+                        genesis TEXT NOT NULL, request_id TEXT NOT NULL, proof TEXT NOT NULL,
+                        deadline INTEGER NOT NULL, archived_at INTEGER NOT NULL, head TEXT NOT NULL,
+                        range_hex TEXT NOT NULL, evidence TEXT NOT NULL, included_in TEXT,
+                        PRIMARY KEY(genesis,request_id,proof)) WITHOUT ROWID""")
+                    db.execute("""CREATE INDEX IF NOT EXISTS expired_self_report_range
+                        ON expired_self_reports(genesis,range_hex)""")
+                    db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_report_range
+                        ON compact_gold_reports(genesis,range_hex)""")
                 # The owner's early audit acknowledgement of a staged report, as stage_report verified it,
                 # so the neighbour relay can announce the exact report again after a restart. A table of
                 # its own: compact_gold_reports keeps its columns (positional readers, archived evidence).
@@ -179,6 +192,21 @@ class PlannedGoldSettlement:
                     db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_plan_round
                         ON compact_gold_reports(genesis,plan_anchor,round)""")
         self.batches = CompactGoldBatches(gateway,database) if gateway.archive_free_gold else None
+        if self.batches is not None and rules_for(gateway.genesis).report_audits_from:
+            # The relay cache is bounded. Eviction must not erase the only path for a
+            # locally retained report, even when it happens before the next draw.
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute("""CREATE TABLE IF NOT EXISTS evicted_self_places (
+                    genesis TEXT NOT NULL, request_id TEXT NOT NULL, parent TEXT NOT NULL, root TEXT NOT NULL,
+                    owner TEXT NOT NULL, position INTEGER NOT NULL, path TEXT NOT NULL,
+                    PRIMARY KEY(genesis,request_id,parent,root)) WITHOUT ROWID""")
+                db.execute("""CREATE TRIGGER IF NOT EXISTS keep_self_place BEFORE DELETE ON compact_gold_report_places
+                    WHEN EXISTS (SELECT 1 FROM compact_gold_reports WHERE genesis=OLD.genesis AND request_id=OLD.request_id)
+                      OR EXISTS (SELECT 1 FROM expired_self_reports WHERE genesis=OLD.genesis AND request_id=OLD.request_id)
+                    BEGIN
+                        INSERT OR IGNORE INTO evicted_self_places VALUES
+                            (OLD.genesis,OLD.request_id,OLD.parent,OLD.root,OLD.owner,OLD.position,OLD.path);
+                    END""")
         self.receipts = CompactReceiptQueue(gateway,database) if gateway.archive_free_gold else None
         self.rosettes = CompactGoldRosettes(gateway,database) if rosettes else None
 
@@ -190,6 +218,207 @@ class PlannedGoldSettlement:
                                   (self.gateway.genesis, anchor, first_late_round, rounds)).fetchone() is not None
         except sqlite3.Error:
             return False
+
+    @staticmethod
+    def _self_links(db, key):
+        """Inputs that can establish inclusion, including batches learned from another node."""
+        batches = db.execute("""SELECT b.parent,b.winner,b.root,b.block,b.height
+            FROM compact_gold_batch_members m JOIN compact_gold_batches b USING(genesis,parent,winner)
+            WHERE m.genesis=? AND m.request_id=? ORDER BY b.parent,b.winner""", key).fetchall()
+        places = db.execute("""SELECT parent,root,owner,position,path FROM compact_gold_report_places
+            WHERE genesis=? AND request_id=? ORDER BY parent,root""", key).fetchall()
+        evicted = db.execute("""SELECT parent,root,owner,position,path FROM evicted_self_places
+            WHERE genesis=? AND request_id=? ORDER BY parent,root""", key).fetchall()
+        relayed = db.execute("""SELECT parent,root,winner,members FROM compact_gold_relayed_batches
+            WHERE genesis=? AND EXISTS (SELECT 1 FROM json_each(members) WHERE json_extract(value,'$[0]')=?)
+            ORDER BY parent,root""", key).fetchall()
+        accepted = db.execute("""SELECT block_hash,height FROM genesis_gold_batch_reports
+            WHERE genesis=? AND request_id=? ORDER BY block_hash""", key).fetchall()
+        # Core can accept a Gold before the local batch index catches up.
+        accepted.extend(db.execute("""SELECT candidate_hash,candidate_height FROM genesis_gold_publications
+            WHERE genesis=? AND request_id=? AND candidate_hash IS NOT NULL ORDER BY parent,root""", key))
+        return dict(batches=batches, places=places, evicted=evicted, relayed=relayed, accepted=accepted)
+
+    def _self_included(self, db, key, links, head):
+        """Also check the committed root when the block index is late or the batch came by relay."""
+        call = self.gateway._call
+        height = head["head_height"]
+        for parent, root, owner, position, path in links["evicted"]:
+            if self._committed_root(parent, height) == root:
+                with db:
+                    db.execute("""INSERT OR IGNORE INTO compact_gold_report_places VALUES (?,?,?,?,?,?,?)""",
+                               (key[0], parent, root, key[1], owner, position, path))
+                    db.execute("""DELETE FROM evicted_self_places
+                        WHERE genesis=? AND request_id=? AND parent=? AND root=?""", (*key, parent, root))
+                return True
+        blocks = links["accepted"] + [(block, h) for _, _, _, block, h in links["batches"] if block]
+        for block, h in blocks:
+            if h <= height:
+                canonical = call("getblockhash", [h])
+                _wire(_hash(canonical), "Gold inclusion block")
+                if canonical == block:
+                    return True
+        roots = {}
+        for parent, _, root, *_ in links["batches"]:
+            roots.setdefault(parent, set()).add(root)
+        for parent, root, *_ in links["places"] + links["relayed"]:
+            roots.setdefault(parent, set()).add(root)
+        return any(self._committed_root(parent, height) in candidates for parent, candidates in roots.items())
+
+    def _committed_root(self, parent, height):
+        call = self.gateway._call
+        header = call("getblockheader", [parent])
+        child = header["height"] + 1
+        if header["confirmations"] > 0 and child <= height:
+            block = call("getblockhash", [child])
+            _wire(_hash(block), "Gold batch child")
+            return self.batches.block_report_root(block)
+        return None
+
+    def _late_places(self, db, head, window):
+        """A child or a neighbour's place can arrive after E. Recover only the proven place,
+        never a lease. A new tip can also orphan that place again."""
+        genesis, tip = self.gateway.genesis, head["head_hash"]
+        rows = db.execute("""SELECT request_id,proof,included_in,
+                              json_extract(evidence,'$.compact_gold_reports[0]'),json_extract(evidence,'$.places')
+            FROM expired_self_reports e WHERE genesis=? AND range_hex IN (SELECT value FROM json_each(?))
+            AND (included_in IS NOT NULL OR json_array_length(evidence,'$.places')>0 OR EXISTS (
+              SELECT 1 FROM compact_gold_report_places p WHERE p.genesis=e.genesis AND p.request_id=e.request_id)
+              OR EXISTS (SELECT 1 FROM evicted_self_places p WHERE p.genesis=e.genesis AND p.request_id=e.request_id))""",
+                          (genesis, window)).fetchall()
+        for request, proof, pinned, raw, places in rows:
+            key = genesis, request
+            _, _, _, number, rnd, actor, count, science, *_ = json.loads(raw)
+            report = GoldReport(genesis, request, int(number, 16), rnd, actor, count, science)
+            known = db.execute("""SELECT parent,root,owner,position,path FROM compact_gold_report_places
+                                  WHERE genesis=? AND request_id=? AND owner=?""", (*key, actor)).fetchall()
+            evicted = db.execute("""SELECT parent,root,owner,position,path FROM evicted_self_places
+                                    WHERE genesis=? AND request_id=? AND owner=?""", (*key, actor)).fetchall()
+            saved = json.loads(places)
+            found = None
+            try:
+                for parent, root, owner, pos, path in known + evicted + saved:
+                    if (actor == owner and report.batch_root(pos, json.loads(path), owned=True) == root
+                            and self._committed_root(parent, head["head_height"]) == root):
+                        found = (genesis, parent, root, request, actor, pos, path)
+                        break
+            except HeadChanged:
+                raise
+            except (CoreObservationError, KeyError, TypeError, ValueError, IndexError):
+                continue  # never clear a known inclusion on an unavailable observation
+            if (found is None and pinned is None) or (found and pinned == tip and not evicted
+                                                       and (parent, root, owner, pos, path) in known):
+                continue
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                current = self.gateway._head()
+                if not current["ready"] or current["head_hash"] != tip:
+                    raise HeadChanged("The self-reservation window moved during inclusion recovery")
+                if found:
+                    db.execute("INSERT OR IGNORE INTO compact_gold_report_places VALUES (?,?,?,?,?,?,?)", found)
+                    db.execute("""DELETE FROM evicted_self_places
+                        WHERE genesis=? AND request_id=? AND parent=? AND root=?""", (*key, parent, root))
+                    place = [parent, root, owner, pos, path]
+                    if place not in saved:
+                        db.execute("""UPDATE expired_self_reports SET evidence=json_insert(evidence,'$.places[#]',json(?))
+                                      WHERE genesis=? AND request_id=? AND proof=?""",
+                                   (json.dumps(place), *key, proof))
+                db.execute("""UPDATE expired_self_reports SET included_in=?
+                              WHERE genesis=? AND request_id=? AND proof=?""",
+                           (tip if found else None, *key, proof))
+
+    @staticmethod
+    def _retire_self_report(db, key, proof, deadline, now, tip, links):
+        # A batch cannot be edited in place: its paths commit the entire member list.
+        # Save its membership, not just this report's path. Other reports stay active.
+        evidence = dict(links, members=[], places=links["places"] + links["evicted"])
+        for parent, winner, *_ in links["batches"]:
+            batch = key[0], parent, winner
+            evidence["members"].extend(db.execute("""DELETE FROM compact_gold_batch_members
+                WHERE genesis=? AND parent=? AND winner=? RETURNING *""", batch))
+            db.execute("DELETE FROM compact_gold_batches WHERE genesis=? AND parent=? AND winner=?", batch)
+        if any(block for _, _, _, block, _ in links["batches"]):
+            # Invalidate the pending-work projection, including in another gateway on this DB.
+            db.execute("""INSERT INTO compact_gold_batch_revision VALUES (?,1)
+                ON CONFLICT(genesis) DO UPDATE SET revision=revision+1""", (key[0],))
+        for parent, root, *_ in links["relayed"]:
+            db.execute("DELETE FROM compact_gold_relayed_batches WHERE genesis=? AND parent=? AND root=?",
+                       (key[0], parent, root))
+        # Capture the acknowledgement before the report deletion trigger runs.
+        for table in ("compact_gold_report_acks", "compact_gold_report_places", "compact_gold_recent_reports",
+                      "compact_gold_report_display_times", "genesis_gold_batch_reports", "genesis_gold_publications",
+                      "compact_gold_assignments", "compact_gold_reports"):
+            evidence[table] = db.execute(f"DELETE FROM {table} WHERE genesis=? AND request_id=? RETURNING *",
+                                         key).fetchall()
+        db.execute("DELETE FROM evicted_self_places WHERE genesis=? AND request_id=?", key)
+        for table in ("self_reservations", "own_reservation_hours", "retired_reservation_hours"):
+            evidence[table] = db.execute(f"""DELETE FROM {table}
+                WHERE genesis=? AND request=? AND deadline<=? RETURNING *""", (*key, now)).fetchall()
+        db.execute("""INSERT INTO expired_self_reports
+            (genesis,request_id,proof,deadline,archived_at,head,range_hex,evidence) VALUES (?,?,?,?,?,?,?,?)""",
+                   (*key, proof, deadline, now, tip, evidence["compact_gold_reports"][0][3],
+                    json.dumps(evidence, separators=(",", ":"))))
+
+    def release_expired_self_reports(self, store, head, anchor, ranges):
+        """Only for Core's ledger-backed window: neither Gold nor qualified report on these ranges.
+        Resolve the branch evidence before locking, then recheck tip and local evidence under lock."""
+        g, tip, now = self.gateway, head["head_hash"], int(store.clock())
+        with closing(sqlite3.connect(self.database)) as db:
+            window = json.dumps([f"{n:016x}" for n in ranges])
+            self._late_places(db, head, window)
+            rows = db.execute("""SELECT r.request_id,r.range_hex,r.actor_script,a.proof
+                FROM compact_gold_reports r JOIN compact_gold_assignments a USING(genesis,request_id)
+                WHERE r.genesis=? AND r.plan_anchor=? AND r.range_hex IN (SELECT value FROM json_each(?))""",
+                              (g.genesis, anchor, window)).fetchall()
+            due = {}
+            for request, number, owner, proof in rows:
+                try:
+                    piece = SelfReservation.from_lease(g.genesis, request, int(number, 16), owner, proof)
+                    if piece.deadline <= now and request == lane_request(g.genesis, anchor, piece.range):
+                        due[request] = piece
+                except (TypeError, ValueError):
+                    continue  # No trustworthy hour: keep all evidence.
+            # Gold uses the lane id. An ordinary batch report uses the owner-specific
+            # EarlyReportAuditKey (also used by PlannedWorkGateway._own_placed_rows).
+            ids = list(due)
+            for offset in range(0, len(ids), 50):  # two keys each, getpgnauditstate maximum 100
+                group = ids[offset:offset + 50]
+                owners = {request: request for request in group}
+                for request in group:
+                    subject = _tagged_hash("PGN/GOLD/TICKET-AUDIT/1", _id(request) + _script(due[request].owner))
+                    owners[_tagged_hash("PGN/GOLD/CERTIFIED-BATCH-REPORT/1", _id(g.genesis) + _id(subject))] = request
+                try:
+                    # Even a pending opening on the accepted branch proves inclusion.
+                    known = {owners[row["request_id"]] for row in exact_audit_states(g._call, list(owners), tip)}
+                except HeadChanged:
+                    raise
+                except CoreObservationError:
+                    continue
+                for request in group:
+                    if request in known:
+                        continue
+                    piece, key = due[request], (g.genesis, request)
+                    links = self._self_links(db, key)
+                    try:
+                        if self._self_included(db, key, links, head):
+                            continue
+                        if not store.verify(piece.owner, piece.signature, piece.challenge()):
+                            continue
+                    except HeadChanged:
+                        raise
+                    except (CoreObservationError, KeyError, TypeError, ValueError, IndexError):
+                        continue
+                    with db:
+                        db.execute("BEGIN IMMEDIATE")
+                        current = db.execute("""SELECT a.proof FROM compact_gold_assignments a
+                            JOIN compact_gold_reports r USING(genesis,request_id)
+                            WHERE r.genesis=? AND r.request_id=? AND r.actor_script=? AND r.plan_anchor=?
+                            AND r.range_hex=?""", (*key, piece.owner, anchor, f"{piece.range:016x}")).fetchone()
+                        if current == (piece.lease_wire(),) and links == self._self_links(db, key):
+                            current_head = g._head()
+                            if not current_head["ready"] or current_head["head_hash"] != tip:
+                                raise HeadChanged("The self-reservation window moved during expiry")
+                            self._retire_self_report(db, key, current[0], piece.deadline, now, tip, links)
 
     def stage_report(self, payload):
         scope = {"anchor", "actor_script", "round", "head_hash"}
@@ -214,6 +443,16 @@ class PlannedGoldSettlement:
         _wire(isinstance(address, str) and bool(address), "compact Gold signer address")
         if g._call("verifymessage", [address, signature, claim.challenge(parent)]) is not True:
             raise InvalidScope("Compact report signature differs from its assigned owner and parent")
+        # A report can arrive before this node's next draw or reservation announcement.
+        service = getattr(g, "self_reservations", None)
+        if service is not None and rules_for(g.genesis).report_audits_from:
+            with closing(sqlite3.connect(self.database)) as db:
+                prior = db.execute("""SELECT proof FROM compact_gold_assignments
+                    WHERE genesis=? AND request_id=?""", (g.genesis, claim.request)).fetchone()
+                archived = db.execute("""SELECT 1 FROM expired_self_reports
+                    WHERE genesis=? AND request_id=?""", (g.genesis, claim.request)).fetchone()
+            if (prior or archived) and prior != (claim.assigned_ticket,):
+                service.window()
         confirmed = self.batches.has_canonical(claim.request, observation)
         g._ready_head(parent, "compact report staging")
         if g.ticket_assignments is not None:
@@ -237,6 +476,16 @@ class PlannedGoldSettlement:
                 if stored is not None and (prior_assignment[0] if prior_assignment else None) != claim.assigned_ticket:
                     raise InvalidScope("This report belongs to an earlier ticket assignment")
                 if stored is None:
+                    if rules_for(g.genesis).report_audits_from:
+                        try:
+                            piece = SelfReservation.from_lease(*key, claim.range_number, actor, claim.assigned_ticket)
+                        except (TypeError, ValueError) as error:
+                            raise InvalidScope("Expected the signed self reservation") from error
+                        if (piece.deadline <= int(getattr(g.ticket_assignments, "clock", time)())
+                                or db.execute("""SELECT 1 FROM expired_self_reports
+                                    WHERE genesis=? AND request_id=? AND (proof=? OR included_in IS NOT NULL)""",
+                                              (*key, claim.assigned_ticket)).fetchone()):
+                            raise InvalidScope("This reservation expired or its range was included")
                     db.execute("INSERT INTO compact_gold_reports VALUES (?,?,?,?,?,?,?,?,?,?)",
                                (*key,*immutable,parent,signature))
                     if claim.assigned_ticket is not None:

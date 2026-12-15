@@ -309,6 +309,7 @@ class LightReservations:
         self.genesis, self.owner = genesis, owner
         self.anchor = self.piece = self.gold = None
         self.done = []       # range numbers as text, oldest first
+        self.done_until = {}  # signed E, never the saving or restart time
         self.requests = {}   # request id -> range, for the last few tickets
         self._lock = Lock()
         if self.path is not None and self.path.is_file():
@@ -341,6 +342,9 @@ class LightReservations:
             return
         self.piece, self.anchor = piece, saved.get("anchor") if piece is not None else None
         self.done, self.requests, self.gold = done[-DOOR_DONE_RANGES:], requests, gold
+        deadlines = saved.get("done_until")
+        if type(deadlines) is dict:
+            self.done_until = {n: deadlines[n] for n in self.done if type(deadlines.get(n)) is int}
 
     def _save(self):
         if self.path is None:
@@ -348,6 +352,8 @@ class LightReservations:
         document = dict(schema=self.SCHEMA, genesis=self.genesis, owner=self.owner, anchor=self.anchor,
                         piece=None if self.piece is None else self.piece.wire(), done=self.done,
                         requests=self.requests, gold=self.gold)
+        if self.done_until:
+            document["done_until"] = self.done_until
         self.path.parent.mkdir(parents=True, exist_ok=True)
         atomic_bytes(self.path, json.dumps(document, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n")
 
@@ -363,16 +369,31 @@ class LightReservations:
     def keep(self, piece, anchor):
         """Written before the miner computes: the hour is the one in this piece, whatever happens next."""
         with self._lock:
+            number = str(piece.range)
+            if (rules_for(self.genesis).report_audits_from and number in self.done
+                    and self.done_until.get(number, 0) <= piece.issued):
+                self.done.remove(number)
+                self.done_until.pop(number, None)
             self.piece, self.anchor = piece, anchor
             self.requests[piece.request] = str(piece.range)
             while len(self.requests) > 16:
                 del self.requests[next(iter(self.requests))]
             self._save()
 
+    def exclusions(self, now):
+        """Undated legacy hints cannot overrule the audit ledger. Keep live signed hours across doors."""
+        with self._lock:
+            if not rules_for(self.genesis).report_audits_from:
+                return list(self.done)
+            return [n for n in self.done if self.done_until.get(n, 0) > now]
+
     def _spend(self, number):
         if number not in self.done:
             self.done = (self.done + [number])[-DOOR_DONE_RANGES:]
         if self.piece is not None and str(self.piece.range) == number:
+            if rules_for(self.genesis).report_audits_from:
+                self.done_until[number] = self.piece.deadline
+                self.done_until = {n: self.done_until[n] for n in self.done if n in self.done_until}
             self.piece = self.anchor = None
 
     def spend(self, number):
@@ -381,10 +402,13 @@ class LightReservations:
             self._spend(str(number))
             self._save()
 
-    def reported(self, request):
+    def reported(self, request, proof=None):
         """The report of this ticket is staged at a full node: the miner takes its next ticket (rule 6)."""
         with self._lock:
             number = self.requests.get(request)
+            if (proof and self.piece and self.piece.request == request and rules_for(self.genesis).report_audits_from
+                    and proof != self.piece.lease_wire()):
+                return  # late acknowledgement from a previous generation
             if number is not None and number not in self.done:
                 self._spend(number)
                 self._save()
@@ -1095,7 +1119,7 @@ class LightWorkClient:
                 or result.get("count_root") != report.count_root or result.get("scientific_root") != report.scientific_root):
             raise WorkConnectionError("Compact report confirmation differs from the signed commitment")
         if self._door_tickets is not None:
-            self._door_tickets.reported(report.request)
+            self._door_tickets.reported(report.request, report.assigned_ticket)
         if early_ack is not None:
             opening = result.get("early_audit")
             if (type(opening) is not dict or opening.keys() != {"anchor", "challenger", "nonce", "report"}
@@ -1620,7 +1644,8 @@ class LightWorkClient:
 
     def _door_offer(self, tickets, head_hash, anchor, owner, sign, now):
         """Ask a full node for a free range, sign the reservation, deposit it. Returns (piece, gateway)."""
-        payload = dict(owner=owner, head_hash=head_hash, done=list(tickets.done))
+        done = tickets.exclusions(now)
+        payload = dict(owner=owner, head_hash=head_hash, done=done)
         if tickets.gold is not None:
             payload["proven_range"] = tickets.gold
         offer, gateway = self._door_exchange(None, "/v1/self-reservation-offer", payload, head_hash, "offer")
@@ -1647,10 +1672,10 @@ class LightWorkClient:
             if (piece.genesis != self.genesis or piece.owner != owner or piece.range != int(number)
                     or piece.request != request or not now < piece.deadline <= now + HOUR + SKEW):
                 raise refuse("The full node returned a held reservation that is not this miner's ticket")
-            if number in tickets.done:
+            if number in done:
                 raise WorkServiceUnavailable("The full node has not received this miner's last report yet")
             return piece, gateway
-        if number in tickets.done:
+        if number in done:
             raise refuse("The full node offered a range this miner already computed")
         generation, deadline = token_hex(16), now + HOUR
         signature = sign(reservation_challenge(self.genesis, request, int(number), owner, generation, deadline))

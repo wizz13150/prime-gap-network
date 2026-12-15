@@ -34,6 +34,8 @@ from threading import Lock
 from time import time
 
 from gold_audit_proof import GoldReport
+from gold_chain_rules import rules_for
+from self_reservations import SelfReservation
 from light_gateway import (ActorOrRoundNotAssigned, CoreObservationError, DECIMAL, HeadChanged, InvalidScope, SCRIPT,
                            TicketPlanInactive, _hash, _validate_signature)
 from work_relay import MAX_PIECE, STALE
@@ -207,6 +209,14 @@ class ReportKind:
                     g.ticket_assignments.require_current(db, claim, early=early_pledges(g))
                 except InvalidScope:
                     return STALE  # reissued or past its lease: time, not a forgery
+        if rules_for(g.genesis).report_audits_from:
+            try:
+                piece = SelfReservation.from_lease(g.genesis, claim.request, claim.range_number,
+                                                   claim.owner, claim.assigned_ticket)
+            except (TypeError, ValueError):
+                return False
+            if piece.deadline <= int(self.clock()):
+                return STALE
         if early_pledges(g):
             return self._early_ack(claim, payload["early_ack"])
         return True

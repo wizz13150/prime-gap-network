@@ -30,6 +30,7 @@ even a node: a quota of live reservations for owners without proven work, proven
 (a Gold of the owner in the recent blocks of this branch, read from Core) outside it.
 """
 
+import sqlite3
 import threading
 from time import time
 
@@ -87,6 +88,7 @@ class LightDoor:
 class SelfReservationService:
     def __init__(self, gateway):
         self.gateway = gateway
+        self._ledger_tip = None
         self._window = (None, None, ())  # head, plan anchor, ranges
         self._admitted = (None, {})      # head, {range outside the list: Core admits a claim on it}
         self._lock = threading.Lock()
@@ -102,8 +104,23 @@ class SelfReservationService:
         if not head["ready"]:
             return None
         with self._lock:
-            if self._window[0] == head["head_hash"]:
-                return self._window
+            current, ledger_tip = self._window, self._ledger_tip
+        if current[0] != head["head_hash"]:
+            current, ledger_tip = self._read_window(head)
+            with self._lock:
+                self._window, self._ledger_tip = current, ledger_tip
+        # The chain view is cacheable by tip. Signed hours can expire at this very same tip.
+        settlement = getattr(self.gateway, "gold_settlement", None)
+        if ledger_tip == current[0] and settlement is not None:
+            store = self.store
+            if store is not None and store.rules.report_audits_from:
+                try:
+                    settlement.release_expired_self_reports(store, head, current[1], current[2])
+                except sqlite3.Error as error:
+                    raise CoreObservationError("Self reservation history unavailable") from error
+        return current
+
+    def _read_window(self, head):
         state = self.gateway._call("getpgngoldticketplan", [head["head_hash"], None, False, True])
         ranges = state.get("self_reservation_window") if type(state) is dict else None
         if (type(state) is not dict or state.get("head_hash") != head["head_hash"]
@@ -111,9 +128,7 @@ class SelfReservationService:
                 or any(type(value) is not str or not value.isdigit() or len(value) > 20 for value in ranges)):
             raise CoreObservationError("The self-reservation window is unavailable")
         current = head["head_hash"], state["anchor"], tuple(int(value) for value in ranges)
-        with self._lock:
-            self._window = current
-        return current
+        return current, current[0] if state.get("self_draw_from") == "lowest_unsearched" else None
 
     def open_ranges(self, observed, *candidates):
         """The ranges a Gold claim is still valid on at this head: the drawing list, and on a chain whose
@@ -398,7 +413,7 @@ class SearchedKind:
             # a piece judged STALE is refused for good. Its own piece teaches this node nothing.
             return True
         store = self.service.store
-        if store is None:
+        if store is None or store.rules.report_audits_from:
             return STALE
         try:
             window = self._window()
@@ -417,7 +432,7 @@ class SearchedKind:
 
     def pieces(self):
         store = self.service.store
-        if store is None:
+        if store is None or store.rules.report_audits_from:
             return []
         try:
             window = self._window()

@@ -7,27 +7,21 @@ Rules (plan-81/ETAPE3-SANS-EMETTEUR.md, section 2):
    not a Gold, not a block, not a fork. A second piece for the same range and owner
    before E is refused.
 3. Pool = the 100 lowest free ranges of the chain window, minus the live reservations
-   of others. Equal-chance draw.
+   of others. See draw() for the selection rule.
 4. Two live reservations on one range: the earlier deadline wins, then the smaller
    digest. Every node computes the same winner whatever the arrival order.
 5. One live reservation per owner. A received piece issued more than SKEW seconds
    before its reception cannot displace a known reservation (no backdating).
-6. Node-local, not consensus: once a report on a range is staged here, whoever made it, that
-   ticket is spent for every miner at this node (9 Dec 2026: two miners on range 38). Its reservation is dropped at once and the range is never drawn
-   again by this owner (8 Dec 2026, bench 8 "sansgold": a ticket without Gold kept its miner on
-   the same, already computed ticket, first until E, then for good, as the draw favours the
-   oldest range and a ticket id depends only on its range). A Gold or report of that ticket
-   loses nothing: it carries its own signed lease, which is all Core checks.
-   The same holds for another owner seen from here: once this node holds that owner's report for a
-   range, the owner's piece on that range no longer holds its one live range (its next piece is
-   accepted, the spent one is dropped), and a late piece for the spent range is STALE.
+6. Every active staged report spends its range here for every owner (one request id per
+   range). On report-audited chains, settlement retires an expired, unplaced report
+   before a new draw. Its old signed hour never becomes a new reservation.
 7. Door, node-local (9 Dec 2026): a full node that serves Light Miners keeps the reservations they
    sign and deposit (serve). The door never signs for them. It is stricter than the relay between
    neighbours: no piece issued more than SKEW seconds ago, never a range another owner holds here
    (first kept), and at most a fixed number of live reservations of owners without proven work.
 """
 
-from base64 import b64decode
+from base64 import b64decode, b64encode
 from binascii import Error as Base64Error
 from contextlib import closing
 from dataclasses import dataclass
@@ -39,6 +33,7 @@ import struct
 from time import time
 
 from gold_chain_rules import rules_for
+from gold_ticket_plan import read_compact
 from horizon_gold_proof import compact
 from ticket_intent import _id, _script, _tagged_hash, assigned_ticket_challenge
 
@@ -117,6 +112,18 @@ class SelfReservation:
         return (struct.pack("<Q", self.deadline) + _script(self.owner) + bytes.fromhex(self.generation)
                 + compact(len(signature)) + signature + _id(self_reservation_identity(self.genesis))
                 + struct.pack("<Q", self.range)).hex()
+
+    @classmethod
+    def from_lease(cls, genesis, request, number, owner, proof):
+        """Decode only this owner's canonical self-reservation, including epoch and ordinal."""
+        raw = bytes.fromhex(proof)
+        pos = 8 + len(_script(owner))
+        size, start = read_compact(raw, pos + 16)
+        piece = cls(genesis, owner, number, request, int.from_bytes(raw[:8], "little"),
+                    raw[pos:pos + 16].hex(), b64encode(raw[start:start + size]).decode("ascii"))
+        if piece.lease_wire() != proof:
+            raise ValueError("Not a canonical self reservation for this range")
+        return piece
 
     def wire(self):
         return dict(genesis=self.genesis, owner=self.owner, range=str(self.range), request=self.request,
@@ -237,10 +244,19 @@ class SelfReservations:
             return False
         return True
 
+    def _archived(self, db, piece):
+        if not self.rules.report_audits_from:
+            return False
+        # The store can be initialized before the settlement tables.
+        return (db.execute("SELECT 1 FROM sqlite_schema WHERE name='expired_self_reports'").fetchone() is not None
+                and db.execute("""SELECT 1 FROM expired_self_reports
+                    WHERE genesis=? AND request_id=? AND proof=?""",
+                               (piece.genesis, piece.request, piece.lease_wire())).fetchone() is not None)
+
     def _judge_known(self, db, piece, known, now, open_ranges, spent=frozenset()):
         """The verdict against the stored live pieces (read in the caller's transaction).
         spent: the ranges this node holds the piece owner's report for (rule 6)."""
-        if any(other == piece for other in known):
+        if any(other == piece for other in known) or self._archived(db, piece):
             return STALE
         if piece.range in spent:
             # The owner already reported on this range: its ticket is spent, whatever piece carries it.
@@ -269,6 +285,7 @@ class SelfReservations:
 
     def receive(self, piece, now=None, *, open_ranges=None):
         """Keep a received piece when judge says True; returns the verdict."""
+        supplied_time = now
         now = self._now(now)
         verdict = self._judge_piece(piece, now)
         if verdict is not True:
@@ -278,6 +295,10 @@ class SelfReservations:
         with closing(sqlite3.connect(self.path, timeout=30, isolation_level=None)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                now = self._now(supplied_time)
+                if piece.deadline <= now:
+                    db.execute("ROLLBACK")
+                    return STALE
                 verdict = self._judge_known(db, piece, self._rows(db, now), now, open_ranges,
                                             self._spent(db, piece.owner))
                 if verdict is True:
@@ -341,11 +362,15 @@ class SelfReservations:
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='compact_gold_reports'").fetchone() is None:
             return set()
         rows = db.execute("SELECT range_hex FROM compact_gold_reports WHERE genesis=?", (self.genesis,)).fetchall()
+        if self.rules.report_audits_from and db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='expired_self_reports'").fetchone():
+            rows.extend(db.execute("""SELECT range_hex FROM expired_self_reports
+                                      WHERE genesis=? AND included_in IS NOT NULL""", (self.genesis,)))
         return {int(value, 16) for value, in rows}
 
     def spent(self, owner):
         """Ranges already reported on at this node (rule 6): the staged compact reports, kept by the
-        Gold settlement in the same database, whoever reported them. None of them is drawn again.
+        Gold settlement in the same database, whoever reported them. Only active reports count.
 
         A range has one request identity for every miner, and this node keeps one report per request:
         once any miner's report on a range is staged here, no other miner's report on it can be. On
@@ -362,7 +387,10 @@ class SelfReservations:
         (spent). A node whose store is empty (a new install, lost data) therefore drew among the lowest
         free ranges, which the others had searched long ago: on 9 Dec 2026 WIZZ, reinstalled at 20:31,
         computed 28 such tickets in a row and the chain had no block for three hours.
-        Hearsay, not evidence: the draw prefers the other ranges and falls back on these."""
+        Hearsay, not evidence: only legacy chains use these undated hints. On report-audited
+        chains the ledger filters validated ranges in the Core window itself."""
+        if self.rules.report_audits_from:
+            return set()
         with closing(sqlite3.connect(self.path)) as db:
             rows = db.execute("SELECT range FROM searched_hints WHERE genesis=?", (self.genesis,)).fetchall()
         return {int(value) for value, in rows}
@@ -370,6 +398,8 @@ class SelfReservations:
     def learn(self, ranges, window):
         """Keep the hinted ranges that are free in the chain window and drop those that left it, so the
         table never holds more than one window. Returns how many are new."""
+        if self.rules.report_audits_from:
+            return 0
         window = set(window)
         with closing(sqlite3.connect(self.path, timeout=30)) as db, db:
             known = {int(value) for value, in db.execute(
@@ -415,6 +445,7 @@ class SelfReservations:
         TAKEN (another owner holds the range here), HELD (the owner holds another live range, or tries
         to move its hour), FULL (the door's quota of owners without proven work).
         strangers: that quota. proven: the caller checked this owner's recent Gold on the chain."""
+        supplied_time = now
         now = self._now(now)
         if type(piece) is not SelfReservation or piece.genesis != self.genesis:
             return FORGED
@@ -434,6 +465,10 @@ class SelfReservations:
         with closing(sqlite3.connect(self.path, timeout=30, isolation_level=None)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                now = self._now(supplied_time)
+                if piece.deadline <= now:
+                    db.execute("ROLLBACK")
+                    return EXPIRED
                 known = self._rows(db, now)
                 verdict = self._judge_known(db, piece, known, now, open_ranges, self._spent(db, piece.owner))
                 if verdict is STALE:
