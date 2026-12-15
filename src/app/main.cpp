@@ -2517,13 +2517,18 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      status->setText(message);window.setProperty("pgn_update_resume_error",message);
     }
    });
-   const auto requestLightMining=[canvas,lightWorker,device,pendingUpdateResume,&window,recordMiningRequested,switchTo,switchFrom,switchStarted,switchRun](bool on,const char* by){
+   const auto requestLightMining=[canvas,lightWorker,device,pendingUpdateResume,&window,recordMiningRequested,switchTo,switchFrom,switchStarted,switchRun,state](bool on,const char* by){
     pgn::diagnostics::recordEvent("mining_request",{{"on",on},{"by",by}});
     // Astra M1 sexies: an OFF that does not come from a card switch itself ends the switch, so nothing starts again.
     if(!on&&!QByteArray(by).startsWith("device card switch")&&!switchTo->isEmpty()){
      auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();
      intents.insert(*switchTo,QJsonObject{{"wanted",false}});canvas->setProperty("pgn_update_gpu_intents",intents);
      switchTo->clear();switchFrom->clear();*switchStarted=false;switchRun->invalidate();
+     // The GPU choice goes back to the attached GPU, so the cancelled one is never picked again (Astra M1 nonies).
+     if(!device->deviceId.isEmpty()){
+      QSaveFile choice(QDir(state).filePath("mining-gpu.txt"));
+      if(choice.open(QIODevice::WriteOnly)&&choice.write(device->deviceId.toLatin1()+"\n")>=0)choice.commit();
+     }
     }
     const auto id=device->deviceId;
     if(on&&(id.isEmpty()||window.property("pgn_closing").toBool()||window.property("pgn_update_shutdown").toBool()||
@@ -2763,11 +2768,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      recordMiningRequested("device card switch");
      pgn::ui::resolveDeviceControl(canvas,deviceId,id,true,"Mining moves to this GPU");return;
     }
-    if(on&&!switchTo->isEmpty()&&deviceId.compare(device->deviceId,Qt::CaseInsensitive)==0){
-     // ON on the attached GPU while a switch is pending: the latest choice wins, the switch ends (Astra M1 septies).
-     auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();
-     intents.insert(*switchTo,QJsonObject{{"wanted",false}});canvas->setProperty("pgn_update_gpu_intents",intents);
-     switchTo->clear();switchFrom->clear();*switchStarted=false;switchRun->invalidate();
+    if(on&&deviceId.compare(device->deviceId,Qt::CaseInsensitive)==0){
+     // ON on the attached GPU: the latest choice wins; a pending switch ends and this GPU is the saved choice
+     // (Astra M1 septies, M1 nonies).
+     if(!switchTo->isEmpty()){
+      auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();
+      intents.insert(*switchTo,QJsonObject{{"wanted",false}});canvas->setProperty("pgn_update_gpu_intents",intents);
+      switchTo->clear();switchFrom->clear();*switchStarted=false;switchRun->invalidate();
+     }
      QSaveFile choice(QDir(state).filePath("mining-gpu.txt"));
      if(!choice.open(QIODevice::WriteOnly)||choice.write(deviceId.toLatin1()+"\n")<0||!choice.commit()){
       pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,"Could not save the GPU choice");return;
