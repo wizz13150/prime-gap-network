@@ -2610,7 +2610,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       }
       auto environment=pgn::app::lightLaunchEnvironment(root,installedGenesis,state,false,QCoreApplication::applicationDirPath());
       auto profileGpu=paired?paired->gpu:
-        (lightWorker->running()||lightWorker->requested()||lightWorker->preparing())&&!device->deviceId.isEmpty()?device->deviceId:pgn::app::lightProfileGpu(environment);
+        lightWorker->running()?device->deviceId:pgn::app::lightProfileGpu(environment);
       if(!paired&&profileGpu.isEmpty()&&environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty()){
        const auto reported=value.value("devices").toArray();
        // Alex, 14 Dec 2026: a GPU is chosen by its UUID, never by its index (indexes change at each reboot).
