@@ -66,7 +66,7 @@ class Surface final:public QWidget{
  void fit(){if(controller_){RECT r{0,0,LONG(width()*devicePixelRatioF()),LONG(height()*devicePixelRatioF())};controller_->put_Bounds(r);controller_->put_IsVisible(isVisible()||prewarming_);}}
  HRESULT resourceResponse(ICoreWebView2WebResourceRequestedEventArgs* args,const QString& text){
   setProperty("pgn_audit3d_resource_requests",property("pgn_audit3d_resource_requests").toInt()+1);setProperty("pgn_audit3d_last_resource",text);
-  const QUrl url(text);static const QSet<QString> names{"audit_native_rail.mjs","audit_mesh_clearance.mjs","network-animation.html","audit_network_controller.js","audit_network_scene.mjs","audit_activity_model.mjs","four-audit-entities.glb","assets.json","WEBVIEW2-LICENSE.txt"};
+  const QUrl url(text);static const QSet<QString> names{"ticket_rate_graph.mjs","audit_native_rail.mjs","audit_mesh_clearance.mjs","network-animation.html","audit_network_controller.js","audit_network_scene.mjs","audit_activity_model.mjs","four-audit-entities.glb","assets.json","WEBVIEW2-LICENSE.txt"};
   const auto name=url.path().mid(1);
    const auto expectedHost=numberLens_ ? QStringLiteral("pgn-number-lens.invalid") : QStringLiteral("pgn-audit.invalid");
    const bool permitted=numberLens_ ? name==entry_ && !url.hasQuery() : names.contains(name);

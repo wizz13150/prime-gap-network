@@ -34,6 +34,8 @@ void AuditAnimationView::registerLocalRenderer(){
 #endif
 }
 struct AuditAnimationView::Impl{
+ TicketSeriesReader series;
+ QPushButton *graph{}, *animation{};
  Reader reader;Projection projection;QTimer timer;QLabel* status{};QPushButton* previewButton{};qint64 height{};QString hash;QJsonArray watched,displayed;QJsonObject last;
  bool busy{},reset{true},started{},ready{},preview{},warming{};quint64 generation{};int fastReplies{};
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
@@ -52,13 +54,52 @@ AuditAnimationView::AuditAnimationView(Reader reader,Projection projection,QWidg
  impl_->surface->onPreview=[this]{preview();};
  impl_->surface->onAtlas=[this](const QJsonObject& command){if(onAtlasCommand)onAtlasCommand(command);reproject();};
  impl_->surface->onWatched=[this](const QJsonArray& ids){if(!impl_->preview)impl_->displayed=ids;};
- impl_->surface->onReady=[this]{impl_->ready=true;impl_->previewButton->setEnabled(true);if(!isVisible()&&!impl_->warming)impl_->surface->suspend();refresh();};
+ impl_->surface->onReady=[this]{
+  impl_->series.reset();
+  if(impl_->graph){
+   impl_->graph->setEnabled(true);
+   if(impl_->graph->isChecked())impl_->series.publish({{"action","show"}});
+  }
+  impl_->ready=true;impl_->previewButton->setEnabled(true);if(!isVisible()&&!impl_->warming)impl_->surface->suspend();refresh();};
  impl_->surface->onError=[this](const QString& error){impl_->previewButton->setEnabled(false);impl_->status->setText(error);setProperty("pgn_audit_animation_error",error);};
 #else
  impl_->status->setText("The articulated audit renderer is currently available on Windows");previewButton->setEnabled(false);box->addStretch();
 #endif
  impl_->timer.setInterval(auditPollMs);connect(&impl_->timer,&QTimer::timeout,this,[this]{refresh();});impl_->timer.start();
  QTimer::singleShot(1200,this,[this]{prepareRenderer();});
+}
+void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
+#if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
+ if(impl_->graph||!read)return;
+ impl_->series.read=std::move(read);
+ impl_->series.publish=[this](QJsonObject message){
+  impl_->surface->project({{"__ticketGraph",message}});
+ };
+ auto* line=layout()->itemAt(0)->layout();
+ const auto button=[this,line](const char* title,const char* name){
+  auto* b=new QPushButton(title,this);
+  b->setObjectName(name);b->setCheckable(true);b->setAutoExclusive(true);
+  b->setStyleSheet("QPushButton{min-width:0;min-height:0;font:12px 'Segoe UI';color:#8aa7ab;"
+                   "border:1px solid #23474b;border-radius:10px;padding:2px 10px;}"
+                   "QPushButton:checked{background:#123d3d;color:#dcfff8;border-color:#5fd3a8;}"
+                   "QPushButton:hover{border-color:#9fd8cf;}");
+  line->addWidget(b);
+  return b;
+ };
+ impl_->animation=button("Animation","pgn-audit-mode-animation");
+ impl_->graph=button("Graph","pgn-audit-mode-graph");
+ impl_->animation->setChecked(true);impl_->graph->setEnabled(impl_->ready);
+ connect(impl_->graph,&QPushButton::toggled,this,[this](bool show){
+  auto& d=*impl_;
+  d.series.stop();
+  d.series.publish({{"action",show?"show":"hide"}});
+  d.preview=false;d.reset=true;
+  if(show)d.series.observe(d.hash,int(d.height));
+  else refresh();
+ });
+#else
+ Q_UNUSED(read);
+#endif
 }
 AuditAnimationView::~AuditAnimationView(){
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
@@ -122,7 +163,7 @@ void AuditAnimationView::showEvent(QShowEvent* event){
  prepareRenderer();
  QTimer::singleShot(0,this,[this]{refresh();});
 }
-void AuditAnimationView::hideEvent(QHideEvent* event){++impl_->generation;impl_->reset=true;impl_->preview=false;impl_->displayed={};
+void AuditAnimationView::hideEvent(QHideEvent* event){impl_->series.stop();++impl_->generation;impl_->reset=true;impl_->preview=false;impl_->displayed={};
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
  impl_->surface->suspend();
 #endif
@@ -135,7 +176,7 @@ void AuditAnimationView::reproject(){
 }
 void AuditAnimationView::preview(){
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
- if(!impl_->ready)return;++impl_->generation;impl_->preview=true;impl_->status->setText(QStringLiteral("Animation preview \u00b7 simulated activity"));impl_->surface->preview(impl_->projection?impl_->projection({},impl_->surface):QJsonObject{});
+ if(!impl_->ready||(impl_->graph&&impl_->graph->isChecked()))return;++impl_->generation;impl_->preview=true;impl_->status->setText(QStringLiteral("Animation preview \u00b7 simulated activity"));impl_->surface->preview(impl_->projection?impl_->projection({},impl_->surface):QJsonObject{});
  const auto generation=impl_->generation;QTimer::singleShot(35000,this,[this,generation]{if(generation!=impl_->generation||!isVisible())return;impl_->preview=false;impl_->reset=true;refresh();});
 #endif
 }
@@ -171,6 +212,7 @@ void AuditAnimationView::refresh(){
   }
   if(!error.isEmpty()){d.status->setText(QStringLiteral("Audit activity unavailable \u00b7 ")+error);guard->setProperty("pgn_audit_animation_error",error);return;}
   d.reset=false;d.last=view;const auto state=view.value("state").toObject();d.height=state.value("height").toInteger();d.hash=state.value("bestblockhash").toString();
+  if(d.graph&&d.graph->isChecked())d.series.observe(d.hash,int(d.height));
   const auto rows=auditAnimationRows(view);
   d.watched=d.displayed;QSet<QString> ids;for(const auto& id:d.displayed)ids.insert(id.toString());for(const auto& row:rows){const auto report=row.toObject();bool active=false;for(const auto& j:report.value("jobs").toArray()){const auto job=j.toObject();active|=job.value("state")=="committed"||(job.value("state")=="assigned"&&!job.value("expired").toBool());}if(active&&d.watched.size()<32&&!ids.contains(report.value("request_id").toString())){d.watched.append(report.value("request_id"));ids.insert(report.value("request_id").toString());}}
   const auto totals=view.value("totals").toObject();const auto jobs=totals.value("active_jobs").toInteger();d.status->setText(auditActivityHeadline(view));d.status->setToolTip(auditActivityExplanation(view));d.status->setWordWrap(true);

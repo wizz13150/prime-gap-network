@@ -1,3 +1,4 @@
+import {mountTicketGraph} from './ticket_rate_graph.mjs';
 import {auditRailMarkers,matchesAtlasActivityAnchor} from './audit_activity_model.mjs';
 // The verified native Atlas owns ranges, zoom and selection. This renderer
 // shares its coordinate space with the articulated scene; no mock table/data.
@@ -59,7 +60,7 @@ function reprojectPan(){
 function schedulePan(){
  if(panFrame)return;
  panFrame=requestAnimationFrame(()=>{
-  panFrame=0;reprojectPan();if(atlas)project(endpoints({}));
+  panFrame=0;reprojectPan();if(atlas&&!ticketGraph.visible)project(endpoints({}));
  });
 }
 function lanes(){return states.filter(s=>atlas.totals[s]?.tickets>0||
@@ -181,6 +182,7 @@ function endpoints(value){
  }
  return result;
 }
+const ticketGraph=mountTicketGraph();
 const apply=window.pgnAuditApply,project=window.pgnAuditProject,oldPreview=window.pgnAuditPreview;
 window.pgnAuditLandingMarker=job=>{
  if(!matchesAtlasActivityAnchor(atlas,verifiedActivity))return undefined;
@@ -191,9 +193,18 @@ window.pgnAuditApply=value=>{
  verifiedActivity=value.preview===true?null:value.view;
  const projection=value.projection??{};
  if(!projection.__atlas)redraw();
- apply({...value,projection:endpoints(projection)});
+ const projected=endpoints(projection);
+ if(!ticketGraph.visible)apply({...value,projection:projected});
 };
-window.pgnAuditProject=value=>project(endpoints(value));
+window.pgnAuditProject=value=>{
+ if(value.__ticketGraph){
+  if(value.__ticketGraph.action==='show')window.pgnAuditSuspend();
+  ticketGraph.receive(value.__ticketGraph);
+  return;
+ }
+ const projected=endpoints(value);
+ if(!ticketGraph.visible)project(projected);
+};
 window.pgnAuditPreview=value=>{
  verifiedActivity=null;
  if(!value?.__atlas)redraw();
@@ -209,7 +220,7 @@ window.pgnAuditPreview=value=>{
  setTimeout(()=>{if(generation!==previewGeneration)return;window.pgnAuditApply({view:snapshot('passed'),projection:value,reset:false,preview:true});window.__auditNetwork.previewStarted=performance.now()},14000);
 };
 const suspend=window.pgnAuditSuspend;window.pgnAuditSuspend=()=>{previewGeneration++;suspend()};
-new ResizeObserver(()=>{redraw();if(atlas)project(endpoints({}))}).observe(rail);
+new ResizeObserver(()=>{redraw();if(atlas&&!ticketGraph.visible)project(endpoints({}))}).observe(rail);
 rail.style.cursor='grab';
 rail.style.touchAction='none';
 rail.style.userSelect='none';

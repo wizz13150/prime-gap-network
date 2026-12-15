@@ -1,5 +1,6 @@
 #pragma once
 #include <QWidget>
+#include "ui/ticket_series_reader.h"
 #include <QJsonArray>
 #include <QJsonObject>
 #include <functional>
@@ -13,6 +14,7 @@ public:
  static void registerLocalRenderer();
  AuditAnimationView(Reader,Projection,QWidget* parent=nullptr);
  ~AuditAnimationView()override;
+ void setTicketSeriesReader(TicketSeriesReader::Read read);
  void preview();
  void reproject();
  void prepareForStartup(std::function<void()> finished);
