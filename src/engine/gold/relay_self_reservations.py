@@ -112,15 +112,34 @@ class SelfReservationService:
             with self._lock:
                 self._window, self._ledger_tip = current, ledger_tip
         # The chain view is cacheable by tip. Signed hours can expire at this very same tip.
+        if not display_only and ledger_tip == current[0]:
+            self._reconcile(head, current[1], current[2])
+        return current
+
+    def _reconcile(self, head, anchor, ranges):
         settlement = getattr(self.gateway, "gold_settlement", None)
-        if not display_only and ledger_tip == current[0] and settlement is not None:
+        if settlement is not None:
             store = self.store
             if store is not None and store.rules.report_audits_from:
                 try:
-                    settlement.release_expired_self_reports(store, head, current[1], current[2])
+                    settlement.release_expired_self_reports(store, head, anchor, ranges)
                 except sqlite3.Error as error:
                     raise CoreObservationError("Self reservation history unavailable") from error
-        return current
+
+    def admission_ranges(self, observed, number):
+        """Reconcile a received ticket or report without adding a range to the draw.
+
+        For an unlisted candidate open_ranges checks both Core admission and the
+        complete qualified ledger. Recheck that same tip before using its height.
+        Display callers use open_ranges directly and never retire a report.
+        """
+        if observed is None:
+            raise CoreObservationError("The local head is not ready")
+        tip, anchor, listed = observed
+        opened = self.open_ranges(observed, number)
+        if number not in listed and number in opened and rules_for(self.gateway.genesis).report_audits_from:
+            self._reconcile(self._check_tip(tip), anchor, (number,))
+        return opened
 
     def _qualified(self, tip):
         """Physical ranges settled at one exact tip. A request can have several owners.
@@ -333,7 +352,7 @@ class SelfReservationService:
             raise InvalidScope("The reservation names another plan or range")
         now = int(door.clock())
         result = {"time": now, "range": str(piece.range), "deadline": piece.deadline}
-        open_ranges = self.open_ranges((head, anchor, ranges), piece.range)
+        open_ranges = self.admission_ranges((head, anchor, ranges), piece.range)
         if piece.range not in open_ranges:
             # Closed by a Gold, or our view lags: the miner asks for a new offer.
             return {**result, "kept": False, "refusal": "closed"}
@@ -368,6 +387,7 @@ class SelfReservationService:
         current = self.gateway._head()
         if not current["ready"] or current["head_hash"] != tip:
             raise HeadChanged("The self-reservation window moved before delivery")
+        return current
 
     def ticket(self, now=None):
         """This node's reservation resolved by Core as a Work range (pgnpreviewticketlane), at the head the
@@ -428,7 +448,7 @@ class ReservationKind:
             if authentic is not True:
                 return authentic
         try:
-            open_ranges = self.service.open_ranges(observed, piece.range)
+            open_ranges = self.service.admission_ranges(observed, piece.range)
         except CoreObservationError:
             return None
         if piece.range not in open_ranges:
@@ -443,8 +463,9 @@ class ReservationKind:
         piece = self._piece(data)
         store = self.service.store
         observed = self.service.window() if store is not None else None
-        open_ranges = self.service.open_ranges(observed, piece.range) if observed is not None else None
-        if store is None or store.receive(piece, open_ranges=open_ranges) is not True:
+        open_ranges = self.service.admission_ranges(observed, piece.range) if observed is not None else None
+        if (open_ranges is None or piece.range not in open_ranges
+                or store.receive(piece, open_ranges=open_ranges) is not True):
             raise ValueError("The reservation was not kept")
 
     def pieces(self):

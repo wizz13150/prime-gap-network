@@ -416,7 +416,7 @@ class PlannedGoldSettlement:
                     json.dumps(evidence, separators=(",", ":"))))
 
     def release_expired_self_reports(self, store, head, anchor, ranges):
-        """Only for Core's ledger-backed window: neither Gold nor qualified report on these ranges.
+        """Only for ranges with neither Gold nor qualified report at this exact Core head.
         Resolve the branch evidence before locking, then recheck tip and local evidence under lock."""
         g, tip, now = self.gateway, head["head_hash"], int(store.clock())
         with closing(sqlite3.connect(self.database)) as db:
@@ -567,7 +567,7 @@ class PlannedGoldSettlement:
                 archived = db.execute("""SELECT 1 FROM expired_self_reports
                     WHERE genesis=? AND request_id=?""", (g.genesis, claim.request)).fetchone()
             if (prior or archived) and prior != (claim.assigned_ticket,):
-                service.window()
+                service.admission_ranges(service.window(), claim.range_number)
         confirmed = self.batches.has_canonical(claim.request, observation)
         g._ready_head(parent, "compact report staging")
         if g.ticket_assignments is not None:
