@@ -66,6 +66,7 @@ private:
         double chainTimeMs{}; // the Core's median time past for this sample, kept when no block time is known
         qint64 height{-1};
         std::optional<double> rate, smoothed;
+        double weightedSeconds{}, averageSeconds{};
         bool rateContinues{};
     };
     struct Block {
@@ -123,7 +124,6 @@ private:
     Qt::MouseButton dragButton_{Qt::NoButton};
     Drag drag_{Drag::None};
     qint64 displayedSpan_{};
-    double filterSeconds_{600.};
     bool smooth_{}, wholeChain_{}, utc_{};
 };
 }

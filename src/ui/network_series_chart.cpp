@@ -89,15 +89,7 @@ void NetworkSeriesChart::setSnapshot(const QJsonObject& snapshot)
     }
     samples_.clear();
     samples_.reserve(std::size_t(values.size()));
-    const double sourceWindow = std::max(1., snapshot.value("window_seconds").toDouble(600.));
-    const double observedSeconds = values.size() > 1
-        ? values.last().toObject().value("time").toDouble() - values.first().toObject().value("time").toDouble()
-        : 0.;
-    const double cadence = std::max(1., observedSeconds / double(pgn::wallet::NetworkMetricsPoints - 1));
-    // The white average spans the hour the difficulty rule measures (Alex, 13 Dec 2026: "why 2 h when the rule is 1 h"),
-    // never less than the spacing of the samples themselves; its legend says the span it really has.
-    const double tau = std::max(3600., cadence);
-    const double gapSeconds = std::max(3. * cadence, sourceWindow);
+    constexpr double hour = 3600.;
     for (const auto& value : values) {
         const auto source = value.toObject();
         // The genesis record is a placeholder, not an observation of mining.
@@ -112,21 +104,30 @@ void NetworkSeriesChart::setSnapshot(const QJsonObject& snapshot)
         const auto positions = source.value("reported_positions");
         if (seconds > 0. && pgn::wallet::metricPositions(positions)) {
             sample.rate = positions.toString().toDouble() / seconds;
-            sample.smoothed = sample.rate;
-            if (!samples_.empty() && samples_.back().smoothed) {
-                const auto& previous = samples_.back();
-                const double elapsed = (sample.timeMs - previous.timeMs) / 1000.;
-                sample.rateContinues = elapsed > 0. && elapsed <= gapSeconds;
-                if (sample.rateContinues) {
-                    // Filter the rates by elapsed chain time without summing their work.
-                    const double weight = -std::expm1(-elapsed / tau);
-                    sample.smoothed = std::lerp(*previous.smoothed, *sample.rate, weight);
+            // Average measured rates, not positions. Overlapping Core samples only
+            // contribute their new interval. Never interpolate across missing time.
+            sample.weightedSeconds = std::min(hour, seconds);
+            if (!samples_.empty() && samples_.back().rate) {
+                const double elapsed = (sample.chainTimeMs - samples_.back().chainTimeMs) / 1000.;
+                sample.rateContinues = elapsed > 0. && elapsed <= seconds;
+                if (sample.rateContinues) sample.weightedSeconds = std::min(hour, elapsed);
+            }
+            double weighted = *sample.rate * sample.weightedSeconds;
+            sample.averageSeconds = sample.weightedSeconds;
+            // At most NetworkMetricsPoints observations. Clip the oldest interval
+            // at the hour boundary before any display retiming, pan or zoom.
+            if (sample.rateContinues) {
+                for (auto it = samples_.rbegin(); it != samples_.rend() && sample.averageSeconds < hour; ++it) {
+                    const double used = std::min(it->weightedSeconds, hour - sample.averageSeconds);
+                    weighted += *it->rate * used;
+                    sample.averageSeconds += used;
+                    if (!it->rateContinues) break;
                 }
             }
+            sample.smoothed = weighted / sample.averageSeconds;
         }
         samples_.push_back(std::move(sample));
     }
-    filterSeconds_ = tau;
     retime();
     if (view_ && hasData()) view_ = clampView(*view_);
     clearHover();
@@ -166,11 +167,13 @@ void NetworkSeriesChart::setBlockDifficulty(std::shared_ptr<const pgn::wallet::D
     notifyZoom();
 }
 
-// The span of the dashed average in words (Alex, 10 Dec 2026: never "1.2e+02 min"): "2 h", "30 min".
+// Report the duration actually observed, including a partial first hour.
 static QString averageSpanText(double seconds)
 {
-    return seconds >= 5400. ? QString("%1 h").arg(QLocale::c().toString(seconds / 3600., 'f', 0))
-                            : QString("%1 min").arg(QLocale::c().toString(std::max(1., std::round(seconds / 60.)), 'f', 0));
+    const auto duration = qRound64(seconds);
+    if (duration < 60) return QString("%1 s").arg(duration);
+    if (duration % 60) return QString("%1 min %2 s").arg(duration / 60).arg(duration % 60);
+    return QString("%1 min").arg(duration / 60);
 }
 
 void NetworkSeriesChart::setSmoothed(bool value)
@@ -514,7 +517,7 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
             parts.push_back({QString(" Search rate · %1 measured   ").arg(QLocale::c().toString(qulonglong(rateShown))), quietColor(), false});
             if (smooth_) {
                 parts.push_back({"━", smoothColor(), true});
-                parts.push_back({QString(" Average over ~%1   ").arg(averageSpanText(filterSeconds_)), quietColor(), false});
+                parts.push_back({" 1 h rolling average   ", quietColor(), false});
             }
             parts.push_back({"━", meritColor(), true});
             parts.push_back({QString(" Difficulty · %1 blocks in view   ").arg(QLocale::c().toString(qulonglong(meritShown))), quietColor(), false});
@@ -770,7 +773,10 @@ void NetworkSeriesChart::publishHover()
         observation.insert("sample_index", qint64(*hover_->sample));
         // visible_rate is always the measurement; the estimate is published beside it.
         if (sample.rate) observation.insert("visible_rate", *sample.rate);
-        if (smooth_ && sample.smoothed) observation.insert("smoothed_rate", *sample.smoothed);
+        if (smooth_ && sample.smoothed) {
+            observation.insert("smoothed_rate", *sample.smoothed);
+            observation.insert("average_seconds", sample.averageSeconds);
+        }
     }
     if (hover_->block) {
         const auto& block = blocks_[*hover_->block];
@@ -814,7 +820,7 @@ std::vector<ChartBubbleRow> NetworkSeriesChart::hoverRows(QString& title) const
             rows.push_back({"Measured", reportedRateText(sample->source.value("reported_positions").toString(), window), rateColor()});
             rows.push_back({"Measured over", QString("%1 s to %2").arg(window).arg(dateText(utc_, sample->timeMs, "HH:mm:ss"))});
             if (smooth_ && sample->smoothed)
-                rows.push_back({"Average hashrate", QString("%1 · over ~%2").arg(NetworkRateText(*sample->smoothed), averageSpanText(filterSeconds_)), smoothColor()});
+                rows.push_back({"Average hashrate", QString("%1 · over %2").arg(NetworkRateText(*sample->smoothed), averageSpanText(sample->averageSeconds)), smoothColor()});
         } else {
             rows.push_back({"Measured", "no reading", quietColor()});
         }
