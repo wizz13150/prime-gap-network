@@ -2540,8 +2540,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     // its saved ON, even when no device id is available yet.
     for(qsizetype i=pendingUpdateResume->size();i-->0;){
      const auto choice=pendingUpdateResume->at(i).toObject();
-     if(choice.value("kind")=="gpu"&&(id.isEmpty()||on||choice.value("device").toString().compare(id,Qt::CaseInsensitive)==0))
-      pendingUpdateResume->removeAt(i);
+     // Astra M1 septies: any mining request, ON or OFF, settles every saved GPU resume (one GPU mines at a time).
+     if(choice.value("kind")=="gpu")pendingUpdateResume->removeAt(i);
     }
     if(!on)lightWorker->requestStop();
     recordMiningRequested(by);
@@ -2759,6 +2759,16 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      intents.insert(deviceId,QJsonObject{{"wanted",true}});canvas->setProperty("pgn_update_gpu_intents",intents);
      recordMiningRequested("device card switch");
      pgn::ui::resolveDeviceControl(canvas,deviceId,id,true,"Mining moves to this GPU");return;
+    }
+    if(on&&!switchTo->isEmpty()&&deviceId.compare(device->deviceId,Qt::CaseInsensitive)==0){
+     // ON on the attached GPU while a switch is pending: the latest choice wins, the switch ends (Astra M1 septies).
+     auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();
+     intents.insert(*switchTo,QJsonObject{{"wanted",false}});canvas->setProperty("pgn_update_gpu_intents",intents);
+     switchTo->clear();switchFrom->clear();*switchStarted=false;switchRun->invalidate();
+     QSaveFile choice(QDir(state).filePath("mining-gpu.txt"));
+     if(!choice.open(QIODevice::WriteOnly)||choice.write(deviceId.toLatin1()+"\n")<0||!choice.commit()){
+      pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,"Could not save the GPU choice");return;
+     }
     }
     if(!on&&!switchTo->isEmpty()&&deviceId.compare(*switchTo,Qt::CaseInsensitive)==0){
      // OFF on the GPU a switch is moving to cancels the switch: mining stays off, as asked (Astra M1 bis).
