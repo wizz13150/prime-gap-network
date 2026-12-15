@@ -1002,6 +1002,16 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     },[workReader](const QString& request,pgn::wallet::TicketAtlasReply reply){workReader(0,request,std::move(reply));},
     std::move(done),std::move(summary));
   });
+  if(useLocalCore&&goldOnlyTestnet)networkWork->initialPageReady=[networkObservation,installedGenesis](const QJsonObject& page){
+   const auto& head=*networkObservation;
+   if(!head||!head->freshAt(QDateTime::currentDateTimeUtc())||head->genesis!=installedGenesis||
+      head->synchronizing.value_or(head->coreInitialBlockDownload.value_or(false))||
+      (head->headerHeight&&*head->headerHeight>head->height))return false;
+   if(page.isEmpty())return true;
+   const auto height=page.value("height").toInteger(-1);
+   return page.value("genesis")==head->genesis&&
+          (height>head->height||(height==head->height&&page.value("bestblockhash")==head->tipHash));
+  };
   if(!useLocalCore||goldOnlyTestnet)networkWork->setRefreshInterval(20000);
   // Issued column: on a chain without an issuer, the bounding ledger record's header time from the local Core.
   if(useLocalCore)networkWork->setBlockTimeReader([&inspectWallet](qint64 height,std::function<void(qint64)> done){

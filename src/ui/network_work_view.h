@@ -68,6 +68,9 @@ public:
     std::function<void(qint64,qint64)> onNetworkTicketCounts;
     std::function<void(const QJsonObject&)> onNetworkGoldState;
     std::function<void()> onOpenAudits;
+    // Check both sides of the asynchronous first read. A Core catching up
+    // returns valid pages at intermediate tips, each with a different last row.
+    std::function<bool(const QJsonObject&)> initialPageReady;
     PageReader latestPageReader;
     void setRefreshInterval(int interval){ordinaryRefreshMilliseconds_=interval;}
     std::function<void()> onAtlasProjectionChanged;
@@ -623,8 +626,19 @@ private:
             consume(value,error);
         });
     }
+    bool waitingForHead(const QJsonObject& page={}){
+        if(!snapshot_.isEmpty()||!initialPageReady||initialPageReady(page))return false;
+        summary_->setText("Synchronizing · waiting for latest tickets");
+        return true;
+    }
+    bool refreshQueued_{};
+    void queueRefresh(){
+        if(refreshQueued_)return;
+        refreshQueued_=true;
+        QTimer::singleShot(0,this,[this]{refreshQueued_=false;refresh();});
+    }
     void refresh(bool retryExact=false){
-        if(busy_)return;
+        if(busy_||waitingForHead())return;
         if(mine_&&ownScript_.isEmpty()){summary_->setText("Mining identity unavailable");return;}
         busy_=true;auditRefreshPending_=false;lastPageRequest_.start();
         const int page=offset_;const auto generation=scopeGeneration_;
@@ -638,6 +652,7 @@ private:
             return;
         }
         const auto total=state.value("active_lease_count").toInteger(-1);
+        if(guard->waitingForHead(state))return;
         if(page>0&&total>=0&&page>=total){
             // Work expired while this page was open: the last remaining page replaces it.
             const int span=guard->pageSpan();
@@ -684,7 +699,7 @@ protected:
         return QWidget::eventFilter(watched,event);
     }
     void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);if(coverage_&&!snapshot_.isEmpty())presentCoverage();if(!content_)return;const auto orientation=width()>=1050?Qt::Horizontal:Qt::Vertical;if(content_->orientation()!=orientation){content_->setOrientation(orientation);content_->setSizes(orientation==Qt::Horizontal?QList<int>{850,420}:QList<int>{320,220});}}
-    void showEvent(QShowEvent* event)override{QWidget::showEvent(event);QTimer::singleShot(0,this,[this]{refresh();});}
+    void showEvent(QShowEvent* event)override{QWidget::showEvent(event);queueRefresh();}
 void presentStatus(const QString& text,bool error=false){status_->setText(status_->fontMetrics().elidedText(text,Qt::ElideRight,statusSlot_->width()));status_->setToolTip(text);statusSlot_->setCurrentWidget(summary_);if(table_)table_->setToolTip(text);}
 public:
     void observeAuditRows(const QJsonArray& rows){
@@ -786,7 +801,7 @@ public:
                 if(snapshot_.isEmpty()||(visible&&auditRefreshPending_&&lastPageRequest_.hasExpired(1000))||
                    (visible&&lastPageRequest_.hasExpired(ordinaryRefreshMilliseconds_))||
                    (onNetworkTicketCounts&&lastPageRequest_.hasExpired(20000)))refresh();
-            });timer_.start();QTimer::singleShot(0,this,[this]{refresh();});
+            });timer_.start();queueRefresh();
     }
 };
 }

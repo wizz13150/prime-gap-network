@@ -235,9 +235,7 @@ def execute(file):
             record['origin']=origin
             outfile=Path(d)/'events.json'
             keys=[key for pairs in refs.values() for f,key in pairs if f==file]
-            if file=='network_work_pager_test.cpp':
-                origin=record['origin']='2799647 (M4)'
-            args=['incident_native.py',file,*(['--cold'] if origin.startswith('2799647') else [])] if cpp else [file] if direct else [
+            args=['incident_native.py',file] if cpp else [file] if direct else [
                 '-c',suite,name,origin,str(outfile),json.dumps(sorted(set(keys)))]
             record['cmd']=[sys.executable,'-B','-u',*['<unittest>' if s==suite else s for s in args]]
             rc=subprocess.run([sys.executable,'-B','-u',*args],cwd=cwd,env=local,

@@ -74,7 +74,6 @@ def loopback_fixture(folder):
 def native(name):
     """Run only isolated, fixture-based test binaries."""
     source = TESTS/name
-    # The unmerged M4 coldStart fixture needs its matching presentation headers.
     extra = []
     if name.startswith('network_work_') or name == 'network_mining_core_summary_test.cpp':
         extra += [ROOT/'src/booking/decimal_range.cpp', ROOT/'src/ui/scientific_coverage_presentation.cpp']
@@ -91,15 +90,7 @@ def native(name):
             extra.extend("-ld3d11 -ldxgi -ldxguid -ld3d12 -lws2_32 -lmpr -luserenv".split())
     with tempfile.TemporaryDirectory() as d:
         folder = Path(d)
-        includes=[]
-        if name=='network_work_pager_test.cpp' and '--cold' in sys.argv[2:]:
-            for rel in ('tests/'+name,'src/ui/network_work_view.h','src/wallet/public_work_merge.h'):
-                local=folder/rel
-                local.parent.mkdir(exist_ok=True,parents=True)
-                local.write_bytes(subprocess.check_output(['git','show','2799647:'+rel],cwd=ROOT))
-            source=folder/'tests'/name
-            includes=[folder/'src']
-        exe, env = build(source,folder,extra,includes)
+        exe, env = build(source,folder,extra)
         args = loopback_fixture(folder) if name=="work_view_all_nodes_test.cpp" else []
         subprocess.run([exe,*args], cwd=d, env=env, timeout=300, check=True)
 

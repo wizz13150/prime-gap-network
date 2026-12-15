@@ -157,6 +157,59 @@ struct Screen
     }
 };
 
+void coldStart()
+{
+    Ledger ledger{1000000};
+    QList<int> offsets;
+    NetworkWorkView::Result deliver;
+    NetworkWorkView view([&](int offset, NetworkWorkView::Result done) {
+        offsets.append(offset);
+        deliver = std::move(done);
+    }, [&](const QString& id, NetworkWorkView::Result done) { ledger.detail(id, std::move(done)); });
+    int latest = 0;
+    view.latestPageReader = [&](int offset, NetworkWorkView::Result done) {
+        ++latest;
+        offsets.append(offset);
+        deliver = std::move(done);
+    };
+    bool ready = false;
+    view.initialPageReady = [&](const QJsonObject& page) {
+        return ready && (page.isEmpty() || page.value("bestblockhash") == ledger.tip);
+    };
+    view.setAttribute(Qt::WA_DontShowOnScreen);
+    view.show();
+    Screen::settle();
+    auto* table = view.findChild<QTableWidget*>("pgn-network-ticket-table");
+    need(offsets.isEmpty() && !table->rowCount(), "no intermediate pages while synchronizing");
+    const auto refresh = [&] {
+        for (auto* button : view.findChildren<QPushButton*>())
+            if (button->text() == "Refresh work") button->click();
+        Screen::settle();
+    };
+    ready = true;
+    refresh();
+    need(offsets == QList<int>{0}, "first request is the newest page");
+    auto stale = ledger.snapshot({17});
+    ledger.tip = QString(64, 'e');
+    deliver(stale, {});
+    need(!table->rowCount(), "stale first page not painted");
+    refresh();
+    ledger.page(0, deliver);
+    Screen::settle();
+    need(latest == 2 && offsets == QList<int>{0, 0} && table->rowCount() == 100 &&
+         table->item(0, 0)->data(Qt::UserRole).toString() == Ledger::id(0),
+         "latest ticket first without walking the other 9999 pages");
+    refresh();
+    ledger.page(0, [&](QJsonObject state, QString) {
+        state.remove("active_lease_count");
+        state.insert("ticket_count_minimum", 1234);
+        deliver(state, {});
+    });
+    Screen::settle();
+    need(view.findChild<QLabel*>("pgn-work-page-total")->text() == "At least 13 pages",
+         "no exact page count inferred from partial pending windows");
+}
+
 void latestWindow()
 {
     Screen screen(1150);
@@ -515,6 +568,7 @@ int main(int argc, char** argv)
             pictures(QString::fromLocal8Bit(argv[1]));
             return 0;
         }
+        coldStart();
         latestWindow();
         places();
         clicks();
