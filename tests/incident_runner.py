@@ -68,7 +68,13 @@ test_runtime_network_readiness test_scientific_backup test_scientific_backup_set
 test_testnet_admission test_gpu_pause_ack test_gpu_control_resume
 test_runtime_peer_relay test_plan_roster test_cpu_complete_delivery
 test_stop_storage_failure test_runtime_diagnostics test_linux_runtime_builder""".split())
-names = cross | (incident - (other_branches - present)) | {'test_settled_draw', 'test_expired_self_reports'}
+# The pillar regex below misses modules named for a mission, a format or a
+# journal. Require them explicitly, even when a file disappears from a build.
+production = set("""test_m20_autonomous test_m20_deposit test_m20_legacy test_m20_production
+test_m21_catalogue test_m21_quotes test_m21_window test_m21_worker
+test_autonomous_opening_proto test_autonomous_template test_autonomous_witness_proto
+test_autonomous_audits""".split())
+names = cross | production | (incident - (other_branches - present)) | {'test_settled_draw', 'test_expired_self_reports'}
 pillar = re.compile('audit|ticket|reserv|update|install|component|report|rosette|gold|work_cycle|'
                     'work_peer|work_relay|work_duty|work_transport|publication|reassign|archive|'
                     'outbox|epoch|issuer|lease|gateway|cycle_execution|self_draw|claims|'
@@ -164,6 +170,8 @@ sys.exit(0 if r.testsRun and r.wasSuccessful() and len(events)==r.testsRun else 
 def stage(name,folder,local):
     if (tests/(name+'.py')).exists():
         return tests,'courant'
+    if name in production:
+        raise FileNotFoundError("Required production replay missing: " + name)
     if name in patches:
         path=next((here.parent/'codex-pgn').glob(patches[name]+'*.patch'))
         expected={
