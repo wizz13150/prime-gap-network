@@ -57,6 +57,9 @@ present = {p.stem for p in tests.glob('test_*.py')}
 # Coverage also belongs to modules whose names do not say 'audit', 'ticket' or 'update'.
 # Keep an explicit list so that deletion of the file cannot turn the next run green.
 cross = set("""test_bounded_proof_transport test_catchup_budget_flow test_cpu_only_source
+test_audit_close_window test_audit_same_draw_recovery test_release_contacts
+test_rosette_restart test_update_continuity test_update_core_identity
+test_update_core_repair_dialog test_update_ui_provenance
 test_deferred_complement test_fresh_status_stream test_gpu_cycle_retirement
 test_gpu_resume_liveness test_hourly_runtime_target test_inactive_cpu_cycles
 test_light_wallet_history test_light_wallet_worker_checks test_loopback_http_parser
