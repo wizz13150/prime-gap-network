@@ -671,6 +671,11 @@ class PlannedWorkGateway(LightGateway):
         state = view["state"]
         if state.get("height") != head["head_height"] or state.get("bestblockhash") != head["head_hash"]:
             raise HeadChanged("Core moved while reading the public work page")
+        # Also identify this duration beside an older Core. Its timed native
+        # ticket requests keep their separate lease and original issue times.
+        if rules_for(self.genesis).self_reservation:
+            from self_reservations import HOUR
+            state["self_reservation_seconds"] = HOUR
         if self.audit_queue is not None:
             self._append_pending_work(view, payload, head)
         elif self.archive_free_gold:

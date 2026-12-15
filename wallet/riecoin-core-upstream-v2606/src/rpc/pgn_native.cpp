@@ -142,7 +142,8 @@ RPCMethod getpgnstate(){
    {RPCResult::Type::STR_HEX,"audit_activation_contract",true,"Published compiled existing-chain activation contract digest"},
    {RPCResult::Type::NUM,"audit_activation_height",true,"Consensus activation height; does not select a local activation"},
   {RPCResult::Type::NUM,"segments","Report segmentation"},
-  {RPCResult::Type::NUM,"ticket_lease_seconds",true,"Signed ticket duration on the Gold testnet"},
+  {RPCResult::Type::NUM,"ticket_lease_seconds",true,"Lease duration for timed requests created by getpgnticketrequest"},
+  {RPCResult::Type::NUM,"self_reservation_seconds",true,"Engine reservation duration. Each reservation carries its own signed deadline"},
   {RPCResult::Type::ARR,"leases","Actual active assignments",{{RPCResult::Type::OBJ,"","Lease",{
    {RPCResult::Type::STR_HEX,"request","Signed request ID"},{RPCResult::Type::STR,"start","Inclusive lower-prime bound"},
    {RPCResult::Type::STR,"end","Exclusive lower-prime bound"},{RPCResult::Type::NUM,"issued","Issue height"},
@@ -212,6 +213,8 @@ RPCMethod getpgnstate(){
     result.pushKV("merit_retarget_minimum_q16",uint64_t(retarget->higher_floor_q16&&tip.GetMedianTimePast()>=retarget->higher_floor_activation_mtp?std::max(retarget->retained_floor_q16,retarget->higher_floor_q16):retarget->retained_floor_q16));
   }
   result.pushKV("range_origin",range.policy->Definition().origin.convert_to<std::string>());result.pushKV("ticket_width",range.policy->Definition().width.convert_to<std::string>());result.pushKV("range_limit",range.policy->Definition().limit.value_or(range.policy->Definition().origin+range.policy->Definition().width*range.policy->Definition().slots).convert_to<std::string>());result.pushKV("selection_window",range.policy->Definition().selection_window);
+  if(GoldChainRulesFor(manager.GetConsensus().hashGenesisBlock).SelfReservation())
+    result.pushKV("self_reservation_seconds",uint64_t{3600}); // self_reservations.py HOUR
   if(budget.schedule.scan.request.allow_time_leases)
     result.pushKV("ticket_lease_seconds",NativeTimedTicketLeaseSeconds);
    result.pushKV("active_lease_count",uint64_t(total_active));result.pushKV("lease_offset",offset);int64_t index=0,taken=0;UniValue leases{UniValue::VARR};for(const auto& lease:leases_to_show){if(selected&&lease.owner.Id()!=*selected)continue;if(index++<offset)continue;if(taken++>=limit)break;
