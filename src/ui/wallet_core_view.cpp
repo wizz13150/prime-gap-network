@@ -371,7 +371,10 @@ public:
      auto deployment=bundle.deployment;
      if(!base.isEmpty()){
       const auto profile=QJsonDocument::fromJson(base).object();
-      if(profile.value("wallet_disabled").toBool()!=choice.walletDisabled){
+      // Reopening the same Core keeps its network settings. The configured
+      // panel offers no port, peer or local-listener controls to override them.
+      const bool sameCore=choice.existing&&pgn::wallet::sameFolder(profile.value("data_directory").toString(),choice.dataDirectory);
+      if(sameCore||profile.value("wallet_disabled").toBool()!=choice.walletDisabled){
        for(const auto* key:{"rpc_port","peer_port","peers","p2p_loopback_only","wallet_disabled"})
         deployment.insert(key,profile.value(key));
       }
