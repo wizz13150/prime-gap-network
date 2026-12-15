@@ -2557,7 +2557,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto scanInProgress=std::make_shared<bool>(false);
    auto* hardwareTimer=new QTimer(lightWorker);
    hardwareTimer->setInterval(5000);
-   const auto readHardware=[localHost,usesPairedGpu=paired.has_value(),scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo,switchFrom,switchStarted,switchRun,status]{
+   const auto readHardware=[localHost,usesPairedGpu=paired.has_value(),scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo,switchFrom,switchStarted,switchRun,status,recordMiningRequested]{
     if(*scanInProgress)return;
     const auto paired=usesPairedGpu?pgn::app::horizonC3Executor(state,installedGenesis):std::nullopt;
     if(usesPairedGpu&&!paired){
@@ -2572,7 +2572,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     }
     *scanInProgress=true;
     pgn::engine::localRuntimeQuery(lightWorker,hardware.program,hardware.arguments,{},
-     [paired,remotelyConfigured,scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo,switchFrom,switchStarted,switchRun,status](QJsonObject value,QString error){
+     [paired,remotelyConfigured,scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo,switchFrom,switchStarted,switchRun,status,recordMiningRequested](QJsonObject value,QString error){
       *scanInProgress=false;
       auto sample=pgn::engine::localHardwareSnapshot(value);
       if(!sample){
@@ -2686,6 +2686,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
          switchRun->invalidate();*switchStarted=false;
          if(!back.isEmpty()&&choice.open(QIODevice::WriteOnly)&&choice.write(back.toLatin1()+"\n")>=0&&choice.commit()){
           *switchTo=back;switchFrom->clear();
+          intents.insert(back,QJsonObject{{"wanted",true}});canvas->setProperty("pgn_update_gpu_intents",intents);
+          recordMiningRequested("device card switch back");
          }else{
           switchTo->clear();switchFrom->clear();
           status->setText(QStringLiteral("This GPU could not start mining. Start a GPU from its card."));
@@ -2736,9 +2738,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,"Could not save the GPU choice");return;
      }
      pgn::diagnostics::recordEvent("mining_gpu_switch",{{"to",deviceId},{"from",device->deviceId}});
-     if(switchTo->isEmpty())*switchFrom=device->deviceId;
+     // Astra M1 quinquies: the way back exists only to a GPU that was mining or asked to mine, and a miner waiting in
+     // its restart countdown is stopped too, so it cannot start again on the previous GPU.
+     const bool wasMining=lightWorker->running()||lightWorker->requested()||lightWorker->restarting();
+     if(switchTo->isEmpty())*switchFrom=wasMining?device->deviceId:QString{};
      *switchTo=deviceId;*switchStarted=false;switchRun->invalidate();
-     if(lightWorker->running())requestLightMining(false,"device card switch");
+     if(wasMining)requestLightMining(false,"device card switch");
      // An update or a cut during the switch resumes mining on the chosen GPU (Astra M1 ter).
      auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();
      intents.insert(deviceId,QJsonObject{{"wanted",true}});canvas->setProperty("pgn_update_gpu_intents",intents);
