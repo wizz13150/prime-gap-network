@@ -909,32 +909,34 @@ class PlannedGoldSettlement:
                         audits = self.receipts.collect({"head_hash": parent, "winner": request,
                                                         "max_bytes": budget})["receipt"] if budget else None
                     parameters = [proof, None, None, None, claim, root, audits, *successor]
-                    rosette_script = None
-                    if self.rosettes is not None:
-                        rosette_budget = budget - (len(audits) // 2 if audits else 0)
-                        try:
-                            rosette_script = self.rosettes.for_block(parent, rosette_budget)
-                        except CoreObservationError:
-                            # A relay fault leaves its claims queued for a later Gold.
-                            rosette_script = None
-                        if rosette_script is not None:
-                            parameters = [proof, None, None, None, claim, root, audits,
-                                          *(successor or (None,None)), rosette_script]
+                    remaining = budget - (len(audits) // 2 if audits else 0)
+                    witness = None
                     open_audits = getattr(g, "open_audits", None)
                     if g.early_audit_challenges is not None or open_audits is not None:
-                        other = (len(audits) // 2 if audits else 0) + (len(rosette_script) // 2 if rosette_script else 0)
-                        witness_budget = 4 * (budget - other) - 9
+                        witness_budget = 4 * remaining - 9
                         # Issuer-free chains (plan 81 step 3): the open audit receipts this node holds.
                         # The early broker stays on there for ticket authorizations: open audits come first.
-                        witness = None
                         if witness_budget > 0:
                             if open_audits is not None:
                                 witness = open_audits.collect(request, witness_budget, expected_head=parent)
                             else:
                                 witness = g.early_audit_challenges.collect(head, request, witness_budget)
                         if witness is not None:
-                            parameters.extend([None] * (10 - len(parameters)))
-                            parameters.append(witness)
+                            # Keep the existing CompactSize allowance. Round witness weight
+                            # up to whole base bytes before allowing any rosette output.
+                            remaining -= (len(witness) // 2 + 9 + 3) // 4
+                    if self.rosettes is not None and remaining > 0:
+                        try:
+                            rosette_script = self.rosettes.for_block(parent, remaining)
+                        except CoreObservationError:
+                            # A relay fault leaves its claims queued for a later Gold.
+                            rosette_script = None
+                        if rosette_script is not None:
+                            parameters.extend([None] * (9 - len(parameters)))
+                            parameters.append(rosette_script)
+                    if witness is not None:
+                        parameters.extend([None] * (10 - len(parameters)))
+                        parameters.append(witness)
                 elif followup:
                     parameters = [proof]
                 elif stored[4] is not None:
