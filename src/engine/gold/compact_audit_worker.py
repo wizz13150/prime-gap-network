@@ -64,8 +64,8 @@ _ROSETTE_NAME = re.compile(r"[0-9a-f]{64}\.json\.rosettes(?:-[0-9a-f]{16})?")
 OPEN_SETTLED_KEEP_DEPTH = 12
 # The published node's MAX_MINER_REPORTS limits a single signed work request, not the whole round.
 OPEN_REPORTS_PER_REQUEST = 8
-# Two signed slots per draw. As with the open-report cursor, retain a bounded
-# working set. Eviction costs a recalculation, never a skipped response.
+# Two signed slots per draw. The reuse limit concerns delivered slots only.
+# Pending signatures must survive disconnection, queue pressure and restart.
 OPEN_ANSWER_SLOTS = 2 * 4096
 # Only local failures spend this budget. A lost connection is not an attempt.
 ROSETTE_ATTEMPTS = 6
@@ -1081,13 +1081,19 @@ class CompactAuditHandoff:
         self.cycle.note_completed_computation()
         return answer
 
-    def _read_open_slot(self, path, draw, audit, actor, slot):
+    def _read_open_slot(self, path, draw, audit, actor, slot, attempt):
         try:
             if not path.is_file():
                 return None
-            with closing(sqlite3.connect(path, timeout=1)) as db:
+            with closing(sqlite3.connect(path, timeout=1)) as db, db:
+                # Claim the cached answer before releasing the SQLite lock. An
+                # older relay's acknowledgement cannot retire this assignment.
+                self._delivery_table(db)
+                db.execute("BEGIN IMMEDIATE")
                 row = db.execute("SELECT payload FROM slots WHERE draw=? AND slot=? AND length(payload)<=16384",
                                  (draw, slot)).fetchone()
+                if row is not None:
+                    self._pending_slot(db, draw, slot, attempt)
             if row is None:
                 return None
             # The signature verifies the answer, not the complete local work
@@ -1107,7 +1113,7 @@ class CompactAuditHandoff:
             pass
         return None
 
-    def _save_open_slot(self, path, draw, slot, counts, signature):
+    def _save_open_slot(self, path, draw, slot, counts, signature, attempt):
         # Commit each slot before running the next one or queueing the send.
         # No transaction spans a native calculation, signature or Work exchange.
         try:
@@ -1117,33 +1123,83 @@ class CompactAuditHandoff:
             with closing(sqlite3.connect(path, timeout=1)) as db, db:
                 db.execute("CREATE TABLE IF NOT EXISTS slots (draw BLOB, slot INTEGER, payload BLOB,"
                            " PRIMARY KEY(draw,slot))")
-                written = db.execute("INSERT OR REPLACE INTO slots VALUES (?,?,?)", (draw, slot, payload))
-                db.execute("DELETE FROM slots WHERE rowid<=?", (written.lastrowid - OPEN_ANSWER_SLOTS,))
+                self._delivery_table(db)
+                db.execute("INSERT OR REPLACE INTO slots VALUES (?,?,?)", (draw, slot, payload))
+                self._pending_slot(db, draw, slot, attempt)
         except (OSError, sqlite3.Error) as error:
             self._attention("Audit calculation could not be saved for reuse", error)
 
-    def answer_open_audit(self, audit, work):
-        """Only reuse this miner's signed slots on a fresh assignment for the exact same draw."""
-        actor = self.cycle.script
+    @staticmethod
+    def _delivery_table(db):
+        # A legacy database contains no receipts. It cannot prove delivery.
+        db.execute("CREATE TABLE IF NOT EXISTS delivered (draw BLOB, slot INTEGER,"
+                   " PRIMARY KEY(draw,slot))")
+        db.execute("CREATE TABLE IF NOT EXISTS pending (draw BLOB, slot INTEGER, attempt TEXT,"
+                   " PRIMARY KEY(draw,slot))")
+        # Older workers know only slots and may replace a signed answer. Never
+        # inherit a receipt (even for identical bytes) through a downgrade.
+        for event, ref in (("INSERT", "NEW"), ("DELETE", "OLD")):
+            db.execute(f"CREATE TRIGGER IF NOT EXISTS forget_on_{event} AFTER {event} ON slots BEGIN "
+                       f"DELETE FROM delivered WHERE draw={ref}.draw AND slot={ref}.slot; "
+                       f"DELETE FROM pending WHERE draw={ref}.draw AND slot={ref}.slot; END")
+
+    @staticmethod
+    def _pending_slot(db, draw, slot, attempt):
+        db.execute("DELETE FROM delivered WHERE draw=? AND slot=?", (draw, slot))
+        db.execute("INSERT OR REPLACE INTO pending VALUES (?,?,?)", (draw, slot, attempt))
+
+    def _record_open_delivery(self, path, draw, answers, attempt):
+        if path is None:
+            return
+        try:
+            if not path.is_file():
+                return
+            with closing(sqlite3.connect(path, timeout=1)) as db, db:
+                self._delivery_table(db)
+                # The sender can finish after a replacement was saved. Bind the
+                # acknowledgement to the bytes actually sent in this request.
+                for answer in answers:
+                    slot = answer["slot"]
+                    payload = canonical_bytes([draw.hex(), slot, answer["counts"], answer["signature"]])
+                    written = db.execute("INSERT OR IGNORE INTO delivered SELECT draw,slot FROM slots"
+                                         " JOIN pending USING(draw,slot)"
+                                         " WHERE draw=? AND slot=? AND payload=? AND attempt=?",
+                                         (draw, slot, payload, attempt))
+                    if written.rowcount:
+                        db.execute("DELETE FROM pending WHERE draw=? AND slot=?", (draw, slot))
+                db.execute("DELETE FROM slots WHERE (draw,slot) IN"
+                           " (SELECT draw,slot FROM delivered ORDER BY rowid DESC LIMIT -1 OFFSET ?)",
+                           (OPEN_ANSWER_SLOTS,))
+        except (OSError, sqlite3.Error) as error:
+            self._attention("Audit delivery acknowledged but not recorded locally", error)
+
+    def _open_slot_location(self, audit, work):
         root = getattr(getattr(self.cycle, "outbox", None), "root", None)
-        path = root / "open-audit-answers.sqlite3" if root is not None else None
+        if root is None:
+            return None, None
         # Include the owned report, lease, subject and native task. The tip at
         # delivery and a replacement opening's nonce do not change the answer.
-        draw = sha256(canonical_bytes([actor, vars(audit.report), audit.seed_block,
+        draw = sha256(canonical_bytes([self.cycle.script, vars(audit.report), audit.seed_block,
                                        audit.seed_material, audit.partitions, work])).digest()
+        return root / "open-audit-answers.sqlite3", draw
+
+    def answer_open_audit(self, audit, work, attempt=None):
+        """Only reuse this miner's signed slots on a fresh assignment for the exact same draw."""
+        actor = self.cycle.script
+        path, draw = self._open_slot_location(audit, work)
         computed = False
 
         def answer(slot):
             nonlocal computed
             if path is not None:
-                saved = self._read_open_slot(path, draw, audit, actor, slot)
+                saved = self._read_open_slot(path, draw, audit, actor, slot, attempt)
                 if saved is not None:
                     return saved
             counts, signature = calculate_audit_slot(audit, work, slot, actor, None, self.run_jobs,
                                                      self.cycle.sign, observe=self.observe)
             computed = True
             if path is not None:
-                self._save_open_slot(path, draw, slot, counts, signature)
+                self._save_open_slot(path, draw, slot, counts, signature, attempt)
             return counts, signature
 
         answers = _open_slots(audit, work, actor, answer)
@@ -1586,7 +1642,10 @@ class CompactAuditHandoff:
 
     def _compute_open(self, job, *, submit=None):
         # A non-Gold ticket and a Gold claim can have the same request and different audit subjects.
-        answers = self.answer_open_audit(job.opening.audit, dict(job.work, display_audit_subject=job.opening.subject))
+        work = dict(job.work, display_audit_subject=job.opening.subject)
+        path, draw = self._open_slot_location(job.opening.audit, work)
+        attempt = token_hex(16)
+        answers = self.answer_open_audit(job.opening.audit, work, attempt)
         body = dict(request=job.opening.subject,
                     answers=[dict(slot=a["slot"], counts=[int(c) for c in a["counts"]], signature=a["signature"])
                              for a in answers])
@@ -1601,12 +1660,13 @@ class CompactAuditHandoff:
                 except WorkServiceUnavailable:
                     reply = self._open_audit_exchange(self.cycle._ready_head(), "answer", body)
             except (OSError, ValueError, SubprocessError, WorkConnectionError):
-                # The local calculation cache is not a delivery queue. Only a
-                # fresh assignment may ask for these answers again.
+                # Retain both signed answers, but never schedule a blind replay.
+                # The next delivery still requires a current matching assignment.
                 self.status(label + " audit answer delivery unconfirmed")
                 return False
             if type(reply) is dict and reply.get("request") == body["request"]:
                 if reply.get("accepted") is True:
+                    self._record_open_delivery(path, draw, body["answers"], attempt)
                     return True
                 if reply.get("accepted") is False:
                     self.status(label + " audit answers declined by relay")
