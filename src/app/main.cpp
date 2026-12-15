@@ -2724,7 +2724,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    hardwareTimer->start();QTimer::singleShot(0,lightWorker,readHardware);
    // RR: live GPU numbers on screen 01 once per second, display only; the 5 s path above is unchanged.
    if(!paired)new pgn::app::LiveGpuSampler(canvas,[canvas,pgn]{pgn->present(pgn::ui::miningCardStates(canvas));},lightWorker);
-   pgn::ui::bindMiningResourceControls(canvas,[canvas,lightWorker,device,pendingControl,requestLightMining,switchTo,switchFrom,switchStarted,switchRun,recordMiningRequested,state,
+   pgn::ui::bindMiningResourceControls(canvas,[canvas,lightWorker,device,pendingControl,requestLightMining,switchTo,switchFrom,switchStarted,switchRun,recordMiningRequested,pendingUpdateResume,state,
        localWorkKey,needsLocalWallet=!pairedWallet,major,walletButton,toolsButton,inspectWallet]
        (const QString& deviceId,const QString& id,bool on,int){
     if(on&&deviceId==device->deviceId&&needsLocalWallet&&!QFileInfo(localWorkKey).isFile()){
@@ -2744,6 +2744,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,"Could not save the GPU choice");return;
      }
      pgn::diagnostics::recordEvent("mining_gpu_switch",{{"to",deviceId},{"from",device->deviceId}});
+     // A card choice settles every saved GPU resume: the user's latest choice wins (Astra M1 octies).
+     for(qsizetype i=pendingUpdateResume->size();i-->0;)
+      if(pendingUpdateResume->at(i).toObject().value("kind")=="gpu")pendingUpdateResume->removeAt(i);
      // Astra M1 quinquies: the way back exists only to a GPU that was mining or asked to mine, and a miner waiting in
      // its restart countdown is stopped too, so it cannot start again on the previous GPU.
      const bool wasMining=!lightWorker->stopping()&&(lightWorker->running()||lightWorker->requested()||lightWorker->restarting());
@@ -2773,6 +2776,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(!on&&!switchTo->isEmpty()&&deviceId.compare(*switchTo,Qt::CaseInsensitive)==0){
      // OFF on the GPU a switch is moving to cancels the switch: mining stays off, as asked (Astra M1 bis).
      pgn::diagnostics::recordEvent("mining_gpu_switch_cancelled",{{"to",*switchTo}});
+     for(qsizetype i=pendingUpdateResume->size();i-->0;)
+      if(pendingUpdateResume->at(i).toObject().value("kind")=="gpu")pendingUpdateResume->removeAt(i);
+     // The GPU choice goes back to the attached GPU, so the cancelled one is never picked again (Astra M1 octies).
+     if(!device->deviceId.isEmpty()){
+      QSaveFile choice(QDir(state).filePath("mining-gpu.txt"));
+      if(choice.open(QIODevice::WriteOnly)&&choice.write(device->deviceId.toLatin1()+"\n")>=0)choice.commit();
+     }
      switchTo->clear();switchFrom->clear();*switchStarted=false;switchRun->invalidate();
      auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();
      intents.insert(deviceId,QJsonObject{{"wanted",false}});canvas->setProperty("pgn_update_gpu_intents",intents);
