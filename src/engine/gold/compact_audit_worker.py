@@ -56,6 +56,8 @@ SUPERSEDED_ARCHIVE_DEPTH = 6
 # kept until the settlement is this deep. Below relay_open_audits.SETTLE_DEPTH (16), so this path always clears
 # the record (and offers its rosettes) before the node names the request settled for good.
 OPEN_SETTLED_KEEP_DEPTH = 12
+# The published node's MAX_MINER_REPORTS limits a single signed work request, not the whole round.
+OPEN_REPORTS_PER_REQUEST = 8
 # A settled Gold's rosettes are offered at most this many idle times, then given up: never an endless retry.
 ROSETTE_ATTEMPTS = 6
 # After this many disagreeing looks in a row, a new block no longer cuts the wait short.
@@ -209,8 +211,8 @@ class CompactAuditHandoff:
         self._set_aside_announced = OrderedDict()
         self._answer_retries = {}  # retained answer file -> (failures, monotonic time of the next try)
         self._open_marks = OrderedDict()  # issuer-free Golds: request -> "opened" or "settled" (open_audit_round)
-        self._open_asked = OrderedDict()  # issuer-free Golds: request -> monotonic time it was last shown to the node
-        self._open_after = ["", ""]  # last active request shown in each queue (waiting, opened)
+        self._open_asked = OrderedDict()  # issuer-free Golds: request -> monotonic time last on the first page
+        self._open_after = ["", ""]  # last first-page request per queue (waiting, opened)
         self._settled_seen = OrderedDict()  # issuer-free Golds: request -> head height its settlement was first seen
         # Settled Golds set aside by the open audit round whose rosettes are still to offer: request ->
         # [set-aside path, state, report, failures]. Offered only when no audit is waiting (rosettes never delay an
@@ -939,9 +941,9 @@ class CompactAuditHandoff:
                 except (KeyError, OSError, TypeError, ValueError) as error:
                     self._attention("Open Gold audit needs attention", error)
 
-    def _open_audit_reports(self, archive=None):
-        """The retained early reports of this miner that may still need their open audit (at most 8): never one
-        its node saw settled, those already opened last, and in each group the one shown longest ago first.
+    def _open_audit_reports(self, archive=None, *, remaining=None):
+        """Rotate the first page as before, so even interrupted scans stay fair. Collect the rest from the
+        same snapshot, without advancing either first-page cursor. Reports already opened come last.
         Most retained reports never became a Gold (their range has no claim), so the node neither opens nor
         settles them: shown in a fixed order they held the same 8 places forever and no Gold was opened
         (WIZZ, 9 Dec 2026: 8 unclaimed reports in front of every Gold since block 74). One place is kept for
@@ -962,7 +964,7 @@ class CompactAuditHandoff:
         opened.sort()
         # Reserve one of eight places for an archive only when available.
         # A concurrent re-publication of the same request has its own blind.
-        limit = 7 if archive else 8
+        limit = OPEN_REPORTS_PER_REQUEST - int(archive is not None)
         chosen = waiting[:limit - min(1, len(opened))]
         chosen += opened[:limit - len(chosen)]
         reports = {request: held[request] for _, request in chosen}
@@ -975,6 +977,11 @@ class CompactAuditHandoff:
                 self._last_archive_request = request
             else:
                 self._last_archive_request = None
+        if remaining is not None:
+            # An archive can displace an active report with the same request but a different blind.
+            # Keep the two versions in separate exchanges so each reply names exactly one proof.
+            remaining.extend((request, item) for request, item in held.items()
+                             if request not in reports or reports[request][2] != item[2])
         return reports
 
     def _set_settled_aside(self, path, state):
@@ -1012,21 +1019,55 @@ class CompactAuditHandoff:
         while len(self._open_marks) > 4096:
             self._open_marks.popitem(last=False)
 
+    def _open_audit_work(self, head, held):
+        reports = [dict(chain=report.chain, request=report.request, range=report.range_number,
+                        round=report.round_index, owner=report.owner, count_root=report.count_root,
+                        scientific_root=report.scientific_root, ticket=report.assigned_ticket)
+                   for _, _, report in held.values()]
+        return self._open_audit_exchange(head, "work", dict(reports=reports))
+
+    def _apply_open_audit_work(self, head, held, work, archive=None):
+        challenger = work.get("challenger")
+        # One record that cannot be set aside or opened never stops the others, nor the audits to answer.
+        failures = (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError)
+        for request in work.get("settled", ()):
+            if request in held and held[request] is not archive:
+                path, state, report = held[request]
+                try:
+                    if self._set_settled_aside(path, state):
+                        self._mark_open(request, "settled")
+                        if self.rosette_builder is not None:
+                            with self._files:
+                                self._rosettes_due[request] = [path.with_name(f"{path.name}.settled"), state,
+                                                               report, 0]
+                except failures as error:
+                    self._attention("Open Gold audit needs attention", error)
+        for item in work.get("open", ()):
+            if challenger is None or item.get("request") not in held:
+                continue
+            path, state, report = held[item["request"]]
+            try:
+                self._open_own_gold(head, state, report, item["beacon"], challenger,
+                                    **({"place": item["place"]} if "place" in item else {}))
+            except WorkServiceUnavailable:
+                continue  # keep the independent jobs already handed to us
+            except failures as error:
+                self._attention("Open Gold audit needs attention", error)
+                continue
+            self._mark_open(report.request, "opened")
+
     def open_audit_round(self, head):
         """One look at the open audit dialogue of this miner's full node: open its own claimed Golds whose
         beacon exists (its count opening, its acknowledgement; the node adds its challenger's pledge), and
         return the drawn audits it should answer, computed later by compute() on the same engine."""
-        self._round_reached = False  # True only once this round's node answered its "work" exchange
+        self._round_reached = False  # A partial scan must not trigger idle rosette offers.
         if not rules_for(self.client.genesis).open_audits:
             return ()
         try:
             archive = self._archive_candidate(head)
-            held = self._open_audit_reports(archive)
-            reports = [dict(chain=report.chain, request=report.request, range=report.range_number,
-                            round=report.round_index, owner=report.owner, count_root=report.count_root,
-                            scientific_root=report.scientific_root, ticket=report.assigned_ticket)
-                       for _, _, report in held.values()]
-            work = self._open_audit_exchange(head, "work", dict(reports=reports))
+            remaining = []
+            held = self._open_audit_reports(archive, remaining=remaining)
+            work = self._open_audit_work(head, held)
             self._round_reached = True
             asked = monotonic()
             displaced = None
@@ -1046,34 +1087,21 @@ class CompactAuditHandoff:
                 self._open_asked.move_to_end(request)
             while len(self._open_asked) > 4096:
                 self._open_asked.popitem(last=False)
-            challenger = work.get("challenger")
-            # One record that cannot be set aside or opened never stops the others, nor the audits to answer.
-            failures = (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError)
-            for request in work.get("settled", ()):
-                if request in held and held[request] is not archive:
-                    path, state, report = held[request]
-                    try:
-                        if self._set_settled_aside(path, state):
-                            self._mark_open(request, "settled")
-                            if self.rosette_builder is not None:
-                                with self._files:
-                                    self._rosettes_due[request] = [path.with_name(f"{path.name}.settled"), state,
-                                                                   report, 0]
-                    except failures as error:
-                        self._attention("Open Gold audit needs attention", error)
-            for item in work.get("open", ()):
-                if challenger is None or item.get("request") not in held:
-                    continue
-                path, state, report = held[item["request"]]
+            self._apply_open_audit_work(head, held, work, archive)
+            # Later pages only open or retire our own reports. Keep the first jobs even if the head
+            # changes mid-scan. Never retry a stale head or adopt jobs from a later reply.
+            for start in range(0, len(remaining), OPEN_REPORTS_PER_REQUEST):
+                page = dict(remaining[start:start + OPEN_REPORTS_PER_REQUEST])
                 try:
-                    self._open_own_gold(head, state, report, item["beacon"], challenger,
-                                        **({"place": item["place"]} if "place" in item else {}))
+                    more = self._open_audit_work(head, page)
+                    self._apply_open_audit_work(head, page, more)
                 except WorkServiceUnavailable:
-                    continue  # keep the independent jobs already handed to us
-                except failures as error:
+                    self._round_reached = False
+                    break
+                except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError) as error:
+                    self._round_reached = False
                     self._attention("Open Gold audit needs attention", error)
-                    continue
-                self._mark_open(report.request, "opened")
+                    break
             jobs = []
             for job in work.get("answer", ()):
                 opening = OpenGoldAuditOpening.from_wire(job["opening"])

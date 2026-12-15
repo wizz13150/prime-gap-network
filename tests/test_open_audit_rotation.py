@@ -36,23 +36,42 @@ class Queue(unittest.TestCase):
 
     def exchange(self, head, action, body):
         self.assertEqual(action, "work")
-        self.sent = [(r["range"], r["ticket"]) for r in body["reports"]]
-        self.assertLessEqual(len(self.sent), 8)
-        self.assertEqual(len({n for n, _ in self.sent}), len(self.sent))
+        page = [(r["range"], r["ticket"]) for r in body["reports"]]
+        self.assertLessEqual(len(page), 8)
+        self.assertEqual(len({n for n, _ in page}), len(page))
+        self.pages.append(page)
         if isinstance(self.response, Exception):
             raise self.response
         return self.response
 
     def turn(self):
-        self.sent = None
+        self.pages = []
         self.assertEqual(self.worker.open_audit_round("head"), ())
-        self.assertIsNotNone(self.sent)
+        self.assertTrue(self.pages)
+        self.sent = self.pages[0]  # The first exchange alone rotates and hands out jobs.
         self.assertLessEqual(len(self.worker._open_asked), 4096)
         self.assertLessEqual(len(self.worker._open_marks), 4096)
         return [n for n, _ in self.sent]
 
 
 class Rotation(Queue):
+    def test_only_first_jobs_even_if_a_later_page_loses_the_head(self):
+        self.active = [record(i) for i in range(25)]
+        opening = SimpleNamespace(report=SimpleNamespace(chain=CHAIN, owner="other"))
+        first = dict(answer=[dict(opening="first", work={"slot": 1})])
+        later = dict(answer=[dict(opening="later", work={"slot": 2})])
+        for moved in (False, True):
+            with self.subTest(moved=moved):
+                replies = [first, later, WorkServiceUnavailable("head changed")] if moved else [first, later, {}, {}]
+                with patch.object(self.worker, "_open_audit_exchange", side_effect=replies) as exchange, \
+                        patch("compact_audit_worker.OpenGoldAuditOpening.from_wire", return_value=opening) as decode:
+                    jobs = self.worker.open_audit_round("head")
+                self.assertEqual([job.work for job in jobs], [{"slot": 1}])
+                decode.assert_called_once_with("first")
+                self.assertEqual(exchange.call_count, len(replies))
+                self.assertTrue(all(call.args[:2] == ("head", "work") for call in exchange.call_args_list))
+                self.assertEqual(self.worker._round_reached, not moved)
+
     def test_waiting_overflow(self):
         self.active = [record(i) for i in range(4105)]
         # Reconstruct the cache just after 512 full batches without 512 directory walks.
@@ -135,6 +154,25 @@ if hasattr(CompactAuditHandoff, "_archive_candidate"):
             self.turn()
             self.assertIn((0, "active"), self.sent)
             self.assertIn((5000, "archive"), self.sent)
+
+        def test_displaced_active_proof_and_place_are_used_in_the_same_round(self):
+            self.active = [record(0)]
+            self.archive = record(0, "archive")
+            self.archive[2].count_root = "old"
+            place = {"block": "block", "position": 0, "path": []}
+
+            def work(head, action, body):
+                self.exchange(head, action, body)
+                if body["reports"][0]["count_root"] == "old":
+                    return {}
+                return dict(challenger="c", open=[dict(request=key(0), beacon="b", place=place)])
+
+            self.worker._open_audit_exchange = work
+            with patch.object(self.worker, "_open_own_gold") as offered:
+                self.turn()
+            self.assertEqual(self.pages, [[(0, "archive")], [(0, "active")]])
+            offered.assert_called_once_with("head", self.active[0][1], self.active[0][2], "b", "c", place=place)
+            self.assertNotIn(key(0), self.worker._open_asked)
 
         def test_same_id_both_copies_make_progress(self):
             self.active = [record(0)]

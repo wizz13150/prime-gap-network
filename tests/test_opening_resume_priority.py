@@ -36,13 +36,13 @@ class Reopen(unittest.TestCase):
         def exchange(head, action, body):
             self.assertEqual(action, "work")
             reports = body["reports"]
-            self.tickets = {r["range"]: r["ticket"] for r in reports}
-            self.last = [r["range"] for r in reports]
-            self.assertLessEqual(len(self.last), 8)
-            self.assertEqual(len(self.last), len(set(self.last)))
+            page = {r["range"]: r["ticket"] for r in reports}
+            self.assertLessEqual(len(reports), 8)
+            self.assertEqual(len(reports), len(page))
+            self.pages.append(page)
             if self.reject_work:
                 raise q.WorkServiceUnavailable("moved")
-            if self.request_opening and self.target in self.last:
+            if self.request_opening and self.target in page:
                 return dict(challenger="c", open=[dict(request=q.key(self.target), beacon="b")])
             return {}
 
@@ -57,13 +57,16 @@ class Reopen(unittest.TestCase):
         self.worker = handoff
 
     def turn(self, head="head"):
-        self.last = None
+        self.pages = []
         self.assertEqual(self.worker.open_audit_round(head), ())
-        self.assertIsNotNone(self.last)
-        return self.last
+        self.assertTrue(self.pages)
+        self.tickets = self.pages[0]
+        return list(self.tickets)
 
     def before_stop(self):
-        self.assertEqual([x for _ in range(5) for x in self.turn() if x != 100], list(range(35)))
+        # Request 34 now reaches the node on the last page of the very first round.
+        self.turn()
+        self.assertEqual([x for page in self.pages for x in page if x != 100], list(range(35)))
         self.restart()
 
     def test_exact_active_report_reconsulted_once(self):

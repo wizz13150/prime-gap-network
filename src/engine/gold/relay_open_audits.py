@@ -217,10 +217,10 @@ class OpenAuditService:
         # neighbour that dropped one while on another branch gets it once its branch changes.
         self.on_new_head = None
         self._last_head = None
-        # This node's own miner: its reports in a block whose opening is not made yet, as of its last miner_work
-        # call (monotonic time, subjects). Horizon does not close while one is left (14 Dec 2026: miner 7c9af504
-        # closed right after blocks 201 and 296, nobody could audit its tickets until it came back).
-        self._own_pending = (None, frozenset())
+        # Horizon waits for our miner's openings before closing. A work request is just one page:
+        # the next page (even after a new block) cannot clear an unseen subject or refresh its age.
+        self._own_seen = None
+        self._own_pending = {}
         # Own Golds opened here, kept in memory until settled: when a reorganisation moves the beacon, the audit is
         # opened again at the new one (banc 20, 10 Dec 2026: a miner kept carrying a receipt of the lost branch).
         self.opened_own = {}     # request -> (GoldReport, EarlyGoldCountProof)
@@ -668,10 +668,11 @@ class OpenAuditService:
         """How many reports of this node's own miner, in a block, still wait for their opening: None when its miner
         has not asked lately (no answer to give). Horizon waits for 0 before it closes."""
         with self._lock:
-            seen, subjects = self._own_pending
-            if seen is None or time.monotonic() - seen > fresh:
+            now = time.monotonic()
+            if self._own_seen is None or now - self._own_seen > fresh:
                 return None
-            return len(subjects - self.openings.keys())
+            return sum(now - seen <= fresh and subject not in self.openings
+                       for subject, seen in self._own_pending.items())
 
     def own_members_for_display(self, head_hash):
         with self._lock:
@@ -685,7 +686,8 @@ class OpenAuditService:
         served = self._require_served(actor)
         if type(reports) is not list or len(reports) > MAX_MINER_REPORTS:
             raise InvalidScope("Expected at most %d retained reports" % MAX_MINER_REPORTS)
-        answer, to_open, settled, pending = [], [], [], set()
+        answer, to_open, settled = [], [], []
+        pending, audited = set(), set()
         height = self._height()
         try:
             for request, (opening, _) in list(self.openings.items()):
@@ -744,6 +746,7 @@ class OpenAuditService:
                             or draw.get("owner") != report.owner or draw.get("report_id") != report_id):
                         continue
                 if draw.get("audited") is True:
+                    audited.add(subject)
                     if self._gone(subject, height):
                         settled.append(report.request)
                     continue
@@ -759,7 +762,12 @@ class OpenAuditService:
             raise CoreObservationError("Open audit draw unavailable") from error
         if not served:
             with self._lock:
-                self._own_pending = (time.monotonic(), frozenset(pending))
+                now = time.monotonic()
+                self._own_seen = now
+                self._own_pending = {subject: seen for subject, seen in self._own_pending.items()
+                                     if now - seen <= OWN_PENDING_FRESH
+                                     and subject not in audited and subject not in self.openings}
+                self._own_pending.update(dict.fromkeys(pending, now))
         return dict(challenger=self.challenger.script if self.challenger is not None else None,
                     answer=answer, open=to_open, settled=settled)
 

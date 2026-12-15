@@ -291,6 +291,56 @@ class OpenAuditHandoffTest(unittest.TestCase):
             open_audit_route(gateway, "work", dict(other, head_hash=self.core.head,
                                                    signature=base.sign(base.OTHER, challenge)))
 
+    def test_last_of_32_reports_opens_in_first_round_after_beacon(self):
+        service, miner, _ = self.node(OWNER, challenger=base.FakeChallenger())
+        # The first 31 reports are not the claims of their ranges. Only the last one is due.
+        reports = [base.report("%064x" % k, k) for k in range(10, 41)] + [base.report()]
+        self.core.ranges.update({r.range_number: base.REQUEST2 for r in reports[:-1]})
+        state = dict(early_proof={"blind": "00" * 32, "count_root": base.FakeCountProof.count_root},
+                     ticket="t", report_root="r")
+        miner._active = mock.Mock(side_effect=lambda: iter(
+            (Path(self.folder) / r.request, state, r) for r in reports))
+        self.core.mine(beacon=True)
+        with mock.patch.object(service, "miner_work", wraps=service.miner_work) as work:
+            self.assertEqual(miner.open_audit_round(self.core.head), ())
+        pages = [call.args[1] for call in work.call_args_list]
+        self.assertIn(base.REQUEST, service.openings)
+        self.assertEqual(service.stats["opened"], 1)
+        self.assertEqual([len(page) for page in pages], [8, 8, 8, 8])
+        self.assertEqual([row["request"] for page in pages for row in page], [r.request for r in reports])
+        miner._active.assert_called_once_with()
+
+    def test_later_work_page_does_not_clear_an_unopened_claim(self):
+        service, _, _ = self.node(OWNER, challenger=base.FakeChallenger())
+        self.core.mine(beacon=False)
+        claim = relay_open_audits.report_wire(base.report())
+        other = relay_open_audits.report_wire(base.report(base.REQUEST2, 7))
+        self.assertEqual(service.miner_work(OWNER, [claim])["open"], [])
+        self.assertEqual(service.own_openings_pending(), 1)
+        service.miner_work(OWNER, [other])
+        self.assertEqual(service.own_openings_pending(), 1)
+        service.miner_work(OWNER, [claim])
+        self.assertEqual(service.own_openings_pending(), 1)
+        # Rotation can move that claim to a later page just when its beacon arrives.
+        self.core.mine(beacon=True)
+        service.miner_work(OWNER, [other])
+        self.assertEqual(service.own_openings_pending(), 1)
+        self.core.mine(audited=7)
+        service.miner_work(OWNER, [claim])
+        self.assertEqual(service.own_openings_pending(), 0)
+
+    def test_other_pages_do_not_refresh_a_stale_pending_report(self):
+        service, _, _ = self.node(OWNER, challenger=base.FakeChallenger())
+        self.core.mine(beacon=False)
+        with mock.patch.object(relay_open_audits, "time") as clock:
+            clock.monotonic.return_value = 0
+            service.miner_work(OWNER, [relay_open_audits.report_wire(base.report())])
+            self.assertEqual(service.own_openings_pending(), 1)
+            clock.monotonic.return_value = relay_open_audits.OWN_PENDING_FRESH + 1
+            self.assertIsNone(service.own_openings_pending())
+            service.miner_work(OWNER, [])
+            self.assertEqual(service.own_openings_pending(), 0)
+
     def test_new_gold_never_crowded_out(self):
         _, miner, _ = self.node(OWNER, challenger=base.FakeChallenger())
         state = dict(early_proof={"blind": "00" * 32, "count_root": base.FakeCountProof.count_root},

@@ -28,17 +28,19 @@ class Resume(unittest.TestCase):
         handoff._archive_candidate = lambda head: archive
         def exchange(head, action, body):
             self.assertEqual(action, "work")
-            self.last = [r["range"] for r in body["reports"]]
-            self.assertLessEqual(len(self.last), 8)
+            page = [r["range"] for r in body["reports"]]
+            self.assertLessEqual(len(page), 8)
+            if self.first is None:  # Only the first work page advances the rotation.
+                self.first = page
             return {}
         handoff._open_audit_exchange = exchange
         return handoff
 
     def ask(self, node):
-        self.last = None
+        self.first = None
         self.assertEqual(node.open_audit_round("head"), ())
-        self.assertIsNotNone(self.last)
-        return self.last
+        self.assertIsNotNone(self.first)
+        return self.first
 
     def test_restart_each_page(self):
         ids = [n for _ in range(24) for n in self.ask(self.node(168, archive=q.record(999))) if n != 999]
