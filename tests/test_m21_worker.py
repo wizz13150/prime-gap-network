@@ -6,6 +6,7 @@ import compact_audit_worker as worker
 import test_audit_cold as cold
 import test_compact_gold_expired_rebind as rebind
 import test_expired_self_reports as exp
+from incident_gold_rosettes import RosetteFlow
 from report_commitment import canonical_bytes
 
 
@@ -47,3 +48,16 @@ class ExpiredArchive(unittest.TestCase):
             self.assertEqual(fx.visit(), ["previous"])
         self.assertTrue(valid.is_file() and other.is_file())
         self.assertFalse(fx.errors)
+
+
+class RosetteRetention(RosetteFlow):
+    def test_retry_and_success_preserve_calculation_for_reopening(self):
+        before = self.detail.read_bytes()
+        self.idle()
+        self.assertTrue(self.prepared.is_file())
+        self.assertEqual(self.detail.read_bytes(), before)
+        self.down = False
+        self.idle()
+        self.assertFalse(self.prepared.exists())
+        self.assertEqual(self.block(), self.raw)
+        self.assertEqual(self.detail.read_bytes(), before)

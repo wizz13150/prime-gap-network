@@ -520,8 +520,8 @@ class CompactAuditHandoff:
             raw = stream.read(2 * MAX_GOLD_SCRIPT_BYTES + 1)
         if len(raw) > 2 * MAX_GOLD_SCRIPT_BYTES:
             raise ValueError("Retained Gold rosette proof exceeds its bound")
-        # Its compact evidence is durable before removing the full calculation.
-        detailed.unlink(missing_ok=True)
+        # A rosette proof cannot reopen a ticket after a settlement reorg.
+        # Only the legacy settlement path retires the sealed calculation.
         if raw:
             self.client.stage_rosette_claims(head, raw.decode("ascii"))
         prepared.unlink(missing_ok=True)
