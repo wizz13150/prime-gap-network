@@ -7,6 +7,7 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -684,19 +685,36 @@ class MiningFlowCycleTests(unittest.TestCase):
                 flow.prefetch.ready = work
                 save(flow.allocator.root / 'controller.json', dict(work=work, stage='ASSIGNED', sequence=1))
                 flow.prepared(work)
+            # Keep the deadlock bound even under load. Only a completed
+            # result advances it, never a retry, an error or another wait.
+            expected_calls = 1 if inherited or not have_audits else 23 if retained_ready else 16 if fresh else 11
+            stalled = threading.Event()
+            deadline = time.monotonic() + (1 if held else 10)
             completed = flow.gpu.on_result
             def finish(job, result):
+                nonlocal deadline
                 completed(job, result)
-                if job.context['role'] == 'search': worker.quitting.set()
+                if job.context['role'] == 'search':
+                    worker.quitting.set()
+                elif should_search and not held and len(worker.source.calls) < expected_calls:
+                    deadline = time.monotonic() + 10
             flow.gpu.on_result = finish
-            # This is a deadlock guard, not a throughput deadline. Idle/pinned
-            # validation may be descheduled by interactive Windows activity.
-            timer = threading.Timer(1 if held else 10, lambda: (worker.quitting.set(), flow.gpu.wake()))
+
+            def guard():
+                while not worker.quitting.wait(max(0, deadline - time.monotonic())):
+                    if time.monotonic() >= deadline:
+                        stalled.set()
+                        worker.quitting.set()
+                        flow.gpu.wake()
+                        return
+            timer = threading.Thread(target=guard, name="cycle-test-guard", daemon=True)
             timer.start()
             if not full_run:
                 for thread in flow.audit_threads: thread.start()
             try:
                 (flow.run if full_run else flow.gpu.run)()
+                if should_search:
+                    self.assertFalse(stalled.is_set(), 'cycle stalled without a completed result')
                 if full_run:
                     self.assertTrue(flow.closed);self.assertTrue(worker.source.closed)
                     for thread in [flow.prefetch.thread,flow.report_thread,*flow.audit_threads]:
@@ -708,7 +726,6 @@ class MiningFlowCycleTests(unittest.TestCase):
                         service=flow.audit_service_snapshot();self.assertEqual(service['controlled_lab_identities'],not native)
                         if not native:self.assertFalse(service['independent_economic_auditors'])
                     if permission_recovers: self.assertGreater(worker.rpc.denials, 2)
-                    expected_calls = 1 if inherited or not have_audits else 23 if retained_ready else 16 if fresh else 11
                     self.assertEqual(len(worker.source.calls), expected_calls,
                                      (getattr(worker,'network_notice',None),flow.prefetch.error,worker.messages[-3:]))
                     self.assertEqual(cycle['stage'], 'completed')
@@ -746,7 +763,8 @@ class MiningFlowCycleTests(unittest.TestCase):
                         self.assertEqual(cycle['stage'], 'prepared')
                     self.assertIsNone(flow.outbox.first())
             finally:
-                worker.quitting.set(); worker.running.set(); flow.gpu.wake(); timer.cancel()
+                worker.quitting.set(); worker.running.set(); flow.gpu.wake(); timer.join(2)
+                self.assertFalse(timer.is_alive())
                 for thread in flow.audit_threads:
                     thread.join(2); self.assertFalse(thread.is_alive())
                 flow.cycles.close()
