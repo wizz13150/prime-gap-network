@@ -69,6 +69,22 @@ class WindowsProfileTests(unittest.TestCase):
    lifecycle.restore_previous(self.fixture.base,candidate)
    self.assertEqual({p:p.read_bytes()for p in self.runtime.iterdir()},self.backup)
   finally:lifecycle.close()
+ def test_restored_application_does_not_replace_the_failure_frame(self):
+  life=self.lifecycle()
+  try:
+   original=life.journal
+   life.ui.exited=lambda:True
+   def restored(previous):
+    life.new_ui=FakeProcess(456,previous/life.ui_relative,'ignored')
+    life.record('healthy')
+    return True
+   with patch.object(life,'launch',side_effect=restored):
+    life.restore_previous(self.fixture.base,Path(self.candidate['cohort']))
+   self.assertIsNone(json.loads(original.read_bytes())['new_UI'])
+   receipt=json.loads((original.parent/('recovery-'+original.name)).read_bytes())
+   self.assertEqual(receipt['new_UI']['pid'],456)
+   self.assertEqual(receipt['state'],'previous_restored')
+  finally:life.close()
  def test_foreign_ui_data_root_is_refused_before_profile_changes(self):
   self.state['pgn_update_data_root']=str(self.fixture.root/'another-wallet')
   with self.assertRaisesRegex(ValueError,'actual owned UI'):self.lifecycle()
@@ -132,7 +148,7 @@ class WindowsProfileTests(unittest.TestCase):
   lifecycle=self.lifecycle();lifecycle.closing_wait=0
   try:
    self.still_closing(lifecycle)
-   with patch.object(lifecycle,'launch')as start:
+   with patch.object(lifecycle,'launch')as start,self.assertRaises(DrainDeadlineError):
     lifecycle.restore_previous(self.fixture.base,Path(self.candidate['cohort']))
    start.assert_not_called()
   finally:lifecycle.close()

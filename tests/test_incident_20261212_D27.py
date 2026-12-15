@@ -1,6 +1,5 @@
 """D27 · 06, interrupted first selector must not block a clean retry."""
 from unittest.mock import patch
-import unittest
 from incident_updates_common import Update, install, stage
 
 
@@ -18,6 +17,5 @@ class Selector(Update):
             self.assertFalse((root / 'current.json').exists())
             self.after_retry = None
 
-    @unittest.expectedFailure
     def test_defaut_ouvert_d27_nouvel_essai_apres_coupure(self):
         self.assertEqual(self.after_retry, str(self.f.base), 'Store retained without a current selector')

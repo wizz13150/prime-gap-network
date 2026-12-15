@@ -52,8 +52,7 @@ if len(inventory) != 272:
     sys.exit('Relevé de référence absent ou incomplet')
 incident = set(re.findall(r'(test_\w+)\.py::', incidents))
 # These reproductions belong to unmerged variants, not to this branch.
-other_branches = {'test_autonomous_witness_proto', 'test_autonomous_audits',
-                  'test_release_contacts', 'test_update_continuity', 'test_update_core_identity'}
+other_branches = {'test_autonomous_witness_proto', 'test_autonomous_audits'}
 present = {p.stem for p in tests.glob('test_*.py')}
 # Coverage also belongs to modules whose names do not say 'audit', 'ticket' or 'update'.
 # Keep an explicit list so that deletion of the file cannot turn the next run green.
@@ -70,7 +69,8 @@ test_runtime_peer_relay test_plan_roster test_cpu_complete_delivery
 test_stop_storage_failure test_runtime_diagnostics test_linux_runtime_builder""".split())
 # The pillar regex below misses modules named for a mission, a format or a
 # journal. Require them explicitly, even when a file disappears from a build.
-production = set("""test_m20_autonomous test_m20_deposit test_m20_legacy test_m20_production
+production = set("""test_release_contacts test_update_continuity test_update_core_identity
+test_m20_autonomous test_m20_deposit test_m20_legacy test_m20_production
 test_m21_catalogue test_m21_quotes test_m21_window test_m21_worker
 test_autonomous_opening_proto test_autonomous_template test_autonomous_witness_proto
 test_autonomous_audits""".split())

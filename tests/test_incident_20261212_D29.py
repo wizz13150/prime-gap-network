@@ -1,6 +1,5 @@
 """D29 · 06, same base twice, old process receipt still present."""
 import json
-import unittest
 from incident_updates_common import Update, install
 
 
@@ -25,6 +24,5 @@ class PreviousAttempt(Update):
         self.assertEqual(frame.read_bytes(), stale)
         self.store.require_resolved_transaction()
 
-    @unittest.expectedFailure
     def test_defaut_ouvert_d29_pas_de_rejeu_du_premier_arret(self):
         self.assertEqual(self.calls, [], 'Old lifecycle replayed despite no second shutdown')

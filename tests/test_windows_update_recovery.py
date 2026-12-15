@@ -82,6 +82,29 @@ class WindowsRecoveryTests(unittest.TestCase):
   state=dict(pgn_update_genesis='5'*64,pgn_update_data_root=self.fixture.user.as_posix(),pgn_core_link_state='ready')
   with patch.object(recovery,'owned_ipc',return_value=state):self.call()
   self.assertFalse(self.launches)
+ def test_restoration_retry_during_startup_rechecks_the_running_process(self):
+  self.live.add(300)
+  evidence=dict(pid=300,birth='789',executable=str(self.previous/'PGN-Horizon.exe'))
+  _write(self.fixture.store.root/'recovery-windows-lifecycle.json',
+         dict(before=self.before,state='verifying_startup',new_UI=evidence))
+  state=dict(pgn_update_genesis='5'*64,pgn_update_data_root=self.fixture.user.as_posix(),pgn_core_link_state='ready')
+  initial=self.profile.read_bytes()
+  with patch.object(recovery,'owned_ipc',return_value=state) as inspect:
+   self.call()
+  self.assertFalse(self.launches)
+  inspect.assert_called_once()
+  self.assertEqual(self.profile.read_bytes(),initial)
+ def test_verifying_restoration_is_not_ready_without_a_matching_link(self):
+  self.live.add(300)
+  evidence=dict(pid=300,birth='789',executable=str(self.previous/'PGN-Horizon.exe'))
+  _write(self.fixture.store.root/'recovery-windows-lifecycle.json',
+         dict(before=self.before,state='verifying_startup',new_UI=evidence))
+  before=self.profile.read_bytes()
+  for state in [{},dict(pgn_update_genesis='5'*64,pgn_update_data_root=self.fixture.user.as_posix(),pgn_core_link_state='rejected')]:
+   with patch.object(recovery,'owned_ipc',return_value=state):
+    with self.assertRaisesRegex(ValueError,'health is not confirmed'):self.call()
+   self.assertFalse(self.launches)
+   self.assertEqual(self.profile.read_bytes(),before)
  def test_existing_unhealthy_restored_gui_is_not_reported_as_recovered(self):
   self.live.add(300)
   _write(self.fixture.store.root/'recovery-windows-lifecycle.json',dict(before=self.before,state='healthy',new_UI=dict(pid=300,birth='789',executable=str(self.previous/'PGN-Horizon.exe'))))

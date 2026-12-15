@@ -30,6 +30,5 @@ class Sequence116(unittest.TestCase):
                     continue
                 self.admitted.append((platform, stale))
 
-    @unittest.expectedFailure
     def test_defaut_ouvert_d31_coeur_de_meme_version_aux_octets_differents(self):
         self.assertEqual(self.admitted, [])

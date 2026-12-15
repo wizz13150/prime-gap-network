@@ -23,7 +23,10 @@ class NativeRecovery:
         self.frame_raw=stage._read_plain(store.root/self.lifecycle_class.journal_name,stage.MAX_MANIFEST)
         self.frame=stage._json(self.frame_raw);frame=self.frame
         stage.require(frame.get('schema')==self.lifecycle_class.lifecycle_schema and
-            frame.get('before')==self.transaction.get('before'),'No matching native recovery frame; original files retained')
+            frame.get('before')==self.transaction.get('before') and
+            frame.get('activation_id')==self.transaction.get('activation_id'),
+            'No matching native recovery frame; original files retained')
+        store.activation_id=self.transaction.get('activation_id')
         self.data=stage._plain_chain(frame['data_root']);self.root=stage._plain_chain(frame['application_root'])
         protected={stage._plain_chain(path)for path in store.context['protected_roots']}
         stage.require(self.data in protected,'Recovery data directory is outside the approved scope')
@@ -62,7 +65,9 @@ class NativeRecovery:
         if recovery_journal.exists():
             saved=stage._json(stage._read_plain(recovery_journal,stage.MAX_MANIFEST))
             identity=saved.get('new_UI')
-            if saved.get('before')==self.transaction['before']and saved.get('state')in ('healthy','previous_restored')and identity:
+            if (saved.get('before')==self.transaction['before'] and
+                    saved.get('activation_id')==self.transaction.get('activation_id') and
+                    saved.get('state')in ('verifying_startup','healthy','previous_restored') and identity):
                 stage.require(Path(identity['executable'])==previous/self.lifecycle_class.ui_relative,'Restored UI code path differs')
                 restored=self._process(identity,old[self.lifecycle_class.ui_relative.casefold()]['sha256'])
                 if not restored.exited():

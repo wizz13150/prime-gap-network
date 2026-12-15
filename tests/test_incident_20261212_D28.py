@@ -1,5 +1,4 @@
 """D28 · 06, unavailable subtree or duplicate file, simulated at os.walk only."""
-import unittest
 from unittest.mock import patch
 from incident_updates_common import Update, install, stage
 
@@ -28,10 +27,8 @@ class Inventory(Update):
                     self.assertEqual(digest, self.f.original)
                     self.accepted.append(True)
 
-    @unittest.expectedFailure
     def test_defaut_ouvert_d28_racine_illisible(self):
         self.assertFalse(self.accepted[0], 'Omitted traversal error treated as complete')
 
-    @unittest.expectedFailure
     def test_defaut_ouvert_d28_alias_de_casse(self):
         self.assertFalse(self.accepted[1], 'Duplicate inventory key collapsed')

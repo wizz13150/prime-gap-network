@@ -211,7 +211,10 @@ def inventory(root, *, legacy_portable=False, missing=None):
         if value.get('platform')=='linux-x86_64' and primary[identity].casefold() not in (missing or ()):
             stage.require(names[primary[identity].casefold()]['file'].stat().st_mode&0o100,'Linux primary is not executable')
     actual=set()
-    for base,dirs,files in os.walk(root,followlinks=False):
+    def scan_error(error):
+        # os.walk normally hides unreadable subdirectories.
+        raise error
+    for base,dirs,files in os.walk(root,followlinks=False,onerror=scan_error):
         if legacy_portable and Path(base)==root:
             if 'data' in dirs:
                 stage.require(not stage._linked(root/'data'),'Linked legacy data directory')
@@ -219,7 +222,12 @@ def inventory(root, *, legacy_portable=False, missing=None):
             # These old UI backups were never a source of runtime code.
             files=[name for name in files if not re.fullmatch(r'PGN-Horizon\.before-[a-z0-9-]+\.exe',name,re.I)]
         for name in dirs+files:stage.require(not stage._linked(Path(base)/name),'Linked cohort entry')
-        for name in files:actual.add((Path(base)/name).relative_to(root).as_posix().casefold())
+        for name in files:
+            relative=(Path(base)/name).relative_to(root).as_posix()
+            folded=relative.casefold()
+            stage.require(folded not in actual,
+                f'Undeclared cohort files: two paths differ only in case, including {relative}.')
+            actual.add(folded)
     expected=(set(names)-set(missing or ()))|{'components.json'}
     if actual!=expected:
         # Tell the user which files block the update, and what to do (UF, 10 Dec): the refusal stays.
@@ -264,12 +272,37 @@ class CohortStore:
         portable=cls._legacy_portable(root,context,base,running_base)
         value,_,digest,_=inventory(base,legacy_portable=True) if portable else inventory(base)
         stage.require(value['network']==context['network'] and value.get('platform','windows-x86_64')==context['platform'],'Base cohort network or platform differs')
-        stage.require(not root.exists(),'Installation store already exists')
-        root.mkdir(mode=0o700)
-        (root/'.owner').write_bytes(MARKER)
-        _write(root/'current.json',dict(schema='PGN_ACTIVE_COHORT_V1',network=context['network'],
-            genesis_hash=context['genesis_hash'],cohort=str(base),inventory_sha256=digest,
-            sequence=context['minimum_sequence'],previous=None))
+        # Older updaters could die after writing only .owner. A matching
+        # marker alone is sufficient only during first-time preparation
+        # from a separately verified running base. Never reset a used store.
+        resume=root.exists()
+        if resume:
+            stage.require(running_base is not None and base==stage._plain_chain(running_base)
+                          and {p.name for p in root.iterdir()}=={'.owner'}
+                          and stage._read_plain(root/'.owner',128)==MARKER,
+                          'Installation store already exists')
+        # The CLI treats the existence of this directory as a completed
+        # initialization. Publish the owner and selector together, even on
+        # the very first update from an unpacked installation.
+        pending=root.with_name('.pending-'+uuid.uuid4().hex)
+        pending.mkdir(mode=0o700)
+        try:
+            with (pending/'.owner').open('xb') as owner:
+                owner.write(MARKER);owner.flush();os.fsync(owner.fileno())
+            _write(pending/'current.json',dict(schema='PGN_ACTIVE_COHORT_V1',network=context['network'],
+                genesis_hash=context['genesis_hash'],cohort=str(base),inventory_sha256=digest,
+                sequence=context['minimum_sequence'],previous=None))
+            if resume:
+                # The hard link publishes a fully written file, with no
+                # replace even if another first-time writer won the race.
+                stage.require({p.name for p in root.iterdir()}=={'.owner'}
+                              and stage._read_plain(root/'.owner',128)==MARKER,
+                              'Incomplete installation changed during recovery')
+                os.link(pending/'current.json',root/'current.json')
+            else:
+                stage._publish_pending(pending,root,lambda:False)
+        finally:
+            if pending.exists():stage._remove_pending(pending,root.parent)
         return cls(root,context,context_sha256,running_base=running_base)
 
     @staticmethod
@@ -352,6 +385,21 @@ class CohortStore:
 
     def _merged_preparation(self,old,manifest,chosen):
         rows={component['id']:component for component in old['components'] if component['id'] not in chosen}
+        # A dependency may already be installed with the requested version
+        # and ABI, yet have different bytes. When this catalogue supplies
+        # its exact Core, compare the entire retained inventory with it.
+        signed_core=next((c for c in manifest['components'] if c['id']=='core'),None)
+        if signed_core is not None and 'core' not in chosen and any(
+                dep['id']=='core' and dep['version']==signed_core['version']
+                for c in manifest['components'] if c['id'] in chosen
+                for dep in c['dependencies']):
+            local=rows.get('core',{})
+            prefix='payload/core/'+COMPONENT_PREFIX['core']
+            retained=sorted((prefix+f['path'],f['bytes'],f['sha256'])
+                            for f in local.get('files',()))
+            declared=sorted((f['path'],f['bytes'],f['sha256']) for f in signed_core['files'])
+            stage.require(local.get('version')==signed_core['version'] and retained==declared,
+                'Installed Core differs from the signed dependency. Include Core in this update.')
         payload={}
         for component in manifest['components']:
             identity=component['id']
@@ -768,6 +816,9 @@ class CohortStore:
                 stage.require(actual_versions.get(installed['id'])==installed['version'],'Installed versions changed since the update request')
             if range_payload is not None and (selected_inventory is None or base!=Path(before['cohort']) or base.parent!=self.root/'cohorts'):
                 raise RangeUnavailable("No verified immutable managed Windows base")
+            # Reject an incompatible retained Core before adopting a portable
+            # installation or publishing any selector change.
+            merged,payload,expected_digest=self._merged_preparation(old,manifest,chosen)
             if base!=Path(before['cohort']):
                 if selected_inventory is None:
                     stage.require(self.running_base==base,'Incomplete former installation requires the declared running base')
@@ -791,7 +842,6 @@ class CohortStore:
                     _write(self.root/'current.json',before)
             key=stage.sha(json.dumps([base_digest,receipt['manifest_sha256'],sorted(chosen)],separators=(',',':')).encode())
             cohorts=self.root/'cohorts';cohorts.mkdir(exist_ok=True);destination=cohorts/key[:20]
-            merged,payload,expected_digest=self._merged_preparation(old,manifest,chosen)
             if destination.exists():
                 _,_,digest,_=inventory(destination);stage.require(digest==expected_digest,'Existing prepared cohort differs from authenticated files')
                 if range_payload is not None:
@@ -920,7 +970,12 @@ class CohortStore:
             path=stage._plain_chain(candidate['cohort']);stage.require(path.parent==self.root/'cohorts','Candidate is outside installation store')
             _,_,digest,_=inventory(path);stage.require(digest==candidate['inventory_sha256'],'Prepared candidate changed')
             stage.require(candidate['sequence']>=before['sequence'],'Installation sequence would roll back')
-            transaction=dict(schema='PGN_COHORT_ACTIVATION_V1',state='prepared',before=before,candidate=candidate,restoration_completed=False)
+            # Retrying the same candidate can repeat every other field,
+            # including the previous selector. Bind the native backup and
+            # every recovery receipt to this particular shutdown attempt.
+            self.activation_id=uuid.uuid4().hex
+            transaction=dict(schema='PGN_COHORT_ACTIVATION_V1',state='prepared',before=before,
+                candidate=candidate,restoration_completed=False,activation_id=self.activation_id)
             _write(self.root/'transaction.json',transaction)
             try:
                 drained=bool(drain_owned())
@@ -971,7 +1026,7 @@ class CohortStore:
             self._prune_retired(selected)
             return True
 
-    def _lifecycle_never_recorded(self,lifecycle_journal,before):
+    def _lifecycle_never_recorded(self,lifecycle_journal,transaction):
         """True when the native lifecycle frame of this attempt was never written.
 
         The platform lifecycle records its frame before it stops anything.
@@ -981,7 +1036,11 @@ class CohortStore:
         if lifecycle_journal is None:return False
         path=self.root/lifecycle_journal
         if not path.exists():return True
-        return stage._json(stage._read_plain(path,stage.MAX_MANIFEST)).get('before')!=before
+        frame=stage._json(stage._read_plain(path,stage.MAX_MANIFEST))
+        # Two pre-upgrade records have no activation_id and keep the original
+        # comparison. Never ignore a matching frame after shutdown started.
+        return (frame.get('before')!=transaction['before'] or
+                frame.get('activation_id')!=transaction.get('activation_id'))
 
     def recover_previous(self,restore_and_verify,*,lifecycle_journal=None):
         """Recover an interrupted transaction without losing its original frame.
@@ -1029,7 +1088,7 @@ class CohortStore:
             # for a frame that does not exist.
             untouched=(transaction['state']=='prepared'and current['cohort']==str(previous)and
                 current['inventory_sha256']==before['inventory_sha256']and
-                self._lifecycle_never_recorded(lifecycle_journal,before))
+                self._lifecycle_never_recorded(lifecycle_journal,transaction))
             recovery_path=self.root/'recovery.json';identity=stage.sha(raw)
             recovery=None
             if not untouched and recovery_path.exists():

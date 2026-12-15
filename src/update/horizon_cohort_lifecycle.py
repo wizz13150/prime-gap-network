@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import time
+import uuid
 import stage_component_bundle as stage
 from horizon_component_install import inventory, _write
 from horizon_lifecycle import DrainDeadlineError, ProcessAbsentError
@@ -87,6 +88,7 @@ class NativeCohortLifecycle:
 
     def record(self,state,error=None):
         _write(self.journal,dict(schema=self.lifecycle_schema,state=state,
+            activation_id=getattr(self.store,'activation_id',None),
             UI=self.ui.identity(),Core=self.core.identity() if self.core else None,
             data_root=str(self.data),application_root=str(self.root),core_runtime_directory=str(self.core_runtime),explicit_root=self.explicit_root,minimized=self.minimized,
             before=self.current,profiles=[dict(path=str(p),text=raw.decode('utf-8'))for p,raw in self.profiles.items()],
@@ -119,8 +121,8 @@ class NativeCohortLifecycle:
         """Wait for the real exit of a UI that accepted the update close.
 
         Nothing is killed. True once the exact process has exited. False when
-        the UI reports that it abandoned its close and stays open, or when it
-        is still closing at the bound.
+        the UI reports that it abandoned its close and stays open. At the
+        deadline an unconfirmed close must retain the recovery transaction.
         """
         deadline=time.monotonic()+self.closing_wait
         while time.monotonic()<deadline:
@@ -129,7 +131,9 @@ class NativeCohortLifecycle:
             except (RuntimeError,OSError,ValueError):state={}
             if state.get('pgn_update_shutdown_error'):return False
             time.sleep(.5)
-        return self.ui.exited()
+        if not self.ui.exited():
+            raise DrainDeadlineError('Horizon is still closing. Retry recovery after it stops.')
+        return True
 
     def rebind_profiles(self, candidate, *, expected_inventory_sha256=None):
         # The old paths came from the verified running base. For managed
@@ -270,7 +274,12 @@ class NativeCohortLifecycle:
                 if owned_core:owned_core.close()
         self.restore_profiles()
         if self.still_closing and not self.ui.exited():self.await_accepted_close()
-        if self.ui.exited():self.launch(previous)
+        if self.ui.exited():
+            # launch() records new_UI. Recovery expects the failed candidate
+            # in the activation frame and the previous UI in a separate
+            # receipt, even if the helper exits before its final write.
+            self.journal=self.store.root/('recovery-'+self.journal_name)
+            self.launch(previous)
         elif self.core is not None and self.core.exited():
             raise RuntimeError('Core stopped while previous UI is still closing; no duplicate process was launched')
         self.record('previous_restored')
@@ -278,10 +287,13 @@ class NativeCohortLifecycle:
     def restore_profiles(self):
         for path,raw in self.profiles.items():
             # Restore precisely the bytes read before rebind, atomically.
-            temporary=path.with_name(path.name+'.update-restore.pending')
-            stage.require(not temporary.exists(),'Unresolved profile restoration exists')
+            # A crash can strand a partial copy. Use only our authenticated
+            # rollback frame as input. Do not overwrite or trust old scratch.
+            temporary=path.with_name('.update-restore-'+uuid.uuid4().hex+'.pending')
+            stream=temporary.open('xb')
             try:
-                with temporary.open('xb')as stream:stream.write(raw);stream.flush();os.fsync(stream.fileno())
+                with stream:
+                    stream.write(raw);stream.flush();os.fsync(stream.fileno())
                 os.replace(temporary,path)
             finally:temporary.unlink(missing_ok=True)
 

@@ -34,6 +34,5 @@ class RollbackProof(unittest.TestCase):
         self.first = json.loads(journal.read_bytes())['new_UI']['pid']
         self.restored = json.loads(life.journal.read_bytes())['new_UI']['pid']
 
-    @unittest.expectedFailure
     def test_defaut_ouvert_d30_recu_du_candidat_garde_pendant_retour(self):
         self.assertEqual((self.first, self.restored), (455, 456))

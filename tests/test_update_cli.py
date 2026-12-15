@@ -19,6 +19,26 @@ class CliTests(unittest.TestCase):
  def test_authenticated_available_version_and_preparation(self):
   result=self.call();self.assertTrue(result['publisher_authenticated']);self.assertEqual(result['components'][0]['version'],'1.0.0')
   self.request['action']='prepare';result=self.call();self.assertTrue(result['publisher_authenticated']);self.assertFalse(result['installation_performed'])
+ def test_resume_first_install_from_old_owner_marker_only(self):
+  import horizon_component_install as install
+  base=InstallTests();base.setUp();self.addCleanup(base.tearDown)
+  folder=self.fixture.root/'old-first-install';folder.mkdir()
+  marker=folder/'.owner';marker.write_bytes(install.MARKER)
+  self.request.update(action='prepare_install',base_cohort=str(base.base),installation_store=str(folder))
+  self.request['context']=deepcopy(self.request['context']);self.request['context']['installed']=deepcopy(base.context['installed'])
+  component=self.fixture.manifest['components'][0];component['primary']='payload/cpu/EngineRuntime/cpu/horizon-cpu-controller.exe';component['files'][0]['path']=component['primary'];component['abi']='qa.1';self.fixture.publish()
+  # A store with an activation frame must never be treated as new.
+  transaction=folder/'transaction.json';transaction.write_bytes(b'protected')
+  with self.assertRaises((ValueError,OSError)):self.call()
+  self.assertFalse((folder/'current.json').exists())
+  self.assertEqual(transaction.read_bytes(),b'protected')
+  transaction.unlink()
+  marker.write_bytes(b'not ours')
+  with self.assertRaises((ValueError,OSError)):self.call()
+  self.assertFalse((folder/'current.json').exists())
+  marker.write_bytes(install.MARKER)
+  self.assertTrue(self.call()['publisher_authenticated'])
+  self.assertEqual(json.loads((folder/'current.json').read_bytes())['cohort'],str(base.base))
  def test_download_then_install_fetches_authenticated_bundle_only_once(self):
   base=InstallTests();base.setUp();calls=[];fetch=self.fixture.transport._fetch
   def counted(url):

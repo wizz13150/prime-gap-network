@@ -217,7 +217,7 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
     store_path=Path(request['installation_store'])
     store=(CohortStore(store_path,context,context_sha,running_base=Path(request['base_cohort']),
                        before_preparation=action=='prepare_install' and context['platform']=='windows-x86_64')
-           if store_path.exists()
+           if store_path.exists() and (action!='prepare_install' or os.path.lexists(store_path/'current.json'))
            else CohortStore.initialize(store_path,Path(request['base_cohort']),context,context_sha,
                                        running_base=Path(request['base_cohort'])))
     verify_running_base=None
@@ -228,7 +228,9 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
         if 'prepared' in request:expected=_expected_preparation(request['prepared'])
     candidate=None
     reused_preparation=False
-    if action=='install' and context['platform']=='windows-x86_64':
+    # Both platforms keep the signed metadata next to the download.
+    # Older Linux requests without an explicit candidate still refresh.
+    if action=='install' and (context['platform']=='windows-x86_64' or expected is not None):
         progress.report('prepare',completed=0,total=0,force=True)
         candidate=store.reuse_prepared_install(client,selected,Path(request['base_cohort']),writer_wait=writer_wait)
         if candidate is not None and not _same_preparation(candidate,expected):candidate=None
