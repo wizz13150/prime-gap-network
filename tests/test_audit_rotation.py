@@ -40,6 +40,62 @@ class Rotation(unittest.TestCase):
         self.assertEqual(first, list(range(7))*2)
         self.assertFalse(self.service.receipt_pieces or self.service.answers or self.service.settled)
 
+    def test_scan_pages_do_not_stride_over_unanswered_jobs(self):
+        self.check_rotation(56, turns=14)
+
+    def test_rotation_after_restart_and_larger_than_opening_cache(self):
+        self.check_rotation(7 * f.relay_open_audits.MAX_OPEN_AUDITS, turns=7, restart=True)
+
+    def check_rotation(self, count, turns, *, restart=False):
+        # A multiple of seven requests per pass, seven jobs. Advancing on every
+        # request hands out the same first job forever if delivery fails.
+        from dataclasses import replace
+        from types import SimpleNamespace
+        import compact_audit_worker as worker
+
+        retained = [replace(f.report(f"{i:064x}", i), owner=f.AUDITOR) for i in range(10, 10 + count)]
+        self.core.ranges.update((r.range_number, r.request) for r in retained)
+        cycle = SimpleNamespace(client=SimpleNamespace(genesis=f.CHAIN), script=f.AUDITOR, _report_state_lock=None)
+        def new_worker():
+            miner = worker.CompactAuditHandoff(cycle, None, None, self.fail)
+            miner._active = lambda: iter((None, {"early_proof": True}, r) for r in retained)
+            miner._archive_candidate = lambda head: None
+            miner._open_audit_exchange = ask
+            return miner
+        pages = []
+        def ask(head, action, body):
+            self.assertEqual(action, "work")
+            pages.append(len(body["reports"]))
+            return self.service.miner_work(f.AUDITOR, body["reports"])
+        with mock.patch.object(worker, "rules_for", f.self_rules):
+            first = []
+            miner = new_worker()
+            for index in range(turns):
+                if restart and index:
+                    miner = new_worker()
+                jobs = miner.open_audit_round(f.HEAD)
+                first.append(jobs[0].opening.report.range_number)
+        self.assertEqual(pages, [8] * (count // 8) * turns)
+        self.assertEqual(first, [i % 7 for i in range(turns)])
+        self.assertFalse(self.service.receipt_pieces or self.service.answers or self.service.settled)
+
+    def test_displaced_proof_and_reordered_restart_do_not_skip_jobs(self):
+        from dataclasses import replace
+        a, b = [replace(f.report(f"{i:064x}", i), owner=f.AUDITOR) for i in (10, 11)]
+        self.core.ranges.update({10: a.request, 11: b.request})
+        old = replace(a, assigned_ticket="fe")
+        def offered(*reports):
+            rows = [f.relay_open_audits.report_wire(r) for r in reports]
+            return self.service.miner_work(f.AUDITOR, rows)["answer"][0]["opening"]["range"]
+        self.assertEqual(offered(old, b), 0)
+        self.assertEqual(offered(a), 1)  # displaced proof, only its opening is used
+        self.assertEqual(offered(b, a), 1)  # same owner after a restart
+        self.assertEqual(offered(a, b), 2)
+        self.assertEqual(self.offer(f.OTHER)[0], 0)
+        self.assertEqual(offered(), 3)
+        self.assertEqual(self.offer(f.OUTSIDER), [])
+        self.assertFalse(self.service.receipt_pieces or self.service.answers or self.service.settled)
+
     def test_separate_actor_and_eligibility(self):
         self.offer()
         self.offer()

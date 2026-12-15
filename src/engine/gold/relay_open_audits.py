@@ -235,6 +235,7 @@ class OpenAuditService:
         self._display_members = {}  # read-only projection of local, verified, still-unsettled reports
         self._lock = threading.RLock()
         self._busy = set()
+        self._answer_after = {}  # actor -> (first offered subject, first page, end of sorted tail)
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gold-open-audit-answer")
         self._stop = threading.Event()
         self._thread = None
@@ -691,7 +692,14 @@ class OpenAuditService:
         pending, audited = set(), set()
         height = self._height()
         try:
-            for request, (opening, _) in list(self.openings.items()):
+            # The worker may consume just the FIRST job. Keep unanswered jobs eligible,
+            # but a failed handoff must not hide every later one. One cursor per actor.
+            with self._lock:
+                items = list(self.openings.items())
+                after, _, _ = self._answer_after.get(actor, (None, (), None))
+            start = next((i + 1 for i, (subject, _) in enumerate(items) if subject == after), 0)
+            for offset in range(len(items)):
+                request, (opening, _) = items[(start + offset) % len(items)]
                 if len(answer) >= MAX_MINER_JOBS:
                     break
                 if (actor == opening.challenger or actor in self.answers.get(request, {})
@@ -718,12 +726,18 @@ class OpenAuditService:
                 work = _work_of(draw, opening.report.request)
                 if own:
                     work["solo"] = True  # compact_audit_worker answers its own Gold only when told so
+                if not answer:
+                    first = request
                 answer.append(dict(opening=opening.to_wire(), work=work))
+            page = {}
             for wire in reports:
                 report = report_from_wire(wire, self.genesis)
                 if report.owner != actor:
                     raise InvalidScope("A retained report belongs to another miner")
                 report_id = report.identity[::-1].hex()
+                # A reissue may retain the same counts with a new lease.
+                key = (report_id, report.range_number, report.round_index, _digest(bytes.fromhex(report.assigned_ticket)))
+                page[key] = report.request
                 try:
                     draw = self.draw(report.range_number)
                 except CoreRpcError:
@@ -761,6 +775,23 @@ class OpenAuditService:
                                         **({} if place is None else {"place": place_wire(place)})))
         except CoreRpcError as error:
             raise CoreObservationError("Open audit draw unavailable") from error
+        if answer:
+            # M5 uses only the first reply's jobs. Advancing once per page
+            # would stride over the same jobs forever (e.g. 7 pages / 7 jobs).
+            # M5's first page rotates. Its remaining pages are distinct
+            # proofs in increasing request order (_active, _open_audit_reports).
+            # A new first page repeats an earlier proof or wraps that order.
+            # Remember at most one page and one position per actor. This
+            # affects only the next order, never draw eligibility or counts.
+            with self._lock:
+                last, initial, through = self._answer_after.pop(actor, (None, (), None))
+                if (page and initial and initial.isdisjoint(page)
+                        and (through is None or min(page.values()) > through)):
+                    self._answer_after[actor] = last, initial, max(page.values())
+                else:
+                    self._answer_after[actor] = first, frozenset(page), None
+                if len(self._answer_after) > MAX_OPEN_AUDITS:
+                    self._answer_after.pop(next(iter(self._answer_after)))
         if not served:
             with self._lock:
                 now = time.monotonic()
