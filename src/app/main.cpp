@@ -2610,7 +2610,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       }
       auto environment=pgn::app::lightLaunchEnvironment(root,installedGenesis,state,false,QCoreApplication::applicationDirPath());
       auto profileGpu=paired?paired->gpu:
-        lightWorker->running()?device->deviceId:pgn::app::lightProfileGpu(environment);
+        (lightWorker->running()||lightWorker->requested()||lightWorker->preparing())&&!device->deviceId.isEmpty()?device->deviceId:pgn::app::lightProfileGpu(environment);
       if(!paired&&profileGpu.isEmpty()&&environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty()){
        const auto reported=value.value("devices").toArray();
        // Alex, 14 Dec 2026: a GPU is chosen by its UUID, never by its index (indexes change at each reboot).
@@ -2729,7 +2729,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    hardwareTimer->start();QTimer::singleShot(0,lightWorker,readHardware);
    // RR: live GPU numbers on screen 01 once per second, display only; the 5 s path above is unchanged.
    if(!paired)new pgn::app::LiveGpuSampler(canvas,[canvas,pgn]{pgn->present(pgn::ui::miningCardStates(canvas));},lightWorker);
-   pgn::ui::bindMiningResourceControls(canvas,[canvas,lightWorker,device,pendingControl,requestLightMining,switchTo,switchFrom,switchStarted,switchRun,recordMiningRequested,pendingUpdateResume,state,
+   pgn::ui::bindMiningResourceControls(canvas,[canvas,lightWorker,device,pendingControl,requestLightMining,switchTo,switchFrom,switchStarted,switchRun,recordMiningRequested,pendingUpdateResume,state,isPaired=paired.has_value(),
        localWorkKey,needsLocalWallet=!pairedWallet,major,walletButton,toolsButton,inspectWallet]
        (const QString& deviceId,const QString& id,bool on,int){
     if(on&&deviceId==device->deviceId&&needsLocalWallet&&!QFileInfo(localWorkKey).isFile()){
@@ -2776,9 +2776,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       intents.insert(*switchTo,QJsonObject{{"wanted",false}});canvas->setProperty("pgn_update_gpu_intents",intents);
       switchTo->clear();switchFrom->clear();*switchStarted=false;switchRun->invalidate();
      }
-     QSaveFile choice(QDir(state).filePath("mining-gpu.txt"));
-     if(!choice.open(QIODevice::WriteOnly)||choice.write(deviceId.toLatin1()+"\n")<0||!choice.commit()){
-      pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,"Could not save the GPU choice");return;
+     // Best effort and local GPUs only: a paired miner keeps its own choice, and ON never fails on this file (M1 decies).
+     if(!isPaired&&gpuUuid.match(deviceId).hasMatch()){
+      QSaveFile choice(QDir(state).filePath("mining-gpu.txt"));
+      if(choice.open(QIODevice::WriteOnly)&&choice.write(deviceId.toLatin1()+"\n")>=0)choice.commit();
      }
     }
     if(!on&&!switchTo->isEmpty()&&deviceId.compare(*switchTo,Qt::CaseInsensitive)==0){
