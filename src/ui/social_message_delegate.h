@@ -121,7 +121,9 @@ public:
         else{painter->setBrush(Qt::NoBrush);painter->drawEllipse(c,10,10);painter->drawLine(QPointF(c.x()-5,c.y()),QPointF(c.x()+5,c.y()));painter->drawLine(QPointF(c.x(),c.y()-5),QPointF(c.x(),c.y()+5));}
         const int left=card.left()+56,width=qMax(40,card.right()-left-12);
         painter->setFont(face(11));painter->setPen(D::color(D::TextFaint));
-        const auto stamp=social::timelineStamp(message.time,now,zone);const int stampWidth=painter->fontMetrics().horizontalAdvance(stamp);
+        const auto label=social::cardTimeLabel(message,social::timelineStamp(message.time,now,zone));
+        const auto stamp=painter->fontMetrics().elidedText(label,Qt::ElideRight,qMax(0,width-30));
+        const int stampWidth=painter->fontMetrics().horizontalAdvance(stamp);
         painter->drawText(QRect(card.right()-12-stampWidth,card.top()+8,stampWidth,16),Qt::AlignRight|Qt::AlignVCenter,stamp);
         QFont title=face(11,QFont::Bold);title.setLetterSpacing(QFont::AbsoluteSpacing,.6);painter->setFont(title);painter->setPen(D::color(ink));
         painter->drawText(QRect(left,card.top()+8,qMax(20,width-stampWidth-10),16),Qt::AlignLeft|Qt::AlignVCenter,painter->fontMetrics().elidedText(message.cardTitle.toUpper(),Qt::ElideRight,qMax(20,width-stampWidth-10)));

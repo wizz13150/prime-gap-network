@@ -58,8 +58,11 @@ public:
                 changed|=add(card,after.window,golds);
             }
             if(!was&&after.window==Window::AllTime&&complete(*before)&&complete(after)){
-                ChainCard card;card.kind=ChainCard::Kind::NewMiner;card.minerId=miner.id;card.minerName=miner.name;card.time=when;
-                card.id="card:miner:"+miner.id;card.title="New miner";card.text="recorded their first work on the chain";
+                // Two complete readings establish a new entry, not when its first work happened.
+                ChainCard card;card.kind=ChainCard::Kind::NewMiner;card.minerId=miner.id;card.minerName=miner.name;
+                card.time=miner.lastActivity.value.value_or(QDateTime{});
+                card.lastActivityHeight=height;card.observedUtc=now;
+                card.id="card:miner:"+miner.id;card.title="New miner";card.text="appeared on the all-time leaderboard";
                 changed|=add(card,after.window,0);
             }
             if(merit(miner)>bestBefore&&(!champion||merit(miner)>merit(*champion)))champion=&miner;

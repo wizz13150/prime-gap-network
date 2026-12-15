@@ -21,6 +21,8 @@ struct PendingMessage {
 struct ChainCard {
     enum class Kind { Gold, MeritRecord, NewMiner };
     Kind kind{Kind::Gold};QString id,title,text,minerId,minerName;QDateTime time;
+    QDateTime observedUtc; // place undated cards in the conversation without dating the activity
+    qint64 lastActivityHeight{-1};
 };
 struct TimelineRow {
     enum class Kind { Message, Card };
@@ -30,13 +32,13 @@ struct TimelineRow {
     bool groupStart{true},dayStart{},firstNew{},mentionsMe{};
     Delivery delivery{Delivery::Published};QString deliveryNote;
     QString replyTo,replyAuthor,replyExcerpt;bool replyMissing{};
-    ChainCard::Kind cardKind{ChainCard::Kind::Gold};QString cardTitle;
+    ChainCard::Kind cardKind{ChainCard::Kind::Gold};QString cardTitle,cardTimeFallback;
     // Everything a row displays. Two rows with one stamp paint the same pixels.
     quint64 stamp()const{
         return qHash(id)^(qHash(author)*3)^(qHash(body)*5)^(quint64(time.toMSecsSinceEpoch())*7)
             ^(quint64(groupStart)|quint64(dayStart)<<1|quint64(firstNew)<<2|quint64(mentionsMe)<<3|quint64(pinned)<<4|quint64(own)<<5
               |quint64(replyMissing)<<6|quint64(static_cast<int>(delivery))<<8|quint64(static_cast<int>(kind))<<12|quint64(static_cast<int>(cardKind))<<14)
-            ^(qHash(deliveryNote)*11)^(qHash(replyTo+replyAuthor+replyExcerpt)*13)^(qHash(cardTitle)*17);
+            ^(qHash(deliveryNote)*11)^(qHash(replyTo+replyAuthor+replyExcerpt)*13)^(qHash(cardTitle)*17)^(qHash(cardTimeFallback)*19);
     }
 };
 struct TimelineInput {
@@ -80,6 +82,11 @@ inline QString timelineStamp(const QDateTime& time,const QDateTime& now,const QT
     const auto local=time.toTimeZone(zone);
     return timelineDayLabel(local.date(),now.toTimeZone(zone).date())+" at "+local.toString("HH:mm");
 }
+inline QString cardTimeLabel(const TimelineRow& row,const QString& stamp){
+    if(row.cardKind!=ChainCard::Kind::NewMiner)return stamp;
+    if(!row.cardTimeFallback.isEmpty())return row.cardTimeFallback;
+    return "Last activity · "+stamp;
+}
 // A message as one short line of plain words, for the line above a reply.
 inline QString timelineExcerpt(const QString& body,int limit=90){
     static const QRegularExpression tag(R"(\[/?(b|i|u|s|quote|code|url)(=[^\]]*)?\])",QRegularExpression::CaseInsensitiveOption);
@@ -115,7 +122,13 @@ inline QVector<TimelineRow> timeline(const TimelineInput& in){
     }
     for(const auto& card:in.cards){
         TimelineRow row;row.kind=TimelineRow::Kind::Card;row.id=card.id;row.authorId=card.minerId;row.author=card.minerName;
-        row.body=card.text;row.cardTitle=card.title;row.cardKind=card.kind;row.time=card.time;row.bbcode=false;rows.append(row);
+        row.body=card.text;row.cardTitle=card.title;row.cardKind=card.kind;row.time=card.time;row.bbcode=false;
+        if(card.kind==ChainCard::Kind::NewMiner&&!card.time.isValid()){
+            row.time=card.observedUtc;
+            row.cardTimeFallback=card.lastActivityHeight>=0
+                ?QString("Last activity · block %1").arg(card.lastActivityHeight):QString("Time unavailable");
+        }
+        rows.append(row);
     }
     std::stable_sort(rows.begin(),rows.end(),[](const TimelineRow& a,const TimelineRow& b){return a.time==b.time?a.id<b.id:a.time<b.time;});
     // Messages still on their way always close the conversation, in send order.
