@@ -10,11 +10,13 @@ D. The message a Light Miner signs is the one of the node's own reservation (sam
 """
 from contextlib import closing
 from hashlib import sha256
+from itertools import product
 import os
 from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 sys.dont_write_bytecode = True
@@ -232,7 +234,14 @@ class DoorDeposits(Stores):
         self.assertEqual(door.strangers(NOW + 60, open_ranges=WINDOW), 1)
 
     def test_the_quota_of_strangers_leaves_the_pool_to_others(self):
-        door = self.store()
+        # The local draw keeps the lower of two choices. Either can claim the fourth miner's range.
+        for draws in product((min, max), repeat=2):
+            with self.subTest(draws=draws):
+                self._check_stranger_quota(draws)
+
+    def _check_stranger_quota(self, draws):
+        choices = iter(draws)
+        door = self.store(rng=SimpleNamespace(choice=lambda pool: next(choices)(pool)))
         for index in range(3):
             self.assertIs(self.serve(door, piece(stranger(index + 1), 1000 + index), strangers=3), True)
         self.assertEqual(door.strangers(NOW, open_ranges=WINDOW), 3)
@@ -242,10 +251,16 @@ class DoorDeposits(Stores):
         # The node's own miner is never counted, and still draws among the ranges left.
         own = door.reserve(Signer(NODE), sorted(WINDOW), request_for, NOW)
         self.assertNotIn(own.range, (1000, 1001, 1002))
+        self.assertEqual(own.range == fourth.range, min in draws)
         # A place comes back when a stranger's hour ends, or when its report is staged.
         self.report(door, stranger(1), 1000)
         self.assertEqual(door.strangers(NOW, open_ranges=WINDOW), 2)
+        if own.range == fourth.range:
+            self.assertEqual(self.serve(door, fourth, strangers=3), TAKEN)
+            self.assertEqual(door.live(NOW)[own.range], own)
+            fourth = piece(stranger(4), 1004)
         self.assertIs(self.serve(door, fourth, strangers=3), True)
+        self.assertEqual(door.strangers(NOW, open_ranges=WINDOW), 3)
         self.assertEqual(door.strangers(NOW + HOUR, open_ranges=WINDOW), 0)
         # A range that left the chain window (claimed by a Gold) no longer counts either.
         self.assertEqual(door.strangers(NOW, open_ranges=WINDOW - {1001}), 2)
