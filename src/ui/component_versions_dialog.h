@@ -81,6 +81,8 @@ private:
  bool localBusy_{},busy_{},closing_{},installStarted_{},publishedFresh_{},recoveryNeeded_{};
  QPointer<QFutureWatcher<QJsonObject>> preparationInventory_;
  void startPreparation(const QStringList& selected);
+ bool offerCoreRepair(const QString& error);
+ bool coreRepairOffered_{};
  void invalidatePreparedUpdate();
 };
 }

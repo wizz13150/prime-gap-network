@@ -183,7 +183,14 @@ ComponentVersionsDialog::ComponentVersionsDialog(ComponentVersionsContext contex
  connect(restore_,&QPushButton::clicked,this,[this]{restorePrevious();});controls->addStretch();cancel_=new QPushButton("Cancel download");cancel_->hide();controls->addWidget(cancel_);
  prepare_=new QPushButton("Download selected");prepare_->setObjectName("pgn-components-prepare");prepare_->setEnabled(false);controls->addWidget(prepare_);install_=new QPushButton("Restart and install");install_->setObjectName("pgn-components-install");install_->hide();controls->addWidget(install_);box->addLayout(controls);
  connect(close,&QPushButton::clicked,this,&QDialog::close);connect(refresh_,&QPushButton::clicked,this,[this]{refreshLocal();});
- connect(selectAll_,&QPushButton::clicked,this,[this]{for(int row=0;row<components_->rowCount();++row){auto* item=components_->item(row,0);if(item&&(item->flags()&Qt::ItemIsUserCheckable))item->setCheckState(Qt::Checked);}});
+ connect(selectAll_,&QPushButton::clicked,this,[this]{
+  for(int row=0;row<components_->rowCount();++row){
+   auto* item=components_->item(row,0);
+   if(!item||!(item->flags()&Qt::ItemIsUserCheckable))continue;
+   if(coreRepairOffered_&&item->data(Qt::UserRole)=="core")continue;
+   item->setCheckState(Qt::Checked);
+  }
+ });
  connect(components_,&QTableWidget::itemChanged,this,[this]{if(!busy_&&!installStarted_&&!updateRestartRequired()){preparedRequest_={};install_->hide();prepare_->show();prepare_->setEnabled(!selected().isEmpty());updateRecovery();}});
  connect(prepare_,&QPushButton::clicked,this,[this]{prepareSelected();});connect(install_,&QPushButton::clicked,this,[this]{installPrepared();});connect(cancel_,&QPushButton::clicked,this,[this]{
   if(preparationInventory_){preparationInventory_.clear();setBusy(false);setStatus("Update cancelled. Installed components are unchanged.");return;}
@@ -212,8 +219,13 @@ ComponentVersionsDialog::ComponentVersionsDialog(ComponentVersionsContext contex
   const bool installed=(schema=="PGN_UPDATE_INSTALL_RESULT_V1"&&value.value("installation_committed")==QJsonValue(true))||rolledBack;
   const bool restored=schema=="PGN_UPDATE_RECOVERY_RESULT_V1"&&value.value("recovery_performed")==QJsonValue(true);
   if(schema=="PGN_UPDATE_HELPER_ERROR_V1"||stopped||rollbackStopped||missingResult){
+   const bool installing=preparedRequest_.value("action")=="install";
    resultPoll_->stop();detachedInstall_={};installerStarted_.invalidate();installStarted_=false;setBusy(false);preparedRequest_={};
    install_->hide();prepare_->show();updateRecovery();
+   if(installing&&schema=="PGN_UPDATE_HELPER_ERROR_V1"&&offerCoreRepair(value.value("error").toString())){
+    if(isHidden())show();
+    return;
+   }
    if(schema=="PGN_UPDATE_HELPER_ERROR_V1")setStatus(value.value("error").toString("Installation could not finish. The previous version is retained."));
    else if(!recoveryNeeded_)setStatus(rollbackStopped?"The previous version did not start. Horizon kept the current version."
                                      :stopped?"Installation did not complete. Check for updates again."
@@ -383,6 +395,7 @@ void ComponentVersionsDialog::restorePrevious(){
 void ComponentVersionsDialog::refreshLocal(){
  if(localBusy_||busy_||installStarted_||closing_)return;
  if(updateRestartRequired()){setBusy(false);setStatus(RestartRequiredMessage);return;}
+ coreRepairOffered_=false;
  context_=refreshComponentVersionsContext(context_);
  const auto profile=context_.profileIdentity;
  if(preparedRequest_.value("action")=="install"&&preparedProfileIdentity_!=profile)invalidatePreparedUpdate();
@@ -415,9 +428,13 @@ void ComponentVersionsDialog::updateRows(){
  for(int index=0;index<ids.size();++index){QJsonObject local,available;for(const auto& entry:localSnapshot_.value("components").toArray())if(entry.toObject().value("id")==ids[index])local=entry.toObject();for(const auto& entry:published_.value("components").toArray())if(entry.toObject().value("id")==ids[index])available=entry.toObject();
   const bool known=local.value("state")=="matched_local_manifest"||local.value("state")=="reported_local_manifest";const auto comparison=known&&publishedFresh_?pgn::update::componentVersionComparison(local.value("version").toString(),available.value("version").toString()):std::optional<int>{};
   auto* name=new QTableWidgetItem(names[index]);name->setData(Qt::UserRole,ids[index]);name->setFlags(Qt::ItemIsEnabled|Qt::ItemIsSelectable);const bool update=comparison&&*comparison<0;
-  if(update){name->setFlags(name->flags()|Qt::ItemIsUserCheckable);name->setCheckState(chosen.isEmpty()||chosen.contains(ids[index])?Qt::Checked:Qt::Unchecked);}
+  const bool repair=coreRepairOffered_&&ids[index]=="core"&&comparison&&*comparison==0;
+  if(update||repair){
+   name->setFlags(name->flags()|Qt::ItemIsUserCheckable);
+   name->setCheckState((update&&chosen.isEmpty())||chosen.contains(ids[index])?Qt::Checked:Qt::Unchecked);
+  }
   components_->setItem(index,0,name);components_->setItem(index,1,new QTableWidgetItem(known?local.value("version").toString():"Unverified"));components_->setItem(index,2,new QTableWidgetItem(available.value("version").toString("—")));
-  auto* state=new QTableWidgetItem(!known?"Local version unverified":!publishedFresh_&&!available.isEmpty()?"Last check outdated":!comparison?"Not checked":*comparison<0?"Update available":*comparison==0?"Up to date":"Newer local build");state->setForeground(update?QColor("#e5b96b"):comparison&&*comparison==0?QColor("#70d8bb"):QColor("#a0b7c0"));state->setToolTip(local.value("reason").toString()+"\nLast successful check: "+published_.value("checked_at_utc").toString("not available"));components_->setItem(index,3,state);
+  auto* state=new QTableWidgetItem(!known?"Local version unverified":!publishedFresh_&&!available.isEmpty()?"Last check outdated":!comparison?"Not checked":*comparison<0?"Update available":repair?"Repair required":*comparison==0?"Up to date":"Newer local build");state->setForeground(update||repair?QColor("#e5b96b"):comparison&&*comparison==0?QColor("#70d8bb"):QColor("#a0b7c0"));state->setToolTip(local.value("reason").toString()+"\nLast successful check: "+published_.value("checked_at_utc").toString("not available"));components_->setItem(index,3,state);
  }
  prepare_->setEnabled(!busy_&&!updateRestartRequired()&&!selected().isEmpty());
 }
@@ -456,7 +473,11 @@ void ComponentVersionsDialog::createService(pgn::update::ComponentUpdateDeployme
   service_=new pgn::update::ComponentUpdateService(deployment_,this);service_->onStatus=[this](const QString& text){setStatus(text);};
   service_->onProgress=[this](const QJsonObject& value){presentProgress(value);};
   // A download kept in the background shows its outcome when it ends.
-  service_->onError=[this](const QString& error){const bool reopen=downloading_&&isHidden();presentUpdateFailure(error);if(reopen)show();};
+  service_->onError=[this](const QString& error){
+   const bool reopen=downloading_&&isHidden();
+   if(!downloading_||!offerCoreRepair(error))presentUpdateFailure(error);
+   if(reopen)show();
+  };
   service_->onResult=[this](const QJsonObject& value){
    if(value.value("schema")=="PGN_AUTHENTICATED_COMPONENT_VIEW_V1"){presentPublished(value);return;}
    const bool reopen=downloading_&&isHidden();
@@ -471,18 +492,35 @@ void ComponentVersionsDialog::createService(pgn::update::ComponentUpdateDeployme
    catch(const std::exception& error){preparedRequest_={};setStatus(QString::fromUtf8(error.what()));}
   }};
 }
+bool ComponentVersionsDialog::offerCoreRepair(const QString& error){
+ // Only the installer's exact signed-dependency refusal permits a same-version
+ // repair. A normal version check neither hashes Core again nor offers it.
+ if(error!="Installed Core differs from the signed dependency. Include Core in this update."
+    ||!publishedFresh_||recoveryNeeded_||updateRestartRequired()
+    ||preparedProfileIdentity_!=componentProfileIdentity(context_))return false;
+ const auto row=ids.indexOf("core");
+ if(pgn::update::componentVersionComparison(components_->item(row,1)->text(),
+                                            components_->item(row,2)->text())!=0)return false;
+ coreRepairOffered_=true;
+ preparedRequest_={};
+ setBusy(false);install_->hide();prepare_->show();
+ updateRows();updateRecovery();
+ setStatus("The installed Core files differ from the signed files for this version. Select Core, then click Download selected to repair it.");
+ status_->setToolTip(error);
+ return true;
+}
 void ComponentVersionsDialog::presentUpdateFailure(const QString& detail){
- publishedFresh_=false;setBusy(false);updateRows();
+ coreRepairOffered_=false;publishedFresh_=false;setBusy(false);updateRows();
  const auto message=pgn::update::componentUpdateFailureMessage(detail);const auto checked=published_.value("checked_at_utc").toString();
  const auto summary=message.section(" Details: ",0,0);
  setStatus(summary+(checked.isEmpty()?QString("\nNo successful version check yet."):QString("\nLast successful check: ")+checked));
  status_->setToolTip(message);
  if(onPublishedFailure)onPublishedFailure(message);updateRecovery();
 }
-void ComponentVersionsDialog::refreshPublished(){if(localBusy_||busy_||installStarted_||updateRestartRequired())return;if(!service_){withUpdateService([this]{refreshPublished();});return;}publishedFresh_=false;preparedRequest_={};install_->hide();prepare_->show();setBusy(true);updateRows();if(!service_->start(request("check",ids)))setBusy(false);}
+void ComponentVersionsDialog::refreshPublished(){if(localBusy_||busy_||installStarted_||updateRestartRequired())return;if(!service_){withUpdateService([this]{refreshPublished();});return;}coreRepairOffered_=false;publishedFresh_=false;preparedRequest_={};install_->hide();prepare_->show();setBusy(true);updateRows();if(!service_->start(request("check",ids)))setBusy(false);}
 void ComponentVersionsDialog::presentPublished(const QJsonObject& value,const QString& status){
  if(value.value("schema")!="PGN_AUTHENTICATED_COMPONENT_VIEW_V1"||!value.value("publisher_authenticated").toBool()){presentUpdateFailure("Available component versions could not be authenticated.");return;}
- setBusy(false);published_=value;publishedFresh_=true;if(!published_.contains("checked_at_utc"))published_.insert("checked_at_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODate));if(onPublishedCatalog)onPublishedCatalog(published_);updateRows();
+ coreRepairOffered_=false;setBusy(false);published_=value;publishedFresh_=true;if(!published_.contains("checked_at_utc"))published_.insert("checked_at_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODate));if(onPublishedCatalog)onPublishedCatalog(published_);updateRows();
  QString summary=status;
  if(summary.isEmpty()){
   bool newer=false,unknown=false;
