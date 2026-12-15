@@ -1573,7 +1573,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  if(useLocalCore){auto* socialBindingTimer=new QTimer(social);socialBindingTimer->setInterval(3000);QObject::connect(socialBindingTimer,&QTimer::timeout,social,[syncSocial]{(*syncSocial)();});socialBindingTimer->start();}
  else if(goldOnlyTestnet)pgn::app::bindLightSocial(social,lightStatus,protectedWallet,root,lightState,
      pgn::app::mutableDataRoot(root),installedGenesis,socialConnection,lightDisplay,portableProfile);
- if(testnetMode){
+ // Only the legacy worker below uses these files. A cached address would stop the Gold wallet retry.
+ if(testnetMode&&!goldOnlyTestnet){
   QFile identityFile(pgn::app::mutableDataRoot(root)+"/testnet/ui-runtime/mining-address.json");
   if(identityFile.open(QIODevice::ReadOnly)&&identityFile.size()<=8192)attachAuditIdentity(QJsonDocument::fromJson(identityFile.readAll()).object());
   // Legacy remote profiles already contain the selected mining identity.
@@ -1585,23 +1586,23 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(!address.isEmpty())attachAuditIdentity(QJsonObject{{"address",address},{"genesis",genesis}});
    }
   }
-  // Full Node mining also signs with the protected key: show that identity, not the Core wallet's address.
-  // 10 Dec (Robert, Beta 86: "Waiting for the mining address"): asked once at start, the question was lost when the
-  // wallet was busy reading its summary, or when the key did not exist yet (first run). Ask again until it is shown.
-  if(goldOnlyTestnet&&protectedWallet){
-   auto* identityRetry=new QTimer(&window);identityRetry->setInterval(10000);
-   auto asked=std::make_shared<int>(0);
-   const auto askIdentity=[toolsButton,protectedWallet,presentWalletIdentity,hasProtectedWallet,identityRetry,asked]{
-    if(!toolsButton->property("pgn_public_audit_address").toString().isEmpty()){identityRetry->stop();return;}
-    if(!hasProtectedWallet())return;
-    // After six questions without an answer, ask once a minute: each question briefly holds the wallet (a payment waits).
-    if(++*asked==6)identityRetry->setInterval(60000);
-    protectedWallet("miningIdentity",{},presentWalletIdentity);
-   };
-   QObject::connect(identityRetry,&QTimer::timeout,&window,askIdentity);
-   if(protectedAtStartup)askIdentity();
-   identityRetry->start();
-  }
+ }
+ // Full Node mining also signs with the protected key: show that identity, not the Core wallet's address.
+ // 10 Dec (Robert, Beta 86: "Waiting for the mining address"): asked once at start, the question was lost when the
+ // wallet was busy reading its summary, or when the key did not exist yet (first run). Ask again until it is shown.
+ if(goldOnlyTestnet&&protectedWallet){
+  auto* identityRetry=new QTimer(&window);identityRetry->setInterval(10000);
+  auto asked=std::make_shared<int>(0);
+  const auto askIdentity=[toolsButton,protectedWallet,presentWalletIdentity,hasProtectedWallet,identityRetry,asked]{
+   if(!toolsButton->property("pgn_public_audit_address").toString().isEmpty()){identityRetry->stop();return;}
+   if(!hasProtectedWallet())return;
+   // After six questions without an answer, ask once a minute: each question briefly holds the wallet (a payment waits).
+   if(++*asked==6)identityRetry->setInterval(60000);
+   protectedWallet("miningIdentity",{},presentWalletIdentity);
+  };
+  QObject::connect(identityRetry,&QTimer::timeout,&window,askIdentity);
+  if(protectedAtStartup)askIdentity();
+  identityRetry->start();
  }
  if(testnetMode){
   const auto exporter=QCoreApplication::applicationDirPath()+"/EngineRuntime/network/horizon-engine-host"
