@@ -328,6 +328,14 @@ inline HorizonMigrationOutcome runHorizonMigration(const HorizonMigrationRequest
  // Before the first rename record that a retry must never replace a final
  // directory. Keep state=copying so the previous committed redirect still works.
  const auto interrupted=readSmallJson(r.journal,262144);
+ const QFileInfo receipt(r.journal);
+ if(receipt.isSymLink()||receipt.isJunction()||
+    (receipt.exists()&&(!interrupted||interrupted->value("schema")!=HorizonMigrationSchema||
+     interrupted->value("genesis_hash").toString().compare(r.genesis,Qt::CaseInsensitive)!=0||
+     (interrupted->value("state")!="switched"&&interrupted->value("state")!="copying"&&
+      interrupted->value("state")!="failed")))){
+  out.state=State::Deferred;out.message="Migration record unreadable or unrelated. Both copies are kept.";return out;
+ }
  const QJsonObject paths{{"old_data",clean(r.oldDataRoot)},{"data",clean(r.newDataRoot)},
   {"old_profile",clean(r.oldProfileDir)},{"profile",clean(r.newProfileDir)},
   {"chain",clean(r.chainTarget)},{"wallet",clean(r.walletTarget)},{"testnet",r.testnet}};
@@ -339,8 +347,8 @@ inline HorizonMigrationOutcome runHorizonMigration(const HorizonMigrationRequest
   const auto phase=interrupted->value("switch_phase").toString();
   // Legacy receipts cannot distinguish a pre-existing target from one that has
   // already taken its final name. In doubt preserve both copies.
-  const bool legacy=phase.isEmpty()&&!previous&&
-    ((!r.oldDataRoot.isEmpty()&&!migrationFolderEmpty(r.newDataRoot))||
+  const bool legacy=phase.isEmpty()&&
+    ((!previous&&!r.oldDataRoot.isEmpty()&&!migrationFolderEmpty(r.newDataRoot))||
      !migrationFolderEmpty(r.chainTarget)||!migrationFolderEmpty(r.walletTarget));
   if(legacy||(!phase.isEmpty()&&phase!="staging")){
    out.state=State::Deferred;out.message="Interrupted folder switch; both copies are kept for review.";
@@ -349,6 +357,10 @@ inline HorizonMigrationOutcome runHorizonMigration(const HorizonMigrationRequest
    const auto installed=readSmallJson(r.newProfileDir+"/wallet-core.json");
    if(!installed||profileDigest(*installed)!=interrupted->value("expected_profile").toString()||
       installed->value("genesis_hash").toString().compare(r.genesis,Qt::CaseInsensitive)!=0)return out;
+   if(!interrupted->value("staging").isObject()||
+      interrupted->value("profile").toObject().value("to").toString()!=clean(r.newProfileDir)||
+      QFileInfo::exists(r.newProfileDir+"/wallet-owned.json")||
+      QFileInfo::exists(r.newProfileDir+"/wallet-launch-intent.json"))return out;
    const auto pending=interrupted->value("staging").toObject();
    for(const auto& target:{r.newDataRoot,r.chainTarget,r.walletTarget}){
     const auto temp=clean(target)+".migrating";

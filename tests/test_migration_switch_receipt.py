@@ -160,6 +160,26 @@ class InterruptedSwitch(unittest.TestCase):
         fixture.write(c.journal, json.dumps(receipt).encode())
         self.replay("legacy-copying")
 
+    def test_existing_unreadable_receipt_preserves_new_progress(self):
+        self.interrupt("after-profile")
+        self.progress()
+        fixture.write(self.case.journal, b'{"state":"copying",')
+        self.replay("incomplete-json")
+
+    def test_profile_launch_in_progress(self):
+        self.interrupt("after-profile")
+        self.progress()
+        fixture.write(self.case.profile.parent / "wallet-launch-intent.json", b"{}")
+        self.replay("busy-profile")
+
+    def test_missing_path_bindings(self):
+        self.interrupt("after-profile")
+        self.progress()
+        receipt = json.loads(self.case.journal.read_bytes())
+        receipt.pop("staging", None)
+        fixture.write(self.case.journal, json.dumps(receipt).encode())
+        self.replay("unbound-receipt")
+
 
 if __name__ == "__main__":
     unittest.main()

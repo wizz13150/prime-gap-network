@@ -139,7 +139,8 @@ refs['C09'].extend(('test_work_cycle_c09_controls.py','InterruptedSearch.'+key) 
     'test_engine_exit_and_requested_resume_after_head_change'))
 refs['D39'].extend(('test_migration_switch_receipt.py','InterruptedSwitch.test_'+key) for key in (
     'data_rename','chain_rename','wallet_rename','profile_committed','receipt_write_error',
-    'chain_rename_error','later_profile_revision','legacy_copying_receipt_with_final_names'))
+    'chain_rename_error','later_profile_revision','legacy_copying_receipt_with_final_names',
+    'existing_unreadable_receipt_preserves_new_progress','profile_launch_in_progress','missing_path_bindings'))
 origins={'test_autonomous_audits':'93073c9','test_autonomous_witness_proto':'e860e52'}
 patches={'test_update_continuity':'06-','test_release_contacts':'06b-','test_update_core_identity':'06c-'}
 aliases={'Recovery.test_paid_at_this_head_keeps_files_but_frees_the_work_page':
