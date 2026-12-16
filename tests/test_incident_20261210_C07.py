@@ -75,6 +75,8 @@ class Member(Grants):
         self.b.open_audits.step()
         settled = [(r.request,audit,r.owner,r.identity[::-1].hex(),440)]
         def rpc(method,args):
+            if method in ("getblockhash", "getblock"):  # the signed hour of a settled ticket (16 Dec 2026)
+                return {} if method == "getblock" else f"{args[0]:064x}"
             self.assertEqual(method,"getpgnworkview")
             return native_page(settled,args[-1],height=440,head=self.core.head,genesis=r.chain)
         self.b.open_audits.stop()
