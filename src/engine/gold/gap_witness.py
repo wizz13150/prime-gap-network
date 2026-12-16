@@ -40,11 +40,45 @@ def trace(lower, upper, gaps):
     return len(gaps), digest.digest()
 
 
+def archived_gaps(folder):
+    """The same list, read from the exact export a finished ticket keeps once Horizon has archived it.
+
+    The archive lane deletes session-index.sqlite3 as soon as the ticket is sealed, often before its
+    report is deposited. Its scientific-gaps.jsonl.gz holds every row of that index (16 Dec, block 1
+    of 1b003fb5): it is fully verified against the ticket archive before a single row is read.
+    """
+    import gzip
+    import json
+    from horizon_ticket_archive import load
+    import horizon_scientific_gaps as exported
+
+    body = load(folder)
+    if body is None or "scientific_gap_archive" not in body:
+        raise ValueError("The retained gaps of this ticket are missing")
+    descriptor = exported.verify(folder, body["scientific_gap_archive"], body["configuration"])
+    result, footer = [], None
+    with gzip.open(Path(folder) / exported.NAME, "rb") as stream:
+        stream.readline(exported.MAX_HEADER + 1)
+        for raw in stream:
+            value = json.loads(raw)
+            if type(value) is dict:
+                footer = value
+                break
+            low, high, gap, _, _, visible, count_ok, _ = exported.checked_row(value)
+            if visible == 1 and count_ok == 1:
+                if len(result) == MAX_GAPS:
+                    raise ValueError("Too many retained gaps")
+                result.append((int(low), gap))
+    if footer != {"records": descriptor["records"]}:
+        raise ValueError("The archived gaps of this ticket are incomplete")
+    return result
+
+
 def retained_gaps(folder):
     """Every counted gap of one finished native ticket, ordered by lower prime. Read only."""
     path = Path(folder) / INDEX
     if path.is_symlink() or not path.is_file():
-        raise ValueError("The retained gaps of this ticket are missing")
+        return archived_gaps(folder)
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
         rows = db.execute("SELECT lo,hi,gap FROM gaps WHERE visible=1 AND count_ok=1 ORDER BY lo LIMIT ?",
                           (MAX_GAPS + 1,)).fetchall()
