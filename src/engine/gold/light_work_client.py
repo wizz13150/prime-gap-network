@@ -700,11 +700,7 @@ class LightWorkClient:
                             and _planned_work_error_fields(reply) == {
                                 "schema": "PGN_LIGHT_ERROR_V1", "error": "self_reservation_not_admitted"}):
                         verdict = True  # The node answered: Core's verdict, retried as before, not a refusal.
-                    retry = _RetryableWorkResponse(f"Work service returned HTTP {reply.status}", http_status=reply.status)
-                    # Core refused this ticket's own reservation: once a Gold closed its range, a sealed report
-                    # waits on it in vain, ranges never reopen (16 Dec 2026, WIZZ held 43 minutes after block 13).
-                    retry.self_reservation_refused = verdict
-                    raise retry
+                    raise _RetryableWorkResponse(f"Work service returned HTTP {reply.status}", http_status=reply.status)
                 if reply.status == 400 and route == "/v1/planned-work":
                     code = _planned_work_bad_request_code(reply)
                     message = "Work service returned HTTP 400"
