@@ -144,7 +144,7 @@ WEEKLY_AUDIT_RULES = GoldChainRules(SELF_RESERVATION, SELF_RESERVATION_WINDOW, D
 AUTONOMOUS_AUDIT_RULES = replace(WEEKLY_AUDIT_RULES, ticket_unique_from=1, autonomous_audits_from=1)
 # AUTONOMOUS_AUDIT_RULES whose audits open on the report's own block (Core ClaimAnchorGoldRules, Alex 16 Dec 2026).
 CLAIM_ANCHOR_FROM_1B003FB5 = 9  # Core ClaimAnchorFrom1b003fb5: the same height
-PRIOR_ANCHOR_FROM_1B003FB5 = 14  # Core PriorAnchorFrom1b003fb5
+PRIOR_ANCHOR_FROM_1B003FB5 = 12  # Core PriorAnchorFrom1b003fb5
 PRIOR_ANCHOR_REACH = 6  # Core PriorAnchorReach
 CLAIM_ANCHOR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=CLAIM_ANCHOR_FROM_1B003FB5,
                              prior_anchor_from=PRIOR_ANCHOR_FROM_1B003FB5, prior_anchor_reach=PRIOR_ANCHOR_REACH)

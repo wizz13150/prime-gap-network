@@ -169,7 +169,7 @@ constexpr bool ReportAuditsActive(const GoldChainRules& rules, int32_t claim_hei
 inline constexpr int32_t ClaimAnchorFrom1b003fb5{9};
 // ClaimAnchorGoldRules whose tickets may be audited before their block from PriorAnchorFrom1b003fb5 (Alex, 16 Dec
 // 2026): the anchor is the tip the auditor read, at most PriorAnchorReach blocks below the ticket's block.
-inline constexpr int32_t PriorAnchorFrom1b003fb5{14};
+inline constexpr int32_t PriorAnchorFrom1b003fb5{12};
 inline constexpr uint32_t PriorAnchorReach{6};
 inline constexpr GoldChainRules ClaimAnchorGoldRules{[] {
     auto rules = AutonomousAuditGoldRules;
