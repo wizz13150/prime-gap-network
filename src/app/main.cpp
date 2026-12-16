@@ -2633,9 +2633,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        for(const auto& row:reported){
         const auto adapter=row.toObject();
         const auto architecture=adapter.value("implementation_architecture").toInt();
-        // The engine ships two CUDA worker images, sm_86 and sm_120 (tools/build_native_cuda.py):
+        // The engine ships three CUDA worker images, for RTX 30, 40 and 50 (tools/build_native_cuda.py):
         // only a GPU that runs one of them can hold the local Light Miner profile.
-        constexpr int shippedWorkerArchitectures[]{86,120};
+        constexpr int shippedWorkerArchitectures[]{86,89,120};
         if(std::find(std::begin(shippedWorkerArchitectures),std::end(shippedWorkerArchitectures),architecture)==std::end(shippedWorkerArchitectures))continue;
         if(!preferred.isEmpty()&&adapter.value("id").toString().compare(preferred,Qt::CaseInsensitive)==0){chosen=adapter;break;}
         const double memory=adapter.value("memory_total_bytes").toString().toDouble();
@@ -2661,7 +2661,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        // Every local GPU this engine can drive gets a working On/Off button, not only the attached one (Astra M1).
        if(!paired&&environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty())for(const auto& row:value.value("devices").toArray()){
         const auto adapter=row.toObject();const auto architecture=adapter.value("implementation_architecture").toInt();
-        if(architecture==86||architecture==120)pgn::ui::registerMiningSourceDevice(canvas,adapter.value("id").toString());
+        if(architecture==86||architecture==89||architecture==120)pgn::ui::registerMiningSourceDevice(canvas,adapter.value("id").toString());
        }
        pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"ready",{});
        if(attached&&lightMining->changed)lightMining->changed();

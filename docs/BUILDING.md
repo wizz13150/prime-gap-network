@@ -83,4 +83,6 @@ To prepare a native CUDA build, supply an authenticated exact-proof runtime from
 python tools/build_native_cuda.py --output build/native --proof-runtime PATH_TO_PROOF_RUNTIME --architectures 86 120
 ```
 
+`--architectures 89` builds the image for RTX 40 cards (compute capability 8.9). It is sm_86 code in a file of its own, `prime-gap-worker-sm89-k64` and its copy `-k32` for 8 GB cards, so the published sm86 image never changes. It has no `.module.json`: installed updaters refuse that new name, and its SHA-256 and metadata are in `ADA_IMAGES` (`src/engine/runtime_host/pgn_native_contract.py`) and `AdaImage` (`src/mining/prime_gap_engine.cpp`).
+
 Use `--dry-run` to authenticate inputs and inspect the commands without compiling. SM120 requires a toolkit that explicitly supports it (CUDA 12.8 or later). The tool preserves the source manifest, enables device LTO and cached resident kernels, and writes module metadata without altering the runtime allowlist. CUDA and proof shared libraries still need to be deployed with their component notices.

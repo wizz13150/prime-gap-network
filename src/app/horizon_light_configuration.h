@@ -43,7 +43,7 @@ inline QString lightProfileGpu(const QProcessEnvironment& environment)
     const auto architecture = profile.value("architecture").toInt();
     static const QRegularExpression uuid(QStringLiteral("\\AGPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\z"));
     if (profile.value("schema") != "PGN_PRIVATE_LIGHT_WORKER_PROFILE_V1" ||
-        (architecture != 86 && architecture != 120) || !uuid.match(gpu).hasMatch())
+        (architecture != 86 && architecture != 89 && architecture != 120) || !uuid.match(gpu).hasMatch())
         return {};
     return gpu;
 }

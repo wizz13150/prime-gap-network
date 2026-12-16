@@ -2,7 +2,7 @@
 from pathlib import Path
 import argparse,hashlib,json,os,re,sys
 from horizon_core_rpc import CoreRpc,CoreRpcError
-from horizon_engine_capabilities import qualified_workers
+from horizon_engine_capabilities import qualified_workers,ADA_ARCHITECTURE
 from horizon_scientific_bundle import DESCRIPTOR,qualified_bundle_workers,UnsupportedScientificArchitecture
 from horizon_hardware_probe import probe
 
@@ -86,6 +86,10 @@ def prepare(bundle,state_root,connection,hardware,*,rpc=None,module_checker=qual
   checker=qualified_bundle_workers if module_checker is qualified_workers and(bundle/DESCRIPTOR).exists()else module_checker
   try:checker(bundle,arch)
   except UnsupportedScientificArchitecture as error:
+   unsupported.append(dict(id=identity,reason=str(error)));continue
+  except ValueError as error:
+   # An RTX 40 without its own image must not stop the other cards of this computer.
+   if arch!=ADA_ARCHITECTURE:raise
    unsupported.append(dict(id=identity,reason=str(error)));continue
   address=registered or owned_address(rpc,'Horizon mining '+identity)
   # A network reset or wallet switch must never reopen an older ticket under

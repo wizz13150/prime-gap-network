@@ -672,7 +672,7 @@ def main():
     parser.add_argument("--bundle", required=True, type=Path)
     parser.add_argument("--state-root", required=True, type=Path)
     parser.add_argument("--gpu")
-    parser.add_argument("--architecture", type=int, choices=(86, 120))
+    parser.add_argument("--architecture", type=int, choices=(86, 89, 120))
     parser.add_argument("--rpc-port", required=True, type=int)
     parser.add_argument("--cookie", required=True, type=Path)
     parser.add_argument("--genesis", required=True)

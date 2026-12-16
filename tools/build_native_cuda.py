@@ -15,6 +15,10 @@ import subprocess
 
 SOURCE_ID = "a29ff18ac59229af3ad577236dd8d127cbd6f6489649cf13fc295873de20c887"
 
+# 89 = RTX 40 (compute capability 8.9): an image of its own, made of sm_86 code. The same file then also
+# runs on an RTX 30, where its results can be compared with those of the published sm86 image.
+CODE = {89: 86}
+
 
 def digest(path):
     value = hashlib.sha256()
@@ -42,7 +46,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--proof-runtime", required=True, type=Path)
-    parser.add_argument("--architectures", nargs="+", type=int, choices=(86, 120), default=[86, 120])
+    parser.add_argument("--architectures", nargs="+", type=int, choices=(86, 89, 120), default=[86, 120])
     parser.add_argument("--nvcc", default="nvcc")
     parser.add_argument("--host-compiler")
     parser.add_argument("--dry-run", action="store_true")
@@ -69,7 +73,7 @@ def main():
             [compiler, "--list-gpu-code"], check=True, capture_output=True, text=True, timeout=30
         ).stdout.split()
         for architecture in arguments.architectures:
-            if "sm_" + str(architecture) not in supported:
+            if "sm_" + str(CODE.get(architecture, architecture)) not in supported:
                 raise ValueError("Requested architecture is unsupported by this nvcc")
 
     output = arguments.output.resolve()
@@ -94,13 +98,20 @@ def main():
     for architecture in dict.fromkeys(arguments.architectures):
         suffix = ".exe" if os.name == "nt" else ""
         image = output / ("prime-gap-worker-sm" + str(architecture) + "-k64" + suffix)
-        command = [compiler, *flags, "-arch=sm_" + str(architecture),
-                   "-DPGN_RELEASE_BUILD_ARCH=" + str(architecture), "search_worker.cu", "-o", str(image)]
+        code = CODE.get(architecture, architecture)
+        command = [compiler, *flags, "-arch=sm_" + str(code),
+                   "-DPGN_RELEASE_BUILD_ARCH=" + str(code), "search_worker.cu", "-o", str(image)]
         if arguments.dry_run:
             completed.append({"architecture": architecture, "command": command})
             continue
         subprocess.run(command, cwd=source, check=True)
         image_digest = digest(image)
+        if architecture == 89:
+            # No .module.json: the installed updaters refuse that new name. The metadata of this image
+            # is in pgn_native_contract.py. The file name selects K, and K32 is for the 8 GB cards.
+            shutil.copyfile(image, image.with_name(image.name.replace("-k64", "-k32")))
+            completed.append({"architecture": architecture, "image_sha256": image_digest})
+            continue
         # Only K64 is qualified. Do not create differently named copies that
         # would imply untested lower-memory profiles exist.
         for profile in (64,):

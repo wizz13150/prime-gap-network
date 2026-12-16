@@ -253,13 +253,56 @@ def _digest(value):
     return text
 
 
+# RTX 40 (Ada, compute capability 8.9) has images of its own, so the sm86 images stay as published.
+# Their GPU code is sm_86 (hence build_arch 86); only the device admission in search_worker.cu differs.
+# The installed updaters refuse any new *.module.json name: these images ship without that file and
+# their metadata is here. An empty SHA-256 means that the image is not qualified yet. The Windows one
+# is also in src/mining/prime_gap_engine.cpp. K32 is for the 8 GB cards, where K64 does not fit.
+ADA_ARCHITECTURE = 89
+ADA_PROFILES = (64, 32)
+ADA_IMAGES = {
+    "windows": "",
+    "linux": "",
+}
+ADA_PROOF_MANIFESTS = {
+    "windows": "644757BFD0525FA65E5F2D479E4D0F734A5A714CAFB3097C9EBAC47467832F19",
+    "linux": "493948691171CBAEA3FAA7F3D9E156BA41F3CBDA7B2E768EB7AB0AA60C46B8E0",
+}
+
+
+def ada_metadata(worker):
+    """Built-in metadata of an RTX 40 image, or None for any other worker."""
+    name = re.fullmatch(r"prime-gap-worker-sm89-k(\d+)(?:\.exe)?", worker.name)
+    if name is None:
+        return None
+    platform = "windows" if os.name == "nt" else "linux"
+    if int(name[1]) not in ADA_PROFILES or not ADA_IMAGES[platform]:
+        raise ValueError("This version has no qualified engine for RTX 40 cards")
+    if not worker.is_file():
+        raise ValueError("The RTX 40 engine file is missing, please reinstall PGN Horizon: " + worker.name)
+    if file_digest(worker, release_artifact=True) != ADA_IMAGES[platform]:
+        raise ValueError("The RTX 40 engine file is damaged, please reinstall PGN Horizon: " + worker.name)
+    return dict(
+        schema=MODULE_SCHEMA,
+        resident_job_schema="SCOUT_RESIDENT_JOB_V1",
+        image_sha256=ADA_IMAGES[platform],
+        source_manifest_sha256="96C600D3486DED57B400FCD4428E904F6A3743E49F587DC85E93847D9FFDDE13",
+        gap_runtime_schema=PROTOCOL,
+        profile_k=int(name[1]),
+        build_arch=86,
+        exact_proof_manifest_sha256=ADA_PROOF_MANIFESTS[platform],
+    )
+
+
 def module_metadata(worker):
     worker = Path(worker).resolve()
-    sidecar = worker.with_name(worker.name + ".module.json")
-    if not sidecar.is_file() or sidecar.stat().st_size > 32768:
-        raise ValueError("Missing/oversized portable module metadata: " + str(sidecar))
-    file_digest(sidecar, release_artifact=True)
-    m = json.loads(sidecar.read_text(encoding="utf-8"))
+    m = ada_metadata(worker)
+    if m is None:
+        sidecar = worker.with_name(worker.name + ".module.json")
+        if not sidecar.is_file() or sidecar.stat().st_size > 32768:
+            raise ValueError("Missing/oversized portable module metadata: " + str(sidecar))
+        file_digest(sidecar, release_artifact=True)
+        m = json.loads(sidecar.read_text(encoding="utf-8"))
     if m.get("schema") != MODULE_SCHEMA or m.get("gap_runtime_schema") != PROTOCOL:
         raise ValueError("Unbound Native module metadata schema")
     m["image_sha256"] = _digest(m.get("image_sha256"))

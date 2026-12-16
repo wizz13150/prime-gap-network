@@ -825,7 +825,7 @@ def main():
     parser.add_argument("--bundle", required=True, type=Path)
     parser.add_argument("--state-root", required=True, type=Path)
     parser.add_argument("--gpu", required=True)
-    parser.add_argument("--architecture", required=True, type=int, choices=(86, 120))
+    parser.add_argument("--architecture", required=True, type=int, choices=(86, 89, 120))
     parser.add_argument("--job", type=Path)
     parser.add_argument("--piece-limit", type=int, default=64 * 10**12)
     parser.add_argument("--check-installation", action="store_true")

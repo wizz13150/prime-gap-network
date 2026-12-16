@@ -246,7 +246,7 @@ def main():
             gpu = os.environ.get("PGN_HORIZON_LIGHT_LOCAL_GPU", "")
             architecture = int(os.environ.get("PGN_HORIZON_LIGHT_LOCAL_ARCH", "0"))
         if (not isinstance(gpu, str) or not re.fullmatch(r"GPU-[0-9a-fA-F-]{36}", gpu)
-                or type(architecture) is not int or architecture not in (86, 120)):
+                or type(architecture) is not int or architecture not in (86, 89, 120)):
             raise ValueError("A locally selected native GPU is required")
         if not os.environ.get("PGN_HORIZON_LIGHT_ORIGIN"):
             status("Light Miner needs attention · The Gold gateway is not configured")

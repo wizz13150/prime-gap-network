@@ -5,11 +5,11 @@ def finite(value):
  try:number=float(value)
  except (ValueError,TypeError):return None
  return number if math.isfinite(number)and number>=0 else None
-def compatible_architecture(capability,available=(86,120)):
+def compatible_architecture(capability,available=(86,89,120)):
  if not isinstance(capability,str)or not re.fullmatch(r'[1-9][0-9]*[.][0-9]',capability):return None
  major,minor=map(int,capability.split('.'));device=major*10+minor
  return next((arch for arch in sorted(available,reverse=True)if arch//10==major and arch<=device),None)
-def parse_gpu_csv(text,available=(86,120)):
+def parse_gpu_csv(text,available=(86,89,120)):
  if len(text.encode())>65536:raise ValueError('Hardware inventory exceeds64KiB')
  devices=[];seen=set()
  for row in csv.reader(io.StringIO(text)):

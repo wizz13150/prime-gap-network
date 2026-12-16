@@ -22,7 +22,7 @@ class Rpc:
   raise AssertionError('Unexpected RPC '+method)
 class HardwareTests(unittest.TestCase):
  def test_minor_compatibility_without_cross_major_guess(self):
-  for actual,wanted in [('8.6',86),('8.9',86),('8.0',None),('9.0',None),('12.0',120),('12.1',120),('invalid',None)]:self.assertEqual(compatible_architecture(actual),wanted)
+  for actual,wanted in [('8.6',86),('8.9',89),('8.0',None),('9.0',None),('12.0',120),('12.1',120),('invalid',None)]:self.assertEqual(compatible_architecture(actual),wanted)
  def test_csv_quoted_names_and_unknown_optional_metrics(self):
   text=ID+',"NVIDIA, example",8.6,580.0,8192,128,0,N/A,N/A,40,1500,5001\n'
   rows=parse_gpu_csv(text);self.assertEqual(len(rows),1);r=rows[0];self.assertEqual(r['name'],'NVIDIA, example');self.assertEqual(r['memory_total_bytes'],str(8192*1048576));self.assertIsNone(r['power_watts']);self.assertEqual(r['implementation_architecture'],86)

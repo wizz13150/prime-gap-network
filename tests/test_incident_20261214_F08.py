@@ -22,7 +22,7 @@ class OlderDeviceAdmission(unittest.TestCase):
     def test_larger_or_preferred_incompatible_device_never_gets_a_button(self):
         facts = observe()
         ids = {key:row['id'] for key,row in facts['devices'].items()}
-        self.assertEqual(facts['light']['mixed'],dict(gpu=ids['ada'],arch='86',buttons=[ids['ada']]))
+        self.assertEqual(facts['light']['mixed'],dict(gpu=ids['ada'],arch='89',buttons=[ids['ada']]))
         resumed = facts['light']['voltaResume']
         self.assertEqual(resumed['gpu'],ids['blackwell'])
         self.assertEqual(resumed['arch'],'120')

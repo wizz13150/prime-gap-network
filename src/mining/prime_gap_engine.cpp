@@ -41,8 +41,11 @@ QStringList common(const PrimeGapEngineJob& job,int device){
 quint32 primeGapMinimumAt(const QString& position){return retentionStep(position).gap;}
 QString primeGapNextThreshold(const QString& position){return QString::fromLatin1(retentionStep(position).end);}
 QString primeGapSourceManifest(){return "96C600D3486DED57B400FCD4428E904F6A3743E49F587DC85E93847D9FFDDE13";}
+// RTX 40 image: sm_86 code, same value as ADA_IMAGES["windows"] in pgn_native_contract.py. Empty: not qualified yet.
+constexpr auto AdaImage="";
 std::optional<int> primeGapReleaseArchitecture(const QString& image){
     const auto hash=image.toUpper();
+    if(!hash.isEmpty()&&hash==QLatin1String(AdaImage))return 86;
     if(hash=="F0B9F81B3F8B8316BEADAB8F04E90A85C412D6DABE2793548F05D66D1AF80DD5")return 86;
     if(hash=="23D8396FCBABE2955CF947BE399FFD8B707D8734BCF3BB11F97F1FC356339CED")return 120;
     return {};

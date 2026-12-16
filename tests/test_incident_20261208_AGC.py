@@ -1,4 +1,6 @@
-"""AGC. Ada source admission only. A real RTX 40 result is still required."""
+"""AGC. Ada source admission only. A real RTX 40 result is still required.
+
+An RTX 40 is architecture 89 for Horizon and has its own image, made of sm_86 code (see test_rtx40_image.py)."""
 import unittest
 
 from incident_gpu_compatibility import build_plan, images, observe, prepare
@@ -7,7 +9,7 @@ from incident_gpu_compatibility import build_plan, images, observe, prepare
 class AdaSourceAdmission(unittest.TestCase):
     def test_device_info_admission_and_light_selection_agree(self):
         facts = observe()
-        for key, capability, architecture in [('ampere','8.6',86),('ada','8.9',86),('blackwell','12.0',120)]:
+        for key, capability, architecture in [('ampere','8.6',86),('ada','8.9',89),('blackwell','12.0',120)]:
             with self.subTest(model=key):
                 row = facts['devices'][key]
                 native = facts['reported'][key]
@@ -16,11 +18,11 @@ class AdaSourceAdmission(unittest.TestCase):
                 self.assertEqual((native['cc_major'], native['cc_minor']),tuple(map(int,capability.split('.'))))
                 self.assertEqual(native['uuid'],row['id'])
                 self.assertTrue(native['supported_cc'])
-                self.assertEqual(facts['admission'][key],{'sm86':architecture==86,'sm120':architecture==120})
+                self.assertEqual(facts['admission'][key],{'sm86':architecture in (86,89),'sm120':architecture==120})
                 self.assertEqual(facts['light'][key],dict(gpu=row['id'],arch=str(architecture),buttons=[row['id']]))
         resumed = facts['light']['adaResume']
         self.assertEqual(resumed['gpu'],facts['devices']['ada']['id'])
-        self.assertEqual(resumed['arch'],'86')
+        self.assertEqual(resumed['arch'],'89')
 
     def test_admission_checks_resources_after_a_capability_match(self):
         facts = observe()
@@ -54,4 +56,4 @@ class AdaSourceAdmission(unittest.TestCase):
                              ('changed','Native image differs from module metadata'),
                              ('unqualified','Unqualified engine artifact')]:
             with self.subTest(artifact=kind), self.assertRaisesRegex(ValueError,reason):
-                prepare(['ada'],artifact=kind)
+                prepare(['ampere'],artifact=kind)
