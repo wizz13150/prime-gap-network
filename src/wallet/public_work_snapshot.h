@@ -5,6 +5,64 @@
 #include <QRegularExpression>
 #include <QSet>
 namespace pgn::wallet {
+// Core indexes an ordinary member's lease by physical request, but the
+// report and both jobs by owner-specific audit key. Give all three the
+// gateway's display ID before the usual strict snapshot validation.
+inline bool bindNativeTicketRows(QJsonObject& view,const QString& exact){
+ auto state=view.value("state").toObject();
+ auto leases=state.value("leases").toArray(),reports=view.value("reports").toArray(),audits=view.value("audits").toArray();
+ if(leases.size()>100||reports.size()>100||audits.size()>100)return false;
+ static const QRegularExpression hash(QStringLiteral("\\A[0-9a-f]{64}\\z"));
+ const auto valid=[](const QString& id){return id!=QString(64,'0')&&hash.match(id).hasMatch();};
+ QSet<QString> keys;
+ for(qsizetype i=0;i<reports.size();++i){
+  auto report=reports.at(i).toObject();
+  if(!report.contains("ticket_request"))continue;
+  const auto physical=report.value("ticket_request").toString(),key=report.value("request_id").toString();
+  const auto owner=report.value("miner_script").toString(),root=report.value("report_root").toString();
+  if(!valid(physical)||!valid(key)||physical==key||keys.contains(key)||owner.isEmpty()||!valid(root))return false;
+  keys.insert(key);
+  qsizetype li=-1,ai=-1;
+  for(qsizetype j=0;j<leases.size();++j){
+   const auto lease=leases.at(j).toObject();
+   if(lease.value("request")!=physical||lease.value("miner_script")!=owner||lease.value("report_root")!=root)continue;
+   if(li>=0||lease.contains("audit_request"))return false;
+   li=j;
+  }
+  for(qsizetype j=0;j<audits.size();++j){
+   if(audits.at(j).toObject().value("request_id")!=key)continue;
+   if(ai>=0)return false;
+   ai=j;
+  }
+  if(li<0||ai<0)return false;
+  auto lease=leases.at(li).toObject(),audit=audits.at(ai).toObject();
+  if(audit.value("ticket_request")!=physical||audit.value("audited")!=true||
+     (audit.contains("miner_script")&&audit.value("miner_script")!=owner)||
+     (audit.contains("report_root")&&audit.value("report_root")!=root)||
+     (audit.contains("certified_owner")&&audit.value("certified_owner")!=owner)||
+     (audit.contains("certified_report")&&audit.value("certified_report")!=root))return false;
+  const auto display=exact==physical?physical:key;
+  lease.insert("request",display);
+  lease.insert("ticket_request",physical);
+  report.insert("request_id",display);
+  audit.insert("request_id",display);
+  audit.insert("miner_script",owner);
+  audit.insert("report_root",root);
+  lease.insert("audit_request",key);
+  report.insert("audit_request",key);
+  audit.insert("audit_request",key);
+  leases.replace(li,lease);
+  reports.replace(i,report);
+  audits.replace(ai,audit);
+ }
+ if(!keys.isEmpty()){
+  state.insert("leases",leases);
+  view.insert("state",state);
+  view.insert("reports",reports);
+  view.insert("audits",audits);
+ }
+ return true;
+}
 inline QString validatePublicWorkSnapshot(const QJsonObject& view,const QString& genesis,const QString& kind,int offset,int limit,const QString& request={}){
  static const QRegularExpression hash("^[0-9a-f]{64}$");
  const auto canonical=[&](const QJsonValue& v){return v.isString()&&hash.match(v.toString()).hasMatch()&&v.toString()!=QString(64,'0');};

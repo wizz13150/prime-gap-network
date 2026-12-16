@@ -1106,7 +1106,9 @@ void CoreRuntime::readWorkView(const QString& kind,int offset,int limit,const QS
  const auto owner=epoch();QJsonArray params{kind,offset,limit};if(!request.isEmpty())params.append(request);
  rpc("getpgnworkview",params,[this,owner,kind,offset,limit,request,consume=std::move(consume)](QJsonValue value,QString error){
   if(!error.isEmpty()||!owner.matches(epoch())||!connected_||!processAlive()){consume({},error.isEmpty()?QString("Core work view connection changed"):error);return;}
-  const auto view=value.toObject();const auto invalid=validatePublicWorkSnapshot(view,profile_.genesisHash,kind,offset,limit,request);if(!invalid.isEmpty()){consume({},invalid);return;}
+  auto view=value.toObject();
+  if(kind=="tickets"&&!bindNativeTicketRows(view,request)){consume({},"Native ticket evidence mismatch");return;}
+  const auto invalid=validatePublicWorkSnapshot(view,profile_.genesisHash,kind,offset,limit,request);if(!invalid.isEmpty()){consume({},invalid);return;}
   verifyConfirmedSnapshotAnchor(view.value("state").toObject(),[this,owner]{return owner.matches(epoch())&&connected_&&processAlive();},[this](qint64 height,auto done){rpc("getblockhash",{height},std::move(done));},[view,consume=std::move(consume)](QString error){consume(error.isEmpty()?view:QJsonObject{},error);});
  });
 }
