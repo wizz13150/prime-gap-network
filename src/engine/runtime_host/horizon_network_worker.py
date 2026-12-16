@@ -119,6 +119,8 @@ class NetworkWorker:
             self.source = create_engine(args.bundle, self.root, args.gpu, args.architecture,
                                         self.progress, required=required, stopping=self.quitting)
         else:
+            from horizon_scientific_bundle import _warn_unprotected
+            _warn_unprotected(args.bundle)
             self.source = EngineService(args.bundle, self.root, args.gpu, args.architecture, observer=self.progress)
         from horizon_cpu_bridge import LogicalMinerCpuResources
         self.startup_phase("engine_constructed")

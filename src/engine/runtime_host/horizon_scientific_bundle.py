@@ -127,10 +127,16 @@ _UNPROTECTED_SAID=set()
 def _warn_unprotected(bundle):
     key=str(bundle)
     if key in _UNPROTECTED_SAID:return
-    _UNPROTECTED_SAID.add(key)
     import sys
-    print('PGN engine notice: pseudoprime protection is absent (no '+DESCRIPTOR+' in this engine bundle). '
-          'Results stay verified; a rare gap could be missed.',file=sys.stderr,flush=True)
+    if sys.stderr is None:
+        return
+    try:
+        print('PGN engine notice: pseudoprime protection is absent (no '+DESCRIPTOR+' in this engine bundle). '
+              'Results stay verified; a rare gap could be missed.',file=sys.stderr,flush=True)
+    except (OSError, ValueError):
+        # A detached diagnostic stream must not turn an optional source into a startup failure.
+        return
+    _UNPROTECTED_SAID.add(key)
 
 
 def create_engine(bundle,state_root,gpu_uuid,architecture,observer,*,required=False,stopping=None):
