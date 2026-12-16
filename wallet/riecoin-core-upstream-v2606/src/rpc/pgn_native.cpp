@@ -1637,13 +1637,16 @@ RPCMethod getpgnticketatlas(){
    TicketAtlasProjection projection(start,end,size_t(bins));UniValue details{UniValue::VARR};uint64_t visible{};
    std::optional<Integer> observed_start,observed_end;
    const auto add=[&](const uint256& request_id,const Integer& first,const Integer& last,
-                      const CScript& miner,AtlasStage stage,const NativeReportAudit* report){
+                      const CScript& miner,AtlasStage stage,const NativeReportAudit* report,
+                      const uint256* audit_key=nullptr){
     if(!observed_start)observed_start=first;
     observed_end=last;
     // A range settled twice is covered once (TicketAtlasProjection::AddCovered, Astra borne 10).
     if(!projection.AddCovered(first,last,stage))return;
     ++visible;if(details.size()>=100)return;
     UniValue row{UniValue::VOBJ};row.pushKV("request",request_id.GetHex());
+    // Link a settled member to the same owner-specific key as the ticket table.
+    if(audit_key&&*audit_key!=request_id)row.pushKV("audit_request",audit_key->GetHex());
     row.pushKV("start",first.convert_to<std::string>());row.pushKV("end",last.convert_to<std::string>());
     const Integer number=(first-origin)/definition.width+1;row.pushKV("ticket_number",number.convert_to<std::string>());
     row.pushKV("stage",AtlasStageNames[size_t(stage)]);row.pushKV("miner_script",HexStr(miner));
@@ -1653,14 +1656,22 @@ RPCMethod getpgnticketatlas(){
    if(manager.m_options.pgn_candidate_bootstrap_budget->gold_only){
     // Assignments and in-flight audits travel outside the Gold chain. The
     // verified ledger is the canonical source for its settled atlas ranges.
-    std::vector<const NativeReportAudit*> settled;
+    std::vector<const NativeAuditLedger::value_type*> settled;
     for(const auto& entry:*ledger){
-     if(NativeAuditReportQualified(*ledger,entry.second))settled.push_back(&entry.second);
+     if(NativeAuditReportQualified(*ledger,entry.second))settled.push_back(&entry);
     }
-    std::sort(settled.begin(),settled.end(),[](const auto* left,const auto* right){return left->range.start<right->range.start;});
-    for(const auto* report:settled){
-     add(report->report.commitment.request,report->range.start,report->range.start+report->range.length,
-         report->owner,AtlasStage::Passed,report);
+    // Same range, one marker. Prefer the newest settlement as in getpgnworkview.
+    const auto height=[](const NativeReportAudit& r){return std::max(r.jobs[0]->passed_height,r.jobs[1]->passed_height);};
+    std::sort(settled.begin(),settled.end(),[&](const auto* left,const auto* right){
+     const auto& a=left->second;const auto& b=right->second;
+     if(a.range.start!=b.range.start)return a.range.start<b.range.start;
+     const auto h=height(a),k=height(b);
+     return h!=k?h>k:left->first<right->first;
+    });
+    for(const auto* entry:settled){
+     const auto& [key,report]=*entry;
+     add(report.report.commitment.request,report.range.start,report.range.start+report.range.length,
+         report.owner,AtlasStage::Passed,&report,&key);
     }
    }else{
     const auto complete=VisitCandidateRangeSchedule(active.CoinsTip(),tip,*policy.policy,history.archive,budget.schedule,[&](const CandidateRangeLease& lease){
@@ -1686,7 +1697,18 @@ RPCMethod getpgnticketatlas(){
    out.pushKV("current_assignments_complete",true);out.pushKV("details_truncated",visible>details.size());out.pushKV("details",details);out.pushKV("totals",amounts(projection.Totals()));
    if(observed_start){out.pushKV("observed_start",observed_start->convert_to<std::string>());out.pushKV("observed_end",observed_end->convert_to<std::string>());}
    UniValue values{UniValue::VARR};for(const auto& bin:projection.Bins()){UniValue value{UniValue::VOBJ};value.pushKV("start",bin.start.convert_to<std::string>());value.pushKV("end",bin.end.convert_to<std::string>());value.pushKV("stages",amounts(bin.stages));values.push_back(value);}out.pushKV("bins",values);
-   if(out.write().size()>524288)throw JSONRPCError(RPC_MISC_ERROR,"Atlas byte budget exceeded; request fewer bins");return out;
+   if(out.write().size()>524288){
+    // Optional links must never displace a valid V1 detail or force a smaller viewport.
+    UniValue legacy{UniValue::VARR};
+    for(const auto& row:details.getValues()){
+     UniValue item{UniValue::VOBJ};
+     for(const auto& name:row.getKeys())if(name!="audit_request")item.pushKV(name,row[name]);
+     legacy.push_back(std::move(item));
+    }
+    out.pushKV("details",std::move(legacy));
+    if(out.write().size()>524288)throw JSONRPCError(RPC_MISC_ERROR,"Atlas byte budget exceeded; request fewer bins");
+   }
+   return out;
   }};
 }
 #include "native_detached_audit_preview.inc"

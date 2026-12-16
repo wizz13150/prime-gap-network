@@ -171,6 +171,7 @@ private:
                 guard->setProperty("pgn_ticket_atlas_error",error);
             }
             else{
+                value.insert("details",pgn::wallet::atlasDisplayDetails(value));
                 guard->snapshot_=value;guard->setProperty("pgn_ticket_atlas_snapshot",value);guard->setProperty("pgn_ticket_atlas_error",QString{});
                 if(start.isEmpty())guard->viewport(pgn::wallet::atlasInteger(value.value("start")),pgn::wallet::atlasInteger(value.value("end")));
                 else guard->viewport(guard->first(),guard->last());
@@ -204,7 +205,7 @@ private:
         reader_(start,end,256,[guard,viewportStart,viewportEnd,stage,position](QJsonObject value,QString error){
             if(!guard||guard->first_!=viewportStart||guard->last_!=viewportEnd)return;
             if(!error.isEmpty()){guard->status_->setText(error);return;}
-            QJsonArray rows;for(const auto& item:value.value("details").toArray()){const auto row=item.toObject();if((stage.isEmpty()||row.value("stage").toString()==stage)&&!row.value("request").toString().isEmpty())rows.append(row);}
+            QJsonArray rows;for(const auto& item:pgn::wallet::atlasDisplayDetails(value)){const auto row=item.toObject();if((stage.isEmpty()||row.value("stage").toString()==stage)&&!row.value("request").toString().isEmpty())rows.append(row);}
             const bool partial=value.value("details_truncated").toBool();
             if(rows.isEmpty()){
                 guard->status_->setText(partial

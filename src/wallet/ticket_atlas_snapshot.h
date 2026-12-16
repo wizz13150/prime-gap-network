@@ -51,6 +51,12 @@ inline QString validateTicketAtlas(const QJsonObject& view,const QString& genesi
         for(const auto& entry:rows){const auto row=entry.toObject();const auto id=row.value("request").toString();const AtlasInteger a=atlasInteger(row.value("start")),b=atlasInteger(row.value("end")),number=atlasInteger(row.value("ticket_number"));const auto state=row.value("stage").toString();
             bool known=false;for(const auto* name:AtlasStates)known|=state==name;
             if(!hash.match(id).hasMatch()||id==QString(64,'0')||ids.contains(id)||!known)return "Atlas detail identity or stage invalid";
+            if(row.contains("audit_request")){
+                const auto key=row.value("audit_request").toString();
+                if(state!="audits_passed"||key.size()!=64||!hash.match(key).hasMatch()||key==QString(64,'0')||
+                   key==id||ids.contains(key))return "Atlas audit identity invalid";
+                ids.insert(key);
+            }
             const auto owner=row.value("miner_script").toString();
             if(owner.size()<2||owner.size()>8192||(owner.size()&1)||!script.match(owner).hasMatch())return "Atlas signing script invalid";
             if(a<origin||b>limit||a>=b||a>=last||b<=first||(havePrior&&a<prior))return "Atlas detail interval invalid";
@@ -60,6 +66,20 @@ inline QString validateTicketAtlas(const QJsonObject& view,const QString& genesi
         if(QJsonDocument(view).toJson(QJsonDocument::Compact).size()>524288)return "Atlas byte budget exceeded";
         return {};
     }catch(const std::exception&){return "Atlas exact geometry or counter invalid";}
+}
+
+// Only the table, its markers and exact lookup use the owner-specific key.
+// Keep the V1 response unchanged for other readers and older Core versions.
+inline QJsonArray atlasDisplayDetails(const QJsonObject& atlas){
+    auto rows=atlas.value("details").toArray();
+    for(qsizetype i=0;i<rows.size();++i){
+        auto row=rows.at(i).toObject();
+        if(!row.contains("audit_request"))continue;
+        row.insert("ticket_request",row.value("request"));
+        row.insert("request",row.take("audit_request"));
+        rows.replace(i,row);
+    }
+    return rows;
 }
 
 using TicketAtlasReply = std::function<void(QJsonObject, QString)>;
@@ -97,7 +117,7 @@ void readTicketNumberFromAtlas(const QString& number, QJsonObject cachedDomain, 
         readAtlas(start, end, 1, [number, readDetails, consume = std::move(consume), summary = std::move(summary)]
                                 (QJsonObject atlas, QString error) mutable {
             if (!error.isEmpty()) { consume({}, error); return; }
-            const auto rows = atlas.value("details").toArray();
+            const auto rows = atlasDisplayDetails(atlas);
             const auto genesis = atlas.value("genesis");
             const auto head = atlas.value("bestblockhash");
             const auto height = atlas.value("height");
@@ -113,12 +133,19 @@ void readTicketNumberFromAtlas(const QString& number, QJsonObject cachedDomain, 
             }
             if (summary) summary({{"genesis", genesis}, {"bestblockhash", head}, {"height", height},
                                   {"leases", rows}, {"ticket_search_summary", true}});
-            readDetails(row.value("request").toString(), [number, genesis, head, height, consume = std::move(consume)]
+            readDetails(row.value("request").toString(), [number, genesis, head, height, row, consume = std::move(consume)]
                         (QJsonObject state, QString error) {
                 const auto leases = state.value("leases").toArray();
                 if (error.isEmpty() && (state.value("genesis") != genesis || state.value("bestblockhash") != head ||
                     state.value("height") != height || leases.size() != 1 ||
                     leases.first().toObject().value("ticket_number") != number)) {
+                    error = QStringLiteral("Ticket changed while searching");
+                }
+                const auto lease = leases.isEmpty() ? QJsonObject{} : leases.first().toObject();
+                if (error.isEmpty() && row.contains("ticket_request") &&
+                    (lease.value("request") != row.value("request") ||
+                     lease.value("ticket_request") != row.value("ticket_request") ||
+                     lease.value("miner_script") != row.value("miner_script"))) {
                     error = QStringLiteral("Ticket changed while searching");
                 }
                 consume(error.isEmpty() ? state : QJsonObject{}, error);
