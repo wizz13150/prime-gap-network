@@ -275,6 +275,7 @@ class OpenAuditService:
         self._opening_retry = set()
         self._opening_retry_head = None
         self._transient_retry_head = None
+        self._retry_returning = ()
         self._branch_cursor = ("", "", "")
         self._retry_branch_cursor = None
         self._replay_busy = False
@@ -869,7 +870,9 @@ class OpenAuditService:
         if self._answer_store is None:
             return
         try:
-            with closing(sqlite3.connect(self._answer_store, timeout=.2)) as db:
+            # A targeted retry skips the zero-timeout branch lookup. Remain nonblocking.
+            timeout = 0 if head is not None and self._retry_returning else .2
+            with closing(sqlite3.connect(self._answer_store, timeout=timeout)) as db:
                 tables = {r[0] for r in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
                           AND name IN ('open_audit_openings','open_audit_outbox','open_audit_branches')""")}
                 rows = []
@@ -911,12 +914,16 @@ class OpenAuditService:
         except sqlite3.Error as error:
             if head is not None and _store_busy(error):
                 self._replay_busy = True
+            elif head is not None:
+                self._retry_returning = ()
             self._replay_pending = True
             self._replay_wait_head = head
             self.stats["errors"] += 1
             return
         openings, replies = OpeningKind(self), AnswerKind(self)
         remaining = retry = False
+        returning_keys = set(returning)
+        interrupted = set()
         for subject, beacon, actor, opening_data, answer_data in rows:
             try:
                 if subject in self.settled:
@@ -960,6 +967,8 @@ class OpenAuditService:
                                 draw = self.draw_of(opening)
                                 if draw and draw.get("beacon") == beacon:
                                     retry = True
+                                    if (subject, beacon) in returning_keys:
+                                        interrupted.add((subject, beacon))
                         continue
                     openings.deliver(opening_data, recovering=True, replay_answer=answered)
                     held = self.openings.get(subject)
@@ -972,19 +981,26 @@ class OpenAuditService:
                 if valid is not True:
                     remaining = True
                     retry |= valid is None
+                    if valid is None and (subject, beacon) in returning_keys:
+                        interrupted.add((subject, beacon))
                     continue
                 with self._lock:
                     if self.openings.get(subject) is held:
                         replies.deliver(answer_data)
                     else:
                         remaining = retry = True
+                        if (subject, beacon) in returning_keys:
+                            interrupted.add((subject, beacon))
             except (ValueError, KeyError, TypeError, RecursionError):
                 self.stats["errors"] += 1
                 remaining = True
             except (CoreRpcError, *READ_UNAVAILABLE):
                 self.stats["errors"] += 1
                 remaining = retry = True
+                if (subject, beacon) in returning_keys:
+                    interrupted.add((subject, beacon))
         if current is None:
+            self._retry_returning = ()
             self._replay_pending = remaining
             # Only one immediate retry per head for an interrupted preview.
             # An unchanged draw or a persistently unavailable store must wait.
@@ -992,6 +1008,9 @@ class OpenAuditService:
             if retry and self._transient_retry_head != head:
                 self._transient_retry_head = head
                 self._replay_wait_head = None
+                # Archived draws are invisible to the ordinary replay query. Keep only
+                # interrupted identities from this page for the one same-head retry.
+                self._retry_returning = tuple(key for key in returning if key in interrupted)
 
     def _park_idle_replay(self):
         # A returning branch can make an answered draw eligible after all
@@ -1622,7 +1641,9 @@ class OpenAuditService:
             self._branch_cursor = self._retry_branch_cursor
         page_start = self._branch_cursor
         self._replay_busy = False
-        returning = self._returning_draws(head) if changed or retry_store else ()
+        if changed:
+            self._retry_returning = ()
+        returning = self._retry_returning or (self._returning_draws(head) if changed or retry_store else ())
         if changed:
             first, self._last_head = self._last_head is None, head
             if not first and self.on_new_head is not None:
