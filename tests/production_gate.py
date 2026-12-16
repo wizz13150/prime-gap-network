@@ -58,6 +58,7 @@ def main():
         "test_opening_retry", "test_gateway_clean_exit", "test_opening_locked_restart",
         "test_gateway_warning_bounds", "test_incident_20261211_C22", "test_gold_recovery_preview",
         "test_rosette_late", "test_rosette_budget", "test_dispatch_recovery", "test_reservation_dispatch",
+        "test_pillar_registry_probe",
     ]
     loader = unittest.TestLoader()
     suite = loader.loadTestsFromNames(names)
@@ -90,6 +91,8 @@ def main():
             "test_rosette_budget.ReadyReceipt.test_full_batch_makes_room_for_the_ready_receipt",
             "test_dispatch_recovery.DispatchRecovery.test_light_replay_cannot_submit_after_its_signed_hour",
             "test_reservation_dispatch.Dispatch.test_return_to_door_holding_finished_ticket_does_not_block_next_one",
+            "test_pillar_registry_probe.RegistryWindow.test_136_window_and_two_later_incidents_from_h503",
+            "test_pillar_registry_probe.RegistryWindow.test_incomplete_report_is_not_green_even_without_a_receipt",
         })
     missing = required.difference(ids(suite))
     if missing:
