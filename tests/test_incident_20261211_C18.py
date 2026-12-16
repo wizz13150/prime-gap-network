@@ -127,6 +127,10 @@ QT_FIXTURE = r"""
 #include <QDateTime>
 #include <QDir>
 #include <QDialog>
+#include <QMessageBox>
+#include <QTimer>
+#include <QCloseEvent>
+#include <QSemaphore>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -166,7 +170,12 @@ namespace pgn::ui {
 QByteArray componentProfileIdentity(const ComponentVersionsContext&ctx){ return ctx.profileIdentity; }
 struct Captured {
  QJsonArray rows;
- bool start(const QJsonObject& value){ rows.append(value);return true;}
+ std::function<void()> launchError;
+ bool busy()const{return rows.size()>1&&!launchError;}
+ void cancel(){std::abort();}
+ bool start(const QJsonObject& value){ rows.append(value);
+  if(launchError&&value.value("action").toString()=="prepare_install")launchError();
+  return true;}
 };
 struct ComponentVersionsDialog: public QDialog {
  ComponentVersionsContext context_;
@@ -184,7 +193,7 @@ struct ComponentVersionsDialog: public QDialog {
  QPushButton* install_=new QPushButton(this);
  std::function<void(const QJsonObject&)> onLocalSnapshot,onPublishedCatalog;
  bool updateRestartRequired()const{return false;}
- void setBusy(bool v){busy_=v;}
+ void setBusy(bool v){busy_=v;if(!v)downloading_=false;}
  void setStatus(QString v){status_->setText(v);}
  void updateRecovery(){}
  void fitContentHeight(){}
@@ -198,6 +207,11 @@ struct ComponentVersionsDialog: public QDialog {
  void refreshPublished();
  void presentPublished(const QJsonObject&,const QString& status={});
  void prepareSelected();
+ QTimer* resultPoll_=new QTimer(this);
+ std::function<bool()> confirmKeepDownloading;
+ bool keepDownloadInBackground();
+ void closeEvent(QCloseEvent*)override;
+ void reject()override;
  void startPreparation(const QStringList&);
  QJsonObject request(const QString&,const QStringList&)const;
 };
@@ -207,7 +221,10 @@ int main(int argc,char**argv){
  QApplication app(argc,argv);
  using namespace pgn::ui;
  QThreadPool::globalInstance()->setMaxThreadCount(1);
- ComponentVersionsDialog d;
+ auto& d=*new ComponentVersionsDialog;
+ QPointer<ComponentVersionsDialog> live(&d);
+ d.setAttribute(Qt::WA_DeleteOnClose);
+ d.show();
  auto& context=d.context_;
  const QString root=QDir::currentPath();
  context.manifestPath=root+"/components.json";context.mutableDataRoot=root+"/data";
@@ -238,11 +255,43 @@ int main(int argc,char**argv){
  d.refreshPublished();
  d.presentPublished({{"schema","PGN_AUTHENTICATED_COMPONENT_VIEW_V1"},{"publisher_authenticated",true},{"sequence",113},{"components",remote}});
  const auto before=d.selected();auto ready=d.prepare_->isEnabled();
- if(scenario=="changed")save(context.primaryPrograms["ui"],"changed");
+ const bool closing=scenario.startsWith("close")||scenario=="escape";
+ if(scenario=="close-start-error")d.recorder.launchError=[&]{d.presentUpdateFailure("Launch failed");};
+ int asked=0;
+ QSemaphore entered,release;
+ d.confirmKeepDownloading=[&]{
+  ++asked;
+  if(scenario=="close-finished"||scenario=="close-start-error"){
+   // File verification or the service launch failed inside the modal question.
+   release.release();QThreadPool::globalInstance()->waitForDone();app.processEvents();
+   if(d.preparationInventory_)std::abort();
+  }
+  return scenario!="close-stop";
+ };
+ if(closing){
+  // Hold the only worker just until the close event. No timing assumption on disk I/O.
+  QThreadPool::globalInstance()->start([&]{entered.release();release.acquire();});
+  entered.acquire();
+ }
+ if(scenario=="changed"||scenario=="close-changed"||scenario=="close-finished")save(context.primaryPrograms["ui"],"changed");
  if(scenario!="check")d.prepare_->click();
+ auto calls=d.recorder.rows;
+ if(closing){
+  if(!d.preparationInventory_)std::abort();
+  if(scenario=="escape")d.reject();else d.close();
+  app.sendPostedEvents(nullptr,QEvent::DeferredDelete);
+  release.release();
+  QThreadPool::globalInstance()->waitForDone();
+  app.processEvents();
+ }
  QElapsedTimer elapsed;elapsed.start();
- while(d.preparationInventory_&&elapsed.elapsed()<10000){app.processEvents();QThread::msleep(1);}
- if(d.preparationInventory_)return 33;
+ while(live&&d.preparationInventory_&&elapsed.elapsed()<10000){app.processEvents();QThread::msleep(1);}
+ if(live&&d.preparationInventory_)return 33;
+ if(closing){
+  std::cout<<QJsonDocument(QJsonObject{{"asked",asked},{"alive",bool(live)},{"busy",live&&d.busy_},{"downloading",live&&d.downloading_},{"visible",live&&d.isVisible()},
+    {"status",live?d.status_->text():QString{}},{"calls",live?d.recorder.rows:calls}}).toJson(QJsonDocument::Compact).constData();
+  return 0;
+ }
  std::cout<<QJsonDocument(QJsonObject{{"before",QJsonArray::fromStringList(before)},{"enabled",ready},{"after",QJsonArray::fromStringList(d.selected())},{"status",d.status_->text()},{"calls",d.recorder.rows}}).toJson(QJsonDocument::Compact).constData();
 }
 """
@@ -274,7 +323,8 @@ def source(root,folder):
         inspect=body(ui,'static QJsonObject inspectResolvedLocalComponentVersions('),
         methods='\n'.join(body(ui,v+' ComponentVersionsDialog::'+name+'(') for v,name in [
             ('QStringList','selected'),('void','presentLocal'),('void','updateRows'),('QJsonObject','request'),
-            ('void','refreshPublished'),('void','presentPublished'),('void','prepareSelected'),('void','startPreparation')])).items():
+            ('void','refreshPublished'),('void','presentPublished'),('void','prepareSelected'),('void','startPreparation'),
+             ('bool','keepDownloadInBackground'),('void','closeEvent'),('void','reject')])).items():
         snippet=snippet.replace('@'+label+'@',linux(content))
     probe=folder/'c18.cpp'
     probe.write_text(snippet,encoding='utf-8')
@@ -284,7 +334,7 @@ def run(root,folder):
     import incident_native
     probe=source(root,folder)
     exe,env=incident_native.build(probe,folder,extra=['-lQt6Concurrent'],includes=[root/'src'])
-    for scenario in ('check','update','same','missing','changed'):
+    for scenario in ('check','update','same','missing','changed','close','escape','close-stop','close-changed','close-finished','close-start-error'):
         home=folder/scenario
         home.mkdir(exist_ok=True)
         for key in ('APPDATA','LOCALAPPDATA','HOME','TMP','TEMP','TMPDIR','XDG_RUNTIME_DIR','XDG_CACHE_HOME'):
@@ -349,6 +399,23 @@ class C18Selection(unittest.TestCase):
         for case, event in cases.items():
             with self.subTest(case=case):
                 calls = event["calls"]
+                if "asked" in event:
+                    self.assertEqual(event["asked"], 1)
+                    self.assertEqual(event["alive"], case != "close-stop")
+                    failed = case in ("close-changed", "close-finished")
+                    self.assertEqual(event["visible"], failed or case == "close-start-error")
+                    if case == "close-start-error":
+                        self.assertFalse(event["busy"])
+                        self.assertFalse(event["downloading"])
+                        self.assertEqual(event["status"], "Launch failed")
+                    if failed:
+                        self.assertIn("could not be verified", event["status"])
+                    actions = ["check", "prepare_install"] if case in ("close", "escape", "close-start-error") else ["check"]
+                    self.assertEqual([r["action"] for r in calls], actions)
+                    if len(actions) == 2:
+                        self.assertEqual(calls[1]["selected"], ["ui"])
+                        self.assertEqual(calls[1]["context"]["installed"], cases["update"]["calls"][1]["context"]["installed"])
+                    continue
                 actions = ["check", "prepare_install"] if case == "update" else ["check"]
                 self.assertEqual([r["action"] for r in calls], actions)
                 self.assertEqual(calls[0]["selected"], list(PARENT))

@@ -284,21 +284,28 @@ void ComponentVersionsDialog::updateStatusExtent(){
 }
 bool ComponentVersionsDialog::keepDownloadInBackground(){
  // Closing never silently ends a download: the user chooses.
- if(!downloading_||!service_||!service_->busy())return false;
+ const bool inspecting=!preparationInventory_.isNull();
+ if(!inspecting&&(!downloading_||!service_||!service_->busy()))return false;
  bool keep=true;
  if(confirmKeepDownloading)keep=confirmKeepDownloading();
  else{
-  QMessageBox box(QMessageBox::Question,"Download in progress",
-   "The update is still downloading. Keep downloading in the background? Open Software updates again to see it.",
+  QMessageBox box(QMessageBox::Question,inspecting?"Verifying installed files":"Download in progress",
+   inspecting?"Keep checking installed files and download the selected update in the background?"
+             :"The update is still downloading. Keep downloading in the background? Open Software updates again to see it.",
    QMessageBox::NoButton,this);
-  auto* stay=box.addButton("Keep downloading",QMessageBox::AcceptRole);
+  auto* stay=box.addButton(inspecting?"Continue in background":"Keep downloading",QMessageBox::AcceptRole);
   auto* stop=box.addButton("Stop download",QMessageBox::DestructiveRole);
   box.setDefaultButton(stay);box.exec();
   keep=box.clickedButton()!=stop;
  }
- if(keep)return true;
+ if(keep){
+  // The verification or download may have finished inside the modal question.
+  if(!preparationInventory_&&!downloading_)QTimer::singleShot(0,this,[this]{show();});
+  return true;
+ }
+ if(preparationInventory_){preparationInventory_.clear();setBusy(false);return false;}
  downloading_=false;
- service_->cancel();
+ if(service_&&service_->busy())service_->cancel();
  return false;
 }
 void ComponentVersionsDialog::closeEvent(QCloseEvent* event){
@@ -554,6 +561,7 @@ void ComponentVersionsDialog::prepareSelected(){
   if(!weak||weak->closing_||weak->preparationInventory_!=inspection)return;
   weak->preparationInventory_.clear();
   weak->presentLocal(verified);weak->startPreparation(set);
+  if(weak&&!weak->busy_&&weak->isHidden())weak->show();
  });
  inspection->setFuture(QtConcurrent::run([context=context_]{return inspectResolvedLocalComponentVersions(context,ComponentInventory::Files);}));
 }
@@ -566,8 +574,10 @@ void ComponentVersionsDialog::startPreparation(const QStringList& wanted){
  if(inventoryProfileIdentity_!=componentProfileIdentity(context_)){invalidatePreparedUpdate();return;}
  preparedProfileIdentity_=inventoryProfileIdentity_;
  setStatus("Preparing the selected update…");
- if(!service_->start(request("prepare_install",wanted)))setBusy(false);
- else downloading_=true;
+ // FailedToStart can settle this request synchronously inside start().
+ // Never overwrite the terminal callback's setBusy(false) on return.
+ downloading_=true;
+ if(!service_->start(request("prepare_install",wanted)))presentUpdateFailure("The selected download could not start.");
 }
 void ComponentVersionsDialog::invalidatePreparedUpdate(){
  preparedRequest_={};
