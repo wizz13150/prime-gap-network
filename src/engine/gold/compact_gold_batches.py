@@ -709,10 +709,20 @@ class CompactGoldBatches:
         if block in cache:
             return cache[block]
         found = None
-        for output in self.gateway._call("getblock", [block, 2])["tx"][0]["vout"]:
-            script = output.get("scriptPubKey", {}).get("hex", "")
-            if script.startswith(self._ROOT_PREFIX) and len(script) == len(self._ROOT_PREFIX) + 64:
-                found = script[len(self._ROOT_PREFIX):]
+        # A partial response must not poison the negative cache or authorise
+        # reissuing reports on the next draw at this same tip.
+        body = self.gateway._call("getblock", [block, 2])
+        try:
+            _wire(body.get("hash", block) == block, "Report block identity")
+            outputs = body["tx"][0]["vout"]
+            _wire(type(outputs) is list and outputs, "Report coinbase outputs")
+            for output in outputs:
+                script = output["scriptPubKey"]["hex"]
+                canonical_hex(script)
+                if script.startswith(self._ROOT_PREFIX) and len(script) == len(self._ROOT_PREFIX) + 64:
+                    found = script[len(self._ROOT_PREFIX):]
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError) as error:
+            raise CoreObservationError("Incomplete report coinbase") from error
         if len(cache) > 4096:
             cache.clear()
         cache[block] = found
