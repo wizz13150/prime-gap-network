@@ -44,6 +44,8 @@ struct CCoinsView {std::set<uint256> paid;
 uint256 EarlyReportAuditKey(uint256,uint256 id){return id;}
 uint256 EarlyGoldAuditRangeKey(uint256,uint64_t n){return {unsigned(n)+20000};}
 uint256 EarlyGoldAuditRequestKey(uint256,uint256 id){return {id.n+30000};}
+uint256 EarlyTicketRangeKey(uint256,uint64_t n){return {unsigned(n)+40000};}
+uint256 GoldPhysicalClaimKey(uint256,uint64_t n){return {unsigned(n)+50000};}
 struct NativeAuditJob { enum Stage {Passed}; Stage stage=Passed; int passed_height;
  int attempt=0; std::string reveal; CScript actor; };
 struct Row { std::optional<int> details_root{1}; bool compact_gold_proof=true;
@@ -54,13 +56,14 @@ struct CTxOut {CAmount value; CScript actor;};
 struct CBlockIndex {int64_t median; int64_t GetMedianTimePast()const{return median;}};
 void RequireAudit(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 '''
+    src += part("native_compact_gold_early_facts.h","inline bool TicketRangeTaken","// unique_tickets: UniqueTicketsActive")
     src += part("native_compact_gold_early_facts.h","inline bool CheckEarlyGoldAuditFacts","inline bool AppendEarlyGoldAuditFacts")
     src += part("gold_epoch_policy.h","inline std::optional<CAmount> QuoteAuditPotRange","\n}")
     src += '\n}\n'
     src += part("native_audit_settlement.h","template<typename Visitor> inline void VisitAuditSettlementTasks",
                 "template<class LoadLedger>")
     src += part("gold_hourly_target.h","inline constexpr discussion::HourlyCalibration Model","/** Minimum target")
-    src += '\nint main(){const int pay_seconds=7*86400;\n'
+    src += '\nint main(int argc,char**){const bool unique=argc>1;const int pay_seconds=7*86400;\n'
     src += part("native_audit_settlement.h","const auto period=[&]","const auto now=period")
     src += r'''
  const int64_t monday=345600+pay_seconds;
@@ -85,6 +88,7 @@ void RequireAudit(bool ok,const char* why){if(!ok)throw std::runtime_error(why);
         auto first=member(owner1), second=member(owner2);
         auto accept=[&](auto fact,int h,bool rival){
             view.paid.insert(fact.leaf);
+            if(unique)view.paid.insert(EarlyTicketRangeKey({1},fact.range));
             atlas.push_back(num);
             for(unsigned slot=0;slot<2;slot++){
                 auto &job=ledger[fact.leaf].jobs[slot];
@@ -94,12 +98,12 @@ void RequireAudit(bool ok,const char* why){if(!ok)throw std::runtime_error(why);
             }
         };
         if(mode==2)std::swap(first,second);
-        if(mode==3 && CheckEarlyGoldAuditFacts(view,{1},std::array{first,second})){
+        if(mode==3 && CheckEarlyGoldAuditFacts(view,{1},std::array{first,second},unique)){
             accept(first,a,false); accept(second,a,true); continue;
         }
-        if(!CheckEarlyGoldAuditFacts(view,{1},std::array{first}))return 4;
+        if(!CheckEarlyGoldAuditFacts(view,{1},std::array{first},unique))return 4;
         accept(first,a,false);
-        if((mode==1||mode==2)&&CheckEarlyGoldAuditFacts(view,{1},std::array{second}))accept(second,b,true);
+        if((mode==1||mode==2)&&CheckEarlyGoldAuditFacts(view,{1},std::array{second},unique))accept(second,b,true);
     }
     std::sort(atlas.begin(),atlas.end());
     TicketAtlasProjection p(0,200000,8);
@@ -121,7 +125,8 @@ void RequireAudit(bool ok,const char* why){if(!ok)throw std::runtime_error(why);
     return src
 
 
-def replay_cases(cases):
+def replay_cases(cases, unique=False):
+    """unique: the Core rule that settles one ticket report per range (off on every chain today)."""
     results = {}
     with tempfile.TemporaryDirectory() as d:
         source = Path(d)/'facts.cpp'
@@ -133,7 +138,7 @@ def replay_cases(cases):
                 raise ValueError('Too many owners for the opaque subject encoding')
             payload = ''.join(f"{n} {a} {b} {owners.index(x)} {owners.index(y)}\n"
                               for n, a, b, x, y in pairs)
-            rows = subprocess.check_output([exe], cwd=d, env=env, input=payload, text=True, timeout=30)
+            rows = subprocess.check_output([exe, *(['unique'] if unique else [])], cwd=d, env=env, input=payload, text=True, timeout=30)
             uniform, forward, reverse, same_block, rollback = [tuple(map(int, x.split())) for x in rows.splitlines()]
             results[label] = uniform, forward, reverse, same_block, rollback
     return results

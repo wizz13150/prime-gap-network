@@ -22,6 +22,7 @@ class TwoStores(Memory):
                 subjects.update(subject for _, subject in records)
             self.assertEqual(len(pairs), 29)
             self.assertEqual(len(subjects), 58)
+        self.samples = samples
         self.sizes = {}
         for label, (control, *rivals, rollback) in replay_cases(samples).items():
             self.assertEqual(control[:4], (29, 0, 29, 58))
@@ -30,6 +31,14 @@ class TwoStores(Memory):
             self.sizes[label] = [row[2] for row in rivals]
         # A partial fix must not hide behind the single expected failure.
         self.assertEqual(self.sizes['M12'], self.sizes['H487'])
+
+    def test_regle_active_un_seul_reglement_par_plage(self):
+        # The same 29 pairs with UniqueTicketsActive: whatever the order, or in one block, the rival is refused.
+        for label, (control, *rivals, rollback) in replay_cases(self.samples, unique=True).items():
+            self.assertEqual(control[:4], (29, 0, 29, 58), label)
+            self.assertEqual(rollback, control)
+            for row in rivals:
+                self.assertEqual(row[:4], (29, 0, 29, 58), label)
 
     @unittest.expectedFailure
     def test_defaut_ouvert_second_reglement_masque_par_atlas(self):

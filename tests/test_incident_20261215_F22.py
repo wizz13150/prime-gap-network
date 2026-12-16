@@ -22,6 +22,12 @@ class Monday(unittest.TestCase):
         self.assertEqual(self.rivals['M12'] == self.controls['M12'],
                          self.rivals['H487'] == self.controls['H487'])
 
+    def test_regle_active_parts_et_cible_sans_doublons(self):
+        # With UniqueTicketsActive the weekly shares and the hourly target equal those without duplicates.
+        for label, (control, *rivals, _) in replay_cases(cases(), unique=True).items():
+            for row in rivals:
+                self.assertEqual((row[3], sum(row[4:6]), row[7]), (58, 1250000001, control[7]), label)
+
     @unittest.expectedFailure
     def test_defaut_ouvert_parts_beneficiaires_et_cible_apres_doublons(self):
         # Real grouped payment and hourly target on simulated qualified receipts.
