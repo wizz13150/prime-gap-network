@@ -200,6 +200,8 @@ class MiningFlow:
                 reassignment_needed=lambda value, index=index: self.audit_reassignment_needed(index, value),
                 on_committed=lambda value, block, index=index: self.audit_committed(index, value, block),
                 before_commit=lambda value, index=index: self.before_audit_commit(index, value))
+            if lab_actors is None:
+                lane.defer_extra = lambda index=index: self.regular_audit_pending_elsewhere(index)
             proxy.audit = audit
             self.audit_lanes.append(audit)
         for publisher in self.audit_lanes:
@@ -1377,6 +1379,20 @@ class MiningFlow:
         value["controlled_lab_identities"] = controlled
         value["independent_economic_auditors"] = False if controlled else None
         return value
+
+    def regular_audit_pending_elsewhere(self, position):
+        # Keep the second legacy duty available until its lane has it. Do not
+        # delay native service, replay of an existing assignment or a later extra.
+        other = self.cycles.pending(1 - position, retry_permissions=True)
+        if other is None:
+            return False
+        state = self.cycles.snapshot(other)
+        if 'native_service' in state or state['stage'] != 'prepared' or state['hold']:
+            return False
+        own = state['audits'][position]
+        if not own or own['stage'] != 'committed' or state['audits'][1 - position] is not None:
+            return False
+        return not (self.audit_lanes[1 - position].folder / 'current.json').exists()
 
     def audit_work(self, audit, position):
         while not self.worker.quitting.is_set():

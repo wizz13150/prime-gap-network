@@ -248,6 +248,13 @@ def reserve_assignments(publisher):
         own = publisher.folder / 'current.json'
         if own.is_file():
             return json.loads(own.read_bytes())
+        # Test after recovering the group and any per-lane journal but before
+        # assigning fresh work, including a new request after a recovered commit.
+        def needs_regular_peer(peer):
+            defer = getattr(peer.worker, 'defer_extra', None)
+            return defer is not None and defer()
+        if needs_regular_peer(publisher):
+            return None
         supported = getattr(publisher.worker, 'audit_prefix_supported', None)
         if supported is None:
             supported = prefix_capability(publisher)
@@ -255,7 +262,8 @@ def reserve_assignments(publisher):
                 peer.worker.audit_prefix_supported = supported
         if not supported:
             return NotImplemented  # Existing Core keeps its original single path.
-        idle = [p for p in peers if not (p.folder / 'current.json').exists()]
+        idle = [p for p in peers if not (p.folder / 'current.json').exists()
+                and (p is publisher or not needs_regular_peer(p))]
         # The journal above handles our own ambiguous sends. Also look for a
         # pre-existing Core assignment when starting with empty lane journals.
         # Each idle lane scans at most one page per turn. A page without a job

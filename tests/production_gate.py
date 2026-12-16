@@ -60,7 +60,7 @@ def main():
         "test_opening_retry", "test_gateway_clean_exit", "test_opening_locked_restart",
         "test_gateway_warning_bounds", "test_incident_20261211_C22", "test_gold_recovery_preview",
         "test_rosette_late", "test_rosette_budget", "test_dispatch_recovery", "test_reservation_dispatch",
-        "test_pillar_registry_probe",
+        "test_pillar_registry_probe", "test_regular_audit_priority",
     ]
     loader = unittest.TestLoader()
     suite = loader.loadTestsFromNames(names)
