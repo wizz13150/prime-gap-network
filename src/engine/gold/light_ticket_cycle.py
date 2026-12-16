@@ -1179,7 +1179,7 @@ class LightTicketCycle:
                 atomic_bytes(path, canonical_bytes(current) + b"\n")
             return current
 
-    def _catalogue_publication(self, work, body, sealed, builder, replaces=None):
+    def _catalogue_publication(self, work, body, sealed, builder, replaces=None, *, retained=None):
         ticket = hash_text(work["ticket"])
         folder = self.outbox.root / "tickets" / ticket
         manifest = folder / "report.json"
@@ -1208,7 +1208,12 @@ class LightTicketCycle:
                 raise ValueError("The eligible Golds belong to different catalogues")
             membership["legacy_root"] = legacy
         root = combined_scientific_root(legacy, tree)
-        self._retain_gold_followups(work, sealed, issued_terms, root, legacy, tree, sha256(raw).hexdigest(), replaces)
+        manifest_hash = sha256(raw).hexdigest()
+        if retained is None:
+            self._retain_gold_followups(work, sealed, issued_terms, root, legacy, tree, manifest_hash, replaces)
+        elif (retained["retained_manifest"] != manifest_hash or retained["commitment"] != root
+              or retained["target"] != issued_terms):
+            raise ValueError("The retained Gold catalogue has changed since placement")
         return frontier
 
     def _retain_gold_followups(self, work, sealed, target, root, legacy_root, membership_root, manifest,
@@ -1256,6 +1261,111 @@ class LightTicketCycle:
                 retained[lower, gap] = dict(lower_prime=str(lower), gap=gap)
         return [retained[key] for key in sorted(retained)]
 
+    def _retry_placed_gold(self, parent, intent, builder, audit_handoff, publication_lock, stopping):
+        """A peer may have placed the report during an interrupted first claim.
+
+        A catalogue alone never authorizes a claim. Require the exact signed
+        generation and explicit first-claim permission from a gateway which
+        checks the placement. Never re-create a retired audit record.
+        """
+        chain = self.client.genesis
+        rules = rules_for(chain)
+        if (not rules.report_audits_from or self.verify is None
+                or intent["membership_root"] is None):
+            return _FOLLOWUP_QUIET
+        request, ticket = intent["request"], intent["ticket"]
+        path = compact_report_path(self.outbox.root, request)
+        try:
+            state = read_state(path)
+        except FileNotFoundError:
+            return _FOLLOWUP_QUIET
+        sealed = intent["sealed"]
+        root = hash_text(sealed["report_root"])
+        if (not state.get("staged_parent") or "deposit" in state or state.get("early_pledge")
+                or state.get("assigned_ticket") is None or state.get("round") != 0
+                or any(state.get(k) != v for k, v in dict(genesis=chain, request=request, ticket=ticket,
+                       owner=self.script, report_root=root, scientific_root=intent["commitment"],
+                       gold_membership_root=intent["membership_root"], rosette_root=intent["rosette_root"]).items())):
+            return _FOLLOWUP_QUIET
+        anchor, number = state["anchor"], state["range"]
+        lease = SelfReservation.from_lease(chain, request, number, self.script, state["assigned_ticket"])
+        planned = with_ticket_hour(dict(assigned_ticket=state["assigned_ticket"]), chain)
+        now = time()
+        if not lease.issued <= now < lease.deadline:
+            return _FOLLOWUP_QUIET
+        if (request != lane_request(chain, anchor, number)
+                or not self.verify(self.script, lease.challenge(), lease.signature)):
+            raise ValueError("The retained Gold reservation is invalid")
+        report = GoldReport(chain, request, number, 0, self.script, state["count_root"],
+                            state["scientific_root"], state["assigned_ticket"])
+        from light_work_client import WorkConfirmedReportMismatch, WorkOtherReportIncluded
+        try:
+            view = self.client.observe_compact_report(parent, report)
+        except (WorkConfirmedReportMismatch, WorkOtherReportIncluded):
+            return _FOLLOWUP_QUIET
+        placed = view.get("inclusion")
+        if view.get("confirmed_report") is not None or view.get("unbound_ticket") is not None:
+            return _FOLLOWUP_QUIET
+        if placed and (placed["anchor"] != anchor or "settlement" in placed
+                       or not self.verify(self.script, report.challenge(placed["parent"]), placed["signature"])):
+            return _FOLLOWUP_QUIET
+        body = verify_report_reveal(sealed, root)
+        computed = body["computed"]
+        work = dict(genesis=chain, request_id=request, ticket=ticket, range=number,
+                    start=computed["start"], length=computed["positions"], work_id=body["issue_context"],
+                    target_numerator=body["target_numerator"], target_denominator=body["target_denominator"],
+                    assigned_ticket=state["assigned_ticket"])
+        if (body["genesis"] != chain or body["ticket"] != ticket or body["request_id"] != request
+                or rules.autonomous_audits_active(view["head_height"] + 1)):
+            return _FOLLOWUP_QUIET
+        # A relayed Merkle path has no publisher's signature. It may
+        # be absent from inclusion. Re-present the exact same leaf for
+        # stage_report to check report_place(..., strict=True). No new
+        # reservation or local audit record. Never sign a new batch here.
+        pending = self.outbox.root / "gold-pending-publication.json"
+        def stop():
+            return stopping() or ticket_hour_over(planned) or time() >= lease.deadline
+
+        def changed():
+            return (self._ready_head() != parent or stop() or not path.is_file()
+                    or read_state(path) != state)
+
+        with publication_lock if publication_lock is not None else nullcontext():
+            if stopping() or pending.is_file():
+                return None
+            if changed():
+                return _FOLLOWUP_QUIET
+            signature = self.sign(report.challenge(parent))
+            if stop():
+                return _FOLLOWUP_QUIET
+            staged = self.client.stage_compact_report(anchor, parent, report, signature)
+        if staged.get("report_included") is not True:
+            # A placement may arrive without a change of head. Revisit at
+            # the existing assignment check interval, not every second.
+            now = monotonic()
+            remaining = min(planned[TICKET_HOUR_ENDS] - now, lease.deadline - time())
+            self._member_rechecks[request] = now + min(ASSIGNMENT_CHECK_SECONDS, max(0, remaining) / 2)
+            return None
+        if staged.get("initial_gold_retry") is not True or stop():
+            return _FOLLOWUP_QUIET
+        # The slow part runs outside the publisher lock. Another ticket can
+        # win or be staged during certification. Recheck all mutable inputs.
+        frontier = self._catalogue_publication(work, body, sealed, builder, retained=intent)
+        if not frontier:
+            return _FOLLOWUP_QUIET
+        prepared, error = self._prepare_gold_certificates(
+            builder, work, body, frontier, stopping=stop, retry_until=planned[TICKET_HOUR_ENDS])
+        if not prepared:
+            return _FOLLOWUP_QUIET
+        with publication_lock if publication_lock is not None else nullcontext():
+            if stopping() or pending.is_file():
+                return None
+            if changed():
+                return _FOLLOWUP_QUIET
+            result = self._submit_first_gold(parent, report, signature, sealed, prepared, staged, builder,
+                                             audit_handoff, error, stopping=stopping, quote_closed=stop)
+            return result if result.get("accepted") is True else _FOLLOWUP_QUIET
+
     def publish_audited_gold_followup(self, builder, *, audit_handoff=None, publication_lock=None,
                                       stopping=lambda: False, wait_on_busy=None):
         """Sign the earliest unpaid Gold from an already audited catalogue."""
@@ -1287,6 +1397,7 @@ class LightTicketCycle:
         quiet = self.__dict__.get("_gold_followups_quiet")
         if quiet is None or quiet[0] != parent:
             quiet = self.__dict__["_gold_followups_quiet"] = (parent, set())
+            self._member_rechecks = {}
 
         end_scan = object()
         previous = None
@@ -1318,7 +1429,7 @@ class LightTicketCycle:
                 # The hour of this ticket ran out here and another miner finished it.
                 return _FOLLOWUP_QUIET
             if confirmed is None:
-                return _FOLLOWUP_QUIET
+                return self._retry_placed_gold(parent, intent, builder, audit_handoff, publication_lock, stopping)
             if confirmed["details_root"] != root:
                 raise ValueError("The audited report has a different Gold catalogue")
 
@@ -1393,6 +1504,8 @@ class LightTicketCycle:
         busy = False
         for journal in journals:
             if journal.name in quiet[1]:
+                continue
+            if monotonic() < self._member_rechecks.get(journal.stem, 0):
                 continue
             # Never sleep with the publication lock held. In the background loop,
             # space consecutive attempts on a busy endpoint, leaving every journal
@@ -1514,6 +1627,41 @@ class LightTicketCycle:
             audit_handoff.offer_staged_early_report(parent, path, state, owned, opening)
         return staged, signature
 
+    def _prepare_gold_certificates(self, builder, work, body, frontier, *, stopping=lambda: False,
+                                   retry_until=None):
+        def merit(record):
+            return int(record["gap"]) / log(int(record["lower_prime"]))
+        best = max(body["computed"]["best"], key=merit, default=None)
+        target = int(work["target_numerator"]) / int(work["target_denominator"])
+        prepared = []
+        certification_failed = None
+        if frontier or (best is not None and merit(best) >= target * (1 - 1e-12)):
+            # An ordinary batch member cannot open a Gold follow-up here. The exact
+            # admission target arrives AFTER staging, so prepare all possible first
+            # candidates now. The complete catalogue still governs every follow-up.
+            started = monotonic()
+            for selected, path in frontier or ((best, None),):
+                if stopping():
+                    return [], None
+                computed = (catalogue_evidence_input(body["computed"], selected)
+                            if path is not None else body["computed"])
+                try:
+                    certificate = build(builder, work, computed, selected["lower_prime"])
+                except (RuntimeError, SubprocessError, OSError) as error:
+                    certification_failed = _proof_error(error)
+                    now = monotonic()
+                    # Budget the entire prefix on a retry. Near E, retain the
+                    # audit and use any already prepared eligible certificate.
+                    stop_at = self.ticket_hour_ends if retry_until is None else retry_until
+                    wait = getattr(self._hour_ends, "next_wait", 0) if retry_until is None else 1
+                    if stop_at is None or now + wait + (now - started) < stop_at:
+                        raise GoldProofPending("Gold candidate retained for retry. " + certification_failed) from error
+                    break
+                if certificate["lower_prime"] != selected["lower_prime"]:
+                    raise ValueError("Built certificate differs from the selected Gold")
+                prepared.append((selected, path, certificate))
+        return prepared, certification_failed
+
     def publish_compact(self, anchor, round_index, work, root, *, builder, audit_handoff=None, announce=True):
         """Stage every report and submit an eligible Gold through the same owned signer."""
         pending = self.outbox.root / "gold-pending-publication.json"
@@ -1550,35 +1698,8 @@ class LightTicketCycle:
             frontier = self._catalogue_publication(work, body, sealed, builder, replaces)
             if prior is not None and not frontier:
                 raise ValueError("The original audited Gold catalogue is unavailable")
-        candidate, membership = frontier[0] if frontier else (None, None)
-        def merit(record):
-            return int(record["gap"]) / log(int(record["lower_prime"]))
-        best = max(body["computed"]["best"], key=merit, default=None)
-        target = int(work["target_numerator"]) / int(work["target_denominator"])
-        prepared = []
-        certification_failed = None
-        if frontier or (best is not None and merit(best) >= target * (1 - 1e-12)):
-            # An ordinary batch member cannot open a Gold follow-up here. The exact
-            # admission target arrives AFTER staging, so prepare all possible first
-            # candidates now. The complete catalogue still governs every follow-up.
-            started = monotonic()
-            for selected, path in frontier or ((best, None),):
-                computed = (catalogue_evidence_input(body["computed"], selected)
-                            if path is not None else body["computed"])
-                try:
-                    certificate = build(builder, work, computed, selected["lower_prime"])
-                except (RuntimeError, SubprocessError, OSError) as error:
-                    certification_failed = _proof_error(error)
-                    now = monotonic()
-                    # Budget the entire prefix on a retry. Near E, retain the
-                    # audit and use any already prepared eligible certificate.
-                    if (self.ticket_hour_ends is None or
-                            now + getattr(self._hour_ends, "next_wait", 0) + (now - started) < self.ticket_hour_ends):
-                        raise GoldProofPending("Gold candidate retained for retry. " + certification_failed) from error
-                    break
-                if certificate["lower_prime"] != selected["lower_prime"]:
-                    raise ValueError("Built certificate differs from the selected Gold")
-                prepared.append((selected, path, certificate))
+        membership = frontier[0][1] if frontier else None
+        prepared, certification_failed = self._prepare_gold_certificates(builder, work, body, frontier)
         evidence = prepared[0][2] if prepared else None
         owned,path,state = self._owned_compact_report(
             # For a catalogue the certificate proves just one pair. Its private details root
@@ -1592,6 +1713,13 @@ class LightTicketCycle:
         staged, signature = self._stage_owned_compact_report(anchor, parent, owned, path, state, audit_handoff)
         if announce:
             self._announce("staged", work, root)
+        return self._submit_first_gold(parent, owned, signature, sealed, prepared, staged, builder,
+                                       audit_handoff, certification_failed)
+
+    def _submit_first_gold(self, parent, owned, signature, sealed, prepared, staged, builder,
+                           audit_handoff, certification_failed, *, stopping=lambda: False, quote_closed=lambda: False):
+        pending = self.outbox.root / "gold-pending-publication.json"
+        body, root = sealed["body"], sealed["report_root"]
         def staged_result():
             return ({**staged, "gold_proof_needs_attention": True, "gold_proof_error": certification_failed}
                     if certification_failed is not None else staged)
@@ -1599,9 +1727,13 @@ class LightTicketCycle:
         # A peer may have placed the report as a member without claiming
         # its Gold. Ask Core for the exact gap on this parent, just as on
         # the initial attempt. A claimed_gold_block still ends the attempt.
-        if evidence is None or (staged.get("report_included") is True and
-                                staged.get("initial_gold_retry") is not True):
+        if not prepared or (staged.get("report_included") is True and
+                            staged.get("initial_gold_retry") is not True):
             return staged_result()
+        deadline = (signed_ticket_hour(owned.chain, owned.assigned_ticket)
+                    if staged.get("initial_gold_retry") is True else None)
+        selected, membership, evidence = prepared[0]
+        candidate = selected if membership is not None else None
         if audit_handoff is not None:
             audit_handoff.prepare_batch(parent,owned.request)
         batch_info = self.client.planned_gold_batch(parent,owned)
@@ -1620,7 +1752,16 @@ class LightTicketCycle:
             return int(discovery["gap"]) >= minimum_gap_ratio(int(discovery["lower_prime"]),
                                                                target.numerator, target.denominator)
 
+        def closed():
+            # A prepared batch is not an admission. Do not start a fresh
+            # quote at E. An already admitted quote can still finish.
+            return (stopping() or quote_closed() or
+                    (deadline is not None and (time() >= deadline or
+                     (self.ticket_hour_ends is not None and monotonic() >= self.ticket_hour_ends))))
+
         if candidate is None:
+            if closed():
+                return staged_result()
             offer = quote(None)
             contract = offer["work"]
         else:
@@ -1628,6 +1769,8 @@ class LightTicketCycle:
             # again between quotes, continue in order without another build.
             raised = None
             for candidate, membership, evidence in prepared:
+                if closed():
+                    return staged_result()
                 if raised is not None and not meets_target(candidate, raised):
                     continue
                 offer = quote(candidate)
@@ -1639,7 +1782,8 @@ class LightTicketCycle:
                     break
             else:
                 return staged_result()
-        selected = candidate if candidate is not None else best
+        if candidate is not None:
+            selected = candidate
         try:
             proof = sign_publication(contract, self.client.genesis, parent, self.script, body, selected["lower_prime"],
                                      builder, self.sign, evidence=evidence, membership=membership, gold_candidate=candidate)
@@ -1655,7 +1799,7 @@ class LightTicketCycle:
             if available:
                 audit_receipts = audit_handoff.collect_batch(parent,owned.request,available)
         intent = dict(genesis=self.client.genesis, actor=self.script, parent=parent, request_id=owned.request,
-                      ticket=work["ticket"], report_root=root, commitment=batch, proof=proof, height=contract["height"],
+                      ticket=body["ticket"], report_root=root, commitment=batch, proof=proof, height=contract["height"],
                       claim=claim, audit_receipts=audit_receipts, sealed_report=sealed)
         if candidate is not None:
             intent["gold_candidate"] = candidate
@@ -1663,6 +1807,8 @@ class LightTicketCycle:
             intent["gateway"] = list(offer["publication_gateway"])
         if "header_time" in contract:
             intent["header_time"] = contract["header_time"]
+        if stopping():
+            return staged_result()
         atomic_bytes(pending, canonical_bytes(intent) + b"\n")
         accepted = self._recover_genesis_publication(pending,audit_handoff=audit_handoff)
         if accepted is None:

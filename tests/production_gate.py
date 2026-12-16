@@ -50,7 +50,8 @@ def main():
     print(f"M19 · Cycle de production · {root}", flush=True)
     cycle = "test_gold_production_cycle.ProductionCycle.test_expired_reports_then_gold_child_and_two_audits"
     names = [cycle] if sys.argv[2:] == ["--cycle-production"] else [
-        "test_gold_production_cycle", "test_production_reservation_history",
+        "test_gold_production_cycle", "test_gr_initial_recovery", "test_gr_placed_peer",
+        "test_production_reservation_history",
         "test_compact_gold_expired_rebind", "test_expired_self_reports", "test_settled_draw",
         "test_light_miner_door_client", "test_audit_cold", "test_open_audit_rotation",
         "test_opening_resume_priority", "test_open_audit_recovery", "test_relay_open_audits",
@@ -76,6 +77,9 @@ def main():
     required = {cycle}
     if names != [cycle]:
         required.update({
+            "test_gr_initial_recovery.FirstClaim.test_1354_interrupted_first_claim_is_recovered_from_the_journal",
+            "test_gr_initial_recovery.FirstClaim.test_batch_prepared_before_e_does_not_authorize_a_new_quote_at_e",
+            "test_gr_placed_peer.Pair.test_automatic_late_delivery_on_same_head",
             "test_signed_opening_priority.SignedOpeningPriority.test_completed_subject_at_real_capacity_replays_before_unanswered_ones",
             "test_signed_opening_restart.SignedOpeningRestart.test_owner_service_crash_before_any_relay_does_not_require_miner_resigning",
             "test_signed_opening_branches.SignedOpeningBranches.test_sixth_branch_admits_a_fresh_opening_and_returns_to_evicted_signed_pair",
