@@ -179,6 +179,17 @@ inline constexpr GoldChainRules ClaimAnchorGoldRules{[] {
     return rules;
 }()};
 
+// Gold Testnet 2026-12-17 (Alex, restarted from Beta 116): the audits of a finished ticket are available at once,
+// to any miner, from block 1. Grey while searched, orange when finished, violet when taken, blue when answered,
+// green in a block.
+inline constexpr GoldChainRules ColourGoldRules{[] {
+    auto rules = AutonomousAuditGoldRules;
+    rules.claim_anchor_from = 1;
+    rules.prior_anchor_from = 1;
+    rules.prior_anchor_reach = PriorAnchorReach;
+    return rules;
+}()};
+
 // True when a block at carrier_height settles at most one ticket report per range.
 constexpr bool UniqueTicketsActive(const GoldChainRules& rules, int32_t carrier_height)
 {
@@ -242,6 +253,8 @@ inline constexpr std::array GoldChainRuleTable{
     // Gold Testnet 2026-12-16 (Alex, reset): one settled report per range, audits without the miner, from block 1;
     // the audits open on the report's own block from ClaimAnchorFrom1b003fb5 (Alex, 16 Dec 2026).
     GoldChainRuleEntry{"1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3", ClaimAnchorGoldRules},
+    // Gold Testnet 2026-12-17 (Alex, restarted from Beta 116): the audits of a finished ticket at once (ColourGoldRules).
+    GoldChainRuleEntry{"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd", ColourGoldRules},
 };
 
 inline GoldChainRules GoldChainRulesFor(const uint256& chain)

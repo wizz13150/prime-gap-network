@@ -15,7 +15,7 @@
 namespace pgn::app {
 
 inline constexpr auto GoldTestnetGenesis =
-    "1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3";
+    "551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd";
 
 // Every Gold Full Node accepts and discovers peers. A host that only listens
 // behind its local TLS relay keeps that listener and its configured peers.
@@ -105,7 +105,8 @@ inline bool issuerFreeGenesis(const QString& genesis)
                                "27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2",
                                "093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5",
                                "61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c",
-                               "1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3"}) {
+                               "1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3",
+                               "551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd"}) {
         if (genesis.compare(QLatin1String(listed), Qt::CaseInsensitive) == 0) return true;
     }
     return false;

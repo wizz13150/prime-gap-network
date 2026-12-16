@@ -136,7 +136,9 @@ bool NativeGoldFollowupsActive(const uint256& chain,const CBlockIndex& parent,co
     static const auto weekly_hourly_chain=*uint256::FromHex("61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c");
     // Gold Testnet 1b003fb5 (2026-12-16 reset): follow-ups from its genesis.
     static const auto autonomous_chain=*uint256::FromHex("1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3");
-    return chain==report_audit_chain||chain==weekly_hourly_chain||chain==autonomous_chain;
+    // Gold Testnet 551f12d3 (2026-12-17 reset from Beta 116): follow-ups from its genesis.
+    static const auto colour_chain=*uint256::FromHex("551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd");
+    return chain==report_audit_chain||chain==weekly_hourly_chain||chain==autonomous_chain||chain==colour_chain;
 }
 
 std::optional<NativeCandidateReservation> ReadAuditedGoldFollowup(const CCoinsView& view,

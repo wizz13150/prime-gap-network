@@ -148,6 +148,9 @@ PRIOR_ANCHOR_FROM_1B003FB5 = 12  # Core PriorAnchorFrom1b003fb5
 PRIOR_ANCHOR_REACH = 6  # Core PriorAnchorReach
 CLAIM_ANCHOR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=CLAIM_ANCHOR_FROM_1B003FB5,
                              prior_anchor_from=PRIOR_ANCHOR_FROM_1B003FB5, prior_anchor_reach=PRIOR_ANCHOR_REACH)
+# Core ColourGoldRules (Alex, 17 Dec 2026): the audits of a finished ticket at once, from block 1.
+COLOUR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=1, prior_anchor_from=1,
+                       prior_anchor_reach=PRIOR_ANCHOR_REACH)
 
 # Same order and values as GoldChainRuleTable in Core.
 RULE_TABLE = (
@@ -170,6 +173,8 @@ RULE_TABLE = (
     # Gold Testnet 2026-12-16 (Alex, reset): one settled report per range, audits without the miner, from block 1.
     # The audits open on the report's own block from CLAIM_ANCHOR_FROM_1B003FB5 (Alex, 16 Dec 2026).
     ("1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3", CLAIM_ANCHOR_RULES),
+    # Gold Testnet 2026-12-17 (Alex, restarted from Beta 116): the audits of a finished ticket at once, from block 1.
+    ("551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd", COLOUR_RULES),
 )
 
 
