@@ -9,6 +9,7 @@
 #include <QTableWidgetItem>
 #include <QTreeWidgetItem>
 #include <QLabel>
+#include <QSet>
 
 namespace pgn::ui {
 struct AuditStatusPresentation {QString text,tooltip;QColor color;};
@@ -35,13 +36,22 @@ inline AuditStatusPresentation ticketStagePresentation(const QString& state){
     if(state=="audit_failed")result.text="Audit failed";
     return result;
 }
-inline QString ticketStageLegendText(){
+// The engine holds this ticket's report; no block contains it yet.
+inline AuditStatusPresentation stagedReportPresentation(){
+    return {"Report submitted","The engine received this report. Block inclusion has not been confirmed.",QColor("#9aacb4")};
+}
+// Every entry is a switch (Alex, 16 Dec 2026): a click hides or shows the rows of that stage. Grey is back with
+// "Searching" and "Report submitted", which the table now shows before any block knows the ticket.
+inline QString ticketStageLegendText(const QSet<QString>& hidden={}){
     QStringList entries;
-    // No "Searching" (Alex, 13 Dec 2026: never seen): the chain learns of a ticket only with its report, already orange.
-    for(const auto* state:{"pending_audits","audits_assigned","audits_committed","audits_passed","audit_failed"}){
-        auto status=ticketStagePresentation(state);
-        if(QString(state)=="audits_committed")status={"Audits committed","",auditStatusPresentation("committed").color};
-        entries.append(QString("<span style='color:%1'>● %2</span>").arg(status.color.name(),status.text));
+    for(const auto* state:{"assigned","report_staged","pending_audits","audits_assigned","audits_committed","audits_passed","audit_failed"}){
+        const QString key(state);
+        auto status=key=="report_staged"?stagedReportPresentation():ticketStagePresentation(key);
+        if(key=="audits_committed")status={"Audits committed","",auditStatusPresentation("committed").color};
+        const bool off=hidden.contains(key);
+        entries.append(QString("<a href='stage:%1' style='color:%2;text-decoration:%3'>%4&nbsp;%5</a>")
+            .arg(key,off?QStringLiteral("#4f686d"):status.color.name(),off?"line-through":"none",off?"○":"●",
+                 QString(status.text).replace(' ',"&nbsp;")));
     }
     return entries.join(" &nbsp; ");
 }
@@ -101,6 +111,15 @@ inline AuditStatusPresentation ticketAuditPresentation(const QString& summary, c
     if(stage=="audits_passed")return auditReportPresentation(QJsonObject{{"audited",true}});
     if(stage.isEmpty())return {"Status unavailable","Audit state has not been loaded; no waiting verdict is inferred",QColor("#9aacb4")};
     return ticketStagePresentation(stage);
+}
+
+// The legend entry of the very status a row shows. Empty: the status is unknown, and its row is never hidden.
+inline QString ticketLegendKey(const QString& summary,const QJsonObject& audit,bool audited,bool submitted,bool staged){
+    if(staged)return "report_staged";
+    const auto stage=ticketStageForTicket(summary,audit,audited,submitted);
+    if(stage=="audits_assigned"&&ticketAuditPresentation(summary,audit,audited,submitted).color==auditStatusPresentation("committed").color)
+        return "audits_committed";
+    return stage;
 }
 
 inline QIcon auditStatusIcon(const QColor& color){

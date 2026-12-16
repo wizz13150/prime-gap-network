@@ -158,6 +158,68 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  need(batchedTable->item(0,4)->foreground().color()==pgn::ui::ticketStagePresentation("audits_assigned").color,"table assignment color equals shared atlas stage color");need(batchedTable->item(0,4)->foreground().color()!=pgn::ui::ticketStagePresentation("assigned").color,"audit assignment is distinct from search-ticket assignment");
  {const auto done=pgn::ui::auditReportPresentation(QJsonObject{{"jobs",QJsonArray{QJsonObject{{"state","committed"}},QJsonObject{{"state","assigned"}}}}});need(done.color==pgn::ui::auditStatusPresentation("committed").color&&done.text=="Audits 1/2 committed","a committed audit is blue, 1/2 (Alex, 10 Dec 2026)");const auto both=pgn::ui::auditReportPresentation(QJsonObject{{"jobs",QJsonArray{QJsonObject{{"state","committed"}},QJsonObject{{"state","committed"}}}}});need(both.text=="Audits 2/2 committed","both audits committed show 2/2");const auto late=pgn::ui::auditReportPresentation(QJsonObject{{"jobs",QJsonArray{QJsonObject{{"state","assigned"},{"expired",true}},QJsonObject{{"state","assigned"},{"expired",true}}}}});need(late.color==pgn::ui::ticketStagePresentation("pending_audits").color,"at E the row returns to orange");}
  const auto legend=batched.findChild<QLabel*>("pgn-network-state-legend");need(legend&&legend->text()==pgn::ui::ticketStageLegendText(),"table legend uses the same palette and stage descriptions");
+ {// Every legend entry switches the rows of its status off and on again (Alex, 16 Dec 2026).
+  const auto id=[](int n){return QString::number(n,16).rightJustified(64,'0');};
+  const QString root(64,'c'),miner="0014"+QString(40,'a');
+  QJsonArray tickets,observed,checks;
+  const auto add=[&](int n,bool reported,bool local,const QJsonArray& jobs,bool audited){
+   QJsonObject ticket{{"request",id(n)},{"ticket_number",QString::number(n)},{"start",QString::number(n*1000)},{"end",QString::number(n*1000+1000)},{"miner_script",miner}};
+   if(reported){
+    ticket.insert("report_root",root);
+    QJsonObject report{{"request_id",id(n)},{"report_root",root},{"miner_script",miner}};
+    if(local){ticket.insert("report_staged",true);ticket.insert("source","gateway_pending");report.insert("source","gateway_pending");report.insert("scientific_accepted",false);}
+    else checks.append(QJsonObject{{"request_id",id(n)},{"report_root",root},{"jobs",jobs},{"audited",audited}});
+    observed.append(report);
+   }
+   tickets.append(ticket);
+  };
+  const auto job=[](const char* state){return QJsonObject{{"state",state}};};
+  add(1,false,false,{},false);add(2,true,true,{},false);add(3,true,false,{},false);
+  add(4,true,false,{job("assigned"),job("assigned")},false);add(5,true,false,{job("committed"),job("assigned")},false);
+  add(6,true,false,{job("passed"),job("passed")},true);add(7,true,false,{job("failed")},false);
+  QJsonObject all{{"leases",tickets},{"reports",observed},{"audits",checks},{"genesis",QString(64,'a')},{"bestblockhash",QString(64,'b')},{"height",150},{"active_lease_count",7}};
+  NetworkWorkView switches([&](int,NetworkWorkView::Result done){done(all,{});},[](const QString&,NetworkWorkView::Result done){done({},"Unavailable");});
+  switches.resize(1280,800);switches.show();app.processEvents();
+  auto* rows=switches.findChild<QTableWidget*>("pgn-network-ticket-table");auto* keys=switches.findChild<QLabel*>("pgn-network-state-legend");
+  auto* find=switches.findChild<QLineEdit*>("pgn-work-ticket-search");
+  QPushButton* reload=nullptr;for(auto* button:switches.findChildren<QPushButton*>())if(button->text()=="Refresh work")reload=button;
+  need(rows&&keys&&find&&reload&&rows->rowCount()==7,"legend fixture shows its seven statuses");
+  const auto shown=[&]{QSet<QString> out;for(int row=0;row<rows->rowCount();++row)out.insert(rows->item(row,0)->text());return out;};
+  const QStringList stages{"assigned","report_staged","pending_audits","audits_assigned","audits_committed","audits_passed","audit_failed"};
+  const QStringList names{"Searching","Report submitted","Awaiting audits","Audits assigned","Audits 1/2 committed","Assigned audits passed","Audit failed"};
+  for(int n=0;n<7;++n){
+   bool found=false;for(int row=0;row<7;++row)found|=rows->item(row,0)->text()==QString("Ticket %1").arg(n+1)&&rows->item(row,4)->text()==names[n];
+   need(found,"each fixture row shows its own status");
+   need(keys->text().contains("href='stage:"+stages[n]+"'"),"each status has its legend entry, grey included");
+   emit keys->linkActivated("stage:"+stages[n]);app.processEvents();
+   need(rows->rowCount()==6&&!shown().contains(QString("Ticket %1").arg(n+1)),"one click hides only the rows of that status");
+   need(keys->text()==pgn::ui::ticketStageLegendText({stages[n]})&&keys->text().count("line-through")==1,"the legend entry is greyed");
+   reload->click();app.processEvents();need(rows->rowCount()==6,"a refresh keeps the choice");
+   emit keys->linkActivated("stage:"+stages[n]);app.processEvents();
+   need(rows->rowCount()==7&&keys->text()==pgn::ui::ticketStageLegendText(),"a second click brings the rows back");
+  }
+  for(const auto& stage:stages)emit keys->linkActivated("stage:"+stage);
+  app.processEvents();need(!rows->rowCount(),"every status can be hidden");
+  find->setText("3");app.processEvents();need(shown()==QSet<QString>{"Ticket 3"},"a ticket asked for by its number always shows");
+  find->clear();app.processEvents();need(!rows->rowCount(),"the choice returns after the search");
+  for(const auto& stage:stages)emit keys->linkActivated("stage:"+stage);
+  auto& unknown=all;auto bare=unknown.value("audits").toArray();while(!bare.isEmpty())bare.removeFirst();
+  unknown.insert("audits",bare);reload->click();app.processEvents();
+  for(const auto& stage:stages)emit keys->linkActivated("stage:"+stage);
+  app.processEvents();need(rows->rowCount()==5&&rows->item(0,4)->text()=="Status unavailable","an unknown status is never hidden");
+  for(const auto& stage:stages)emit keys->linkActivated("stage:"+stage);
+  all.insert("audits",checks);reload->click();app.processEvents();
+  // A real click on the first entry, through the label itself.
+  const QPoint first(keys->fontMetrics().horizontalAdvance("● Sea"),keys->height()/2);
+  for(const auto type:{QEvent::MouseMove,QEvent::MouseButtonPress,QEvent::MouseButtonRelease}){
+   QMouseEvent click(type,first,keys->mapToGlobal(first),type==QEvent::MouseMove?Qt::NoButton:Qt::LeftButton,type==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::NoModifier);
+   QApplication::sendEvent(keys,&click);
+  }
+  app.processEvents();need(rows->rowCount()==6&&!shown().contains("Ticket 1"),"a real mouse click on Searching hides it");
+  if(argc>1)switches.grab().save(QDir(QString::fromLocal8Bit(argv[1])).filePath("legende-searching-masque.png"));
+  for(int width:{700,1000,1280}){switches.resize(width,800);app.processEvents();
+   need(keys->heightForWidth(keys->width())<=keys->height(),"the legend is never cut");}
+ }
  NetworkWorkView partial([&](int,NetworkWorkView::Result consume){consume(thin,{});},[&](const QString& id,NetworkWorkView::Result consume){++thinReads;auto value=page;QJsonArray one;for(const auto& row:leases)if(row.toObject().value("request").toString()==id)one.append(row);value.insert("leases",one);for(const auto* key:{"reports","audits"}){QJsonArray found;for(const auto& row:page.value(key).toArray())if(row.toObject().value("request_id").toString()==id)found.append(row);value.insert(key,found);}consume(value,{});});
  partial.resize(1280,800);partial.show();for(int n=0;n<30;++n)app.processEvents();need(thinReads>=2&&thinReads<=9,"partial page uses bounded visible prefetch, not100detailRPC");
  auto* partialTable=partial.findChild<QTableWidget*>("pgn-network-ticket-table");const int prefetched=thinReads;partialTable->setCurrentCell(1,0);partialTable->selectRow(1);app.processEvents();need(thinReads==prefetched,"prefetched visible selection is immediate without another RPC");const auto exact=partial.property("pgn_selected_ticket_evidence").toJsonObject();need(exact.value("reports").toArray().size()==1&&exact.value("audits").toArray().size()==1,"omitted page report/audit is fetched, never labeled absent");need(partial.property("pgn_ticket_detail_cache_size").toInt()<=64,"detail cache remains bounded");

@@ -80,6 +80,7 @@ private:
     QJsonArray observedAuditRows_;
     int ordinaryRefreshMilliseconds_{5000};
     bool auditRefreshPending_{},selectionDismissed_{};
+    QLabel* legend_{};QSet<QString> hiddenStages_; // Stages switched off in the legend, for this session only.
     QStringList prefetch_;bool prefetchBusy_{};quint64 prefetchGeneration_{},selectionGeneration_{};QString seekRequest_;bool revealRequested_{};
     TicketAtlasView* atlas_{};QLabel* coverage_{};
     QSplitter *content_{},*workspace_{};
@@ -401,7 +402,20 @@ private:
     }
     void followTicket(int offset){
         if(offset!=offset_&&returnOffset_<0){returnOffset_=offset_;returnId_=selectedId_;}
-        offset_=offset;search_->clear();filter_->setCurrentIndex(0);presentPages();refresh();
+        offset_=offset;search_->clear();filter_->setCurrentIndex(0);showStages({});presentPages();refresh();
+    }
+    void showStages(const QSet<QString>& hidden){
+        if(hidden==hiddenStages_)return;
+        hiddenStages_=hidden;
+        legend_->setText(ticketStageLegendText(hiddenStages_));
+        render();
+        if(isVisible())prefetchVisible();
+    }
+    void toggleStage(const QString& link){
+        if(!link.startsWith("stage:"))return;
+        auto hidden=hiddenStages_;const auto stage=link.mid(6);
+        if(!hidden.remove(stage))hidden.insert(stage);
+        showStages(hidden);
     }
     bool partialTickets()const{
         return !snapshot_.contains("active_lease_count")&&snapshot_.contains("ticket_count_minimum");
@@ -485,6 +499,9 @@ private:
                 railStages.append(QJsonObject{{"request",lease.value("request")},{"ticket_number",ticketNumber},
                     {"start",lease.value("start")},{"end",lease.value("end")},{"stage",railStage}});
             if((filter==1&&submitted)||(filter==2&&!submitted)||(filter==3&&!audited))continue;
+            const bool staged=!exactSummary&&stagedReport(display,lease);
+            // A ticket asked for by its number always shows.
+            if(number.isEmpty()&&hiddenStages_.contains(ticketLegendKey(summaryStage,auditState,audited,submitted,staged)))continue;
             const auto id=lease.value("request").toString();
             if(number.isEmpty()&&!query.isEmpty()&&!id.contains(query,Qt::CaseInsensitive)&&
                !(QString("Ticket ")+ticketNumber).contains(query,Qt::CaseInsensitive)&&
@@ -492,7 +509,6 @@ private:
                !lease.value("miner_script").toString().contains(query,Qt::CaseInsensitive))continue;
             const int row=renderedRows++;if(row>=table_->rowCount())table_->insertRow(row);const auto label=lease.value("ticket_number").toString();
             QJsonObject reportRow;for(const auto& report:display.value("reports").toArray())if(workRowForLease(report.toObject(),lease)){reportRow=report.toObject();break;}
-            const bool staged=!exactSummary&&stagedReport(display,lease);
             const auto issuedCell=issuedFor(lease,reportRow,true);
             const auto& issued=issuedCell.text;
             const auto deadlineText=ticketExpiryText(lease,QTimeZone::systemTimeZone(),audited);
@@ -506,7 +522,7 @@ private:
                 if(col==1)sortable->setNumber(lease.value("start").toString());
                 if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto tip="Exact request: "+lease.value("ticket_request").toString(id)+"\nOwned lower-prime interval: ["+lease.value("start").toString()+", "+lease.value("end").toString()+")";if(col==5)tip+="\n"+issuedCell.tooltip;if(item->toolTip()!=tip)item->setToolTip(tip);
                 if(col==4)presentAuditStatus(item,staged
-                    ?AuditStatusPresentation{"Report submitted","The engine received this report. Block inclusion has not been confirmed.",QColor("#9aacb4")}
+                    ?stagedReportPresentation()
                     :ticketAuditPresentation(summaryStage,auditState,audited,submitted));
             }
             for(int slot=0;slot<2;++slot){
@@ -840,7 +856,7 @@ public:
         content_=new QSplitter(Qt::Horizontal);content_->setObjectName("pgn-network-evidence-split");content_->setChildrenCollapsible(false);content_->setHandleWidth(6);workspace_->addWidget(content_);box->addWidget(workspace_,1);
         table_=new QTableWidget(0,7);table_->setObjectName("pgn-network-ticket-table");searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->setObjectName("pgn-work-search-progress");table_->setHorizontalHeaderLabels({"Ticket","Owned interval","Audit 1","Audit 2","Stage","Issued","Expires"});table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);table_->verticalHeader()->setMinimumSectionSize(22);table_->verticalHeader()->hide();table_->setWordWrap(false);table_->setItemDelegateForColumn(2,new AuditSlotDelegate(table_));table_->setItemDelegateForColumn(3,new AuditSlotDelegate(table_));table_->installEventFilter(this);table_->viewport()->installEventFilter(this);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);table_->setAlternatingRowColors(true);table_->setShowGrid(false);table_->verticalHeader()->setDefaultSectionSize(22);table_->horizontalHeader()->setFixedHeight(24);table_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
         // Same look as the first tab's tables (Alex, 13 Dec 2026): rounded frame, no grid, alternate rows, a short readable header.
-        table_->setStyleSheet("QTableWidget#pgn-network-ticket-table{font:12px 'Segoe UI';background:#061b22;alternate-background-color:#0a2830;color:#e8fffb;border:1px solid #17434d;border-radius:8px;selection-background-color:#245f68;selection-color:#ffffff;} QTableWidget#pgn-network-ticket-table QHeaderView::section{font:600 12px 'Segoe UI';color:#cfe3e6;background:#0a2830;border:0;border-bottom:1px solid #17434d;padding:2px 6px;} QTableWidget#pgn-network-ticket-table::item{padding:0px 3px;} QTableWidget#pgn-network-ticket-table::item:selected,QTableWidget#pgn-network-ticket-table::item:selected:!active{background-color:#245f68;color:#ffffff;border-top:1px solid #5be3cc;border-bottom:1px solid #5be3cc;}");table_->setEditTriggers(QAbstractItemView::NoEditTriggers);table_->setMinimumSize(300,216);auto* tablePanel=new QWidget;tablePanel->setObjectName("pgn-network-table-panel");auto* tableBox=new QVBoxLayout(tablePanel);tableBox->setContentsMargins(0,0,0,0);tableBox->setSpacing(4);statusSlot_=new QStackedWidget;statusSlot_->setObjectName("pgn-network-status-slot");statusSlot_->setFixedSize(190,30);status_->setObjectName("pgn-network-work-status");status_->setWordWrap(false);statusSlot_->addWidget(summary_);statusSlot_->addWidget(status_);top->addWidget(statusSlot_);tableBox->addLayout(top);auto* legend=new QLabel(ticketStageLegendText());legend->setObjectName("pgn-network-state-legend");legend->setTextFormat(Qt::RichText);legend->setWordWrap(false);legend->setStyleSheet("font:11px 'Segoe UI';color:#a9c6ca;");legend->setMaximumHeight(17);tableBox->addWidget(legend);tableBox->addWidget(table_,1);content_->addWidget(tablePanel);
+        table_->setStyleSheet("QTableWidget#pgn-network-ticket-table{font:12px 'Segoe UI';background:#061b22;alternate-background-color:#0a2830;color:#e8fffb;border:1px solid #17434d;border-radius:8px;selection-background-color:#245f68;selection-color:#ffffff;} QTableWidget#pgn-network-ticket-table QHeaderView::section{font:600 12px 'Segoe UI';color:#cfe3e6;background:#0a2830;border:0;border-bottom:1px solid #17434d;padding:2px 6px;} QTableWidget#pgn-network-ticket-table::item{padding:0px 3px;} QTableWidget#pgn-network-ticket-table::item:selected,QTableWidget#pgn-network-ticket-table::item:selected:!active{background-color:#245f68;color:#ffffff;border-top:1px solid #5be3cc;border-bottom:1px solid #5be3cc;}");table_->setEditTriggers(QAbstractItemView::NoEditTriggers);table_->setMinimumSize(300,216);auto* tablePanel=new QWidget;tablePanel->setObjectName("pgn-network-table-panel");auto* tableBox=new QVBoxLayout(tablePanel);tableBox->setContentsMargins(0,0,0,0);tableBox->setSpacing(4);statusSlot_=new QStackedWidget;statusSlot_->setObjectName("pgn-network-status-slot");statusSlot_->setFixedSize(190,30);status_->setObjectName("pgn-network-work-status");status_->setWordWrap(false);statusSlot_->addWidget(summary_);statusSlot_->addWidget(status_);top->addWidget(statusSlot_);tableBox->addLayout(top);auto* legend=legend_=new QLabel(ticketStageLegendText());legend->setObjectName("pgn-network-state-legend");legend->setTextFormat(Qt::RichText);legend->setWordWrap(true);legend->setTextInteractionFlags(Qt::LinksAccessibleByMouse|Qt::LinksAccessibleByKeyboard);legend->setToolTip("Click a status to hide or show its tickets in the table");connect(legend,&QLabel::linkActivated,this,[this](const QString& link){toggleStage(link);});legend->setStyleSheet("font:11px 'Segoe UI';color:#a9c6ca;");legend->setMaximumHeight(34);tableBox->addWidget(legend);tableBox->addWidget(table_,1);content_->addWidget(tablePanel);
         auditPay_=new QLabel("Audit pay · Weekly cutoff Monday 00:00 UTC. Eligible shares are paid in later blocks.");
         auditPay_->setObjectName("pgn-weekly-audit-pay");
         auditPay_->setToolTip("12.5 tPGN per Gold goes into the shared audit pool. An audit pass alone does not confirm payment.");
