@@ -225,6 +225,22 @@ rev=subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip
 # Stage only in the bench directory. No cache persists between independent runs.
 cache=tempfile.TemporaryDirectory(dir=tmp)
 env['PGN_TEST_CACHE']=cache.name
+gpu112_path=env.pop('PGN_OVERLAP_BASELINE_FLOW', None)
+gpu112=Path(gpu112_path) if gpu112_path else (
+    here/'suivis/gpu112-original/gpu112/src/engine/runtime_host/horizon_mining_flow.py')
+gpu112_hash=None
+if gpu112_path or gpu112.is_file():
+    # Historical negative control only. Keep the existing skip if absent, never
+    # execute a different file supplied as the reference or reuse its verdict.
+    gpu112_hash='2d3ddd7180e3040e127a10e808bd35df37a2e0a532e0301f5e7d9daf8bd9f6ec'
+    if not gpu112.is_file() or gpu112.stat().st_size != 84985:
+        sys.exit('AUP2: source GPU112 absente ou tronquée')
+    raw=gpu112.read_bytes()
+    if hashlib.sha256(raw).hexdigest()!=gpu112_hash:
+        sys.exit('AUP2: témoin GPU112 différent du bordereau')
+    gpu112_copy=Path(cache.name)/'reference_gpu112.py'
+    gpu112_copy.write_bytes(raw)
+    env['PGN_OVERLAP_BASELINE_FLOW']=str(gpu112_copy)
 def signature(file):
     paths=[tests/file] if (tests/file).exists() else []
     if file.endswith('.cpp'):
@@ -233,7 +249,8 @@ def signature(file):
         paths.extend(p for p in sorted(tests.glob('incident_*')) if p.is_file() and p.name not in {'incident_runner.py','incident_verdict.py'})
     if Path(file).stem in patches:
         paths.extend((here.parent/'codex-pgn').glob(patches[Path(file).stem]+'*.patch'))
-    return [rev,sys.version,sys.platform,suite_hash,*map(digest,paths)]
+    control=[gpu112_hash] if file=='test_extra_publication_overlap.py' else []
+    return [rev,sys.version,sys.platform,suite_hash,*control,*map(digest,paths)]
 suite_hash=hashlib.sha256(suite.encode()).hexdigest()
 if '--reprise' in options:
     # Never carry a clean result across a production-code or fixture change.
