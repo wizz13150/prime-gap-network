@@ -648,6 +648,16 @@ class PlannedWorkGateway(LightGateway):
                     gold = [r for r in self._chain_claim_rows(head, set()) if r[0]["request"] == request_id]
                     if gold:
                         claims = gold[:1]
+                # Display only. Never feed unplaced reports to the audit queue.
+                if request_id is None or not (assigned or pending):
+                    submitted = self._submitted_rows(head, shown, request_id, claims)
+                    if submitted and request_id == submitted[0][0]["ticket_request"]:
+                        # A physical ID still selects a competing chain claim.
+                        gold = next((row for row in self._chain_claim_rows(head, set())
+                                     if row[0]["request"] == request_id), None)
+                        if gold:
+                            submitted = [gold]
+                    claims[:0] = submitted
             # Live tickets first, newest first: held without a report, then reported and not yet settled, then
             # the Golds claimed in the chain and waiting for their audits, then Core's audited Golds.
             first, limit = payload["offset"], payload["limit"]
@@ -754,7 +764,7 @@ class PlannedWorkGateway(LightGateway):
             legacy = next((owner for (_, owner), (_, _, chain_clock, _, _) in times.items() if not chain_clock), None)
             duration = self.ticket_assignments.ticket_duration(self, head, legacy) if legacy else 0
         for lease in leases:
-            if lease.get("ticket_in_block") and "deadline_time" in lease:
+            if (lease.get("ticket_in_block") or lease.get("report_staged")) and "deadline_time" in lease:
                 continue  # Never replace the hour signed in a Gold claim or a verified opening.
             timing = times.get((lease["request"], lease.get("miner_script")))
             if timing is None:
@@ -933,6 +943,90 @@ class PlannedWorkGateway(LightGateway):
                                     "scientific_accepted": False, "source": "gateway_pending"})
             view["audits"].append({"request_id": request_id, "audited": False, "jobs": []})
 
+    def _member_key(self, request, owner):
+        subject = _tagged_hash("PGN/GOLD/TICKET-AUDIT/1", _id(request) + _script(owner))
+        return _tagged_hash("PGN/GOLD/CERTIFIED-BATCH-REPORT/1", _id(self.genesis) + _id(subject))
+
+    def _submitted_rows(self, head, exclude, exact, claims):
+        """Show receipt of the signed report during its hour, separately from any inclusion or audit."""
+        import json
+        from gold_audit_proof import GoldReport
+        from self_reservations import SelfReservation
+        service = getattr(self, "self_reservations", None)
+        reports = getattr(self.gold_settlement, "recent_reports", None)
+        if service is None or reports is None or not rules_for(self.genesis).report_audits_from:
+            return []
+        now = int(time())
+        placed = {(l["request"], l["miner_script"]): l for l, _, _ in claims}
+        undated = [request for (request, _), lease in placed.items()
+                   if lease.get("ticket_in_block") and "deadline_time" not in lease]
+        sql = """SELECT r.request_id,r.actor_script,r.range_hex,r.round,r.count_root,
+                         r.scientific_root,a.proof,t.received,t.report_root
+                 FROM compact_gold_report_display_times t
+                 JOIN compact_gold_reports r USING(genesis,request_id)
+                 JOIN compact_gold_assignments a USING(genesis,request_id)
+                 WHERE t.genesis=? AND t.actor=r.actor_script AND """
+        args = (self.genesis, now - TICKET_HOUR_SECONDS)
+        query = sql + "t.received>?"
+        if undated:
+            # Even after E, a confirmed member keeps its own signed dates.
+            query += " UNION ALL " + sql + "t.received<=? AND t.request_id IN (SELECT value FROM json_each(?))"
+            args += (*args, json.dumps(undated))
+        try:
+            with closing(sqlite3.connect(reports.database, timeout=.2)) as db:
+                records = db.execute(query + " ORDER BY 8 DESC,1,2", args).fetchall()
+        except sqlite3.Error:
+            return []
+        rows = []
+        shown = {(request, owner) for request, owner, _ in exclude}
+        for request, owner, number, rnd, count, science, proof, received, root in records:
+            try:
+                physical = int(number, 16)
+                if (request, owner) in shown:
+                    continue
+                report = GoldReport(self.genesis, request, physical, rnd, owner, count, science)
+                if report.identity[::-1].hex() != root:
+                    continue
+                key = self._member_key(request, owner)
+                if exact not in (None, request, key):
+                    continue
+                piece = SelfReservation.from_lease(self.genesis, request, physical, owner, proof)
+                if not piece.issued <= received < piece.deadline or received > now:
+                    continue
+            except (TypeError, ValueError, IndexError, OverflowError):
+                continue
+            dates = dict(deadline_time=piece.deadline, issued_time=piece.issued, issued_time_source="issuer_wall",
+                         deadline_clock="issuer_time", compute_deadline_source="issuer_hour")
+            located = placed.get((request, owner))
+            if located is not None:
+                if (located.get("ticket_in_block") and "deadline_time" not in located
+                        and located.get("report_root") == root and located.get("ticket_number") == str(physical + 1)):
+                    located.update(dates)
+                continue
+            if now >= piece.deadline or (exact is not None and claims):
+                continue
+            display = exact or key
+            lease = dict(request=display, ticket_request=request, miner_script=owner, report_root=root,
+                         ticket_number=str(physical + 1), state="report_submitted", source="gateway_pending",
+                         report_staged=True, reported_time=received, **dates)
+            evidence = dict(request_id=display, report_root=root, miner_script=owner,
+                            scientific_accepted=False, source="gateway_pending")
+            rows.append((physical, lease, evidence))
+            shown.add((request, owner))
+        if not rows:
+            return []
+        try:
+            observed = service.window(display_only=True)
+            if observed is None or observed[0] != head["head_hash"]:
+                return []
+            available = set(observed[2])
+            missing = {n for n, _, _ in rows} - available
+            if missing:
+                available.update(service.open_ranges(observed, *missing))
+        except (sqlite3.Error, CoreObservationError, CoreRpcError):
+            return []
+        return [(lease, evidence, None) for n, lease, evidence in rows if n in available]
+
     def _own_placed_rows(self, head, exclude, request_id):
         """Reports verified locally or from a peer on this exact head, before settlement.
 
@@ -951,8 +1045,7 @@ class PlannedWorkGateway(LightGateway):
             number, owner, root, block, height, draw = member
             # Same native key as EarlyReportAuditKey(chain, TicketAuditSubject(request, owner)).
             # This is distinct from the off-chain dialogue's subject.
-            subject = _tagged_hash("PGN/GOLD/TICKET-AUDIT/1", _id(request) + _script(owner))
-            key = _tagged_hash("PGN/GOLD/CERTIFIED-BATCH-REPORT/1", _id(self.genesis) + _id(subject))
+            key = self._member_key(request, owner)
             if (request, owner, root) in exclude or request_id not in (None, request, key):
                 continue
             start, end = draw.get("start"), draw.get("end")
@@ -1050,8 +1143,12 @@ class PlannedWorkGateway(LightGateway):
         present = {identity(lease) for lease in state["leases"]}
         rows = [row for row in rows if identity(row[0]) not in present]
         leases = [lease for lease, _, _ in rows]
+        for lease in leases:
+            if lease.get("report_staged"):
+                start, end = self._public_range(state, int(lease["ticket_number"]) - 1)
+                lease.update(start=str(start), end=str(end))
         reports = [report for _, report, _ in rows]
-        audits = [audit for _, _, audit in rows]
+        audits = [audit for _, _, audit in rows if audit is not None]
         if _uint(state.get("active_lease_count"), 1 << 31):
             state["active_lease_count"] += count  # on every page, even one without a claimed Gold
         state["leases"] = leases + state["leases"]
@@ -1200,6 +1297,17 @@ class PlannedWorkGateway(LightGateway):
                 lease.update(issued_time=issued, issued_time_source="issuer_wall", deadline_clock="issuer_time",
                              deadline_time=issued + TICKET_HOUR_SECONDS, compute_deadline_source="issuer_hour")
 
+    @staticmethod
+    def _public_range(state, physical):
+        try:
+            origin, width, limit = (int(state[key]) for key in ("range_origin", "ticket_width", "range_limit"))
+        except (KeyError, ValueError, TypeError) as error:
+            raise CoreObservationError("Native range policy unavailable") from error
+        start = origin + physical * width
+        end = min(limit, start + width)
+        _wire(0 <= origin <= start < end, "native range policy")
+        return start, end
+
     def _prepend_assigned_work(self, view, rows, assigned_count):
         """Put the tickets issued here and still held without a report at the top of the page."""
         state = view["state"]
@@ -1208,15 +1316,9 @@ class PlannedWorkGateway(LightGateway):
         state["active_lease_count"] = total + assigned_count
         if not rows:
             return
-        try:
-            origin, width, limit = (int(state[key]) for key in ("range_origin", "ticket_width", "range_limit"))
-        except (KeyError, ValueError, TypeError) as error:
-            raise CoreObservationError("Native range policy unavailable") from error
-        _wire(0 <= origin < limit and width > 0, "native range policy")
         leases = []
         for request, owner, physical, _ in rows:
-            start = origin + physical * width
-            end = min(limit, start + width)
+            start, end = self._public_range(state, physical)
             _wire(_hash(request) and start < end, "issued Gold ticket range")
             leases.append(dict(request=request, ticket_number=str(physical + 1), start=str(start), end=str(end),
                                miner_script=owner, state="assigned", source="gateway_pending"))

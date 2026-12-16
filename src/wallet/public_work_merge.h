@@ -127,11 +127,31 @@ public:
         QSet<QString> settled;
         for (const auto& source : sources)
             for (const auto& row : source.confirmed) settled.insert(row.lease.value("request").toString());
+        // Older peers can still show the same signed reservation under the physical ID.
+        QMultiHash<QString,QJsonObject> submitted;
+        for (const auto& source : sources)
+            for (const auto& row : source.pending) {
+                const auto& lease = row.lease;
+                const auto ticket = lease.value("ticket_request").toString();
+                if (ticket.isEmpty() || !lease.value("report_staged").toBool() ||
+                    lease.value("request") != row.report.value("request_id") ||
+                    lease.value("miner_script") != row.report.value("miner_script") ||
+                    lease.value("report_root") != row.report.value("report_root") ||
+                    lease.value("report_root").toString().isEmpty()) continue;
+                submitted.insert(ticket, lease);
+            }
         QHash<QString, qsizetype> known;
         for (const auto& source : sources) {
             for (const auto& row : source.pending) {
                 const auto id = row.lease.value("request").toString();
                 if (settled.contains(id)) continue;
+                if (row.lease.value("state") == "assigned" && !row.lease.contains("report_root") &&
+                    submitted.contains(id)) {
+                    const auto choices = submitted.values(id);
+                    if (std::any_of(choices.cbegin(), choices.cend(), [&](const auto& candidate) {
+                        return sameReservation(row.lease, candidate);
+                    })) continue;
+                }
                 const auto previous = known.constFind(id);
                 if (previous == known.constEnd()) {
                     known.insert(id, m_pending.size());
@@ -149,6 +169,9 @@ public:
             }
         }
         std::stable_sort(m_pending.begin(), m_pending.end(), [](const auto& a, const auto& b) {
+            const bool searching = a.lease.value("state") == "assigned";
+            if (searching != (b.lease.value("state") == "assigned")) return searching;
+            if (searching) return a.lease.value("issued_time").toInteger() > b.lease.value("issued_time").toInteger();
             return a.lease.value("reported_time").toInteger() > b.lease.value("reported_time").toInteger();
         });
     }
@@ -203,9 +226,25 @@ public:
     }
 
 private:
+    static bool sameReservation(const QJsonObject& a, const QJsonObject& b)
+    {
+        const auto start = a.value("issued_time").toInteger(), end = a.value("deadline_time").toInteger();
+        if (start <= 0 || end <= start || end - start != 3600 ||
+            b.value("issued_time").toInteger() != start || b.value("deadline_time").toInteger() != end)
+            return false;
+        for (const char* name : {"miner_script","start","end"}) {
+            const QLatin1String key(name);
+            if (a.value(key).toString().isEmpty() || a.value(key) != b.value(key)) return false;
+        }
+        return true;
+    }
+
     static int progress(const PublicWorkSource::Row& row)
     {
         if (row.audit.value("audited").toBool()) return 1000;
+        // A confirmed placement with no jobs yet outranks a submission at another node.
+        if (row.lease.value("report_staged").toBool() && !row.lease.value("ticket_in_block").toBool())
+            return -1;
         int result = 0;
         for (const auto& value : row.audit.value("jobs").toArray()) {
             const auto state = value.toObject().value("state");

@@ -81,6 +81,76 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  NetworkWorkView missing([&](int,NetworkWorkView::Result done){done(thin,{});},[](const QString&,NetworkWorkView::Result done){done({},"Unavailable");});
  missing.resize(1280,800);missing.show();app.processEvents();
  auto* missingTable=missing.findChild<QTableWidget*>("pgn-network-ticket-table");need(missingTable->item(0,4)->text()=="Status unavailable","omitted audit arrays must never become a false awaiting verdict");
+ {// RT: a local report can precede both its block and the first audit.
+  auto lease=timed;
+  const auto id=lease.value("request").toString(), owner="0014"+QString(40,'a');
+  lease.insert("source","gateway_pending");lease.insert("miner_script",owner);
+  const auto physical=QString(64,'f');
+  lease.insert("ticket_request",physical);lease.insert("state","report_submitted");
+  lease.insert("report_staged",true);lease.insert("reported_time",issuedAt+75);
+  lease.insert("compute_deadline_source","issuer_hour");
+  QJsonObject observation{{"request_id",id},{"ticket_request",physical},{"report_root",lease.value("report_root")},{"miner_script",owner},
+                          {"source","gateway_pending"},{"scientific_accepted",false}};
+  QJsonObject local=page;local.insert("active_lease_count",1);
+  local.insert("leases",QJsonArray{lease});local.insert("reports",QJsonArray{observation});local.insert("audits",QJsonArray{});
+  int reads=0;
+  NetworkWorkView staged([&](int,NetworkWorkView::Result done){done(local,{});},
+                         [&](const QString&,NetworkWorkView::Result done){++reads;done({},"Unavailable");});
+  staged.resize(1280,800);staged.show();app.processEvents();
+  auto* rows=staged.findChild<QTableWidget*>("pgn-network-ticket-table");
+  auto* fields=staged.findChild<QTreeWidget*>("pgn-network-ticket-evidence");
+  auto* filter=staged.findChild<QComboBox*>("pgn-network-ticket-filter");
+  QPushButton *reload=nullptr,*open=nullptr;
+  for(auto* button:staged.findChildren<QPushButton*>()){
+   if(button->text()=="Refresh work")reload=button;
+   if(button->text()=="Open block")open=button;
+  }
+  need(rows&&fields&&reload&&open&&filter&&rows->rowCount()==1,"staged ticket controls");
+  const auto stage=[&](){return rows->item(0,4)->text();};
+  need(stage()=="Report submitted","a matching staged observation precedes any audit");
+  for(int col:{2,3})need(rows->item(0,col)->data(Qt::UserRole+2)=="unavailable","staged reports have no audit slots");
+  need(rows->item(0,5)->text()==pgn::ui::computeLeaseIssuedText(lease)&&
+       rows->item(0,6)->text()==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm"),"submission preserves the signed ticket hour");
+  rows->setCurrentCell(0,0);rows->selectRow(0);app.processEvents();
+  const auto field=[&](const QString& name){
+   for(int i=0;i<fields->topLevelItemCount();++i)
+    if(auto* item=fields->topLevelItem(i);item->text(0)==name)return item->text(1);
+   return QString{};
+  };
+  need(!reads&&!open->isEnabled()&&field("Report status")=="Report submitted","atomic page suffices without a block");
+  need(field("Report received (local)")==QDateTime::fromSecsSinceEpoch(issuedAt+75).toString("yyyy-MM-dd HH:mm:ss"),
+       "display the recorded receipt time separately");
+  // The evidence panel inserts soft line breaks in long proofs.
+  need(field("Immutable report root").remove(QChar(0x200B))==lease.value("report_root").toString(),"staged report root");
+  need(field("Report confirmation").isEmpty()&&
+       field("Report commitment").isEmpty()&&field("Audit verdict").isEmpty(),"no invented height, confirmation or verdict");
+  filter->setCurrentIndex(2);app.processEvents();need(rows->rowCount()==1,"submitted filter includes staged report");
+  filter->setCurrentIndex(3);app.processEvents();need(!rows->rowCount(),"passed filter excludes staged report");
+  filter->setCurrentIndex(0);app.processEvents();
+  const auto show=[&](QJsonObject ticket,QJsonArray observations,QJsonArray jobs=QJsonArray{}){
+   local.insert("leases",QJsonArray{ticket});local.insert("reports",observations);local.insert("audits",jobs);
+   reload->click();app.processEvents();
+  };
+  auto exact=lease, echoed=observation;exact.insert("request",physical);echoed.insert("request_id",physical);
+  show(exact,{echoed});need(stage()=="Report submitted","exact lookup can echo the physical request");
+  auto minimal=observation;minimal.remove("ticket_request");show(lease,{minimal});
+  need(stage()=="Report submitted","an observation may use only the display key");
+  auto other=observation;other.insert("ticket_request",QString(64,'e'));show(lease,{other});
+  need(stage()=="Status unavailable","wrong physical ticket cannot qualify");
+  auto old=lease;old.remove("report_staged");show(old,{observation});
+  need(stage()=="Status unavailable","a legacy response alone cannot establish local submission");
+  show(lease,{});need(stage()=="Status unavailable","a flag without an observation does not suffice");
+  for(const auto* key:{"report_root","miner_script","request_id","source","scientific_accepted"}){
+   auto partial=observation;partial.remove(key);show(lease,{partial});
+   need(stage()=="Status unavailable","incomplete staged observation must not qualify");
+  }
+  auto different=observation;different.insert("miner_script","0014"+QString(40,'b'));show(lease,{different});
+  need(stage()=="Status unavailable","another owner's report cannot qualify");
+  auto included=observation;included.insert("commitment_block",QString(64,'a'));included.insert("commitment_height",146);
+  show(lease,{included});need(stage()=="Status unavailable","a commitment overrides a stale local flag");
+  show(lease,{included},{QJsonObject{{"request_id",id},{"jobs",QJsonArray{}},{"audited",false}}});
+  need(stage()=="Awaiting audits","real audit record supersedes staged display");
+ }
  auto batch=thin;batch.insert("audits",audits);
  NetworkWorkView batched([&](int,NetworkWorkView::Result done){done(batch,{});},[](const QString&,NetworkWorkView::Result done){done({},"Detail omitted");});
  batched.resize(1280,800);batched.show();app.processEvents();

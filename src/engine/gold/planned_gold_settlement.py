@@ -146,6 +146,8 @@ class RecentGoldReports:
                 genesis TEXT NOT NULL, request_id TEXT NOT NULL, actor TEXT NOT NULL, report_root TEXT NOT NULL,
                 received INTEGER NOT NULL, audit_deadline INTEGER,
                 PRIMARY KEY(genesis,request_id,actor,report_root)) WITHOUT ROWID""")
+            db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_report_received
+                          ON compact_gold_report_display_times(genesis,received)""")
             self._prune(db, int(clock()))
 
     def _prune(self, db, now):

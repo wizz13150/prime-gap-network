@@ -87,6 +87,7 @@ test_pillar_registry_probe test_pillar_verdict test_regular_audit_priority
 test_h22_archived_places test_h22_report_dialogue test_h22_late_neighbour test_ticket_h22_relay
 test_h22_restart test_h22_gap
 test_lab_audit_unavailable test_lab_audit_reopen
+test_submitted_ticket_view
 test_gr_ordinary_receipt test_gr_page
 test_m20_autonomous test_m20_deposit test_m20_legacy test_m20_production
 test_m21_catalogue test_m21_quotes test_m21_window test_m21_worker
@@ -112,6 +113,7 @@ if os.name=='nt':
 env.update(QT_QPA_PLATFORM='offscreen',PGN_TEST_CACHE=str(tmp))
 env.pop('PGN_HORIZON_LIGHT_PROFILE',None)
 env.pop('PGN_HORIZON_WORK_ORIGIN',None)
+env.pop('PGN_AUDIT_UI_CAPTURE',None)
 options=set(sys.argv[2:])
 if options - {'--complet','--incidents','--reprise'}:
     sys.exit('lancer.sh [source] [--incidents] [--reprise] [--references]')
@@ -328,6 +330,7 @@ for path in tests.glob('test_incident_*.py'):
         sys.exit('Date non conforme au registre '+path.name)
     by_id[m[2]]=path.name
 files.update(by_id.values())
+files.add("public_work_merge_unissued_test.cpp")
 print(datetime.now().astimezone().isoformat(),rev,sys.argv,len(files),len(targets))
 # Start shared Qt probes early. Each module gets its own interpreter.
 def heavy(f):

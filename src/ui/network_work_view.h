@@ -185,6 +185,38 @@ private:
         if(rowLayoutPending_)return;
         rowLayoutPending_=true;QTimer::singleShot(0,this,[this]{compactRows();});
     }
+    // A local submission is display evidence only. Older pages can omit audit
+    // details, and an included report can also have source gateway_pending.
+    static bool stagedReport(const QJsonObject& view,const QJsonObject& lease){
+        if(lease.value("report_staged")!=true||lease.value("source")!="gateway_pending"||
+           lease.value("miner_script").toString().isEmpty()||lease.value("audited").toBool()||
+           lease.value("ticket_in_block").toBool()||lease.value("ticket_closed").toBool()||
+           lease.contains("settlement_height")||lease.contains("commitment_height")||
+           lease.contains("commitment_block")||!view.value("audits").isArray())return false;
+        static const QRegularExpression digest("^[0-9a-f]{64}$");
+        const auto root=lease.value("report_root").toString();
+        if(root==QString(64,'0')||!digest.match(root).hasMatch())return false;
+        const auto request=lease.value("request");
+        // The list uses the owner's display key. An exact lookup can echo
+        // the physical request instead, so the two IDs may also be equal.
+        const auto physical=lease.value("ticket_request").toString(request.toString());
+        if(!digest.match(request.toString()).hasMatch()||request==QString(64,'0')||
+           !digest.match(physical).hasMatch()||physical==QString(64,'0'))return false;
+        for(const auto& audit:view.value("audits").toArray())
+            if(workRowForRequest(audit.toObject(),request))return false;
+        bool found=false;
+        for(const auto& entry:view.value("reports").toArray()){
+            const auto report=entry.toObject();
+            if(!workRowForRequest(report,request))continue;
+            if(found||report.value("request_id")!=request||report.value("report_root")!=root||
+               (report.contains("ticket_request")&&report.value("ticket_request")!=physical)||
+               report.value("miner_script")!=lease.value("miner_script")||report.value("source")!="gateway_pending"||
+               report.value("scientific_accepted")!=false||report.contains("commitment_height")||
+               report.contains("commitment_block")||report.contains("height")||report.contains("block"))return false;
+            found=true;
+        }
+        return found;
+    }
     // A row with positive evidence of a different report is not a cache miss.
     // The detail reader accepts only an id. It cannot disambiguate these rows.
     bool pageConflict(const QString& id)const{
@@ -204,7 +236,7 @@ private:
             auto value=snapshot_;value.insert("leases",QJsonArray{item});bool report=false,audit=false;
             for(const auto* key:{"reports","audits"}){QJsonArray rows;for(const auto& row:snapshot_.value(key).toArray())if(workRowForLease(row.toObject(),item.toObject()))rows.append(row);if(QString::fromLatin1(key)=="reports")report=!rows.isEmpty();else audit=!rows.isEmpty();value.insert(key,rows);}
             // Empty page arrays can mean omitted details, not absent reports.
-            if(item.toObject().contains("report_root")&&(!report||!audit))return {};
+            if(item.toObject().contains("report_root")&&(!report||(!audit&&!stagedReport(value,item.toObject()))))return {};
             return value;
         }return {};
     }
@@ -460,6 +492,7 @@ private:
                !lease.value("miner_script").toString().contains(query,Qt::CaseInsensitive))continue;
             const int row=renderedRows++;if(row>=table_->rowCount())table_->insertRow(row);const auto label=lease.value("ticket_number").toString();
             QJsonObject reportRow;for(const auto& report:display.value("reports").toArray())if(workRowForLease(report.toObject(),lease)){reportRow=report.toObject();break;}
+            const bool staged=!exactSummary&&stagedReport(display,lease);
             const auto issuedCell=issuedFor(lease,reportRow,true);
             const auto& issued=issuedCell.text;
             const auto deadlineText=ticketExpiryText(lease,QTimeZone::systemTimeZone(),audited);
@@ -472,9 +505,15 @@ private:
                 if(col==0)sortable->setNumber(ticketNumber);
                 if(col==1)sortable->setNumber(lease.value("start").toString());
                 if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto tip="Exact request: "+lease.value("ticket_request").toString(id)+"\nOwned lower-prime interval: ["+lease.value("start").toString()+", "+lease.value("end").toString()+")";if(col==5)tip+="\n"+issuedCell.tooltip;if(item->toolTip()!=tip)item->setToolTip(tip);
-                if(col==4)presentAuditStatus(item,ticketAuditPresentation(summaryStage,auditState,audited,submitted));
+                if(col==4)presentAuditStatus(item,staged
+                    ?AuditStatusPresentation{"Report submitted","The engine received this report. Block inclusion has not been confirmed.",QColor("#9aacb4")}
+                    :ticketAuditPresentation(summaryStage,auditState,audited,submitted));
             }
-            presentAuditSlot(table_->item(row,2),auditState,0,submitted);presentAuditSlot(table_->item(row,3),auditState,1,submitted);
+            for(int slot=0;slot<2;++slot){
+                auto* item=table_->item(row,2+slot);
+                presentAuditSlot(item,auditState,slot,submitted);
+                if(staged)item->setToolTip(QString("Audit %1: no audit recorded for this report.").arg(slot+1));
+            }
         }
         table_->setRowCount(renderedRows);
         if(atlas_)atlas_->setTableStages(railStages,display.value("genesis").toString());
@@ -577,7 +616,7 @@ private:
         revealSelectedRow();
         const QPointer<NetworkWorkView> guard(this);
         if(changed){const QSignalBlocker guard(table_);table_->clearSelection();for(int row=0;row<table_->rowCount();++row)if(table_->item(row,0)->data(Qt::UserRole).toString()==id){table_->selectRow(row);break;}}
-        if(changed){openBlock_->setEnabled(false);copy_->setEnabled(false);presentStatus("Reading report and audit details…");if(!detailCache_.contains(id)){details_->setUpdatesEnabled(false);details_->clear();details_->setProperty("pgn_evidence_id",QString{});for(const auto& item:snapshot_.value("leases").toArray()){const auto lease=item.toObject();if(lease.value("request").toString()!=id)continue;new QTreeWidgetItem(details_,{"Ticket",lease.value("ticket_number").toString()});new QTreeWidgetItem(details_,{"Owned interval","["+lease.value("start").toString()+", "+lease.value("end").toString()+")"});new QTreeWidgetItem(details_,{"Stage",lease.value("state").toString()});if(lease.contains("report_root"))new QTreeWidgetItem(details_,{"Committed report",lease.value("report_root").toString()});break;}details_->setUpdatesEnabled(true);}}
+        if(changed){openBlock_->setEnabled(false);copy_->setEnabled(false);presentStatus("Reading report and audit details…");if(!detailCache_.contains(id)){details_->setUpdatesEnabled(false);details_->clear();details_->setProperty("pgn_evidence_id",QString{});for(const auto& item:snapshot_.value("leases").toArray()){const auto lease=item.toObject();if(lease.value("request").toString()!=id)continue;new QTreeWidgetItem(details_,{"Ticket",lease.value("ticket_number").toString()});new QTreeWidgetItem(details_,{"Owned interval","["+lease.value("start").toString()+", "+lease.value("end").toString()+")"});new QTreeWidgetItem(details_,{"Stage",lease.value("state").toString()});if(lease.contains("report_root"))new QTreeWidgetItem(details_,{"Report root",lease.value("report_root").toString()});break;}details_->setUpdatesEnabled(true);}}
         auto consume=[guard,id,generation](QJsonObject value,QString error){
             if(!guard||!guard->currentSelection(id,generation))return;
             if(!error.isEmpty()){guard->presentStatus(error,true);return;}
@@ -595,6 +634,7 @@ private:
                     guard->seekTicketPage(id,generation,item,0,(total-1)/PageRows);
                 }
             }if(same){guard->presentStatus(QString("Evidence verified at ledger record %1 · %2").arg(value.value("height").toInteger()).arg(value.value("bestblockhash").toString().left(12)));return;}const int scroll=guard->details_->verticalScrollBar()->value();guard->details_->setUpdatesEnabled(false);guard->details_->clear();guard->setProperty("pgn_ticket_detail_rebuilds",guard->property("pgn_ticket_detail_rebuilds").toInt()+1);guard->details_->setProperty("pgn_evidence_id",id);const auto leases=value.value("leases").toArray();const auto lease=leases.isEmpty()?QJsonObject{}:leases.first().toObject();
+            const bool staged=stagedReport(value,lease);
             const auto field=[guard](const QString& name,const QString& text){return new QTreeWidgetItem(guard->details_,QStringList{name,text});};
             const auto first=lease.value("start").toString(),last=lease.value("end").toString();
                 const auto coordinates=positionRangeFormats(first,last);
@@ -619,7 +659,8 @@ private:
                     if(const auto deadline=lease.contains("report_root")?ticketHour(lease):0;lease.contains("report_root")){
                         bool audited=lease.value("audited").toBool();
                         for(const auto& check:value.value("audits").toArray())if(workRowForLease(check.toObject(),lease)&&check.toObject().value("audited").toBool())audited=true;
-                        field("Report status",lease.contains("settlement_height")?QStringLiteral("Settled")
+                        field("Report status",staged?QStringLiteral("Report submitted")
+                            :lease.contains("settlement_height")?QStringLiteral("Settled")
                             :audited?QStringLiteral("Waiting for block · both audits passed, the next Gold block settles it")
                             :lease.value("ticket_closed").toBool()?QStringLiteral("Closed · its miner never filed the final receipt; its block stays in the chain")
                             :lease.value("ticket_in_block").toBool()?QStringLiteral("In a block · its other Golds settle when their audits pass")
@@ -641,12 +682,12 @@ private:
                         field("Audit confirmation",QString::number(report.value("height").toInteger()));
                         field("Audit confirming block",guard->block_);
                     }else field("Audit confirmation","Awaiting settlement");
-                } else {
+                } else if(report.value("height").toInteger(-1)>=0&&!guard->block_.isEmpty()){
                     field("Report confirmation",QString::number(report.value("height").toInteger()));
                     field("Confirming block",guard->block_);
                 }
             }
-            const auto audits=value.value("audits").toArray();if(audits.isEmpty())field("Audits","Waiting for a committed report");else{const auto audit=audits.first().toObject();presentAuditStatus(field("Audit verdict",{}),auditReportPresentation(audit));const auto jobs=audit.value("jobs").toArray();if(jobs.isEmpty())field("Audit allocation","No auditor assigned");for(const auto& item:jobs){const auto job=item.toObject();auto* parent=field(QString("Audit %1 · attempt %2").arg(job.value("slot").toInt()+1).arg(job.value("attempt").toInt()+1),job.value("state").toString());presentAuditStatus(parent,auditStatusPresentation(job.value("state").toString()));new QTreeWidgetItem(parent,{"Auditor",job.value("actor").toString()});const auto leaseLine=auditAssignmentLeaseLine(job);new QTreeWidgetItem(parent,{leaseLine.first,leaseLine.second});for(const auto& r:job.value("ranges").toArray()){const auto range=r.toObject();positionRangeItem(parent,QString("Partition %1").arg(range.value("index").toInt()),range.value("start").toString(),range.value("end").toString(),true);}parent->setExpanded(true);}}
+            const auto audits=value.value("audits").toArray();if(audits.isEmpty())field("Audits",staged?"No audit recorded":"Waiting for a committed report");else{const auto audit=audits.first().toObject();presentAuditStatus(field("Audit verdict",{}),auditReportPresentation(audit));const auto jobs=audit.value("jobs").toArray();if(jobs.isEmpty())field("Audit allocation","No auditor assigned");for(const auto& item:jobs){const auto job=item.toObject();auto* parent=field(QString("Audit %1 · attempt %2").arg(job.value("slot").toInt()+1).arg(job.value("attempt").toInt()+1),job.value("state").toString());presentAuditStatus(parent,auditStatusPresentation(job.value("state").toString()));new QTreeWidgetItem(parent,{"Auditor",job.value("actor").toString()});const auto leaseLine=auditAssignmentLeaseLine(job);new QTreeWidgetItem(parent,{leaseLine.first,leaseLine.second});for(const auto& r:job.value("ranges").toArray()){const auto range=r.toObject();positionRangeItem(parent,QString("Partition %1").arg(range.value("index").toInt()),range.value("start").toString(),range.value("end").toString(),true);}parent->setExpanded(true);}}
             {QString number,status;for(int i=0;i<guard->details_->topLevelItemCount();++i){auto* row=guard->details_->topLevelItem(i);if(row->text(0)=="Ticket")number=row->text(1);else if(row->text(0)=="Report status")status=row->text(1);}
              // The panel's title says what it is about (Alex, mockup v3.2): "Ticket 667 · Settled".
              guard->details_->setHeaderLabels({number.isEmpty()?QStringLiteral("Evidence"):"Ticket "+number,status.isEmpty()?QStringLiteral("Value"):status});}

@@ -56,5 +56,70 @@ int main(int argc, char** argv)
     require(!first.contains("active_lease_count") && first.value("ticket_count_minimum") == 15000);
     require(first["leases"].toArray().size() == 100);
     require(first["leases"].toArray().first().toObject()["reported_time"] == 100);
+    // Reception and inclusion can race on two Full Nodes. Both rows can have zero jobs.
+    const auto member = [](bool included) {
+        const QString request(64, 'b'), owner(44, 'c'), root(64, 'd');
+        QJsonObject lease{{"request",request}, {"source","gateway_pending"}, {"miner_script", owner},
+                          {"report_root",root}, {"issued_time",100}, {"deadline_time",3700},
+                          {"deadline_clock","issuer_time"}, {"issued_time_source","issuer_wall"},
+                          {"compute_deadline_source","issuer_hour"}};
+        if (included) lease.insert("ticket_in_block", true);
+        else lease.insert("report_staged", true);
+        QJsonObject report{{"request_id",request}, {"miner_script",owner}, {"report_root",root},
+                           {"scientific_accepted",false}, {"source","gateway_pending"}};
+        QJsonObject response{{"state",QJsonObject{{"leases",QJsonArray{lease}},{"active_lease_count",1}}},
+                             {"reports",QJsonArray{report}},{"audits",QJsonArray{}}};
+        if (included) response["audits"]=QJsonArray{QJsonObject{{"request_id",request},{"jobs",QJsonArray{}}}};
+        pgn::wallet::PublicWorkSource result;
+        result.append(response);
+        return result;
+    };
+    for (bool included : {false,true}) {
+        pgn::wallet::PublicWorkMerge combined({member(included), member(!included)});
+        const auto result = combined.page(0,100,{});
+        const auto rows = result["state"].toObject()["leases"].toArray();
+        require(rows.size()==1 && rows.first().toObject()["ticket_in_block"].toBool());
+        require(result["audits"].toArray().size()==1);
+    }
+    // A held row uses the physical ID. A submitted member uses the owner's key.
+    const auto signedRow = [](QString physical, bool received, int hour, QString actor) {
+        const QString request = received ? QString(64, 'b') : physical;
+        const QString root(64,'d');
+        QJsonObject lease{{"request",request}, {"source","gateway_pending"}, {"miner_script",actor},
+                          {"start","100"},{"end","110"},{"issued_time",hour},{"deadline_time",hour+3600},
+                          {"deadline_clock","issuer_time"}, {"issued_time_source","issuer_wall"},
+                          {"compute_deadline_source","issuer_hour"},
+                          {"state",received ? "report_submitted":"assigned"}};
+        QJsonArray reports;
+        if (received) {
+            lease["ticket_request"]=physical;
+            lease["report_root"]=root;
+            lease["report_staged"]=true;
+            lease["reported_time"]=hour+17;
+            reports.append(QJsonObject{{"request_id",request},{"report_root",root},{"miner_script",actor},
+                                        {"scientific_accepted",false},{"source","gateway_pending"}});
+        }
+        pgn::wallet::PublicWorkSource result;
+        result.append(QJsonObject{{"state",QJsonObject{{"leases",QJsonArray{lease}},{"active_lease_count",1}}},
+                                     {"reports",reports},{"audits",QJsonArray{}}});
+        return result;
+    };
+    const QString physical(64,'a'), owner(44,'f');
+    const auto placed = signedRow(physical,true,100,owner);
+    const auto held = signedRow(physical,false,100,owner);
+    const auto next = signedRow(QString(64,'e'),false,120,owner);
+    const auto combinedRows = [](const QList<pgn::wallet::PublicWorkSource>& sources) {
+        const auto page=pgn::wallet::PublicWorkMerge(sources).page(0,100,{});
+        return page["state"].toObject()["leases"].toArray();
+    };
+    for (bool reverse : {true,false}) {
+        const auto merged=combinedRows(reverse ? QList{placed,held,next} : QList{next,held,placed});
+        require(merged.size()==2);
+        require(merged.first().toObject()["state"]=="assigned");
+        require(merged.last().toObject()["report_staged"].toBool());
+    }
+    // Same physical request alone cannot erase a later lease or someone else's assignment.
+    require(combinedRows({placed,signedRow(physical,false,3701,owner)}).size()==2);
+    require(combinedRows({placed,signedRow(physical,false,100,QString(44,'e'))}).size()==2);
     std::cout << "PASS " << checks << " unissued ticket merge checks\n";
 }
