@@ -28,6 +28,7 @@ POST_OPERATIONS = {"/v1/reconcile": "reconcile", "/v1/prepare": "prepare", "/v1/
                    "/v1/wallet-activity": "wallet_activity", "/v1/wallet-fee": "wallet_fee",
                    "/v1/planned-work": "planned_work", "/v1/planned-report": "planned_report",
                    "/v1/owned-work-reserve": "reserve_owned_work",
+                   "/v1/owned-ticket-state": "owned_ticket_state",
                    "/v1/planned-audit-ticket": "planned_audit_ticket", "/v1/planned-audit-nonce": "planned_audit_nonce",
                    "/v1/planned-audit-state": "planned_audit_state", "/v1/planned-audit-message": "planned_audit_message",
                    "/v1/planned-owner-opening": "planned_owner_opening", "/v1/planned-owner-gold": "planned_owner_gold",
@@ -59,9 +60,11 @@ OWNED_POST_OPERATIONS = {"/v1/compact-audit-take": "owned_compact_audit_take",
 # Answered only by a full node that serves Light Miners (gateway.light_door, off by default).
 # Never offered to Work peers (native_work_transport.WORK_ROUTES): a Light Miner comes over HTTPS.
 LIGHT_DOOR_OPERATIONS = frozenset({"/v1/self-reservation-offer", "/v1/self-reservation"})
+# Answered only to the node's own miner, on the node's own listener.
+LOCAL_OPERATIONS = frozenset({"/v1/owned-work-reserve", "/v1/owned-ticket-state"})
 # Everything a door's public listener answers (gold_gateway_server.LightDoorServer). The relay in front
 # of it only passes bytes on: this table, not the relay, decides what a stranger on the Internet reaches.
-# Left out on purpose: /v1/owned-work-reserve and /v1/work-peers (the node's own miner), the replica,
+# Left out on purpose: LOCAL_OPERATIONS and /v1/work-peers (the node's own miner), the replica,
 # plan approval, social, payment vote and legacy routes.
 LIGHT_DOOR_PUBLIC_ROUTES = frozenset({
     "/v1/status", "/v1/network-metrics", "/v1/audit-backlog", "/v1/ticket-atlas",
@@ -285,7 +288,7 @@ class _Handler(BaseHTTPRequestHandler):
         if method != ROUTES[path]:
             self._error(HTTPStatus.METHOD_NOT_ALLOWED, "wrong_method", ROUTES[path])
             return
-        if path == "/v1/owned-work-reserve" and not self._local_client():
+        if path in LOCAL_OPERATIONS and not self._local_client():
             self._error(HTTPStatus.NOT_FOUND, "capability_unavailable")
             return
         if path in LIGHT_DOOR_OPERATIONS and getattr(self.server.gateway, "light_door", None) is None:

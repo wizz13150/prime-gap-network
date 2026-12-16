@@ -241,6 +241,11 @@ class NeighbourRelay:
             total += count
         return total
 
+    def publish_soon(self):
+        """Sweep the local pieces at the driver's next turn instead of up to PUBLISH_EVERY later."""
+        self._next_publish = 0.0
+        self.inbox.put(None)
+
     def step(self, wait=0.25):
         """One driver turn: own replies, a periodic publish sweep, maintenance, sending."""
         try:

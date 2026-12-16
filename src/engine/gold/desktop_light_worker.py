@@ -16,7 +16,7 @@ from traceback import extract_tb
 
 from compact_audit_worker import CompactAuditHandoff
 from gold_plan_signer import GoldPlanSigner
-from light_ticket_cycle import LightTicketCycle, TicketHourOver, WorkerInterrupted
+from light_ticket_cycle import LightTicketCycle, TicketHourOver, TicketTaken, WorkerInterrupted
 from light_owned_progress import OwnedTicketProgress
 from horizon_gold_proof import proof_builder_for
 from horizon_gold_candidates import retain_gold_candidates
@@ -47,8 +47,9 @@ def stop_engine(engine):
         engine.wait(timeout=5)
 
 
-def wait_for_engine_result(result, engine, command, stopping, hour_ends=None, clock=monotonic):
-    """Wait for a ticket's report. Once the issuer has given the ticket back, the work is lost: stop."""
+def wait_for_engine_result(result, engine, command, stopping, hour_ends=None, clock=monotonic, taken=None):
+    """Wait for a ticket's report. Once the issuer has given the ticket back, or another miner turns out to
+    have reserved it first (taken), the work is lost: stop."""
     # The engine publishes this file atomically after closing the completed native checkpoint.
     while not result.is_file():
         code = engine.poll()
@@ -59,6 +60,9 @@ def wait_for_engine_result(result, engine, command, stopping, hour_ends=None, cl
         if hour_ends is not None and clock() >= hour_ends:
             stop_engine(engine)
             raise TicketHourOver("The ticket went back to the pool after its hour. Asking for a new ticket")
+        if taken is not None and taken.is_set():
+            stop_engine(engine)
+            raise TicketTaken("Another miner reserved this ticket first")
         sleep(0.05)
 
 
@@ -328,7 +332,7 @@ def main():
         # The front end already reads live progress from the owned ticket status.
         engine_environment = dict(os.environ, PGN_ENGINE_QUIET_PROGRESS="1")
 
-        def run_jobs(jobs, message, *, ticket=False, hour_ends=None):
+        def run_jobs(jobs, message, *, ticket=False, hour_ends=None, taken=None):
             nonlocal engine_pipe
             if not ticket:
                 status(message)
@@ -356,8 +360,9 @@ def main():
                         engine_pipe.stdin.flush()
                         try:
                             wait_for_engine_result(result, engine_pipe, command, stopping,
-                                                   hour_ends=hour_ends if ticket else None)
-                        except TicketHourOver:
+                                                   hour_ends=hour_ends if ticket else None,
+                                                   taken=taken if ticket else None)
+                        except (TicketHourOver, TicketTaken):
                             engine_pipe = None
                             raise
                 else:
@@ -411,7 +416,7 @@ def main():
                                          on_unassigned=lambda reason: status(f"Waiting for a Gold ticket · {reason}"))
                 def compute(job):
                     return run_jobs((job,), "Light Miner calculating the planned ticket", ticket=True,
-                                    hour_ends=cycle.ticket_hour_ends)[0]
+                                    hour_ends=cycle.ticket_hour_ends, taken=cycle.ticket_taken)[0]
 
                 network = wait_for_work_network(client, stopping) if continuous else client.status()
                 block_only = network.get("archive_free_gold") is True

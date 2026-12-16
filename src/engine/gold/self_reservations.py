@@ -247,6 +247,16 @@ class SelfReservations:
         with closing(sqlite3.connect(self.path)) as db:
             return self._winners(self._rows(db, now))
 
+    def lost(self, piece, now=None):
+        """True when another miner holds an earlier live reservation on this piece's range.
+
+        Two miners that draw within the seconds a reservation needs to travel can draw the same range. The
+        order is the one every node uses (rank: hour E, then digest), so exactly one of them keeps the ticket
+        and all the others learn they lost it. A report already staged changes nothing here: the holder of
+        the range is never told to stop."""
+        winner = self.live(now).get(piece.range)
+        return winner is not None and winner.owner != piece.owner and winner.rank() < piece.rank()
+
     def judge(self, piece, now=None, *, open_ranges=None):
         """The verdict receive would give, without keeping anything.
 

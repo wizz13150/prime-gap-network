@@ -1696,6 +1696,15 @@ class PlannedWorkGateway(LightGateway):
         result = service.offer(payload) if action == "offer" else service.deposit(payload)
         return {"schema": DOOR_SCHEMA, **head, action: result}
 
+    def owned_ticket_state(self, payload):
+        """Is this node's own ticket still its own, or did an earlier reservation of another miner take it?
+        Read only: nothing is drawn, kept or withdrawn (light_ticket_cycle.TicketTaken)."""
+        service = getattr(self, "self_reservations", None)
+        if service is None:
+            raise InvalidScope("This node reserves no ticket of its own")
+        taken = service.ticket_lost(payload)
+        return {"schema": "PGN_LIGHT_TICKET_STATE_V1", **self._ready_head(None, "ticket state"), "taken": taken}
+
     def self_reservation_offer(self, payload):
         return self._light_door("offer", payload)
 

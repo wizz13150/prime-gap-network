@@ -92,6 +92,7 @@ class SelfReservationService:
         self._ledger_lock = threading.Lock()
         self._settled = (None, frozenset())
         self._window = (None, None, ())  # head, plan anchor, ranges
+        self.announce = None             # publishes a new reservation at once (NeighbourRelay.publish_soon)
         self._top = (None, None)         # head, highest range a Gold closed (Core self_top), None when not stated
         self._admitted = (None, {})      # head, {range outside the list: Core admits a claim on it}
         self._beyond = (None, {})        # head, {first range: (Core admits some, ranges to draw past the list)}
@@ -445,12 +446,15 @@ class SelfReservationService:
             # Closed by a Gold, or our view lags: the miner asks for a new offer.
             return {**result, "kept": False, "refusal": "closed"}
         check = (lambda: self._check_tip(head)) if store.rules.report_audits_from else None
+        known = store.live(now).get(piece.range) == piece
         verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers, before_write=check)
         if verdict == FULL and proven_range is not None and door.proven(self.gateway, piece.owner, proven_range, head):
             # Core is asked about proven work only when the quota would refuse the owner.
             verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers, proven=True,
                                   before_write=check)
         if verdict is True:
+            if not known:
+                self._announce()
             if store.rules.report_audits_from:
                 self._check_tip(head)
             return {**result, "kept": True, "ticket_hour_left": max(0, piece.deadline - now)}
@@ -477,7 +481,27 @@ class SelfReservationService:
             observed_places=observed_places, deferred=deferred)
         if rules_for(genesis).report_audits_from:
             self._check_tip(observed[0])
+        if piece is not None and piece.range != own:
+            self._announce()
         return piece
+
+    def _announce(self):
+        """Tell the neighbours now instead of at the next sweep: until they know, they can draw the same range."""
+        if self.announce is not None:
+            self.announce()
+
+    def ticket_lost(self, payload):
+        """True when an earlier reservation of another miner holds the range of this node's own ticket."""
+        if type(payload) is not dict or payload.keys() != {"reservation"}:
+            raise InvalidScope("Expected this node's reservation")
+        wire = payload["reservation"]
+        try:
+            if type(wire) is not dict or wire.get("genesis") != self.gateway.genesis:
+                raise ValueError("A reservation of another chain")
+            piece = SelfReservation.from_wire(wire)
+        except (TypeError, ValueError) as error:
+            raise InvalidScope("Malformed self reservation") from error
+        return self.store is not None and self.store.lost(piece)
 
     def _check_tip(self, tip):
         current = self.gateway._head()
@@ -566,7 +590,12 @@ class ReservationKind:
             # The winner this node holds (its own or one it kept): valid, and what it announces.
             # The relay never asks twice for a piece it stores, so this is the local publish path.
             return True
-        return store.judge(piece, open_ranges=open_ranges)
+        verdict = store.judge(piece, open_ranges=open_ranges)
+        if verdict is False and store.own_range(piece.owner) not in (None, piece.range) and store.authentic(piece) is True:
+            # A miner that lost its range moves on within seconds (light_ticket_cycle.TicketTaken). Its new
+            # piece can get here before the one that beat it: judged again in a moment, not refused for good.
+            return None
+        return verdict
 
     def deliver(self, data):
         piece = self._piece(data)
@@ -674,6 +703,7 @@ def add_self_reservation_kind(relay, gateway):
     service = SelfReservationService(gateway)
     gateway.self_reservations = service
     if relay is not None:
+        service.announce = getattr(relay, "publish_soon", None)
         relay.add_kind(ReservationKind(service))
         relay.add_kind(SearchedKind(service))
     return service
