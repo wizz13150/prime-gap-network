@@ -77,6 +77,8 @@ test_stop_storage_failure test_runtime_diagnostics test_linux_runtime_builder"""
 production = set("""test_release_contacts test_update_continuity test_update_core_identity
 test_signed_opening_priority test_signed_opening_restart test_signed_opening_branches
 test_opening_retry test_gateway_clean_exit
+test_opening_locked_restart test_gateway_warning_bounds test_gold_recovery_preview
+test_atlas_compat test_gpu_after_prior_refusal test_update_ui_provenance
 test_update_c18_metadata test_work_cycle_c09_controls
 test_rosette_late test_rosette_budget test_dispatch_recovery test_reservation_dispatch
 test_m20_autonomous test_m20_deposit test_m20_legacy test_m20_production
@@ -115,7 +117,8 @@ for token in """F20-23 R01 R02 F16-19 C02 D05 F11-15 F36 D01-04 E05 E14-19 F10
  A66 A290 AJ3 C12-15 C35 D06-08 D41 D17 E20-22 AB AB201 AB202 D09-11 D25 D36-38
  A60-63 AUP1-8 D27-32 F01 G18 ATLS A81I C31 D24 F02 F07 A55 AGA E28-30 G01-17
  A46T A89 C16 D18-23 E23-24 F03-06 F24-35 R03 R04 D13 D16 D42 E26 E27 A28 A29 C11 C23
- A11U C10 C01 R18 E31 D26 D34 D35 E02 E03 E04 C07 C08""".split():
+ A11U C10 C01 R18 E31 D26 D34 D35 E02 E03 E04 C07 C08
+ A10-15 A18 A20 AD400 A503 C33 C22""".split():
     if '-' not in token:
         targets.add(token)
     else:

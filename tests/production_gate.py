@@ -55,7 +55,8 @@ def main():
         "test_light_miner_door_client", "test_audit_cold", "test_open_audit_rotation",
         "test_opening_resume_priority", "test_open_audit_recovery", "test_relay_open_audits",
         "test_signed_opening_priority", "test_signed_opening_restart", "test_signed_opening_branches",
-        "test_opening_retry", "test_gateway_clean_exit",
+        "test_opening_retry", "test_gateway_clean_exit", "test_opening_locked_restart",
+        "test_gateway_warning_bounds", "test_incident_20261211_C22", "test_gold_recovery_preview",
         "test_rosette_late", "test_rosette_budget", "test_dispatch_recovery", "test_reservation_dispatch",
     ]
     loader = unittest.TestLoader()
@@ -80,6 +81,11 @@ def main():
             "test_opening_retry.OpeningRetry.test_owner_can_leave_before_first_step_even_with_another_writer",
             "test_opening_retry.OpeningRetry.test_pending_delivery_rechecks_branch_before_recovering_place",
             "test_gateway_clean_exit.GatewayCleanExit.test_gateway_exits_even_with_a_daemon_holding_the_log_lock",
+            "test_gateway_warning_bounds.StalledExit.test_real_worker_exit_codes",
+            "test_opening_locked_restart.LockedOpeningRestart.test_long_lock_probes_once_per_turn_and_recovers_without_waiting_for_a_block",
+            "test_opening_locked_restart.LockedOpeningRestart.test_writer_after_first_of_two_archived_draws_replays_the_same_page",
+            "test_incident_20261211_C22.SignedReservation.test_a_lagging_peer_cannot_spend_or_replace_the_live_signed_reservation",
+            "test_incident_20261211_C22.QuotedHead.test_recheck_crossing_e_does_not_send_a_late_report",
             "test_rosette_late.Reorg.test_reorg_only_the_rosette_block",
             "test_rosette_budget.ReadyReceipt.test_full_batch_makes_room_for_the_ready_receipt",
             "test_dispatch_recovery.DispatchRecovery.test_light_replay_cannot_submit_after_its_signed_hour",
