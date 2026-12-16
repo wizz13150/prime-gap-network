@@ -38,7 +38,8 @@ from ticket_intent import planned_report_intent
 HANDOFF_HEAD_FRESH_SECONDS = 1.0
 # Two miners can draw the same ticket while their reservations travel. The one whose reservation is the later
 # stops at once (TicketTaken). Asked when the calculation starts, then every 2 s during its first 30 s: an honest
-# rival is known by then, and one that shows up later never costs minutes of work.
+# rival is known by then, and one that shows up later never costs minutes of work. Full nodes only: their own
+# store knows who came first; a Light Miner's door may not, so it goes on.
 TAKEN_CHECK_SECONDS = 2.0
 TAKEN_WATCH_SECONDS = 30.0
 # After two stops in a row the next ticket is computed whatever happens: nobody can keep a miner from mining
@@ -471,9 +472,6 @@ class LightTicketCycle:
         local_rounds = (follow_gold_plan and getattr(self.client, "door_dialogue", None) is False
                         and rules_for(self.client.genesis).report_audits_from)
 
-        own_tickets = (follow_gold_plan and rules_for(self.client.genesis).self_reservation
-                       and rules_for(self.client.genesis).report_audits_from)
-
         def proof_path(number):
             return self._work_route_root / f"self-{number}.json"
 
@@ -862,15 +860,10 @@ class LightTicketCycle:
                             if (prepare_during_search is not None and follow_gold_plan and audit_handoff
                                 and following and len(pending) + 1 < MAX_PENDING_REPORTS)
                             else nullcontext())
-                piece = None
-                if own_tickets:
-                    try:
-                        piece = SelfReservation.from_lease(self.client.genesis, assignment["request_id"],
-                                                           int(assignment["range"]), self.script,
-                                                           assignment["assigned_ticket"])
-                    except (KeyError, TypeError, ValueError):
-                        if local_rounds:
-                            raise
+                piece = (SelfReservation.from_lease(self.client.genesis, assignment["request_id"],
+                                                    int(assignment["range"]), self.script,
+                                                    assignment["assigned_ticket"])
+                         if local_rounds else None)
                 saved = self._planned_report_path(assignment["ticket"])
                 with prefetch, self._watch_ticket(None if saved.is_file() else piece, saved):
                     if local_rounds:
@@ -885,8 +878,6 @@ class LightTicketCycle:
                     # Same round, another ticket: the reports still being published are left alone.
                     self._taken_in_a_row += 1
                     tell(TICKET_TAKEN)
-                    if not local_rounds:
-                        self.client.leave_ticket(piece)
                     assignment_head, assignment = observe(round_index)
                     continue
                 self._taken_in_a_row = 0

@@ -115,12 +115,11 @@ class Dispatch(unittest.TestCase):
 
     def light(self, piece, *, completed=None):
         client = light_work_client.LightWorkClient("https://127.0.0.1:1", CHAIN, door.PIN)
-        state = client._door_state(self.temp, door.MINER)
+        state = client._door_state(self.temp, piece.owner)
         if completed is not None:
             state.keep(completed, CHAIN)
             state.spend(completed.range)
-        if piece is not None:
-            state.keep(piece, CHAIN)
+        state.keep(piece, CHAIN)
         def exchange(gateway, route, payload, head, key):
             action = self.service.deposit if key == 'reservation' else self.service.offer
             return action(payload), gateway
@@ -129,56 +128,13 @@ class Dispatch(unittest.TestCase):
             return gw.PlannedWorkGateway.planned_work(self.g, dict(anchor=anchor, actor_script=owner,
                 round=round_index, head_hash=head, assigned_ticket=assigned_ticket, engine_contract=True))['work']
         client.planned_work = quote
-        return client._door_planned_work(self.g._head(), CHAIN, door.MINER,
-            lambda challenge: door.sign(door.MINER, challenge), self.temp, {})
+        return client._door_planned_work(self.g._head(), CHAIN, piece.owner,
+            lambda challenge: door.sign(piece.owner, challenge), self.temp, {})
 
     def test_light_changed_door_knows_earlier_occupant(self):
         signed = self.piece(door.MINER, NOW)
         self.arrive(NOW - 1)
         self.assertEqual(self.light(signed)["range"], str(RANGE + 1))
-
-    def test_light_restart_finishes_the_work_it_already_started(self):
-        """Review of 16 Dec 2026: "taken" says the range is occupied at this door, not who came first."""
-        signed = self.piece(door.MINER, NOW)
-        (Path(self.temp) / "tickets" / signed.ticket_hex()).mkdir(parents=True)
-        self.arrive(NOW + 1)  # a door that had forgotten the first reservation
-        self.now += 55
-        work = self.light(signed)
-        self.assertEqual(work["assigned_ticket"], signed.lease_wire())
-        self.assertEqual(work["ticket_hour_left"], HOUR - 55)
-
-    def test_light_never_goes_back_to_a_ticket_it_gave_up(self):
-        signed = self.piece(door.MINER, NOW)
-        (Path(self.temp) / "tickets" / signed.ticket_hex()).mkdir(parents=True)
-        self.arrive(NOW - 1)
-        client = light_work_client.LightWorkClient("https://127.0.0.1:1", CHAIN, door.PIN)
-        client._door_state(self.temp, door.MINER).keep(signed, CHAIN)
-        client.leave_ticket(signed)
-        self.assertIsNone(client._door_state(self.temp, door.MINER).current(CHAIN, NOW))
-        self.assertIn(str(RANGE), client._door_state(self.temp, door.MINER).done)
-
-    def test_light_gave_up_then_meets_a_node_that_knows_no_rival(self):
-        """It goes on with its ticket and its hour instead of waiting for a report nobody will send."""
-        signed = self.piece(door.MINER, NOW)
-        self.assertIs(self.store.receive(signed, NOW), True)
-        (Path(self.temp) / "tickets" / signed.ticket_hex()).mkdir(parents=True)
-        for later in (56, 120):
-            with self.subTest(later=later):
-                self.now = NOW + later
-                first = light_work_client.LightWorkClient("https://127.0.0.1:1", CHAIN, door.PIN)
-                first._door_state(self.temp, door.MINER).keep(signed, CHAIN)
-                first.leave_ticket(signed)
-                work = self.light(None)  # another process: what was given up is read back from the disk
-                self.assertEqual(work["assigned_ticket"], signed.lease_wire())
-                self.assertEqual(work["ticket_hour_left"], HOUR - later)
-
-    def test_started_work_keeps_the_earliest_signed_hour(self):
-        earliest, later = self.piece(door.MINER, NOW - 1), self.piece(door.MINER, NOW)
-        (Path(self.temp) / "tickets" / later.ticket_hex()).mkdir(parents=True)
-        self.assertIs(self.store.receive(earliest, NOW), True)
-        self.now = NOW + 55
-        work = self.light(later)
-        self.assertEqual((work["assigned_ticket"], work["ticket_hour_left"]), (earliest.lease_wire(), HOUR - 56))
 
     def test_return_to_door_holding_finished_ticket_does_not_block_next_one(self):
         first = self.piece(door.MINER, NOW-1)

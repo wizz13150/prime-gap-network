@@ -128,6 +128,18 @@ class AlwaysHundred(unittest.TestCase):
         self.service.offer(dict(head_hash=self.g.tip, owner=expiry.BOB, done=[]))
         self.assertEqual(len(self.pool()), POOL)
 
+    def test_a_slow_answer_about_an_older_head_changes_nothing(self):
+        """Another thread's answer for the previous head lands between this head's list and the draw."""
+        self.far_below()
+        observed = self.service.window()
+        call, tip = self.g._call, self.g.tip
+        self.g._call = lambda method, args: dict(call(method, [tip, *args[1:]]), head_hash=args[0], self_top=str(FIRST))
+        self.service._read_window({"head_hash": "0e" * 32})
+        self.g._call = call
+        self.assertEqual(self.service.window(), observed)
+        self.service.reserve()
+        self.assertEqual(len(self.pool()), POOL)
+
     def far_below(self):
         self.network(range(FIRST + 1, FIRST + 302))
         top, call = FIRST + 200_000, self.g._call

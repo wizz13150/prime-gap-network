@@ -30,6 +30,7 @@ even a node: a quota of live reservations for owners without proven work, proven
 (a Gold of the owner in the recent blocks of this branch, read from Core) outside it.
 """
 
+from collections import OrderedDict
 import sqlite3
 import threading
 from time import time
@@ -93,7 +94,7 @@ class SelfReservationService:
         self._settled = (None, frozenset())
         self._window = (None, None, ())  # head, plan anchor, ranges
         self.announce = None             # publishes a new reservation at once (NeighbourRelay.publish_soon)
-        self._top = (None, None)         # head, highest range a Gold closed (Core self_top), None when not stated
+        self._tops = OrderedDict()       # head -> highest range a Gold closed (Core self_top), None when not stated
         self._admitted = (None, {})      # head, {range outside the list: Core admits a claim on it}
         self._beyond = (None, {})        # head, {first range: (Core admits some, ranges to draw past the list)}
         self._lock = threading.Lock()
@@ -214,7 +215,7 @@ class SelfReservationService:
         if self.store is None or not rules.self_reach or not ranges:
             return choose(numbers, 0)
         with self._lock:
-            top = self._top[1] if self._top[0] == tip else None
+            top = self._tops.get(tip)
         first = ranges[-1] + 1
         # Core GoldRangeInReach: the reach ends self_reach above the highest Gold. The list can end far below it.
         stop = min(max(ranges[-1], -1 if top is None else top) + rules.self_reach + 1, 1 << 64)
@@ -273,7 +274,10 @@ class SelfReservationService:
             raise CoreObservationError("The self-reservation window is unavailable")
         tip, top = head["head_hash"], state.get("self_top")
         with self._lock:
-            self._top = tip, int(top) if _range_text(top) else None
+            # One entry per head: a slow answer about an older head never replaces the one in use.
+            self._tops[tip] = int(top) if _range_text(top) else None
+            while len(self._tops) > 8:
+                self._tops.popitem(last=False)
         numbers = tuple(map(int, ranges))
         certified = state.get("self_draw_from") == "lowest_unsearched"
         expiry_ranges = numbers if certified else ()
@@ -458,10 +462,6 @@ class SelfReservationService:
             if store.rules.report_audits_from:
                 self._check_tip(head)
             return {**result, "kept": True, "ticket_hour_left": max(0, piece.deadline - now)}
-        holder = store.live(now).get(piece.range) if store.lost(piece, now) else None
-        if holder is not None:
-            # The earlier reservation itself: "taken" alone says the range is occupied, not who came first.
-            result["holder"] = holder.wire()
         return {**result, "kept": False, "refusal": verdict}
 
     def reserve(self, now=None):

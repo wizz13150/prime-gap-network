@@ -27,7 +27,6 @@ from report_commitment import digest
 from self_reservations import HOUR, SelfReservations
 import test_light_door as door_case
 from light_work_client import LightWorkClient
-from gold_chain_rules import rules_for
 
 FIRST = settled.FIRST
 OTHER = "0014" + "77" * 20
@@ -124,46 +123,19 @@ class ThroughTheNode(door_case.DoorCase):
             self.assertNotEqual(following.range, mine.range)
             self.assertIs(ask(following)["taken"], False)
 
-    def test_a_light_miners_ticket_at_its_door(self):
-        gateway, service, kind = self.node("door")
-        service.store.rules = rules_for(expiry.CHAIN)  # the chain in use: a lost ticket is named as such
+    def test_the_miner_asks_its_own_node_only(self):
+        gateway, service, kind = self.node("own", door=False)
         client = object.__new__(LightWorkClient)
-        client.genesis, client._owned_work, client._gateways = door_case.CHAIN, None, ("door",)
-
-        def exchange(endpoint, method, route, schema, payload):
-            if route == "/v1/status":
-                return gateway._ready_head(None, "status")
-            return gateway.self_reservation(payload)
-
-        client._exchange_at = exchange
-        with (mock.patch.object(type(client), "door_dialogue", True),
-              mock.patch.object(service.store, "clock", lambda: door_case.NOW)):
-            mine = self.piece(door_case.MINER, 150, door_case.NOW, "05")
-            self.assertIs(client.ticket_taken(mine), False, "no door holds it: never stop on a guess")
-            self.assertIs(self.deposit(gateway, mine)["reservation"]["kept"], True)
-            client._ticket_door = "door"
+        client.genesis, client._owned_work = door_case.CHAIN, "node"
+        client._exchange_at = lambda endpoint, method, route, schema, payload: gateway.owned_ticket_state(payload)
+        mine = service.reserve(door_case.NOW)
+        with mock.patch.object(service.store, "clock", lambda: door_case.NOW):
             self.assertIs(client.ticket_taken(mine), False)
-            kind.deliver(self.wire(self.piece(door_case.OTHER, 150, door_case.NOW - 1, "06")))
+            kind.deliver(self.wire(self.piece(door_case.OTHER, mine.range, door_case.NOW - 1, "06")))
             self.assertIs(client.ticket_taken(mine), True)
-            with mock.patch.object(service, "deposit", lambda payload: dict(kept=False, refusal="taken")):
-                self.assertIs(client.ticket_taken(mine), False, "an older door does not say who came first")
-
-    def test_the_first_one_goes_on_when_its_door_forgot_it(self):
-        """A door that lost its store takes a later reservation: the range is occupied there, not lost."""
-        gateway, service, kind = self.node("forgetful")
-        service.store.rules = rules_for(expiry.CHAIN)
-        client = object.__new__(LightWorkClient)
-        client.genesis, client._owned_work, client._gateways = door_case.CHAIN, None, ("door",)
-        client._ticket_door = "door"
-        client._exchange_at = lambda endpoint, method, route, schema, payload: (
-            gateway._ready_head(None, "status") if route == "/v1/status" else gateway.self_reservation(payload))
-        first = self.piece(door_case.MINER, 150, door_case.NOW, "10")
-        later = self.piece(door_case.OTHER, 150, door_case.NOW + 1, "11")
-        with (mock.patch.object(LightWorkClient, "door_dialogue", True),
-              mock.patch.object(service.store, "clock", lambda: door_case.NOW)):
-            self.assertIs(self.deposit(gateway, later)["reservation"]["kept"], True)
-            self.assertEqual(self.deposit(gateway, first)["reservation"]["refusal"], "taken")
-            self.assertIs(client.ticket_taken(first), False)
+        client._owned_work = None  # a Light Miner: its door may not know who came first
+        client._exchange_at = None
+        self.assertIs(client.ticket_taken(mine), False)
 
     def test_the_next_ticket_is_not_refused_by_a_neighbour_that_lags(self):
         """The loser's new reservation can reach a neighbour before the one that beat it."""
@@ -229,7 +201,6 @@ class MinerMovesOn(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name)
         self.taken, self.asked, self.started, self.published, self.notes = set(), [], [], [], []
-        self.left = []
         self.issued = int(time())
         self.number, self.failure, self.slow, self.keep = 20, None, 0, False
         self.enterContext(mock.patch.object(cycle_module, "TAKEN_CHECK_SECONDS", 0.02))
@@ -259,8 +230,7 @@ class MinerMovesOn(unittest.TestCase):
             return piece.range in self.taken
 
         client = SimpleNamespace(door_dialogue=door, genesis=expiry.CHAIN, status=lambda: status,
-                                 observe_planned_work=observe, ticket_taken=ticket_taken,
-                                 leave_ticket=lambda piece: self.left.append(piece.range))
+                                 observe_planned_work=observe, ticket_taken=ticket_taken)
         miner = LightTicketCycle(client, actor="offline", actor_script=OTHER, sign=lambda _: "", state=self.home,
                                  verify=lambda *_: True, on_publication_wait=self.notes.append)
 
@@ -282,16 +252,18 @@ class MinerMovesOn(unittest.TestCase):
         pass
 
     def test_the_second_miner_stops_and_takes_another_ticket_at_once(self):
-        for door in (False, True):
-            with self.subTest(door=door):
-                self.setUp()
-                self.on_start = lambda number: self.taken.add(20) if number == 20 else None
-                before = monotonic()
-                self.mine(door=door)
-                self.assertEqual((self.started, self.published), ([20, 21], [21]))
-                self.assertLess(monotonic() - before, 1.2, "the first ticket was computed to its end")
-                self.assertEqual(self.notes.count(TICKET_TAKEN), 1)
-                self.assertEqual(self.left, [20] if door else [])
+        self.on_start = lambda number: self.taken.add(20) if number == 20 else None
+        before = monotonic()
+        self.mine()
+        self.assertEqual((self.started, self.published), ([20, 21], [21]))
+        self.assertLess(monotonic() - before, 1.2, "the first ticket was computed to its end")
+        self.assertEqual(self.notes.count(TICKET_TAKEN), 1)
+
+    def test_a_light_miner_is_left_alone(self):
+        self.taken.add(20)
+        self.keep = True
+        self.mine(door=True, search=0.1)
+        self.assertEqual((self.started, self.published, self.asked), ([20], [20], []))
 
     def test_the_first_miner_finishes_its_ticket(self):
         self.mine(rounds=2, search=0.1)
