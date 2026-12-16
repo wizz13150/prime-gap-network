@@ -14,7 +14,7 @@ import re
 import sqlite3
 import ssl
 import sys
-from threading import BoundedSemaphore, Event, Thread
+from threading import BoundedSemaphore, Event, Lock, Thread
 from time import monotonic, time
 
 from compact_audit_relay import AUDIT_LEASE_SECONDS
@@ -683,6 +683,39 @@ class _PooledTlsServer(HTTPServer):
             self.executor.shutdown()
 
 
+def _background_warning(log):
+    """One writer per warning source, shared across restarts. Never queue behind a blocked log."""
+    lock = Lock()
+    pending = None
+
+    def warn(*args):
+        nonlocal pending
+        with lock:
+            if pending is not None and pending.is_alive():
+                return False
+            pending = Thread(target=log, args=args, name="gold-gateway-warning", daemon=True)
+            try:
+                pending.start()
+            except RuntimeError:
+                pending = None
+                return False
+            return True
+
+    return warn
+
+
+# The log (including logger lookup) is best effort. Only the warning runs in
+# a daemon: shutdown must still join any audit transaction before returning.
+@_background_warning
+def _warn_audit(message):
+    logging.getLogger(__name__).warning("Audit deadline maintenance will retry: %s", message)
+
+
+@_background_warning
+def _warn_key(*args):
+    logging.warning(*args)
+
+
 class GoldGatewayServer(_PooledTlsServer):
     audit_deadline_poll_seconds = 1.0
     neighbour_relay = False  # plan 81: tickets also travel neighbour to neighbour (--neighbour-relay, off for now)
@@ -843,15 +876,14 @@ class GoldGatewayServer(_PooledTlsServer):
             stop.wait(2.0)
 
     def _maintain_audit_deadlines(self, stop):
-        logger = logging.getLogger(__name__)
         last_error = None
         while not stop.wait(self.audit_deadline_poll_seconds):
             try:
                 self.gateway.expire_due_reports()
             except CoreObservationError as error:
-                if str(error) != last_error:
-                    last_error = str(error)
-                    logger.warning("Audit deadline maintenance will retry: %s", last_error)
+                message = str(error)
+                if message != last_error and _warn_audit(message):
+                    last_error = message
             else:
                 last_error = None
 
@@ -1002,16 +1034,16 @@ def protected_key_to_await(config):
 def restart_when_present(path, restart, stop, interval=5.0):
     """Call restart() once path exists (at most once), checking now and then every interval; return when stop is set.
 
-    A failed check is written to the log and tried again: the watcher never dies in silence.
+    Retry a failed check even while its diagnostic is waiting for the log.
     """
     while True:
         try:
             present = path.is_file()
         except OSError as error:
             present = False
-            logging.warning("The Light Miner's protected key cannot be checked: %s", error)
+            _warn_key("The Light Miner's protected key cannot be checked: %s", str(error))
         if present:
-            logging.warning("The Light Miner's protected key now exists: restarting to sign this node's tickets")
+            _warn_key("The Light Miner's protected key now exists: restarting to sign this node's tickets")
             restart()
             return
         if stop.wait(interval):
