@@ -514,9 +514,17 @@ class LightTicketCycle:
                 if issued is not None and not same_or_newer(issued, status["head_hash"], height):
                     raise WorkHeadChanged("The peer has not confirmed the ticket's issuing head")
 
-            head, planned = self.client.observe_planned_work(
-                anchor, self.script, number, include_head=True, check_head=check_head,
-                engine_contract=True, **plan_requirement, **observation)
+            try:
+                head, planned = self.client.observe_planned_work(
+                    anchor, self.script, number, include_head=True, check_head=check_head,
+                    engine_contract=True, **plan_requirement, **observation)
+            except WorkServiceUnavailable as error:
+                if retained is not None and getattr(error, "self_reservation_refused", False) is True:
+                    # Core refuses the retained ticket: a Gold closed its range, often this very ticket's, and a
+                    # closed range never reopens. The round is over; its report stays on disk. Replaying it until
+                    # hour E held the miner after a restart (WIZZ, 17 Dec 2026, 00:00-00:04 after block 14).
+                    raise WorkRoundAlreadyAudited("Core closed the retained ticket's range") from error
+                raise
             if retained is not None and (planned.get("assigned_ticket") != retained.lease_wire()
                                          or planned.get("ticket") != retained.ticket_hex()):
                 raise WorkServiceUnavailable("Expected the retained ticket for publication")
