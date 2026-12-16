@@ -126,6 +126,15 @@ inline constexpr GoldChainRules WeeklyAuditGoldRules{
     GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::DrawnRecentWork, OpenGoldAuditDraw,
     GoldSelfReservationReach, true, 1, 604800, 1797012000};  // hourly target from 11 Dec 2026 18:00 UTC (after block 2)
 
+// WeeklyAuditGoldRules with at most one settled report per range and the audits that need no miner, both from
+// block 1 (Alex, 16 Dec 2026: with the reset).
+inline constexpr GoldChainRules AutonomousAuditGoldRules{[] {
+    auto rules = WeeklyAuditGoldRules;
+    rules.ticket_unique_from = 1;
+    rules.autonomous_audits_from = 1;
+    return rules;
+}()};
+
 // True when the hourly Gold target sets the target of a block on top of `parent_median_time`.
 constexpr bool HourlyGoldTargetActive(const GoldChainRules& rules, int64_t parent_median_time)
 {
@@ -179,6 +188,8 @@ inline constexpr std::array GoldChainRuleTable{
     // Gold Testnet 2026-12-11 "audits hebdomadaires cible horaire" (Alex, 11 Dec 2026: reset): every ticket audited,
     // the audits paid once a week (Monday 00:00 UTC); the hourly Gold target not active yet (WeeklyAuditGoldRules).
     GoldChainRuleEntry{"61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c", WeeklyAuditGoldRules},
+    // Gold Testnet 2026-12-16 (Alex, reset): one settled report per range, audits without the miner, from block 1.
+    GoldChainRuleEntry{"1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3", AutonomousAuditGoldRules},
 };
 
 inline GoldChainRules GoldChainRulesFor(const uint256& chain)

@@ -18,7 +18,7 @@ void need(bool ok, const char* why)
     ++checks;
     if (!ok) throw std::runtime_error(why);
 }
-const QString genesis = QStringLiteral("61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c");
+const QString genesis = QStringLiteral("1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3");
 const QString pin = QString(64, QLatin1Char('a'));
 
 void write(const QTemporaryDir& dir, const QByteArray& json)
