@@ -706,7 +706,9 @@ class LightWorkClient:
                     message = "Work service returned HTTP 400"
                     if code is not None:
                         message += f" ({code})"
-                    raise WorkConnectionError(message)
+                    refusal = WorkConnectionError(message)
+                    refusal.planned_refusal = code  # only the known, bounded public error names
+                    raise refusal
                 scope_denied = reply.status == 403 and route in (
                     "/v1/planned-work", "/v1/planned-report", "/v1/owned-work-reserve")
                 receipt_rejected = reply.status == 400 and route == "/v1/compact-receipts-stage"
@@ -1882,6 +1884,18 @@ class LightWorkClient:
                 quote = self.planned_work(anchor, actor_script, wire_round, head["head_hash"],
                                           gateway=gateway, **authorization, **options)
             except WorkConnectionError as rejection:
+                # A 400 is deliberately still a WorkConnectionError. Only the signed
+                # mining loop retries it. Report its own route without the payload.
+                observer = getattr(self, "_observe_work_retry", None)
+                if (patient and observer is not None and hasattr(rejection, "planned_refusal")
+                        and rejection.observation is not None):
+                    rejection.observation.update(logical_round=round_index, wire_round=wire_round,
+                                                 head_hash=head["head_hash"])
+                    if "work_epoch" in authorization:
+                        rejection.observation["work_epoch"] = authorization["work_epoch"]
+                    if rejection.planned_refusal is not None:
+                        rejection.observation["error"] = rejection.planned_refusal
+                    observer(rejection)
                 scope = getattr(rejection, "retired_work_route", None)
                 if (journal is None or issuer is None or "previous_audit_lease" in options
                         or scope != dict(head_hash=head["head_hash"], work_epoch=identity,
