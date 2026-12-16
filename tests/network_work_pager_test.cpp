@@ -456,10 +456,13 @@ void ownHistory()
     Ledger ledger{501};
     QList<int> calls;
     bool fork=false;
+    QString initialRevision, laterRevision;
     auto read=[&](int offset,NetworkWorkView::Result done){
         calls.append(offset);
         ledger.page(offset,[&](QJsonObject state,QString error){
             state.insert("genesis",genesis);
+            const auto revision=offset==0?initialRevision:laterRevision;
+            if(!revision.isEmpty())state.insert("ticket_page_revision",revision);
             if(fork&&offset==200)state.insert("bestblockhash",QString(64,'f'));
             auto leases=state.value("leases").toArray(),reports=state.value("reports").toArray();
             auto audits=state.value("audits").toArray();
@@ -513,6 +516,23 @@ void ownHistory()
     auto* next=view.findChild<QToolButton*>("pgn-work-page-next");
     next->click();Screen::settle();
     need(table->rowCount()==1&&table->item(0,0)->data(Qt::UserRole)==Ledger::id(482),"my next page");
+    // A report changes position without changing the block, total or issuer.
+    // Abort the window immediately and keep the last complete screen.
+    initialRevision=QString(64,'a');laterRevision=QString(64,'b');
+    calls.clear();view.findChild<QToolButton*>("pgn-work-page-first")->click();Screen::settle();
+    need(calls==QList<int>{0,100},"changed revision stops on the first conflicting page");
+    need(table->rowCount()==1&&table->item(0,0)->data(Qt::UserRole)==Ledger::id(482),"mixed ticket revisions refused");
+    const auto refresh=[&]{
+        calls.clear();
+        for(auto* button:view.findChildren<QPushButton*>())if(button->text()=="Refresh work")button->click();
+        Screen::settle();
+    };
+    laterRevision.clear();refresh();
+    need(calls==QList<int>{0,100}&&table->rowCount()==1,"missing revision after a versioned page stops the window");
+    laterRevision=initialRevision;refresh();
+    need(calls==QList<int>{0,100,200,300}&&table->rowCount()==2,"explicit refresh recovers a stable revision");
+    next->click();Screen::settle();
+    need(table->rowCount()==1&&table->item(0,0)->data(Qt::UserRole)==Ledger::id(482),"last window after revision change");
     fork=true;
     view.findChild<QToolButton*>("pgn-work-page-first")->click();Screen::settle();
     need(table->rowCount()==1&&table->item(0,0)->data(Qt::UserRole)==Ledger::id(482),"mixed heads refused");

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <QCryptographicHash>
 #include <QHash>
+#include <QJsonDocument>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
@@ -23,6 +25,7 @@ struct PublicWorkSource
     QList<Row> pending;
     QList<Row> confirmed;    // Confirmed rows already received, from the first one.
     bool pendingPrefixOnly = false;
+    bool changed = false;
     qint64 received = 0;
     qint64 total = 0;
 
@@ -46,9 +49,26 @@ struct PublicWorkSource
         return result;
     }
 
+    // A report may replace its reservation at the same tip and the same count.
+    // Compare each peer with its own first page, including later confirmed reads.
+    bool sameRevision(const QJsonObject& page) const
+    {
+        if (changed) return false;
+        if (view.isEmpty()) return true;
+        const auto first = view.value("state").toObject(), next = page.value("state").toObject();
+        for (const char* key : {"genesis", "height", "bestblockhash", "active_lease_count",
+                                "work_order", "ticket_page_revision"})
+            if (first.value(key) != next.value(key)) return false;
+        return true;
+    }
+
     // Returns true while the following page may still hold unsettled rows.
     bool append(const QJsonObject& page, bool newestOnly = false)
     {
+        if (!sameRevision(page)) {
+            changed = true;
+            return false;
+        }
         if (view.isEmpty()) view = page;
         total = page.value("state").toObject().value("active_lease_count").toInteger(-1);
         const auto received_rows = rows(page);
@@ -117,6 +137,25 @@ public:
         for (const auto& source : sources) {
             const auto next = source.view.value("state").toObject().value("next_unissued_tickets");
             if (next.isArray()) { m_unissued = next; break; }
+        }
+        // My tickets reads multiple independently merged windows. Bind them to
+        // all contributing revisions in tie-breaking order, not to the first node.
+        // Old peers have no revision. Their ordered live IDs are already in memory.
+        if (std::any_of(sources.cbegin(), sources.cend(), [](const auto& source) {
+            return source.view.value("state").toObject().contains("ticket_page_revision");
+        })) {
+            QCryptographicHash hash(QCryptographicHash::Sha256);
+            for (const auto& source : sources) {
+                const auto revision = source.view.value("state").toObject().value("ticket_page_revision");
+                QJsonArray identity{revision, source.total};
+                if (revision.isUndefined()) {
+                    for (const auto& row : source.pending)
+                        identity.append(QJsonArray{row.lease.value("request"), row.lease.value("miner_script"),
+                                                   row.lease.value("report_root")});
+                }
+                hash.addData(QJsonDocument(identity).toJson(QJsonDocument::Compact));
+            }
+            m_revision = QString::fromLatin1(hash.result().toHex());
         }
         // The total of a union cannot be smaller than its largest source.
         // Overlap beyond the first window is unknown until explicit navigation.
@@ -210,6 +249,7 @@ public:
         auto state = view.value("state").toObject();
         state.insert("leases", leases);
         state.insert("lease_offset", offset);
+        if (!m_revision.isEmpty()) state.insert("ticket_page_revision", m_revision);
         if (m_partial) {
             state.remove("active_lease_count");
             state.insert("ticket_count_minimum", std::max<qint64>(m_minimum, m_pending.size()));
@@ -253,6 +293,7 @@ private:
         return result;
     }
 
+    QString m_revision;
     bool m_partial = false;
     qint64 m_minimum = 0;
     PublicWorkSource m_base;

@@ -64,6 +64,67 @@ class SubmittedTicketView(unittest.TestCase):
         fx.now += seconds
         return fx.stage(piece)
 
+    def test_accepted_neighbour_ahead_keeps_both_clocks_until_signed_expiry(self):
+        from self_reservations import SKEW
+        fx = self.fixture
+        piece = fixture.reservation(26, fixture.BOB, issued=fx.now+SKEW)
+        self.assertIs(fx.store.receive(piece), True)
+        received = fx.now
+        fx.stage(piece)
+        for now in (received, piece.issued+30, piece.deadline-1):
+            fx.now = now
+            for key in (None, piece.request):
+                with self.subTest(now=now, key=key):
+                    rows = self.view(key)['state']['leases']
+                    self.assertEqual(len(rows), 1)
+                    row = rows[0]
+                    self.assertEqual(row['reported_time'], received)
+                    self.assertEqual((row['issued_time'], row['deadline_time']), (piece.issued, piece.deadline))
+                    self.assertNotIn('ticket_in_block', row)
+        fx.now = piece.deadline
+        self.assertFalse(self.view()['state']['leases'])
+        row = dict(fx.db.execute('SELECT request_id,report_root FROM compact_gold_report_display_times'))
+        fx.restart()
+        self.connect()
+        fx.g.tip = fixture.BLOCK
+        self.placed[piece.request] = (26, piece.owner, row[piece.request], fixture.BLOCK, 22,
+                                      dict(start='360', end='370'))
+        located, = self.view()['state']['leases']
+        self.assertTrue(located['ticket_in_block'])
+        self.assertEqual((located['issued_time'], located['deadline_time']), (piece.issued, piece.deadline))
+
+    def test_clock_outside_accepted_skew_cannot_supply_dates(self):
+        from self_reservations import SKEW
+        piece = self.stage()
+        with self.fixture.db as db:
+            db.execute("UPDATE compact_gold_report_display_times SET received=?", (piece.issued-SKEW-1,))
+        self.assertFalse(self.view()['state']['leases'])
+
+    def test_transition_between_pages_identifies_new_order_on_unchanged_head(self):
+        fx = self.fixture
+        fx.g.window = list(range(101))
+        for n in range(101):
+            piece = fixture.reservation(n, '0014'+f'{n+1:040x}', issued=fx.now)
+            self.assertIs(fx.store.receive(piece), True)
+            fx.now += 1
+        def page(offset):
+            out = self.view(offset=offset, limit=100)['state']
+            self.assertEqual(out['active_lease_count'], 101)
+            self.assertEqual(out['bestblockhash'], fx.g.tip)
+            self.assertRegex(out.get('ticket_page_revision',''), '^[0-9a-f]{64}$')
+            return out['ticket_page_revision'], [r['ticket_number'] for r in out['leases']]
+        initial, first = page(0)
+        self.assertEqual(first[0], '101')
+        self.assertEqual(page(100), (initial, ['1']))
+        fx.stage(piece)
+        changed, last = page(100)
+        self.assertNotEqual(initial, changed)
+        self.assertEqual(last, ['101'])
+        final, first = page(0)
+        self.assertEqual(changed, final)
+        self.assertEqual(first[0], '100')
+        self.assertCountEqual(first+last, [str(i+1) for i in range(101)])
+
     def test_receipt_without_block_is_not_an_audit_or_a_search(self):
         piece = self.stage()
         for request in (None, piece.request):

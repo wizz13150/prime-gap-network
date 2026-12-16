@@ -142,7 +142,7 @@ private:
             if(offset==first){
                 collected=state;
                 for(const auto* key:{"leases","reports","audits"})collected.insert(key,QJsonArray{});
-            }else for(const auto* key:{"genesis","height","bestblockhash","active_lease_count","work_order"}){
+            }else for(const auto* key:{"genesis","height","bestblockhash","active_lease_count","work_order","ticket_page_revision"}){
                 if(state.value(key)!=collected.value(key)){done({},"Work changed · retry");return;}
             }
             auto mine=collected.value("leases").toArray();

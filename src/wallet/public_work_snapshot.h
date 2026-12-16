@@ -71,6 +71,10 @@ inline QString validatePublicWorkSnapshot(const QJsonObject& view,const QString&
  if(view.value("schema")!="PGN_WORK_VIEW_V1"||view.value("kind")!=kind||view.value("offset").toInteger(-1)!=offset||view.value("limit").toInteger(-1)!=limit||offset<0||limit<1||limit>100)return "Work view identity or page bound changed";
  if((request.isEmpty()&&view.contains("request_id"))||(!request.isEmpty()&&view.value("request_id")!=request))return "Work request identity changed";
  const auto state=view.value("state").toObject();if(state.value("genesis")!=genesis||!canonical(state.value("bestblockhash"))||!integer(state.value("height"),0,2147483647))return "Work view chain anchor invalid";
+ if(state.contains("ticket_page_revision")){
+  const auto revision=state.value("ticket_page_revision").toString();
+  if(revision.size()!=64||!hash.match(revision).hasMatch())return "Invalid ticket page revision";
+ }
  if(!state.value("leases").isArray()||!view.value("reports").isArray()||!view.value("audits").isArray())return "Work view arrays unavailable";
  const auto leases=state.value("leases").toArray(),reports=view.value("reports").toArray(),audits=view.value("audits").toArray();if(leases.size()>100||reports.size()>limit||audits.size()>limit)return "Work view exceeds page bounds";
  const auto accepts=[&](const QJsonValue& id){return canonical(id)&&(request.isEmpty()||id.toString()==request);};

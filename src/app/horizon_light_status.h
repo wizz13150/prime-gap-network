@@ -482,6 +482,10 @@ private:
         QList<wallet::PublicWorkSource> sources;
         QList<qsizetype> nodes;
         for (qsizetype source = 0; source < merge->sources.size(); ++source) {
+            if (merge->sources.at(source).changed) {
+                merge->consume({}, QStringLiteral("Work changed · retry"));
+                return;
+            }
             if (!merge->usable.at(source)) continue;
             nodes.append(merge->order.at(source));
             sources.append(merge->sources.at(source));
@@ -513,9 +517,10 @@ private:
             return;
         }
         readWorkPage({nodes.first()}, merge->kind, int(merged.sourceOffset(span)), int(span.count), {},
-                     [merge, complete](QJsonObject view, QString error) {
-            if (error.isEmpty()) complete(wallet::PublicWorkSource::rows(view));
-            else merge->consume({}, error);
+                     [merge, complete, source = sources.first()](QJsonObject view, QString error) {
+            if (!error.isEmpty()) merge->consume({}, error);
+            else if (!source.sameRevision(view)) merge->consume({}, QStringLiteral("Work changed · retry"));
+            else complete(wallet::PublicWorkSource::rows(view));
         });
     }
 
@@ -543,8 +548,9 @@ private:
                 continue;
             }
             readWorkPage({nodes.at(index)}, merge->kind, int(source.pending.size() + span.offset), int(span.count), {},
-                         [add](QJsonObject view, QString error) {
-                add(error.isEmpty() ? wallet::PublicWorkSource::rows(view) : Rows{});
+                         [add, source](QJsonObject view, QString error) {
+                // Optional dates cannot cross a change in that peer's offset.
+                add(error.isEmpty() && source.sameRevision(view) ? wallet::PublicWorkSource::rows(view) : Rows{});
             });
         }
     }

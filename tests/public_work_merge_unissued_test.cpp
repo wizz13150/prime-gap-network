@@ -1,6 +1,7 @@
 // Only a node that issues tickets lists the next unissued ones: the merged work page keeps that list
 // even when the first node read does not issue tickets (Robert, 8 December 2026).
 #include "wallet/public_work_merge.h"
+#include "wallet/public_work_snapshot.h"
 
 #include <QCoreApplication>
 #include <iostream>
@@ -121,5 +122,84 @@ int main(int argc, char** argv)
     // Same physical request alone cannot erase a later lease or someone else's assignment.
     require(combinedRows({placed,signedRow(physical,false,3701,owner)}).size()==2);
     require(combinedRows({placed,signedRow(physical,false,100,QString(44,'e'))}).size()==2);
+    // RT: ticket 101 moves from first (assigned) to last (submitted)
+    // at a fixed chain tip. The head and count alone cannot detect this.
+    const auto window = [](int offset, const QString& revision, bool moved = false) {
+        QJsonArray rows,reports;
+        for (int i = offset; i < std::min(offset + 100,101); ++i) {
+            const auto number = moved ? (i == 100 ? 101 : 100 - i) : 101 - i;
+            const auto physical=QString::number(number,16).rightJustified(64,'0');
+            const auto actor=QString("0014")+QString::number(number,16).rightJustified(40,'0');
+            QJsonObject lease{{"request",physical},{"state","assigned"},{"ticket_number",QString::number(number)},
+                              {"miner_script",actor},{"source","gateway_pending"},{"issued_time",number}};
+            if (moved && number==101) {
+                lease.insert("ticket_request",physical);
+                lease.insert("request",QString(64,'d'));
+                lease.insert("report_staged",true);
+                lease.insert("report_root",QString(64,'f'));
+                lease.insert("state","report_submitted");
+                lease.insert("reported_time",110);
+                reports.append(QJsonObject{{"request_id",lease.value("request")},{"miner_script",actor},
+                                           {"report_root",lease.value("report_root")},
+                                           {"source","gateway_pending"},{"scientific_accepted",false}});
+            }
+            rows.append(lease);
+        }
+        QJsonObject state{{"genesis",QString(64,'c')},{"bestblockhash",QString(64,'b')},{"height",7},
+                          {"active_lease_count",101},{"leases",rows}};
+        if (!revision.isEmpty()) state.insert("ticket_page_revision", revision);
+        return QJsonObject{{"schema","PGN_WORK_VIEW_V1"},{"kind","tickets"},{"offset",offset},{"limit",100},
+                           {"state",state},{"reports",reports},{"audits",QJsonArray{}}};
+    };
+    const QString a(64,'a'), b(64,'b');
+    const auto valid = [&](const QString& revision) {
+        return pgn::wallet::validatePublicWorkSnapshot(window(0,revision),QString(64,'c'),"tickets",0,100).isEmpty();
+    };
+    pgn::wallet::PublicWorkSource drift;
+    require(drift.append(window(0,a)));
+    require(!drift.append(window(100,b,true)));
+    require(drift.pending.size()==100 && drift.received==100);
+    require(valid(a) && valid({}) && !valid(QString(63,'a')) && !valid(QString(64,'F')));
+    // Keep the new checks buildable against the prior client as a negative control.
+    const auto unchanged = [](const auto& peer,const QJsonObject& response) {
+        if constexpr (requires { peer.sameRevision(response); }) return peer.sameRevision(response);
+        return true;
+    };
+    require(!unchanged(drift,window(100,a)));
+    pgn::wallet::PublicWorkSource initialOnly;
+    require(!initialOnly.append(window(0,a),true) && initialOnly.pendingPrefixOnly && initialOnly.received==100);
+    require(!unchanged(initialOnly,window(100,{})) && !unchanged(initialOnly,window(100,b)));
+    require(unchanged(initialOnly,window(100,a)));
+    const auto complete = [&](const QString& revision, bool moved = false) {
+        pgn::wallet::PublicWorkSource result;
+        require(result.append(window(0,revision,moved)));
+        require(!result.append(window(100,revision,moved)) && result.pending.size()==101);
+        return result;
+    };
+    const auto original=complete(a), legacy=complete({});
+    const auto revisionOf=[](const pgn::wallet::PublicWorkMerge& merge,int offset) {
+        return merge.page(offset,100,{}).value("state").toObject().value("ticket_page_revision").toString();
+    };
+    require(revisionOf(pgn::wallet::PublicWorkMerge({legacy}),0).isEmpty());
+    const pgn::wallet::PublicWorkMerge stable({next,original}), changed({next,complete(b,true)});
+    const auto token=revisionOf(stable,0);
+    require(token.size()==64 && token==revisionOf(stable,100) && token!=revisionOf(changed,100));
+    require(revisionOf(pgn::wallet::PublicWorkMerge({original,legacy}),0)!=
+            revisionOf(pgn::wallet::PublicWorkMerge({original,complete({},true)}),0));
+    // The other miner's higher-priority ticket and all 101 local tickets
+    // survive once across the boundary of the two stable merged pages.
+    for (const auto* snapshot : {&stable,&changed}) {
+        QSet<QString> keys;
+        for (int offset : {0,100}) {
+            const auto leases=snapshot->page(offset,100,{}).value("state").toObject().value("leases").toArray();
+            require(leases.size()==(offset ? 2 : 100));
+            if (!offset) require(leases.first().toObject().value("request")==QString(64,'e'));
+            for (const auto& row : leases) {
+                const auto lease=row.toObject();
+                keys.insert(lease.value("ticket_request").toString(lease.value("request").toString()));
+            }
+        }
+        require(keys.size()==102);
+    }
     std::cout << "PASS " << checks << " unissued ticket merge checks\n";
 }

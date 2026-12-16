@@ -713,6 +713,8 @@ class PlannedWorkGateway(LightGateway):
             self._add_claim_signed_hours(view)
             if payload["kind"] == "tickets":
                 self._ticket_display_keys(view, payload.get("request_id"))
+                if request_id is None and rules_for(self.genesis).report_audits_from:
+                    state["ticket_page_revision"] = self._ticket_page_revision(assigned, pending, claims)
         if payload["kind"] == "tickets" and "request_id" not in payload:
             coverage = self._scientific_coverage_at(head)
             if coverage is not None:
@@ -947,11 +949,23 @@ class PlannedWorkGateway(LightGateway):
         subject = _tagged_hash("PGN/GOLD/TICKET-AUDIT/1", _id(request) + _script(owner))
         return _tagged_hash("PGN/GOLD/CERTIFIED-BATCH-REPORT/1", _id(self.genesis) + _id(subject))
 
+    @staticmethod
+    def _ticket_page_revision(assigned, pending, claims):
+        """Bind adjacent pages to the same live prefix. The head covers the settled suffix."""
+        import json
+        prefix = (
+            [(key, owner, number, issued) for key, owner, number, issued in assigned],
+            [(r.request, r.owner, r.identity.hex()) for _, _, r, _ in pending],
+            [(row["request"], row["miner_script"], row["report_root"], row.get("state"),
+              row.get("reported_time")) for row, _, _ in claims],
+        )
+        return sha256(json.dumps(prefix, separators=(",", ":")).encode("ascii")).hexdigest()
+
     def _submitted_rows(self, head, exclude, exact, claims):
         """Show receipt of the signed report during its hour, separately from any inclusion or audit."""
         import json
         from gold_audit_proof import GoldReport
-        from self_reservations import SelfReservation
+        from self_reservations import SKEW, SelfReservation
         service = getattr(self, "self_reservations", None)
         reports = getattr(self.gold_settlement, "recent_reports", None)
         if service is None or reports is None or not rules_for(self.genesis).report_audits_from:
@@ -966,7 +980,9 @@ class PlannedWorkGateway(LightGateway):
                  JOIN compact_gold_reports r USING(genesis,request_id)
                  JOIN compact_gold_assignments a USING(genesis,request_id)
                  WHERE t.genesis=? AND t.actor=r.actor_script AND """
-        args = (self.genesis, now - TICKET_HOUR_SECONDS)
+        # Receipt is on our clock. Include the whole signed hour of a
+        # neighbour already accepted by SelfReservationStore, even if ahead.
+        args = (self.genesis, now - TICKET_HOUR_SECONDS - SKEW)
         query = sql + "t.received>?"
         if undated:
             # Even after E, a confirmed member keeps its own signed dates.
@@ -991,7 +1007,7 @@ class PlannedWorkGateway(LightGateway):
                 if exact not in (None, request, key):
                     continue
                 piece = SelfReservation.from_lease(self.genesis, request, physical, owner, proof)
-                if not piece.issued <= received < piece.deadline or received > now:
+                if not piece.issued - SKEW <= received < piece.deadline or received > now:
                     continue
             except (TypeError, ValueError, IndexError, OverflowError):
                 continue
