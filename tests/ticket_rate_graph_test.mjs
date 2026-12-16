@@ -41,18 +41,19 @@ function element(){
         appendChild(el){this.children.push(el);},click(){this.onclick();},
         get lastElementChild(){return this.children.at(-1);}};
 }
-const periods=element(), zones=element(), info=element(), canvas=element();
+const info=element(), canvas=element();
 const context=new Proxy({fillText(label){ticks.push(label);}},{
     get(target,key){return target[key]??((...args)=>{for(const n of args)assert.ok(Number.isFinite(n));});}
 });
 Object.assign(canvas,{clientWidth:960,clientHeight:100,getContext:()=>context});
-const host={...element(),querySelector:q=>q==='canvas'?canvas:info,querySelectorAll:()=>[periods,zones]};
+const host={...element(),querySelector:q=>q==='canvas'?canvas:info,querySelectorAll:()=>[]};
 globalThis.document={body:element(),createElement:tag=>tag==='section'?host:element()};
 globalThis.window={devicePixelRatio:1};
 globalThis.ResizeObserver=class{observe(){}};
 globalThis.requestAnimationFrame=cb=>frames.push(cb);
 let winnerRequest;
-const graph=mountTicketGraph((height,tip)=>{winnerRequest=[height,tip];});
+const chosen=[];
+const graph=mountTicketGraph((height,tip)=>{winnerRequest=[height,tip];},period=>chosen.push(period));
 function paint(){while(frames.length)frames.shift()();}
 graph.receive({action:'show'});
 graph.receive({action:'blocks',...chunk,height:2,blocks:[[1700003600,3],[1700000000,0]],done:true});
@@ -69,11 +70,16 @@ assert.doesNotMatch(info.textContent,/Other fork/);
 graph.receive({action:'winner',tip:'A',height:2,label:'Miner One'});
 paint();
 assert.match(info.textContent,/Winner Miner One/);
+// The period and time-zone buttons are the tab's (Qt): a zoom unlights them, a double-click lights All.
+canvas.onwheel({offsetX:800,deltaY:-200,preventDefault(){}});
 canvas.onwheel({offsetX:800,deltaY:-200,preventDefault(){}});
 canvas.ondblclick();
-zones.lastElementChild.click();
+assert.deepEqual(chosen,[null,0]);
+graph.receive({action:'zone',local:true});
+graph.receive({action:'period',seconds:3600});
+canvas.onpointermove({offsetX:925,offsetY:80});
 paint();
-assert.equal(periods.lastElementChild['aria-pressed'],'true');
+assert.match(info.textContent,/Block 2 .*local/);
 graph.receive({action:'unavailable'});
 paint();
 assert.match(info.textContent,/unavailable/);

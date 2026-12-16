@@ -182,7 +182,8 @@ function endpoints(value){
  }
  return result;
 }
-const ticketGraph=mountTicketGraph((height,tip)=>send({action:"graph_winner",height,tip}));
+const ticketGraph=mountTicketGraph((height,tip)=>send({action:"graph_winner",height,tip}),
+    period=>send({action:"graph_period",period}));
 const apply=window.pgnAuditApply,project=window.pgnAuditProject,oldPreview=window.pgnAuditPreview;
 window.pgnAuditLandingMarker=job=>{
  if(!matchesAtlasActivityAnchor(atlas,verifiedActivity))return undefined;
