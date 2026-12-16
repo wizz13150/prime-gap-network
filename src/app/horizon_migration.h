@@ -47,6 +47,7 @@ inline constexpr auto HorizonMigrationSchema="pgn-horizon-migration-1";
 struct MigratedFile {QString relative;qint64 size{};QByteArray sha256;};
 struct TreeCopy {
  QString from,to,error;qint64 files{},bytes{};QByteArray manifestSha256;
+ bool createdHere{};
  bool ok()const{return error.isEmpty();}
  QJsonObject json()const{return {{"from",from},{"to",to},{"files",files},{"bytes",QString::number(bytes)},
   {"manifest_sha256",QString::fromLatin1(manifestSha256.toHex())}};}
@@ -100,7 +101,10 @@ inline TreeCopy copyVerifiedTree(const QString& source,const QString& staging,co
  QString error;const auto before=scanMigrationTree(source,excluded,error);
  if(!before){result.error=error;return result;}
  if(QFileInfo::exists(staging)){result.error="The staging folder "+staging+" already exists.";return result;}
- if(!QDir().mkpath(staging)){result.error="Cannot create "+staging;return result;}
+ if(!QDir().mkpath(QFileInfo(staging).absolutePath())||!QDir().mkdir(staging)){
+  result.error="Cannot create "+staging;return result;
+ }
+ result.createdHere=true;
  qint64 total=0;for(const auto& f:*before)total+=f.size;
  QList<MigratedFile> copied;qint64 done=0;
  // Empty folders are kept too (Core and the engine expect some to exist).
@@ -200,9 +204,15 @@ inline QString migrationStateName(HorizonMigrationOutcome::State s){
   case HorizonMigrationOutcome::State::Deferred:return "deferred";case HorizonMigrationOutcome::State::Failed:return "failed";default:return "nothing_to_do";}
 }
 inline std::optional<QJsonObject> switchedHorizonMigration(const QString& journal,const QString& genesis){
- const auto value=readSmallJson(journal,262144);
- if(!value||value->value("schema")!=HorizonMigrationSchema||value->value("state")!="switched"||
-    value->value("genesis_hash").toString().compare(genesis,Qt::CaseInsensitive)!=0)return std::nullopt;
+ auto value=readSmallJson(journal,262144);
+ const auto matches=[&](const QJsonObject& record){
+  return record.value("schema")==HorizonMigrationSchema&&
+         record.value("genesis_hash").toString().compare(genesis,Qt::CaseInsensitive)==0;
+ };
+ if(!value||!matches(*value))return std::nullopt;
+ // A later move of the chain must not undo the already committed data move.
+ if(value->value("state")=="copying")value=value->value("previous").toObject();
+ if(value->value("state")!="switched"||!matches(*value))return std::nullopt;
  return value;
 }
 // After a switch, an old explicit data folder (a shortcut or updater argument
@@ -242,6 +252,62 @@ inline int rewriteMovedDataReferences(const QString& copy,const QString& oldRoot
 inline qint64 migrationTreeBytes(const QString& root,const QStringList& excluded){
  QString error;const auto files=scanMigrationTree(root,excluded,error);
  if(!files)return -1;qint64 total=0;for(const auto& f:*files)total+=f.size;return total;
+}
+
+// A crash can leave complete trees beside a partial one. A journal alone does
+// not certify the contents. Check both the old and staged bytes again.
+inline std::optional<TreeCopy> verifiedMigrationStage(const QString& source,const QString& staging,
+                                                       const QStringList& excluded,bool& incomplete){
+ incomplete=false;
+ QString error;
+ const auto before=scanMigrationTree(source,excluded,error),copy=scanMigrationTree(staging,{},error);
+ if(!before||!copy||copy->size()>before->size())return std::nullopt;
+ QCryptographicHash manifest(QCryptographicHash::Sha256);
+ TreeCopy result;result.from=QDir::cleanPath(source);result.to=QDir::cleanPath(staging);
+ const QDir origin(source),target(staging);
+ // Also check empty directories, links and transient files omitted by the normal scan.
+ QDirIterator entries(staging,QDir::AllEntries|QDir::NoDotAndDotDot|QDir::Hidden|QDir::System,QDirIterator::Subdirectories);
+ while(entries.hasNext()){
+  const auto path=target.relativeFilePath(entries.next());const auto entry=entries.fileInfo();
+  if(entry.isSymLink()||entry.isJunction()||migrationExcluded(path,excluded)||
+     (entry.isDir()?!QFileInfo(origin.filePath(path)).isDir():!entry.isFile()||migrationSkipsFile(path)))return std::nullopt;
+ }
+ bool partial=copy->size()<before->size();
+ QDirIterator dirs(source,QDir::Dirs|QDir::NoDotAndDotDot|QDir::Hidden,QDirIterator::Subdirectories);
+ while(dirs.hasNext()){
+  const auto path=origin.relativeFilePath(dirs.next());
+  if(!migrationExcluded(path,excluded)&&!QFileInfo(target.filePath(path)).isDir())partial=true;
+ }
+ qsizetype i=0;
+ for(const auto& staged:*copy){
+  while(i<before->size()&&(*before)[i].relative<staged.relative)++i;
+  if(i==before->size())return std::nullopt;
+  const auto& file=(*before)[i++];
+  if(file.relative!=staged.relative||file.size<staged.size)return std::nullopt;
+  // A partial file must be an exact prefix. Never reclaim a divergent copy.
+  QFile old(origin.filePath(file.relative)),now(target.filePath(file.relative));
+  if(!old.open(QIODevice::ReadOnly)||!now.open(QIODevice::ReadOnly))return std::nullopt;
+  QCryptographicHash digest(QCryptographicHash::Sha256);
+  qint64 checked=0;
+  while(checked<staged.size){
+   const auto chunk=now.read(std::min<qint64>(staged.size-checked,1<<20));
+   if(chunk.isEmpty()||old.read(chunk.size())!=chunk)return std::nullopt;
+   digest.addData(chunk);checked+=chunk.size();
+  }
+  if(old.error()!=QFileDevice::NoError||now.error()!=QFileDevice::NoError||!now.atEnd())return std::nullopt;
+  if(file.size!=checked)partial=true;
+  manifest.addData(file.relative.toUtf8()+'\0'+QByteArray::number(checked)+'\0'+digest.result());
+  ++result.files;result.bytes+=checked;
+ }
+ const auto after=scanMigrationTree(source,excluded,error);
+ if(!after||after->size()!=before->size())return std::nullopt;
+ for(qsizetype j=0;j<before->size();++j){
+  const auto& a=(*before)[j];const auto& b=(*after)[j];
+  if(a.relative!=b.relative||a.size!=b.size||a.modifiedMs!=b.modifiedMs)return std::nullopt;
+ }
+ incomplete=partial;
+ result.manifestSha256=manifest.result();
+ return result;
 }
 
 inline HorizonMigrationOutcome runHorizonMigration(const HorizonMigrationRequest& r){
@@ -306,6 +372,42 @@ inline HorizonMigrationOutcome runHorizonMigration(const HorizonMigrationRequest
   else needed+=c+w;
  }
  const auto home=horizonHome();QDir().mkpath(home);
+ const auto dataStaging=r.newDataRoot+".migrating",chainStaging=r.chainTarget+".migrating",walletStaging=r.walletTarget+".migrating";
+ QJsonObject stages;
+ if(moveData)stages.insert(clean(dataStaging),clean(r.oldDataRoot));
+ if(moveChain)stages.insert(clean(chainStaging),oldChain);
+ if(moveChain&&!oldWallets.isEmpty())stages.insert(clean(walletStaging),oldWallets);
+ const auto interrupted=readSmallJson(r.journal,262144);
+ const bool sameAttempt=interrupted&&interrupted->value("schema")==HorizonMigrationSchema&&
+   interrupted->value("genesis_hash")==r.genesis.toLower()&&interrupted->value("state")=="copying"&&
+   interrupted->value("staging")==stages;
+ journal.insert("staging",stages);
+ QHash<QString,TreeCopy> reusable;
+ QStringList incomplete;
+ for(auto it=stages.constBegin();it!=stages.constEnd();++it){
+  const auto stage=it.key();const auto source=it.value().toString();
+  const QFileInfo info(stage);
+  if(!info.exists()&&!info.isSymLink()&&!info.isJunction())continue;
+  const auto path=info.canonicalFilePath();
+  bool protectedPath=!sameAttempt||!info.isDir()||info.isSymLink()||info.isJunction()||
+       path.isEmpty()||!horizonPathInside(path,QFileInfo(home).canonicalFilePath());
+  for(const auto& original:{r.oldDataRoot,profileSource,oldChain,oldWallets}){
+   if(original.isEmpty())continue;
+   const auto prior=QFileInfo(original).canonicalFilePath();
+   protectedPath|=horizonPathInside(path,prior)||horizonPathInside(prior,path);
+  }
+  if(protectedPath){out.state=State::Deferred;out.message="An unrecognised migration folder was left untouched: "+stage;return out;}
+  bool partial=false;
+  const auto ready=verifiedMigrationStage(source,stage,same(stage,chainStaging)?chainExcluded:QStringList{},partial);
+  if(!ready){out.state=State::Deferred;out.message="The interrupted migration differs from its source: "+stage;return out;}
+  if(partial)incomplete.append(stage);
+  else{reusable.insert(stage,*ready);needed-=ready->bytes;}
+ }
+ for(const auto& stage:incomplete)if(!removeTreeWithoutFollowingLinks(stage,out.message)){
+  out.state=State::Deferred;return out;
+ }
+ // Re-query the volume after reclaiming this interrupted attempt's incomplete
+ // staging. Never infer physical free space from the lengths of removed files.
  const QStorageInfo volume(home);
  if(volume.isValid()&&volume.bytesAvailable()>=0&&volume.bytesAvailable()<needed+r.marginBytes){
   out.state=State::Deferred;out.message=QString("Not enough free space to copy %1 MB into the Horizon folder; the old places stay in use.").arg(needed/1000000);return out;
@@ -314,31 +416,46 @@ inline HorizonMigrationOutcome runHorizonMigration(const HorizonMigrationRequest
   journal.insert("previous",*previous);
   if(previous->contains("data"))journal.insert("data",previous->value("data"));
  }
- journal.insert("state","copying");writeSmallJson(r.journal,journal);
+ journal.insert("state","copying");
+ if(!writeSmallJson(r.journal,journal)){out.state=State::Failed;out.message="Cannot record migration staging";return out;}
 
  // ---- Copy and verify everything into staging folders first.
+ TreeCopy data,chain,wallets;
  const auto fail=[&](const QString& message,const QStringList& staging){
-  for(const auto& s:staging){QString ignored;removeTreeWithoutFollowingLinks(s,ignored);}
+  for(const auto& s:staging){
+   const auto stage=clean(s);
+   if(!stages.contains(stage)||!QFileInfo::exists(stage))continue;
+   const bool createdHere=(data.createdHere&&clean(data.to)==stage)||
+       (chain.createdHere&&clean(chain.to)==stage)||(wallets.createdHere&&clean(wallets.to)==stage);
+   if(!createdHere&&!reusable.contains(stage))continue;
+   bool partial=false;
+   const auto source=stages.value(stage).toString();
+   if(verifiedMigrationStage(source,stage,same(stage,chainStaging)?chainExcluded:QStringList{},partial)){
+    QString ignored;removeTreeWithoutFollowingLinks(stage,ignored);
+   }else if(createdHere){
+    // Retain a faulty copy for diagnosis, without consuming the next attempt's name.
+    const auto kept=stage+".failed-"+stamp;
+    if(QDir().rename(stage,kept))notes.append("Kept interrupted copy: "+kept);
+   }
+  }
   // A failed attempt never hides an earlier, completed switch.
   if(previous)writeSmallJson(r.journal,*previous);
-  else{journal.insert("state","failed");journal.insert("error",message.left(600));writeSmallJson(r.journal,journal);}
+  else{journal.insert("state","failed");journal.insert("error",message.left(600));journal.insert("notes",notes);writeSmallJson(r.journal,journal);}
   out.state=State::Failed;out.message=message;out.dataRoot=moveData?r.oldDataRoot:r.newDataRoot;out.profileDir=profileSource;return out;
  };
- const auto dataStaging=r.newDataRoot+".migrating",chainStaging=r.chainTarget+".migrating",walletStaging=r.walletTarget+".migrating";
- for(const auto& s:{dataStaging,chainStaging,walletStaging}){QString ignored;removeTreeWithoutFollowingLinks(s,ignored);} // leftovers of an interrupted attempt (our own copies)
- TreeCopy data,chain,wallets;
  if(moveData){
-  data=copyVerifiedTree(r.oldDataRoot,dataStaging);if(!data.ok())return fail(data.error,{dataStaging});
-  journal.insert("data_settings_rewritten",rewriteMovedDataReferences(dataStaging,r.oldDataRoot,r.newDataRoot));
+  data=reusable.contains(clean(dataStaging))?reusable.value(clean(dataStaging)):copyVerifiedTree(r.oldDataRoot,dataStaging);
+  if(!data.ok())return fail(data.error,{dataStaging});
  }
  if(moveChain){
-  chain=copyVerifiedTree(oldChain,chainStaging,chainExcluded);
+  chain=reusable.contains(clean(chainStaging))?reusable.value(clean(chainStaging)):copyVerifiedTree(oldChain,chainStaging,chainExcluded);
   if(!chain.ok())return fail(chain.error,{dataStaging,chainStaging});
   if(!oldWallets.isEmpty()){
-   wallets=copyVerifiedTree(oldWallets,walletStaging);
+   wallets=reusable.contains(clean(walletStaging))?reusable.value(clean(walletStaging)):copyVerifiedTree(oldWallets,walletStaging);
    if(!wallets.ok())return fail(wallets.error,{dataStaging,chainStaging,walletStaging});
   }
  }
+ if(moveData)journal.insert("data_settings_rewritten",rewriteMovedDataReferences(dataStaging,r.oldDataRoot,r.newDataRoot));
  // ---- Switch: staging folders take their final names.
  if(moveData){
   QDir().mkpath(QFileInfo(r.newDataRoot).absolutePath());
