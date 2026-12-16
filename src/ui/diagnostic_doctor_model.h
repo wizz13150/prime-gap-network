@@ -122,6 +122,8 @@ inline DoctorHeadline doctorHeadline(const QList<Check>& checks)
     const auto n = pgn::diagnostics::countChecks(checks);
     const int applies = int(checks.size()) - n.notApplicable;
     const int measured = n.ok + n.watch + n.problem;
+    if (!checks.isEmpty() && !applies)
+        return {"grey", "No applicable checks", "Nothing to check here", {}, {}, {}};
     if (checks.isEmpty() || (!n.problem && measured * 3 < applies))
         return {"grey", "Checking…", "Checking…", QStringLiteral("%1 of %2 checks measured so far.").arg(measured).arg(applies), {}, {}};
     for (const auto& c : checks) {
