@@ -96,6 +96,14 @@ struct GoldChainRules {
     //    the same Core before the height.
     int32_t ticket_unique_from{0};
     int32_t autonomous_audits_from{0}; // Claim height. Zero leaves existing networks unchanged.
+    // Where the audit of a report opens.
+    // 0: on the beacon, the block after the report's block (8 Dec 2026, d48963b, never decided by Alex): the draw
+    //    waits one more Gold block.
+    // > 0: from this claim height on, the audit opens on the report's own block: its hash is the draw's chance,
+    //    and the two answers may enter the very next block (Alex, 16 Dec 2026: "pourquoi on attendrait un bloc ?").
+    //    A claim below the height keeps the beacon after it, so the block at this height anchors both kinds.
+    //    A Core update sets it: every node must run that Core before the height.
+    int32_t claim_anchor_from{0};
 
     constexpr bool SelfReservation() const
     {
@@ -147,6 +155,14 @@ constexpr bool ReportAuditsActive(const GoldChainRules& rules, int32_t claim_hei
     return rules.report_audits_from > 0 && claim_height >= rules.report_audits_from;
 }
 
+// AutonomousAuditGoldRules whose audits open on the report's own block from CLAIM_ANCHOR_FROM (Alex, 16 Dec 2026).
+inline constexpr int32_t ClaimAnchorFrom1b003fb5{20};
+inline constexpr GoldChainRules ClaimAnchorGoldRules{[] {
+    auto rules = AutonomousAuditGoldRules;
+    rules.claim_anchor_from = ClaimAnchorFrom1b003fb5;
+    return rules;
+}()};
+
 // True when a block at carrier_height settles at most one ticket report per range.
 constexpr bool UniqueTicketsActive(const GoldChainRules& rules, int32_t carrier_height)
 {
@@ -159,6 +175,18 @@ constexpr bool AutonomousAuditsActive(const GoldChainRules& rules, int32_t claim
     return rules.SelfReservation() && rules.audits == GoldAuditRule::DrawnRecentWork &&
            ReportAuditsActive(rules, claim_height) && rules.autonomous_audits_from > 0 &&
            claim_height >= rules.autonomous_audits_from;
+}
+
+// True when an audit anchored on a block at `anchor_height` may read the report of that same block.
+constexpr bool ClaimAnchorActive(const GoldChainRules& rules, int32_t anchor_height)
+{
+    return rules.claim_anchor_from > 0 && anchor_height >= rules.claim_anchor_from;
+}
+
+// The anchor an audit of a report claimed at `claim_height` opens on: the claim block itself, or the block after it.
+constexpr int32_t AuditAnchorHeight(const GoldChainRules& rules, int32_t claim_height)
+{
+    return ClaimAnchorActive(rules, claim_height) ? claim_height : claim_height + 1;
 }
 
 struct GoldChainRuleEntry {
@@ -188,8 +216,9 @@ inline constexpr std::array GoldChainRuleTable{
     // Gold Testnet 2026-12-11 "audits hebdomadaires cible horaire" (Alex, 11 Dec 2026: reset): every ticket audited,
     // the audits paid once a week (Monday 00:00 UTC); the hourly Gold target not active yet (WeeklyAuditGoldRules).
     GoldChainRuleEntry{"61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c", WeeklyAuditGoldRules},
-    // Gold Testnet 2026-12-16 (Alex, reset): one settled report per range, audits without the miner, from block 1.
-    GoldChainRuleEntry{"1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3", AutonomousAuditGoldRules},
+    // Gold Testnet 2026-12-16 (Alex, reset): one settled report per range, audits without the miner, from block 1;
+    // the audits open on the report's own block from ClaimAnchorFrom1b003fb5 (Alex, 16 Dec 2026).
+    GoldChainRuleEntry{"1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3", ClaimAnchorGoldRules},
 };
 
 inline GoldChainRules GoldChainRulesFor(const uint256& chain)

@@ -231,7 +231,7 @@ class AutonomousRounds:
                             self.index.settle(subject)
                         continue
                     draws[subject] = draw
-                    if placed.height < height:  # no beacon before the next block
+                    if rules.audit_anchor_height(placed.height) <= height:  # its anchor block is on the branch
                         jobs[subject] = AuditJob.from_draw(rules, placed, height, draw), draw
                 except (KeyError, TypeError, ValueError, CoreRpcError):
                     incomplete = True
@@ -361,7 +361,8 @@ class AutonomousRounds:
                 return None
         height, jobs = job.placed.height, []
         for slot in (0, 1):
-            row = dict(slot=slot, expired=False, attempt=0, issued=height + 1)
+            row = dict(slot=slot, expired=False, attempt=0, issued=rules_for(job.placed.deposit.report.chain)
+                       .audit_anchor_height(height))
             if slot in pair:
                 jobs.append(dict(row, actor=pair[slot].actor, state="committed"))
             elif slot in disputed:

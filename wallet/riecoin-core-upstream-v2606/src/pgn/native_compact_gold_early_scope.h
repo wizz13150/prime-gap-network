@@ -6,6 +6,8 @@
 #include "native_gold_lease_epoch.h"
 #include "native_gold_open_audit.h"
 
+#include <algorithm>
+#include <array>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -98,7 +100,18 @@ struct OpenGoldAudit {
     GoldClaim claim;
     GoldAuditDraw draw;
     std::optional<Hash> report_root; // The report batch root of the claim block's coinbase.
+    const CBlockIndex* claimed_at{}; // The block that holds the audited report.
 };
+
+// The blocks whose report an audit anchored on `anchor` may read: the anchor itself once the audits open on the
+// report's own block (ClaimAnchorActive), and the block before it for a claim older than that height. At the
+// height itself both are read: the report's place under the block's root, or its Gold, tells which.
+inline std::array<const CBlockIndex*, 2> AuditClaimBlocks(const CBlockIndex& anchor, const GoldChainRules& rules)
+{
+    const bool own = ClaimAnchorActive(rules, anchor.nHeight);
+    const bool before = !own || anchor.nHeight == rules.claim_anchor_from;
+    return {own ? &anchor : nullptr, before ? anchor.pprev : nullptr};
+}
 
 // audited_owner: the owner of the audited report when it is not the block's Gold (ReadOpenReportAudit).
 // The draw leaves out the audited report's owner, as it leaves out the Gold's miner.
@@ -135,31 +148,29 @@ inline std::optional<OpenGoldAudit> ReadOpenGoldAudit(const CCoinsView& view, co
     }
     auto draw = DrawGoldAuditors(entries, beacon, audited_owner ? *audited_owner : claimed->owner, rules);
     SetSoloBootstrap(draw, claimed_at.nHeight);
-    return OpenGoldAudit{std::move(*claimed), std::move(draw), ReadReportBatchRoot(*carrier->Coinbase())};
+    return OpenGoldAudit{std::move(*claimed), std::move(draw), ReadReportBatchRoot(*carrier->Coinbase()), &claimed_at};
 }
 
-// The open audit of `report` on the beacon `anchor`. The report is either the Gold claimed in the block
-// before the beacon (an empty place in the batch), or, on a chain that audits every report
+// The open audit of `report` read in one claim block, on the anchor `anchor`. The report is either the Gold
+// claimed in that block (an empty place in the batch), or, on a chain that audits every report
 // (ReportAuditsActive), another report of that block's report batch: a ticket without a Gold. Such a
 // report proves its place under the batch root the claim block's coinbase commits; the Gold itself is
 // audited only in its own form, never a second time through the batch. The returned claim is the
-// audited report and the draw leaves out its owner. Shared by block validation and the preview RPC.
-inline std::optional<OpenGoldAudit> ReadOpenReportAudit(const CCoinsView& view, const CBlockIndex& parent,
-    const CBlockIndex& anchor, const NativeRequestHistoryArchive& history, const uint256& chain,
-    RequestHistoryArchiveBudget archive, ScriptWorkBudget signatures, const GoldClaim& report)
+// audited report and the draw leaves out its owner.
+inline std::optional<OpenGoldAudit> ReadOpenReportAuditAt(const CCoinsView& view, const CBlockIndex& parent,
+    const CBlockIndex& anchor, const CBlockIndex& claimed_at, const NativeRequestHistoryArchive& history,
+    const uint256& chain, RequestHistoryArchiveBudget archive, ScriptWorkBudget signatures, const GoldClaim& report)
 {
-    const auto* claimed_at = anchor.pprev;
-    if (!claimed_at) return std::nullopt;
     const auto& place = report.proof;
     const bool batch_member = place.report_index != 0 || !place.report_path.empty();
-    auto open = ReadOpenGoldAudit(view, parent, *claimed_at, anchor.GetBlockHash(), history, chain, archive,
+    auto open = ReadOpenGoldAudit(view, parent, claimed_at, anchor.GetBlockHash(), history, chain, archive,
                                   signatures, batch_member ? &report.owner : nullptr);
     if (!open) return std::nullopt;
     if (!batch_member) {
         if (!SameGoldReport(open->claim, report)) return std::nullopt;
         return open;
     }
-    if (!ReportAuditsActive(GoldChainRulesFor(chain), claimed_at->nHeight) || !open->report_root ||
+    if (!ReportAuditsActive(GoldChainRulesFor(chain), claimed_at.nHeight) || !open->report_root ||
         open->claim.request == report.request) return std::nullopt;
     const auto identity = ReportIdentity({ToHash(chain), ToHash(report.request)},
                                          place.count_root, place.scientific_root);
@@ -170,16 +181,33 @@ inline std::optional<OpenGoldAudit> ReadOpenReportAudit(const CCoinsView& view, 
     return open;
 }
 
-inline bool OpenEarlyAuditMatchesChain(const CCoinsView& view, const CBlockIndex& parent,
+// The open audit of `report` on the anchor `anchor`: the block before it (the beacon after the claim), or the
+// anchor itself once the audits open on the report's own block (AuditClaimBlocks). Shared by block validation
+// and the preview RPC. open->claimed_at names the block that holds the report.
+inline std::optional<OpenGoldAudit> ReadOpenReportAudit(const CCoinsView& view, const CBlockIndex& parent,
+    const CBlockIndex& anchor, const NativeRequestHistoryArchive& history, const uint256& chain,
+    RequestHistoryArchiveBudget archive, ScriptWorkBudget signatures, const GoldClaim& report)
+{
+    for (const auto* claimed_at : AuditClaimBlocks(anchor, GoldChainRulesFor(chain))) {
+        if (!claimed_at) continue;
+        auto open = ReadOpenReportAuditAt(view, parent, anchor, *claimed_at, history, chain, archive, signatures,
+                                          report);
+        if (open) return open;
+    }
+    return std::nullopt;
+}
+
+// The block that holds the audited report when the receipt's two answers match the chain's draw, else nullptr.
+inline const CBlockIndex* OpenEarlyAuditMatchesChain(const CCoinsView& view, const CBlockIndex& parent,
     const CBlockIndex& anchor, const NativeRequestHistoryArchive& history, const ChainRangePolicy& policy,
     RequestHistoryArchiveBudget archive, ScriptWorkBudget signatures, const EarlyAuditReceipt& receipt)
 {
     const auto& report = receipt.report;
-    if (!anchor.pprev || parent.nHeight < anchor.nHeight) return false;
+    if (!anchor.pprev || parent.nHeight < anchor.nHeight) return nullptr;
     const auto open = ReadOpenReportAudit(view, parent, anchor, history, policy.Chain(), archive, signatures, report);
-    if (!open || open->claim.range != report.range) return false;
+    if (!open || open->claim.range != report.range) return nullptr;
     return GoldOpenAuditorsAllowed(open->draw, receipt.auditors, receipt.challenger, report.owner,
-                                   uint32_t(parent.nHeight - anchor.nHeight));
+                                   uint32_t(parent.nHeight - anchor.nHeight)) ? open->claimed_at : nullptr;
 }
 
 // A ticket without a Gold (a place in its block's batch) is audited only when its range was open to its owner
@@ -238,10 +266,11 @@ inline bool EarlyAuditMatchesPlan(const CCoinsView& view, const CBlockIndex& par
         plan->RequestIdentity(report.range) != report.request) return false;
     if (self_reservation) {
         const bool ticket = report.proof.report_index != 0 || !report.proof.report_path.empty();
-        return OpenGoldAudits(rules) && anchor.pprev &&
-            (!ticket || TicketAuditAdmitted(view, *anchor.pprev, history, policy.Chain(), rules,
-                                            plan->FirstOrdinaryRange(), report)) &&
-            OpenEarlyAuditMatchesChain(view, parent, anchor, history, policy, archive, signatures, receipt);
+        if (!OpenGoldAudits(rules)) return false;
+        const auto* claimed_at = OpenEarlyAuditMatchesChain(view, parent, anchor, history, policy, archive,
+                                                            signatures, receipt);
+        return claimed_at && (!ticket || TicketAuditAdmitted(view, *claimed_at, history, policy.Chain(), rules,
+                                                             plan->FirstOrdinaryRange(), report));
     }
     // Issuer chains audit each report alone: a receipt never names a place in a batch there.
     if (report.proof.report_index != 0 || !report.proof.report_path.empty()) return false;

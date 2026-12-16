@@ -105,7 +105,8 @@ RPCMethod pgnpreviewearlyaudit()
                 ? manager.m_blockman.LookupBlockIndex(*anchor_hash) : nullptr;
             if (!anchor || tip.GetAncestor(anchor->nHeight)!=anchor)
                 throw JSONRPCError(RPC_VERIFY_ERROR,"The early audit anchor is outside the accepted chain");
-            if (AutonomousAuditsActive(GoldChainRulesFor(chain), anchor->nHeight - 1))
+            if (AutonomousAuditsActive(GoldChainRulesFor(chain),
+                    ClaimAnchorActive(GoldChainRulesFor(chain), anchor->nHeight) ? anchor->nHeight : anchor->nHeight - 1))
                 throw JSONRPCError(RPC_VERIFY_ERROR,"This report requires a complete autonomous audit receipt");
 
             const size_t max_bytes=std::min<size_t>(budget.maximum_script_bytes,
@@ -181,7 +182,7 @@ RPCMethod pgnpreviewearlyaudit()
                     throw JSONRPCError(RPC_VERIFY_ERROR,batch_member
                         ? "The early audit anchor is not the beacon of this report's block"
                         : "The early audit anchor is not the beacon of this Gold claim");
-                if (batch_member && !TicketAuditAdmitted(view,*anchor->pprev,history.archive,chain,rules,
+                if (batch_member && !TicketAuditAdmitted(view,*open->claimed_at,history.archive,chain,rules,
                                                          lane->FirstOrdinaryRange(),*report))
                     throw JSONRPCError(RPC_VERIFY_ERROR,
                         "This ticket's range was not open when its block was mined, or its report was audited as a Gold");

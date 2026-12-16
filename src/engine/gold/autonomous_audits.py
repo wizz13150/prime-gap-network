@@ -146,12 +146,12 @@ class AuditJob:
         """Use the local getpgngoldauditdraw result for the claim, never a sender's range."""
         r = placed.deposit.report
         _require(rules.autonomous_audits_active(placed.height) and type(tip_height) is int and
-                 tip_height > placed.height and draw.get("autonomous") is True and
+                 tip_height >= rules.audit_anchor_height(placed.height) and draw.get("autonomous") is True and
                  draw.get("claim_block") == placed.block and
                  draw.get("audited") is False and draw.get("owner") == r.owner and
                  draw.get("request_id") == r.request and draw.get("report_id") == r.identity[::-1].hex(),
                  "No pending report on this branch")
-        after = tip_height - placed.height - 1
+        after = tip_height - rules.audit_anchor_height(placed.height)
         beacon = draw.get("beacon")
         _require(draw.get("window") == rules.draw.window(after) and
                  draw.get("seed") == open_audit_seed(r.chain, beacon, r.request, draw["report_id"]),

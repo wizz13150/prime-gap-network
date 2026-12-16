@@ -140,6 +140,14 @@ static void RuleTable()
     Need(!weekly.ticket_unique_from && !weekly.autonomous_audits_from, "61589578 keeps its rules, byte for byte");
     auto autonomous = GoldChainRulesFor(*uint256::FromHex("1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3"));
     Need(UniqueTicketsActive(autonomous, 1) && autonomous.autonomous_audits_from == 1, "The two rules of the 16 December reset start with block 1");
+    const auto k = ClaimAnchorFrom1b003fb5;
+    Need(k > 1 && autonomous.claim_anchor_from == k, "16 Dec 2026: the audits of 1b003fb5 open on the report's own block from a later height");
+    Need(AuditAnchorHeight(autonomous, k - 1) == k && AuditAnchorHeight(autonomous, k) == k &&
+         AuditAnchorHeight(autonomous, k + 1) == k + 1 && AuditAnchorHeight(autonomous, 1) == 2,
+         "Before the height the audit opens on the next block; from it, on the report's own block");
+    Need(!ClaimAnchorActive(autonomous, k - 1) && ClaimAnchorActive(autonomous, k) &&
+         !ClaimAnchorActive(WeeklyAuditGoldRules, 1 << 30), "Only 1b003fb5 opens audits on the report's block");
+    autonomous.claim_anchor_from = 0;
     autonomous.ticket_unique_from = autonomous.autonomous_audits_from = 0;
     Need(autonomous == WeeklyAuditGoldRules, "The 16 December reset changes nothing else");
     const auto beta85 = GoldChainRulesFor(*uint256::FromHex("093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5"));

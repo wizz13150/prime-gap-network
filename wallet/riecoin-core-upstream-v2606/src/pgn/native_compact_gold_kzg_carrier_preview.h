@@ -31,10 +31,13 @@ inline std::optional<VerifiedPrivateGoldReceipt> ReadPrivateGoldFixtureWitness(s
     // The anchor as the parent's own branch holds it: a side parent stands on copies (branch_index.h).
     const auto* anchor=BranchIndex(parent,manager.m_blockman.LookupBlockIndex(terms.challenge_anchor));
     if (!anchor) return {};
-    // The block before this beacon placed the report. An older report can
-    // still settle under its own rules after activation, even in a mixed batch.
+    // The block before this beacon placed the report, or the anchor itself once the audits open on the report's
+    // own block (AuditClaimBlocks). An older report can still settle under its own rules after activation, even in
+    // a mixed batch. On the one chain that opens audits on the report's block, autonomous audits run from block 1:
+    // both readings of the switch height give the same answer here.
     const auto rules = GoldChainRulesFor(chain);
-    if (receipt->autonomous.has_value() != AutonomousAuditsActive(rules, anchor->nHeight - 1)) return {};
+    const auto claim_height = ClaimAnchorActive(rules, anchor->nHeight) ? anchor->nHeight : anchor->nHeight - 1;
+    if (receipt->autonomous.has_value() != AutonomousAuditsActive(rules, claim_height)) return {};
     if (!EarlyAuditMatchesPlan(view,parent,*anchor,history,ranges,policy.schedule.archive,
                                policy.signature,terms,plans,OpenEarlyGoldAuditAnswers(chain,parent))) return {};
     const auto& report=terms.report;
@@ -47,9 +50,11 @@ inline std::optional<VerifiedPrivateGoldReceipt> ReadPrivateGoldFixtureWitness(s
         // for the winning claim via ReadOpenReportAudit.
         if (report.proof.report_index != 0 || !report.proof.report_path.empty()) {
             const auto deposit = view.GetPgnFact(AutonomousTicketDepositKey(chain, report));
-            if (!anchor->pprev || !anchor->pprev->phashBlock || !deposit ||
-                deposit->block != anchor->pprev->GetBlockHash() ||
-                deposit->work != AutonomousDepositBinding(report)) return {};
+            const auto claim_blocks = AuditClaimBlocks(*anchor, rules);
+            if (!deposit || deposit->work != AutonomousDepositBinding(report) ||
+                std::ranges::none_of(claim_blocks, [&](const CBlockIndex* block) {
+                    return block && block->phashBlock && deposit->block == block->GetBlockHash();
+                })) return {};
         }
         const auto sample = AutonomousSample(chain, terms, identity);
         if (!VerifyAutonomousSampleAnswers(chain, identity, *receipt, sample.indices, policy.signature)) return {};

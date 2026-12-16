@@ -69,6 +69,19 @@ class GoldChainRules:
     # without the chain rule both reports would be audited and paid.
     ticket_unique_from: int = 0
 
+    # Core claim_anchor_from. 0: the audit of a report opens on the beacon, the block after the report's block
+    # (8 Dec 2026, never decided by Alex). > 0: from this claim height the audit opens on the report's own block,
+    # and its two answers may enter the very next block (Alex, 16 Dec 2026).
+    claim_anchor_from: int = 0
+
+    def claim_anchor_active(self, anchor_height):
+        """Core ClaimAnchorActive."""
+        return type(anchor_height) is int and 0 < self.claim_anchor_from <= anchor_height
+
+    def audit_anchor_height(self, claim_height):
+        """Core AuditAnchorHeight: the block whose hash draws the audit of a report claimed at claim_height."""
+        return claim_height if self.claim_anchor_active(claim_height) else claim_height + 1
+
     def unique_tickets_active(self, carrier_height):
         """Core UniqueTicketsActive."""
         return (self.report_audits_from > 0 and type(carrier_height) is int
@@ -114,6 +127,9 @@ WEEKLY_AUDIT_RULES = GoldChainRules(SELF_RESERVATION, SELF_RESERVATION_WINDOW, D
 # WEEKLY_AUDIT_RULES with one settled report per range and the audits without the miner, from block 1 (Alex, 16 Dec 2026;
 # Core AutonomousAuditGoldRules).
 AUTONOMOUS_AUDIT_RULES = replace(WEEKLY_AUDIT_RULES, ticket_unique_from=1, autonomous_audits_from=1)
+# AUTONOMOUS_AUDIT_RULES whose audits open on the report's own block (Core ClaimAnchorGoldRules, Alex 16 Dec 2026).
+CLAIM_ANCHOR_FROM_1B003FB5 = 20  # Core ClaimAnchorFrom1b003fb5: the same height
+CLAIM_ANCHOR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=CLAIM_ANCHOR_FROM_1B003FB5)
 
 # Same order and values as GoldChainRuleTable in Core.
 RULE_TABLE = (
@@ -134,7 +150,8 @@ RULE_TABLE = (
     # Gold Testnet 2026-12-11 "audits hebdomadaires cible horaire" (Alex, reset): weekly audit pay.
     ("61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c", WEEKLY_AUDIT_RULES),
     # Gold Testnet 2026-12-16 (Alex, reset): one settled report per range, audits without the miner, from block 1.
-    ("1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3", AUTONOMOUS_AUDIT_RULES),
+    # The audits open on the report's own block from CLAIM_ANCHOR_FROM_1B003FB5 (Alex, 16 Dec 2026).
+    ("1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3", CLAIM_ANCHOR_RULES),
 )
 
 

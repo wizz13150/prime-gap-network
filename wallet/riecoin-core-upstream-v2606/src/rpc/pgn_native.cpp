@@ -1194,7 +1194,10 @@ RPCMethod getpgngoldauditdraw()
     if (!claimed_at || tip.GetAncestor(claimed_at->nHeight)!=claimed_at)
       throw JSONRPCError(RPC_VERIFY_ERROR,"The range has no Gold claim on this branch");
   }
-  const auto* beacon=claimed_at->nHeight<tip.nHeight?tip.GetAncestor(claimed_at->nHeight+1):nullptr;
+  // The anchor of the draw: the block after the claim, or the claim block itself once the audits open on the
+  // report's own block (ClaimAnchorActive, Alex 16 Dec 2026).
+  const auto anchor_height=AuditAnchorHeight(rules,claimed_at->nHeight);
+  const auto* beacon=anchor_height<=tip.nHeight?tip.GetAncestor(anchor_height):nullptr;
   const auto history=ReadOwnHistory(manager);
   const auto& budget=*manager.m_options.pgn_candidate_science_budget;
   // Before the beacon exists the ranks are unknown: the draw is read on the claim block's own hash
