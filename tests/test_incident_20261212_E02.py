@@ -21,14 +21,15 @@ from pgn_threshold_policy import pin_range
 
 
 class QuietHead(unittest.TestCase):
-    def run_ticket(self, root, n, lower, gap):
+    def run_ticket(self, root, n, lower, gap, *, threshold=(55, 2), check_stall=False):
+        merit=threshold[0]/threshold[1]
         start = 150_000_000_000_000_000_000 + (n-1)*RANGE_SIZE
         end = start+RANGE_SIZE
         self.assertTrue(start <= lower < end)
         ticket = f"{n:064x}"
         folder = root/"tickets"/ticket
         folder.mkdir(parents=True)
-        cfg = dict(ticket_id=ticket, start=str(start), end=str(end), target_merit=27.5,
+        cfg = dict(ticket_id=ticket, start=str(start), end=str(end), target_merit=merit,
                    threshold_policy=pin_range(start, end, policy_id="POINTWISE_RETAINED_MERIT_21"))
         identity = dict(worker_sha256=next(iter(IMAGES.values())))
         session = dict(configuration=cfg, state="RUNNING", current_chunk=dict(identity=identity))
@@ -37,7 +38,7 @@ class QuietHead(unittest.TestCase):
                       progress=dict(positions="0", tests="0"),
                       projection=dict(prefix=str(start), count_top=[], recent=[], count_total=0,
                                       threshold_counts={}, merit_band_counts={}, at_or_above_target=0,
-                                      statistics_target=27.5))
+                                      statistics_target=merit))
         with closing(sqlite3.connect(folder/"session-index.sqlite3")) as db, db:
             db.execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT NOT NULL)")
             db.executemany("INSERT INTO meta VALUES (?,?)", [(k,json.dumps(v)) for k,v in values.items()])
@@ -53,7 +54,7 @@ class QuietHead(unittest.TestCase):
 
         for p in (1, RANGE_SIZE//2):
             self.assertEqual(sample("SEARCHING",p), ("Searching",str(p),"1000"))
-        if n == 6006:
+        if n == 6006 or check_stall:
             # Neither a pause nor a lost sample may extrapolate uncommitted work.
             self.assertEqual(sample("PAUSED",RANGE_SIZE), ("Paused","0",None))
             self.assertEqual(sample("SEARCHING",RANGE_SIZE,6_000_000_000), ("Connection lost","0",None))
@@ -73,7 +74,7 @@ class QuietHead(unittest.TestCase):
                     policy_sha256=cfg["threshold_policy"]["sha256"])
         report = tree.attach_complete_source(folder, cfg, dict(body=body, network_accepted=False,
                                                     sha256=sha256(tree.canonical(body)).hexdigest()))
-        candidate, _ = tree.first_qualified_gold(folder, report, dict(numerator="55", denominator="2"))
+        candidate, _ = tree.first_qualified_gold(folder, report, dict(numerator=str(threshold[0]), denominator=str(threshold[1])))
         return candidate
 
     def test_eleven_below_threshold_pause_resume_then_two_winners(self):
