@@ -229,7 +229,9 @@ class OpenAuditService:
             if not callable(autonomous_admits):
                 raise ValueError("Missing canonical placement check")
             from autonomous_rounds import AutonomousRounds
-            self.autonomous = AutonomousRounds(self, autonomous_curve, autonomous_admits)
+            store = getattr(getattr(gateway, "gold_settlement", None), "database", None) or database
+            self.autonomous = AutonomousRounds(self, autonomous_curve, autonomous_admits, None if store in (
+                None, ":memory:") else Path(str(store) + ".autonomous-reports"))
         if challenger is not None and challenger.script == (identity or gateway.work_signer.script):
             raise ValueError("The challenger key must differ from the Work identity")
         # Keyed by what an audit settles (OpenGoldAuditOpening.subject): a Gold's request, or the owned leaf of a

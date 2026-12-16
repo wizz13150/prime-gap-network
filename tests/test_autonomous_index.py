@@ -1,0 +1,141 @@
+"""A node reads each block once: newest first, across restarts, reorganisations and an unreadable file."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import test_autonomous_audits as m
+import witness_curve
+from autonomous_audits import Placed
+from autonomous_deposit import Deposit
+from autonomous_index import CHUNK, DEPTH, ReportIndex
+from unittest.mock import patch
+
+FIRST = 100
+
+
+class ReportIndexTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.object(m, "key", witness_curve):
+            cls.deposits = [Deposit.read(m.CHAIN, m.submit(number, False).script, witness_curve, m.verify)
+                            for number in (1, 2, 3)]
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "reports"
+        self.branch, self.reports, self.reads = {}, {}, []
+
+    def hash(self, height):
+        return "%064x" % (height * 1000 + self.branch.get(height, 0))
+
+    def place(self, number, height):
+        self.reports[height] = self.deposits[number]
+
+    def read(self, height):
+        self.reads.append(height)
+        at, deposit = self.hash(height), self.reports.get(height)
+        return at, () if deposit is None else (Placed(deposit, height, at, 1, ("ab" * 32,)),)
+
+    def index(self):
+        return ReportIndex(m.CHAIN, self.path)
+
+    def advance(self, index, height):
+        done = index.advance(FIRST, height, self.hash, self.read)
+        index.keep()
+        return done
+
+    def heights(self, index):
+        return [p.height for p in index.pending().values()]
+
+    def test_the_newest_blocks_first_then_the_whole_chain_once(self):
+        self.place(0, FIRST + 3)
+        self.place(1, FIRST + 1000)
+        index, tip = self.index(), FIRST + 1000
+        self.assertFalse(self.advance(index, tip))
+        self.assertEqual(self.reads, list(range(tip, tip - CHUNK, -1)))
+        self.assertEqual(self.heights(index), [FIRST + 1000])
+        index = self.index()  # a restart in the middle of the reading
+        while not self.advance(index, tip):
+            pass
+        self.assertEqual(sorted(self.reads), list(range(FIRST, tip + 1)))
+        self.assertEqual(self.heights(index), [FIRST + 3, FIRST + 1000])
+        self.assertLessEqual(len(index.blocks), DEPTH + 1)
+        self.reads.clear()
+        index = self.index()
+        self.assertTrue(self.advance(index, tip))
+        self.assertTrue(self.advance(index, tip + 1))
+        self.assertEqual(self.reads, [tip + 1])
+        self.assertEqual(self.heights(index), [FIRST + 3, FIRST + 1000])
+
+    def test_a_settled_report_is_forgotten_and_comes_back_with_a_reorganisation(self):
+        self.place(0, FIRST + 5)
+        self.place(1, FIRST + 8)
+        index = self.index()
+        self.assertTrue(self.advance(index, FIRST + 10))
+        for subject in list(index.pending()):
+            index.settle(subject)
+        index.keep()
+        index = self.index()
+        self.assertTrue(self.advance(index, FIRST + 10))
+        self.assertEqual(self.heights(index), [])
+        self.reads.clear()
+        for h in range(FIRST + 7, FIRST + 12):
+            self.branch[h] = 1
+        self.reports.pop(FIRST + 8)
+        self.assertTrue(self.advance(index, FIRST + 11))
+        self.assertEqual(self.reads, list(range(FIRST + 7, FIRST + 12)))
+        self.assertEqual(self.heights(index), [FIRST + 5])  # asked again: what settled it may have left
+        self.assertEqual(self.heights(self.index()), [FIRST + 5])
+
+    def test_a_shorter_branch_is_followed(self):
+        self.place(0, FIRST + 5)
+        index = self.index()
+        self.advance(index, FIRST + 10)
+        self.assertTrue(self.advance(index, FIRST + 4))
+        self.assertEqual(self.heights(index), [])
+        self.assertTrue(self.advance(index, FIRST + 6))
+        self.assertEqual(self.heights(index), [FIRST + 5])
+
+    def test_a_branch_deeper_than_the_kept_blocks_is_read_again(self):
+        self.place(0, FIRST + 2)
+        index, tip = self.index(), FIRST + DEPTH + 40
+        while not self.advance(index, tip):
+            pass
+        for h in range(FIRST, tip + 2):
+            self.branch[h] = 1
+        self.reads.clear()
+        while not self.advance(index, tip + 1):
+            pass
+        self.assertEqual(sorted(self.reads), list(range(FIRST, tip + 2)))
+        self.assertEqual([p.block for p in index.pending().values()], [self.hash(FIRST + 2)])
+
+    def test_old_settled_blocks_leave_and_an_old_waiting_report_stays(self):
+        self.place(0, FIRST + 1)
+        self.place(1, FIRST + 2)
+        index = self.index()
+        self.advance(index, FIRST + 2)
+        index.settle(next(p.subject for p in index.pending().values() if p.height == FIRST + 2))
+        for tip in range(FIRST + 3, FIRST + DEPTH + 30):
+            self.assertTrue(self.advance(index, tip))
+        self.assertEqual(self.heights(index), [FIRST + 1])
+        self.assertNotIn(FIRST + 2, index.blocks)
+        self.assertFalse(index.settled)
+        index = self.index()
+        self.assertEqual(self.heights(index), [FIRST + 1])
+        self.assertEqual(next(iter(index.pending().values())).deposit, self.deposits[0])
+
+    def test_an_unreadable_or_foreign_file_costs_only_a_new_reading(self):
+        self.place(0, FIRST + 1)
+        for content in (b"not a database", b""):
+            self.path.write_bytes(content)
+            index = self.index()
+            self.assertTrue(self.advance(index, FIRST + 3))
+            self.assertEqual(self.heights(index), [FIRST + 1])
+            self.path.unlink()
+        self.advance(self.index(), FIRST + 3)
+        self.assertEqual(ReportIndex("00" * 32, self.path).high, None)
+
+
+if __name__ == "__main__":
+    unittest.main()

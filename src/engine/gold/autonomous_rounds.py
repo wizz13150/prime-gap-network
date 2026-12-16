@@ -9,6 +9,7 @@ from threading import RLock
 
 from autonomous_audits import AuditJob, Placed, reservation
 from autonomous_deposit import Deposit
+from autonomous_index import VALIDATED, ReportIndex, validated
 from autonomous_opening_proto import _require
 from autonomous_witness_proto import Answer, centile_point
 from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET
@@ -156,11 +157,12 @@ class AutonomousWorker:
 class AutonomousRounds:
     """Single indexer in OpenAuditService.step, concurrent signed work/answer requests.
 
-    No remote mining request waits for the historical block scan. Restart or
-    non-descendant tip rebuilds the pending set from the activation block.
+    No remote mining request waits for the historical block scan, and a restart
+    resumes it where it stopped (ReportIndex).
     """
-    def __init__(self, service, curve, admits):
+    def __init__(self, service, curve, admits, store=None):
         self.service, self.curve, self.admits = service, curve, admits
+        self.index = ReportIndex(service.genesis, store)
         self.lock = RLock()
         self.head = None
         self.height = None
@@ -173,22 +175,21 @@ class AutonomousRounds:
         self.incomplete = False
 
     def _index(self, rules, height):
+        """True once every block since the activation was read; the newest ones come first."""
         call = self.service.rpc.call
-        extend = (self.height is not None and height >= self.height
-                  and call("getblockhash", [self.height]) == self.head)
-        pending = self.pending.copy() if extend else {}
-        first = self.height + 1 if extend else rules.autonomous_audits_from
         from open_gold_audits import reports_in_block
-        for h in range(first, height + 1):  # the tip's reports are shown at once, their audits need its child
-            block_hash = call("getblockhash", [h])
-            block = call("getblock", [block_hash, 2])
-            _require(block["height"] == h and block["hash"] == block_hash, "Changed inclusion")
+
+        def block_hash(h):
+            return call("getblockhash", [h])
+
+        def read(h):  # the tip's reports are shown at once, their audits need its child
+            at = block_hash(h)
+            block = call("getblock", [at, 2])
+            _require(block["height"] == h and block["hash"] == at, "Changed inclusion")
             parent = block["previousblockhash"]
-            for placed in reports_in_block(
-                    rules, block, self.service.genesis, self.curve, self.service._verify,
-                    lambda report, lease: self.admits(parent, h, report, lease), lambda: ()):
-                pending[placed.subject] = placed
-        return pending
+            return at, tuple(reports_in_block(rules, block, self.service.genesis, VALIDATED, validated,
+                                              lambda report, lease: self.admits(parent, h, report, lease), lambda: ()))
+        return self.index.advance(rules.autonomous_audits_from, height, block_hash, read)
 
     def refresh(self):
         service = self.service
@@ -212,8 +213,9 @@ class AutonomousRounds:
                 self.pending.clear()
             return
         if self.head != tip or self.incomplete:
-            jobs, draws, incomplete = {}, {}, False
-            pending = self._index(rules, height)
+            jobs, draws = {}, {}
+            incomplete = not self._index(rules, height)
+            pending = self.index.pending()
             for subject, placed in list(pending.items()):
                 r = placed.deposit.report
                 try:
@@ -224,6 +226,7 @@ class AutonomousRounds:
                         continue
                     if draw["audited"]:
                         pending.pop(subject)
+                        self.index.settle(subject)
                         continue
                     draws[subject] = draw
                     if placed.height < height:  # no beacon before the next block
@@ -232,6 +235,7 @@ class AutonomousRounds:
                     incomplete = True
             if service._head() != tip:
                 return
+            self.index.keep()
             with self.lock:
                 for subject, (old, _) in self.jobs.items():
                     new = jobs.get(subject)
