@@ -282,7 +282,8 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
     std::optional<std::vector<EarlyGoldAuditFact>> receipts;
     if (archive_free) {
         receipts=kzg_preview::ReadEarlyGoldFacts(block,chain,{budget.maximum_script_bytes,1,budget.signature});
-        if (!receipts || !CheckEarlyGoldAuditFacts(view,chain,*receipts))
+        if (!receipts || !CheckEarlyGoldAuditFacts(view,chain,*receipts,
+                UniqueTicketsActive(GoldChainRulesFor(chain),parent.nHeight+1)))
             return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
     }
     std::optional<NativeCandidateReservation> reservation;
@@ -521,7 +522,8 @@ NativeBlockScienceCheck RestoreNativePublishedBlockScience(const CCoinsView& vie
         auto rebuilt=PrepareNativeBlockScienceForward(before,*source.pprev,source,*checked.candidate);
         const auto receipts=compact_gold_audit::kzg_preview::ReadEarlyGoldFacts(
             block,head->chain,{budget.maximum_script_bytes,1,budget.signature});
-        if(!receipts || !compact_gold_audit::AppendEarlyGoldAuditFacts(rebuilt,before,*receipts) ||
+        if(!receipts || !compact_gold_audit::AppendEarlyGoldAuditFacts(rebuilt,before,*receipts,
+               UniqueTicketsActive(GoldChainRulesFor(head->chain),source.nHeight)) ||
            rebuilt.forward!=*retained)
             return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
     }catch(const std::logic_error&){return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};}

@@ -145,6 +145,10 @@ RPCMethod pgnpreviewearlyaudit()
                                                          lane->FirstOrdinaryRange(),*report))
                     throw JSONRPCError(RPC_VERIFY_ERROR,
                         "This ticket's range was not open when its block was mined, or its report was audited as a Gold");
+                // The receipt enters the block after the tip.
+                if (batch_member && pgn::core::UniqueTicketsActive(rules,tip.nHeight+1) &&
+                    TicketRangeTaken(view,chain,report->range))
+                    throw JSONRPCError(RPC_VERIFY_ERROR,"This ticket was already settled by another report");
             } else {
             const auto ledger=ReadRpcAuditLedger(manager,history,tip);
             if (!ledger) throw JSONRPCError(RPC_MISC_ERROR,"Native audit roles are unavailable");

@@ -31,12 +31,13 @@ inline NativeAuditSettlementContext NativeRecheckAuditContext(const CCoinsView& 
     return context;
 }
 inline bool AppendNativeEarlyGoldFacts(FactHistoryStep& step, const CCoinsView& view,
-    const CBlock& block, const NativeBlockScienceBudget& budget)
+    const CBlock& block, int32_t height, const NativeBlockScienceBudget& budget)
 {
     using namespace compact_gold_audit;
     const auto receipts=kzg_preview::ReadEarlyGoldFacts(block,step.forward.after.chain,
         {budget.maximum_script_bytes,1,budget.signature});
-    return receipts && AppendEarlyGoldAuditFacts(step,view,*receipts);
+    return receipts && AppendEarlyGoldAuditFacts(step,view,*receipts,
+        UniqueTicketsActive(GoldChainRulesFor(step.forward.after.chain),height));
 }
 struct NativeRecheckedBlock {
     std::optional<VerifiedNativeBlockScience> science;
@@ -117,7 +118,7 @@ inline std::optional<NativeRecheckedBlock> PrepareNativeBlockForwardAtParent(
         if(!checked.candidate||(!checked.candidate->AdaptiveTarget()&&block.nBits!=0)){LogError("Native recheck at height %d: Gold proof",index.nHeight);return {};}
         out.science=checked.candidate;
         out.facts=PrepareNativeBlockScienceForward(parent_view,*index.pprev,index,*out.science);
-        if(!AppendNativeEarlyGoldFacts(*out.facts,parent_view,block,science_budget))return {};
+        if(!AppendNativeEarlyGoldFacts(*out.facts,parent_view,block,index.nHeight,science_budget))return {};
     }else{
         const auto checked=VerifyNativeBootstrapBlock(parent_view,*index.pprev,archive,block,bootstrap_budget,&science_budget);
         if(!checked.candidate){LogError("Native recheck at height %d: bootstrap proof",index.nHeight);return {};}

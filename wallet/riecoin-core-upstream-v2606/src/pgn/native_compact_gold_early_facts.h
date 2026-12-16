@@ -4,6 +4,7 @@
 #include <coins.h>
 #include <hash.h>
 #include <pgn/fact_chainstate.h>
+#include <pgn/gold_chain_rules.h>
 #include <pgn/native_gold_claim_lease.h>
 
 #include <algorithm>
@@ -35,6 +36,12 @@ struct EarlyGoldAuditFact {
     }
 };
 
+inline uint256 GoldPhysicalClaimKey(const uint256& chain, uint64_t range)
+{
+    HashWriter writer{TaggedHash("PGN/GOLD/PHYSICAL-RANGE-CLAIM/1")};
+    return (writer << chain << range).GetHash();
+}
+
 inline uint256 EarlyGoldAuditRangeKey(const uint256& chain, uint64_t range)
 {
     return (HashWriter{TaggedHash("PGN/GOLD/CERTIFIED-RANGE/1")} << chain << range).GetHash();
@@ -57,15 +64,32 @@ inline uint256 EarlyReportAuditKey(const uint256& chain, const uint256& subject)
     return (HashWriter{TaggedHash("PGN/GOLD/CERTIFIED-BATCH-REPORT/1")} << chain << subject).GetHash();
 }
 
-inline bool CheckEarlyGoldAuditFacts(const CCoinsView& view, const uint256& chain,
-                                     std::span<const EarlyGoldAuditFact> receipts)
+// The range of a settled ticket report, recorded only while UniqueTicketsActive.
+inline uint256 EarlyTicketRangeKey(const uint256& chain, uint64_t range)
 {
-    std::set<uint64_t> ranges;
+    return (HashWriter{TaggedHash("PGN/GOLD/CERTIFIED-TICKET-RANGE/1")} << chain << range).GetHash();
+}
+
+// While UniqueTicketsActive: no further ticket report may be settled on this range.
+inline bool TicketRangeTaken(const CCoinsView& view, const uint256& chain, uint64_t range)
+{
+    return view.GetPgnFact(EarlyTicketRangeKey(chain, range)) ||
+           view.GetPgnFact(EarlyGoldAuditRangeKey(chain, range)) ||
+           view.GetPgnFact(GoldPhysicalClaimKey(chain, range));
+}
+
+// unique_tickets: UniqueTicketsActive at the height of the block that carries the receipts.
+inline bool CheckEarlyGoldAuditFacts(const CCoinsView& view, const uint256& chain,
+                                     std::span<const EarlyGoldAuditFact> receipts, bool unique_tickets)
+{
+    std::set<uint64_t> ranges, tickets;
     std::set<uint256> requests, leaves;
     for (const auto& receipt : receipts) {
         if (receipt.batch_member) {
             if (receipt.report.IsNull() || receipt.leaf.IsNull() || !leaves.insert(receipt.leaf).second ||
                 view.GetPgnFact(EarlyReportAuditKey(chain, receipt.leaf))) return false;
+            if (unique_tickets && (!tickets.insert(receipt.range).second ||
+                TicketRangeTaken(view, chain, receipt.range))) return false;
             continue;
         }
         if (receipt.report.IsNull() || !ranges.insert(receipt.range).second ||
@@ -73,19 +97,21 @@ inline bool CheckEarlyGoldAuditFacts(const CCoinsView& view, const uint256& chai
             view.GetPgnFact(EarlyGoldAuditRangeKey(chain, receipt.range)) ||
             view.GetPgnFact(EarlyGoldAuditRequestKey(chain, receipt.request))) return false;
     }
-    return true;
+    return std::ranges::none_of(tickets, [&](uint64_t range) { return ranges.contains(range); });
 }
 
 inline bool AppendEarlyGoldAuditFacts(FactHistoryStep& step, const CCoinsView& view,
-                                      std::span<const EarlyGoldAuditFact> receipts)
+                                      std::span<const EarlyGoldAuditFact> receipts, bool unique_tickets)
 {
     if (receipts.empty()) return true;
     auto& forward = step.forward;
-    if (!CheckEarlyGoldAuditFacts(view, forward.after.chain, receipts)) return false;
+    if (!CheckEarlyGoldAuditFacts(view, forward.after.chain, receipts, unique_tickets)) return false;
     for (const auto& receipt : receipts) {
         const FactClaim claim{receipt.report, forward.after.tip};
         if (receipt.batch_member) {
             forward.changes.push_back({EarlyReportAuditKey(forward.after.chain, receipt.leaf), {}, claim});
+            if (unique_tickets)
+                forward.changes.push_back({EarlyTicketRangeKey(forward.after.chain, receipt.range), {}, claim});
             continue;
         }
         forward.changes.push_back({EarlyGoldAuditRangeKey(forward.after.chain, receipt.range), {}, claim});

@@ -3344,7 +3344,7 @@ bool Chainstate::ConnectTip(
                 fact_forward=pgn::core::PrepareNativeBlockScienceForward(view,*pindexNew->pprev,*pindexNew,*scientific_candidate);
                 using namespace pgn::core::compact_gold_audit;
                 const auto& budget=*m_chainman.m_options.pgn_candidate_science_budget;
-                if (!pgn::core::AppendNativeEarlyGoldFacts(*fact_forward,view,*block_to_connect,budget))
+                if (!pgn::core::AppendNativeEarlyGoldFacts(*fact_forward,view,*block_to_connect,pindexNew->nHeight,budget))
                     return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,"bad-pgn-certified-range");
 
             }

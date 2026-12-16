@@ -87,6 +87,14 @@ struct GoldChainRules {
     //    Auditors read the target of the claim block's parent (getpgngoldauditdraw) and the rosettes the target of
     //    their own block (science_at), so a target change never leaves a ticket unaudited.
     int64_t hourly_target_from{0};
+    // One settled report per ticket. 0: never; a rival's report on a range whose ticket was already settled is
+    //    audited and paid again (31 tickets of 61589578 at block 587).
+    // > 0: from this carrier height on, a block may not settle a ticket report on a range that a Gold claims or
+    //    that an earlier block (or another receipt of the same block) settled. A Gold is never concerned: it is
+    //    claimed and audited on its range whatever was settled there before. Ranges are recorded from this
+    //    height only: one settled before it may be settled once more. No chain sets it: every node must run
+    //    the same Core before the height.
+    int32_t ticket_unique_from{0};
 
     constexpr bool SelfReservation() const
     {
@@ -127,6 +135,12 @@ constexpr bool HourlyGoldTargetActive(const GoldChainRules& rules, int64_t paren
 constexpr bool ReportAuditsActive(const GoldChainRules& rules, int32_t claim_height)
 {
     return rules.report_audits_from > 0 && claim_height >= rules.report_audits_from;
+}
+
+// True when a block at carrier_height settles at most one ticket report per range.
+constexpr bool UniqueTicketsActive(const GoldChainRules& rules, int32_t carrier_height)
+{
+    return rules.ticket_unique_from > 0 && carrier_height >= rules.ticket_unique_from;
 }
 
 struct GoldChainRuleEntry {

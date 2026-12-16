@@ -1119,6 +1119,7 @@ RPCMethod getpgngoldauditdraw()
   {RPCResult::Type::STR,"target_numerator",true,"Merit target numerator of the audited counts"},
   {RPCResult::Type::STR,"target_denominator",true,"Merit target denominator of the audited counts"},
   {RPCResult::Type::BOOL,"audited","A receipt for this range is already in a block"},
+  {RPCResult::Type::BOOL,"superseded",true,"This ticket was settled by another report: this one never will be"},
   {RPCResult::Type::STR_HEX,"beacon",true,"Block after the claim: the audit anchor"},
   {RPCResult::Type::STR_HEX,"seed",true,"Sample seed of every receipt anchored at the beacon"},
   {RPCResult::Type::BOOL,"bootstrap","Fewer than the bootstrap count of distinct non-miner authors"},
@@ -1214,9 +1215,15 @@ RPCMethod getpgngoldauditdraw()
     }
   }
   // Once a receipt for this range is in a block, its audit is over: nobody answers or carries it again.
-  result.pushKV("audited",batch_member
+  const bool settled=batch_member
       ? view.GetPgnFact(EarlyReportAuditKey(chain,TicketAuditSubject(*member_request,member_owner))).has_value()
-      : view.GetPgnFact(EarlyGoldAuditRangeKey(chain,range)).has_value());
+      : view.GetPgnFact(EarlyGoldAuditRangeKey(chain,range)).has_value();
+  // One settled report per ticket: the block after the tip refuses this report for good on this branch, so its
+  // audit is over too, and no block builder carries its receipt.
+  const bool superseded=batch_member && !settled && UniqueTicketsActive(rules,tip.nHeight+1) &&
+      TicketRangeTaken(view,chain,range);
+  result.pushKV("audited",settled || superseded);
+  if (superseded) result.pushKV("superseded",true);
   result.pushKV("bootstrap",open->draw.bootstrap);
   // Solo bootstrap (claims from solo_from_height on): the miner may answer its own Gold, one author twice.
   result.pushKV("solo",open->draw.solo);

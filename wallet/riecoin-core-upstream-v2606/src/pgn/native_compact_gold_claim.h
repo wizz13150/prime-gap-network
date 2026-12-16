@@ -131,12 +131,6 @@ inline std::optional<GoldClaim> ReadGoldClaim(const CTransaction& coinbase, Wire
     return result;
 }
 
-inline uint256 GoldPhysicalClaimKey(const uint256& chain, uint64_t range)
-{
-    HashWriter writer{TaggedHash("PGN/GOLD/PHYSICAL-RANGE-CLAIM/1")};
-    return (writer << chain << range).GetHash();
-}
-
 inline std::optional<uint64_t> GoldPhysicalRange(const RangePoolDefinition& domain, const Integer& start)
 {
     if (domain.width <= 0 || start < domain.origin) return {};
