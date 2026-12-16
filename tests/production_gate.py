@@ -55,6 +55,7 @@ def main():
         "test_light_miner_door_client", "test_audit_cold", "test_open_audit_rotation",
         "test_opening_resume_priority", "test_open_audit_recovery", "test_relay_open_audits",
         "test_signed_opening_priority", "test_signed_opening_restart", "test_signed_opening_branches",
+        "test_opening_retry", "test_gateway_clean_exit",
         "test_rosette_late", "test_rosette_budget", "test_dispatch_recovery", "test_reservation_dispatch",
     ]
     loader = unittest.TestLoader()
@@ -76,6 +77,9 @@ def main():
             "test_signed_opening_priority.SignedOpeningPriority.test_completed_subject_at_real_capacity_replays_before_unanswered_ones",
             "test_signed_opening_restart.SignedOpeningRestart.test_owner_service_crash_before_any_relay_does_not_require_miner_resigning",
             "test_signed_opening_branches.SignedOpeningBranches.test_sixth_branch_admits_a_fresh_opening_and_returns_to_evicted_signed_pair",
+            "test_opening_retry.OpeningRetry.test_owner_can_leave_before_first_step_even_with_another_writer",
+            "test_opening_retry.OpeningRetry.test_pending_delivery_rechecks_branch_before_recovering_place",
+            "test_gateway_clean_exit.GatewayCleanExit.test_gateway_exits_even_with_a_daemon_holding_the_log_lock",
             "test_rosette_late.Reorg.test_reorg_only_the_rosette_block",
             "test_rosette_budget.ReadyReceipt.test_full_batch_makes_room_for_the_ready_receipt",
             "test_dispatch_recovery.DispatchRecovery.test_light_replay_cannot_submit_after_its_signed_hour",
