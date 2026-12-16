@@ -36,6 +36,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from hashlib import sha256
 import json
+from pathlib import Path
 import sqlite3
 import threading
 import time
@@ -264,6 +265,9 @@ class OpenAuditService:
         self._stop = threading.Event()
         self._thread = None
         self._answer_store = getattr(getattr(gateway, "gold_settlement", None), "database", None) or database
+        self._opening_inbox = (Path(str(self._answer_store) + ".pending-openings")
+                               if self._answer_store and str(self._answer_store) != ":memory:" else None)
+        self._inbox_pending = self._opening_inbox is not None and self._opening_inbox.is_file()
         self._opening_retry = set()
         self._opening_retry_head = None
         self._transient_retry_head = None
@@ -693,7 +697,68 @@ class OpenAuditService:
             self.stats["errors"] += 1
             return []
 
-    def _save_opening(self, opening, data):
+    def _queue_opening(self, key, data):
+        """A simultaneous writer must not make an owner stay online.
+
+        Only a locked primary can use this bounded inbox. Never acknowledge
+        bytes on the strength of the in-memory place retry alone.
+        """
+        with closing(sqlite3.connect(self._answer_store, timeout=0)) as source, \
+                closing(sqlite3.connect(self._opening_inbox, timeout=0)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE IF NOT EXISTS pending (
+                genesis TEXT NOT NULL, subject TEXT NOT NULL, beacon TEXT NOT NULL,
+                opening BLOB NOT NULL, PRIMARY KEY(genesis,subject,beacon))""")
+            tables = {r[0] for r in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for table in ("open_audit_openings", "open_audit_branches"):
+                if table in tables:
+                    prior = source.execute(f"SELECT opening FROM {table} WHERE genesis=? AND subject=? AND beacon=?",
+                                           key).fetchone()
+                    if prior is not None:
+                        if prior[0] == data:
+                            return
+                        raise CoreObservationError("Another audit opening is awaiting revalidation")
+            db.execute("""INSERT OR IGNORE INTO pending
+                       SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM pending WHERE genesis=?) < ?""",
+                       (*key, data, self.genesis, MAX_OPEN_AUDITS))
+            if db.execute("SELECT opening FROM pending WHERE genesis=? AND subject=? AND beacon=?",
+                          key).fetchone() != (data,):
+                raise CoreObservationError("The audit opening inbox could not accept this proof")
+        self._inbox_pending = True
+
+    def _drain_openings(self):
+        # A crash between the two commits only replays identical signed bytes.
+        # The regular journal replay verifies the draw, branch and signatures.
+        with self._lock:
+            try:
+                with closing(sqlite3.connect(self._opening_inbox, timeout=0)) as db, db:
+                    db.execute("BEGIN IMMEDIATE")
+                    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='pending'").fetchone():
+                        self._inbox_pending = False
+                        return
+                    rows = db.execute("SELECT subject,beacon,opening FROM pending WHERE genesis=?",
+                                      (self.genesis,)).fetchall()
+                    for subject, beacon, data in rows:
+                        key = self.genesis, subject, beacon
+                        try:
+                            opening = OpeningKind(self)._opening(data)
+                            if (opening.subject, opening.beacon) != (subject, beacon):
+                                raise ValueError("Mismatched pending opening")
+                            self._save_opening(opening, data, draining=True)
+                        except (ValueError, KeyError, TypeError, RecursionError):
+                            self.stats["errors"] += 1
+                            continue
+                        except CoreObservationError:
+                            return  # Keep the uncommitted proof for the next turn, even at this head.
+                        self._replay_pending, self._replay_wait_head = True, None
+                        db.execute("DELETE FROM pending WHERE genesis=? AND subject=? AND beacon=? AND opening=?",
+                                   (*key, data))
+                    more = db.execute("SELECT 1 FROM pending WHERE genesis=?", (self.genesis,)).fetchone()
+                self._inbox_pending = bool(more)
+            except sqlite3.Error:
+                self.stats["errors"] += 1
+
+    def _save_opening(self, opening, data, *, draining=False):
         """Keep public signed bytes before acknowledgement, even without any answer.
         Callers serialize with the same lock as branch changes and retirement."""
         if self._answer_store is None:
@@ -716,6 +781,8 @@ class OpenAuditService:
                     if previous[0] == data:
                         return
                     if _digest(previous[0]) < _digest(data):
+                        if draining:
+                            return  # A preferred nonce already reached the main journal.
                         # Only replay can authorise the saved bytes for this head.
                         self._replay_pending = True
                         raise CoreObservationError("Another audit opening is awaiting revalidation")
@@ -734,6 +801,12 @@ class OpenAuditService:
                 if not kept.rowcount:
                     raise CoreObservationError("The audit opening journal is full")
         except sqlite3.Error as error:
+            if (not draining and self._opening_inbox is not None
+                    and (getattr(error, "sqlite_errorcode", 0) & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)):
+                try:
+                    return self._queue_opening(key, data)
+                except sqlite3.Error as inbox_error:
+                    raise CoreObservationError("Could not save the pending opening, please retry") from inbox_error
             self.stats["errors"] += 1
             raise CoreObservationError("Could not save the audit opening, please retry") from error
 
@@ -1513,6 +1586,8 @@ class OpenAuditService:
         if head is None:
             return
         changed = head != self._last_head
+        if self._inbox_pending:
+            self._drain_openings()
         returning = self._returning_draws(head) if changed else ()
         if changed:
             first, self._last_head = self._last_head is None, head
