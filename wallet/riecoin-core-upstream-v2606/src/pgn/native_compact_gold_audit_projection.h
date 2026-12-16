@@ -3,6 +3,7 @@
 
 #include "native_compact_gold_audit_anchors.h"
 
+#include <pgn/gold_chain_rules.h>
 #include <pgn/native_ticket_lanes.h>
 
 namespace pgn::core::compact_gold_audit {
@@ -29,7 +30,10 @@ inline std::optional<VerifiedLaneReceipt> VerifyLaneReceipt(const CCoinsView& vi
     const ReceiptEntry& entry)
 {
     const auto& chain = policy.Chain();
-    if (chain != ledger.audit_chain || chain != lane.Chain() ||
+    // This older coinbase-output format has no autonomous proofs. The
+    // inclusion height governs even if the receipt itself arrives later.
+    if (AutonomousAuditsActive(GoldChainRulesFor(chain), entry.report_height) ||
+        chain != ledger.audit_chain || chain != lane.Chain() ||
         !ChainRangePolicyOnBranch(view,tip,policy) || ledger.contains(entry.request) ||
         parent.nHeight == std::numeric_limits<int32_t>::max() ||
         entry.report_height <= lane.AnchorHeight() || entry.report_height > lane.LastReportHeight() ||

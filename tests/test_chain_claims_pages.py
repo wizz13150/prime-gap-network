@@ -13,7 +13,7 @@ import unittest
 SOURCE = Path(os.environ.get("PGN_GOLD_SOURCE") or Path(__file__).resolve().parents[1] / "src/engine/gold")
 sys.path[:0] = [str(SOURCE), str(SOURCE.parents[1] / "protocol"), str(SOURCE.parent / "runtime_host")]
 
-from planned_work_gateway import PlannedWorkGateway  # noqa: E402
+from planned_work_gateway import PlannedWorkGateway, InvalidScope, HeadChanged, CoreObservationError  # noqa: E402
 
 GENESIS, HEAD, HEIGHT = "7" * 64, "b" * 64, 200
 OWNER = "0014" + "2" * 40
@@ -21,6 +21,40 @@ OWNER = "0014" + "2" * 40
 
 def request(n):
     return "%064x" % (n + 1)
+
+
+class TicketSeries(unittest.TestCase):
+    def setUp(self):
+        self.gateway = Gateway(0, 0)
+        self.calls = []
+        self.payload = dict(kind="ticket_series", head_hash=HEAD, offset=198, limit=2048)
+        self.reply = dict(schema="PGN_WORK_VIEW_V1", kind="ticket_series", offset=198, limit=2048,
+                          state=dict(genesis=GENESIS, height=HEIGHT, bestblockhash=HEAD),
+                          blocks=[[1700000123, 0], [1700000100, 3]], previous=GENESIS)
+
+        def rpc(method, params):
+            self.calls.append((method, params))
+            return self.reply
+
+        self.gateway._call = rpc
+        self.gateway.gold_settlement = None  # never touch the pending queue
+
+    def test_only_confirmed_counts_at_one_head(self):
+        result = self.gateway.work_view(self.payload)
+        self.assertEqual(self.calls, [("getpgnworkview", ["ticket_series", 198, 2048])])
+        self.assertEqual(result["view"], self.reply)
+        self.reply["state"]["bestblockhash"] = "c" * 64
+        with self.assertRaises(HeadChanged):
+            self.gateway.work_view(self.payload)
+
+    def test_reject_partial_or_invalid(self):
+        for bad in ([], [[1, 0]], [[1, 0], [2, -1]], [[0, 1], [1, 2]], [[1, True], [2, 0]]):
+            self.reply["blocks"] = bad
+            with self.assertRaises(CoreObservationError):
+                self.gateway.work_view(self.payload)
+        for override in (dict(offset=201), dict(offset=-1), dict(limit=2049), dict(request_id=HEAD)):
+            with self.assertRaises(InvalidScope):
+                self.gateway.work_view({**self.payload, **override})
 
 
 class Claims:

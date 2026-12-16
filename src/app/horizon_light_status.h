@@ -215,6 +215,16 @@ public:
         }, body);
     }
 
+    void readTicketSeries(int offset, int limit, std::function<void(QJsonObject, QString)> done)
+    {
+        if (!ready() || m_tip.isEmpty()) {
+            done({}, QStringLiteral("Waiting for the verified network head"));
+            return;
+        }
+        // Block counts belong to the chain. Never merge counts across nodes.
+        readWorkPage(requestOrder(), QStringLiteral("ticket_series"), offset, limit, {}, std::move(done));
+    }
+
     void readWorkView(const QString& kind, int offset, int limit, const QString& id,
                       std::function<void(QJsonObject, QString)> consume, bool newestOnly = false)
     {

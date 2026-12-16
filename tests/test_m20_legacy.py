@@ -43,6 +43,7 @@ class LegacyReplay(unittest.TestCase):
     def service(self, actor):
         service, *_ = f.node(self.core, actor, handoff=True, challenger=f.FakeChallenger())
         self.addCleanup(service.stop)
+        service.autonomous = None  # only the openings signed before the activation are judged here
         return service
 
     def work(self, service):

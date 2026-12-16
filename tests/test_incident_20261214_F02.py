@@ -96,6 +96,8 @@ class PeerPage(Grants):
 
     def view(self, peer, g):
         def rpc(method, args):
+            if method in ('getblockhash', 'getblock'):  # the signed hour of a settled ticket (16 Dec 2026)
+                return {} if method == 'getblock' else f'{args[0]:064x}'
             self.assertEqual(method, 'getpgnworkview')
             kind, offset, limit, key = args
             tickets = [*range(295, 0, -1), 975, 1031, 1098, 1128, 1139]

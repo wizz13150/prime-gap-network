@@ -14,6 +14,7 @@ from threading import Lock
 from horizon_core_rpc import CoreRpcError
 
 CLAIM_TAGS = (b"PGN-GOLD-CLAIM-2", b"PGN-GOLD-CLAIM-1")
+AUTONOMOUS_RECEIPT_TAG = b"PGN-A2-RECEIPT-1"  # autonomous_audits.RECEIPT_TAG
 MAX_CLAIM_ROWS = 5000  # the pages of tab 02 count them all (planned_work_gateway); one draw read each
 
 
@@ -51,12 +52,17 @@ def _claim_payloads(block):
             script = bytes.fromhex(output["scriptPubKey"]["hex"])
         except (KeyError, TypeError, ValueError):
             continue
-        if not script.startswith(b"\x6a"):
-            continue
-        pushes = _pushes(script[1:])
-        if not pushes or len(pushes) != 2 or pushes[0] not in CLAIM_TAGS or len(pushes[1]) < 44:
-            continue
-        yield pushes[0], pushes[1]
+        claim = _claim(script)
+        if claim is not None:
+            yield claim
+
+
+def _claim(script):
+    """The (tag, payload) of one claim script, or None."""
+    pushes = _pushes(script[1:]) if script.startswith(b"\x6a") else None
+    if not pushes or len(pushes) != 2 or pushes[0] not in CLAIM_TAGS or len(pushes[1]) < 44:
+        return None
+    return pushes[0], pushes[1]
 
 
 def claimed_range(block):
@@ -86,26 +92,100 @@ def claimed_deadline(block):
     it: scope (request, range, round, owner), report proof (count root, scientific root, index, path,
     signature), then lease (deadline, issuer, generation, signature, epoch reference). Anything else gives None."""
     for tag, data in _claim_payloads(block):
-        if tag != CLAIM_TAGS[0]:
+        if tag == CLAIM_TAGS[0]:
+            hour = _claim_hour(data)
+            return None if hour is None else hour[2]
+    return None
+
+
+def _claim_hour(data):
+    """(range, owner script hex, E) of one claim payload that carries a lease, or None."""
+    try:
+        i = 44                                   # request 32, range 8, round 4
+        size, i = _compact(data, i)
+        owner = data[i:i + size]
+        i += size + 32 + 32 + 4                  # count root, scientific root, report index
+        count, i = _compact(data, i); i += 32 * count  # report path
+        size, i = _compact(data, i); i += size   # owner signature
+        if i + 8 > len(data):
+            return None
+        deadline = int.from_bytes(data[i:i + 8], "little")
+        i += 8
+        size, i = _compact(data, i); i += size   # issuer script
+        i += 16                                  # generation
+        size, i = _compact(data, i); i += size   # signature
+    except (IndexError, KeyError):
+        return None
+    # Then the optional epoch reference (identity 32, ordinal 8): a self reservation always carries it.
+    if len(data) not in (i, i + 40) or not 0 < deadline < 1 << 63:
+        return None
+    return int.from_bytes(data[32:40], "little"), owner.hex(), deadline
+
+
+def receipt_hours(block):
+    """{(range, owner script hex): E} of every ticket whose audits a block settles (getblock verbosity 2).
+
+    Alex, 16 Dec 2026: the issue time of a ticket never changes. It is signed in the ticket's lease, and the receipt
+    of its two audits ends with that lease: every node reads the same hour from the same block. Read exactly as Core
+    writes it (EncodeCompactEarlyReceipt). A receipt that does not read to its last byte gives nothing.
+    A receipt of audits made without the miner (PGN-A2-RECEIPT-1) repeats the whole claim, lease included."""
+    try:
+        payload = bytes.fromhex(block["tx"][0]["vin"][0]["txinwitness"][1])
+        receipts = [payload]
+        if payload.startswith(b"PGN-EARLY-BATCH-1"):
+            count, i = _compact(payload, 17)
+            receipts = []
+            for _ in range(min(count, 2500)):
+                size, i = _compact(payload, i)
+                receipts.append(payload[i:i + size])
+                i += size
+    except (KeyError, IndexError, TypeError, ValueError):
+        return {}
+    hours = {}
+    for data in receipts:
+        if data.startswith(AUTONOMOUS_RECEIPT_TAG):
+            try:
+                size, i = _compact(data, len(AUTONOMOUS_RECEIPT_TAG))
+            except (IndexError, KeyError):
+                continue
+            claim = _claim(data[i:i + size])
+            hour = _claim_hour(claim[1]) if claim and claim[0] == CLAIM_TAGS[0] else None
+            if hour and hour[2] > 3600:
+                hours[hour[:2]] = hour[2]
+            continue
+        if data[:17] not in (b"PGN-EARLY-COUNT-1", b"PGN-EARLY-COUNT-2"):
             continue
         try:
-            i = 44                                   # request 32, range 8, round 4
-            size, i = _compact(data, i); i += size   # owner script
-            i += 32 + 32 + 4                         # count root, scientific root, report index
-            count, i = _compact(data, i); i += 32 * count  # report path
-            size, i = _compact(data, i); i += size   # owner signature
+            number = int.from_bytes(data[49:57], "little")   # after the tag and the request
+            size, i = _compact(data, 61)                     # after the round
+            owner = data[i:i + size]
+            i += size + 32                                   # scientific root
+            if data[16:17] == b"2":                          # its place in the block's report batch
+                count, i = _compact(data, i + 4)
+                i += 32 * count
+            size, i = _compact(data, i); i += size + 32      # owner signature, audit anchor
+            size, i = _compact(data, i); i += size + 32      # challenger script, nonce
+            size, i = _compact(data, i); i += size + 96      # pledge, count commitment and opening
+            for _ in range(8):
+                _, i = _compact(data, i)                     # sampled counts
+            for _ in range(2):
+                selector, i = data[i], i + 1                 # auditor, answer
+                if selector == 3:
+                    size, i = _compact(data, i); i += size
+                size, i = _compact(data, i); i += size
             if i + 8 > len(data):
-                return None
+                continue                                     # no lease: a chain with an issuer
             deadline = int.from_bytes(data[i:i + 8], "little")
-            i += 8
-            size, i = _compact(data, i); i += size   # issuer script
-            i += 16                                  # generation
-            size, i = _compact(data, i); i += size   # signature
-        except (IndexError, KeyError):
-            return None
-        # Then the optional epoch reference (identity 32, ordinal 8): a self reservation always carries it.
-        return deadline if len(data) in (i, i + 40) and 0 < deadline < 1 << 63 else None
-    return None
+            size, i = _compact(data, i + 8)
+            lease_owner = data[i:i + size]
+            i += size + 16                                   # generation
+            size, i = _compact(data, i); i += size
+            if (i + 40 == len(data) and lease_owner == owner and int.from_bytes(data[i + 32:], "little") == number
+                    and 3600 < deadline < 1 << 63):
+                hours[number, owner.hex()] = deadline
+        except IndexError:
+            continue
+    return hours
 
 
 class ChainGoldClaims:

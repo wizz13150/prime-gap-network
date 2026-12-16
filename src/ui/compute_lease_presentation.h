@@ -31,9 +31,10 @@ inline qint64 ticketHour(const QJsonObject& lease){
     return 0;
 }
 inline QString ticketExpiryText(const QJsonObject& lease,const QTimeZone& zone=QTimeZone::systemTimeZone(),bool=false){
+    if(lease.contains("settlement_height"))return QStringLiteral("Settled");
     const auto hour=ticketHour(lease);
     if(hour>0)return QDateTime::fromSecsSinceEpoch(hour,zone).toString("yyyy-MM-dd HH:mm");
-    return lease.contains("settlement_height")?QStringLiteral("Settled"):QStringLiteral("—");
+    return QStringLiteral("—");
 }
 // The details show the same hour as the Expires column.
 inline QString ticketDeadlineDetailText(const QJsonObject& lease,const QTimeZone& zone=QTimeZone::systemTimeZone()){
@@ -83,15 +84,14 @@ inline TicketIssuedPresentation ticketIssuedPresentation(const QJsonObject& leas
     if(bound<=0){bound=record(lease,"settlement_height");where=QStringLiteral("it settled");}
     if(bound>0&&blockTimes.value(bound,-1)>0){
         const auto date=QDateTime::fromSecsSinceEpoch(blockTimes.value(bound),zone);
-        // "by": this is the latest possible issue time, not the issue time. Without the word, twenty reports recorded in
-        // one block all read as issued in the same minute (Alex, 13 Dec 2026: "colonne issued identique", block 165).
-        return {QStringLiteral("Issued by (block time, local)"),"by "+date.toString("yyyy-MM-dd HH:mm"),
+        // Never the time of a block in this column: it is not the issue time (Alex, 16 Dec 2026). The details say it.
+        return {QStringLiteral("Issued by (block time, local)"),QStringLiteral("—"),
                 QStringLiteral("Issued by %1 at the latest: the time of ledger record %2, where %3.\n"
-                               "Only an issuer keeps the exact issue time, and no issuer gave it on this chain.")
+                               "Its signed issue time has not reached this node yet.")
                     .arg(date.toString("yyyy-MM-dd HH:mm:ss")).arg(bound).arg(where)};
     }
     if(bound>0)
-        return {QStringLiteral("Issued by ledger record"),QStringLiteral("By record %1").arg(bound),
+        return {QStringLiteral("Issued by ledger record"),QStringLiteral("—"),
                 QStringLiteral("Its issue time is not on this page: only its issuer keeps it, and no issuer gave it.\n"
                                "It was issued by ledger record %1 at the latest, where %2.").arg(bound).arg(where)};
     return {QStringLiteral("Issued"),QStringLiteral("Unavailable"),

@@ -4,7 +4,7 @@ A genesis that is not listed keeps the genesis issuer rules, exactly as before.
 The next genesis is added here and in the Core table together; a test pins both.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ticket_intent import _id, _tagged_hash
 
@@ -111,6 +111,9 @@ REPORT_AUDIT_RULES = GoldChainRules(SELF_RESERVATION, SELF_RESERVATION_WINDOW, D
 # REPORT_AUDIT_RULES with the audits paid once a week and the hourly target from 11 Dec 2026 18:00 UTC (Core WeeklyAuditGoldRules).
 WEEKLY_AUDIT_RULES = GoldChainRules(SELF_RESERVATION, SELF_RESERVATION_WINDOW, DRAWN_RECENT_WORK, OPEN_AUDIT_DRAW,
                                     SELF_RESERVATION_REACH, True, 1, 604800, 1797012000)
+# WEEKLY_AUDIT_RULES with one settled report per range and the audits without the miner, from block 1 (Alex, 16 Dec 2026;
+# Core AutonomousAuditGoldRules).
+AUTONOMOUS_AUDIT_RULES = replace(WEEKLY_AUDIT_RULES, ticket_unique_from=1, autonomous_audits_from=1)
 
 # Same order and values as GoldChainRuleTable in Core.
 RULE_TABLE = (
@@ -130,6 +133,8 @@ RULE_TABLE = (
     ("093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5", REPORT_AUDIT_RULES),
     # Gold Testnet 2026-12-11 "audits hebdomadaires cible horaire" (Alex, reset): weekly audit pay.
     ("61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c", WEEKLY_AUDIT_RULES),
+    # Gold Testnet 2026-12-16 (Alex, reset): one settled report per range, audits without the miner, from block 1.
+    ("1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3", AUTONOMOUS_AUDIT_RULES),
 )
 
 

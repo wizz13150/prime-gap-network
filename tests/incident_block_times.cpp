@@ -60,11 +60,11 @@ QJsonObject test(bool late, bool mismatch=false)
     auto counts=[&](){
         int old=0,current=0,settled=0,signedCount=0;
         for(int i=0;i<table->rowCount();++i) {
-            const auto issued=table->item(i,5)->text(), expiry=table->item(i,6)->text();
-            old += issued == "by "+date(firstTime);
-            current += issued == "by "+date(firstTime+7200);
+            const auto issued=table->item(i,5)->text(), bound=table->item(i,5)->toolTip(), expiry=table->item(i,6)->text();
+            old += issued=="—" && bound.contains(date(firstTime));
+            current += issued=="—" && bound.contains(date(firstTime+7200));
             settled += expiry == "Settled";
-            signedCount += issued==date(firstTime-300) && expiry==date(firstTime+3300);
+            signedCount += issued==date(firstTime-300) && expiry=="Settled";
         }
         return QJsonObject{{"old",old},{"current",current},{"settled",settled},
                            {"signed",signedCount},{"calls",calls},{"count",table->rowCount()}};

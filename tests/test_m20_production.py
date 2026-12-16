@@ -60,7 +60,10 @@ class AutonomousProduction(unittest.TestCase):
 
         def call(method, params):
             if method == "getblock":
-                self.assertEqual(params, [claim, 2])
+                if params != [claim, 2]:  # the later blocks of this branch carry no report
+                    self.assertIn(params[0], core.blocks)
+                    return dict(height=core.blocks.index(params[0]) - core.blocks.index(claim) + block["height"],
+                                hash=params[0], previousblockhash=claim, tx=[dict(vout=[])])
                 return block
             if method == "getpgngoldauditdraw":
                 self.assertEqual(params, [1478, gateway.tip])

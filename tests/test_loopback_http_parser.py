@@ -133,6 +133,20 @@ class LoopbackParser(unittest.TestCase):
 
     # What must succeed.
 
+    def test_a_report_with_its_witnesses_fits_only_where_audits_need_no_miner(self):
+        from autonomous_deposit import _MAX_SCRIPT
+        from dataclasses import replace
+        from unittest.mock import patch
+        from gold_chain_rules import WEEKLY_AUDIT_RULES
+        self.gateway.planned_report = lambda payload: self.gateway._answer("planned_report", payload)
+        payload = {"deposit": "ab" * _MAX_SCRIPT}
+        self.assertEqual(self.send(post(self.host, "/v1/planned-report", payload))[0], 413)
+        self.assertEqual(self.gateway.calls, [])
+        with patch.object(loopback_http, "rules_for", lambda _: replace(WEEKLY_AUDIT_RULES, autonomous_audits_from=1)):
+            self.assertEqual(self.send(post(self.host, "/v1/planned-report", payload))[0], 200)
+            self.assertEqual(self.gateway.calls, [("planned_report", (payload,))])
+            self.assertEqual(self.send(post(self.host, "/v1/planned-work", payload))[0], 413)
+
     def test_status_answers(self):
         status, headers, body = self.send(request("GET", "/v1/status", self.host))
         self.assertEqual(status, 200)

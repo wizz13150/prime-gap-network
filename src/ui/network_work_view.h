@@ -545,7 +545,7 @@ private:
         table_->setUpdatesEnabled(true);
         searchProgress_->setActive(exactLookup&&!exactReady&&renderedRows==0);
         presentPages();
-        auditPay_->setVisible(snapshot_.value("genesis")=="61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c");
+        auditPay_->setVisible(snapshot_.value("genesis")=="61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c"||snapshot_.value("genesis")=="1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3");
         if(exactSummary)summary_->setText(QString("Loading details for Ticket %1…").arg(number));
         else if(exactLookup&&!exactReady)summary_->setText(QString("Looking up Ticket %1…").arg(number));
         else if(exactReady&&!exactError_.isEmpty())summary_->setText(exactError_);

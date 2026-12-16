@@ -180,6 +180,19 @@ class AuditJob:
         return witness.answer(curve, self.draw, actor, slot, samples,
                               lambda digest: _signature(sign(actor, self._message(actor, digest))))
 
+    def committed(self, slot):
+        """The four points the miner deposited for this slot."""
+        data = self.placed.deposit.data
+        return b"".join(data[32 * i:32 * (i + 1)] for i in self.draw.partitions[slot])
+
+    def verify_dispute(self, curve, item, points, verify):
+        """An auditor who finds another witness proves it on its own points. No receipt can hold them."""
+        _require(type(points) is bytes and len(points) == 4 * 32 and points != self.committed(item.slot),
+                 "This answer disputes nothing")
+        keys = [None, None]
+        keys[item.slot] = [points[32 * i:32 * (i + 1)] for i in range(4)]
+        witness._check_answer(curve, self.draw, item, keys, self._verifier(verify))
+
     def _prefix(self, frontier):
         return (RECEIPT_TAG + _field(self.placed.claim) + _id(self.draw.beacon) + _actor(self.draw.challenger)
                 + compact(len(frontier)) + b"".join(bytes.fromhex(node) for node in frontier))

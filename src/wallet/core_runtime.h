@@ -67,6 +67,9 @@ public:
  void consoleRequest(const QString&,const QByteArray&,bool displayedWallet,std::function<void(QByteArray,QString)>);
  void readTicketPage(int offset,std::function<void(QJsonObject,QString)>);
  // One validated PGN_WORK_VIEW_V1 ticket page, as published (Number Lens revealed reports).
+ void readTicketSeries(int offset,int limit,std::function<void(QJsonObject,QString)> done){
+  readWorkView("ticket_series",offset,limit,{},std::move(done));
+ }
  void readPublicTicketView(int offset,std::function<void(QJsonObject,QString)> consume){readWorkView("tickets",offset,100,{},std::move(consume));}
  void readTicketDetails(const QString&,std::function<void(QJsonObject,QString)>);
  void readTicketNumber(const QString&,std::function<void(QJsonObject,QString)>,

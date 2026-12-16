@@ -572,6 +572,76 @@ class CompactAuditHandoff:
                 reader.take(64)
         raise ValueError("Empty retained rosette batch")
 
+    def _won_no_gold(self, state):
+        """True only when the sealed report itself shows that this ticket never had a Gold to claim."""
+        if state.get("gold_membership_root") is not None:
+            return False
+        try:
+            _, body = self.cycle._retained_report(state["ticket"], state["report_root"])
+            numerator, denominator = int(body["target_numerator"]), int(body["target_denominator"])
+            return all(int(gap["gap"]) < minimum_gap_ratio(int(gap["lower_prime"]), numerator, denominator)
+                       for gap in body["computed"]["best"])
+        except (KeyError, OSError, TypeError, ValueError):
+            return False
+
+    def _stage_rosettes(self, head, script, state):
+        """Offer one ticket's rosettes. A node that answers "invalid scope" is reachable: retrying the same batch
+        for ever only held back the rosettes of every later Gold (LB, 16 Dec 2026).
+
+        The chain takes only the rosettes of a ticket whose Gold won a block, and judges each of them with the
+        Gold target of the block after that Gold, which can differ from the ticket's. One claim refused refuses
+        its whole batch, so the batch is halved to let the others through."""
+        def accepted(part):
+            try:
+                self.client.stage_rosette_claims(head, part)
+                return True
+            except WorkConnectionError as error:
+                if (error.observation or {}).get("http_status") != 400:
+                    raise  # an outage: the whole batch stays retained
+                return False
+
+        if accepted(script) or (rules_for(self.client.genesis).open_audits and self._won_no_gold(state)):
+            return
+        pending, kept = [self._rosette_entries(script)], False
+        while pending:
+            entries = pending.pop()
+            if len(entries) > 1:
+                middle = len(entries) // 2
+                for half in (entries[:middle], entries[middle:]):
+                    if accepted(rosette_batch(half)):
+                        kept = True
+                    else:
+                        pending.append(half)
+        if not kept:
+            raise ValueError("The node refused every rosette of this ticket")
+
+    @staticmethod
+    def _rosette_entries(script):
+        """Each claim of a batch with its key, as rosette_batch takes them."""
+        from compact_gold_rosettes import claim_wire_key
+        from gold_audit_proof import ROSETTE_TAG
+        from gold_publication import pushed_payload
+        from horizon_gold_publications import Reader
+
+        payload = pushed_payload(canonical_hex(script), ROSETTE_TAG)
+        reader = Reader(payload)
+        reader.take(len(b"PGN/GOLD-ROSETTE-CLAIMS/1\0"))  # checked by _retained_rosette_script
+        entries = []
+        for _ in range(reader.count()):
+            start = reader.at
+            reader.take(32)
+            opens_roots = int.from_bytes(reader.take(4), "little") >> 31
+            reader.count()
+            reader.take(32 * reader.count())
+            reader.field(len(payload))
+            reader.field(len(payload))
+            if opens_roots:
+                reader.take(64)
+            entry = payload[start:reader.at]
+            entries.append((claim_wire_key(entry), entry))
+        reader.end()
+        return entries
+
     def _offer_rosettes(self, path, state, report, head, detailed):
         prepared = self._rosette_path(path)
         if prepared.is_symlink():
@@ -610,7 +680,7 @@ class CompactAuditHandoff:
         # A rosette proof cannot reopen a ticket after a settlement reorg.
         # Only the legacy settlement path retires the sealed calculation.
         if raw:
-            self.client.stage_rosette_claims(head, self._retained_rosette_script(raw, report))
+            self._stage_rosettes(head, self._retained_rosette_script(raw, report), state)
         if ack is not None:
             # Keep the original archive for a later draw. A second cold pass
             # must not rebuild this generation after delivery or an empty result.

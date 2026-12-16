@@ -9,7 +9,7 @@ import struct
 from threading import Lock
 from time import monotonic, time
 
-from chain_gold_claims import ChainGoldClaims
+from chain_gold_claims import ChainGoldClaims, receipt_hours
 from horizon_core_rpc import CoreRpcError
 from compact_audit_relay import AUDIT_LEASE_SECONDS, CompactAuditRelay
 from genesis_audit_queue import GenesisAuditQueue
@@ -582,7 +582,34 @@ class PlannedWorkGateway(LightGateway):
             metrics = {**metrics, "gateway_recent_search": self.gold_settlement.recent_reports.snapshot()}
         return {"schema": "PGN_LIGHT_NETWORK_METRICS_V1", **head, "metrics": metrics}
 
+    def _ticket_series(self, payload):
+        # Settled rows come from the chain only. Never inspect the local queues.
+        if (payload.keys() != {"kind", "head_hash", "offset", "limit"}
+                or not _hash(payload["head_hash"]) or not _uint(payload["offset"], 1 << 31)
+                or type(payload["limit"]) is not int or not 1 <= payload["limit"] <= 2048):
+            raise InvalidScope("Expected a bounded ticket series at the current head")
+        head = self._ready_head(payload["head_hash"], "ticket series")
+        offset, limit = payload["offset"], payload["limit"]
+        high = head["head_height"] - offset
+        if high < 0:
+            raise InvalidScope("Ticket series outside current chain")
+        view = self._call("getpgnworkview", ["ticket_series", offset, limit])
+        _wire(type(view) is dict and view.get("schema") == "PGN_WORK_VIEW_V1"
+              and all(view.get(key) == payload[key] for key in ("kind", "offset", "limit"))
+              and type(view.get("state")) is dict and view["state"].get("genesis") == self.genesis
+              and _hash(view.get("previous")) and type(view.get("blocks")) is list
+              and len(view["blocks"]) == min(high, limit)
+              and all(type(pair) is list and len(pair) == 2 and _uint(pair[0], 1 << 32)
+                      and pair[0] > 0 and _uint(pair[1], 1 << 31) for pair in view["blocks"]),
+              "native ticket series")
+        if (view["state"].get("height") != head["head_height"]
+                or view["state"].get("bestblockhash") != head["head_hash"]):
+            raise HeadChanged("Core moved while reading the ticket series")
+        return {"schema": "PGN_LIGHT_WORK_VIEW_V1", **head, "view": view}
+
     def work_view(self, payload):
+        if type(payload) is dict and payload.get("kind") == "ticket_series":
+            return self._ticket_series(payload)
         if type(payload) is dict and payload.get("kind") == "head":
             if not self.archive_free_gold or payload.keys() != {"kind", "head_hash"} or not _hash(payload["head_hash"]):
                 raise InvalidScope("Expected an exact Gold Work head")
@@ -701,6 +728,7 @@ class PlannedWorkGateway(LightGateway):
             self._append_chain_claims(view, claims_page, len(claims))
             self._place_reports_on_gold_blocks(view)
             self._append_compact_pending_work(view, pending_page, len(pending))
+            self._show_autonomous_audits(view)
             self._prepend_assigned_work(view, assigned_page, len(assigned))
             self._time_own_reservations(view, own if payload["kind"] == "tickets" else ())
             if pending_rank is not None:
@@ -711,6 +739,7 @@ class PlannedWorkGateway(LightGateway):
             if self.ticket_assignments is not None:
                 self._add_ticket_issue_times(view, head, pending_page)
             self._add_claim_signed_hours(view)
+            self._add_settled_signed_hours(view)
             if payload["kind"] == "tickets":
                 self._ticket_display_keys(view, payload.get("request_id"))
                 if request_id is None and rules_for(self.genesis).report_audits_from:
@@ -743,6 +772,25 @@ class PlannedWorkGateway(LightGateway):
             if deadline is not None:
                 lease.update(deadline_time=deadline, deadline_clock="issuer_time", issued_time=deadline - 3600,
                              issued_time_source="issuer_wall", compute_deadline_source="issuer_hour")
+
+    def _add_settled_signed_hours(self, view):
+        """A settled ticket keeps the issue time signed in it, read from the block that carries its audits: the same on
+        every node, for ever (Alex, 16 Dec 2026: "issued ne doit jamais changer"). Never the time of a block."""
+        for lease in view["state"]["leases"]:
+            height, number = lease.get("settlement_height"), lease.get("ticket_number")
+            if type(height) is not int or height <= 0 or not isinstance(number, str) or not number.isdigit():
+                continue
+            try:
+                hours = self._settled_hours(self._call("getblockhash", [height]))
+            except (CoreObservationError, CoreRpcError):
+                continue  # asked again on the next page
+            deadline = hours.get((int(number) - 1, lease.get("miner_script")))
+            if deadline is not None:
+                lease.update(issued_time=deadline - TICKET_HOUR_SECONDS, issued_time_source="issuer_wall")
+
+    @lru_cache(maxsize=2048)
+    def _settled_hours(self, block_hash):
+        return receipt_hours(self._call("getblock", [block_hash, 2]))
 
     def _add_ticket_issue_times(self, view, head, pending=()):
         state = view["state"]
@@ -1056,6 +1104,9 @@ class PlannedWorkGateway(LightGateway):
         relayed = getattr(service, "relayed_members_for_display", None)
         if relayed is not None:
             members.update(relayed(head["head_hash"]))
+        rounds = getattr(service, "autonomous", None)
+        if rounds is not None:
+            members.update(rounds.members_for_display(head["head_hash"]))
         rows = []
         for (request, _), (member, deadline) in members.items():
             number, owner, root, block, height, draw = member
@@ -1149,6 +1200,22 @@ class PlannedWorkGateway(LightGateway):
                          dict(request_id=request, audited=False,
                               jobs=_claim_audit_jobs(draw, row["height"], deadline, answers, now))))
         return rows
+
+    def _show_autonomous_audits(self, view):
+        """The audits of the reports whose block carries their deposits: the answers given so far, and the audits
+        that failed (Alex, 16 Dec 2026: a failed audit must be seen). Every node reads the same signed answers."""
+        rounds = getattr(getattr(self, "open_audits", None), "autonomous", None)
+        if rounds is None:
+            return
+        audits = {row.get("request_id"): row for row in view["audits"]}
+        for lease in view["state"]["leases"]:
+            audit = audits.get(lease.get("request"))
+            if lease.get("state") != "submitted_pending_audits" or audit is None or audit.get("audited") is not False:
+                continue
+            jobs = rounds.audit_jobs(lease.get("ticket_request", lease.get("request")), lease.get("miner_script"),
+                                     lease.get("report_root"), audit.get("jobs") or [])
+            if jobs is not None:
+                audit["jobs"] = jobs
 
     def _append_chain_claims(self, view, rows, count):
         """This page's share of the claimed Golds (placed by work_view, which shifted Core's page by all of

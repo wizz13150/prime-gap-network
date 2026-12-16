@@ -244,6 +244,12 @@ inline std::optional<AuditSettlementPage> ApplyAuditSettlementPage(
     return ApplyAuditSettlementPageLazy([&]{return &ledger;},definition,maximum_outputs,
                                       cutoff_golds,cutoff_height,cutoff,after);
 }
+// Called only for a time-based schedule (positive pay_seconds).
+constexpr int64_t AuditPayPeriod(int64_t median_time, int64_t pay_seconds)
+{
+    return (median_time - 345600) / pay_seconds;
+}
+
 inline std::optional<AuditSettlementPage> PrepareNativeAuditSettlement(
     const CCoinsView& view,const CBlockIndex& parent,const ChainMonetaryPolicy& policy,
     const NativeAuditSettlementContext* context,IssuanceSnapshot& after){
@@ -279,7 +285,7 @@ inline std::optional<AuditSettlementPage> PrepareNativeAuditSettlement(
         const auto& done=*before->audit_settlement;
         cutoff_golds=done.completed_golds;
         if(!done.active){
-            const auto period=[&](const CBlockIndex& index){return (index.GetMedianTimePast()-345600)/int64_t(pay_seconds);};
+            const auto period=[&](const CBlockIndex& index){return AuditPayPeriod(index.GetMedianTimePast(),int64_t(pay_seconds));};
             const auto now=period(parent);
             // Median times never go back: find the last block of the earlier periods by halving.
             int32_t low=done.completed_height,high=parent.nHeight;

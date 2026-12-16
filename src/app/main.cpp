@@ -1063,7 +1063,18 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  },[networkWork,goldOnlyTestnet](const QJsonArray& rows,QWidget* surface){
   if(goldOnlyTestnet)networkWork->observeAuditRows(rows);
   return networkWork->auditProjection(rows,surface);
- });networkWork->onAtlasProjectionChanged=[animation]{animation->reproject();};animation->onAtlasCommand=[networkWork](const QJsonObject& command){networkWork->atlasCommand(command);};networkWork->setAuditAnimation(animation);auditAnimation=animation;}
+ });
+ if(goldOnlyTestnet)animation->setTicketSeriesReader([&inspectWallet,useLocalCore,gatewayStatus](int offset,int limit,auto done){
+  if(useLocalCore){
+   if(auto* runtime=pgn::ui::walletNetworkRuntime(inspectWallet)){
+    runtime->readTicketSeries(offset,limit,std::move(done));return;
+   }
+  }else if(gatewayStatus){
+   gatewayStatus->readTicketSeries(offset,limit,std::move(done));return;
+  }
+  done({},QStringLiteral("Waiting for the ticket series source"));
+ });
+ networkWork->onAtlasProjectionChanged=[animation]{animation->reproject();};animation->onAtlasCommand=[networkWork](const QJsonObject& command){networkWork->atlasCommand(command);};networkWork->setAuditAnimation(animation);auditAnimation=animation;}
 #endif
  bookings->onSelect=[tabs,community](const QString& id){tabs->setCurrentWidget(community);pgn::ui::selectCommunityBooking(community,id);};
   bookings->onMining=[tabs,miningPage]{tabs->setCurrentWidget(miningPage);};

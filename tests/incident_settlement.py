@@ -64,6 +64,8 @@ void RequireAudit(bool ok,const char* why){if(!ok)throw std::runtime_error(why);
                 "template<class LoadLedger>")
     src += part("gold_hourly_target.h","inline constexpr discussion::HourlyCalibration Model","/** Minimum target")
     src += '\nint main(int argc,char**){const bool unique=argc>1;const int pay_seconds=7*86400;\n'
+    src += "const auto AuditPayPeriod=[](int64_t median_time,int64_t pay_seconds){" + part(
+        "native_audit_settlement.h","return (median_time - 345600)","}\n") + "};\n"
     src += part("native_audit_settlement.h","const auto period=[&]","const auto now=period")
     src += r'''
  const int64_t monday=345600+pay_seconds;

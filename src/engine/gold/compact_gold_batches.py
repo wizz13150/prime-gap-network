@@ -970,20 +970,28 @@ class CompactGoldBatches:
             budget = GOLD_MAX_BASE_BYTES - GOLD_BLOCK_RESERVE_BYTES - (MAX_PROOF_HEX + MAX_GOLD_CLAIM_HEX) // 2
             now = int(getattr(self.gateway.ticket_assignments, "clock", time)())
             limit = 1 if frozen or early else MAX_REPORT_BATCH
-            candidates = []
+            candidates, scripts = [], []
             columns = ",".join("r." + field for field in fields.split(","))
-            for *row, size in db.execute(f"""SELECT {columns},length(d.script)
+            for *row, script in db.execute(f"""SELECT {columns},d.script
                     FROM compact_gold_reports r JOIN compact_gold_assignments a USING(genesis,request_id)
                     JOIN compact_gold_deposits d USING(genesis,request_id,proof)
                     WHERE r.genesis=? AND r.parent=? AND d.deadline>?
                     ORDER BY r.request_id<>?,r.range_hex,r.request_id LIMIT ?""",
                     (genesis,parent,now,winner,limit)):
-                budget -= size + 11  # zero amount and CompactSize script length
+                budget -= len(script) + 11  # zero amount and CompactSize script length
                 if budget < 0:
                     break
                 candidates.append(row)
+                scripts.append(script)
             if not candidates or candidates[0][0] != winner:
                 raise InvalidScope("Missing or expired winning deposit")
+            settlement = getattr(self.gateway, "gold_settlement", None)
+            if settlement is not None and settlement.autonomous_admits is None:
+                # The block carries only what Core accepts on this parent. The others keep their report.
+                verdicts = settlement.admitted_deposits(parent, height, scripts, winner=0)
+                if not verdicts[0]:
+                    raise InvalidScope("The winning ticket is no longer open to its owner on this branch")
+                candidates = [row for row, admitted in zip(candidates, verdicts, strict=True) if admitted]
             batch = self.report_batch(genesis, candidates, owned=True)
             self._store(db, key, batch, candidates, owned=True)
             return batch.root

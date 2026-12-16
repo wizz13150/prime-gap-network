@@ -34,6 +34,10 @@ def _scalar(curve, chain, request, index, sample):
         counter += 1
 
 
+def centile_point(curve, report, index, sample):
+    return curve.compute_xonly_pubkey(_scalar(curve, report.chain, report.request, index, sample))[0]
+
+
 def deposit(curve, chain, request, samples):
     samples = tuple(samples)
     _require(len(samples) == PARTITION_COUNT, "Expected 100 centiles")

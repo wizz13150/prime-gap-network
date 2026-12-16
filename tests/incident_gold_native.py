@@ -26,6 +26,7 @@ def observations():
     rpc_window = fragment("rpc/pgn_native.cpp", "struct RpcAuditWindow ", "RPCMethod getpgnauditpaymentstate()")
     rpc_cutoff = fragment("rpc/pgn_native.cpp", "const auto& state = *money->audit_settlement;",
                           "UniValue out{UniValue::VOBJ};")
+    header += fragment("pgn/native_audit_settlement.h", "constexpr int64_t AuditPayPeriod(", "inline std::optional<AuditSettlementPage> PrepareNative")
     source = SOURCE.replace("/* HOURLY */", header).replace("/* RPC WINDOW */", rpc_window)
     source = source.replace("/* NATIVE */", native_cutoff).replace("/* RPC */", rpc_cutoff)
     active = fragment("pgn/candidate_block_science.cpp", "bool NativeGoldFollowupsActive(",

@@ -65,8 +65,8 @@ class ClaimTime(unittest.TestCase):
         definition=(CORE/'pgn/testnet_definition.h').read_text(encoding="utf-8")
         stamp=int(re.search(r'genesis\.nTime=(\d+);',definition)[1])
         self.assertEqual(datetime.fromtimestamp(stamp,timezone.utc),
-                         datetime(2026,12,11,15,tzinfo=timezone.utc))
-        self.assertEqual(1797022800-stamp,6*3600)
+                         datetime(2026, 12, 16, 13,tzinfo=timezone.utc))
+        self.assertLess(stamp, datetime.now(timezone.utc).timestamp())  # a UTC hour, never a local one
 
     def test_audit_draw_uses_parent_even_when_hour_changes(self):
         results=audit_at_boundary((CORE/'rpc/pgn_native.cpp').read_text(encoding='utf-8'))

@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QLabel>
 #include <QPointer>
+#include <QPainter>
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QSet>
@@ -22,6 +23,36 @@
 #endif
 namespace pgn::ui{
 namespace {
+// v3.2 uses a single keyboard-operable switch, not two independent modes.
+class TicketModeSwitch final : public QPushButton {
+public:
+ explicit TicketModeSwitch(QWidget* parent):QPushButton(parent){
+  setObjectName("pgn-audit-mode-graph");
+  setAccessibleName("Graph instead of animation");
+  setCheckable(true);setCursor(Qt::PointingHandCursor);
+  setFixedHeight(26);setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
+ }
+ QSize sizeHint()const override{
+  const QFontMetrics m(labelFont());
+  return {m.horizontalAdvance("Animation")+m.horizontalAdvance("Graph")+62,26};
+ }
+private:
+ QFont labelFont()const{auto f=font();f.setPixelSize(13);return f;}
+ void paintEvent(QPaintEvent*)override{
+  QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setFont(labelFont());
+  const int left=3+p.fontMetrics().horizontalAdvance("Animation")+8;
+  const auto text=[&](int x,const char* label,bool active){
+   p.setPen(QColor(active?"#e8fffb":"#829fa3"));
+   p.drawText(QRect(x,0,width()-x,height()),Qt::AlignVCenter|Qt::AlignLeft,QString::fromLatin1(label));
+  };
+  if(!isEnabled())p.setOpacity(0.55);
+  text(3,"Animation",!isChecked());text(left+48,"Graph",isChecked());
+  p.setPen(QColor(hasFocus()||underMouse()?"#8ae2cd":"#2f6f66"));
+  p.setBrush(QColor("#1f4f4a"));p.drawRoundedRect(QRectF(left,3,40,20),10,10);
+  p.setPen(Qt::NoPen);p.setBrush(QColor("#77e8ca"));
+  p.drawEllipse(QRectF(left+(isChecked()?23:3),6,14,14));
+ }
+};
 constexpr int auditPollMs=2000;
 constexpr int backedOffPollMs=10000;
 constexpr int slowReplyMs=350;
@@ -34,6 +65,8 @@ void AuditAnimationView::registerLocalRenderer(){
 #endif
 }
 struct AuditAnimationView::Impl{
+ TicketSeriesReader series;
+ QPushButton* graph{};
  Reader reader;Projection projection;QTimer timer;QLabel* status{};QPushButton* previewButton{};qint64 height{};QString hash;QJsonArray watched,displayed;QJsonObject last;
  bool busy{},reset{true},started{},ready{},preview{},warming{};quint64 generation{};int fastReplies{};
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
@@ -50,15 +83,52 @@ AuditAnimationView::AuditAnimationView(Reader reader,Projection projection,QWidg
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
  impl_->surface=new pgn::audit3d::Surface(this);box->addWidget(impl_->surface,1);
  impl_->surface->onPreview=[this]{preview();};
- impl_->surface->onAtlas=[this](const QJsonObject& command){if(onAtlasCommand)onAtlasCommand(command);reproject();};
+ impl_->surface->onAtlas=[this](const QJsonObject& command){
+  if(command.value("action")=="graph_winner"){
+   if(impl_->graph&&impl_->graph->isChecked()&&isVisible())
+    impl_->series.winner(command.value("height").toInt(),command.value("tip").toString());
+   return;
+  }
+  if(onAtlasCommand)onAtlasCommand(command);
+  reproject();
+ };
  impl_->surface->onWatched=[this](const QJsonArray& ids){if(!impl_->preview)impl_->displayed=ids;};
- impl_->surface->onReady=[this]{impl_->ready=true;impl_->previewButton->setEnabled(true);if(!isVisible()&&!impl_->warming)impl_->surface->suspend();refresh();};
+ impl_->surface->onReady=[this]{
+  impl_->series.reset();
+  if(impl_->graph){
+   impl_->graph->setEnabled(true);
+   if(impl_->graph->isChecked())impl_->series.publish({{"action","show"}});
+  }
+  impl_->ready=true;impl_->previewButton->setEnabled(true);if(!isVisible()&&!impl_->warming)impl_->surface->suspend();refresh();};
  impl_->surface->onError=[this](const QString& error){impl_->previewButton->setEnabled(false);impl_->status->setText(error);setProperty("pgn_audit_animation_error",error);};
 #else
  impl_->status->setText("The articulated audit renderer is currently available on Windows");previewButton->setEnabled(false);box->addStretch();
 #endif
  impl_->timer.setInterval(auditPollMs);connect(&impl_->timer,&QTimer::timeout,this,[this]{refresh();});impl_->timer.start();
  QTimer::singleShot(1200,this,[this]{prepareRenderer();});
+}
+void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
+#if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
+ if(impl_->graph||!read)return;
+ impl_->series.read=std::move(read);
+ impl_->series.publish=[this](QJsonObject message){
+  impl_->surface->project({{"__ticketGraph",message}});
+ };
+ auto* line=layout()->itemAt(0)->layout();
+ impl_->graph=new TicketModeSwitch(this);
+ impl_->graph->setEnabled(impl_->ready);
+ line->addWidget(impl_->graph);
+ connect(impl_->graph,&QPushButton::toggled,this,[this](bool show){
+  auto& d=*impl_;
+  d.series.stop();
+  d.series.publish({{"action",show?"show":"hide"}});
+  d.preview=false;d.reset=true;
+  if(show)d.series.observe(d.hash,int(d.height));
+  else refresh();
+ });
+#else
+ Q_UNUSED(read);
+#endif
 }
 AuditAnimationView::~AuditAnimationView(){
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
@@ -122,7 +192,7 @@ void AuditAnimationView::showEvent(QShowEvent* event){
  prepareRenderer();
  QTimer::singleShot(0,this,[this]{refresh();});
 }
-void AuditAnimationView::hideEvent(QHideEvent* event){++impl_->generation;impl_->reset=true;impl_->preview=false;impl_->displayed={};
+void AuditAnimationView::hideEvent(QHideEvent* event){impl_->series.stop();++impl_->generation;impl_->reset=true;impl_->preview=false;impl_->displayed={};
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
  impl_->surface->suspend();
 #endif
@@ -135,7 +205,7 @@ void AuditAnimationView::reproject(){
 }
 void AuditAnimationView::preview(){
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
- if(!impl_->ready)return;++impl_->generation;impl_->preview=true;impl_->status->setText(QStringLiteral("Animation preview \u00b7 simulated activity"));impl_->surface->preview(impl_->projection?impl_->projection({},impl_->surface):QJsonObject{});
+ if(!impl_->ready||(impl_->graph&&impl_->graph->isChecked()))return;++impl_->generation;impl_->preview=true;impl_->status->setText(QStringLiteral("Animation preview \u00b7 simulated activity"));impl_->surface->preview(impl_->projection?impl_->projection({},impl_->surface):QJsonObject{});
  const auto generation=impl_->generation;QTimer::singleShot(35000,this,[this,generation]{if(generation!=impl_->generation||!isVisible())return;impl_->preview=false;impl_->reset=true;refresh();});
 #endif
 }
@@ -171,6 +241,7 @@ void AuditAnimationView::refresh(){
   }
   if(!error.isEmpty()){d.status->setText(QStringLiteral("Audit activity unavailable \u00b7 ")+error);guard->setProperty("pgn_audit_animation_error",error);return;}
   d.reset=false;d.last=view;const auto state=view.value("state").toObject();d.height=state.value("height").toInteger();d.hash=state.value("bestblockhash").toString();
+  if(d.graph&&d.graph->isChecked())d.series.observe(d.hash,int(d.height));
   const auto rows=auditAnimationRows(view);
   d.watched=d.displayed;QSet<QString> ids;for(const auto& id:d.displayed)ids.insert(id.toString());for(const auto& row:rows){const auto report=row.toObject();bool active=false;for(const auto& j:report.value("jobs").toArray()){const auto job=j.toObject();active|=job.value("state")=="committed"||(job.value("state")=="assigned"&&!job.value("expired").toBool());}if(active&&d.watched.size()<32&&!ids.contains(report.value("request_id").toString())){d.watched.append(report.value("request_id"));ids.insert(report.value("request_id").toString());}}
   const auto totals=view.value("totals").toObject();const auto jobs=totals.value("active_jobs").toInteger();d.status->setText(auditActivityHeadline(view));d.status->setToolTip(auditActivityExplanation(view));d.status->setWordWrap(true);

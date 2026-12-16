@@ -67,13 +67,27 @@ inline QString validatePublicWorkSnapshot(const QJsonObject& view,const QString&
  static const QRegularExpression hash("^[0-9a-f]{64}$");
  const auto canonical=[&](const QJsonValue& v){return v.isString()&&hash.match(v.toString()).hasMatch()&&v.toString()!=QString(64,'0');};
  const auto integer=[](const QJsonValue& value,qint64 minimum,qint64 maximum){const auto n=value.toInteger(-1);return value.isDouble()&&n>=minimum&&n<=maximum&&value.toDouble()==double(n);};
- if(kind!="tickets"&&kind!="audits")return "Unsupported work view";
- if(view.value("schema")!="PGN_WORK_VIEW_V1"||view.value("kind")!=kind||view.value("offset").toInteger(-1)!=offset||view.value("limit").toInteger(-1)!=limit||offset<0||limit<1||limit>100)return "Work view identity or page bound changed";
+ const bool series=kind=="ticket_series";
+ if(kind!="tickets"&&kind!="audits"&&!series)return "Unsupported work view";
+ if(view.value("schema")!="PGN_WORK_VIEW_V1"||view.value("kind")!=kind||view.value("offset").toInteger(-1)!=offset||view.value("limit").toInteger(-1)!=limit||offset<0||limit<1||limit>(series?2048:100))return "Work view identity or page bound changed";
  if((request.isEmpty()&&view.contains("request_id"))||(!request.isEmpty()&&view.value("request_id")!=request))return "Work request identity changed";
  const auto state=view.value("state").toObject();if(state.value("genesis")!=genesis||!canonical(state.value("bestblockhash"))||!integer(state.value("height"),0,2147483647))return "Work view chain anchor invalid";
  if(state.contains("ticket_page_revision")){
   const auto revision=state.value("ticket_page_revision").toString();
   if(revision.size()!=64||!hash.match(revision).hasMatch())return "Invalid ticket page revision";
+  }
+ if(series){
+  const qint64 high=state.value("height").toInteger()-offset;
+  const auto blocks=view.value("blocks");
+  if(!request.isEmpty()||high<0||!blocks.isArray()||blocks.toArray().size()!=qMin<qint64>(high,limit)||
+     !canonical(view.value("previous"))||(high<=limit&&view.value("previous")!=genesis))
+   return "Incomplete ticket series";
+  for(const auto& item:blocks.toArray()){
+   const auto pair=item.toArray();
+   if(pair.size()!=2||!integer(pair.at(0),1,4294967295LL)||!integer(pair.at(1),0,2147483647))
+    return "Invalid ticket series point";
+  }
+  return {};
  }
  if(!state.value("leases").isArray()||!view.value("reports").isArray()||!view.value("audits").isArray())return "Work view arrays unavailable";
  const auto leases=state.value("leases").toArray(),reports=view.value("reports").toArray(),audits=view.value("audits").toArray();if(leases.size()>100||reports.size()>limit||audits.size()>limit)return "Work view exceeds page bounds";

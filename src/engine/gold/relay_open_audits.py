@@ -220,11 +220,18 @@ class OpenAuditService:
         self.count_helper, self.database = count_helper, database
         self.identity, self.handoff = identity, handoff
         self.autonomous = None
+        if autonomous_curve is None and rules_for(gateway.genesis).autonomous_audits_from:
+            import witness_curve as autonomous_curve
+            if autonomous_admits is None:
+                # These reports are read from blocks the local Core has already validated, admission included.
+                autonomous_admits = lambda parent, height, report, lease: True  # noqa: E731
         if autonomous_curve is not None:
             if not callable(autonomous_admits):
                 raise ValueError("Missing canonical placement check")
             from autonomous_rounds import AutonomousRounds
-            self.autonomous = AutonomousRounds(self, autonomous_curve, autonomous_admits)
+            store = getattr(getattr(gateway, "gold_settlement", None), "database", None) or database
+            self.autonomous = AutonomousRounds(self, autonomous_curve, autonomous_admits, None if store in (
+                None, ":memory:") else Path(str(store) + ".autonomous-reports"))
         if challenger is not None and challenger.script == (identity or gateway.work_signer.script):
             raise ValueError("The challenger key must differ from the Work identity")
         # Keyed by what an audit settles (OpenGoldAuditOpening.subject): a Gold's request, or the owned leaf of a
@@ -2198,7 +2205,12 @@ def add_open_audit_kinds(relay, gateway, **options):
     if relay is not None:
         for kind in (OpeningKind(service), AnswerKind(service), ReceiptKind(service)):
             relay.add_kind(kind)
+        names = (OPENING, ANSWER, RECEIPT)
+        if service.autonomous is not None:
+            from autonomous_rounds import DepositAnswerKind
+            names += (relay.add_kind(DepositAnswerKind(service.autonomous)).name,)
+            service.autonomous.announce = relay.publish_soon
         if callable(getattr(relay, "reannounce", None)):
-            service.on_new_head = lambda: relay.reannounce((OPENING, ANSWER, RECEIPT))
+            service.on_new_head = lambda: relay.reannounce(names)
     service.start()
     return service

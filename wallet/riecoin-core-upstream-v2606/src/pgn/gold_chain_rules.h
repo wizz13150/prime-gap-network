@@ -95,6 +95,7 @@ struct GoldChainRules {
     //    height only: one settled before it may be settled once more. No chain sets it: every node must run
     //    the same Core before the height.
     int32_t ticket_unique_from{0};
+    int32_t autonomous_audits_from{0}; // Claim height. Zero leaves existing networks unchanged.
 
     constexpr bool SelfReservation() const
     {
@@ -125,6 +126,15 @@ inline constexpr GoldChainRules WeeklyAuditGoldRules{
     GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::DrawnRecentWork, OpenGoldAuditDraw,
     GoldSelfReservationReach, true, 1, 604800, 1797012000};  // hourly target from 11 Dec 2026 18:00 UTC (after block 2)
 
+// WeeklyAuditGoldRules with at most one settled report per range and the audits that need no miner, both from
+// block 1 (Alex, 16 Dec 2026: with the reset).
+inline constexpr GoldChainRules AutonomousAuditGoldRules{[] {
+    auto rules = WeeklyAuditGoldRules;
+    rules.ticket_unique_from = 1;
+    rules.autonomous_audits_from = 1;
+    return rules;
+}()};
+
 // True when the hourly Gold target sets the target of a block on top of `parent_median_time`.
 constexpr bool HourlyGoldTargetActive(const GoldChainRules& rules, int64_t parent_median_time)
 {
@@ -141,6 +151,14 @@ constexpr bool ReportAuditsActive(const GoldChainRules& rules, int32_t claim_hei
 constexpr bool UniqueTicketsActive(const GoldChainRules& rules, int32_t carrier_height)
 {
     return rules.ticket_unique_from > 0 && carrier_height >= rules.ticket_unique_from;
+}
+
+// True when reports included at claim_height carry their audit deposits: nobody needs their owner afterwards.
+constexpr bool AutonomousAuditsActive(const GoldChainRules& rules, int32_t claim_height)
+{
+    return rules.SelfReservation() && rules.audits == GoldAuditRule::DrawnRecentWork &&
+           ReportAuditsActive(rules, claim_height) && rules.autonomous_audits_from > 0 &&
+           claim_height >= rules.autonomous_audits_from;
 }
 
 struct GoldChainRuleEntry {
@@ -170,6 +188,8 @@ inline constexpr std::array GoldChainRuleTable{
     // Gold Testnet 2026-12-11 "audits hebdomadaires cible horaire" (Alex, 11 Dec 2026: reset): every ticket audited,
     // the audits paid once a week (Monday 00:00 UTC); the hourly Gold target not active yet (WeeklyAuditGoldRules).
     GoldChainRuleEntry{"61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c", WeeklyAuditGoldRules},
+    // Gold Testnet 2026-12-16 (Alex, reset): one settled report per range, audits without the miner, from block 1.
+    GoldChainRuleEntry{"1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3", AutonomousAuditGoldRules},
 };
 
 inline GoldChainRules GoldChainRulesFor(const uint256& chain)

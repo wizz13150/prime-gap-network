@@ -35,6 +35,9 @@ struct View : QObject {
    QStringList errors;
    void setText(QString s){errors.append(s);}
  };
+ // The Graph mode of tab 02 (16 Dec 2026), off here: this case is about the renderer.
+ struct Toggle {void setEnabled(bool){} bool isChecked()const{return false;}};
+ struct Series {void reset(){} void publish(const QJsonObject&){} void observe(const QString&,int){}};
  struct Impl {
    bool ready=false, warming=false, reset=true;
    Surface* surface;
@@ -43,6 +46,8 @@ struct View : QObject {
    QJsonObject last;
    QString hash;
    qint64 height=0;
+   Series series;
+   Toggle* graph=nullptr;
  };
  Surface renderer;
  Label label;
