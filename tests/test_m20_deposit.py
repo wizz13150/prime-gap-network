@@ -100,6 +100,27 @@ class ProductionDeposits(unittest.TestCase):
                                 exp.verify, lambda report, lease: lease.issued == exp.ISSUE)
         self.assertEqual({p.deposit.report.range_number for p in placed}, {1466, 1478})
 
+    def test_a_gold_sealed_before_the_activation_still_gets_its_block(self):
+        """Private chain, 16 Dec 2026: a report staged just before the activation, in no block yet, was refused for
+        ever after it. Its Gold was lost and held back every later one."""
+        before = replace(self.rules, autonomous_audits_from=442)
+        with patch.object(rules, "RULE_TABLE", ((exp.CHAIN, before),)), \
+                patch.object(self.p.miner, "_submit_first_gold", side_effect=exp.CoreObservationError("no block yet")):
+            with self.assertRaises(exp.CoreObservationError):
+                self.fx.produce(1478)
+        path = compact_report_path(self.p.root, self.p.work["request_id"])
+        first = read_state(path)
+        self.assertNotIn("deposit", first)
+        self.assertIn("early_proof", first)
+        answer = self.fx.fixture.publish()
+        self.assertTrue(answer["accepted"])
+        state = read_state(path)
+        self.assertIn(state["deposit"], self.templates[-1][14])
+        self.assertEqual({k: first[k] for k in ("ticket", "assigned_ticket", "report_root", "scientific_root")},
+                         {k: state[k] for k in ("ticket", "assigned_ticket", "report_root", "scientific_root")})
+        kept, = path.parent.glob(path.name + ".superseded-*")
+        self.assertEqual(read_state(kept), first)
+
     def test_relay_then_restart_and_place_without_origin(self):
         # A and B have different SQLite stores and share only the branch and the signed piece.
         path = "file:m20-source?mode=memory&cache=shared"

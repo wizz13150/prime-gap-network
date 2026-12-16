@@ -1060,6 +1060,51 @@ class LightTicketCycle:
                 raise ValueError("An archived commitment differs from the expired lease")
         return True
 
+    def _deposit(self, scope, computed, scientific_root, placement_height):
+        """The 100 witnesses of a sealed report, signed, and their root."""
+        if self.completed_centiles is None:
+            raise ValueError("Missing native centile stream for autonomous report")
+        lease = SelfReservation.from_lease(self.client.genesis, scope["request"], scope["range"],
+                                           self.script, scope["assigned_ticket"])
+
+        def samples():
+            # The native stream belongs to this sealed report. Never send or persist its traces.
+            stream = self.completed_centiles(dict(scope, request_id=scope["request"]), computed)
+            for expected, (count, trace) in zip(computed["counts"], stream, strict=True):
+                if str(count) != str(expected):
+                    raise ValueError("Centile count differs from the sealed report")
+                yield count, trace
+
+        submission = prepare_inclusion_report(
+            rules_for(self.client.genesis), placement_height, None, curve=self.autonomous_curve, lease=lease,
+            scientific_root=scientific_root, completed_centiles=samples(),
+            sign=lambda owner, message: self.sign(message))
+        from autonomous_deposit import Deposit
+        deposit = Deposit.read(self.client.genesis, submission.script, self.autonomous_curve,
+                               lambda owner, sig, msg: self.verify(owner, msg, sig))
+        return dict(count_root=deposit.report.count_root, deposit=submission.script.hex())
+
+    def renew_with_deposit(self, path, state, placement_height):
+        """A report sealed before the audits that need no miner, and in no block yet when they start: the same
+        calculation with its witnesses, else no block could ever take it and its Gold would be lost. The first
+        form stays in the archive, for a reorganisation. None: nothing to renew."""
+        reference = epoch_lease_reference(state.get("assigned_ticket"))
+        if ("deposit" in state or reference is None or reference[0] != self.script or type(placement_height) is not int
+                or not rules_for(self.client.genesis).autonomous_audits_active(placement_height)):
+            return None
+        _, body = self._retained_report(state["ticket"], state["report_root"])
+        kept = ("genesis", "request", "ticket", "owner", "report_root", "anchor", "range", "round", "assigned_ticket",
+                "scientific_root", "gold_membership_root", "rosette_root", "ticket_hour_ends")
+        renewed = {name: state[name] for name in kept if name in state}
+        renewed.update(self._deposit(state, body["computed"], state["scientific_root"], placement_height))
+        with self._report_state_lock:
+            if read_state(path) != state:
+                return None
+            first = canonical_bytes(state) + b"\n"
+            atomic_bytes(path.with_name(f"{path.name}.superseded-{sha256(first).hexdigest()}"), first)
+            atomic_bytes(path, canonical_bytes(renewed) + b"\n")
+        return renewed
+
     def _owned_compact_report(self, anchor, work, root, round_index, builder, body, evidence,
                               membership=None, *, refresh_reissue=False, placement_height=None):
         request, ticket = work["request_id"], work["ticket"]
@@ -1134,27 +1179,7 @@ class LightTicketCycle:
                 except RuntimeError as error:
                     raise GoldProofPending("Gold report retained. " + _proof_error(error)) from error
             if autonomous:
-                if self.completed_centiles is None:
-                    raise ValueError("Missing native centile stream for autonomous report")
-                lease = SelfReservation.from_lease(self.client.genesis, request, scope["range"],
-                                                   self.script, scope["assigned_ticket"])
-
-                def samples():
-                    # The native stream belongs to this sealed report. Never send or persist its traces.
-                    stream = self.completed_centiles(work, body["computed"])
-                    for expected, (count, trace) in zip(counts, stream, strict=True):
-                        if str(count) != str(expected):
-                            raise ValueError("Centile count differs from the sealed report")
-                        yield count, trace
-
-                submission = prepare_inclusion_report(
-                    rules, placement_height, None, curve=self.autonomous_curve, lease=lease,
-                    scientific_root=scientific_root, completed_centiles=samples(),
-                    sign=lambda owner, message: self.sign(message))
-                from autonomous_deposit import Deposit
-                deposit = Deposit.read(self.client.genesis, submission.script, self.autonomous_curve,
-                                       lambda owner, sig, msg: self.verify(owner, msg, sig))
-                state = dict(scope, count_root=deposit.report.count_root, deposit=submission.script.hex())
+                state = dict(scope, **self._deposit(scope, body["computed"], scientific_root, placement_height))
             elif early:
                 proof = EarlyGoldCountProof.create(self.count_proof_helper, counts)
                 state = dict(scope, count_root=proof.count_root, early_proof=proof.pending_state())
@@ -1794,6 +1819,14 @@ class LightTicketCycle:
         membership = frontier[0][1] if frontier else None
         prepared, certification_failed = self._prepare_gold_certificates(builder, work, body, frontier)
         evidence = prepared[0][2] if prepared else None
+        if prior is not None and "deposit" not in prior and placement_height is not None and (
+                prior.get("assigned_ticket") == work.get("assigned_ticket")) and (
+                rules_for(self.client.genesis).autonomous_audits_active(placement_height)):
+            if not prepared and self.client.observe_compact_report(parent, GoldReport(
+                    prior["genesis"], prior["request"], prior["range"], prior["round"], prior["owner"],
+                    prior["count_root"], prior["scientific_root"], prior["assigned_ticket"])).get("inclusion") is not None:
+                return {"report_included": True}  # already in a block: its miner opens it as before
+            self.renew_with_deposit(retained, prior, placement_height)
         owned,path,state = self._owned_compact_report(
             # For a catalogue the certificate proves just one pair. Its private details root
             # must never replace the commitment to the entire archive and rosette.
