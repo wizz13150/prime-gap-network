@@ -126,7 +126,7 @@ def check_sample(sample, start):
         if not isinstance(owner, str) or not re.fullmatch('(?:[0-9a-f]{2})+',owner):
             raise UnknownSample('missing Gold owner')
         # Multiple Golds from one validated report share its receipt.
-        if not any(r == root and who == owner for _, _, r, who in status['certified'].get(req, ())):
+        if not any(key == req and r == root and who == owner for _, key, r, who in status['certified'].get(req, ())):
             (overdue if height <= len(blocks)-4 else recent).append(req)
     return dict(plages_doublees=len(status['repeated']), doubles=status['repeated'],
                 rapports_non_audites=len(status['pending'])+len(status['invalid']),

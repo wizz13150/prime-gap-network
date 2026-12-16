@@ -108,6 +108,7 @@ def main():
             "test_reservation_dispatch.Dispatch.test_return_to_door_holding_finished_ticket_does_not_block_next_one",
             "test_pillar_registry_probe.RegistryWindow.test_136_window_and_two_later_incidents_from_h503",
             "test_pillar_registry_probe.RegistryWindow.test_incomplete_report_is_not_green_even_without_a_receipt",
+            "test_pillar_registry_probe.RegistryWindow.test_ordinary_audit_of_identical_report_does_not_cover_the_gold",
         })
     missing = required.difference(ids(suite))
     if missing:

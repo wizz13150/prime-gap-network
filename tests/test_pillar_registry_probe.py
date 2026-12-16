@@ -49,6 +49,12 @@ class RegistryWindow(unittest.TestCase):
         result = self.check()
         self.assertEqual((result["plages_doublees"], result["gold_sans_rapport"]), (0, 0))
 
+    def test_ordinary_audit_of_identical_report_does_not_cover_the_gold(self):
+        row = self.data['rapports'][0]
+        request = row['request_id']
+        row.update(ticket_request=request,request_id=digest(999),report_kind='ticket')
+        self.assertEqual(self.check()['orphelins'],[request])
+
     def test_1087_two_owners_single_request_window_starts_after_first(self):
         rows = [audited(1087,312,"0b0c6d34",2001), audited(1087,368,"7c9af504",2002)]
         heights = {digest(k):k for k in (312,368)}
