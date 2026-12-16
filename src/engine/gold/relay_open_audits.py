@@ -705,7 +705,7 @@ class OpenAuditService:
             self.stats["errors"] += 1
             return []
 
-    def _queue_opening(self, key, data):
+    def _queue_opening(self, key, data, *, from_peer=False):
         """A simultaneous writer must not make an owner stay online.
 
         Only a locked primary can use this bounded inbox. Never acknowledge
@@ -717,15 +717,24 @@ class OpenAuditService:
             db.execute("""CREATE TABLE IF NOT EXISTS pending (
                 genesis TEXT NOT NULL, subject TEXT NOT NULL, beacon TEXT NOT NULL,
                 opening BLOB NOT NULL, PRIMARY KEY(genesis,subject,beacon))""")
-            tables = {r[0] for r in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            for table in ("open_audit_openings", "open_audit_branches"):
-                if table in tables:
-                    prior = source.execute(f"SELECT opening FROM {table} WHERE genesis=? AND subject=? AND beacon=?",
-                                           key).fetchone()
-                    if prior is not None:
-                        if prior[0] == data:
-                            return
-                        raise CoreObservationError("Another audit opening is awaiting revalidation")
+            unreadable = False
+            try:
+                tables = {r[0] for r in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                for table in ("open_audit_openings", "open_audit_branches"):
+                    if table in tables:
+                        prior = source.execute(f"SELECT opening FROM {table} WHERE genesis=? AND subject=? AND beacon=?",
+                                               key).fetchone()
+                        if prior is not None:
+                            if prior[0] == data:
+                                return
+                            raise CoreObservationError("Another audit opening is awaiting revalidation")
+            except sqlite3.Error as error:
+                if not from_peer or not _store_busy(error):
+                    raise
+                # A peer has no retrying client. An exclusive commit can
+                # block even the lookup on the primary. Keep this verified
+                # opening in the bounded inbox until the normal tie-break.
+                unreadable = True
             db.execute("""INSERT OR IGNORE INTO pending
                        SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM pending WHERE genesis=?) < ?""",
                        (*key, data, self.genesis, MAX_OPEN_AUDITS))
@@ -733,6 +742,9 @@ class OpenAuditService:
                           key).fetchone() != (data,):
                 raise CoreObservationError("The audit opening inbox could not accept this proof")
         self._inbox_pending = True
+        if unreadable:
+            # A local miner must still pass the primary lookup before ack.
+            self._opening_retry.add((key[1], key[2]))
 
     def _drain_openings(self):
         # A crash between the two commits only replays identical signed bytes.
@@ -766,7 +778,7 @@ class OpenAuditService:
             except sqlite3.Error:
                 self.stats["errors"] += 1
 
-    def _save_opening(self, opening, data, *, draining=False):
+    def _save_opening(self, opening, data, *, draining=False, from_peer=False):
         """Keep public signed bytes before acknowledgement, even without any answer.
         Callers serialize with the same lock as branch changes and retirement."""
         if self._answer_store is None:
@@ -811,7 +823,7 @@ class OpenAuditService:
         except sqlite3.Error as error:
             if not draining and self._opening_inbox is not None and _store_busy(error):
                 try:
-                    return self._queue_opening(key, data)
+                    return self._queue_opening(key, data, from_peer=from_peer)
                 except sqlite3.Error as inbox_error:
                     raise CoreObservationError("Could not save the pending opening, please retry") from inbox_error
             self.stats["errors"] += 1
@@ -1941,7 +1953,7 @@ class OpeningKind:
                     service._idle_replay.add(opening.subject)
                 if not recovering:
                     try:
-                        service._save_opening(opening, bytes(data))
+                        service._save_opening(opening, bytes(data), from_peer=True)
                     except CoreObservationError:
                         service._opening_retry.add((opening.subject, opening.beacon))
                 service._back(opening.subject)
