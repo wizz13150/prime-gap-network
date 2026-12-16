@@ -189,7 +189,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   const QStringList names{"Searching","Report submitted","Awaiting audits","Audits assigned","Audits 1/2 committed","Assigned audits passed","Audit failed"};
   for(int n=0;n<7;++n){
    bool found=false;for(int row=0;row<7;++row)found|=rows->item(row,0)->text()==QString("Ticket %1").arg(n+1)&&rows->item(row,4)->text()==names[n];
-   need(found,"each fixture row shows its own status");
+   need(found,qPrintable("fixture row shows its own status: "+names[n]));
    need(keys->text().contains("href='stage:"+stages[n]+"'"),"each status has its legend entry, grey included");
    emit keys->linkActivated("stage:"+stages[n]);app.processEvents();
    need(rows->rowCount()==6&&!shown().contains(QString("Ticket %1").arg(n+1)),"one click hides only the rows of that status");

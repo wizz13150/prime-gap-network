@@ -90,7 +90,7 @@ inline AuditStatusPresentation auditReportPresentation(const QJsonObject& report
     }
     AuditStatusPresentation result;
     if(stage.isEmpty())return auditStatusPresentation("unknown");
-    if(stage=="audit_failed")result=auditStatusPresentation("failed");
+    if(stage=="audit_failed"){result=auditStatusPresentation("failed");result.text="Audit failed";} // The word of the legend.
     else if(stage=="audits_passed"){result=auditStatusPresentation("passed");result.text="Assigned audits passed";}
     else if(committed&&stage=="audits_assigned"){
         // Filled live, one audit after the other: "1/2" then "2/2", in blue until the block turns it green.
