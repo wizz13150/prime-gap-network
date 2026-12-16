@@ -1788,7 +1788,7 @@ class LightWorkClient:
 
     def observe_planned_work(self, anchor, actor_script, round_index, *, include_head=False,
                              require_active_gold_plan=False, ticket_signer=None, route_root=None,
-                             routed_epoch_scope=None, initial_status=None, **options):
+                             routed_epoch_scope=None, initial_status=None, check_head=None, **options):
         historical = self._owned_work is not None and "previous_audit_lease" in options
         # A miner that follows the Gold plan waits out every refusal of a new ticket.
         patient = require_active_gold_plan and ticket_signer is not None
@@ -1837,6 +1837,9 @@ class LightWorkClient:
                     raise WorkServiceUnavailable("The active Gold ticket plan is unavailable")
                 if plan["anchor"] != anchor:
                     raise WorkPlanChanged("The active Gold ticket plan changed")
+            # Also check a retried head before a reservation can be spent or signed.
+            if check_head is not None:
+                check_head(head)
             if (ticket_signer is not None and self.door_dialogue and "assigned_ticket" not in options
                     and "previous_audit_lease" not in options):
                 if head.get("light_door") is not True:

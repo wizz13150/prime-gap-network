@@ -441,16 +441,32 @@ class LightTicketCycle:
                 raise WorkServiceUnavailable("Local clock precedes the retained ticket's signed hour")
             return piece
 
-        def observe(number, **observation):
+        def same_or_newer(issued, block, height):
+            original, minimum = issued
+            if block == original:
+                return minimum is None or height == minimum
+            return type(minimum) is int and type(height) is int and height > minimum
+
+        def observe(number, *, issued=None, **observation):
             retained = retained_piece(number)
             if retained is not None:
                 observation["assigned_ticket"] = retained.lease_wire()
-            head, planned = self.client.observe_planned_work(anchor, self.script, number, include_head=True,
-                                                             engine_contract=True, **plan_requirement, **observation)
+            height = None
+
+            def check_head(status):
+                # Bind the successful observation to this ticket, even after a retry.
+                nonlocal height
+                height = status.get("head_height")
+                if issued is not None and not same_or_newer(issued, status["head_hash"], height):
+                    raise WorkHeadChanged("The peer has not confirmed the ticket's issuing head")
+
+            head, planned = self.client.observe_planned_work(
+                anchor, self.script, number, include_head=True, check_head=check_head,
+                engine_contract=True, **plan_requirement, **observation)
             if retained is not None and (planned.get("assigned_ticket") != retained.lease_wire()
                                          or planned.get("ticket") != retained.ticket_hex()):
                 raise WorkServiceUnavailable("Expected the retained ticket for publication")
-            return head, with_ticket_hour(planned, self.client.genesis)
+            return (head, height), with_ticket_hour(planned, self.client.genesis)
 
         def finish_round(number):
             atomic_bytes(cursor, canonical_bytes({**identity, "round": number + 1}) + b"\n")
@@ -461,13 +477,19 @@ class LightTicketCycle:
                 except OSError:
                     pass  # The committed cursor already skips this round.
 
-        def still_assigned(number, work):
-            # A report can only count for the ticket the network still gives to its round.
+        def still_assigned(number, work, issued):
+            # A different ticket on a lagging peer does not invalidate this report.
             try:
-                _, current = observe(number)
+                (block, height), current = observe(number, issued=issued)
+                if current["ticket"] == work["ticket"] or not same_or_newer(issued, block, height):
+                    return True
+                # Confirm only a disputed quote, at its own block on the same plan.
+                status = self.client.status()
+                return (not status["ready"] or status["head_hash"] != block
+                        or status["ticket_plan"]["anchor"] != anchor
+                        or (height is not None and status["head_height"] != height))
             except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError):
                 return True
-            return current.get("ticket") == work.get("ticket")
 
         def tell(message):
             if self.on_publication_wait is not None:
@@ -505,7 +527,7 @@ class LightTicketCycle:
                         return
                     sleep(min(pause, 0.25))
                 try:
-                    if signed_hour_over(work, hour_ends):
+                    if monotonic() >= hour_ends or signed_hour_over(work, hour_ends):
                         tell(REPORT_FILED)
                         return
                     attempt_report(number, work, root, hour_ends, min(delay * 2, SET_ASIDE_RETRY_CEILING_SECONDS))
@@ -521,7 +543,7 @@ class LightTicketCycle:
                     tell(REPORT_PUBLISHED_LATE)
                     return
 
-        def publish(previous, number, work, root, set_aside, hour_ends=None):
+        def publish(previous, number, work, root, set_aside, hour_ends, issued):
             if previous is not None and not previous.result():
                 return False
             delay = 0.5
@@ -541,6 +563,11 @@ class LightTicketCycle:
             if hour_ends is None:
                 hour_ends = first_attempt + 3600.0
             while True:
+                # A head check or the retry wait can cross the issuer's original hour.
+                if monotonic() >= hour_ends:
+                    tell(REPORT_FILED)
+                    finish_round(number)
+                    return True
                 if set_aside.is_set():
                     # The GPU needs this place in the queue. A report can hold a Gold: it is never
                     # dropped before its hour E. It is retried in the background, and the queue goes on.
@@ -577,8 +604,10 @@ class LightTicketCycle:
                         # stopped at an old block. Retrying a report that can no longer count would
                         # hold every later report and stop the GPU. Start again from this round.
                         last_check = monotonic()
-                        if not still_assigned(number, work):
+                        if not still_assigned(number, work, issued):
                             raise WorkPlanChanged("The ticket of this round was given out again")
+                        if monotonic() >= hour_ends:
+                            continue
                     if delay == 0.5 and self.on_publication_wait is not None:
                         self.on_publication_wait(str(error) if isinstance(error, GoldProofPending)
                                                  else "Gold report retained. Waiting to retry publication.")
@@ -643,7 +672,7 @@ class LightTicketCycle:
                     current_head = status["head_hash"]
                 else:
                     current_head = self._ready_head()
-                if head != current_head:
+                if head[0] != current_head:
                     observation = {"initial_status": status} if status is not None else {}
                     head, planned = observe(number, **observation)
                 return head, planned, status
@@ -768,7 +797,7 @@ class LightTicketCycle:
                     def validate():
                         head, planned, status = preparation.result()
                         checking_at = monotonic()
-                        if status.get("gold_work_head_view") is not True or not self.client.confirm_work_head(head):
+                        if status.get("gold_work_head_view") is not True or not self.client.confirm_work_head(head[0]):
                             head, planned, status = refresh_assignment(head, planned, next_round)
                         return head, planned, status, checking_at
 
@@ -790,7 +819,7 @@ class LightTicketCycle:
                 previous = pending[-1] if pending else None
                 set_aside = Event()
                 future = publisher.submit(publish, previous, round_index, work, root, set_aside,
-                                          assignment.get(TICKET_HOUR_ENDS))
+                                          assignment.get(TICKET_HOUR_ENDS), assignment_head)
                 asides[future] = set_aside
                 pending.append(future)
                 round_index += 1
