@@ -264,6 +264,11 @@ class OpenAuditService:
         self._stop = threading.Event()
         self._thread = None
         self._answer_store = getattr(getattr(gateway, "gold_settlement", None), "database", None) or database
+        self._opening_retry = set()
+        self._opening_retry_head = None
+        self._transient_retry_head = None
+        self._branch_cursor = ("", "", "")
+        self._idle_replay = set()  # Disk-only openings restored but not yet handed out.
         self._replay_pending = self._answer_store is not None
         self._replay_wait_head = None
         self._load()
@@ -602,12 +607,150 @@ class OpenAuditService:
                 raise OpenGoldAuditError("The engine's audit seed differs from Core's")
             data = OpeningKind.encode(self.genesis, opening)
             with self._lock:
+                try:
+                    self._save_opening(opening, data)
+                except CoreObservationError:
+                    continue  # Keep the owner's retained proof available for a later step.
                 self.openings[request] = (opening, data)
                 self.opened_own[request] = (report, proof)
                 while len(self.opened_own) > MAX_OPEN_AUDITS:
                     del self.opened_own[next(iter(self.opened_own))]
             self.stats["opened"] += 1
             self._mark_opened(request, opening.beacon)
+
+    def _orphan_beacon(self, opening, head):
+        """A missing draw is not evidence that a branch was lost."""
+        if head is None:
+            return False
+        try:
+            header = self.rpc.call("getblockheader", [opening.beacon])
+            return (type(header) is dict and header.get("hash") == opening.beacon
+                    and type(header.get("confirmations")) is int and header["confirmations"] < 0
+                    and self._head() == head)
+        except (CoreRpcError, *READ_UNAVAILABLE):
+            return False
+
+    def _park_branch(self, opening, data):
+        """A different beacon was observed. Move only the unchanged public proof.
+        Keep all its answer bytes in the original outbox until depth-confirmed settlement."""
+        if self._answer_store is None:
+            return False
+        key = self.genesis, opening.subject, opening.beacon
+        try:
+            with self._lock, closing(sqlite3.connect(self._answer_store, timeout=0)) as db, db:
+                db.execute("""CREATE TABLE IF NOT EXISTS open_audit_branches (
+                    genesis TEXT NOT NULL, subject TEXT NOT NULL, beacon TEXT NOT NULL,
+                    lane TEXT NOT NULL, member TEXT NOT NULL, opening BLOB NOT NULL,
+                    PRIMARY KEY(genesis,subject,beacon))""")
+                db.execute("""CREATE INDEX IF NOT EXISTS open_audit_branch_draw
+                              ON open_audit_branches(genesis,subject,lane,member)""")
+                copied = db.execute("""INSERT OR IGNORE INTO open_audit_branches
+                    SELECT genesis,subject,beacon,?,?,opening FROM open_audit_openings
+                    WHERE genesis=? AND subject=? AND beacon=? AND opening=?""",
+                    (str(opening.report.range_number), json.dumps(opening.member, sort_keys=True), *key, data))
+                if copied.rowcount:
+                    db.execute("""DELETE FROM open_audit_openings
+                                  WHERE genesis=? AND subject=? AND beacon=? AND opening=?""", (*key, data))
+                    return True
+        except sqlite3.Error:
+            self.stats["errors"] += 1
+            self._replay_pending = True
+        return False
+
+    def _returning_draws(self, head):
+        """At most one indexed page of branch identities per head. Read no archived
+        proof or reply until Core names that particular beacon again."""
+        if self._answer_store is None:
+            return []
+        try:
+            with closing(sqlite3.connect(self._answer_store, timeout=0)) as db:
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE name='open_audit_branches'").fetchone():
+                    return []
+                page = db.execute("""SELECT DISTINCT subject,lane,member FROM open_audit_branches
+                    WHERE genesis=? AND (subject,lane,member) > (?,?,?)
+                    ORDER BY subject,lane,member LIMIT ?""",
+                    (self.genesis, *self._branch_cursor, MAX_OPEN_AUDITS + 1)).fetchall()
+                self._branch_cursor = page[-2] if len(page) > MAX_OPEN_AUDITS else ("", "", "")
+                matches = []
+                for subject, lane, encoded in page[:MAX_OPEN_AUDITS]:
+                    try:
+                        draw = self.draw(int(lane), None, json.loads(encoded))
+                        if not draw or self._draws[0] != head:
+                            continue
+                        if draw.get("audited"):
+                            if subject in self._audited_draws:
+                                self._settle_if_gone(subject, self._height())
+                            continue
+                        beacon = draw.get("beacon")
+                        if beacon and db.execute("""SELECT 1 FROM open_audit_branches
+                                WHERE genesis=? AND subject=? AND beacon=?""",
+                                (self.genesis, subject, beacon)).fetchone():
+                            matches.append((subject, beacon))
+                    except (CoreRpcError, *READ_UNAVAILABLE, KeyError, ValueError, TypeError):
+                        continue
+                return matches
+        except sqlite3.Error:
+            self.stats["errors"] += 1
+            return []
+
+    def _save_opening(self, opening, data):
+        """Keep public signed bytes before acknowledgement, even without any answer.
+        Callers serialize with the same lock as branch changes and retirement."""
+        if self._answer_store is None:
+            return
+        key = self.genesis, opening.subject, opening.beacon
+        try:
+            with closing(sqlite3.connect(self._answer_store, timeout=0)) as db, db:
+                db.execute("""CREATE TABLE IF NOT EXISTS open_audit_openings (
+                    genesis TEXT NOT NULL, subject TEXT NOT NULL, beacon TEXT NOT NULL, opening BLOB NOT NULL,
+                    PRIMARY KEY(genesis,subject,beacon))""")
+                # A reader can lose its lock race just before a successful
+                # write. Recheck the exact key inside this write transaction.
+                db.execute("BEGIN IMMEDIATE")
+                archived = db.execute("SELECT 1 FROM sqlite_master WHERE name='open_audit_branches'").fetchone()
+                query = "SELECT opening FROM open_audit_openings WHERE genesis=? AND subject=? AND beacon=?"
+                if archived:
+                    query += " UNION ALL SELECT opening FROM open_audit_branches WHERE genesis=? AND subject=? AND beacon=?"
+                previous = db.execute(query, key * 2 if archived else key).fetchone()
+                if previous is not None and type(previous[0]) is bytes:
+                    if previous[0] == data:
+                        return
+                    if _digest(previous[0]) < _digest(data):
+                        # Only replay can authorise the saved bytes for this head.
+                        self._replay_pending = True
+                        raise CoreObservationError("Another audit opening is awaiting revalidation")
+                if archived:
+                    changed = db.execute("""UPDATE open_audit_branches SET opening=?
+                                            WHERE genesis=? AND subject=? AND beacon=?""", (data, *key))
+                    if changed.rowcount:
+                        return
+                # Bound the active journal to the existing active and aside budgets. A full
+                # journal never evicts an unsettled entry to acknowledge a new one.
+                kept = db.execute("""INSERT OR REPLACE INTO open_audit_openings
+                    SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM open_audit_openings
+                    WHERE genesis=? AND subject=? AND beacon=?) OR
+                    (SELECT COUNT(*) FROM open_audit_openings WHERE genesis=?) < ?""",
+                    (*key, data, *key, self.genesis, MAX_OPEN_AUDITS * (1 + MAX_ASIDE_BEACONS)))
+                if not kept.rowcount:
+                    raise CoreObservationError("The audit opening journal is full")
+        except sqlite3.Error as error:
+            self.stats["errors"] += 1
+            raise CoreObservationError("Could not save the audit opening, please retry") from error
+
+    def _retry_openings(self):
+        # A relay delivery has no client to retry. Keep using the verified
+        # opening in memory even while another SQLite writer holds the database.
+        with self._lock:
+            for subject, beacon in tuple(self._opening_retry):
+                held = self.openings.get(subject)
+                if held is None or held[0].beacon != beacon:
+                    held = self.aside.get(subject, {}).get(beacon)
+                if held is not None:
+                    try:
+                        self._save_opening(held[0], held[1])
+                    except CoreObservationError:
+                        continue
+                self._opening_retry.discard((subject, beacon))
 
     # ------------------------------------------------------------------ auditor side
     # A reply acknowledged to a miner must outlive the relay process.
@@ -629,24 +772,53 @@ class OpenAuditService:
             self.stats["errors"] += 1
             raise CoreObservationError("Could not save the audit answer, please retry") from error
 
-    def _recover_answers(self, current=None, *, head=None):
+    def _recover_answers(self, current=None, *, head=None, returning=()):
         """Replay a verified opening on handoff, or restore it without any neighbour on step()."""
         if self._answer_store is None:
             return
         try:
             with closing(sqlite3.connect(self._answer_store, timeout=.2)) as db:
-                if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='open_audit_outbox'").fetchone():
-                    self._replay_pending = False
-                    return
-                sql = "SELECT subject,beacon,actor,opening,answer FROM open_audit_outbox WHERE genesis=?"
-                args = (self.genesis,)
+                tables = {r[0] for r in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
+                          AND name IN ('open_audit_openings','open_audit_outbox','open_audit_branches')""")}
+                rows = []
+                where, args = " WHERE genesis=?", (self.genesis,)
                 if current is not None:
-                    sql += " AND subject=? AND beacon=?"
+                    where += " AND subject=? AND beacon=?"
                     args += (current.subject, current.beacon)
-                rows = db.execute(sql, args).fetchall()
+                archived = "open_audit_branches" in tables
+                previous = self.openings.get(current.subject) if current is not None else None
+                pending = previous is None or previous[0].beacon != current.beacon
+                if 'open_audit_openings' in tables and pending:
+                    sql = "SELECT subject,beacon,NULL,opening,NULL FROM open_audit_openings"
+                    rows.extend(db.execute(sql + where, args))
+                if "open_audit_outbox" in tables:
+                    answers = "SELECT subject,beacon,actor,opening,answer FROM open_audit_outbox AS r"
+                    visible = ""
+                    if archived and current is None:
+                        visible = """ AND NOT EXISTS (SELECT 1 FROM open_audit_branches AS b
+                            WHERE b.genesis=r.genesis AND b.subject=r.subject AND b.beacon=r.beacon)"""
+                    rows.extend(db.execute(answers + where + visible, args))
+                if archived and pending:
+                    for key in (returning if current is None else [(current.subject, current.beacon)]):
+                        exact = " WHERE genesis=? AND subject=? AND beacon=?"
+                        params = (self.genesis, *key)
+                        rows.extend(db.execute("SELECT subject,beacon,NULL,opening,NULL FROM open_audit_branches"
+                                               + exact, params))
+                        if current is None and "open_audit_outbox" in tables:
+                            rows.extend(db.execute(answers + exact, params))
+                if rows:
+                    # Reserve the first slots for previously answered draws.
+                    # Replay their preferred opening before checking saved replies
+                    # against it. A reply can include an older, valid nonce.
+                    replies_by_draw = {}
+                    for subject, beacon, actor, _, _ in rows:
+                        if actor is not None:
+                            key = subject, beacon
+                            replies_by_draw[key] = replies_by_draw.get(key, 0) + 1
+                    rows.sort(key=lambda row: (-replies_by_draw.get(row[:2], 0), row[2] is not None))
         except sqlite3.Error:
             self._replay_pending = True
-            self._replay_wait_head = None
+            self._replay_wait_head = head
             self.stats["errors"] += 1
             return
         openings, replies = OpeningKind(self), AnswerKind(self)
@@ -655,20 +827,33 @@ class OpenAuditService:
             try:
                 if subject in self.settled:
                     continue
-                if not isinstance(opening_data, bytes) or not isinstance(answer_data, bytes):
-                    raise ValueError("Invalid saved audit bytes")
+                if not isinstance(opening_data, bytes):
+                    raise ValueError("Invalid saved opening bytes")
                 opening = openings._opening(opening_data)
-                item = replies._item(answer_data)
-                if ((subject, beacon) != (opening.subject, opening.beacon)
-                        or (subject, beacon, actor) != (item["request"], item["beacon"], item["actor"])):
-                    raise ValueError("Mismatched saved answer")
+                if (subject, beacon) != (opening.subject, opening.beacon):
+                    raise ValueError("Mismatched saved opening")
+                if actor is not None:
+                    if not isinstance(answer_data, bytes):
+                        raise ValueError("Invalid saved answer bytes")
+                    item = replies._item(answer_data)
+                    if (subject, beacon, actor) != (item["request"], item["beacon"], item["actor"]):
+                        raise ValueError("Mismatched saved answer")
                 # Another valid nonce may have won the opening tie-break.
                 # Verify the signed answer against the actual retained opening,
                 # never force an old nonce (or beacon) back into the draw.
                 held = self.openings.get(subject)
-                if current is None and (held is None or held[0].beacon != beacon):
-                    verdict = openings.verify(opening_data)
+                if (held is None or held[0].beacon != beacon
+                        or (held[0].beacon == beacon and _digest(opening_data) < _digest(held[1]))):
+                    answered = (subject, beacon) in replies_by_draw
+                    verdict = openings.verify(opening_data, replay_answer=answered)
                     if verdict is not True:
+                        if actor is None and verdict is not False:
+                            draw = self.draw_of(opening)
+                            moved = (draw and draw.get("beacon") and draw["beacon"] != beacon
+                                     and not draw.get("audited"))
+                            if moved or (not draw and self._orphan_beacon(opening, head)):
+                                if self._park_branch(opening, opening_data):
+                                    continue
                         # Only a positive settlement plus the normal depth
                         # proof permits deletion. STALE alone may mean capacity.
                         if not (verdict is STALE and subject not in self.openings
@@ -676,13 +861,19 @@ class OpenAuditService:
                                 and self._settle_if_gone(subject, self._height())):
                             remaining = True
                             if verdict is None and subject not in self._audited_draws:
-                                retry = True
+                                # A different known beacon cannot change at this head.
+                                # A transient absence or an unavailable preview can.
+                                draw = self.draw_of(opening)
+                                if draw and draw.get("beacon") == beacon:
+                                    retry = True
                         continue
-                    openings.deliver(opening_data, recovering=True)
+                    openings.deliver(opening_data, recovering=True, replay_answer=answered)
                     held = self.openings.get(subject)
                 if held is None or held[0].beacon != beacon:
                     remaining = True
                     continue
+                if actor is None:
+                    continue  # An opening alone never grants an answer or a receipt.
                 valid = replies.verify(answer_data)
                 if valid is not True:
                     remaining = True
@@ -701,15 +892,37 @@ class OpenAuditService:
                 remaining = retry = True
         if current is None:
             self._replay_pending = remaining
-            # Damage and settled draws cannot improve by polling the same
-            # state each second. Transient read failures still retry now.
-            self._replay_wait_head = None if retry else head
+            # Only one immediate retry per head for an interrupted preview.
+            # An unchanged draw or a persistently unavailable store must wait.
+            self._replay_wait_head = head
+            if retry and self._transient_retry_head != head:
+                self._transient_retry_head = head
+                self._replay_wait_head = None
+
+    def _park_idle_replay(self):
+        # A returning branch can make an answered draw eligible after all
+        # places filled. Only park a durable, untouched opening. Its row is
+        # still in the replay list, after all answered draws. Caller holds the lock.
+        for key in reversed(self.openings):
+            if (key in self._idle_replay and key not in self._busy and key not in self.answers
+                    and key not in self.receipt_pieces and key not in self.gone
+                    and key not in self.own and key not in self.opened_own):
+                self._idle_replay.discard(key)
+                self._display_places.pop(key, None)
+                self._place_retry.pop(key, None)
+                del self.openings[key]
+                return True
+        return False
 
     def _retire_answers(self, subject):
         if self._answer_store is None:
             return
         try:
             with closing(sqlite3.connect(self._answer_store, timeout=.2)) as db, db:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='open_audit_branches'").fetchone():
+                    db.execute("DELETE FROM open_audit_branches WHERE genesis=? AND subject=?", (self.genesis, subject))
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='open_audit_openings'").fetchone():
+                    db.execute("DELETE FROM open_audit_openings WHERE genesis=? AND subject=?", (self.genesis, subject))
                 if db.execute("SELECT 1 FROM sqlite_master WHERE name='open_audit_outbox'").fetchone():
                     db.execute("DELETE FROM open_audit_outbox WHERE genesis=? AND subject=?", (self.genesis, subject))
         except sqlite3.Error:
@@ -767,6 +980,9 @@ class OpenAuditService:
                     target_numerator=draw["target_numerator"], target_denominator=draw["target_denominator"],
                     solo=self._single_signer(draw))
         with self._lock:
+            if self.openings.get(request, (None,))[0] is not opening:
+                return
+            self._idle_replay.discard(request)
             self._busy.add(request)
         self._worker.submit(self._answer_one, opening, work)
 
@@ -988,6 +1204,10 @@ class OpenAuditService:
                 work = _work_of(draw, opening.report.request)
                 if own:
                     work["solo"] = True  # compact_audit_worker answers its own Gold only when told so
+                with self._lock:
+                    if self.openings.get(request, (None,))[0] is not opening:
+                        continue
+                    self._idle_replay.discard(request)
                 if not answer:
                     first = request
                 answer.append(dict(opening=opening.to_wire(), work=work))
@@ -1198,11 +1418,17 @@ class OpenAuditService:
         if type(checked) is not dict or checked.get("counts_opening_verified") is not True:
             raise InvalidScope("Core did not verify the count opening")
         data = OpeningKind.encode(self.genesis, opening)
+        if self._answer_store is not None and request not in self.openings:
+            self._recover_answers(opening)
         with self._lock:
             held = self.openings.get(request)
             if held is None:
+                self._save_opening(opening, data)
                 self.openings[request] = (opening, data)
                 self.stats["opened"] += 1
+            elif (request, held[0].beacon) in self._opening_retry:
+                self._save_opening(held[0], held[1])
+                self._opening_retry.discard((request, held[0].beacon))
         if held is None or held[1] == data:
             self._remember_place(opening, retry_only=held is not None)
         if held is None and self._replay_pending:
@@ -1265,6 +1491,7 @@ class OpenAuditService:
             while len(self.settled) > MAX_SETTLED:
                 del self.settled[next(iter(self.settled))]
             self.openings.pop(request, None)
+            self._idle_replay.discard(request)
             self._display_places.pop(request, None)
             self.answers.pop(request, None)
             self.receipt_pieces.pop(request, None)
@@ -1285,15 +1512,20 @@ class OpenAuditService:
         head = self._head()
         if head is None:
             return
-        if head != self._last_head:
+        changed = head != self._last_head
+        returning = self._returning_draws(head) if changed else ()
+        if changed:
             first, self._last_head = self._last_head is None, head
             if not first and self.on_new_head is not None:
                 try:
                     self.on_new_head()
                 except Exception:
                     self.stats["errors"] += 1
-        if self._replay_pending and self._replay_wait_head != head:
-            self._recover_answers(head=head)
+        if returning or (self._replay_pending and self._replay_wait_head != head):
+            self._recover_answers(head=head, returning=returning)
+        if self._opening_retry and self._opening_retry_head != head:
+            self._opening_retry_head = head
+            self._retry_openings()
         self._open_own()
         if self.autonomous is not None:
             try:
@@ -1307,6 +1539,11 @@ class OpenAuditService:
             except CoreRpcError:
                 continue
             if draw is None:
+                if changed and self._orphan_beacon(opening, head):
+                    with self._lock:
+                        held = self.openings.get(request)
+                        if held is not None and held[0] is opening:
+                            self._rebase(request, None)
                 continue
             if draw.get("audited") or draw.get("request_id") != opening.report.request:
                 self._settle_if_gone(request, height)
@@ -1391,11 +1628,13 @@ class OpenAuditService:
         with self._lock:
             if self.openings.get(subject) is held:
                 del self.openings[subject]
+                self._idle_replay.discard(subject)
                 self._display_places.pop(subject, None)
             answers = self.answers.pop(subject, None)
             self._busy.discard(subject)
             for key in [key for key in self.dissent if key[0] == subject]:
                 del self.dissent[key]
+            self._park_branch(held[0], held[1])
             kept = self.aside.setdefault(subject, {})
             kept[held[0].beacon] = (held[0], held[1], answers or {})
             while len(kept) > MAX_ASIDE_BEACONS:
@@ -1405,7 +1644,8 @@ class OpenAuditService:
 
     def _restore(self, subject, beacon):
         with self._lock:
-            if subject in self.openings or beacon not in self.aside.get(subject, {}):
+            if (subject in self.openings or beacon not in self.aside.get(subject, {})
+                    or len(self.openings) >= MAX_OPEN_AUDITS):
                 return False
             back = self.aside[subject].pop(beacon)
             self.openings[subject] = (back[0], back[1])
@@ -1523,7 +1763,7 @@ class OpeningKind:
             raise OpenGoldAuditError("Opening of another chain or not canonical")
         return opening
 
-    def verify(self, data):
+    def verify(self, data, *, replay_answer=False):
         service = self.service
         try:
             opening = self._opening(data)
@@ -1534,7 +1774,8 @@ class OpeningKind:
         held = service.openings.get(request)
         if held is not None and held[1] == bytes(data):
             return True  # this node's own or kept opening: what it announces
-        if len(service.openings) >= MAX_OPEN_AUDITS and held is None:
+        if (len(service.openings) >= MAX_OPEN_AUDITS and held is None
+                and not (replay_answer and service._idle_replay)):
             return STALE
         # Signatures before anything else: a forged opening is a strike even when one is already held.
         if not opening.verify(service._verify):
@@ -1565,16 +1806,45 @@ class OpeningKind:
             return None
         return True if type(checked) is dict and checked.get("counts_opening_verified") is True else False
 
-    def deliver(self, data, *, recovering=False):
+    def deliver(self, data, *, recovering=False, replay_answer=False):
         opening = self._opening(data)
         service = self.service
+        # A duplicate may race the first step after restart. Recover just this
+        # draw before the normal nonce tie-break can replace its disk record.
+        if not recovering and service._answer_store is not None:
+            # Even a completed restart may have archived this draw. A duplicate
+            # can beat the next head notification after a reorganisation.
+            previous = service.openings.get(opening.subject)
+            if previous is None or previous[0].beacon != opening.beacon:
+                service._recover_answers(opening)
         with service._lock:
+            if opening.subject in service.settled:
+                # Retirement may have completed since verification. A fresh
+                # draw on a returning branch can legitimately reopen this Gold.
+                member = opening.member
+                key = (opening.report.range_number, None, None if member is None else tuple(sorted(member.items())))
+                draw = service._draws[1].get(key)
+                if (not draw or draw.get("audited") is not False or draw.get("beacon") != opening.beacon
+                        or draw.get("request_id") != opening.report.request
+                        or draw.get("owner") != opening.report.owner or draw.get("report_id") != opening.report_id):
+                    return
             held = service.openings.get(opening.subject)
             if held is not None and held[0].beacon != opening.beacon:
                 # verify took it at this branch's beacon: the held one is another branch's, set aside
                 service._set_aside(opening.subject, held)
                 held = None
             if held is None or _digest(bytes(data)) < _digest(held[1]):
+                if recovering and held is None and len(service.openings) >= MAX_OPEN_AUDITS:
+                    if not replay_answer or not service._park_idle_replay():
+                        return
+                service._idle_replay.discard(opening.subject)
+                if recovering and not replay_answer:
+                    service._idle_replay.add(opening.subject)
+                if not recovering:
+                    try:
+                        service._save_opening(opening, bytes(data))
+                    except CoreObservationError:
+                        service._opening_retry.add((opening.subject, opening.beacon))
                 service._back(opening.subject)
                 service.openings[opening.subject] = (opening, bytes(data))
                 held = None
