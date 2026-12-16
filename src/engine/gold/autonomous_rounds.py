@@ -214,7 +214,8 @@ class AutonomousRounds:
             return
         if self.head != tip or self.incomplete:
             jobs, draws = {}, {}
-            incomplete = not self._index(rules, height)
+            # Complete only when the last block read is this tip, not its rival of the same height.
+            incomplete = not self._index(rules, height) or not self.index.stands_on(tip)
             pending = self.index.pending()
             for subject, placed in list(pending.items()):
                 r = placed.deposit.report

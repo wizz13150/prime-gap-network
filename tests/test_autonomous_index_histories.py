@@ -29,29 +29,33 @@ class Stub:
 
 
 class Chain:
-    """Blocks with the reports they carry and the reports they settle."""
+    """Blocks: hash, the reports they carry, the reports that still wait once they are mined."""
     def __init__(self, rng):
-        self.rng, self.blocks, self.count = rng, [], 0
+        self.rng, self.blocks, self.count, self.old = rng, [], 0, []
         self.extend(FIRST + 1)
 
     def extend(self, number):
         for _ in range(number):
             self.count += 1
             height = len(self.blocks)
-            waiting = sorted(self.waiting())
-            settles = {s for s in waiting if self.rng.random() < .04}
             carries = ((self.count,) if height >= FIRST and self.rng.random() < .8 else ())
-            self.blocks.append((f"{self.count:064x}", carries, settles))
+            left = tuple(s for s in self.waiting() if self.rng.random() >= .04)
+            self.blocks.append((f"{self.count:064x}", carries, left + carries))
 
     def waiting(self):
-        carried = {s for _, carries, _ in self.blocks[FIRST:] for s in carries}
-        return carried - {s for _, _, settles in self.blocks for s in settles}
+        return self.blocks[-1][2] if self.blocks else ()
 
     def leave(self, depth):
-        keep = max(FIRST, len(self.blocks) - depth)
-        lost = len(self.blocks) - keep
-        del self.blocks[keep:]
-        self.extend(lost + 1)
+        """Another branch becomes active: new blocks, or the former branch when it comes back."""
+        here = self.blocks[:]
+        if self.old and self.rng.random() < .4:
+            self.blocks = self.old[:]
+            self.extend(max(0, len(here) + 1 - len(self.old)))
+        else:
+            keep = max(FIRST, len(here) - depth)
+            del self.blocks[keep:]
+            self.extend(len(here) - keep + 1)
+        self.old = here
 
     def hash(self, height):
         return self.blocks[height][0]
@@ -75,15 +79,20 @@ class Histories(unittest.TestCase):
         tip, height = chain.hash(len(chain.blocks) - 1), len(chain.blocks) - 1
 
         def read(h):
-            if shake is not None and shake.random() < .15:
+            here = None
+            if shake is not None and shake.random() < .3:
+                here = chain.blocks[:]
                 chain.leave(shake.randint(1, 2 * DEPTH))
             at, carries, _ = chain.blocks[h]
-            return at, chain.hash(h - 1), tuple(Placed(Stub(s), h, at, 1, ()) for s in carries)
+            found = at, chain.hash(h - 1), tuple(Placed(Stub(s), h, at, 1, ()) for s in carries)
+            if here and shake.random() < .5:
+                chain.blocks = here  # the other branch was active only for this block
+            return found
 
-        done = index.advance(FIRST, height, chain.hash, read)
+        done = index.advance(FIRST, height, chain.hash, read) and index.stands_on(tip)
         if chain.blocks[-1][0] != tip:
             return False  # the head moved: the service starts again without keeping anything
-        waiting = chain.waiting()
+        waiting = set(chain.waiting())
         for subject in list(index.pending()):
             if subject not in waiting and index.stands_on(tip):
                 index.settle(subject)
@@ -91,9 +100,9 @@ class Histories(unittest.TestCase):
         return done
 
     def test_the_index_always_ends_with_the_reports_of_a_full_reading(self):
-        for seed in range(40):
+        for seed in range(400):
             rng = random.Random(seed)
-            chain, path = Chain(rng), None if seed % 25 else self.folder / str(seed)
+            chain, path = Chain(rng), None if seed % 50 != 49 else self.folder / str(seed)
             index = ReportIndex("chain", path)
             for _ in range(60):
                 event = rng.random()
@@ -106,18 +115,21 @@ class Histories(unittest.TestCase):
                 elif event < .6 and path is not None:
                     index = ReportIndex("chain", path)
                 elif event < .75:  # a quiet time: the node reads all it can
-                    for _ in range(len(chain.blocks) // CHUNK):
-                        chain.extend(rng.random() < .3)
+                    for _ in range(len(chain.blocks) // CHUNK + 5):
+                        if self.turn(index, chain):
+                            break
+                    for _ in range(rng.randint(0, DEPTH)):
+                        chain.extend(1)
                         self.turn(index, chain)
-                if self.turn(index, chain, rng if rng.random() < .2 else None):
-                    self.assertEqual(set(index.pending()), chain.waiting(), f"History {seed}")
+                if self.turn(index, chain, rng if rng.random() < .5 else None):
+                    self.assertEqual(set(index.pending()), set(chain.waiting()), f"History {seed}")
             for _ in range(len(chain.blocks) // CHUNK + 5):
                 if self.turn(index, chain):
                     break
             else:
                 self.fail(f"History {seed}: the reading never ends")
             self.turn(index, chain)
-            self.assertEqual(set(index.pending()), chain.waiting(), f"History {seed}")
+            self.assertEqual(set(index.pending()), set(chain.waiting()), f"History {seed}")
 
 
 if __name__ == "__main__":

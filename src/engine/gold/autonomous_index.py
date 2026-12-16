@@ -34,8 +34,8 @@ class ReportIndex:
     def _reset(self):
         self.blocks = {}  # height -> (hash, reports), settled blocks older than DEPTH left out
         self.settled = {}  # subject -> tip where it was seen settled
-        self.dropped = {}  # height of a block left out -> that same tip, while a reorganisation can undo it
-        self.again = set()  # heights to read a second time: what settled their reports may have left
+        self.dropped = {}  # height of a block left out -> (its hash, that same tip), while a reorganisation can undo it
+        self.again = {}  # height -> hash of the blocks to read again: what settled their reports may have left
         self.low = self.high = None  # every block of [low, high] was read, each one the parent of the next
         self.below = None  # hash of the parent of the lowest one
         self.floor = 0  # what happened up to this height is final here: a branch that left below it is read anew
@@ -65,9 +65,12 @@ class ReportIndex:
             turns -= 1
         while turns and self.again:
             h = max(self.again)
-            self.blocks[h] = read(h)[::2]
+            at, _, reports = read(h)
+            if at != self.again[h]:  # another branch, for a moment: this block is below the floor, it stays the one
+                return False
+            self.blocks[h] = at, reports
             self._changed.add(h)
-            self.again.remove(h)
+            del self.again[h]
             turns -= 1
         while turns and self.low > first:
             if not self._read(self.low - 1, read):
@@ -105,8 +108,8 @@ class ReportIndex:
                 self._changed.add(gone)
             self.high = h
             self.settled = {s: tip for s, tip in self.settled.items() if tip <= h}
-            self.again |= {k for k, tip in self.dropped.items() if tip > h}
-            self.dropped = {k: tip for k, tip in self.dropped.items() if tip <= h}
+            self.again |= {k: at for k, (at, tip) in self.dropped.items() if tip > h}
+            self.dropped = {k: (at, tip) for k, (at, tip) in self.dropped.items() if tip <= h}
 
     def keep(self):
         """After the reports were asked: drop the old settled blocks, then save what changed."""
@@ -115,10 +118,10 @@ class ReportIndex:
                   and all(p.subject in self.settled for p in reports)]:
             seen = max((self.settled[p.subject] for p in self.blocks[h][1]), default=0)
             if seen > self.floor:
-                self.dropped[h] = seen
+                self.dropped[h] = self.blocks[h][0], seen
             del self.blocks[h]
             self._changed.add(h)
-        self.dropped = {h: tip for h, tip in self.dropped.items() if tip > self.floor}
+        self.dropped = {h: (at, tip) for h, (at, tip) in self.dropped.items() if tip > self.floor}
         kept = {p.subject for _, reports in self.blocks.values() for p in reports}
         self.settled = {s: tip for s, tip in self.settled.items() if s in kept}
         if self.path is None:
@@ -139,7 +142,7 @@ class ReportIndex:
                 db.execute("DELETE FROM place")
                 db.execute("INSERT INTO place VALUES (?,?,?,?)",
                            (self.chain, self.low, self.high, json.dumps(
-                               [self.settled, sorted(self.dropped.items()), sorted(self.again), self.below, self.floor])))
+                               [self.settled, sorted(self.dropped.items()), sorted(self.again.items()), self.below, self.floor])))
             self._whole, self._changed = False, set()
         except (OSError, sqlite3.Error):
             self._whole = True  # the blocks remain the only truth: write everything next time
@@ -161,7 +164,7 @@ class ReportIndex:
             if not low <= high or any(h not in blocks for h in range(max(low, floor + 1), high + 1)):
                 return
             self.blocks, self.low, self.high = blocks, low, high
-            self.settled, self.dropped, self.again = dict(settled), dict(dropped), set(again)
+            self.settled, self.dropped, self.again = dict(settled), {h: tuple(v) for h, v in dropped}, dict(again)
             self.below, self.floor = below, floor
             self._whole = False
         except (OSError, sqlite3.Error, TypeError, ValueError, KeyError):

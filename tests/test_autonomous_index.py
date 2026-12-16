@@ -146,6 +146,30 @@ class ReportIndexTest(unittest.TestCase):
             self.assertTrue(self.advance(index, tip))
         self.assertFalse(index.dropped or index.again or index.settled)
 
+    def test_a_block_read_again_on_a_passing_branch_is_not_kept(self):
+        """Astra, 16 Dec 2026: while block 10 is read again, a branch without its report is active for a moment."""
+        self.place(0, FIRST)
+        index, late = self.index(), FIRST + DEPTH + 10
+        while not self.advance(index, late):
+            pass
+        index.settle(next(iter(index.pending())))
+        index.keep()
+        self.branch[late] = 1
+
+        def passing(height):
+            if height != FIRST:
+                return self.read(height)
+            kept, self.branch[height] = self.reports.pop(height), 1
+            found = self.read(height)
+            self.reports[height] = kept
+            del self.branch[height]
+            return found
+
+        self.assertFalse(index.advance(FIRST, late, self.hash, passing))
+        index.keep()
+        self.assertTrue(self.advance(index, late + 1))
+        self.assertEqual(self.heights(index), [FIRST])
+
     def test_the_branch_changes_during_the_reading(self):
         """Astra, 16 Dec 2026: block 300 read on the old branch, then block 301 on the new one."""
         index, tip = self.index(), FIRST + 20
