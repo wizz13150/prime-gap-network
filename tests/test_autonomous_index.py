@@ -125,6 +125,27 @@ class ReportIndexTest(unittest.TestCase):
         self.assertEqual(self.heights(index), [FIRST + 1])
         self.assertEqual(next(iter(index.pending().values())).deposit, self.deposits[0])
 
+    def test_an_old_report_settled_late_comes_back_when_that_block_leaves(self):
+        """Astra, 16 Dec 2026: a report of block 10 settled in block 300, then block 300 alone is replaced."""
+        self.place(0, FIRST)
+        index, late = self.index(), FIRST + DEPTH + 10
+        while not self.advance(index, late):
+            pass
+        index.settle(next(iter(index.pending())), late)
+        index.keep()
+        self.assertNotIn(FIRST, index.blocks)
+        index = self.index()
+        self.reads.clear()
+        self.branch[late] = 1
+        self.assertTrue(self.advance(index, late))
+        self.assertEqual(self.reads, [late, FIRST])
+        self.assertEqual(self.heights(index), [FIRST])
+        # Settled again, it is forgotten for good once no reorganisation can undo it.
+        index.settle(next(iter(index.pending())), late)
+        for tip in range(late, late + DEPTH + 2):
+            self.assertTrue(self.advance(index, tip))
+        self.assertFalse(index.dropped or index.again or index.settled)
+
     def test_an_unreadable_or_foreign_file_costs_only_a_new_reading(self):
         self.place(0, FIRST + 1)
         for content in (b"not a database", b""):

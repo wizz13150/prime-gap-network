@@ -226,7 +226,7 @@ class AutonomousRounds:
                         continue
                     if draw["audited"]:
                         pending.pop(subject)
-                        self.index.settle(subject)
+                        self.index.settle(subject, height)
                         continue
                     draws[subject] = draw
                     if placed.height < height:  # no beacon before the next block
