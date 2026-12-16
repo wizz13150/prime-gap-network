@@ -42,6 +42,14 @@ def select_slots(remaining, limit=AUDIT_SLOTS_PER_TICKET):
     return selected
 
 
+PRIOR = "prior:"
+
+
+def prior_key(request):
+    """Where the answers of a report audited before its block wait for that block."""
+    return PRIOR + request
+
+
 @dataclass(frozen=True)
 class Slot:
     job: AuditJob
@@ -98,7 +106,12 @@ class AutonomousWorker:
         for offer in offers:
             item = Deposit.read(chain, bytes.fromhex(offer["deposit"]), self.curve, verify)
             reservation(item.report, verify)
-            _id(offer["block"])
+            if offer["draw"].get("prior") is True:
+                # A finished report not in a block yet (Alex, 16 Dec 2026): no place, the tip is its anchor.
+                _require(offer["block"] is None and offer["height"] is None and offer["position"] == 0
+                         and offer["path"] == [], "Unexpected prior audit")
+            else:
+                _id(offer["block"])
             placed = Placed(item, offer["height"], offer["block"], offer["position"], tuple(offer["path"]))
             job = AuditJob.from_draw(rules, placed, work["head_height"], offer["draw"])
             _require(placed.subject not in seen and job.draw.allowed(actor)
@@ -173,6 +186,11 @@ class AutonomousRounds:
         self.disputes = {}  # subject -> {(actor, slot): wire}: searches that differ from the miner's deposit
         self.announce = None  # the neighbour relay's publish_soon, once it carries DepositAnswerKind
         self.incomplete = False
+        # Finished reports not in a block yet, audited on the tip their auditor read (Alex, 16 Dec 2026: "les
+        # audits deviennent affectables dès que la ligne est orange"): request -> (job, draw, anchor height).
+        # Their answers are kept under prior_key(request) until a block holds the report.
+        self.prior = {}
+        self.offered = {}  # prior_key(request) -> {slot: actor}: the audits a miner took (violet)
 
     def _index(self, rules, height):
         """True once every block since the activation was read; the newest ones come first."""
@@ -235,6 +253,21 @@ class AutonomousRounds:
                         jobs[subject] = AuditJob.from_draw(rules, placed, height, draw), draw
                 except (KeyError, TypeError, ValueError, CoreRpcError):
                     incomplete = True
+            # A report audited before its block keeps its draw and its answers once a block holds it.
+            moved = {}
+            with self.lock:
+                prior = dict(self.prior)
+            for subject, placed in pending.items():
+                held = prior.get(placed.deposit.report.request)
+                if (held is None or not rules.prior_anchor_allowed(placed.height, held[2]) or
+                        placed.deposit != held[0].placed.deposit or not self._on_branch(held[0].draw.beacon, held[2])):
+                    continue
+                with self.lock:
+                    answers = dict(self.answers.get(prior_key(placed.deposit.report.request), {}))
+                if answers:
+                    jobs[subject] = held[0].placed_in(placed), held[1]
+                    moved[subject] = answers
+            prior = self._prior_jobs(rules, tip, height, pending, prior)
             if service._head() != tip:
                 return
             self.index.keep()
@@ -246,6 +279,15 @@ class AutonomousRounds:
                         self.disputes.pop(subject, None)
                         if new or subject in pending:
                             service._drop_receipt(subject)
+                for subject, answers in moved.items():
+                    held = self.answers.setdefault(subject, {})
+                    for slot, answer in answers.items():
+                        held.setdefault(slot, answer)
+                for request in set(self.prior) - set(prior):
+                    self.answers.pop(prior_key(request), None)
+                    self.disputes.pop(prior_key(request), None)
+                    self.offered.pop(prior_key(request), None)
+                self.prior = prior
                 self.head, self.height, self.incomplete = tip, height, incomplete
                 self.pending, self.jobs, self.draws = pending, jobs, draws
         # A temporarily unavailable preview never consumes the answers.
@@ -253,6 +295,54 @@ class AutonomousRounds:
             ready = [s for s, pair in self.answers.items() if len(pair) == 2]
         for subject in ready:
             self._qualify(subject)
+
+    def _on_branch(self, block, height):
+        try:
+            return self.service.rpc.call("getblockhash", [height]) == block
+        except (CoreRpcError, CoreRpcUnavailable, OSError, ValueError):
+            return False
+
+    def _staged(self):
+        """The signed deposits of the reports finished on this node and not in a block yet."""
+        import sqlite3
+        from contextlib import closing
+        store = getattr(getattr(self.service.gateway, "gold_settlement", None), "database", None)
+        if store in (None, ":memory:"):
+            return []
+        try:
+            with closing(sqlite3.connect(str(store), timeout=2)) as db:
+                return db.execute("""SELECT request_id,report_id,script FROM compact_gold_deposits
+                                     WHERE genesis=?""", (self.service.genesis,)).fetchall()
+        except sqlite3.Error:
+            return []
+
+    def _prior_jobs(self, rules, tip, height, pending, held):
+        """Every finished report of this node that no block holds yet, with the draw of the tip its audits
+        were first offered on, while a block placing it now could still settle them on that tip."""
+        if not rules.prior_anchor_open(height + 1):
+            return {}
+        placed = {p.deposit.report.request for p in pending.values()}
+        found = {}
+        for request, report_id, script in self._staged():
+            if request in placed or request in self.service.settled or type(script) is not bytes:
+                continue
+            kept = held.get(request)
+            if (kept is not None and kept[0].placed.deposit.script() == script and
+                    rules.prior_anchor_allowed(height + 1, kept[2]) and self._on_branch(kept[0].draw.beacon, kept[2])):
+                found[request] = kept
+                continue
+            try:
+                item = Deposit.read(self.service.genesis, script, self.curve, self.service._verify)
+                r = item.report
+                draw = self.service.rpc.call("getpgngoldpriordraw", [r.range_number, tip, r.request,
+                                                                    r.identity[::-1].hex(), r.owner])
+                if type(draw) is not dict or draw.get("audited") is not False:
+                    continue
+                job = AuditJob.from_prior_draw(rules, Placed(item, None, None, 0, ()), height, draw)
+                found[request] = job, draw, height
+            except (KeyError, TypeError, ValueError, CoreRpcError, CoreRpcUnavailable, OSError):
+                continue
+        return found
 
     @staticmethod
     def _same(a, b):
@@ -264,7 +354,9 @@ class AutonomousRounds:
             if self.head != tip or not limit:
                 return []
             remaining = {}
-            for subject, (job, _) in self.jobs.items():
+            every = list(self.jobs.items()) + [(prior_key(request), (job, draw))
+                                               for request, (job, draw, _) in self.prior.items()]
+            for subject, (job, _) in every:
                 if subject in self.service.receipt_pieces or not job.draw.allowed(actor):
                     continue
                 pair = self.answers.get(subject, {})
@@ -280,17 +372,27 @@ class AutonomousRounds:
                 remaining[subject] = slots
             offers = []
             for subject, slots in select_slots(remaining, limit):
-                job, draw = self.jobs[subject]
+                job, draw = (self.jobs[subject] if subject in self.jobs else
+                             self.prior[subject[len(PRIOR):]][:2])
                 p = job.placed
+                if subject.startswith(PRIOR):
+                    taken = self.offered.setdefault(subject, {})
+                    for slot in slots:
+                        taken[slot] = actor
                 offers.append(dict(deposit=p.deposit.script().hex(), block=p.block, height=p.height,
                                    position=p.position, path=list(p.path), draw=draw, slots=slots))
             return offers
 
     def receive(self, actor, tip, subject, item):
         with self.lock:
-            if type(subject) is not str or self.head != tip or subject not in self.jobs:
+            if type(subject) is not str or self.head != tip:
                 raise InvalidScope("Unknown autonomous report at this head")
-            job = self.jobs[subject][0]
+            if subject not in self.jobs and subject in self.prior:
+                job, subject = self.prior[subject][0], prior_key(subject)
+            elif subject in self.jobs:
+                job = self.jobs[subject][0]
+            else:
+                raise InvalidScope("Unknown autonomous report at this head")
         try:
             answer, points = self._judge(job, actor, item)
         except (KeyError, ValueError, TypeError) as error:
@@ -298,11 +400,15 @@ class AutonomousRounds:
         if self.service._head() != tip:
             raise CoreObservationError("Changed audit head")
         with self.lock:
-            if self.head != tip or self.jobs.get(subject, (None,))[0] != job:
+            current = (self.prior.get(subject[len(PRIOR):], (None,))[0] if subject.startswith(PRIOR)
+                       else self.jobs.get(subject, (None,))[0])
+            if self.head != tip or current != job:
                 raise CoreObservationError("Changed audit subject")
             if points is None and self._second_of_one_author(job, subject, actor, answer.slot):
                 raise InvalidScope("Two distinct authors required before activation")
             self._keep(subject, actor, answer, points, item)
+        if subject.startswith(PRIOR):
+            return dict(request=subject[len(PRIOR):], slot=answer.slot, accepted=True)
         if self.announce is not None:
             self.announce()
         self._qualify(subject)
@@ -371,6 +477,26 @@ class AutonomousRounds:
                 jobs.extend(dict(row, actor=other["actor"], state="assigned") for other in drawn
                             if other["slot"] == slot)
         return jobs
+
+    def prior_audit_jobs(self, request):
+        """The audits of a finished report not in a block yet, as the ticket table shows them (Alex, 16 Dec 2026):
+        none until a miner takes them (orange), assigned once taken (violet), committed once answered (blue)."""
+        key = prior_key(request)
+        with self.lock:
+            if request not in self.prior:
+                return None
+            pair, taken = dict(self.answers.get(key, {})), dict(self.offered.get(key, {}))
+            disputed = {slot: actor for actor, slot in self.disputes.get(key, ())}
+        jobs = []
+        for slot in (0, 1):
+            row = dict(slot=slot, expired=False, attempt=0)
+            if slot in pair:
+                jobs.append(dict(row, actor=pair[slot].actor, state="committed"))
+            elif slot in disputed:
+                jobs.append(dict(row, actor=disputed[slot], state="failed"))
+            elif slot in taken:
+                jobs.append(dict(row, actor=taken[slot], state="assigned"))
+        return jobs or None
 
     def _qualify(self, subject):
         with self.lock:

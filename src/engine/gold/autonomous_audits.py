@@ -5,7 +5,7 @@ admission) must all describe the same branch. Nothing here opens a connection.
 The only operation with access to the report owner's signer is prepare_report.
 """
 from base64 import b64encode
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import autonomous_witness_proto as witness
 from autonomous_deposit import Deposit, _Reader, read_claim
@@ -140,10 +140,39 @@ class AuditJob:
     draw: witness.Round
     start: int
     end: int
+    prior: bool = False  # drawn before the report was in a block (getpgngoldpriordraw)
+
+    @classmethod
+    def from_prior_draw(cls, rules, placed, tip_height, draw):
+        """A finished report not in a block yet, drawn on the tip (Alex, 16 Dec 2026: the audits are available
+        as soon as the line is orange). The answers do not depend on the report's place: once a block holds
+        the report, the receipt is made with placed() and this same draw."""
+        r = placed.deposit.report
+        _require(placed.block is None and type(tip_height) is int and rules.prior_anchor_open(tip_height + 1) and
+                 draw.get("prior") is True and draw.get("autonomous") is True and draw.get("audited") is False and
+                 draw.get("owner") == r.owner and draw.get("request_id") == r.request and
+                 draw.get("report_id") == r.identity[::-1].hex(), "No finished report at this tip")
+        beacon = draw.get("beacon")
+        _require(draw.get("window") == rules.draw.window(0) and
+                 draw.get("seed") == open_audit_seed(r.chain, beacon, r.request, draw["report_id"]),
+                 "Inconsistent prior draw")
+        scope = "0020" + _digest(b"PGN/A2/DRAW/1", r.owned_leaf, _id(beacon)).hex()
+        universal = rules.universal_auditors_active(tip_height + 1)
+        round_ = witness.Round(r, beacon, scope, tuple(draw["ranked"]), 0, draw["bootstrap"], draw["solo"], universal)
+        start, end = int(draw["start"]), int(draw["end"])
+        _require(0 <= start and end - start >= PARTITION_COUNT, "Invalid ticket bounds")
+        return cls(placed, round_, start, end, True)
+
+    def placed_in(self, placed):
+        """This prior audit once its report is in a block: same draw, the report's real place."""
+        _require(self.prior and placed.deposit == self.placed.deposit, "Different report")
+        return replace(self, placed=placed)
 
     @classmethod
     def from_draw(cls, rules, placed, tip_height, draw):
         """Use the local getpgngoldauditdraw result for the claim, never a sender's range."""
+        if draw.get("prior") is True:
+            return cls.from_prior_draw(rules, placed, tip_height, draw)
         r = placed.deposit.report
         _require(rules.autonomous_audits_active(placed.height) and type(tip_height) is int and
                  tip_height >= rules.audit_anchor_height(placed.height) and draw.get("autonomous") is True and

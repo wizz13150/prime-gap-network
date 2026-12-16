@@ -1209,6 +1209,15 @@ class PlannedWorkGateway(LightGateway):
             return
         audits = {row.get("request_id"): row for row in view["audits"]}
         for lease in view["state"]["leases"]:
+            if (lease.get("state") == "report_submitted" and lease.get("report_staged") is True
+                    and lease.get("request") not in audits):
+                # Audited before its block (Alex, 16 Dec 2026): taken = violet, answered = blue.
+                jobs = rounds.prior_audit_jobs(lease.get("ticket_request", lease.get("request")))
+                if jobs:
+                    row = dict(request_id=lease.get("request"), audited=False, jobs=jobs)
+                    view["audits"].append(row)
+                    audits[row["request_id"]] = row
+                continue
             audit = audits.get(lease.get("request"))
             if lease.get("state") != "submitted_pending_audits" or audit is None or audit.get("audited") is not False:
                 continue

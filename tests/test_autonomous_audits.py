@@ -286,11 +286,40 @@ class AutonomousAuditTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 job.verify(key, raw, verify)
 
+    def test_prior_audit_before_the_report_block(self):
+        """Alex, 16 Dec 2026: the audits of a finished report are available before its block. The answers
+        made on the tip the auditor read become the receipt once a block holds the report."""
+        from autonomous_audits import Placed
+        rules = replace(RULES, prior_anchor_from=HEIGHT, prior_anchor_reach=6)
+        for placed in self.placed:
+            unplaced = Placed(placed.deposit, None, None, 0, ())
+            draw = dict(draw_for(placed, 60), prior=True)
+            draw.pop("claim_block")
+            job = AuditJob.from_draw(rules, unplaced, HEIGHT - 1, draw)
+            self.assertTrue(job.prior)
+            answers = tuple(answer_placed_report(rules, unplaced, HEIGHT - 1, draw, key, actor, slot,
+                                                 compute_centile, sign) for slot, actor in enumerate((A, B)))
+            final = job.placed_in(placed)
+            self.assertEqual((final.draw, final.placed), (job.draw, placed))
+            wire = final.assemble(key, answers, verify)
+            self.assertTrue(wire.startswith(RECEIPT_TAG) and final.verify(key, wire, verify))
+            other = next(p for p in self.placed if p is not placed)
+            with self.assertRaises(ValueError):
+                job.placed_in(other)
+            with self.assertRaises(ValueError):
+                AuditJob.from_draw(RULES, unplaced, HEIGHT - 1, draw)  # a chain without the rule
+            with self.assertRaises(ValueError):
+                AuditJob.from_draw(rules, unplaced, HEIGHT - 1, dict(draw, window=99))
+
     def test_claim_anchor_from_block_9(self):
         # Alex, 16 Dec 2026: the audits of 1b003fb5 open on the report's own block from block 9, never on the next.
         k = CLAIM_ANCHOR_FROM_1B003FB5
         self.assertEqual(k, 9)
-        self.assertEqual(replace(CLAIM_ANCHOR_RULES, claim_anchor_from=0), AUTONOMOUS_AUDIT_RULES)
+        self.assertEqual(replace(CLAIM_ANCHOR_RULES, claim_anchor_from=0, prior_anchor_from=0, prior_anchor_reach=0),
+                         AUTONOMOUS_AUDIT_RULES)
+        self.assertTrue(CLAIM_ANCHOR_RULES.prior_anchor_allowed(14, 13) and CLAIM_ANCHOR_RULES.prior_anchor_allowed(20, 14))
+        self.assertFalse(CLAIM_ANCHOR_RULES.prior_anchor_allowed(13, 12) or CLAIM_ANCHOR_RULES.prior_anchor_allowed(21, 14)
+                         or CLAIM_ANCHOR_RULES.prior_anchor_allowed(14, 14))
         self.assertEqual([CLAIM_ANCHOR_RULES.audit_anchor_height(h) for h in (1, k - 1, k, k + 1)], [2, k, k, k + 1])
         self.assertFalse(any(rule.claim_anchor_active(1 << 30) for _, rule in RULE_TABLE if rule != CLAIM_ANCHOR_RULES))
         self.assertEqual(dict(RULE_TABLE)["1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3"],

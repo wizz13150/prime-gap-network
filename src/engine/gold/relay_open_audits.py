@@ -305,6 +305,12 @@ class OpenAuditService:
             return self.challenger.sign(script, message)
         return self._sign_owner(script, message)
 
+    def _header_height(self, block):
+        try:
+            return self.rpc.call("getblockheader", [block])["height"]
+        except Exception:
+            return None
+
     def _verify(self, actor, signature, message):
         try:
             return self.gateway.work_signer.verify(actor, signature, message) is True
@@ -1138,11 +1144,20 @@ class OpenAuditService:
                 not rules_for(self.genesis).autonomous_audits_active(job.placed.height)):
             return None
         draw = self._draw_at(head, r.range_number, None, job.placed.member)
-        if (not draw or draw["audited"] or draw.get("beacon") != job.draw.beacon or
-                draw.get("claim_block") != job.placed.block or draw.get("report_id") != r.identity[::-1].hex()):
-            return None
         from autonomous_audits import AuditJob
-        current = AuditJob.from_draw(rules_for(self.genesis), job.placed, self._height(), draw)
+        if getattr(job, "prior", False):
+            # Audited before its block on the tip its auditors read (Alex, 16 Dec 2026): that draw stays the
+            # audit's; Core judges the receipt on that anchor (PriorAnchorAllowed).
+            if (not draw or draw["audited"] or draw.get("claim_block") != job.placed.block or
+                    draw.get("report_id") != r.identity[::-1].hex() or
+                    not rules_for(self.genesis).prior_anchor_allowed(job.placed.height, self._header_height(job.draw.beacon))):
+                return None
+            current = job
+        else:
+            if (not draw or draw["audited"] or draw.get("beacon") != job.draw.beacon or
+                    draw.get("claim_block") != job.placed.block or draw.get("report_id") != r.identity[::-1].hex()):
+                return None
+            current = AuditJob.from_draw(rules_for(self.genesis), job.placed, self._height(), draw)
         encoded = qualify_autonomous(current, curve, answers, self._verify, self.rpc.call)
         if self._head() != head:
             return None

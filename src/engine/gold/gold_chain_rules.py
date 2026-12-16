@@ -74,6 +74,21 @@ class GoldChainRules:
     # and its two answers may enter the very next block (Alex, 16 Dec 2026).
     claim_anchor_from: int = 0
 
+    # Core prior_anchor_from / prior_anchor_reach (Alex, 16 Dec 2026: "les audits deviennent affectables dès que la
+    # ligne est orange"). > 0: a report placed at this height or above may be audited on the tip its auditor read
+    # before the report was in any block, at most prior_anchor_reach blocks below the report's block.
+    prior_anchor_from: int = 0
+    prior_anchor_reach: int = 0
+
+    def prior_anchor_open(self, next_height):
+        """A report finished now, placed at next_height at the earliest, may be audited before its block."""
+        return type(next_height) is int and 0 < self.prior_anchor_from <= next_height
+
+    def prior_anchor_allowed(self, claim_height, anchor_height):
+        """Core PriorAnchorAllowed."""
+        return (type(claim_height) is int and type(anchor_height) is int and 0 < self.prior_anchor_from <= claim_height
+                and 1 <= anchor_height < claim_height and claim_height - anchor_height <= self.prior_anchor_reach)
+
     def claim_anchor_active(self, anchor_height):
         """Core ClaimAnchorActive."""
         return type(anchor_height) is int and 0 < self.claim_anchor_from <= anchor_height
@@ -129,7 +144,10 @@ WEEKLY_AUDIT_RULES = GoldChainRules(SELF_RESERVATION, SELF_RESERVATION_WINDOW, D
 AUTONOMOUS_AUDIT_RULES = replace(WEEKLY_AUDIT_RULES, ticket_unique_from=1, autonomous_audits_from=1)
 # AUTONOMOUS_AUDIT_RULES whose audits open on the report's own block (Core ClaimAnchorGoldRules, Alex 16 Dec 2026).
 CLAIM_ANCHOR_FROM_1B003FB5 = 9  # Core ClaimAnchorFrom1b003fb5: the same height
-CLAIM_ANCHOR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=CLAIM_ANCHOR_FROM_1B003FB5)
+PRIOR_ANCHOR_FROM_1B003FB5 = 14  # Core PriorAnchorFrom1b003fb5
+PRIOR_ANCHOR_REACH = 6  # Core PriorAnchorReach
+CLAIM_ANCHOR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=CLAIM_ANCHOR_FROM_1B003FB5,
+                             prior_anchor_from=PRIOR_ANCHOR_FROM_1B003FB5, prior_anchor_reach=PRIOR_ANCHOR_REACH)
 
 # Same order and values as GoldChainRuleTable in Core.
 RULE_TABLE = (
