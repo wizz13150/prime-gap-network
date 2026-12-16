@@ -187,7 +187,7 @@ class AutonomousRounds:
             block = call("getblock", [at, 2])
             _require(block["height"] == h and block["hash"] == at, "Changed inclusion")
             parent = block["previousblockhash"]
-            return at, tuple(reports_in_block(rules, block, self.service.genesis, VALIDATED, validated,
+            return at, parent, tuple(reports_in_block(rules, block, self.service.genesis, VALIDATED, validated,
                                               lambda report, lease: self.admits(parent, h, report, lease), lambda: ()))
         return self.index.advance(rules.autonomous_audits_from, height, block_hash, read)
 
@@ -226,7 +226,8 @@ class AutonomousRounds:
                         continue
                     if draw["audited"]:
                         pending.pop(subject)
-                        self.index.settle(subject, height)
+                        if self.index.stands_on(tip):
+                            self.index.settle(subject)
                         continue
                     draws[subject] = draw
                     if placed.height < height:  # no beacon before the next block

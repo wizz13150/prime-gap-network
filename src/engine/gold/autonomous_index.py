@@ -36,38 +36,56 @@ class ReportIndex:
         self.settled = {}  # subject -> tip where it was seen settled
         self.dropped = {}  # height of a block left out -> that same tip, while a reorganisation can undo it
         self.again = set()  # heights to read a second time: what settled their reports may have left
-        self.low = self.high = None  # every block of [low, high] was read
+        self.low = self.high = None  # every block of [low, high] was read, each one the parent of the next
+        self.below = None  # hash of the parent of the lowest one
         self._whole, self._changed = True, set()
 
     def pending(self):
         return {p.subject: p for h in sorted(self.blocks) for p in self.blocks[h][1] if p.subject not in self.settled}
 
-    def settle(self, subject, tip=None):
-        self.settled.setdefault(subject, self.high if tip is None else tip)
+    def stands_on(self, tip):
+        """What the chain says at this tip can be kept only once the block of this tip was read."""
+        return self.high in self.blocks and self.blocks[self.high][0] == tip
+
+    def settle(self, subject):
+        self.settled.setdefault(subject, self.high)
 
     def advance(self, first, height, block_hash, read):
-        """Read at most CHUNK blocks of [first, height]. True once all of them were read."""
+        """Read at most CHUNK blocks of [first, height]. True once all of them were read. The branch can change
+        during the reading: it stops at a block that does not follow its neighbour, and the next call goes on."""
         self._follow(height, block_hash)
         if self.high is None:
             self.low, self.high = height + 1, height
         turns = CHUNK
         while turns and self.high < height:
-            self._read(self.high + 1, read)
+            if not self._read(self.high + 1, read):
+                return False
             self.high += 1
             turns -= 1
         while turns and self.again:
-            self._read(max(self.again), read)
-            self.again.remove(max(self.again))
+            h = max(self.again)
+            self.blocks[h] = read(h)[::2]
+            self._changed.add(h)
+            self.again.remove(h)
             turns -= 1
         while turns and self.low > first:
-            self._read(self.low - 1, read)
+            if not self._read(self.low - 1, read):
+                return False
             self.low -= 1
             turns -= 1
         return self.high == height and self.low <= first and not self.again
 
     def _read(self, height, read):
-        self.blocks[height] = read(height)
+        at, parent, reports = read(height)
+        if height > self.high >= self.low and parent != self.blocks[self.high][0]:
+            return False
+        if height < self.low:
+            if self.below not in (None, at):
+                return False
+            self.below = parent
+        self.blocks[height] = at, reports
         self._changed.add(height)
+        return True
 
     def _follow(self, height, block_hash):
         """Forget the blocks that left the branch. A report seen settled after the last common block is asked
@@ -119,7 +137,7 @@ class ReportIndex:
                 db.execute("DELETE FROM place")
                 db.execute("INSERT INTO place VALUES (?,?,?,?)",
                            (self.chain, self.low, self.high, json.dumps(
-                               [self.settled, sorted(self.dropped.items()), sorted(self.again)])))
+                               [self.settled, sorted(self.dropped.items()), sorted(self.again), self.below])))
             self._whole, self._changed = False, set()
         except (OSError, sqlite3.Error):
             self._whole = True  # the blocks remain the only truth: write everything next time
@@ -139,9 +157,10 @@ class ReportIndex:
                       for h, block, reports in rows}
             if not low <= high or any(h not in blocks for h in range(max(low, high - DEPTH + 1), high + 1)):
                 return
-            settled, dropped, again = json.loads(settled)
+            settled, dropped, again, below = json.loads(settled)
             self.blocks, self.low, self.high = blocks, low, high
             self.settled, self.dropped, self.again = dict(settled), dict(dropped), set(again)
+            self.below = below
             self._whole = False
         except (OSError, sqlite3.Error, TypeError, ValueError, KeyError):
             self._reset()

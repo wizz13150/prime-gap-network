@@ -210,10 +210,11 @@ class BeforeTheHeight(exp.Expiry):
 
 
 class Off(unittest.TestCase):
-    def test_no_chain_sets_it(self):
-        for genesis, rules in RULE_TABLE:
+    def test_only_the_16_december_testnet_sets_it(self):
+        for genesis, rules in RULE_TABLE[:-1]:
             self.assertEqual(rules.ticket_unique_from, 0, genesis)
             self.assertFalse(rules.unique_tickets_active(10 ** 6))
+        self.assertTrue(RULE_TABLE[-1][1].unique_tickets_active(1))
 
 
 del exp.Expiry  # run once, by its own file

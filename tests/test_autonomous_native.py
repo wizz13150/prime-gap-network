@@ -190,7 +190,9 @@ class NativeBlockAudit(base.BlockAuditTests):
 class Wiring(unittest.TestCase):
     def test_nothing_changes_on_a_chain_without_these_audits(self):
         import gold_chain_rules as rules
-        for chain, _ in rules.RULE_TABLE:
+        for chain, rule in rules.RULE_TABLE:
+            if rule == rules.AUTONOMOUS_AUDIT_RULES:
+                continue  # the 16 December testnet, the only one with these audits
             self.assertEqual(autonomous_reports(chain, "unused"), {})
             self.assertIsNone(autonomous_auditor(chain, "unused"))
 

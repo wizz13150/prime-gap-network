@@ -35,7 +35,7 @@ class ReportIndexTest(unittest.TestCase):
     def read(self, height):
         self.reads.append(height)
         at, deposit = self.hash(height), self.reports.get(height)
-        return at, () if deposit is None else (Placed(deposit, height, at, 1, ("ab" * 32,)),)
+        return at, self.hash(height - 1), () if deposit is None else (Placed(deposit, height, at, 1, ("ab" * 32,)),)
 
     def index(self):
         return ReportIndex(m.CHAIN, self.path)
@@ -131,7 +131,7 @@ class ReportIndexTest(unittest.TestCase):
         index, late = self.index(), FIRST + DEPTH + 10
         while not self.advance(index, late):
             pass
-        index.settle(next(iter(index.pending())), late)
+        index.settle(next(iter(index.pending())))
         index.keep()
         self.assertNotIn(FIRST, index.blocks)
         index = self.index()
@@ -141,10 +141,50 @@ class ReportIndexTest(unittest.TestCase):
         self.assertEqual(self.reads, [late, FIRST])
         self.assertEqual(self.heights(index), [FIRST])
         # Settled again, it is forgotten for good once no reorganisation can undo it.
-        index.settle(next(iter(index.pending())), late)
+        index.settle(next(iter(index.pending())))
         for tip in range(late, late + DEPTH + 2):
             self.assertTrue(self.advance(index, tip))
         self.assertFalse(index.dropped or index.again or index.settled)
+
+    def test_the_branch_changes_during_the_reading(self):
+        """Astra, 16 Dec 2026: block 300 read on the old branch, then block 301 on the new one."""
+        index, tip = self.index(), FIRST + 20
+        self.assertTrue(self.advance(index, tip))
+        self.place(0, tip + 1)  # the report of the true block tip + 1
+        read, report = self.read, self.reports.pop(tip + 1)
+
+        def switching(height):
+            found = read(height)
+            if height == tip + 1:  # the node changes branch just after this block was read
+                self.branch[height], self.reports[height] = 1, report
+            return found
+
+        self.assertFalse(index.advance(FIRST, tip + 2, self.hash, switching))
+        self.assertTrue(self.advance(index, tip + 2))
+        self.assertEqual(self.heights(index), [tip + 1])
+        self.assertEqual([index.blocks[h][0] for h in (tip, tip + 1, tip + 2)],
+                         [self.hash(h) for h in (tip, tip + 1, tip + 2)])
+
+    def test_the_branch_changes_while_the_old_blocks_are_read(self):
+        index, tip, read = self.index(), FIRST + CHUNK + 10, self.read
+        self.assertFalse(self.advance(index, tip))
+        for h in range(FIRST, tip + 1):
+            self.branch[h] = 1
+        self.assertFalse(index._read(index.low - 1, read))
+        while not self.advance(index, tip):
+            pass
+        self.assertEqual({h: at for h, (at, _) in index.blocks.items()},
+                         {h: self.hash(h) for h in range(FIRST, tip + 1)})
+
+    def test_a_late_node_keeps_no_settlement_of_a_block_it_has_not_read(self):
+        """Astra, 16 Dec 2026: 65 blocks behind, the index is at 299 when the tip 300 says settled."""
+        index, tip = self.index(), FIRST + 5
+        self.assertTrue(self.advance(index, tip))
+        self.assertTrue(index.stands_on(self.hash(tip)))
+        self.assertFalse(self.advance(index, tip + CHUNK + 1))
+        self.assertFalse(index.stands_on(self.hash(tip + CHUNK + 1)))
+        self.assertTrue(self.advance(index, tip + CHUNK + 1))
+        self.assertTrue(index.stands_on(self.hash(tip + CHUNK + 1)))
 
     def test_an_unreadable_or_foreign_file_costs_only_a_new_reading(self):
         self.place(0, FIRST + 1)

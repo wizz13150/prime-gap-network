@@ -12,7 +12,7 @@ from test_framework import key
 from autonomous_audits import AuditJob, RECEIPT_TAG, reservation
 from autonomous_opening_proto import compute_centile
 from compact_audit_worker import answer_placed_report
-from gold_chain_rules import RULE_TABLE, WEEKLY_AUDIT_RULES, open_audit_seed
+from gold_chain_rules import AUTONOMOUS_AUDIT_RULES, RULE_TABLE, WEEKLY_AUDIT_RULES, open_audit_seed
 from horizon_gold_proof import compact, push
 from light_ticket_cycle import prepare_inclusion_report, signed_ticket_hour
 from open_gold_audits import BATCH_TAG, OpenReceipts, qualify_autonomous, reports_in_block
@@ -286,7 +286,8 @@ class AutonomousAuditTests(unittest.TestCase):
                 job.verify(key, raw, verify)
 
     def test_historical_opening_selected_at_claim_and_weekly_schedule_preserved(self):
-        self.assertFalse(any(rule.autonomous_audits_active(HEIGHT) for _, rule in RULE_TABLE))
+        self.assertFalse(any(rule.autonomous_audits_active(HEIGHT) for _, rule in RULE_TABLE
+                             if rule != AUTONOMOUS_AUDIT_RULES))
         self.assertEqual(replace(RULES, autonomous_audits_from=0), WEEKLY_AUDIT_RULES)
         self.assertEqual(RULES.audit_pay_seconds, 7 * 86400)
         prior = dict(height=HEIGHT - 1)
