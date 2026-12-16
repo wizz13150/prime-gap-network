@@ -11,6 +11,8 @@ import sys
 # A method result is evidence at its own boundary only. Retire each limit
 # with the associated end-to-end witness, never on a successful mock alone.
 LIMITS={
+    'AD0': 'Erreur 503, calcul puis attente reproduits. Origine de la pause GPU1 inconnue.',
+    'C09': 'Arrêt et reprise provoqués. Le créneau historique ne contient pas la trace des commandes.',
     'AGC': 'Admission 8.9 testée sur hôte. Calcul sur la carte et image du paquet à établir.',
     'F08': 'Sélection et refus vérifiés sur hôte. Images livrées et matériel à vérifier.',
     'C18': 'Sélection et inventaire simulés. Le clic et la relance Ubuntu restent à reproduire.',

@@ -8,7 +8,7 @@ from incident_verdict import report
 
 
 class Coverage(unittest.TestCase):
-    def run_report(self, code, status=None):
+    def run_report(self, code, status=None, referenced=False):
         with tempfile.TemporaryDirectory() as work:
             here=Path(work)
             for name in ('INCIDENTS.md','base-62031cb.txt','lancer.sh'):
@@ -18,7 +18,8 @@ class Coverage(unittest.TestCase):
             files={name:dict(file=name, verdict=status, origin='courant', seconds=1,
                              events={name[:-3]+'.Class.method': (status,'')})} if status else {}
             ids={code:name} if status else {}
-            result=report(here,files,{code:row},{code:[]},ids,set(),{},'test','',set(),here,here)
+            refs={code:[(name,'Class.method')] if referenced else []}
+            result=report(here,files,{code:row},refs,{} if referenced else ids,set(),{},'test','',set(),here,here)
             with (here/'incidents.tsv').open(encoding='utf-8-sig', newline='') as stream:
                 total=list(csv.reader(stream,delimiter='\t'))[1][4]
             md=(here/'VERDICTS.md').read_text(encoding='utf8')
@@ -41,3 +42,7 @@ class Coverage(unittest.TestCase):
 
     def test_additional_local_incidents_are_named_in_the_report(self):
         self.assertEqual(self.run_report('D39','OK'),(0,'OK'))
+
+    def test_synthetic_stops_do_not_explain_the_original_interruption(self):
+        for code in ('AD0','C09'):
+            self.assertEqual(self.run_report(code,'OK',referenced=True),(1,'PARTIEL'))

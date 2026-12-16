@@ -130,6 +130,13 @@ for token in """F20-23 R01 R02 F16-19 C02 D05 F11-15 F36 D01-04 E05 E14-19 F10
 if targets-rows.keys():
     sys.exit(str(targets-rows.keys()))
 refs={k:[(Path(f).name,n) for f,n in re.findall(r'([\w./-]+\.(?:py|cpp))::([\w.]+)',s)] for k,s in rows.items()}
+# These controls isolate the observable sequence. Neither trace establishes
+# which event originally stopped the machine. Keep that limit in the report.
+refs['AD0'].append(('test_gpu_after_prior_refusal.py',
+    'RetryAfterSuccess.test_old_503_covering_first_ticket_does_not_hide_the_reason_for_the_next_wait'))
+refs['C09'].extend(('test_work_cycle_c09_controls.py','InterruptedSearch.'+key) for key in (
+    'test_head_read_interrupted_only','test_pause_resume_after_head_change',
+    'test_engine_exit_and_requested_resume_after_head_change'))
 origins={'test_autonomous_audits':'93073c9','test_autonomous_witness_proto':'e860e52'}
 patches={'test_update_continuity':'06-','test_release_contacts':'06b-','test_update_core_identity':'06c-'}
 aliases={'Recovery.test_paid_at_this_head_keeps_files_but_frees_the_work_page':
