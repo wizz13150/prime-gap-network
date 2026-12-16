@@ -60,11 +60,24 @@ class ProductionHistory(unittest.TestCase):
 
     def test_expired_unplaced_hour_cannot_veto_admitted_peer_report(self):
         fresh = self.after_window_shift()
+        # The expired report was staged on BLOCK. Its parent header, now
+        # off the active branch, must not be mistaken for PARENT at H21.
+        original, orphan_reads = self.g._call, []
+
+        def branch(method, args):
+            if method == 'getblockheader' and args == [exp.BLOCK]:
+                self.assertEqual(self.g.tip, exp.FORK)
+                orphan_reads.append(method)
+                return dict(hash=exp.BLOCK, height=22, confirmations=-1)
+            return original(method, args)
+
+        self.g._call = branch
         relay = ReportKind(self.g, clock=lambda: self.now)
         data = encode_report(exp.CHAIN, self.payload(fresh))
         self.assertIs(relay.verify(data), True)
         self.g.planned_report = self.settlement.stage_report
         self.assertTrue(relay.deliver(data)["report_staged"])
+        self.assertTrue(orphan_reads)
         self.assertEqual(self.db.execute("SELECT proof FROM compact_gold_assignments").fetchone(),
                          (fresh.lease_wire(),))
 
