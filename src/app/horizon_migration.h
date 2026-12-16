@@ -325,6 +325,48 @@ inline HorizonMigrationOutcome runHorizonMigration(const HorizonMigrationRequest
   {"started_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},{"old_copies_kept",true}};
  QJsonArray notes;
 
+ // Before the first rename record that a retry must never replace a final
+ // directory. Keep state=copying so the previous committed redirect still works.
+ const auto interrupted=readSmallJson(r.journal,262144);
+ const QJsonObject paths{{"old_data",clean(r.oldDataRoot)},{"data",clean(r.newDataRoot)},
+  {"old_profile",clean(r.oldProfileDir)},{"profile",clean(r.newProfileDir)},
+  {"chain",clean(r.chainTarget)},{"wallet",clean(r.walletTarget)},{"testnet",r.testnet}};
+ const auto profileDigest=[](const QJsonObject& value){
+  return QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(value).toJson(QJsonDocument::Compact),
+                                                      QCryptographicHash::Sha256).toHex());
+ };
+ if(interrupted&&(interrupted->value("state")=="copying"||interrupted->value("state")=="failed")){
+  const auto phase=interrupted->value("switch_phase").toString();
+  // Legacy receipts cannot distinguish a pre-existing target from one that has
+  // already taken its final name. In doubt preserve both copies.
+  const bool legacy=phase.isEmpty()&&!previous&&
+    ((!r.oldDataRoot.isEmpty()&&!migrationFolderEmpty(r.newDataRoot))||
+     !migrationFolderEmpty(r.chainTarget)||!migrationFolderEmpty(r.walletTarget));
+  if(legacy||(!phase.isEmpty()&&phase!="staging")){
+   out.state=State::Deferred;out.message="Interrupted folder switch; both copies are kept for review.";
+   if(phase!="profile"||interrupted->value("state")!="copying"||interrupted->value("paths")!=paths||
+      interrupted->value("schema")!=HorizonMigrationSchema||interrupted->value("genesis_hash")!=r.genesis.toLower())return out;
+   const auto installed=readSmallJson(r.newProfileDir+"/wallet-core.json");
+   if(!installed||profileDigest(*installed)!=interrupted->value("expected_profile").toString()||
+      installed->value("genesis_hash").toString().compare(r.genesis,Qt::CaseInsensitive)!=0)return out;
+   const auto pending=interrupted->value("staging").toObject();
+   for(const auto& target:{r.newDataRoot,r.chainTarget,r.walletTarget}){
+    const auto temp=clean(target)+".migrating";
+    if(!pending.contains(temp))continue;
+    const QFileInfo dir(target);
+    if(!dir.isDir()||dir.isSymLink()||dir.isJunction()||QFileInfo::exists(temp))return out;
+   }
+   // The profile commit was the last missing operation. Repair only its
+   // receipt, never recopy from a snapshot over later wallet or chain progress.
+   auto done=*interrupted;
+   done.remove("switch_phase");done.remove("expected_profile");done.remove("paths");
+   done.insert("state","switched");
+   done.insert("switched_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+   if(!writeSmallJson(r.journal,done))return out;
+   out.state=State::Switched;out.profileDir=r.newProfileDir;out.journal=done;out.message.clear();return out;
+  }
+ }
+ journal.insert("switch_phase","staging");
  // ---- What has to move?
  const bool moveData=!r.oldDataRoot.isEmpty()&&!same(r.oldDataRoot,r.newDataRoot)&&QFileInfo(r.oldDataRoot).isDir()&&
                      !migratedFromDataRoot(r.journal,r.genesis,r.oldDataRoot);
@@ -377,7 +419,6 @@ inline HorizonMigrationOutcome runHorizonMigration(const HorizonMigrationRequest
  if(moveData)stages.insert(clean(dataStaging),clean(r.oldDataRoot));
  if(moveChain)stages.insert(clean(chainStaging),oldChain);
  if(moveChain&&!oldWallets.isEmpty())stages.insert(clean(walletStaging),oldWallets);
- const auto interrupted=readSmallJson(r.journal,262144);
  const bool sameAttempt=interrupted&&interrupted->value("schema")==HorizonMigrationSchema&&
    interrupted->value("genesis_hash")==r.genesis.toLower()&&interrupted->value("state")=="copying"&&
    interrupted->value("staging")==stages;
@@ -422,6 +463,9 @@ inline HorizonMigrationOutcome runHorizonMigration(const HorizonMigrationRequest
  // ---- Copy and verify everything into staging folders first.
  TreeCopy data,chain,wallets;
  const auto fail=[&](const QString& message,const QStringList& staging){
+  if(journal.value("switch_phase")!="staging"){
+   out.state=State::Failed;out.message=message;return out;
+  }
   for(const auto& s:staging){
    const auto stage=clean(s);
    if(!stages.contains(stage)||!QFileInfo::exists(stage))continue;
@@ -457,6 +501,8 @@ inline HorizonMigrationOutcome runHorizonMigration(const HorizonMigrationRequest
  }
  if(moveData)journal.insert("data_settings_rewritten",rewriteMovedDataReferences(dataStaging,r.oldDataRoot,r.newDataRoot));
  // ---- Switch: staging folders take their final names.
+ journal.insert("switch_phase","renaming");
+ if(!writeSmallJson(r.journal,journal)){out.state=State::Failed;out.message="Cannot record folder switch";return out;}
  if(moveData){
   QDir().mkpath(QFileInfo(r.newDataRoot).absolutePath());
   const bool occupied=!migrationFolderEmpty(r.newDataRoot);
@@ -490,13 +536,19 @@ inline HorizonMigrationOutcome runHorizonMigration(const HorizonMigrationRequest
    if(same(next.value("approved_data_directory").toString(),oldDirectory))next.insert("approved_data_directory",QDir::cleanPath(r.chainTarget));
    next.insert("wallet_directory",QDir::cleanPath(r.walletTarget));
   }
+  journal.insert("profile",QJsonObject{{"from",clean(profileSource)},{"to",clean(r.newProfileDir)}});
+  journal.insert("notes",notes);journal.insert("switch_phase","profile");
+  journal.insert("paths",paths);journal.insert("expected_profile",profileDigest(next));
+  if(QJsonDocument(journal).toJson(QJsonDocument::Indented).size()>262144||!writeSmallJson(r.journal,journal)){
+   out.state=State::Failed;out.message="Cannot record the pending profile";return out;
+  }
   if(!writeSmallJson(r.newProfileDir+"/wallet-core.json",next))return fail("The new node settings could not be written",{});
   // A receipt of the old node process belongs to the old folders.
   if(same(profileSource,r.newProfileDir)&&QFileInfo::exists(r.newProfileDir+"/wallet-owned.json"))
    QDir().rename(r.newProfileDir+"/wallet-owned.json",r.newProfileDir+"/wallet-owned.before-migration-"+stamp+".json");
-  journal.insert("profile",QJsonObject{{"from",clean(profileSource)},{"to",clean(r.newProfileDir)}});
   out.profileDir=r.newProfileDir;
  }
+ journal.remove("switch_phase");journal.remove("expected_profile");journal.remove("paths");
  journal.insert("notes",notes);journal.insert("state","switched");
  journal.insert("switched_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
  if(!writeSmallJson(r.journal,journal)){out.state=State::Failed;out.message="The migration record could not be written";return out;}
