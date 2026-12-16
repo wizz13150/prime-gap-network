@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 import json,sys,unittest
-P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tools'),str(P/'src/update')]
+P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tools'),str(P/'src/update'),str(P/'tests')]
 from tuf.api.exceptions import DownloadError
 from tuf.ngclient.fetcher import FetcherInterface
 import horizon_update_cli as cli

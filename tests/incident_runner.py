@@ -33,6 +33,8 @@ tmp = here / 'tmp15'
 tmp.mkdir(exist_ok=True)
 # Each test process gets its own imports, argv and temporary state. No global installation.
 env = os.environ.copy()
+if (here / 'deps14').is_dir():
+    env['PGN_ACT_DEPS'] = str(here / 'deps14')
 env.update(TMP=str(tmp), TEMP=str(tmp), TMPDIR=str(tmp),
            PGN_GOLD_SOURCE=str(root/'src/engine/gold'), PGN_OVERLAP_SOURCE=str(root))
 env['PYTHONPATH'] = os.pathsep.join(map(str, (tests, root/'src/engine/gold', root/'src/protocol',
