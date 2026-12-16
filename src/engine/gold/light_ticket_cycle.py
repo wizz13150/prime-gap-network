@@ -885,6 +885,8 @@ class LightTicketCycle:
                     # Same round, another ticket: the reports still being published are left alone.
                     self._taken_in_a_row += 1
                     tell(TICKET_TAKEN)
+                    if not local_rounds:
+                        self.client.leave_ticket(piece)
                     assignment_head, assignment = observe(round_index)
                     continue
                 self._taken_in_a_row = 0

@@ -136,6 +136,26 @@ class Dispatch(unittest.TestCase):
         self.arrive(NOW - 1)
         self.assertEqual(self.light(signed)["range"], str(RANGE + 1))
 
+    def test_light_restart_finishes_the_work_it_already_started(self):
+        """Review of 16 Dec 2026: "taken" says the range is occupied at this door, not who came first."""
+        signed = self.piece(door.MINER, NOW)
+        (Path(self.temp) / "tickets" / signed.ticket_hex()).mkdir(parents=True)
+        self.arrive(NOW + 1)  # a door that had forgotten the first reservation
+        self.now += 55
+        work = self.light(signed)
+        self.assertEqual(work["assigned_ticket"], signed.lease_wire())
+        self.assertEqual(work["ticket_hour_left"], HOUR - 55)
+
+    def test_light_never_goes_back_to_a_ticket_it_gave_up(self):
+        signed = self.piece(door.MINER, NOW)
+        (Path(self.temp) / "tickets" / signed.ticket_hex()).mkdir(parents=True)
+        self.arrive(NOW - 1)
+        client = light_work_client.LightWorkClient("https://127.0.0.1:1", CHAIN, door.PIN)
+        client._door_state(self.temp, door.MINER).keep(signed, CHAIN)
+        client.leave_ticket(signed)
+        self.assertIsNone(client._door_state(self.temp, door.MINER).current(CHAIN, NOW))
+        self.assertIn(str(RANGE), client._door_state(self.temp, door.MINER).done)
+
     def test_return_to_door_holding_finished_ticket_does_not_block_next_one(self):
         first = self.piece(door.MINER, NOW-1)
         self.assertIs(self.store.receive(first, NOW), True)

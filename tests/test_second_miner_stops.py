@@ -229,6 +229,7 @@ class MinerMovesOn(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name)
         self.taken, self.asked, self.started, self.published, self.notes = set(), [], [], [], []
+        self.left = []
         self.issued = int(time())
         self.number, self.failure, self.slow, self.keep = 20, None, 0, False
         self.enterContext(mock.patch.object(cycle_module, "TAKEN_CHECK_SECONDS", 0.02))
@@ -258,7 +259,8 @@ class MinerMovesOn(unittest.TestCase):
             return piece.range in self.taken
 
         client = SimpleNamespace(door_dialogue=door, genesis=expiry.CHAIN, status=lambda: status,
-                                 observe_planned_work=observe, ticket_taken=ticket_taken)
+                                 observe_planned_work=observe, ticket_taken=ticket_taken,
+                                 leave_ticket=lambda piece: self.left.append(piece.range))
         miner = LightTicketCycle(client, actor="offline", actor_script=OTHER, sign=lambda _: "", state=self.home,
                                  verify=lambda *_: True, on_publication_wait=self.notes.append)
 
@@ -289,6 +291,7 @@ class MinerMovesOn(unittest.TestCase):
                 self.assertEqual((self.started, self.published), ([20, 21], [21]))
                 self.assertLess(monotonic() - before, 1.2, "the first ticket was computed to its end")
                 self.assertEqual(self.notes.count(TICKET_TAKEN), 1)
+                self.assertEqual(self.left, [20] if door else [])
 
     def test_the_first_miner_finishes_its_ticket(self):
         self.mine(rounds=2, search=0.1)

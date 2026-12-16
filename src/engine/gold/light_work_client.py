@@ -1787,12 +1787,12 @@ class LightWorkClient:
             self._door_clock(result, now)
         if not fresh:
             # A node that has no room or learned about the signature late can still serve it.
-            # Never start a second calculation after learning of a competing holder. A sealed
-            # report already exists on retries and still has to reach publication before E.
-            # compute_planned verifies its full contract and root before reuse.
+            # Never start a second calculation after learning of a competing holder. Work that already
+            # exists goes on: a sealed report still has to reach publication before E, and a calculation
+            # resumed after a restart is finished ("taken" does not say who came first). A ticket the miner
+            # itself gave up (leave_ticket) never comes here again.
             if refusal in ("taken", "held") and rules_for(self.genesis).report_audits_from:
-                if tickets.path is not None and (
-                        tickets.path.parent / "tickets" / piece.ticket_hex() / "network-report.json").is_file():
+                if tickets.path is not None and (tickets.path.parent / "tickets" / piece.ticket_hex()).is_dir():
                     return piece
                 if refusal == "taken":
                     return None
@@ -1853,6 +1853,13 @@ class LightWorkClient:
         holder = SelfReservation.from_wire(result["holder"])
         return (holder.genesis == piece.genesis and holder.range == piece.range and holder.request == piece.request
                 and holder.owner != piece.owner and holder.rank() < piece.rank())
+
+    def leave_ticket(self, piece):
+        """A Light Miner that stopped on a ticket another miner reserved first never takes it up again."""
+        with self._door_lock:
+            tickets = self._door_tickets
+            if tickets is not None and tickets.owner == piece.owner:
+                tickets.spend(piece.range)
 
     def _wire_round(self, round_index):
         """The round sent to the node. On an issuer-free chain a node keeps one live reservation per owner and
