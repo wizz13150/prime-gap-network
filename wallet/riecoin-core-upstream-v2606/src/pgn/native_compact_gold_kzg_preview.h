@@ -1,7 +1,7 @@
 #pragma once
 #include <blst.h>
 #include "gold_kzg_setup.h"
-#include "native_compact_gold_early_wire.h"
+#include "native_autonomous_receipt.h"
 #include <sstream>
 
 namespace pgn::core::compact_gold_audit::kzg_preview {
@@ -196,20 +196,16 @@ constexpr std::string_view CompactEarlyTag{"PGN-EARLY-COUNT-1"};
 // first form, so every receipt has one canonical encoding.
 constexpr std::string_view CompactEarlyReportTag{"PGN-EARLY-COUNT-2"};
 
-struct CompactEarlyReceipt {
-    EarlyAuditReceipt terms;
-    CScript sampled_counts;
-};
-
 inline bool IsCompactEarlyReceipt(std::span<const uint8_t> encoded)
 {
-    return encoded.size()>=CompactEarlyTag.size() &&
+    return IsAutonomousReceipt(encoded) || (encoded.size()>=CompactEarlyTag.size() &&
         (std::ranges::equal(encoded.first(CompactEarlyTag.size()),CompactEarlyTag) ||
-         std::ranges::equal(encoded.first(CompactEarlyReportTag.size()),CompactEarlyReportTag));
+         std::ranges::equal(encoded.first(CompactEarlyReportTag.size()),CompactEarlyReportTag)));
 }
 
 inline std::optional<Bytes> EncodeCompactEarlyReceipt(const CompactEarlyReceipt& receipt,WireBudget limits)
 {
+    if (receipt.autonomous) return EncodeAutonomousReceipt(receipt, limits);
     const auto& terms=receipt.terms;
     const auto& report=terms.report;
     const auto& counts=receipt.sampled_counts;
@@ -247,6 +243,7 @@ inline std::optional<Bytes> EncodeCompactEarlyReceipt(const CompactEarlyReceipt&
 
 inline std::optional<CompactEarlyReceipt> DecodeCompactEarlyReceipt(std::span<const uint8_t> wire,WireBudget limits)
 {
+    if (IsAutonomousReceipt(wire)) return DecodeAutonomousReceipt(wire, limits);
     if (!IsCompactEarlyReceipt(wire) || wire.size()>limits.payload_bytes) return {};
     const bool batch_member=std::ranges::equal(wire.first(CompactEarlyReportTag.size()),CompactEarlyReportTag);
     try {

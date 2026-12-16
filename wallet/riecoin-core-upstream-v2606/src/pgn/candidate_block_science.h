@@ -38,6 +38,7 @@ class VerifiedNativeBlockScience {
     std::optional<int32_t> m_gold_lease_carrier_height;
     std::optional<uint256> m_gold_lease_identity;
     bool m_gold_lease_handover;
+    std::vector<std::pair<uint256,uint256>> m_ticket_deposits;
     std::vector<VerifiedGoldRosetteClaim> m_rosette_claims;
     std::vector<GoldRosetteClaim> m_rosette_payout;
     std::optional<std::pair<Integer,Integer>> m_verified_gap;
@@ -45,12 +46,13 @@ class VerifiedNativeBlockScience {
     VerifiedNativeBlockScience(uint256 block,uint256 parent,uint256 source,size_t transactions,ChainRangePolicy ranges,
         ChainSciencePolicy policy,VerifiedNativeProfiledScience science,std::optional<int32_t> next_ticket_plan,
         bool gold_lease_handover,std::optional<int32_t> gold_lease_carrier_height,
-        std::optional<uint256> gold_lease_identity,
+        std::optional<uint256> gold_lease_identity, std::vector<std::pair<uint256,uint256>> ticket_deposits,
         std::vector<VerifiedGoldRosetteClaim> rosette_claims, std::vector<GoldRosetteClaim> rosette_payout,
         std::optional<std::pair<Integer,Integer>> verified_gap)
         :m_block(block),m_parent(parent),m_source(source),m_transactions(transactions),
          m_next_ticket_plan(next_ticket_plan),m_gold_lease_carrier_height(gold_lease_carrier_height),
          m_gold_lease_identity(gold_lease_identity),m_gold_lease_handover(gold_lease_handover),
+         m_ticket_deposits(std::move(ticket_deposits)),
          m_rosette_claims(std::move(rosette_claims)),
          m_rosette_payout(std::move(rosette_payout)),m_verified_gap(std::move(verified_gap)),m_ranges(ranges),m_policy(policy),m_science(science){}
     friend NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView&,const CBlockIndex&,

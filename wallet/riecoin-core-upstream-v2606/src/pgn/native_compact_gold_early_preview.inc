@@ -36,6 +36,44 @@ RPCMethod pgnpreviewearlyaudit()
                 const WireBudget limits{budget.maximum_script_bytes,1,budget.signature};
                 const auto wire = ReadNativeGoldScript(request.params[7],limits.payload_bytes);
                 const auto compact = wire ? kzg_preview::DecodeCompactEarlyReceipt(*wire,limits) : std::nullopt;
+                if (wire && kzg_preview::IsAutonomousReceipt(*wire)) {
+                    if (!compact || !compact->autonomous)
+                        throw JSONRPCError(RPC_INVALID_PARAMETER,"Malformed autonomous audit receipt");
+                    if (request.params[8].isTrue())
+                        throw JSONRPCError(RPC_VERIFY_ERROR,"Independent early audit authority is unverified at the challenge anchor");
+                    const auto& terms = compact->terms;
+                    if (!BranchIndex(tip, manager.m_blockman.LookupBlockIndex(terms.challenge_anchor)))
+                        throw JSONRPCError(RPC_VERIFY_ERROR,"The early audit anchor is outside the accepted chain");
+                    const auto& view = manager.ActiveChainstate().CoinsTip();
+                    const auto history = ReadOwnHistory(manager);
+                    const auto ranges = ReadChainRangePolicy(view, tip, history.archive, budget.schedule.archive, budget.policy);
+                    if (!ranges.policy) throw JSONRPCError(RPC_MISC_ERROR,"Native range policy is unavailable");
+                    GoldPlanCache plans;
+                    const auto checked = kzg_preview::ReadPrivateGoldFixtureWitness(
+                        *wire, tip, manager, view, history.archive, *ranges.policy, plans);
+                    if (!checked) throw JSONRPCError(RPC_VERIFY_ERROR,"Invalid autonomous audit receipt on this branch");
+                    const auto& report = terms.report;
+                    const auto identity = ReportIdentity({ToHash(chain), ToHash(report.request)},
+                                                         report.proof.count_root, report.proof.scientific_root);
+                    UniValue result{UniValue::VOBJ}, slots{UniValue::VARR};
+                    for (const auto& slot : checked->proof.indices) {
+                        UniValue centiles{UniValue::VARR};
+                        for (auto index : slot) centiles.push_back(uint64_t(index));
+                        slots.push_back(std::move(centiles));
+                    }
+                    result.pushKV("head_hash",tip.GetBlockHash().GetHex());
+                    result.pushKV("challenge_anchor",terms.challenge_anchor.GetHex());
+                    result.pushKV("request_id",report.request.GetHex());
+                    result.pushKV("report_id",uint256{identity}.GetHex());
+                    result.pushKV("audit_seed",checked->proof.seed.GetHex());
+                    result.pushKV("centiles",std::move(slots));
+                    result.pushKV("registered_operators",false);
+                    result.pushKV("autonomous_opening_verified",true);
+                    result.pushKV("answers_verified",true);
+                    result.pushKV("receipt_hex",HexStr(*wire));
+                    result.pushKV("witness_reservation",GoldAuditWitnessReservation(Bytes{wire->begin(),wire->end()}).GetHex());
+                    return result;
+                }
                 const auto receipt = compact ? std::optional{compact->terms}
                     : wire ? DecodeEarlyAuditReceipt(*wire,limits) : std::nullopt;
                 if (!receipt) throw JSONRPCError(RPC_INVALID_PARAMETER,"Malformed early audit receipt");
@@ -67,6 +105,8 @@ RPCMethod pgnpreviewearlyaudit()
                 ? manager.m_blockman.LookupBlockIndex(*anchor_hash) : nullptr;
             if (!anchor || tip.GetAncestor(anchor->nHeight)!=anchor)
                 throw JSONRPCError(RPC_VERIFY_ERROR,"The early audit anchor is outside the accepted chain");
+            if (AutonomousAuditsActive(GoldChainRulesFor(chain), anchor->nHeight - 1))
+                throw JSONRPCError(RPC_VERIFY_ERROR,"This report requires a complete autonomous audit receipt");
 
             const size_t max_bytes=std::min<size_t>(budget.maximum_script_bytes,
                 budget.signature.signature_bytes+budget.signature.script_bytes+1024);

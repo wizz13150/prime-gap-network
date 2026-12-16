@@ -9,6 +9,7 @@
 #include <pgn/native_detached_audit_transcript.h>
 #include <pgn/native_planned_audit_witness.h>
 #include <pgn/native_compact_gold_claim.h>
+#include <pgn/native_autonomous_deposits.h>
 #include <pgn/native_gold_rosette_claims.h>
 #include <pgn/native_gold_lease_authorities.h>
 #include <pgn/native_gold_lease_epoch.h>
@@ -287,13 +288,45 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
             return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
     }
     std::optional<NativeCandidateReservation> reservation;
+    std::vector<std::pair<uint256,uint256>> ticket_deposits;
     const bool ordinary_claim = archive_free && HasGoldClaim(coinbase);
+    const auto rules = GoldChainRulesFor(chain);
+    const bool autonomous = archive_free && parent.nHeight < std::numeric_limits<int32_t>::max() &&
+        AutonomousAuditsActive(rules, parent.nHeight + 1);
     if (installs_successor && !ordinary_claim) return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
     if (ordinary_claim) {
         const auto claim=ReadGoldClaim(coinbase,{budget.maximum_payload_bytes,1,budget.signature});
         const auto batch=ReadReportBatchRoot(coinbase);
         if (!claim || !batch || claim->request!=proof->request || claim->proof.scientific_root!=proof->report_root)
             return {NativeBlockScienceVerdict::InvalidEncoding,{},{}};
+        if (autonomous) {
+            // All reports must be eligible on this branch at inclusion, including
+            // tickets without Gold. Share the verified lane plans across the batch.
+            GoldPlanCache plans;
+            const auto& pool = ranges.policy->Definition();
+            const auto assigned = [&](const GoldClaim& report) {
+                if (!rules.SelfReservation() || report.range >= pool.slots ||
+                    (pool.limit && pool.origin + pool.width * report.range >= *pool.limit)) return false;
+                const auto* plan = ReadGoldPlanForRequest(view, parent, parent, history, budget.schedule.archive,
+                    *ranges.policy, budget.signature, report.range, report.request, plans);
+                if (!plan || plan->Chain() != chain || parent.nHeight >= plan->LastReportHeight() ||
+                    !GoldSelfWindowAdmits(view, chain, parent, plan->FirstOrdinaryRange(), rules, report.range) ||
+                    !VerifyAssignedGoldClaim(report, *plan, nullptr, budget.signature)) return false;
+                if (report.request != claim->request) {
+                    const auto key = AutonomousTicketDepositKey(chain, report);
+                    const auto subject = TicketAuditSubject(report.request, report.owner);
+                    if (view.GetPgnFact(key) || view.GetPgnFact(EarlyReportAuditKey(chain, subject)) ||
+                        std::ranges::any_of(*receipts, [&](const auto& receipt) {
+                            return receipt.batch_member && receipt.leaf == subject;
+                        })) return false;
+                    ticket_deposits.emplace_back(key, AutonomousDepositBinding(report));
+                }
+                return true;
+            };
+            const WireBudget wire{budget.maximum_payload_bytes, budget.maximum_coinbase_outputs, budget.signature};
+            if (!VerifyAutonomousDeposits(coinbase, chain, *claim, *batch, wire, assigned))
+                return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
+        }
         if (installs_successor && (!claim->lease || !claim->lease->epoch ||
             claim->lease->epoch->identity != leases.Policy()->epoch.identity))
             return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
@@ -312,6 +345,10 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         reservation=DeriveNativeCompactGoldReservation(view,parent,*ranges.policy,history,budget.schedule.archive,
             budget.signature,*claim,*batch).reservation;
     } else {
+        // A follow-up reuses the already included report. It opens no new batch.
+        if (autonomous && (HasReportBatchRoot(coinbase) || std::ranges::any_of(coinbase.vout,
+                [](const auto& output) { return IsAutonomousDeposit(output.scriptPubKey); })))
+            return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
         if (!detached_audits)
             detached_audits=ReadNativeAuditLedger(view,parent,history,budget.policy,budget.schedule,budget.signature);
         if (!detached_audits) return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
@@ -393,7 +430,8 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
     source<<policy.policy->Id()<<checked.candidate->Science().Science().Key();
     return {NativeBlockScienceVerdict::VerifiedCandidate,VerifiedNativeBlockScience{block.GetHash(),parent.GetBlockHash(),source.GetHash(),
         block.vtx.size(),*ranges.policy,*policy.policy,*checked.candidate,next_ticket_plan,installs_first_handover,
-        gold_lease_carrier_height,gold_lease_identity,std::move(rosette_claims),std::move(rosette_payout),
+        gold_lease_carrier_height,gold_lease_identity,std::move(ticket_deposits),
+        std::move(rosette_claims),std::move(rosette_payout),
         std::move(verified_gap)},checked.verdict};
 }
 FactHistoryStep PrepareNativeBlockScienceForward(const CCoinsView& view,const CBlockIndex& parent,
@@ -409,6 +447,10 @@ FactHistoryStep PrepareNativeBlockScienceForward(const CCoinsView& view,const CB
         const auto key=compact_gold_audit::GoldSeedFactKey(chain,proposed.GetBlockHash());
         if (view.GetPgnFact(key)) throw std::logic_error("Duplicate Gold audit seed fact");
         forward.forward.changes.push_back({key,{},FactClaim{candidate.m_source,proposed.GetBlockHash()}});
+        for (const auto& [deposit, binding] : candidate.m_ticket_deposits) {
+            if (view.GetPgnFact(deposit)) throw std::logic_error("Duplicate ticket deposit");
+            forward.forward.changes.push_back({deposit, {}, FactClaim{binding, proposed.GetBlockHash()}});
+        }
         const auto plan_key=compact_gold_audit::GoldPlanFactKey(chain,proposed.GetBlockHash());
         if (!candidate.m_next_ticket_plan || view.GetPgnFact(plan_key))
             throw std::logic_error("Gold ticket plan state is invalid");

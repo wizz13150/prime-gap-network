@@ -30,12 +30,31 @@ inline std::optional<VerifiedPrivateGoldReceipt> ReadPrivateGoldFixtureWitness(s
     const auto& terms=receipt->terms;
     // The anchor as the parent's own branch holds it: a side parent stands on copies (branch_index.h).
     const auto* anchor=BranchIndex(parent,manager.m_blockman.LookupBlockIndex(terms.challenge_anchor));
-    if (!anchor || !EarlyAuditMatchesPlan(view,parent,*anchor,history,ranges,policy.schedule.archive,
-                                         policy.signature,terms,plans,
-                                         OpenEarlyGoldAuditAnswers(chain,parent))) return {};
+    if (!anchor) return {};
+    // The block before this beacon placed the report. An older report can
+    // still settle under its own rules after activation, even in a mixed batch.
+    const auto rules = GoldChainRulesFor(chain);
+    if (receipt->autonomous.has_value() != AutonomousAuditsActive(rules, anchor->nHeight - 1)) return {};
+    if (!EarlyAuditMatchesPlan(view,parent,*anchor,history,ranges,policy.schedule.archive,
+                               policy.signature,terms,plans,OpenEarlyGoldAuditAnswers(chain,parent))) return {};
     const auto& report=terms.report;
     const ReportScope report_scope{ToHash(chain),ToHash(report.request)};
     const auto identity=ReportIdentity(report_scope,report.proof.count_root,report.proof.scientific_root);
+    if (receipt->autonomous) {
+        if (!OpenGoldAudits(rules) || !VerifyAutonomousReportSignature(chain, report, policy.signature)) return {};
+        // The owned batch leaf authenticates the roots but omits the reservation.
+        // Match a ticket to its exact deposit. SameGoldReport already does this
+        // for the winning claim via ReadOpenReportAudit.
+        if (report.proof.report_index != 0 || !report.proof.report_path.empty()) {
+            const auto deposit = view.GetPgnFact(AutonomousTicketDepositKey(chain, report));
+            if (!anchor->pprev || !anchor->pprev->phashBlock || !deposit ||
+                deposit->block != anchor->pprev->GetBlockHash() ||
+                deposit->work != AutonomousDepositBinding(report)) return {};
+        }
+        const auto sample = AutonomousSample(chain, terms, identity);
+        if (!VerifyAutonomousSampleAnswers(chain, identity, *receipt, sample.indices, policy.signature)) return {};
+        return VerifiedPrivateGoldReceipt{*receipt, sample};
+    }
     const EarlyAuditScope quote{chain,terms.challenge_anchor,report.request,report.owner,terms.challenger};
     const auto quoted=VerifyEarlyAuditQuote(quote,terms.nonce,uint256{identity},
                                        terms.pledge,report.proof.owner_signature,policy.signature);
@@ -103,16 +122,16 @@ inline std::optional<std::vector<VerifiedPrivateGoldReceipt>> ReadPrivateGoldBat
 // This is only for history already accepted by consensus. The caller binds
 // the bytes to the accepted block's authenticated coinbase before decoding.
 inline std::optional<VerifiedPrivateGoldReceipt> DecodeAcceptedGoldHistoryEntry(
-    std::span<const uint8_t> payload, const ChainstateManager& manager)
+    std::span<const uint8_t> payload, const uint256& chain, WireBudget limits)
 {
-    const auto& budget=*manager.m_options.pgn_candidate_science_budget;
-    const auto receipt=DecodeCompactEarlyReceipt(payload,{budget.maximum_script_bytes,1,budget.signature});
+    const auto receipt=DecodeCompactEarlyReceipt(payload,limits);
     if (!receipt) return {};
     const auto& terms=receipt->terms;
     const auto& report=terms.report;
-    const auto& chain=manager.GetConsensus().hashGenesisBlock;
     const auto report_id=ReportIdentity({ToHash(chain),ToHash(report.request)},
                              report.proof.count_root,report.proof.scientific_root);
+    if (receipt->autonomous)
+        return VerifiedPrivateGoldReceipt{*receipt, AutonomousSample(chain, terms, report_id)};
     const EarlyAuditScope scope{chain,terms.challenge_anchor,report.request,report.owner,terms.challenger};
     const auto seal=EarlyAuditSeal(scope,terms.nonce);
     const auto seed=GoldAuditSampleSeed(GoldChainRulesFor(chain),EarlyAuditSeed(scope,seal,uint256{report_id},terms.nonce),
@@ -123,6 +142,14 @@ inline std::optional<VerifiedPrivateGoldReceipt> DecodeAcceptedGoldHistoryEntry(
     return VerifiedPrivateGoldReceipt{*receipt,VerifiedEarlyReceiptProof{seed,indices}};
 }
 
+inline std::optional<VerifiedPrivateGoldReceipt> DecodeAcceptedGoldHistoryEntry(
+    std::span<const uint8_t> payload, const ChainstateManager& manager)
+{
+    if (!manager.m_options.pgn_candidate_science_budget) return {};
+    const auto& budget = *manager.m_options.pgn_candidate_science_budget;
+    return DecodeAcceptedGoldHistoryEntry(payload, manager.GetConsensus().hashGenesisBlock,
+                                          {budget.maximum_script_bytes, 1, budget.signature});
+}
 
 // The fact index records the exact certified range after the normal
 // witness verifier accepts this block. It stores no transcript bytes.

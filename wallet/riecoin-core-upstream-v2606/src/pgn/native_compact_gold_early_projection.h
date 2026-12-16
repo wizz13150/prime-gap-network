@@ -5,6 +5,23 @@
 
 namespace pgn::core::compact_gold_audit {
 
+// Both receipt formats reach this point only after branch and range validation.
+inline void ProjectVerifiedJobs(NativeReportAudit& result, const EarlyAuditReceipt& receipt,
+    const VerifiedEarlyReceiptProof& proof, int32_t challenge_height, int32_t carrier_height)
+{
+    const auto& claim = receipt.report;
+    result.compact_gold_proof = true;
+    result.details_root = claim.proof.scientific_root;
+    for (size_t slot = 0; slot < SlotCount; ++slot) {
+        NativeAuditJob job{receipt.auditors[slot], 0, challenge_height + 1, carrier_height};
+        job.stage = NativeAuditJob::Passed;
+        job.passed_height = carrier_height;
+        job.verified_gold_partitions.emplace();
+        std::ranges::copy(proof.indices[slot], job.verified_gold_partitions->begin());
+        result.jobs[slot] = std::move(job);
+    }
+}
+
 inline std::optional<NativeReportAudit> ProjectVerifiedEarlyReceipt(
     const EarlyAuditReceipt& receipt, const VerifiedEarlyReceiptProof& proof,
     const ChainRangePolicy& policy, const CBlockIndex& carrier, const CBlockIndex& challenge)
@@ -29,16 +46,7 @@ inline std::optional<NativeReportAudit> ProjectVerifiedEarlyReceipt(
             receipt.challenge_anchor, claim.proof.owner_signature},
         carrier.GetBlockHash(), carrier.nHeight},
         claim.owner, {ToHash(ticket), start, end - start, PartitionCount}};
-    result.compact_gold_proof = true;
-    result.details_root = claim.proof.scientific_root;
-    for (size_t slot = 0; slot < SlotCount; ++slot) {
-        NativeAuditJob job{receipt.auditors[slot], 0, challenge.nHeight + 1, carrier.nHeight};
-        job.stage = NativeAuditJob::Passed;
-        job.passed_height = carrier.nHeight;
-        job.verified_gold_partitions.emplace();
-        std::ranges::copy(proof.indices[slot], job.verified_gold_partitions->begin());
-        result.jobs[slot] = std::move(job);
-    }
+    ProjectVerifiedJobs(result, receipt, proof, challenge.nHeight, carrier.nHeight);
     return result;
 }
 
