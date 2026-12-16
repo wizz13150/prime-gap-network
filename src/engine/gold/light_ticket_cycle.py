@@ -1309,11 +1309,19 @@ class LightTicketCycle:
         if placed and (placed["anchor"] != anchor or "settlement" in placed
                        or not self.verify(self.script, report.challenge(placed["parent"]), placed["signature"])):
             return _FOLLOWUP_QUIET
+        # Both signed inclusion and placement can arrive at the same head.
+        # Reuse the assignment check cadence and the original signed deadline.
+        def wait_for_evidence():
+            now = monotonic()
+            remaining = min(planned[TICKET_HOUR_ENDS] - now, lease.deadline - time())
+            self._member_rechecks[request] = now + min(ASSIGNMENT_CHECK_SECONDS, max(0, remaining) / 2)
+            return None
+
         # A reply can be lost after the peer accepted our exact report.
         # A signed inclusion also recovers older journals with no attempt marker.
         # A catalogue by itself still cannot initiate a report.
         if not (state.get("staged_parent") or state.get("gold_stage_attempt") is True or placed):
-            return _FOLLOWUP_QUIET
+            return wait_for_evidence()
         body = verify_report_reveal(sealed, root)
         computed = body["computed"]
         work = dict(genesis=chain, request_id=request, ticket=ticket, range=number,
@@ -1352,10 +1360,7 @@ class LightTicketCycle:
         if staged.get("report_included") is not True:
             # A placement may arrive without a change of head. Revisit at
             # the existing assignment check interval, not every second.
-            now = monotonic()
-            remaining = min(planned[TICKET_HOUR_ENDS] - now, lease.deadline - time())
-            self._member_rechecks[request] = now + min(ASSIGNMENT_CHECK_SECONDS, max(0, remaining) / 2)
-            return None
+            return wait_for_evidence()
         if staged.get("initial_gold_retry") is not True or stop():
             return _FOLLOWUP_QUIET
         # The slow part runs outside the publisher lock. Another ticket can
