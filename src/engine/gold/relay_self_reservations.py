@@ -100,7 +100,7 @@ class SelfReservationService:
         assignments = self.gateway.ticket_assignments
         return None if assignments is None else assignments.self_store(self.gateway.genesis)
 
-    def window(self, *, display_only=False):
+    def window(self, *, display_only=False, deferred=None):
         """(head, plan anchor, ranges) at the ready head, read once per head; None when not ready."""
         head = self.gateway._head()
         if not head["ready"]:
@@ -113,7 +113,9 @@ class SelfReservationService:
                 self._window, self._expiry_ranges = current, expiry_ranges
         # The chain view is cacheable by tip. Signed hours can expire at this very same tip.
         if not display_only and expiry_ranges:
-            self._reconcile(head, current[1], expiry_ranges)
+            unknown = self._reconcile(head, current[1], expiry_ranges)
+            if deferred is not None and unknown:
+                deferred.update(unknown)
         return current
 
     def _reconcile(self, head, anchor, ranges):
@@ -122,7 +124,7 @@ class SelfReservationService:
             store = self.store
             if store is not None and store.rules.report_audits_from:
                 try:
-                    settlement.release_expired_self_reports(store, head, anchor, ranges)
+                    return settlement.release_expired_self_reports(store, head, anchor, ranges)
                 except sqlite3.Error as error:
                     raise CoreObservationError("Self reservation history unavailable") from error
 
@@ -279,12 +281,12 @@ class SelfReservationService:
         return listed | {number for number in asked | kept if known.get(number)}
 
     # ------------------------------------------------------------------ the door (served Light Miners)
-    def _door(self, head_hash):
+    def _door(self, head_hash, *, deferred=None):
         door = getattr(self.gateway, "light_door", None)
         store = self.store
         if door is None or store is None:
             raise InvalidScope("This node does not serve Light Miners")
-        observed = self.window()
+        observed = self.window(deferred=deferred)
         if observed is None:
             raise CoreObservationError("The local head is not ready")
         if observed[0] != head_hash:
@@ -307,7 +309,7 @@ class SelfReservationService:
             raise InvalidScope("Expected a range number as proven work")
         return int(payload["proven_range"])
 
-    def _draw_window(self, observed, *, observed_places=None):
+    def _draw_window(self, observed, *, observed_places=None, deferred=()):
         """Filter only a new draw. Keep the unfiltered plan for signed tickets and admission."""
         tip, anchor, ranges = observed
         genesis = self.gateway.genesis
@@ -318,7 +320,10 @@ class SelfReservationService:
         requests = {lane_request(genesis, anchor, n): n for n in ranges}
         excluded = batches.placed_for_draw(requests, self._check_tip(tip), observed_places=observed_places)
         self._check_tip(tip)
+        # A failed observation is neither an exclusion for the whole head nor
+        # permission to reissue an archived report. Only this draw must wait.
         blocked = {requests[key] for key in excluded}
+        blocked.update(requests[key] for key in deferred if key in requests)
         return [n for n in ranges if n not in blocked]
 
     def offer(self, payload):
@@ -330,7 +335,8 @@ class SelfReservationService:
             raise InvalidScope("Expected an owner, an exact head and the ranges it already computed")
         owner, proven_range = payload["owner"], self._proven_range(payload)
         self._served_owner(owner)
-        door, store, (head, anchor, ranges) = self._door(payload["head_hash"])
+        deferred = set()
+        door, store, (head, anchor, ranges) = self._door(payload["head_hash"], deferred=deferred)
         now = int(door.clock())
         offer = {"anchor": anchor, "time": now, "skew": SKEW}
         # The owner's live ticket is always judged: its hour cannot move, however many reservations are kept here.
@@ -345,7 +351,7 @@ class SelfReservationService:
         if (store.strangers(now, open_ranges=open_ranges) >= door.strangers
                 and (proven_range is None or not door.proven(self.gateway, owner, proven_range, head))):
             raise CoreObservationError("light_door_full")
-        number = store.draw(self._draw_window((head, anchor, ranges)), now, owner=owner,
+        number = store.draw(self._draw_window((head, anchor, ranges), deferred=deferred), now, owner=owner,
                             exclude={int(value) for value in payload["done"]},
                             offer_request=lambda n: lane_request(self.gateway.genesis, anchor, n))
         if number is None:
@@ -392,7 +398,8 @@ class SelfReservationService:
 
     def reserve(self, now=None):
         """This node's own live reservation (the same piece and hour until E)."""
-        observed = self.window()
+        deferred = set()
+        observed = self.window(deferred=deferred)
         if observed is None:
             raise CoreObservationError("The local head is not ready")
         _, anchor, ranges = observed
@@ -401,7 +408,7 @@ class SelfReservationService:
         signer = assignments.self_signer(genesis)
         own = None if store is None or signer is None else store.own_range(signer.script, now)
         observed_places = {}
-        numbers = self._draw_window(observed, observed_places=observed_places)
+        numbers = self._draw_window(observed, observed_places=observed_places, deferred=deferred)
         piece = assignments.accept_self(
             genesis, numbers, lambda number: lane_request(genesis, anchor, number), now,
             open_ranges=self.open_ranges(observed, *(() if own is None else (own,))),

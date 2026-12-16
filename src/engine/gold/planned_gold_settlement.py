@@ -20,7 +20,7 @@ from gold_audit_proof import (ASSIGNED_CLAIM_TAG, CLAIM_TAG, GOLD_MAX_BASE_BYTES
 from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, pushed_payload,
                               validate_gold_candidate)
 from horizon_gold_proof import canonical_hex, push
-from light_gateway import CoreObservationError, HeadChanged, InvalidScope, _hash, _validate_signature, _wire
+from light_gateway import BlockUnknown, CoreObservationError, HeadChanged, InvalidScope, _hash, _validate_signature, _wire
 from ticket_intent import _id, _script, _tagged_hash
 
 
@@ -234,6 +234,11 @@ class PlannedGoldSettlement:
                         ON expired_self_reports(genesis,range_hex)""")
                     db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_report_range
                         ON compact_gold_reports(genesis,range_hex)""")
+                    db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_report_parent
+                        ON compact_gold_reports(genesis,parent)""")
+                    db.execute("""CREATE INDEX IF NOT EXISTS expired_self_report_parent
+                        ON expired_self_reports(genesis,json_extract(evidence,'$.compact_gold_reports[0][8]'))
+                        WHERE json_valid(evidence)""")
                 # The owner's early audit acknowledgement of a staged report, as stage_report verified it,
                 # so the neighbour relay can announce the exact report again after a restart. A table of
                 # its own: compact_gold_reports keeps its columns (positional readers, archived evidence).
@@ -331,7 +336,83 @@ class PlannedGoldSettlement:
             return self.batches.block_report_root(block)
         return None
 
-    def _late_places(self, db, head, window):
+    def _recover_missing_places(self, db, head, anchor, window, due):
+        """Old peers can have every public leaf and no batch journal. Parent is only
+        a grouping hint. Never infer membership from a matching parent or a partial set."""
+        g, tip = self.gateway, head["head_hash"]
+        parents, deferred = {}, set()
+        for request, parent in db.execute("""SELECT request_id,parent FROM compact_gold_reports
+                WHERE genesis=? AND request_id IN (SELECT value FROM json_each(?))
+            UNION ALL SELECT request_id,json_extract(evidence,'$.compact_gold_reports[0][8]')
+                FROM expired_self_reports WHERE genesis=? AND range_hex IN (SELECT value FROM json_each(?))
+                AND included_in IS NOT ? AND json_valid(evidence)""",
+                (g.genesis, json.dumps(list(due)), g.genesis, window, tip)):
+            if _hash(parent) and parent != tip:
+                parents.setdefault(parent, set()).add(request)
+        for parent, needed in parents.items():
+            try:
+                try:
+                    header = g._call("getblockheader", [parent])
+                except BlockUnknown:
+                    # The parent itself was absent after a rebuild. A missing child
+                    # of a known canonical parent is a different observation.
+                    continue
+                if (type(header) is not dict or header.get("hash", parent) != parent
+                        or type(header["height"]) is not int or header["height"] < 0
+                        or type(header["confirmations"]) is not int):
+                    raise CoreObservationError("Incomplete report parent")
+                height = header["height"] + 1
+                rules = rules_for(g.genesis)
+                if (header["confirmations"] <= 0 or height > head["head_height"] or not rules.reports_audited(height)
+                        or rules.autonomous_audits_active(height)):
+                    continue
+                block = g._call("getblockhash", [height])
+                if not _hash(block):
+                    raise CoreObservationError("Incomplete report child")
+                root = self.batches.block_report_root(block)
+                if not root:
+                    continue
+            except HeadChanged:
+                raise
+            except (CoreObservationError, KeyError, TypeError, ValueError, IndexError, AttributeError):
+                deferred.update(needed)
+                continue
+            # A position for the losing candidate at the very same height is
+            # not evidence for the batch that the winning child committed.
+            needed.difference_update(row[0] for row in db.execute("""
+                SELECT request_id FROM compact_gold_report_places
+                WHERE genesis=? AND parent=? AND root=? AND request_id IN (SELECT value FROM json_each(?))""",
+                (g.genesis, parent, root, json.dumps(list(needed)))))
+            if not needed:
+                continue
+            try:
+                # public fields of the stored report only, excluding signature and assignment
+                fields = ",".join(f"json_extract(evidence,'$.compact_gold_reports[0][{i}]')" for i in range(3,8))
+                rows = db.execute(f"""SELECT request_id,range_hex,round,actor_script,count_root,scientific_root,NULL
+                      FROM compact_gold_reports WHERE genesis=? AND parent=? AND plan_anchor=?
+                    UNION ALL SELECT request_id,{fields},NULL FROM expired_self_reports
+                      WHERE genesis=? AND json_valid(evidence) AND json_extract(evidence,'$.compact_gold_reports[0][8]')=?
+                        AND json_extract(evidence,'$.compact_gold_reports[0][3]')=range_hex
+                        AND json_extract(evidence,'$.compact_gold_reports[0][2]')=?
+                        AND json_extract(evidence,'$.compact_gold_reports[0][1]')=request_id
+                        AND json_extract(evidence,'$.compact_gold_reports[0][0]')=genesis
+                    LIMIT ?""", (g.genesis,parent,anchor,g.genesis,parent,anchor,MAX_REPORT_BATCH+1)).fetchall()
+                if not 0 < len(rows) <= MAX_REPORT_BATCH or any(
+                        r[0] != lane_request(g.genesis, anchor, int(r[1], 16)) for r in rows):
+                    continue
+                batch = self.batches.report_batch(g.genesis, rows, owned=True)
+                if batch.root != root:
+                    continue
+            except (TypeError, ValueError, IndexError):
+                continue
+            current = g._head()
+            if not current["ready"] or current["head_hash"] != tip:
+                raise HeadChanged("The report batch moved during place recovery")
+            with db:
+                self.batches._keep_places(db, g.genesis, parent, batch, [r for r in rows if r[0] in needed])
+        return deferred
+
+    def _late_places(self, db, head, window, deferred):
         """A child or a neighbour's place can arrive after E. Recover only the proven place,
         never a lease. A new tip can also orphan that place again."""
         genesis, tip = self.gateway.genesis, head["head_hash"]
@@ -361,6 +442,7 @@ class PlannedGoldSettlement:
             except HeadChanged:
                 raise
             except (CoreObservationError, KeyError, TypeError, ValueError, IndexError):
+                deferred.add(request)
                 continue  # never clear a known inclusion on an unavailable observation
             if (found is None and pinned is None) or (found and pinned == tip and not evicted
                                                        and (parent, root, owner, pos, path) in known):
@@ -421,7 +503,6 @@ class PlannedGoldSettlement:
         g, tip, now = self.gateway, head["head_hash"], int(store.clock())
         with closing(sqlite3.connect(self.database)) as db:
             window = json.dumps([f"{n:016x}" for n in ranges])
-            self._late_places(db, head, window)
             rows = db.execute("""SELECT r.request_id,r.range_hex,r.actor_script,a.proof
                 FROM compact_gold_reports r JOIN compact_gold_assignments a USING(genesis,request_id)
                 WHERE r.genesis=? AND r.plan_anchor=? AND r.range_hex IN (SELECT value FROM json_each(?))""",
@@ -434,9 +515,11 @@ class PlannedGoldSettlement:
                         due[request] = piece
                 except (TypeError, ValueError):
                     continue  # No trustworthy hour: keep all evidence.
+            deferred = self._recover_missing_places(db, head, anchor, window, due)
+            self._late_places(db, head, window, deferred)
             # Gold uses the lane id. An ordinary batch report uses the owner-specific
             # EarlyReportAuditKey (also used by PlannedWorkGateway._own_placed_rows).
-            ids = list(due)
+            ids = [request for request in due if request not in deferred]
             for offset in range(0, len(ids), 50):  # two keys each, getpgnauditstate maximum 100
                 group = ids[offset:offset + 50]
                 owners = {request: request for request in group}
@@ -475,6 +558,7 @@ class PlannedGoldSettlement:
                             if not current_head["ready"] or current_head["head_hash"] != tip:
                                 raise HeadChanged("The self-reservation window moved during expiry")
                             self._retire_self_report(db, key, current[0], piece.deadline, now, tip, links)
+            return deferred
 
     def _deposit_admission(self, parent, height):
         if self.autonomous_curve is None or self.autonomous_verify is None or self.autonomous_admits is None:
