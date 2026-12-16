@@ -701,6 +701,7 @@ class PlannedWorkGateway(LightGateway):
             self._append_chain_claims(view, claims_page, len(claims))
             self._place_reports_on_gold_blocks(view)
             self._append_compact_pending_work(view, pending_page, len(pending))
+            self._show_autonomous_audits(view)
             self._prepend_assigned_work(view, assigned_page, len(assigned))
             self._time_own_reservations(view, own if payload["kind"] == "tickets" else ())
             if pending_rank is not None:
@@ -1056,6 +1057,9 @@ class PlannedWorkGateway(LightGateway):
         relayed = getattr(service, "relayed_members_for_display", None)
         if relayed is not None:
             members.update(relayed(head["head_hash"]))
+        rounds = getattr(service, "autonomous", None)
+        if rounds is not None:
+            members.update(rounds.members_for_display(head["head_hash"]))
         rows = []
         for (request, _), (member, deadline) in members.items():
             number, owner, root, block, height, draw = member
@@ -1149,6 +1153,22 @@ class PlannedWorkGateway(LightGateway):
                          dict(request_id=request, audited=False,
                               jobs=_claim_audit_jobs(draw, row["height"], deadline, answers, now))))
         return rows
+
+    def _show_autonomous_audits(self, view):
+        """The audits of the reports whose block carries their deposits: the answers given so far, and the audits
+        that failed (Alex, 16 Dec 2026: a failed audit must be seen). Every node reads the same signed answers."""
+        rounds = getattr(getattr(self, "open_audits", None), "autonomous", None)
+        if rounds is None:
+            return
+        audits = {row.get("request_id"): row for row in view["audits"]}
+        for lease in view["state"]["leases"]:
+            audit = audits.get(lease.get("request"))
+            if lease.get("state") != "submitted_pending_audits" or audit is None or audit.get("audited") is not False:
+                continue
+            jobs = rounds.audit_jobs(lease.get("ticket_request", lease.get("request")), lease.get("miner_script"),
+                                     lease.get("report_root"), audit.get("jobs") or [])
+            if jobs is not None:
+                audit["jobs"] = jobs
 
     def _append_chain_claims(self, view, rows, count):
         """This page's share of the claimed Golds (placed by work_view, which shifted Core's page by all of

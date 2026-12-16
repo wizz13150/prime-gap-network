@@ -2203,7 +2203,12 @@ def add_open_audit_kinds(relay, gateway, **options):
     if relay is not None:
         for kind in (OpeningKind(service), AnswerKind(service), ReceiptKind(service)):
             relay.add_kind(kind)
+        names = (OPENING, ANSWER, RECEIPT)
+        if service.autonomous is not None:
+            from autonomous_rounds import DepositAnswerKind
+            names += (relay.add_kind(DepositAnswerKind(service.autonomous)).name,)
+            service.autonomous.announce = relay.publish_soon
         if callable(getattr(relay, "reannounce", None)):
-            service.on_new_head = lambda: relay.reannounce((OPENING, ANSWER, RECEIPT))
+            service.on_new_head = lambda: relay.reannounce(names)
     service.start()
     return service

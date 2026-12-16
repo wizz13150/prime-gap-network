@@ -62,7 +62,9 @@ class BlockAuditTests(unittest.TestCase):
         if method == "getblockhash":
             return m.BLOCK if args[0] == m.HEIGHT else m.vectors.beacon(self.n)
         if method == "getblock":
-            self.assertEqual(args, [m.BLOCK, 2])
+            if args != [m.BLOCK, 2]:  # the later blocks of this branch carry no report
+                self.assertEqual(args, [self.head()["head_hash"], 2])
+                return dict(height=self.height, hash=args[0], previousblockhash=m.BLOCK, tx=[dict(vout=[])])
             return self.block
         if method == "getpgngoldauditdraw":
             self.assertEqual(args[1], self.head()["head_hash"])
@@ -215,8 +217,9 @@ class BlockAuditTests(unittest.TestCase):
         worker = self.miner(m.A)
         a, _, _ = self.jobs(worker, 3)
         worker.autonomous.compute = lambda *_: (0, bytes(32))
-        self.assertFalse(worker.compute(a))
+        self.assertTrue(worker.compute(a))  # delivered as a failed audit, never as an answer
         self.assertFalse(self.service.autonomous.answers)
+        self.assertEqual(len(self.service.autonomous.disputes), 1)
         self.assertFalse(self.service.collect())
 
     def test_peer_receives_only_complete_verified_receipt(self):
