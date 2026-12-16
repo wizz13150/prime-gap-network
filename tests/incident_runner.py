@@ -75,6 +75,8 @@ test_stop_storage_failure test_runtime_diagnostics test_linux_runtime_builder"""
 # The pillar regex below misses modules named for a mission, a format or a
 # journal. Require them explicitly, even when a file disappears from a build.
 production = set("""test_release_contacts test_update_continuity test_update_core_identity
+test_signed_opening_priority test_signed_opening_restart test_signed_opening_branches
+test_rosette_late test_rosette_budget test_dispatch_recovery test_reservation_dispatch
 test_m20_autonomous test_m20_deposit test_m20_legacy test_m20_production
 test_m21_catalogue test_m21_quotes test_m21_window test_m21_worker
 test_autonomous_opening_proto test_autonomous_template test_autonomous_witness_proto

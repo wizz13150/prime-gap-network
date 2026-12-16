@@ -54,6 +54,8 @@ def main():
         "test_compact_gold_expired_rebind", "test_expired_self_reports", "test_settled_draw",
         "test_light_miner_door_client", "test_audit_cold", "test_open_audit_rotation",
         "test_opening_resume_priority", "test_open_audit_recovery", "test_relay_open_audits",
+        "test_signed_opening_priority", "test_signed_opening_restart", "test_signed_opening_branches",
+        "test_rosette_late", "test_rosette_budget", "test_dispatch_recovery", "test_reservation_dispatch",
     ]
     loader = unittest.TestLoader()
     suite = loader.loadTestsFromNames(names)
@@ -68,8 +70,20 @@ def main():
         else:
             yield test.id()
 
-    if cycle not in set(ids(suite)):
-        raise RuntimeError("Scénario de production H440 introuvable")
+    required = {cycle}
+    if names != [cycle]:
+        required.update({
+            "test_signed_opening_priority.SignedOpeningPriority.test_completed_subject_at_real_capacity_replays_before_unanswered_ones",
+            "test_signed_opening_restart.SignedOpeningRestart.test_owner_service_crash_before_any_relay_does_not_require_miner_resigning",
+            "test_signed_opening_branches.SignedOpeningBranches.test_sixth_branch_admits_a_fresh_opening_and_returns_to_evicted_signed_pair",
+            "test_rosette_late.Reorg.test_reorg_only_the_rosette_block",
+            "test_rosette_budget.ReadyReceipt.test_full_batch_makes_room_for_the_ready_receipt",
+            "test_dispatch_recovery.DispatchRecovery.test_light_replay_cannot_submit_after_its_signed_hour",
+            "test_reservation_dispatch.Dispatch.test_return_to_door_holding_finished_ticket_does_not_block_next_one",
+        })
+    missing = required.difference(ids(suite))
+    if missing:
+        raise RuntimeError(f"Scénarios de production introuvables — {sorted(missing)}")
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     for name in ("compact_audit_worker", "compact_gold_batches", "light_ticket_cycle",
                  "light_work_client", "planned_gold_settlement", "relay_open_audits",
