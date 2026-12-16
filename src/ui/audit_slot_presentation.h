@@ -33,7 +33,7 @@ inline AuditSlotIndicator auditSlotIndicator(const QJsonObject& report,int slot,
  const QString state=stage=="audits_assigned"?"assigned":stage=="audits_passed"?"passed":stage=="audit_failed"?"failed":stage=="pending_audits"?"awaiting":QString{};
  if(state.isEmpty()){value.color=ticketStagePresentation("assigned").color;return value;}
  const auto p=auditStatusPresentation(state);
- return {state,state=="passed"?"Passed":p.text,p.tooltip+"\nFrom the ticket's status; this audit's own details are not loaded.",p.color};
+ return {state,state=="passed"?"Passed":p.text,p.tooltip+"\nFrom the ticket's status; this audit's details have not been loaded.",p.color};
 }
 inline QIcon auditSlotIcon(const AuditSlotIndicator& value){
  QPixmap image(32,32);image.setDevicePixelRatio(2);image.fill(Qt::transparent);QPainter painter(&image);
