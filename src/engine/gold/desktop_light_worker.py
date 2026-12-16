@@ -62,6 +62,8 @@ def wait_for_engine_result(result, engine, command, stopping, hour_ends=None, cl
             raise TicketHourOver("The ticket went back to the pool after its hour. Asking for a new ticket")
         if taken is not None and taken.is_set():
             stop_engine(engine)
+            if result.is_file():
+                return  # Finished while it was being stopped: a complete report is never thrown away.
             raise TicketTaken("Another miner reserved this ticket first")
         sleep(0.05)
 

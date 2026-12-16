@@ -458,6 +458,10 @@ class SelfReservationService:
             if store.rules.report_audits_from:
                 self._check_tip(head)
             return {**result, "kept": True, "ticket_hour_left": max(0, piece.deadline - now)}
+        holder = store.live(now).get(piece.range) if store.lost(piece, now) else None
+        if holder is not None:
+            # The earlier reservation itself: "taken" alone says the range is occupied, not who came first.
+            result["holder"] = holder.wire()
         return {**result, "kept": False, "refusal": verdict}
 
     def reserve(self, now=None):

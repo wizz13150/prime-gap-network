@@ -3,12 +3,17 @@ from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
+import sys
 import tempfile
 from threading import Event, Thread
 from time import monotonic, sleep, time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "src/engine/gold"), str(ROOT / "src/engine/runtime_host"), str(ROOT / "src/protocol"),
+                str(ROOT / "tests")]
 
 import desktop_light_worker as worker
 import light_ticket_cycle as cycle_module
@@ -140,6 +145,25 @@ class ThroughTheNode(door_case.DoorCase):
             self.assertIs(client.ticket_taken(mine), False)
             kind.deliver(self.wire(self.piece(door_case.OTHER, 150, door_case.NOW - 1, "06")))
             self.assertIs(client.ticket_taken(mine), True)
+            with mock.patch.object(service, "deposit", lambda payload: dict(kept=False, refusal="taken")):
+                self.assertIs(client.ticket_taken(mine), False, "an older door does not say who came first")
+
+    def test_the_first_one_goes_on_when_its_door_forgot_it(self):
+        """A door that lost its store takes a later reservation: the range is occupied there, not lost."""
+        gateway, service, kind = self.node("forgetful")
+        service.store.rules = rules_for(expiry.CHAIN)
+        client = object.__new__(LightWorkClient)
+        client.genesis, client._owned_work, client._gateways = door_case.CHAIN, None, ("door",)
+        client._ticket_door = "door"
+        client._exchange_at = lambda endpoint, method, route, schema, payload: (
+            gateway._ready_head(None, "status") if route == "/v1/status" else gateway.self_reservation(payload))
+        first = self.piece(door_case.MINER, 150, door_case.NOW, "10")
+        later = self.piece(door_case.OTHER, 150, door_case.NOW + 1, "11")
+        with (mock.patch.object(LightWorkClient, "door_dialogue", True),
+              mock.patch.object(service.store, "clock", lambda: door_case.NOW)):
+            self.assertIs(self.deposit(gateway, later)["reservation"]["kept"], True)
+            self.assertEqual(self.deposit(gateway, first)["reservation"]["refusal"], "taken")
+            self.assertIs(client.ticket_taken(first), False)
 
     def test_the_next_ticket_is_not_refused_by_a_neighbour_that_lags(self):
         """The loser's new reservation can reach a neighbour before the one that beat it."""
@@ -188,6 +212,14 @@ class EngineStops(unittest.TestCase):
             worker.wait_for_engine_result(result, engine, ["engine"], Event(), taken=taken)
             self.assertEqual(engine.stopped, [])
 
+    def test_a_report_finished_during_the_stop_is_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            result, taken, engine = Path(folder) / "report.json", Event(), self.Engine()
+            taken.set()
+            engine.terminate = lambda: result.write_text("{}")
+            worker.wait_for_engine_result(result, engine, ["engine"], Event(), taken=taken)
+            self.assertTrue(result.is_file())
+
 
 class MinerMovesOn(unittest.TestCase):
     """The miner's loop against a node that says, range by range, whether a ticket was taken."""
@@ -198,7 +230,7 @@ class MinerMovesOn(unittest.TestCase):
         self.home = Path(folder.name)
         self.taken, self.asked, self.started, self.published, self.notes = set(), [], [], [], []
         self.issued = int(time())
-        self.number, self.failure = 20, None
+        self.number, self.failure, self.slow, self.keep = 20, None, 0, False
         self.enterContext(mock.patch.object(cycle_module, "TAKEN_CHECK_SECONDS", 0.02))
 
     def assignment(self, number):
@@ -214,7 +246,7 @@ class MinerMovesOn(unittest.TestCase):
 
         def observe(*args, check_head, **kwargs):
             check_head(status)
-            while self.number in self.taken or self.number in self.published:
+            while (self.number in self.taken and not self.keep) or self.number in self.published:
                 self.number += 1
             return tip, self.assignment(self.number)
 
@@ -222,6 +254,7 @@ class MinerMovesOn(unittest.TestCase):
             self.asked.append(piece.range)
             if self.failure is not None:
                 raise self.failure
+            sleep(self.slow)
             return piece.range in self.taken
 
         client = SimpleNamespace(door_dialogue=door, genesis=expiry.CHAIN, status=lambda: status,
@@ -284,10 +317,35 @@ class MinerMovesOn(unittest.TestCase):
         self.assertEqual(self.published, self.started[-1:])
 
     def test_a_rival_that_shows_up_late_costs_nothing(self):
-        self.enterContext(mock.patch.object(cycle_module, "TAKEN_WATCH_SECONDS", 0.0))
-        Thread(target=lambda: (sleep(0.1), self.taken.add(20)), daemon=True).start()
+        self.enterContext(mock.patch.object(cycle_module, "TAKEN_WATCH_SECONDS", 0.05))
+        Thread(target=lambda: (sleep(0.15), self.taken.add(20)), daemon=True).start()
         self.mine(search=0.3)
-        self.assertEqual((self.started, self.published, self.asked), ([20], [20], [20]))
+        self.assertEqual((self.started, self.published), ([20], [20]))
+
+    def test_a_slow_answer_that_comes_too_late_is_ignored(self):
+        self.enterContext(mock.patch.object(cycle_module, "TAKEN_WATCH_SECONDS", 0.05))
+        self.slow = 0.15
+        self.taken.add(20)
+        self.number, self.keep = 20, True
+        self.mine(search=0.3)
+        self.assertEqual((self.started, self.published), ([20], [20]))
+
+    def test_a_ticket_resumed_after_a_restart_is_finished(self):
+        """Its reservation is older than the watch and minutes of work exist: it is never dropped."""
+        self.issued -= 55
+        ticket = self.assignment(20)["ticket"]
+        (self.home / "tickets" / ticket).mkdir(parents=True)
+        self.taken.add(20)
+        self.keep = True
+        self.mine(search=0.1)
+        self.assertEqual((self.started, self.published, self.asked), ([20], [20], []))
+
+    def test_a_ticket_prepared_early_is_checked_when_it_starts(self):
+        """Reserved 55 s ago, not started yet: a rival known by now costs nothing to honour."""
+        self.issued -= 55
+        self.on_start = lambda number: self.taken.add(20) if number == 20 else None
+        self.mine()
+        self.assertEqual((self.started, self.published), ([20, 21], [21]))
 
     def test_a_computed_report_is_published_without_asking(self):
         self.mine(search=0.0)

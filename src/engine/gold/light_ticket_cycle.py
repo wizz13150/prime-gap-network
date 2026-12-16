@@ -37,8 +37,8 @@ from ticket_intent import planned_report_intent
 
 HANDOFF_HEAD_FRESH_SECONDS = 1.0
 # Two miners can draw the same ticket while their reservations travel. The one whose reservation is the later
-# stops at once (TicketTaken). Asked when the calculation starts, then every 2 s until the reservation is 30 s
-# old: an honest rival is known by then, and one that shows up later never costs minutes of work.
+# stops at once (TicketTaken). Asked when the calculation starts, then every 2 s during its first 30 s: an honest
+# rival is known by then, and one that shows up later never costs minutes of work.
 TAKEN_CHECK_SECONDS = 2.0
 TAKEN_WATCH_SECONDS = 30.0
 # After two stops in a row the next ticket is computed whatever happens: nobody can keep a miner from mining
@@ -198,23 +198,27 @@ class LightTicketCycle:
         return getattr(self._hour_ends, "taken", None)
 
     @contextmanager
-    def _watch_ticket(self, piece):
+    def _watch_ticket(self, piece, saved):
         """Ask in the background whether this ticket is still ours. Any doubt leaves the calculation alone."""
         if piece is None or self._taken_in_a_row >= TAKEN_IN_A_ROW:
             yield
             return
         taken, over, started = Event(), Event(), monotonic()
+        resumed = saved.parent.exists()  # work on this ticket already exists, as after a restart
+
+        def early():
+            return (monotonic() - started < TAKEN_WATCH_SECONDS
+                    and (not resumed or 0 <= time() - piece.issued < TAKEN_WATCH_SECONDS))
 
         def watch():
-            while not over.is_set():
+            while early() and not over.is_set():
                 try:
-                    if self.client.ticket_taken(piece):
+                    # The answer can be slow: what it says only counts if the calculation is still young.
+                    if self.client.ticket_taken(piece) and early():
                         taken.set()
                         return
                 except (AttributeError, KeyError, OSError, TypeError, ValueError, WorkConnectionError):
                     pass
-                if time() - piece.issued >= TAKEN_WATCH_SECONDS or monotonic() - started >= TAKEN_WATCH_SECONDS:
-                    return
                 over.wait(TAKEN_CHECK_SECONDS)
 
         Thread(target=watch, daemon=True, name="ticket-watch").start()
@@ -867,8 +871,8 @@ class LightTicketCycle:
                     except (KeyError, TypeError, ValueError):
                         if local_rounds:
                             raise
-                retained = self._planned_report_path(assignment["ticket"]).is_file()
-                with prefetch, self._watch_ticket(None if retained else piece):
+                saved = self._planned_report_path(assignment["ticket"])
+                with prefetch, self._watch_ticket(None if saved.is_file() else piece, saved):
                     if local_rounds:
                         self._work_route_root.mkdir(parents=True, exist_ok=True)
                         atomic_bytes(proof_path(round_index), canonical_bytes(dict(

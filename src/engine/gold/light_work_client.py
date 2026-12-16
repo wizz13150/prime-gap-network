@@ -1832,7 +1832,8 @@ class LightWorkClient:
 
     def ticket_taken(self, piece):
         """True when the node this miner works with knows an earlier reservation of another miner on the range
-        of this ticket. Read only; every doubt (unreachable node, older node, moved head) raises or is False."""
+        of this ticket. Every doubt (unreachable node, older node, moved head) raises or is False: a door must
+        show the earlier reservation, "taken" alone can come from one that only arrived there first."""
         if self._owned_work is not None:
             reply = self._exchange_at(self._owned_work, "POST", "/v1/owned-ticket-state",
                                       "PGN_LIGHT_TICKET_STATE_V1", {"reservation": piece.wire()})
@@ -1843,11 +1844,15 @@ class LightWorkClient:
         head = self._exchange_at(door, "GET", "/v1/status", "PGN_LIGHT_STATUS_V1", None)
         if not head["ready"]:
             return False
-        # The same deposit as a retry: the node that kept this piece answers True, or "taken" once it lost.
+        # The same deposit as a retry.
         result, _ = self._door_exchange(door, "/v1/self-reservation",
                                         dict(head_hash=head["head_hash"], reservation=piece.wire()),
                                         head["head_hash"], "reservation")
-        return result.get("kept") is False and result.get("refusal") == "taken"
+        if result.get("kept") is not False or "holder" not in result:
+            return False
+        holder = SelfReservation.from_wire(result["holder"])
+        return (holder.genesis == piece.genesis and holder.range == piece.range and holder.request == piece.request
+                and holder.owner != piece.owner and holder.rank() < piece.rank())
 
     def _wire_round(self, round_index):
         """The round sent to the node. On an issuer-free chain a node keeps one live reservation per owner and
