@@ -17,7 +17,7 @@ LIMITS={
     'C09': 'Arrêt et reprise provoqués. Le créneau historique ne contient pas la trace des commandes.',
     'AGC': 'Admission 8.9 testée sur hôte. Calcul sur la carte et image du paquet à établir.',
     'F08': 'Sélection et refus vérifiés sur hôte. Images livrées et matériel à vérifier.',
-    'C18': 'Sélection et inventaire simulés. Le clic et la relance Ubuntu restent à reproduire.',
+    'C18': 'Reprise du ZIP et préparation vérifiées sur catalogue synthétique. Le paquet historique, le clic et la relance Ubuntu restent à reproduire.',
     'D40': 'Comparaison de partitions. La réception du résultat CPU complet reste à établir.',
 }
 

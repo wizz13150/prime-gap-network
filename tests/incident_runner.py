@@ -81,7 +81,7 @@ test_signed_opening_priority test_signed_opening_restart test_signed_opening_bra
 test_opening_retry test_gateway_clean_exit
 test_opening_locked_restart test_gateway_warning_bounds test_gold_recovery_preview
 test_atlas_compat test_gpu_after_prior_refusal test_update_ui_provenance
-test_update_c18_metadata test_work_cycle_c09_controls
+test_update_c18_metadata test_c18_synthetic_zip test_work_cycle_c09_controls
 test_rosette_late test_rosette_budget test_dispatch_recovery test_reservation_dispatch
 test_pillar_registry_probe test_pillar_verdict test_regular_audit_priority
 test_h22_archived_places test_h22_report_dialogue test_h22_late_neighbour test_ticket_h22_relay
@@ -137,6 +137,8 @@ refs={k:[(Path(f).name,n) for f,n in re.findall(r'([\w./-]+\.(?:py|cpp))::([\w.]
 # which event originally stopped the machine. Keep that limit in the report.
 refs['AD0'].append(('test_gpu_after_prior_refusal.py',
     'RetryAfterSuccess.test_old_503_covering_first_ticket_does_not_hide_the_reason_for_the_next_wait'))
+refs['C18'].append(('test_c18_synthetic_zip.py',
+    'C18SyntheticZip.test_interruption_then_finish_the_verified_ui_only_preparation'))
 refs['C09'].extend(('test_work_cycle_c09_controls.py','InterruptedSearch.'+key) for key in (
     'test_head_read_interrupted_only','test_pause_resume_after_head_change',
     'test_engine_exit_and_requested_resume_after_head_change'))
