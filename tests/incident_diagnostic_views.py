@@ -1,0 +1,84 @@
+"""Read-only diagnostic entry points. No active node, wallet, network or miner."""
+from functools import lru_cache
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+import incident_native as native
+
+HERE = Path(__file__).parent.resolve()
+SRC = native.ROOT/'src'
+BUILD = Path(os.getenv('PGN_CMAKE_BUILD', native.ROOT.parent/'build-rr')).resolve()
+
+
+def observe(source, scenes, units=(), setup=None, code=None, overlay=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp).resolve()
+        src = base/source
+        src.write_text(code if code is not None else (HERE/source).read_text(encoding='utf-8'), encoding='utf-8')
+        for path, content in (overlay or {}).items():
+            f = base/path
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(content, encoding='utf-8')
+        exe, env = native.build(src, base, extra=units, includes=[base, SRC/'ui', SRC/'app'])
+        results = {}
+        for case in scenes:
+            home = base/str(case)
+            home.mkdir()
+            env.update({k: str(home) for k in ['HOME','USERPROFILE','APPDATA','LOCALAPPDATA',
+                        'XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_CACHE_HOME','PGN_HORIZON_HOME']})
+            env['QT_SCALE_FACTOR'] = str(case) if isinstance(case,(int,float)) else '1'
+            if setup:
+                setup(home)
+            results[case] = json.loads(subprocess.check_output([exe], cwd=home, env=env, timeout=30))
+        return results
+
+
+def public_certificates(home):
+    # Existing public-only test certificates. No key material or TLS connection.
+    import re
+    for name, fixture in [('expected', 'diagnostics_test.cpp'), ('other', 'gateway_identity_test.cpp')]:
+        text = (native.TESTS/fixture).read_text(encoding='utf-8')
+        cert = re.search(r'-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----', text, re.S)
+        data = re.sub(r'["\s]', '', cert[1].replace('\\n', ''))
+        (home/(name+'.pem')).write_text('-----BEGIN CERTIFICATE-----\n'+data+
+                                        '\n-----END CERTIFICATE-----\n', encoding='ascii')
+
+def diagnostics_source():
+    probe = (SRC/'diagnostics/node_probe.cpp').read_text(encoding='utf-8')
+    # Keep the real NET-02 callbacks. Substitute only the reply with a fixed
+    # certificate and inert TLS signals. No manager, lookup or request exists.
+    helpers = probe[probe.index('QJsonObject certificateOf('):probe.index('} // namespace\n')]
+    helpers = helpers.replace('QNetworkReply', 'RecordedReply')
+    begin = probe.index('    const auto ignored =',probe.index('void NodeProbe::status('))
+    handlers = probe[begin:probe.index('    connect(reply, &QNetworkReply::downloadProgress',begin)]
+    return ((HERE/'incident_diagnostic_inputs.cpp').read_text(encoding='utf-8')
+            .replace('/* CALLBACKS */',handlers.replace('    connect(', '    QObject::connect('))
+            .replace('/* CERTIFICATE FUNCTIONS */',helpers))
+
+
+@lru_cache(maxsize=1)
+def readings():
+    units = [SRC/'diagnostics/checks.cpp', SRC/'diagnostics/miner_inventory.cpp',
+             BUILD/'libpgn-diagnostics.a', '-lz']
+    if os.name == 'nt':
+        units += ['-lwevtapi','-lpsapi']
+    return observe('incident_diagnostic_inputs.cpp', ['offline'], units,
+                   public_certificates, diagnostics_source())['offline']
+
+
+def social_source():
+    app = (SRC/'app/main.cpp').read_text(encoding='utf-8')
+    begin = app.index('auto* top=new QFrame;top->setObjectName("horizonCoinNavigation")')
+    tabs = app[begin:app.index('\n',app.index('auto* walletButton=',begin))]
+    begin = app.index('walletButton->setFixedHeight(33);topBox->addWidget(walletButton);')
+    tabs += '\n' + app[begin:app.index('auto* identity=new QLabel(',begin)]
+    return (HERE/'incident_social_identity.cpp').read_text(encoding='utf-8').replace('/* TABS */',tabs)
+
+
+@lru_cache(maxsize=1)
+def social():
+    return observe('incident_social_identity.cpp', [1,1.25,1.5,2],
+                   [SRC/'ui/social_view.cpp',BUILD/'libpgn-social-view.a'],code=social_source())
