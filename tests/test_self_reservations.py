@@ -46,6 +46,7 @@ BETA71_GENESIS = "1042aed3beff69a19b9aad347c404fb6a3ce7517b69df7f3a7ea67c1369254
 FRONTIER_GENESIS = "27fef3c54116e76f87e0060df9af1cab3126dfba47673e173e89176feabfa5d2"
 REPORT_AUDIT_GENESIS = "093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5"  # Beta 85: every ticket audited
 WEEKLY_HOURLY_GENESIS = "61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c"  # 11 Dec reset: weekly pay, hourly target
+COLOUR_GENESIS = "551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd"  # 17 Dec reset from Beta 116: Alex's colour rule from block 1
 AUTONOMOUS_GENESIS = "1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3"  # 16 Dec reset: one settled report per range, audits without the miner
 NOW = 1_800_000_000
 
@@ -89,10 +90,11 @@ class SelfReservationTest(unittest.TestCase):
     def test_old_geneses_keep_issuer_rules(self):
         self.assertEqual(tuple(genesis for genesis, _ in RULE_TABLE),
                          OLD_GENESES + (BETA71_GENESIS, FRONTIER_GENESIS, REPORT_AUDIT_GENESIS, WEEKLY_HOURLY_GENESIS,
-                                        AUTONOMOUS_GENESIS))
+                                        AUTONOMOUS_GENESIS, COLOUR_GENESIS))
         new, weekly = rules_for(AUTONOMOUS_GENESIS), rules_for(WEEKLY_HOURLY_GENESIS)
         self.assertEqual((new.ticket_unique_from, new.autonomous_audits_from), (1, 1))
-        self.assertEqual(replace(new, ticket_unique_from=0, autonomous_audits_from=0), weekly)
+        self.assertEqual(replace(new, ticket_unique_from=0, autonomous_audits_from=0, claim_anchor_from=0, prior_anchor_from=0,
+                                 prior_anchor_reach=0), weekly)
         # The 10 December testnet: the same issuer-free rules; the window follows the highest Gold and
         # Core pays the audits alone. The Beta 71 testnet keeps its rules.
         frontier = rules_for(FRONTIER_GENESIS)

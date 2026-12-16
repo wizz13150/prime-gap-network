@@ -12,7 +12,7 @@ from test_framework import key
 from autonomous_audits import AuditJob, RECEIPT_TAG, reservation
 from autonomous_opening_proto import compute_centile
 from compact_audit_worker import answer_placed_report
-from gold_chain_rules import (AUTONOMOUS_AUDIT_RULES, CLAIM_ANCHOR_FROM_1B003FB5, CLAIM_ANCHOR_RULES, RULE_TABLE,
+from gold_chain_rules import (AUTONOMOUS_AUDIT_RULES, CLAIM_ANCHOR_FROM_1B003FB5, CLAIM_ANCHOR_RULES, COLOUR_RULES, RULE_TABLE,
                               WEEKLY_AUDIT_RULES, open_audit_seed)
 from horizon_gold_proof import compact, push
 from light_ticket_cycle import prepare_inclusion_report, signed_ticket_hour
@@ -321,13 +321,24 @@ class AutonomousAuditTests(unittest.TestCase):
         self.assertFalse(CLAIM_ANCHOR_RULES.prior_anchor_allowed(11, 10) or CLAIM_ANCHOR_RULES.prior_anchor_allowed(19, 12)
                          or CLAIM_ANCHOR_RULES.prior_anchor_allowed(12, 12))
         self.assertEqual([CLAIM_ANCHOR_RULES.audit_anchor_height(h) for h in (1, k - 1, k, k + 1)], [2, k, k, k + 1])
-        self.assertFalse(any(rule.claim_anchor_active(1 << 30) for _, rule in RULE_TABLE if rule != CLAIM_ANCHOR_RULES))
+        self.assertFalse(any(rule.claim_anchor_active(1 << 30) for _, rule in RULE_TABLE
+                             if rule not in (CLAIM_ANCHOR_RULES, COLOUR_RULES)))
         self.assertEqual(dict(RULE_TABLE)["1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3"],
                          CLAIM_ANCHOR_RULES)
 
+    def test_colour_rule_from_block_1(self):
+        # Alex, 17 Dec 2026 (chain restarted from Beta 116): a finished ticket's audits are available at once, to any
+        # miner, from block 1; the audit may anchor on the tip read before the report's block.
+        self.assertEqual(dict(RULE_TABLE)["551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd"], COLOUR_RULES)
+        self.assertEqual(replace(COLOUR_RULES, claim_anchor_from=0, prior_anchor_from=0, prior_anchor_reach=0),
+                         AUTONOMOUS_AUDIT_RULES)
+        self.assertEqual([COLOUR_RULES.audit_anchor_height(h) for h in (1, 2, 9)], [1, 2, 9])
+        self.assertTrue(COLOUR_RULES.prior_anchor_allowed(2, 1) and COLOUR_RULES.prior_anchor_allowed(7, 1))
+        self.assertFalse(COLOUR_RULES.prior_anchor_allowed(8, 1) or COLOUR_RULES.prior_anchor_allowed(2, 2))
+
     def test_historical_opening_selected_at_claim_and_weekly_schedule_preserved(self):
         self.assertFalse(any(rule.autonomous_audits_active(HEIGHT) for _, rule in RULE_TABLE
-                             if rule not in (AUTONOMOUS_AUDIT_RULES, CLAIM_ANCHOR_RULES)))
+                             if rule not in (AUTONOMOUS_AUDIT_RULES, CLAIM_ANCHOR_RULES, COLOUR_RULES)))
         self.assertEqual(replace(RULES, autonomous_audits_from=0), WEEKLY_AUDIT_RULES)
         self.assertEqual(RULES.audit_pay_seconds, 7 * 86400)
         prior = dict(height=HEIGHT - 1)
