@@ -292,8 +292,9 @@ class RelaySelfReservationTest(unittest.TestCase):
             # Someone's higher Gold moves the list above all nine; every one of them stays claimable.
             gate.gold("d4" * 32, range(1301, 1701), {own.range, *others})
             self.assertEqual(service.reserve(NOW + 60), own, "the miner keeps its ticket and its hour")
-            self.assertEqual(gate.questions[0][0], str(own.range))  # its own range is asked first
-            self.assertEqual(len(gate.questions[0]), 3)             # then the others while the answers fit
+            self.assertEqual(gate.questions[0], [str(own.range)])   # its own range alone: no neighbour holds it back
+            service.open_ranges(service.window())
+            self.assertEqual(gate.questions[1], ["1000", "1001"])   # then the others while the answers fit
             # A neighbour's piece is still judged on its own range, past the answers kept.
             self.assertIs(kind.verify(piece_bytes(others[1007], 1007)), True)
             self.assertIs(kind.verify(piece_bytes(others[1006], 1006)), True)

@@ -92,6 +92,7 @@ class SelfReservationService:
         self._ledger_lock = threading.Lock()
         self._settled = (None, frozenset())
         self._window = (None, None, ())  # head, plan anchor, ranges
+        self._top = (None, None)         # head, highest range a Gold closed (Core self_top), None when not stated
         self._admitted = (None, {})      # head, {range outside the list: Core admits a claim on it}
         self._beyond = (None, {})        # head, {first range: (Core admits some, ranges to draw past the list)}
         self._lock = threading.Lock()
@@ -211,8 +212,11 @@ class SelfReservationService:
         numbers = self._draw_window(observed, observed_places=observed_places, deferred=deferred)
         if self.store is None or not rules.self_reach or not ranges:
             return choose(numbers, 0)
-        first = ranges[-1] + 1  # above the highest Gold: the reach ends at most self_reach further
-        stop = min(first + rules.self_reach, 1 << 64)
+        with self._lock:
+            top = self._top[1] if self._top[0] == tip else None
+        first = ranges[-1] + 1
+        # Core GoldRangeInReach: the reach ends self_reach above the highest Gold. The list can end far below it.
+        stop = min(max(ranges[-1], -1 if top is None else top) + rules.self_reach + 1, 1 << 64)
         while True:
             try:
                 return choose(numbers, POOL if first < stop else 0)
@@ -266,7 +270,9 @@ class SelfReservationService:
                 or state.get("ticket_rule") != "self_reservation" or type(ranges) is not list
                 or any(type(value) is not str or not value.isdigit() or len(value) > 20 for value in ranges)):
             raise CoreObservationError("The self-reservation window is unavailable")
-        tip = head["head_hash"]
+        tip, top = head["head_hash"], state.get("self_top")
+        with self._lock:
+            self._top = tip, int(top) if _range_text(top) else None
         numbers = tuple(map(int, ranges))
         certified = state.get("self_draw_from") == "lowest_unsearched"
         expiry_ranges = numbers if certified else ()
@@ -283,7 +289,7 @@ class SelfReservationService:
                 expiry_ranges = tuple(n for n in numbers if str(n) in admitted)
         return (tip, state["anchor"], numbers), expiry_ranges
 
-    def open_ranges(self, observed, *candidates):
+    def open_ranges(self, observed, *candidates, others=True):
         """The ranges a Gold claim is still valid on at this head: the drawing list, and on a chain whose
         window follows the highest Gold (gold_chain_rules, self_reach) the ranges below or above that
         list that Core still admits, among the live reservations kept here and the candidates.
@@ -298,14 +304,16 @@ class SelfReservationService:
         reservations kept here are judged while the answers of this head fit MAX_ADMITTED_ANSWERS; past
         it they read as not open at this head, which costs their owners a refresh and nobody a penalty.
         Too many of them never stops the node (audit of 9 Dec 2026: an error here closed the door and
-        took the miner's own ticket away for as long as someone kept 4097 real reservations alive)."""
+        took the miner's own ticket away for as long as someone kept 4097 real reservations alive).
+        others=False asks about the candidates alone: a live ticket is given back to its owner without
+        depending on any neighbour's reservation (review of 16 Dec 2026)."""
         head, _, ranges = observed
         listed = set(ranges)
         if not rules_for(self.gateway.genesis).self_reach:
             return listed
         store = self.store
         asked = {int(number) for number in candidates} - listed
-        kept = set() if store is None else store.live_ranges() - listed - asked
+        kept = set() if store is None or not others else store.live_ranges() - listed - asked
         with self._lock:
             if self._admitted[0] != head:
                 self._admitted = (head, {})
@@ -391,13 +399,14 @@ class SelfReservationService:
         offer = {"anchor": anchor, "time": now, "skew": SKEW}
         # The owner's live ticket is always judged: its hour cannot move, however many reservations are kept here.
         own = store.own_range(owner, now)
-        open_ranges = self.open_ranges((head, anchor, ranges), *(() if own is None else (own,)))
-        held = store.held(owner, now, open_ranges=open_ranges)
+        held = None if own is None else store.held(
+            owner, now, open_ranges=self.open_ranges((head, anchor, ranges), own, others=False))
         if held is not None:
             if store.rules.report_audits_from:
                 self._check_tip(head)
             # The hour of a live ticket cannot be moved: the owner goes on with the piece it signed.
             return {**offer, "range": str(held.range), "request": held.request, "held": held.wire()}
+        open_ranges = self.open_ranges((head, anchor, ranges))
         if (store.strangers(now, open_ranges=open_ranges) >= door.strangers
                 and (proven_range is None or not door.proven(self.gateway, owner, proven_range, head))):
             raise CoreObservationError("light_door_full")
@@ -459,7 +468,7 @@ class SelfReservationService:
         signer = assignments.self_signer(genesis)
         own = None if store is None or signer is None else store.own_range(signer.script, now)
         observed_places = {}
-        open_ranges = self.open_ranges(observed, *(() if own is None else (own,)))
+        open_ranges = self.open_ranges(observed, *(() if own is None else (own,)), others=False)
         piece = self._from_full_pool(observed, lambda numbers, minimum: assignments.accept_self(
             genesis, numbers, lambda number: lane_request(genesis, anchor, number), now,
             # A range read past the list was admitted by Core at this same tip.

@@ -116,6 +116,52 @@ class AlwaysHundred(unittest.TestCase):
         asked = {int(n) for page in questions for n in page}
         self.assertGreaterEqual(max(asked), FIRST + 65536)
 
+    def test_a_list_far_below_the_highest_gold_still_finds_100(self):
+        """Core lists from the lowest range nobody searched: its 400 ranges can all lie far below the highest Gold."""
+        self.far_below()
+        self.service.reserve()
+        self.assertEqual(len(self.pool()), POOL)
+
+    def test_a_light_miner_finds_100_when_the_list_is_far_below_the_highest_gold(self):
+        self.far_below()
+        self.g.light_door = draw.LightDoor(clock=lambda: self.now)
+        self.service.offer(dict(head_hash=self.g.tip, owner=expiry.BOB, done=[]))
+        self.assertEqual(len(self.pool()), POOL)
+
+    def far_below(self):
+        self.network(range(FIRST + 1, FIRST + 302))
+        top, call = FIRST + 200_000, self.g._call
+
+        def rpc(method, args):
+            if method == "getpgngoldticketplan" and len(args) == 6:
+                return dict(head_hash=self.g.tip, self_admitted=[n for n in args[5] if int(n) > top])
+            state = call(method, args)
+            if method == "getpgngoldticketplan":
+                state["self_top"] = str(top)
+            return state
+
+        self.g._call = rpc
+
+    def test_a_neighbours_reservation_never_holds_back_a_live_ticket(self):
+        self.network(range(FIRST + 1, FIRST + 11))
+        self.g.light_door = draw.LightDoor(clock=lambda: self.now)
+        piece = self.service.reserve()
+        offered = self.service.offer(dict(head_hash=self.g.tip, owner=expiry.BOB, done=[]))
+        light = expiry.reservation(int(offered["range"]), expiry.BOB, self.now)
+        self.assertTrue(self.service.deposit(dict(head_hash=self.g.tip, reservation=light.wire()))["kept"])
+        self.take([FIRST + 900])  # a neighbour's ticket past the list: Core must be asked about it
+        self.service._admitted = (None, {})
+        call = self.g._call
+
+        def rpc(method, args):
+            if method == "getpgngoldticketplan" and len(args) == 6:
+                raise CoreRpcError(-28, "busy")
+            return call(method, args)
+
+        self.g._call = rpc
+        self.assertEqual(self.service.reserve(), piece)
+        self.assertEqual(self.service.offer(dict(head_hash=self.g.tip, owner=expiry.BOB, done=[]))["held"], light.wire())
+
     # The four shortages the review of 16 Dec 2026 reproduced (99 tickets, then none).
     def test_a_core_error_never_shrinks_the_pool(self):
         self.network(range(FIRST + 1, FIRST + 302))
