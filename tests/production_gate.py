@@ -62,6 +62,7 @@ def main():
         "test_gateway_warning_bounds", "test_incident_20261211_C22", "test_gold_recovery_preview",
         "test_rosette_late", "test_rosette_budget", "test_dispatch_recovery", "test_reservation_dispatch",
         "test_pillar_registry_probe", "test_regular_audit_priority",
+        "test_lab_audit_unavailable", "test_lab_audit_reopen",
     ]
     loader = unittest.TestLoader()
     suite = loader.loadTestsFromNames(names)
@@ -86,6 +87,10 @@ def main():
             "test_gr_ordinary_receipt.OrdinarySettlement.test_1479_ordinary",
             "test_gr_page.Review.test_direct_and_ordinary_first_claimed_second_recovers_same_head",
             "test_regular_audit_priority.RegularAuditPriority.test_slow_second_lane_receives_second_regular_audit",
+            "test_regular_audit_priority.RegularAuditPriority.test_slow_distinct_lab_actor_receives_second_regular_audit",
+            "test_regular_audit_priority.RegularAuditPriority.test_two_recovered_cycles_with_opposite_vacancies_must_not_wait_for_each_other",
+            "test_lab_audit_unavailable.LabAuditAvailability.test_denied_permission_is_not_an_empty_pool_and_can_recover",
+            "test_lab_audit_reopen.ReopenedLabAudit.test_partial_reopening_does_not_make_both_regular_lanes_defer",
             "test_placed_draw.Selection9.test_whole_batch_light_and_local_before_expiry",
             "test_placed_draw_race.Proposal.test_delivery_of_slice_during_signature",
             "test_ticket60_coverage.Cover.test_real_trim_after_relay_without_local_report",

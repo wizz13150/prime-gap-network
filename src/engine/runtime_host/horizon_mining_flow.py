@@ -200,8 +200,9 @@ class MiningFlow:
                 reassignment_needed=lambda value, index=index: self.audit_reassignment_needed(index, value),
                 on_committed=lambda value, block, index=index: self.audit_committed(index, value, block),
                 before_commit=lambda value, index=index: self.before_audit_commit(index, value))
-            if lab_actors is None:
-                lane.defer_extra = lambda index=index: self.regular_audit_pending_elsewhere(index)
+            # Distinct lab signers keep their own slots too. Give the other
+            # lane its regular turn before asking Core for another assignment.
+            lane.defer_extra = lambda index=index: self.regular_audit_pending_elsewhere(index)
             proxy.audit = audit
             self.audit_lanes.append(audit)
         for publisher in self.audit_lanes:
@@ -1391,6 +1392,10 @@ class MiningFlow:
             return False
         own = state['audits'][position]
         if not own or own['stage'] != 'committed' or state['audits'][1 - position] is not None:
+            return False
+        # A re-opened older cycle may need this lane while the newer one
+        # needs its peer. Never defer a regular duty as if it were an extra.
+        if self.pending_audit(position) is not None:
             return False
         return not (self.audit_lanes[1 - position].folder / 'current.json').exists()
 

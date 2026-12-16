@@ -537,10 +537,10 @@ class MiningFlowCycleTests(unittest.TestCase):
                     if method == 'getblockchaininfo': return dict(chain='test')
                     if method == 'getaddressinfo':
                         return dict(ismine=args[0] in lab_actors or args[0]=='fixture-auditor',
-                                    iswatchonly=False, scriptPubKey=actor)
+                                    iswatchonly=False, scriptPubKey=scripts.get(args[0]))
                     if method == 'getwalletinfo': return dict(private_keys_enabled=True)
-                    if method == 'decodescript': return dict(address='fixture-auditor')
-                    if method == 'validateaddress':return dict(isvalid=True,scriptPubKey='0014'+'1'*40)
+                    if method == 'decodescript': return dict(address=addresses.get(args[0]))
+                    if method == 'validateaddress':return dict(isvalid=args[0] in scripts, scriptPubKey=scripts.get(args[0]))
                     if method == 'getpgnauditactivity':
                         from horizon_core_rpc import CoreRpcError
                         raise CoreRpcError(-32601, 'Method not found')
@@ -571,6 +571,7 @@ class MiningFlowCycleTests(unittest.TestCase):
                             from horizon_audit_batch import LEGACY_AUDIT_USAGE
                             raise CoreRpcError(-1, LEGACY_AUDIT_USAGE)
                         self.audit_actors.add(args[1])
+                        signer = scripts[args[1]]
                         action = args[0]
                         if not have_audits or action == 'assign' and (
                             self.assigned >= (7 if retained_ready else 5 if fresh else 2)
@@ -581,11 +582,11 @@ class MiningFlowCycleTests(unittest.TestCase):
                                 self.denials += 1
                                 if self.denials > 2: unavailable = 'no_eligible_independent_work'
                             return dict(available=False, unavailable_reason=unavailable, reason=unavailable,
-                                        genesis=work['genesis'], parent='a' * 64, actor=actor)
+                                        genesis=work['genesis'], parent='a' * 64, actor=signer)
                         request = f'{100 + self.assigned:064x}' if action == 'assign' else args[2]
-                        envelope = json.dumps(dict(action=action, request=request, body=args[5])).encode().hex()
+                        envelope = json.dumps(dict(action=action, request=request, body=args[5], actor=signer)).encode().hex()
                         return dict(available=True, challenge='fixture', envelope=envelope,
-                                    request_id=request, slot=0, attempt=0, ranges=ranges, actor=actor)
+                                    request_id=request, slot=0, attempt=0, ranges=ranges, actor=signer)
                     if method == 'getbestblockhash': return 'a' * 64
                     if method == 'getpgnreports': return [dict(ticket='3' * 64, report_root='4' * 64)]
                     if method == 'getpgnscientificwork':
@@ -648,9 +649,11 @@ class MiningFlowCycleTests(unittest.TestCase):
                     if on_intent: on_intent(intent)
                     if event['action'] == 'assign':
                         self.rpc.jobs[event['request']] = dict(state='assigned', expired=False,
-                            actor_policy_accepted=True, actor=actor, ranges=ranges)
+                            actor_policy_accepted=True, actor=event['actor'], ranges=ranges)
                         self.rpc.assigned += 1
                     elif event['action'] == 'commit':
+                        if self.rpc.jobs[event['request']]['actor'] != event['actor']:
+                            raise AssertionError('Commit changed the assigned audit actor')
                         self.rpc.jobs[event['request']] = dict(state='committed', commitment=event['body'])
                     else: raise AssertionError(event)
                     return dict(block_hash=intent['hash'])
@@ -661,6 +664,10 @@ class MiningFlowCycleTests(unittest.TestCase):
             worker = Worker(); worker.root = Path(temporary)
             worker.args = SimpleNamespace(genesis=work['genesis'], piece_limit=64000000000000)
             lab_actors=['tpgn'+'A'*30,'tpgn'+'B'*30]
+            scripts = {'fixture-auditor': actor}
+            if lab:
+                scripts.update({lab_actors[0]: '0014' + '2' * 40, lab_actors[1]: '0014' + '3' * 40})
+            addresses = {script: address for address, script in scripts.items()}
             if lab:
                 profile=worker.root/'controlled-lab-actors.json'
                 profile.write_text(json.dumps(dict(schema='PGN_CONTROLLED_LAB_AUDIT_ACTORS_V1',genesis=work['genesis'],scope='controlled-testnet-laboratory',independent_economic_auditors=False,actors=lab_actors)))
