@@ -3,6 +3,7 @@
 #include "ui/ticket_productivity.h"
 #include "ui/observed_ticket_productivity.h"
 #include "ui/network_mining_summary.h"
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QTimer>
 #include <QWidget>
@@ -33,9 +34,13 @@ class MiningSessionSummary final:public QWidget {
     qint64 networkTickets_{-1},confirmedTickets_{-1};
     QJsonObject networkGoldState_;
     QElapsedTimer coreReceived_;
+    // Historical display only. Neither cached rows nor their date imply live audit availability.
+    QJsonArray verifiedRows_;
+    QString verifiedUtc_;
     bool coreBound_{},coreDelayed_{},networkTipKnown_{};
     void clearNetworkMetrics(){
         coreMetrics_={};coreReceived_.invalidate();coreDelayed_=false;
+        verifiedRows_={};verifiedUtc_.clear();
     }
     void markNetworkMetricsDelayed(){
         coreDelayed_=!coreMetrics_.isEmpty();
@@ -107,10 +112,13 @@ public:
         const auto height=metrics.value("height").toInteger(-1);
         const bool matchesTip=networkTipKnown_&&height==networkTipHeight_&&
             metrics.value("bestblockhash")==networkTipHash_;
-        if(genesis==coreGenesis_&&networkMiningCoreSummary(metrics,genesis).value("available").toBool()&&
+        const auto summary=networkMiningCoreSummary(metrics,genesis);
+        if(genesis==coreGenesis_&&summary.value("available").toBool()&&
            (!networkTipKnown_||height!=networkTipHeight_||matchesTip)&&
            height>=coreMetrics_.value("height").toInteger(-1)){
             coreMetrics_=metrics;coreReceived_.start();
+            verifiedRows_=summary.value("rows").toArray();
+            verifiedUtc_=QDateTime::currentDateTimeUtc().toString("yyyy-MM-dd HH:mm:ss");
             coreDelayed_=networkTipHeight_>=0&&!matchesTip;
         }else coreDelayed_=!coreMetrics_.isEmpty();
         update();
@@ -163,13 +171,16 @@ protected:
         const bool hasCoverage=coreBound_&&network.value("available").toBool()&&coverage.value("available").toBool();
         setProperty("pgn_bit_range_coverage",hasCoverage?coverage:QJsonObject{{"available",false}});
         const bool networkAvailable=network.value("available").toBool();
-        const bool networkDelayed=networkAvailable&&coreBound_&&coreDelayed_;
+        const auto sourceGenesis=context_.value("genesis").toString();
+        const bool networkDelayed=coreBound_&&coreDelayed_&&!verifiedRows_.isEmpty()&&
+            (sourceGenesis.isEmpty()||sourceGenesis==coreGenesis_);
+        auto rows=networkDelayed?verifiedRows_:network.value("rows").toArray();
         setProperty("pgn_network_summary_available",networkAvailable);
         setProperty("pgn_network_summary_delayed",networkDelayed);
         setProperty("pgn_network_summary",network);
         constexpr double top=32.,domainHeight=22.,rateHeight=22.;
         const bool hasGoldReading=!networkGoldState_.isEmpty();
-        const double networkHeight=26.+18.*((network.value("rows").toArray().isEmpty()?6:int(network.value("rows").toArray().size()))+  // the six placeholder rows drawn below, or the rows read
+        const double networkHeight=26.+18.*((rows.isEmpty()?6:int(rows.size()))+(networkDelayed?1:0)+
             (networkTickets_>=0?2:0)+(hasGoldReading?1:0));
         const double coverageHeight=hasCoverage?64.:0.;
         const bool footer=height()>=560;
@@ -213,10 +224,11 @@ protected:
         p.setPen(QColor("#2b5961"));p.drawLine(QPointF(left,y+3),QPointF(left+usable,y+3));y+=8;
         p.setFont(font);p.setPen(QColor(networkDelayed?"#edc17c":"#69efc5"));
         const auto seconds=network.value("window_seconds").toInteger();
-        const QString networkTitle=!networkAvailable?QString("Network · unavailable"):
-            networkDelayed?QString("Network · last verified"):QString("Network · %1 min").arg(seconds/60.);
+        const QString networkTitle=networkDelayed?QString("Network · last verified"):
+            !networkAvailable?QString("Network · unavailable"):QString("Network · %1 min").arg(seconds/60.);
         p.drawText(QRectF(left,y,usable,18),Qt::AlignVCenter,p.fontMetrics().elidedText(networkTitle,Qt::ElideRight,int(usable)));region("Network",networkTitle,QRectF(left,y,usable,18),font.pixelSize());y+=18;
-        QJsonArray networkRegions;auto rows=network.value("rows").toArray();
+        if(networkDelayed)row("Verified UTC",verifiedUtc_,18,QColor("#edc17c"));
+        QJsonArray networkRegions;
         if(rows.isEmpty())for(const auto* label:{"Registered operators","Reporting miners","Reported search","Gold merit","Reports pending","Audits available"})rows.append(QJsonObject{{"label",label},{"value","—"}});
         if(networkTickets_>=0){
             rows.prepend(QJsonObject{{"label","Confirmed tickets"},{"value",confirmedTickets_>=0?QString::number(confirmedTickets_):QString("—")}});

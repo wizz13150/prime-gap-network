@@ -128,7 +128,18 @@ public:
             }
             for(auto i=thresholds.begin();i!=thresholds.end();++i)if(count(i.value())>total)throw std::runtime_error("Gap histogram exceeds source count");
             current.insert("ticket_count",QString("1"));
-            for(const auto& key:{QString("best"),QString("recent")}){auto rows=current.value(key).toArray();if(rows.size()>100)throw std::runtime_error("Source row budget exceeded");for(int i=0;i<rows.size();++i){auto row=rows[i].toObject();row.insert("target_merit",frame.value("target_merit"));rows[i]=row;}current.insert(key,rows);}
+            for(const auto& key:{QString("best"),QString("recent")}){
+                auto rows=current.value(key).toArray();
+                if(rows.size()>100)throw std::runtime_error("Source row budget exceeded");
+                for(int i=0;i<rows.size();++i){
+                    auto row=rows[i].toObject();
+                    // The surrounding ticket changes when these rows enter history.
+                    row.insert("ticket_id",ticket);
+                    row.insert("target_merit",frame.value("target_merit"));
+                    rows[i]=row;
+                }
+                current.insert(key,rows);
+            }
             const auto tests=frame.value("tests").toString("0");
             current.insert("observed_positions",sameTicket?addDecimal(current_.value("observed_positions").toString(),subtractDecimal(prefix,prefix_)):QString("0"));
             current.insert("observed_tests",sameTicket?addDecimal(current_.value("observed_tests").toString(),subtractDecimal(tests,current_.value("tests").toString("0"))):QString("0"));
