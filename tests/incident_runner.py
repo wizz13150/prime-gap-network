@@ -78,6 +78,7 @@ test_stop_storage_failure test_runtime_diagnostics test_linux_runtime_builder"""
 # journal. Require them explicitly, even when a file disappears from a build.
 production = set("""test_release_contacts test_update_continuity test_update_core_identity
 test_signed_opening_priority test_signed_opening_restart test_signed_opening_branches
+test_d40_reprise test_last_opening_peer test_ad0_wait_after_progress
 test_opening_retry test_gateway_clean_exit
 test_opening_locked_restart test_gateway_warning_bounds test_gold_recovery_preview
 test_atlas_compat test_gpu_after_prior_refusal test_update_ui_provenance
