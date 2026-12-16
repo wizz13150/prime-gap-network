@@ -112,6 +112,37 @@ class CpuGoldContract(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Five full assigned partitions"):
                 cpu_contract.validate(dict(request, ticket_end=str(START + 200_000_000_000_000)))
 
+    def test_pending_cpu_report_never_reaches_an_audit_signature(self):
+        from unittest.mock import Mock
+        from report_commitment import digest
+
+        audit = public.signed_opening(public.TICKET, None).audit
+
+        def results(jobs):
+            reports = []
+            for job in jobs:
+                body = dict(schema='PGN_HORIZON_COMPUTED_REPORT_V1', ticket_id=job["ticket_id"],
+                            start=job["start"], end=job["end"], counts=["0"] * 100, best=[],
+                            positions=str(int(job["end"]) - int(job["start"])),
+                            policy_sha256=job["threshold_policy"]["sha256"])
+                reports.append(dict(body=body, sha256=digest(body), network_accepted=False))
+            return reports
+
+        for slot in (0, 1):
+            # Same shape and commitment. The last partition still awaits finalization.
+            def mixed(jobs):
+                reports = results(jobs)
+                reports[-1]["scientific_finalization_pending"] = True
+                return reports
+
+            sign = Mock(return_value=b"fixture")
+            with self.assertRaisesRegex(ValueError, "finalization"):
+                calculate_audit_slot(audit, WORK, slot, public.OTHER, None, mixed, sign)
+            sign.assert_not_called()
+            counts, _ = calculate_audit_slot(audit, WORK, slot, public.OTHER, None, results, sign)
+            self.assertEqual(counts, (0, 0, 0, 0))
+            sign.assert_called_once()
+
     def test_cpu_without_scientific_finalizer_cannot_seal_a_report(self):
         source = CpuOnlyNormalSource()
         self.addCleanup(source.close)

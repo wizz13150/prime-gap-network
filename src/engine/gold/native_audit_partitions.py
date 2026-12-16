@@ -53,6 +53,10 @@ def native_audit_counts(tickets, reports, *, centiles=5):
     for ticket, report in zip(tickets, reports, strict=True):
         if type(report) is not dict or report.get("state") in ("PAUSED", "YIELDED"):
             raise ValueError("Audit partition is incomplete")
+        # A provisional CPU result already has counts and a valid digest.
+        # It is retained for scientific finalization, never for a signature.
+        if report.get("scientific_finalization_pending", False) is not False:
+            raise ValueError("Audit partition requires scientific finalization")
         start, end = ticket["start"], ticket["end"]
         expected = dict(ticket=ticket["ticket_id"], start=start, length=str(int(end) - int(start)))
         try:
