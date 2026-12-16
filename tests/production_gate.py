@@ -51,12 +51,12 @@ def main():
     cycle = "test_gold_production_cycle.ProductionCycle.test_expired_reports_then_gold_child_and_two_audits"
     names = [cycle] if sys.argv[2:] == ["--cycle-production"] else [
         "test_gold_production_cycle", "test_gr_initial_recovery", "test_gr_placed_peer",
-        "test_gr_ordinary_receipt", "test_gr_page",
+        "test_gr_ordinary_receipt", "test_gr_page", "test_gr_perte_accuse",
         "test_production_reservation_history",
         "test_compact_gold_expired_rebind", "test_expired_self_reports", "test_settled_draw",
         "test_placed_draw", "test_placed_draw_race", "test_ticket60_coverage", "test_h22_archived_places",
         "test_h22_report_dialogue", "test_ticket_h22_relay", "test_h22_late_neighbour",
-        "test_h22_restart", "test_h22_gap",
+        "test_h22_restart", "test_h22_gap", "test_ack_ordinary",
         "test_light_miner_door_client", "test_audit_cold", "test_open_audit_rotation",
         "test_opening_resume_priority", "test_open_audit_recovery", "test_relay_open_audits",
         "test_signed_opening_priority", "test_signed_opening_restart", "test_signed_opening_branches",
@@ -82,6 +82,17 @@ def main():
     required = {cycle}
     if names != [cycle]:
         required.update({
+            "test_gr_perte_accuse.LostStageReply.test_control_1354",
+            "test_gr_perte_accuse.LostStageReply.test_1354_drop_after_stored",
+            "test_gr_perte_accuse.LostStageReply.test_1479_drop_at_e_minus_one",
+            "test_gr_perte_accuse.LostStageReply.test_1354_peer_via_merkle",
+            "test_gr_perte_accuse.LostStageReply.test_1479_ends_at_e",
+            "test_gr_perte_accuse.LostStageReply.test_second_drop_before_a_new_restart",
+            "test_gr_perte_accuse.LostStageReply.test_e_crossed_inside_certification",
+            "test_gr_perte_accuse.LostStageReply.test_legacy_marker_absent_but_signed_inclusion",
+            "test_gr_perte_accuse.LostStageReply.test_legacy_marker_and_signed_inclusion_both_absent",
+            "test_gr_perte_accuse.LostStageReply.test_no_retry_with_a_different_generation",
+            "test_gr_perte_accuse.LostStageReply.test_new_draw_during_certification_never_reuses_placed_range",
             "test_gr_initial_recovery.FirstClaim.test_1354_interrupted_first_claim_is_recovered_from_the_journal",
             "test_gr_initial_recovery.FirstClaim.test_batch_prepared_before_e_does_not_authorize_a_new_quote_at_e",
             "test_gr_placed_peer.Pair.test_automatic_late_delivery_on_same_head",
@@ -114,6 +125,8 @@ def main():
             "test_h22_restart.Restart.test_new_neighbour_after_h23_restart",
             "test_h22_restart.Restart.test_canonical_reorg_and_return",
             "test_h22_restart.Restart.test_dense_history_stops_and_does_not_read_old_block_bodies",
+            "test_ack_ordinary.Ordinary.test_before_E",
+            "test_ack_ordinary.Ordinary.test_after_E",
             "test_h22_gap.Gap.test_skip",
             "test_h22_gap.Gap.test_missed_body",
             "test_h22_gap.BusyHistory.test_busy_history_does_not_suspend_verified_tip",

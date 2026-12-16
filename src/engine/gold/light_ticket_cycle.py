@@ -1281,7 +1281,7 @@ class LightTicketCycle:
             return _FOLLOWUP_QUIET
         sealed = intent["sealed"]
         root = hash_text(sealed["report_root"])
-        if (not state.get("staged_parent") or "deposit" in state or state.get("early_pledge")
+        if ("deposit" in state or state.get("early_pledge")
                 or state.get("assigned_ticket") is None or state.get("round") != 0
                 or any(state.get(k) != v for k, v in dict(genesis=chain, request=request, ticket=ticket,
                        owner=self.script, report_root=root, scientific_root=intent["commitment"],
@@ -1308,6 +1308,11 @@ class LightTicketCycle:
             return _FOLLOWUP_QUIET
         if placed and (placed["anchor"] != anchor or "settlement" in placed
                        or not self.verify(self.script, report.challenge(placed["parent"]), placed["signature"])):
+            return _FOLLOWUP_QUIET
+        # A reply can be lost after the peer accepted our exact report.
+        # A signed inclusion also recovers older journals with no attempt marker.
+        # A catalogue by itself still cannot initiate a report.
+        if not (state.get("staged_parent") or state.get("gold_stage_attempt") is True or placed):
             return _FOLLOWUP_QUIET
         body = verify_report_reveal(sealed, root)
         computed = body["computed"]
@@ -1339,6 +1344,11 @@ class LightTicketCycle:
             if stop():
                 return _FOLLOWUP_QUIET
             staged = self.client.stage_compact_report(anchor, parent, report, signature)
+            if not state.get("staged_parent"):
+                # Only a validated reply restores the worker's audit marker.
+                if staged.get("report_staged") is not True or changed():
+                    return _FOLLOWUP_QUIET
+                state = self._merge_compact_report(path, state, staged_parent=parent)
         if staged.get("report_included") is not True:
             # A placement may arrive without a change of head. Revisit at
             # the existing assignment check interval, not every second.
@@ -1603,6 +1613,11 @@ class LightTicketCycle:
                 acknowledgement = self.sign(quoted.acknowledgement(pledge["seal"], owned.identity[::-1].hex()))
                 state = self._merge_compact_report(path, state, early_ack=acknowledgement)
             options["early_ack"] = acknowledgement
+        # Record intent before the first send. This is not a staging acknowledgement.
+        if (state.get("gold_membership_root") and state.get("assigned_ticket") and not options
+                and not state.get("staged_parent") and not state.get("gold_stage_attempt")
+                and rules_for(owned.chain).report_audits_from):
+            state = self._merge_compact_report(path, state, gold_stage_attempt=True)
         try:
             staged = self.client.stage_compact_report(anchor, parent, owned, signature, **options)
         except WorkServiceUnavailable:
