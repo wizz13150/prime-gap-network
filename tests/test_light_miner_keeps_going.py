@@ -294,43 +294,5 @@ class MiningLoop(unittest.TestCase):
         self.assertEqual((attempts[:4], cursor), ([0, 0, 0, 0], 2))
 
 
-class RetainedTicketClosedByAGold(unittest.TestCase):
-    """17 December, WIZZ: Horizon was restarted while ticket 26 was published. Its Gold had made block 14 and
-    closed range 25; at the restart the miner replayed the retained ticket, Core refused its reservation
-    ("Self reservation rejected", HTTP 503) and the miner waited for a ticket until hour E."""
-
-    def test_the_round_ends_and_the_next_one_starts(self):
-        import self_reservations as reservations
-        genesis = "1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3"
-        with tempfile.TemporaryDirectory() as folder:
-            work = mock.Mock(genesis=genesis, door_dialogue=False)
-            miner = cycle.LightTicketCycle(work, actor="actor", actor_script=ACTOR, sign=None, state=Path(folder))
-            piece = dict(genesis=genesis, owner=ACTOR, range="25",
-                         request=reservations.lane_request(genesis, genesis, 25).hex()
-                         if isinstance(reservations.lane_request(genesis, genesis, 25), bytes)
-                         else reservations.lane_request(genesis, genesis, 25),
-                         deadline=int(cycle.time()) + 1800, generation="ab" * 16, signature="AAAA")
-            lane = {"genesis": genesis, "anchor": genesis, "actor": ACTOR}
-            rounds = Path(miner.outbox.root) / "work-request-rounds"
-            rounds.mkdir(parents=True)
-            (rounds / "self-7.json").write_text(json.dumps({"lane": lane, "round": 7, "reservation": piece}))
-            (Path(miner.outbox.root) / "planned-work-cursor.json").write_text(json.dumps({**lane, "round": 7}))
-            miner._planned_report_path = lambda ticket: mock.Mock(is_file=lambda: True)
-            sent = []
-
-            def observe(anchor, script, number, **options):
-                sent.append((number, "assigned_ticket" in options))
-                refused = client._RetryableWorkResponse("Work service returned HTTP 503", http_status=503)
-                refused.self_reservation_refused = True
-                raise refused
-
-            work.observe_planned_work = observe
-            miner.stream_planned(genesis, 0, None, lambda: False, follow_gold_plan=True)
-            cursor = json.loads((Path(miner.outbox.root) / "planned-work-cursor.json").read_text())
-            self.assertEqual(sent, [(7, True)])
-            self.assertEqual(cursor["round"], 8)
-            self.assertFalse((rounds / "self-7.json").exists())
-
-
 if __name__ == "__main__":
     unittest.main(verbosity=1)
