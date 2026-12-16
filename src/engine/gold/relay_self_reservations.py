@@ -215,7 +215,10 @@ class SelfReservationService:
         if self.store is None or not rules.self_reach or not ranges:
             return choose(numbers, 0)
         with self._lock:
-            top = self._tops.get(tip)
+            if tip not in self._tops:  # its bound is gone: read the list and its bound again, together
+                self._window = (None, None, ())
+                raise HeadChanged("The self-reservation window moved")
+            top = self._tops[tip]
         first = ranges[-1] + 1
         # Core GoldRangeInReach: the reach ends self_reach above the highest Gold. The list can end far below it.
         stop = min(max(ranges[-1], -1 if top is None else top) + rules.self_reach + 1, 1 << 64)

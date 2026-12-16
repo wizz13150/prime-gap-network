@@ -136,6 +136,24 @@ class Dispatch(unittest.TestCase):
         self.arrive(NOW - 1)
         self.assertEqual(self.light(signed)["range"], str(RANGE + 1))
 
+    def test_light_restart_finishes_the_work_it_already_started(self):
+        """Review of 16 Dec 2026: "taken" says the range is occupied at this door, not who came first."""
+        signed = self.piece(door.MINER, NOW)
+        (Path(self.temp) / "tickets" / signed.ticket_hex()).mkdir(parents=True)
+        self.arrive(NOW + 1)  # a door that had forgotten the first reservation
+        self.now += 55
+        work = self.light(signed)
+        self.assertEqual(work["assigned_ticket"], signed.lease_wire())
+        self.assertEqual(work["ticket_hour_left"], HOUR - 55)
+
+    def test_started_work_keeps_the_earliest_signed_hour(self):
+        earliest, later = self.piece(door.MINER, NOW - 1), self.piece(door.MINER, NOW)
+        (Path(self.temp) / "tickets" / later.ticket_hex()).mkdir(parents=True)
+        self.assertIs(self.store.receive(earliest, NOW), True)
+        self.now = NOW + 55
+        work = self.light(later)
+        self.assertEqual((work["assigned_ticket"], work["ticket_hour_left"]), (earliest.lease_wire(), HOUR - 56))
+
     def test_return_to_door_holding_finished_ticket_does_not_block_next_one(self):
         first = self.piece(door.MINER, NOW-1)
         self.assertIs(self.store.receive(first, NOW), True)

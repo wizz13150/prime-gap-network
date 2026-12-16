@@ -8,7 +8,7 @@ from contextlib import closing
 import test_expired_self_reports as expiry
 import test_settled_draw as draw
 from horizon_core_rpc import CoreRpcError
-from light_gateway import CoreObservationError
+from light_gateway import CoreObservationError, HeadChanged
 from self_reservations import HOUR, POOL, lane_request
 
 FIRST = draw.FIRST
@@ -137,6 +137,15 @@ class AlwaysHundred(unittest.TestCase):
         self.service._read_window({"head_hash": "0e" * 32})
         self.g._call = call
         self.assertEqual(self.service.window(), observed)
+        self.service.reserve()
+        self.assertEqual(len(self.pool()), POOL)
+
+    def test_a_lost_bound_is_read_again_with_its_list(self):
+        self.far_below()
+        self.service.window()
+        self.service._tops.clear()
+        with self.assertRaises(HeadChanged):
+            self.service.reserve()
         self.service.reserve()
         self.assertEqual(len(self.pool()), POOL)
 

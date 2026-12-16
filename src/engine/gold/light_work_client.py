@@ -1788,13 +1788,16 @@ class LightWorkClient:
             # A node that has no room or learned about the signature late can still serve it.
             # Never start a second calculation after learning of a competing holder. A sealed
             # report already exists on retries and still has to reach publication before E.
-            # compute_planned verifies its full contract and root before reuse.
+            # compute_planned verifies its full contract and root before reuse. A calculation already
+            # started goes on too, as in Beta 114: "taken" does not say who came first.
             if refusal in ("taken", "held") and rules_for(self.genesis).report_audits_from:
                 if tickets.path is not None and (
                         tickets.path.parent / "tickets" / piece.ticket_hex() / "network-report.json").is_file():
                     return piece
                 if refusal == "taken":
-                    return None
+                    started = tickets.path is not None and (
+                        tickets.path.parent / "tickets" / piece.ticket_hex()).is_dir()
+                    return piece if started else None
                 # Another generation of the same ticket may have reached this node first.
                 # Prefer the earlier signed hour. A held reply alone cannot mint a new one.
                 return self._door_offer(tickets, head_hash, tickets.anchor, piece.owner, None, now,
