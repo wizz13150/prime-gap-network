@@ -369,6 +369,11 @@ class LightTicketCycle:
                     audit_handoff.compute(audit, submit=submit_audit)
                     waiting_on = None
                     continue
+                if self._completed_computations != observed_computations:
+                    # A completed computation ends the previous wait, even if the next refusal is identical.
+                    observed_computations = self._completed_computations
+                    idle = 1.0
+                    waiting_on = None
                 if (isinstance(error, WorkNotAssigned) and self.on_unassigned is not None
                         and waiting_on != anchor and not stopping()):
                     self.on_unassigned(str(error))
@@ -378,10 +383,6 @@ class LightTicketCycle:
                     if idle >= 4.0 and reason != waiting_on:
                         self.on_unassigned(reason)
                         waiting_on = reason
-            if self._completed_computations != observed_computations:
-                # A useful computation can finish before this stream later loses Work.
-                observed_computations = self._completed_computations
-                idle = 1.0
             _wait_to_retry(idle, stopping)
             idle = min(RETRY_CEILING_SECONDS, idle * 2)
 
