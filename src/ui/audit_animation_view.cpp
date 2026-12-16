@@ -1,5 +1,8 @@
 #include "ui/audit_animation_view.h"
 #include "ui/audit_activity_presentation.h"
+#include "ui/render/chart_chip.h"
+#include "ui/render/pill_switch.h"
+#include "ui/render/time_zone_switch.h"
 #include <algorithm>
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -9,6 +12,7 @@
 #include <QLabel>
 #include <QPointer>
 #include <QPainter>
+#include <QButtonGroup>
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QSet>
@@ -23,36 +27,6 @@
 #endif
 namespace pgn::ui{
 namespace {
-// v3.2 uses a single keyboard-operable switch, not two independent modes.
-class TicketModeSwitch final : public QPushButton {
-public:
- explicit TicketModeSwitch(QWidget* parent):QPushButton(parent){
-  setObjectName("pgn-audit-mode-graph");
-  setAccessibleName("Graph instead of animation");
-  setCheckable(true);setCursor(Qt::PointingHandCursor);
-  setFixedHeight(26);setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
- }
- QSize sizeHint()const override{
-  const QFontMetrics m(labelFont());
-  return {m.horizontalAdvance("Animation")+m.horizontalAdvance("Graph")+62,26};
- }
-private:
- QFont labelFont()const{auto f=font();f.setPixelSize(13);return f;}
- void paintEvent(QPaintEvent*)override{
-  QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setFont(labelFont());
-  const int left=3+p.fontMetrics().horizontalAdvance("Animation")+8;
-  const auto text=[&](int x,const char* label,bool active){
-   p.setPen(QColor(active?"#e8fffb":"#829fa3"));
-   p.drawText(QRect(x,0,width()-x,height()),Qt::AlignVCenter|Qt::AlignLeft,QString::fromLatin1(label));
-  };
-  if(!isEnabled())p.setOpacity(0.55);
-  text(3,"Animation",!isChecked());text(left+48,"Graph",isChecked());
-  p.setPen(QColor(hasFocus()||underMouse()?"#8ae2cd":"#2f6f66"));
-  p.setBrush(QColor("#1f4f4a"));p.drawRoundedRect(QRectF(left,3,40,20),10,10);
-  p.setPen(Qt::NoPen);p.setBrush(QColor("#77e8ca"));
-  p.drawEllipse(QRectF(left+(isChecked()?23:3),6,14,14));
- }
-};
 constexpr int auditPollMs=2000;
 constexpr int backedOffPollMs=10000;
 constexpr int slowReplyMs=350;
@@ -66,7 +40,15 @@ void AuditAnimationView::registerLocalRenderer(){
 }
 struct AuditAnimationView::Impl{
  TicketSeriesReader series;
- QPushButton* graph{};
+ // The tab opens on the graph (Alex, 16 Dec 2026: "le graphe par défaut"); the wallet's switch shows the animation.
+ PillSwitch* animation{};QWidget* graphBar{};QButtonGroup* periods{};TimeZoneSwitch* zone{};
+ bool graphShown()const{return animation&&!animation->isChecked();}
+ void showGraph(){
+  series.publish({{"action","show"}});
+  // No period lit after a zoom: the graph keeps its own window.
+  if(periods&&periods->checkedId()>=0)series.publish({{"action","period"},{"seconds",periods->checkedId()}});
+  series.publish({{"action","zone"},{"local",!(zone&&zone->isChecked())}});
+ }
  Reader reader;Projection projection;QTimer timer;QLabel* status{};QPushButton* previewButton{};qint64 height{};QString hash;QJsonArray watched,displayed;QJsonObject last;
  bool busy{},reset{true},started{},ready{},preview{},warming{};quint64 generation{};int fastReplies{};
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
@@ -84,8 +66,19 @@ AuditAnimationView::AuditAnimationView(Reader reader,Projection projection,QWidg
  impl_->surface=new pgn::audit3d::Surface(this);box->addWidget(impl_->surface,1);
  impl_->surface->onPreview=[this]{preview();};
  impl_->surface->onAtlas=[this](const QJsonObject& command){
+  if(command.value("action")=="graph_period"){
+   // The graph lights the period it shows: none after a zoom or a pan, All after a double-click.
+   if(auto* group=impl_->periods){
+    const auto period=command.value("period");
+    auto* lit=period.isDouble()?group->button(period.toInt()):nullptr;
+    group->setExclusive(false);
+    for(auto* button:group->buttons())button->setChecked(button==lit);
+    group->setExclusive(true);
+   }
+   return;
+  }
   if(command.value("action")=="graph_winner"){
-   if(impl_->graph&&impl_->graph->isChecked()&&isVisible())
+   if(impl_->graphShown()&&isVisible())
     impl_->series.winner(command.value("height").toInt(),command.value("tip").toString());
    return;
   }
@@ -95,9 +88,9 @@ AuditAnimationView::AuditAnimationView(Reader reader,Projection projection,QWidg
  impl_->surface->onWatched=[this](const QJsonArray& ids){if(!impl_->preview)impl_->displayed=ids;};
  impl_->surface->onReady=[this]{
   impl_->series.reset();
-  if(impl_->graph){
-   impl_->graph->setEnabled(true);
-   if(impl_->graph->isChecked())impl_->series.publish({{"action","show"}});
+  if(impl_->animation){
+   impl_->animation->setEnabled(true);
+   if(impl_->graphShown())impl_->showGraph();
   }
   impl_->ready=true;impl_->previewButton->setEnabled(true);if(!isVisible()&&!impl_->warming)impl_->surface->suspend();refresh();};
  impl_->surface->onError=[this](const QString& error){impl_->previewButton->setEnabled(false);impl_->status->setText(error);setProperty("pgn_audit_animation_error",error);};
@@ -109,21 +102,54 @@ AuditAnimationView::AuditAnimationView(Reader reader,Projection projection,QWidg
 }
 void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
- if(impl_->graph||!read)return;
+ if(impl_->animation||!read)return;
  impl_->series.read=std::move(read);
  impl_->series.publish=[this](QJsonObject message){
   impl_->surface->project({{"__ticketGraph",message}});
  };
- auto* line=layout()->itemAt(0)->layout();
- impl_->graph=new TicketModeSwitch(this);
- impl_->graph->setEnabled(impl_->ready);
- line->addWidget(impl_->graph);
- connect(impl_->graph,&QPushButton::toggled,this,[this](bool show){
+ auto& d=*impl_;
+ auto* line=static_cast<QHBoxLayout*>(layout()->itemAt(0)->layout());
+ // The graph's legend, periods and time zone sit on the switch's line, with the wallet chart's own buttons
+ // (Alex, 16 Dec 2026: "au même niveau que le bouton d'animation").
+ d.graphBar=new QWidget(this);
+ auto* bar=new QHBoxLayout(d.graphBar);bar->setContentsMargins(0,0,0,0);bar->setSpacing(6);
+ const std::pair<QString,const char*> keys[]{
+  {QStringLiteral("\u2014 Tickets settled per hour"),"#5fd3a8"},{QStringLiteral("\u2501 2 h average"),"#ffffff"},
+  {QStringLiteral("\u25cf Blocks"),"#9fb3b6"}};
+ for(const auto& [label,color]:keys){
+  auto* key=new QLabel(label,d.graphBar);
+  key->setStyleSheet(QStringLiteral("color:%1;font:12px 'Segoe UI';").arg(QLatin1String(color)));
+  bar->addWidget(key);bar->addSpacing(6);
+ }
+ d.periods=new QButtonGroup(d.graphBar);d.periods->setExclusive(true);
+ const std::pair<const char*,int> spans[]{{"1 h",3600},{"24 h",86400},{"7 d",604800},{"All",0}};
+ for(const auto& [label,seconds]:spans){
+  auto* chip=new ChartChip(QString::fromLatin1(label));
+  chip->setObjectName("pgn-audit-graph-span-"+QString::number(seconds));
+  chip->setChecked(seconds==604800);
+  d.periods->addButton(chip,seconds);bar->addWidget(chip);
+ }
+ connect(d.periods,&QButtonGroup::idClicked,this,[this](int seconds){
+  if(impl_->graphShown())impl_->series.publish({{"action","period"},{"seconds",seconds}});
+ });
+ d.zone=new TimeZoneSwitch(d.graphBar);bar->addWidget(d.zone);
+ connect(d.zone,&QCheckBox::toggled,this,[this](bool utc){
+  if(impl_->graphShown())impl_->series.publish({{"action","zone"},{"local",!utc}});
+ });
+ line->addWidget(d.graphBar);
+ d.animation=new PillSwitch(this);
+ d.animation->setObjectName("pgn-audit-mode-animation");d.animation->setText("Animation");
+ d.animation->setAccessibleName("Animation instead of graph");
+ d.animation->setToolTip("On: the live 3D animation of the audits. Off: the tickets settled per hour.");
+ d.animation->setEnabled(d.ready);
+ line->addWidget(d.animation);
+ connect(d.animation,&QCheckBox::toggled,this,[this](bool animate){
   auto& d=*impl_;
+  d.graphBar->setVisible(!animate);
   d.series.stop();
-  d.series.publish({{"action",show?"show":"hide"}});
+  if(animate)d.series.publish({{"action","hide"}});else d.showGraph();
   d.preview=false;d.reset=true;
-  if(show)d.series.observe(d.hash,int(d.height));
+  if(!animate)d.series.observe(d.hash,int(d.height));
   else refresh();
  });
 #else
@@ -205,7 +231,7 @@ void AuditAnimationView::reproject(){
 }
 void AuditAnimationView::preview(){
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
- if(!impl_->ready||(impl_->graph&&impl_->graph->isChecked()))return;++impl_->generation;impl_->preview=true;impl_->status->setText(QStringLiteral("Animation preview \u00b7 simulated activity"));impl_->surface->preview(impl_->projection?impl_->projection({},impl_->surface):QJsonObject{});
+ if(!impl_->ready||impl_->graphShown())return;++impl_->generation;impl_->preview=true;impl_->status->setText(QStringLiteral("Animation preview \u00b7 simulated activity"));impl_->surface->preview(impl_->projection?impl_->projection({},impl_->surface):QJsonObject{});
  const auto generation=impl_->generation;QTimer::singleShot(35000,this,[this,generation]{if(generation!=impl_->generation||!isVisible())return;impl_->preview=false;impl_->reset=true;refresh();});
 #endif
 }
@@ -241,7 +267,7 @@ void AuditAnimationView::refresh(){
   }
   if(!error.isEmpty()){d.status->setText(QStringLiteral("Audit activity unavailable \u00b7 ")+error);guard->setProperty("pgn_audit_animation_error",error);return;}
   d.reset=false;d.last=view;const auto state=view.value("state").toObject();d.height=state.value("height").toInteger();d.hash=state.value("bestblockhash").toString();
-  if(d.graph&&d.graph->isChecked())d.series.observe(d.hash,int(d.height));
+  if(d.graphShown())d.series.observe(d.hash,int(d.height));
   const auto rows=auditAnimationRows(view);
   d.watched=d.displayed;QSet<QString> ids;for(const auto& id:d.displayed)ids.insert(id.toString());for(const auto& row:rows){const auto report=row.toObject();bool active=false;for(const auto& j:report.value("jobs").toArray()){const auto job=j.toObject();active|=job.value("state")=="committed"||(job.value("state")=="assigned"&&!job.value("expired").toBool());}if(active&&d.watched.size()<32&&!ids.contains(report.value("request_id").toString())){d.watched.append(report.value("request_id"));ids.insert(report.value("request_id").toString());}}
   const auto totals=view.value("totals").toObject();const auto jobs=totals.value("active_jobs").toInteger();d.status->setText(auditActivityHeadline(view));d.status->setToolTip(auditActivityExplanation(view));d.status->setWordWrap(true);

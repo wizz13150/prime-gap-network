@@ -61,7 +61,8 @@ function lower(points, t) {
     return a;
 }
 
-export function mountTicketGraph(requestWinner) {
+// choosePeriod tells the tab which period button to light: its seconds, 0 for All, null after a zoom or a pan.
+export function mountTicketGraph(requestWinner, choosePeriod) {
     const series = new BlockSeries();
     const host = document.createElement('section');
     host.id='pgn-ticket-graph';
@@ -70,28 +71,16 @@ export function mountTicketGraph(requestWinner) {
       #pgn-ticket-graph{position:absolute;inset:0 0 64px;z-index:10;background:#03141b;
         padding:0 26px;box-sizing:border-box;font:13px "Segoe UI",sans-serif;color:#cfe3e6;user-select:none}
       #pgn-ticket-graph:not([hidden]){display:flex;flex-direction:column}
-      #pgn-ticket-graph .bar,#pgn-ticket-graph .keys,#pgn-ticket-graph .choices{display:flex;align-items:center;gap:6px}
-      #pgn-ticket-graph .bar{justify-content:space-between;flex-wrap:wrap}
-      #pgn-ticket-graph .keys{gap:14px}
-      #pgn-ticket-graph button{cursor:pointer;background:transparent;border:1px solid #285159;
-        border-radius:12px;padding:2px 9px;color:#a6c1c3;font:inherit}
-      #pgn-ticket-graph button:hover{border-color:#9fd8cf}
-      #pgn-ticket-graph button[aria-pressed=true]{color:#e8fffb;background:#123d3d;border-color:#5fd3a8}
       #pgn-ticket-graph canvas{width:100%;height:0;flex:1;cursor:crosshair;touch-action:none}
       #pgn-ticket-graph output{display:block;color:#e8f4f2;margin:4px 0;padding:3px 10px;line-height:18px;
         background:#0c2a2c;border:1px solid #2c6b66;border-radius:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-      @media(max-width:720px){#pgn-ticket-graph{font-size:10px}#pgn-ticket-graph .keys{gap:6px}
-        #pgn-ticket-graph button{padding:1px 5px}}
-      </style><div class="bar"><div class="keys">
-      <span style="color:#5fd3a8">— Tickets settled per hour</span><span style="color:white">━ 2 h average</span>
-      <span style="color:#9fb3b6">● Blocks</span></div>
-      <div class="choices" aria-label="Period"></div><div class="choices" aria-label="Time zone"></div></div>
+      @media(max-width:720px){#pgn-ticket-graph{font-size:10px}}
+      </style>
       <output></output>
       <canvas role="img" aria-label="Tickets settled per hour, two-hour average and block times"></canvas>`;
     document.body.appendChild(host);
     const canvas=host.querySelector('canvas'), ctx=canvas.getContext('2d');
     const info=host.querySelector('output');
-    const [periods,zones]=host.querySelectorAll('.choices');
     let period=7*86400, local=false, from=0, to=1, first=0, last=1;
     let message='Waiting for the verified chain…', hover=null, dragging=null, frame=0;
     let winnerTimer=0, selectedBlock=0;
@@ -107,27 +96,12 @@ export function mountTicketGraph(requestWinner) {
         },300);
     }
     const hint='Hover the chart or a block · Wheel to zoom · Drag to pan · Double-click for all';
-    function choices(container, items, selected, update) {
-        for(const [label,value] of items){
-            const button=document.createElement('button');
-            button.textContent=label;
-            button.type='button';
-            button.setAttribute('aria-pressed',String(value===selected));
-            button.onclick=()=>{
-                for(const other of container.children)other.setAttribute('aria-pressed',String(button===other));
-                update(value);
-            };
-            container.appendChild(button);
-        }
-    }
     function preset(seconds) {
         period=seconds;
         [from,to]=windowFor(last-(period||last-first),period||last-first,first,last);
         hover=null;
         repaint();
     }
-    choices(periods,[['1 h',3600],['24 h',86400],['7 d',604800],['All',0]],period,preset);
-    choices(zones,[['UTC',false],['Local',true]],local,value=>{local=value;repaint();});
     function date(t, style) {
         const d=new Date(t*1000);
         const part=name=>d[(local?'get':'getUTC')+name]();
@@ -168,6 +142,9 @@ export function mountTicketGraph(requestWinner) {
         switch(m.action) {
         case 'show': host.hidden=false;message='Waiting for the verified chain…';break;
         case 'hide': host.hidden=true;hover=dragging=null;return;
+        // The period and time-zone buttons are the wallet's, on the tab's line.
+        case 'period': preset(m.seconds);return;
+        case 'zone': local=!!m.local;repaint();return;
         case 'loading': message='Reading confirmed blocks…';break;
         case 'unavailable': message='Ticket history unavailable at this chain head';break;
         case 'cached': complete();return;
@@ -257,8 +234,8 @@ export function mountTicketGraph(requestWinner) {
             ' · Rate '+p.rate+' tickets/h · 2 h average '+p.average.toFixed(1)+' tickets/h');
     }
     const custom=(begin,span)=>{
+        if(period!==null)choosePeriod?.(null);
         period=null;
-        for(const b of periods.children)b.setAttribute('aria-pressed','false');
         [from,to]=windowFor(begin,span,first,last);
         repaint();
     };
@@ -282,7 +259,7 @@ export function mountTicketGraph(requestWinner) {
     };
     canvas.onpointerleave=()=>{hover=null;repaint();};
     canvas.onlostpointercapture=canvas.onpointercancel=()=>{dragging=null;repaint();};
-    canvas.ondblclick=()=>periods.lastElementChild.click();
+    canvas.ondblclick=()=>{preset(0);choosePeriod?.(0);};
     new ResizeObserver(repaint).observe(canvas);
     return {get visible(){return !host.hidden;},receive};
 }
