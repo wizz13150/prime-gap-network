@@ -148,7 +148,7 @@ class AuditJob:
         as soon as the line is orange). The answers do not depend on the report's place: once a block holds
         the report, the receipt is made with placed() and this same draw."""
         r = placed.deposit.report
-        _require(placed.block is None and type(tip_height) is int and rules.prior_anchor_open(tip_height + 1) and
+        _require(type(tip_height) is int and rules.prior_anchor_open(tip_height + 1) and
                  draw.get("prior") is True and draw.get("autonomous") is True and draw.get("audited") is False and
                  draw.get("owner") == r.owner and draw.get("request_id") == r.request and
                  draw.get("report_id") == r.identity[::-1].hex(), "No finished report at this tip")

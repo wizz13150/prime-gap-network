@@ -317,9 +317,9 @@ class AutonomousAuditTests(unittest.TestCase):
         self.assertEqual(k, 9)
         self.assertEqual(replace(CLAIM_ANCHOR_RULES, claim_anchor_from=0, prior_anchor_from=0, prior_anchor_reach=0),
                          AUTONOMOUS_AUDIT_RULES)
-        self.assertTrue(CLAIM_ANCHOR_RULES.prior_anchor_allowed(14, 13) and CLAIM_ANCHOR_RULES.prior_anchor_allowed(20, 14))
-        self.assertFalse(CLAIM_ANCHOR_RULES.prior_anchor_allowed(13, 12) or CLAIM_ANCHOR_RULES.prior_anchor_allowed(21, 14)
-                         or CLAIM_ANCHOR_RULES.prior_anchor_allowed(14, 14))
+        self.assertTrue(CLAIM_ANCHOR_RULES.prior_anchor_allowed(12, 11) and CLAIM_ANCHOR_RULES.prior_anchor_allowed(18, 12))
+        self.assertFalse(CLAIM_ANCHOR_RULES.prior_anchor_allowed(11, 10) or CLAIM_ANCHOR_RULES.prior_anchor_allowed(19, 12)
+                         or CLAIM_ANCHOR_RULES.prior_anchor_allowed(12, 12))
         self.assertEqual([CLAIM_ANCHOR_RULES.audit_anchor_height(h) for h in (1, k - 1, k, k + 1)], [2, k, k, k + 1])
         self.assertFalse(any(rule.claim_anchor_active(1 << 30) for _, rule in RULE_TABLE if rule != CLAIM_ANCHOR_RULES))
         self.assertEqual(dict(RULE_TABLE)["1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3"],

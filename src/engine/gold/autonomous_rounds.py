@@ -6,6 +6,7 @@ authority for qualification and settlement. No network enables this by default.
 """
 from dataclasses import dataclass
 from threading import RLock
+import time
 
 from autonomous_audits import AuditJob, Placed, reservation
 from autonomous_deposit import Deposit
@@ -106,9 +107,9 @@ class AutonomousWorker:
         for offer in offers:
             item = Deposit.read(chain, bytes.fromhex(offer["deposit"]), self.curve, verify)
             reservation(item.report, verify)
-            if offer["draw"].get("prior") is True:
+            if offer["block"] is None:
                 # A finished report not in a block yet (Alex, 16 Dec 2026): no place, the tip is its anchor.
-                _require(offer["block"] is None and offer["height"] is None and offer["position"] == 0
+                _require(offer["draw"].get("prior") is True and offer["height"] is None and offer["position"] == 0
                          and offer["path"] == [], "Unexpected prior audit")
             else:
                 _id(offer["block"])
@@ -191,6 +192,7 @@ class AutonomousRounds:
         # Their answers are kept under prior_key(request) until a block holds the report.
         self.prior = {}
         self.offered = {}  # prior_key(request) -> {slot: actor}: the audits a miner took (violet)
+        self.anchors = {}  # subject -> anchor height of a placed report audited before its block
 
     def _index(self, rules, height):
         """True once every block since the activation was read; the newest ones come first."""
@@ -254,20 +256,26 @@ class AutonomousRounds:
                 except (KeyError, TypeError, ValueError, CoreRpcError):
                     incomplete = True
             # A report audited before its block keeps its draw and its answers once a block holds it.
-            moved = {}
+            moved, anchors = {}, {}
             with self.lock:
-                prior = dict(self.prior)
+                prior, kept = dict(self.prior), {s: (self.jobs.get(s), a) for s, a in self.anchors.items()}
             for subject, placed in pending.items():
+                old, anchor = kept.get(subject, (None, None))
+                if (old is not None and old[0].prior and old[0].placed == placed and
+                        rules.prior_anchor_allowed(placed.height, anchor) and self._on_branch(old[0].draw.beacon, anchor)):
+                    jobs[subject], anchors[subject] = old, anchor  # same job: its answers stay
+                    continue
                 held = prior.get(placed.deposit.report.request)
                 if (held is None or not rules.prior_anchor_allowed(placed.height, held[2]) or
                         placed.deposit != held[0].placed.deposit or not self._on_branch(held[0].draw.beacon, held[2])):
                     continue
+                key = prior_key(placed.deposit.report.request)
                 with self.lock:
-                    answers = dict(self.answers.get(prior_key(placed.deposit.report.request), {}))
-                if answers:
+                    answers, taken = dict(self.answers.get(key, {})), self.offered.get(key)
+                if answers or taken:
                     jobs[subject] = held[0].placed_in(placed), held[1]
-                    moved[subject] = answers
-            prior = self._prior_jobs(rules, tip, height, pending, prior)
+                    moved[subject], anchors[subject] = answers, held[2]
+            prior = {} if incomplete else self._prior_jobs(rules, tip, height, pending, prior)
             if service._head() != tip:
                 return
             self.index.keep()
@@ -283,11 +291,13 @@ class AutonomousRounds:
                     held = self.answers.setdefault(subject, {})
                     for slot, answer in answers.items():
                         held.setdefault(slot, answer)
-                for request in set(self.prior) - set(prior):
-                    self.answers.pop(prior_key(request), None)
-                    self.disputes.pop(prior_key(request), None)
-                    self.offered.pop(prior_key(request), None)
-                self.prior = prior
+                for request, (job, _, _) in self.prior.items():
+                    # Gone, or drawn again on another tip: the answers of the old draw are worthless.
+                    if request not in prior or prior[request][0].draw.beacon != job.draw.beacon:
+                        self.answers.pop(prior_key(request), None)
+                        self.disputes.pop(prior_key(request), None)
+                        self.offered.pop(prior_key(request), None)
+                self.prior, self.anchors = prior, anchors
                 self.head, self.height, self.incomplete = tip, height, incomplete
                 self.pending, self.jobs, self.draws = pending, jobs, draws
         # A temporarily unavailable preview never consumes the answers.
@@ -312,7 +322,8 @@ class AutonomousRounds:
         try:
             with closing(sqlite3.connect(str(store), timeout=2)) as db:
                 return db.execute("""SELECT request_id,report_id,script FROM compact_gold_deposits
-                                     WHERE genesis=?""", (self.service.genesis,)).fetchall()
+                                     WHERE genesis=? AND deadline>?""",
+                                  (self.service.genesis, int(time.time()))).fetchall()
         except sqlite3.Error:
             return []
 
