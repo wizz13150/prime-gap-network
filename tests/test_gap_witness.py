@@ -100,6 +100,48 @@ class Witness(unittest.TestCase):
         with self.assertRaises(ValueError):
             g.ticket_witnesses(Path(tempfile.gettempdir()) / "no-such-ticket", self.START, self.END, ["0"] * 100)
 
+    def test_an_archived_ticket_gives_the_same_witnesses(self):
+        # 16 Dec, block 1 of 1b003fb5: Horizon archives a sealed ticket and deletes its index before the
+        # report is deposited. The witnesses then come from the exact export the ticket keeps.
+        import json
+        from unittest import mock
+        import horizon_scientific_gaps as exported
+        import horizon_ticket_archive as archive
+
+        ticket = "ab" * 32
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, root, True)
+        folder = root / "tickets" / ticket
+        rows = self.rows() + [(self.START + 7, 1500, 0, 1), (self.START + 9, 1500, 1, 0)]
+        rows.sort()
+        __import__("shutil").copytree(self.folder(rows), folder)
+        configuration = dict(ticket_id=ticket, start=str(self.START), end=str(self.END),
+                             threshold_policy=dict(policy_id="test"))
+        binding = json.dumps(dict(configuration_hash=exported.header(configuration)["configuration_sha256"]))
+        with closing(sqlite3.connect(folder / g.INDEX)) as db, db:
+            db.execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
+            db.execute("INSERT INTO meta VALUES('binding', ?)", (binding,))
+        live = g.ticket_witnesses(folder, self.START, self.END, ["3"] * 100)
+        descriptor = exported.create(folder, configuration)
+        (folder / g.INDEX).unlink()
+        body = dict(scientific_gap_archive=descriptor, configuration=configuration)
+        with mock.patch.object(archive, "load", return_value=body):
+            self.assertEqual(g.ticket_witnesses(folder, self.START, self.END, ["3"] * 100), live)
+            self.assertEqual(len(g.retained_gaps(folder)), 300)  # the two uncounted gaps stay out
+            wrong = ["3"] * 100
+            wrong[0] = "4"
+            with self.assertRaises(ValueError):
+                g.ticket_witnesses(folder, self.START, self.END, wrong)
+        with mock.patch.object(archive, "load", return_value=None), self.assertRaises(ValueError):
+            g.ticket_witnesses(folder, self.START, self.END, ["3"] * 100)
+        with (folder / exported.NAME).open("r+b") as stream:  # one altered byte: the export is refused
+            stream.seek(40)
+            byte = stream.read(1)
+            stream.seek(40)
+            stream.write(bytes([byte[0] ^ 1]))
+        with mock.patch.object(archive, "load", return_value=body), self.assertRaises(ValueError):
+            g.ticket_witnesses(folder, self.START, self.END, ["3"] * 100)
+
     def test_one_changed_gap_changes_the_witness(self):
         lower, upper = g.centile_bounds(self.START, self.END, 9)
         one = g.trace(lower, upper, [(lower + 1, 1500), (lower + 4001, 1600)])
