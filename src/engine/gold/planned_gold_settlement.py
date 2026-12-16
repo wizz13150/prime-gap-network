@@ -198,9 +198,14 @@ class PlannedGoldSettlement:
                 or not all(_hash(value) for value in approved_report_batch)):
             raise ValueError("Expected an approved report plan and exact Gold parent")
         self.gateway = gateway
+        self.autonomous_admits = autonomous_admits  # None: the local Core judges each deposit
+        if rules_for(gateway.genesis).autonomous_audits_from:
+            if autonomous_curve is None:
+                import witness_curve as autonomous_curve
+            if autonomous_verify is None:
+                autonomous_verify = self._verify_owner
         self.autonomous_curve = autonomous_curve
         self.autonomous_verify = autonomous_verify
-        self.autonomous_admits = autonomous_admits
         self.database = database
         self.approved_report_batch = approved_report_batch
         self.plan_approvals = plan_approvals
@@ -634,14 +639,31 @@ class PlannedGoldSettlement:
                                                      included=included)
             return deferred
 
+    def _verify_owner(self, owner, signature, message):
+        return self.gateway.work_signer.verify(owner, signature, message) is True
+
+    def admitted_deposits(self, parent, height, scripts, *, winner=None):
+        """One verdict per deposit script, from the code of the local Core that validates the next block: the
+        ticket is still open to its owner on this branch and, unless it is the winner's, not yet in a block.
+        A single refused ticket would otherwise cost the whole block, and with it a Gold."""
+        if not scripts:
+            return []
+        result = self.gateway._call("checkpgnreportdeposits", [parent, [script.hex() for script in scripts]])
+        verdicts = result.get("deposits") if type(result) is dict else None
+        if (type(verdicts) is not list or len(verdicts) != len(scripts) or result.get("head_hash") != parent
+                or result.get("height") != height or any(type(v) is not dict or type(v.get("assigned")) is not bool
+                                                         or type(v.get("included")) is not bool for v in verdicts)):
+            raise CoreObservationError("Unexpected Core verdict on the report deposits")
+        return [v["assigned"] and (not v["included"] or index == winner) for index, v in enumerate(verdicts)]
+
     def _deposit_admission(self, parent, height):
-        if self.autonomous_curve is None or self.autonomous_verify is None or self.autonomous_admits is None:
+        if self.autonomous_curve is None or self.autonomous_verify is None:
             raise CoreObservationError("Native autonomous report validation unavailable")
         clock = getattr(self.gateway.ticket_assignments, "clock", time)
 
         def admits(report, lease):
-            return (lease.deadline > int(clock()) and
-                    self.autonomous_admits(parent, height, report, lease) is True)
+            return (lease.deadline > int(clock()) and (self.autonomous_admits is None or
+                    self.autonomous_admits(parent, height, report, lease) is True))
         return admits
 
     def check_report_deposit(self, raw, claim, parent, height):
@@ -657,6 +679,9 @@ class PlannedGoldSettlement:
             lease = reservation(item.report, self.autonomous_verify)
             if item.report != claim or not admits(claim, lease):
                 raise InvalidScope("Different report or assignment")
+            # A report already in a block may still bring its owner a Gold: only its assignment counts here.
+            if self.autonomous_admits is None and self.admitted_deposits(parent, height, [script], winner=0) != [True]:
+                raise InvalidScope("This ticket is no longer open to its owner on this branch")
         except ValueError as error:
             raise InvalidScope("Invalid autonomous report deposit") from error
         return script, lease

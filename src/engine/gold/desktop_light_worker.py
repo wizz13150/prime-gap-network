@@ -14,6 +14,7 @@ import threading
 from time import monotonic, sleep
 from traceback import extract_tb
 
+from autonomous_native import autonomous_auditor, autonomous_reports
 from compact_audit_worker import CompactAuditHandoff
 from gold_plan_signer import GoldPlanSigner
 from light_ticket_cycle import LightTicketCycle, TicketHourOver, TicketTaken, WorkerInterrupted
@@ -413,7 +414,7 @@ def main():
                 count_helper = Path(args.bundle) / "light" / ("pgn-count-proof.exe" if os.name == "nt" else "pgn-count-proof")
                 cycle = LightTicketCycle(client, **context, observe=progress.announce,
                                          count_proof_helper=count_helper if count_helper.is_file() else None,
-                                         verify=local_verify,
+                                         verify=local_verify, **autonomous_reports(args.genesis, state),
                                          on_publication_wait=status,
                                          on_unassigned=lambda reason: status(f"Waiting for a Gold ticket · {reason}"))
                 def compute(job):
@@ -438,6 +439,7 @@ def main():
                         auditors=settings.get("gold_auditors") or (),
                         rosette_builder=builder if network.get("gold_rosettes") is True else None,
                         worker_device=gpu, detailed_status=True,
+                        autonomous=autonomous_auditor(args.genesis, state),
                     )
                     publication_lock = threading.Lock()
 
@@ -555,7 +557,8 @@ def main():
                 cycle = LightTicketCycle(client, **context)
                 handoff = CompactAuditHandoff(cycle,lambda jobs:run_jobs(jobs,"Light Miner calculating a Gold audit"),
                                               local_verify,status,observe=progress.monitor_audit,worker_device=gpu,
-                                              detailed_status=True)
+                                              detailed_status=True,
+                                              autonomous=autonomous_auditor(args.genesis, state))
                 while not stopping.is_set():
                     assignment = handoff.prepare_until(stopping.is_set)
                     if assignment is not None:

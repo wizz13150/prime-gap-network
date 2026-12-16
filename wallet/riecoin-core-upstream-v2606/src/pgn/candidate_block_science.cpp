@@ -9,7 +9,7 @@
 #include <pgn/native_detached_audit_transcript.h>
 #include <pgn/native_planned_audit_witness.h>
 #include <pgn/native_compact_gold_claim.h>
-#include <pgn/native_autonomous_deposits.h>
+#include <pgn/native_autonomous_admission.h>
 #include <pgn/native_gold_rosette_claims.h>
 #include <pgn/native_gold_lease_authorities.h>
 #include <pgn/native_gold_lease_epoch.h>
@@ -303,19 +303,13 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
             // All reports must be eligible on this branch at inclusion, including
             // tickets without Gold. Share the verified lane plans across the batch.
             GoldPlanCache plans;
-            const auto& pool = ranges.policy->Definition();
             const auto assigned = [&](const GoldClaim& report) {
-                if (!rules.SelfReservation() || report.range >= pool.slots ||
-                    (pool.limit && pool.origin + pool.width * report.range >= *pool.limit)) return false;
-                const auto* plan = ReadGoldPlanForRequest(view, parent, parent, history, budget.schedule.archive,
-                    *ranges.policy, budget.signature, report.range, report.request, plans);
-                if (!plan || plan->Chain() != chain || parent.nHeight >= plan->LastReportHeight() ||
-                    !GoldSelfWindowAdmits(view, chain, parent, plan->FirstOrdinaryRange(), rules, report.range) ||
-                    !VerifyAssignedGoldClaim(report, *plan, nullptr, budget.signature)) return false;
+                if (!AutonomousReportAssigned(view, parent, history, rules, *ranges.policy, budget, plans, report))
+                    return false;
                 if (report.request != claim->request) {
                     const auto key = AutonomousTicketDepositKey(chain, report);
                     const auto subject = TicketAuditSubject(report.request, report.owner);
-                    if (view.GetPgnFact(key) || view.GetPgnFact(EarlyReportAuditKey(chain, subject)) ||
+                    if (AutonomousTicketIncluded(view, chain, report) ||
                         std::ranges::any_of(*receipts, [&](const auto& receipt) {
                             return receipt.batch_member && receipt.leaf == subject;
                         })) return false;

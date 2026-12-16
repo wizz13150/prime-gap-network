@@ -42,6 +42,7 @@ class Slot:
     job: AuditJob
     slot: int
     expires_at: None = None  # inclusion, not an extension of the ticket's signed hour
+    target: tuple | None = None  # merit target of the audited counts, from the node's own Core draw
 
 
 def _answer_wire(job, answer):
@@ -63,6 +64,9 @@ class AutonomousWorker:
     def __init__(self, curve, compute_centile, interval):
         self.curve, self.compute, self.interval = curve, compute_centile, interval
 
+    def accepts_interval(self, number, start, end):
+        return (start, end) == self.interval(number)
+
     def assignments(self, worker, head, work):
         chain, actor = worker.client.genesis, worker.cycle.script
         rules = rules_for(chain)
@@ -82,20 +86,25 @@ class AutonomousWorker:
             placed = Placed(item, offer["height"], offer["block"], offer["position"], tuple(offer["path"]))
             job = AuditJob.from_draw(rules, placed, work["head_height"], offer["draw"])
             _require(placed.subject not in seen and job.draw.allowed(actor)
-                     and (job.start, job.end) == self.interval(item.report.range_number),
+                     and self.accepts_interval(item.report.range_number, job.start, job.end),
                      "Different audit subject, interval or author")
             seen.add(placed.subject)
             slots = offer["slots"]
             _require(type(slots) is list and slots in ([0], [1], [0, 1])
                      and all(type(i) is int for i in slots) and len(tasks) + len(slots) <= limit,
                      "Invalid audit slot assignment")
-            tasks.extend(Slot(job, i) for i in slots)
+            target = offer["draw"].get("target_numerator"), offer["draw"].get("target_denominator")
+            tasks.extend(Slot(job, i, target=None if None in target else target) for i in slots)
         return tuple(tasks)
+
+    def samples(self, worker, task):
+        """The function that gives (count, trace) for each centile of this slot."""
+        return self.compute
 
     def perform(self, worker, task, submit):
         job, actor = task.job, worker.cycle.script
         answer = job.answer(self.curve, actor, task.slot, lambda _, msg: worker.cycle.sign(msg),
-                            compute=self.compute)
+                            compute=self.samples(worker, task))
         worker.cycle.note_completed_computation()
         body = dict(request=job.placed.subject, answers={"autonomous": _answer_wire(job, answer)})
 

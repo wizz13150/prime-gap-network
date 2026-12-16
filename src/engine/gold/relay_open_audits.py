@@ -220,6 +220,11 @@ class OpenAuditService:
         self.count_helper, self.database = count_helper, database
         self.identity, self.handoff = identity, handoff
         self.autonomous = None
+        if autonomous_curve is None and rules_for(gateway.genesis).autonomous_audits_from:
+            import witness_curve as autonomous_curve
+            if autonomous_admits is None:
+                # These reports are read from blocks the local Core has already validated, admission included.
+                autonomous_admits = lambda parent, height, report, lease: True  # noqa: E731
         if autonomous_curve is not None:
             if not callable(autonomous_admits):
                 raise ValueError("Missing canonical placement check")
