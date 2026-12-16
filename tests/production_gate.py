@@ -51,6 +51,7 @@ def main():
     cycle = "test_gold_production_cycle.ProductionCycle.test_expired_reports_then_gold_child_and_two_audits"
     names = [cycle] if sys.argv[2:] == ["--cycle-production"] else [
         "test_gold_production_cycle", "test_gr_initial_recovery", "test_gr_placed_peer",
+        "test_gr_ordinary_receipt", "test_gr_page",
         "test_production_reservation_history",
         "test_compact_gold_expired_rebind", "test_expired_self_reports", "test_settled_draw",
         "test_placed_draw", "test_placed_draw_race",
@@ -81,6 +82,10 @@ def main():
             "test_gr_initial_recovery.FirstClaim.test_1354_interrupted_first_claim_is_recovered_from_the_journal",
             "test_gr_initial_recovery.FirstClaim.test_batch_prepared_before_e_does_not_authorize_a_new_quote_at_e",
             "test_gr_placed_peer.Pair.test_automatic_late_delivery_on_same_head",
+            "test_gr_ordinary_receipt.OrdinarySettlement.test_1354_ordinary",
+            "test_gr_ordinary_receipt.OrdinarySettlement.test_1479_ordinary",
+            "test_gr_page.Review.test_direct_and_ordinary_first_claimed_second_recovers_same_head",
+            "test_regular_audit_priority.RegularAuditPriority.test_slow_second_lane_receives_second_regular_audit",
             "test_placed_draw.Selection9.test_whole_batch_light_and_local_before_expiry",
             "test_placed_draw_race.Proposal.test_delivery_of_slice_during_signature",
             "test_signed_opening_priority.SignedOpeningPriority.test_completed_subject_at_real_capacity_replays_before_unanswered_ones",

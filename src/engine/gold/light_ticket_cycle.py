@@ -1460,8 +1460,16 @@ class LightTicketCycle:
                     return None
                 lower = row["lower_prime"]
                 candidate = dict(lower_prime=lower, gap=str(row["gap"]))
-                offer = self.client.planned_gold_work(parent, request, scientific_root=root,
-                                                      commitment=root, gold_candidate=candidate)
+                try:
+                    offer = self.client.planned_gold_work(parent, request, scientific_root=root,
+                                                          commitment=root, gold_candidate=candidate)
+                except WorkServiceUnavailable as error:
+                    check = getattr(self.client, "ordinary_ticket_only", None)
+                    if (error.http_status == 503 and callable(check) and not stopping()
+                            and check(parent, request, self.script, confirmed, error) is True):
+                        # Keep the catalogue. A later Gold or a reorg changes the parent.
+                        return _FOLLOWUP_QUIET
+                    raise
                 contract = offer["work"]
                 if "claimed_gold_block" in contract:
                     continue

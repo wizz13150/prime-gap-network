@@ -1341,6 +1341,55 @@ class LightWorkClient:
     def planned_gold_inclusion(self, head_hash, report):
         return self.observe_compact_report(head_hash, report).get("inclusion")
 
+    def ordinary_ticket_only(self, head, request, owner, confirmed, error):
+        """An ordinary receipt alone cannot exclude a separate Gold for the same ticket."""
+        try:
+            gateway = self._gold_followup_gateway(head)
+            if error.observation != dict(host=gateway[0], port=gateway[1],
+                                         route="/v1/planned-gold-work", http_status=503):
+                return False
+            subject = _tagged_hash("PGN/GOLD/TICKET-AUDIT/1", _id(request) + _script(owner))
+            key = _tagged_hash("PGN/GOLD/CERTIFIED-BATCH-REPORT/1", _id(self.genesis) + _id(subject))
+            if key == request or not confirmed.get("challenge_anchor"):
+                return False
+            # Core selects watched keys before it truncates the activity page.
+            # Only explicit absence of the direct key is evidence on this head.
+            payload = dict(head_hash=head, after=confirmed["height"], after_hash=confirmed["block"],
+                           watched=[request, key])
+            response = self._exchange_at(gateway, "POST", "/v1/audit-activity", "PGN_LIGHT_AUDIT_ACTIVITY_V1", payload)
+            view, height = response["view"], response["head_height"]
+            state, rows = view["state"], view["audits"]
+            if (response["ready"] is not True or response["head_hash"] != head
+                    or view.get("schema") != "PGN_AUDIT_ACTIVITY_V1" or view.get("rebase") is not False
+                    or view.get("after_height") != confirmed["height"] or state.get("height") != height
+                    or state.get("genesis") != self.genesis or state.get("bestblockhash") != head
+                    or type(height) is not int or type(state.get("height")) is not int
+                    or type(view.get("after_height")) is not int
+                    or view.get("absent_watched_requests") != [request] or type(rows) is not list
+                    or len(rows) > 64):
+                return False
+            # The activity RPC returns at most 64 public rows, including
+            # watched keys. A malformed or contradictory page proves nothing.
+            found = {}
+            for row in rows:
+                if type(row) is not dict or type(row.get("audited")) is not bool:
+                    return False
+                identity = row["request_id"]
+                _id(identity)
+                if identity == request or identity in found:
+                    return False
+                found[identity] = row
+            self._verify_confirmed_report(confirmed, height, owner, early_anchor=confirmed["challenge_anchor"])
+            audit = found[key]
+            return (audit.get("report_kind") == "ticket" and audit.get("ticket_request") == request
+                    and audit.get("audited") is True and audit.get("certified_owner") == owner
+                    and audit.get("certified_report") == confirmed["report_root"]
+                    and audit.get("details_root") == confirmed["details_root"]
+                    and audit.get("settlement_block") == confirmed["block"]
+                    and audit.get("challenge_anchor") == confirmed["challenge_anchor"])
+        except (WorkConnectionError, AttributeError, KeyError, TypeError, ValueError):
+            return False
+
     def settled_compact_report(self, head_hash, request, owner):
         _id(head_hash)
         _id(request)
