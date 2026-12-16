@@ -441,19 +441,6 @@ class CompactAuditHandoff:
                             continue
                         if lease.deadline <= time():
                             continue
-                    if reserved and rules.autonomous_audits_from and "deposit" not in state:
-                        try:
-                            status = self.client.status()
-                            renewed = status["head_hash"] == head and self.cycle.renew_with_deposit(
-                                path, state, status["head_height"] + 1)
-                        except (KeyError, OSError, TypeError, ValueError, sqlite3.Error) as error:
-                            self._attention("Retained report without its audit witnesses", error)
-                            continue
-                        if renewed:
-                            state = renewed
-                            report = GoldReport(state["genesis"], state["request"], state["range"], state["round"],
-                                                state["owner"], state["count_root"], state["scientific_root"],
-                                                state["assigned_ticket"])
                     signature = self.cycle.sign(report.challenge(head))
                     try:
                         extras = {"deposit": state["deposit"]} if state.get("deposit") else {}

@@ -712,29 +712,6 @@ class PlannedGoldSettlement:
         except ValueError as error:
             raise InvalidScope("Invalid autonomous report batch") from error
 
-    def _sealed_before_deposits(self, claim, renewed, height):
-        """The same ticket and calculation, staged before the audits that need no miner and still in no block: its
-        owner may sign it again with its witnesses, once. Without this no block could ever take it."""
-        key = self.gateway.genesis, claim.request
-        try:
-            with closing(sqlite3.connect(self.database)) as db:
-                stored = db.execute("""SELECT plan_anchor,range_hex,round,actor_script,count_root,scientific_root
-                                       FROM compact_gold_reports WHERE genesis=? AND request_id=?""", key).fetchone()
-                if (stored is None or stored == renewed or stored[:4] + stored[5:] != renewed[:4] + renewed[5:]
-                        or db.execute("SELECT proof FROM compact_gold_assignments WHERE genesis=? AND request_id=?",
-                                      key).fetchone() != (claim.assigned_ticket,)
-                        or db.execute("SELECT 1 FROM compact_gold_deposits WHERE genesis=? AND request_id=?",
-                                      key).fetchone()):
-                    return None
-                places = self.batches.placement_version(db, *key, claim.owner)
-        except sqlite3.Error as error:
-            raise CoreObservationError("Compact report staging unavailable") from error
-        first = GoldReport(*key, claim.range_number, claim.round_index, claim.owner, stored[4], stored[5],
-                           claim.assigned_ticket)
-        if self.batches.report_place(claim.request, claim.owner, height - 1, first, strict=True) is not None:
-            return None  # already in a block: its miner opens it as before
-        return stored, places, first.identity[::-1].hex()
-
     def stage_report(self, payload):
         scope = {"anchor", "actor_script", "round", "head_hash"}
         g = self.gateway
@@ -815,7 +792,6 @@ class PlannedGoldSettlement:
         key = g.genesis, claim.request
         immutable = (payload["anchor"], f"{claim.range_number:016x}", claim.round_index, actor,
                      claim.count_root, claim.scientific_root)
-        first = self._sealed_before_deposits(claim, immutable, height) if autonomous else None
         try:
             with closing(sqlite3.connect(self.database)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
@@ -823,13 +799,6 @@ class PlannedGoldSettlement:
                     g.ticket_assignments.require_current(db, claim, early=early)
                 stored = db.execute("""SELECT plan_anchor,range_hex,round,actor_script,count_root,scientific_root
                                        FROM compact_gold_reports WHERE genesis=? AND request_id=?""", key).fetchone()
-                if first is not None and (stored, self.batches.placement_version(db, *key, actor)) == first[:2]:
-                    db.execute("""UPDATE compact_gold_report_display_times SET report_root=?
-                                  WHERE genesis=? AND request_id=? AND actor=? AND report_root=?""",
-                               (claim.identity[::-1].hex(), *key, actor, first[2]))
-                    db.execute("""UPDATE compact_gold_reports SET count_root=?,parent=?,signature=?
-                                  WHERE genesis=? AND request_id=?""", (claim.count_root, parent, signature, *key))
-                    stored = immutable
                 if stored is not None and stored != immutable:
                     raise InvalidScope("This ticket already has a different committed report")
                 prior_assignment = db.execute("SELECT proof FROM compact_gold_assignments WHERE genesis=? AND request_id=?",
