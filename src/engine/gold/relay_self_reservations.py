@@ -396,6 +396,18 @@ class SelfReservationService:
             raise HeadChanged("The self-reservation window moved before delivery")
         return current
 
+    def require_current(self, head, piece, now=None):
+        """Do not dispatch a new calculation on a reservation lost during Core's preview."""
+        if self.store.held(piece.owner, now) != piece:
+            raise HeadChanged("Self reservation changed during lane resolution")
+        self._check_tip(head)
+
+    def replay_settled(self, head, number):
+        """A saved proof is not a new draw. Only a settled ledger entry can end this replay."""
+        settled = number in self._qualified(head)
+        self._check_tip(head)
+        return settled
+
     def ticket(self, now=None):
         """This node's reservation resolved by Core as a Work range (pgnpreviewticketlane), at the head the
         window was read on: what the miner computes, and the lease its Gold claim carries."""
@@ -411,6 +423,7 @@ class SelfReservationService:
         if (type(lane) is not dict or lane.get("verified_head") != head or lane.get("anchor") != anchor
                 or lane.get("request_id") != piece.request or lane.get("range") != str(piece.range)):
             raise CoreObservationError("Core did not resolve the self reservation")
+        self.require_current(head, piece, now)
         return piece, lease, lane
 
 

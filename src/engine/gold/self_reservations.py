@@ -102,6 +102,9 @@ class SelfReservation:
     def rank(self):
         return self.deadline, self.digest()
 
+    def ticket_hex(self):
+        return _id(_tagged_hash("PGN/TICKET-LANE-TICKET/1", _id(self.request))).hex()
+
     def lease_wire(self):
         """The assigned_ticket Core reads (ReadGoldClaimLease): the owner is its own issuer, the epoch
         reference is the genesis self-reservation identity and the ordinal is the range."""
@@ -452,8 +455,16 @@ class SelfReservations:
         if piece.deadline <= now:
             return EXPIRED
         with closing(sqlite3.connect(self.path)) as db:
-            if self._winners(self._rows(db, now)).get(piece.range) == piece:
+            winner = self._winners(self._rows(db, now)).get(piece.range)
+            if winner == piece:
                 return True if piece.range not in self._spent(db, piece.owner) else EXPIRED
+            # A Light Miner can change nodes long after its signature. When already occupied,
+            # report that conflict even if the deposit would otherwise be too old to accept.
+            if self.rules.report_audits_from and winner is not None:
+                if winner.owner != piece.owner:
+                    return TAKEN
+                if winner.rank() < piece.rank():
+                    return HELD
         if piece.issued > now + SKEW:
             return AHEAD
         if piece.issued < now - SKEW:

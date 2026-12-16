@@ -32,7 +32,7 @@ from pgn_session import atomic_bytes
 from report_commitment import (MAX_REPORT_BYTES, canonical_bytes, hash_text, seal_report, validate_computed_report,
                                verify_report_reveal)
 from gold_chain_rules import rules_for
-from self_reservations import HOUR, SelfReservation, lane_request, self_reservation_identity
+from self_reservations import HOUR, SKEW, SelfReservation, lane_request, self_reservation_identity
 from ticket_intent import planned_report_intent
 
 HANDOFF_HEAD_FRESH_SECONDS = 1.0
@@ -412,13 +412,54 @@ class LightTicketCycle:
             plan_requirement["ticket_signer"] = self.sign
             plan_requirement["route_root"] = self._work_route_root
 
+        # A Full Node normally asks its own store for the next unclaimed range. A restart
+        # between sealing and publication is a replay, not a new draw. Keep the exact
+        # signed proof alongside the local round until its publication cursor advances.
+        local_rounds = (follow_gold_plan and getattr(self.client, "door_dialogue", None) is False
+                        and rules_for(self.client.genesis).report_audits_from)
+
+        def proof_path(number):
+            return self._work_route_root / f"self-{number}.json"
+
+        def retained_piece(number):
+            if not local_rounds:
+                return None
+            try:
+                with proof_path(number).open("rb") as stream:
+                    saved = json.loads(stream.read(4097))
+            except FileNotFoundError:
+                return None
+            if saved.get("lane") != identity or saved.get("round") != number:
+                return None
+            piece = SelfReservation.from_wire(saved["reservation"])
+            if (piece.genesis != self.client.genesis or piece.owner != self.script
+                    or piece.request != lane_request(piece.genesis, anchor, piece.range)
+                    or time() >= piece.deadline
+                    or not self._planned_report_path(piece.ticket_hex()).is_file()):
+                return None
+            if piece.issued > time() + SKEW:
+                raise WorkServiceUnavailable("Local clock precedes the retained ticket's signed hour")
+            return piece
+
         def observe(number, **observation):
+            retained = retained_piece(number)
+            if retained is not None:
+                observation["assigned_ticket"] = retained.lease_wire()
             head, planned = self.client.observe_planned_work(anchor, self.script, number, include_head=True,
                                                              engine_contract=True, **plan_requirement, **observation)
+            if retained is not None and (planned.get("assigned_ticket") != retained.lease_wire()
+                                         or planned.get("ticket") != retained.ticket_hex()):
+                raise WorkServiceUnavailable("Expected the retained ticket for publication")
             return head, with_ticket_hour(planned, self.client.genesis)
 
         def finish_round(number):
             atomic_bytes(cursor, canonical_bytes({**identity, "round": number + 1}) + b"\n")
+            if local_rounds:
+                # Only a replay pointer. The signed report and its generations remain intact.
+                try:
+                    proof_path(number).unlink(missing_ok=True)
+                except OSError:
+                    pass  # The committed cursor already skips this round.
 
         def still_assigned(number, work):
             # A report can only count for the ticket the network still gives to its round.
@@ -442,6 +483,14 @@ class LightTicketCycle:
                 self._hour_ends.value = None
                 self._hour_ends.next_wait = 0
 
+        def signed_hour_over(work, hour_ends):
+            # A sealed report may outlive its lease while another node previews the work.
+            # Neither a reconnect nor a background retry extends a self reservation.
+            if not follow_gold_plan or "assigned_ticket" not in work:
+                return False
+            deadline = signed_ticket_hour(self.client.genesis, work["assigned_ticket"])
+            return deadline is not None and (monotonic() >= hour_ends or time() >= deadline)
+
         def retry_aside(number, work, root, hour_ends):
             """Keep offering a report set aside, without holding the queue, until its hour E.
 
@@ -456,6 +505,9 @@ class LightTicketCycle:
                         return
                     sleep(min(pause, 0.25))
                 try:
+                    if signed_hour_over(work, hour_ends):
+                        tell(REPORT_FILED)
+                        return
                     attempt_report(number, work, root, hour_ends, min(delay * 2, SET_ASIDE_RETRY_CEILING_SECONDS))
                 except (WorkPlanInactive, WorkPlanChanged):
                     tell(REPORT_FILED)  # its ticket can no longer count
@@ -498,6 +550,10 @@ class LightTicketCycle:
                     finish_round(number)
                     return True
                 try:
+                    if signed_hour_over(work, hour_ends):
+                        tell(REPORT_FILED)
+                        finish_round(number)
+                        return True
                     attempt_report(number, work, root, hour_ends, delay)
                 except WorkPlanInactive as error:
                     if not follow_gold_plan:
@@ -723,6 +779,13 @@ class LightTicketCycle:
                                 and following and len(pending) + 1 < MAX_PENDING_REPORTS)
                             else nullcontext())
                 with prefetch:
+                    if local_rounds:
+                        piece = SelfReservation.from_lease(self.client.genesis, assignment["request_id"],
+                                                           int(assignment["range"]), self.script,
+                                                           assignment["assigned_ticket"])
+                        self._work_route_root.mkdir(parents=True, exist_ok=True)
+                        atomic_bytes(proof_path(round_index), canonical_bytes(dict(
+                            lane=identity, round=round_index, reservation=piece.wire())) + b"\n")
                     work, root = self.compute_planned(assignment, run_job, start_closing_check)
                 previous = pending[-1] if pending else None
                 set_aside = Event()

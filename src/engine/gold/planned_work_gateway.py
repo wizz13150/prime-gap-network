@@ -20,7 +20,7 @@ from gold_publication import validate_gold_publication_quote
 from gold_ticket_plan import GoldTicketPlan, read_compact
 from horizon_gold_proof import canonical_hex, compact
 from lease_epoch import FINAL_RECEIPT_GRACE_SECONDS, TICKET_HOUR_SECONDS, LeaseEpoch
-from light_gateway import (DECIMAL, SCRIPT, CoreObservationError, HeadChanged, InvalidScope,
+from light_gateway import (DECIMAL, SCRIPT, CoreObservationError, HeadChanged, InvalidScope, RoundAlreadyAudited,
                            LightGateway, _hash, _uint, _validate_signature, _wire)
 from planned_gold_settlement import PlannedGoldSettlement
 from ticket_intent import _id, _script, _tagged_hash, early_ticket_challenge, genesis_audit_seed
@@ -1376,6 +1376,15 @@ class PlannedWorkGateway(LightGateway):
                 canonical_hex(assignment)
             except ValueError as error:
                 raise InvalidScope("Ticket assignment is malformed") from error
+            # A local round replay carries both its original proof and an authorization.
+            # Keep publication, audit previews and historical lookups independent of a fresh draw.
+            if ("ticket_authorization" in payload and not audit_assignment and accepted_report is None
+                    and rules_for(self.genesis).report_audits_from):
+                service = getattr(self, "self_reservations", None)
+                if service is not None:
+                    number = int.from_bytes(bytes.fromhex(assignment)[-8:], "little")
+                    if service.replay_settled(payload["head_hash"], number):
+                        raise RoundAlreadyAudited()
         if "work_epoch" in payload:
             observed = self._ready_head(payload["head_hash"], "Work epoch assignment")
             epoch = self.gold_lease_epoch_at(observed)
@@ -1533,6 +1542,8 @@ class PlannedWorkGateway(LightGateway):
             hour_left = getattr(self.ticket_assignments, "ticket_hour_left", None)
             if self_piece is not None:
                 # The hour E written and signed in the reservation itself; nothing moves it.
+                if rules_for(self.genesis).report_audits_from:
+                    service.require_current(head["head_hash"], self_piece)
                 quote["ticket_hour_left"] = max(0, self_piece.deadline - int(time()))
             elif hour_left is not None:
                 # The miner stops computing when its ticket goes back to the pool.

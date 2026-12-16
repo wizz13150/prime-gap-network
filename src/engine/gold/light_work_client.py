@@ -1667,13 +1667,13 @@ class LightWorkClient:
             raise WorkClockDiffers(f"This computer's clock differs from the network by {difference}. "
                                    "Set the date and time of this computer to mine.")
 
-    def _door_offer(self, tickets, head_hash, anchor, owner, sign, now):
+    def _door_offer(self, tickets, head_hash, anchor, owner, sign, now, *, existing=None, gateway=None):
         """Ask a full node for a free range, sign the reservation, deposit it. Returns (piece, gateway)."""
         done = tickets.exclusions(now)
         payload = dict(owner=owner, head_hash=head_hash, done=done)
         if tickets.gold is not None:
             payload["proven_range"] = tickets.gold
-        offer, gateway = self._door_exchange(None, "/v1/self-reservation-offer", payload, head_hash, "offer")
+        offer, gateway = self._door_exchange(gateway, "/v1/self-reservation-offer", payload, head_hash, "offer")
 
         def refuse(message):
             return WorkConnectionError(message).at(gateway, "/v1/self-reservation-offer", 200)
@@ -1697,9 +1697,17 @@ class LightWorkClient:
             if (piece.genesis != self.genesis or piece.owner != owner or piece.range != int(number)
                     or piece.request != request or not now < piece.deadline <= now + HOUR + SKEW):
                 raise refuse("The full node returned a held reservation that is not this miner's ticket")
+            # A node can still hold our previous ticket after we filed it elsewhere.
+            # That receipt cannot change the hour or block a different signed request.
+            if existing is not None and piece.request != existing.request:
+                return existing, gateway
             if number in done:
                 raise WorkServiceUnavailable("The full node has not received this miner's last report yet")
+            if existing is not None and piece.rank() >= existing.rank():
+                return existing, gateway
             return piece, gateway
+        if existing is not None:
+            return existing, gateway  # No longer held here. Never sign a new hour for a retry.
         if number in done:
             raise refuse("The full node offered a range this miner already computed")
         generation, deadline = token_hex(16), now + HOUR
@@ -1713,23 +1721,34 @@ class LightWorkClient:
         return piece, gateway
 
     def _door_deposit(self, tickets, piece, gateway, head_hash, now, *, fresh):
-        """Deposit the signed piece. True when the ticket can be mined; False when its range is finished."""
+        """Return the signed reservation to use, or None to leave this range."""
         payload = dict(head_hash=head_hash, reservation=piece.wire())
         if tickets.gold is not None:
             payload["proven_range"] = tickets.gold
         result, gateway = self._door_exchange(gateway, "/v1/self-reservation", payload, head_hash, "reservation")
         kept, refusal = result.get("kept"), result.get("refusal")
         if kept is True and result.get("range") == str(piece.range) and result.get("deadline") == piece.deadline:
-            return True
+            return piece
         if kept is not False or type(refusal) is not str:
             raise WorkConnectionError("Unexpected reservation receipt").at(gateway, "/v1/self-reservation", 200)
         if refusal in ("backdated", "ahead"):
             self._door_clock(result, now)
         if not fresh:
-            # A ticket already kept by a full node stays valid for the chain until its hour: another node
-            # that does not hold it (full, range taken there, piece too old for it) still serves its work.
-            # Only a closed range (a Gold claimed it) or a spent ticket ends it.
-            return refusal not in ("closed", "expired")
+            # A node that has no room or learned about the signature late can still serve it.
+            # Never start a second calculation after learning of a competing holder. A sealed
+            # report already exists on retries and still has to reach publication before E.
+            # compute_planned verifies its full contract and root before reuse.
+            if refusal in ("taken", "held") and rules_for(self.genesis).report_audits_from:
+                if tickets.path is not None and (
+                        tickets.path.parent / "tickets" / piece.ticket_hex() / "network-report.json").is_file():
+                    return piece
+                if refusal == "taken":
+                    return None
+                # Another generation of the same ticket may have reached this node first.
+                # Prefer the earlier signed hour. A held reply alone cannot mint a new one.
+                return self._door_offer(tickets, head_hash, tickets.anchor, piece.owner, None, now,
+                                        existing=piece, gateway=gateway)[0]
+            return None if refusal in ("closed", "expired") else piece
         raise WorkServiceUnavailable(f"The full node did not keep the reservation ({refusal})")
 
     def _door_planned_work(self, head, anchor, owner, sign, folder, options):
@@ -1741,9 +1760,13 @@ class LightWorkClient:
             now = int(time())
             gateway = None
             piece = tickets.current(anchor, now)
-            if piece is not None and not self._door_deposit(tickets, piece, None, head_hash, now, fresh=False):
-                tickets.spend(piece.range)
-                piece = None
+            if piece is not None:
+                saved = piece
+                piece = self._door_deposit(tickets, saved, None, head_hash, now, fresh=False)
+                if piece is None:
+                    tickets.spend(saved.range)
+                elif piece != saved:
+                    tickets.keep(piece, anchor)
             if piece is None:
                 piece, gateway = self._door_offer(tickets, head_hash, anchor, owner, sign, now)
                 tickets.keep(piece, anchor)
