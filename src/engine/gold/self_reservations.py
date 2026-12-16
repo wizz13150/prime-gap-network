@@ -526,18 +526,16 @@ class SelfReservations:
                 raise
         return verdict
 
-    def draw(self, window, now=None, *, owner=None, exclude=(), offer_request=None):
-        """A range among the 100 lowest free ones, minus the live reservations of others.
+    def available(self, window, now=None, *, owner=None, exclude=(), offer_request=None):
+        """Every range of the window this owner may draw now, in order.
 
-        Two equal-chance draws, the older (lower) range kept: the "pouce" draw Alex chose for the
-        issuer on 7 Dec 2026 (tirage_mode.py), so old tickets keep a slightly better chance here too.
-        A range any miner already reported on is not free (rule 6); exclude: more ranges the
-        owner says it already computed (a Light Miner that changed door).
-        Ranges a neighbour says were searched (hinted) are drawn only when no other is left."""
+        What is reserved by others, reported on, or already computed by the owner is taken out first, so
+        the pool draw() cuts from this list is refilled the moment a ticket is taken."""
         if not isinstance(window, (list, tuple)) or any(type(value) is not int for value in window):
             raise ValueError("Expected the chain window as range numbers")
-        taken = {number for number, piece in self.live(now).items() if piece.owner != owner}
-        spent = self.spent(owner) | set(exclude)
+        gone = {number for number, piece in self.live(now).items() if piece.owner != owner}
+        gone |= self.spent(owner)
+        gone.update(exclude)
         if offer_request is not None:
             # A fresh door signature cannot resume a withdrawn ticket. Exclude only the
             # matching request until E. Local reserve can still recover the original piece.
@@ -549,11 +547,26 @@ class SelfReservations:
                 for number, request in rows:
                     number = int(number)
                     if number in eligible and offer_request(number) == request:
-                        spent.add(number)
-        free = sorted(set(window) - spent)
+                        gone.add(number)
+        return sorted(set(window) - gone)
+
+    def draw(self, window, now=None, *, owner=None, exclude=(), offer_request=None):
+        """A range among the 100 lowest available ones.
+
+        Alex, 16 Dec 2026: a ticket that is taken is replaced at once, 100 tickets are always available.
+        The issuer did so (epoch_issuance, refill). From 8 Dec (be2b840) this draw cut the 100 lowest free
+        ranges first and removed the reserved ones after: the pool shrank with every miner, and with 100
+        live tickets the next miner got nothing.
+
+        Two equal-chance draws, the older (lower) range kept: the "pouce" draw Alex chose for the
+        issuer on 7 Dec 2026 (tirage_mode.py), so old tickets keep a slightly better chance here too.
+        A range any miner already reported on is not free (rule 6); exclude: more ranges the
+        owner says it already computed (a Light Miner that changed door).
+        Ranges a neighbour says were searched (hinted) are drawn only when no other is left."""
+        free = self.available(window, now, owner=owner, exclude=exclude, offer_request=offer_request)
         hinted = self.hinted()
         for candidates in ([number for number in free if number not in hinted], free):
-            pool = [number for number in candidates[:POOL] if number not in taken]
+            pool = candidates[:POOL]
             if pool:
                 return min(self.rng.choice(pool), self.rng.choice(pool))
         return None

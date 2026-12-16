@@ -1,0 +1,121 @@
+"""Alex, 16 Dec 2026: a ticket that is taken is replaced at once. 100 tickets are always available.
+
+Real store, real service, real signatures of the shared fixture; Core is simulated by test_settled_draw."""
+import sqlite3
+import unittest
+from contextlib import closing
+
+import test_expired_self_reports as expiry
+import test_settled_draw as draw
+from self_reservations import HOUR, POOL, lane_request
+
+FIRST = draw.FIRST
+
+
+class AlwaysHundred(unittest.TestCase):
+    setUp = expiry.Expiry.setUp
+    restart = expiry.Expiry.restart
+    stage = expiry.Expiry.stage
+    archive = expiry.Expiry.archive
+    payload = expiry.Expiry.payload
+
+    def network(self, taken, *, settled=(), mode="lowest_unsearched"):
+        """A chain with the ranges of taken under a live reservation of as many other miners."""
+        draw.SettledRanges.core(self, mode)
+        self.settled = list(settled) or [FIRST]
+        self.asked = []
+        call = self.g._call
+
+        def rpc(method, args):
+            if method == "getpgngoldticketplan" and len(args) == 6:
+                self.asked.append(len(args[5]))
+            return call(method, args)
+
+        self.g._call = rpc
+        self.take(taken)
+
+    def take(self, numbers):
+        with closing(sqlite3.connect(self.store.path)) as db, db:
+            db.executemany("""INSERT INTO self_reservations
+                (genesis,owner,range,request,deadline,generation,signature,received,local) VALUES (?,?,?,?,?,?,?,?,0)""",
+                [(expiry.CHAIN, "0014" + f"{number:040x}", str(number), f"{number:064x}", self.now + HOUR - 1,
+                  f"{number:032x}", "00", self.now) for number in numbers])
+
+    def pool(self):
+        """The list the next ticket was really chosen from."""
+        return self.draw.call_args.args[0]
+
+    def node(self, miners):
+        taken = range(FIRST + 1, FIRST + 1 + miners)
+        self.network(taken)
+        piece = self.service.reserve()
+        self.assertEqual(self.pool(), list(range(FIRST + 1 + miners, FIRST + 1 + miners + POOL)))
+        self.assertNotIn(piece.range, taken)
+        self.assertEqual(self.service.reserve(), piece, "the ticket and its hour are kept")
+
+    def light(self, miners):
+        self.network(range(FIRST + 1, FIRST + 1 + miners))
+        self.g.light_door = draw.LightDoor(clock=lambda: self.now)
+        offered = self.service.offer(dict(head_hash=self.g.tip, owner=expiry.BOB, done=[]))
+        self.assertEqual(len(self.pool()), POOL)
+        piece = expiry.reservation(int(offered["range"]), expiry.BOB, self.now)
+        self.assertEqual(piece.request, offered["request"])
+        self.assertTrue(self.service.deposit(dict(head_hash=self.g.tip, reservation=piece.wire()))["kept"])
+
+    def test_each_taken_ticket_is_replaced_at_once(self):
+        self.network(())
+        before = self.store.available(self.service.window()[2], self.now, owner=expiry.BOB)[:POOL]
+        for number in list(before):
+            self.take([number])
+            after = self.store.available(self.service.window()[2], self.now, owner=expiry.BOB)[:POOL]
+            self.assertEqual(len(after), POOL)
+            self.assertEqual(after, before[1:] + [before[-1] + 1])
+            before = after
+
+    def test_settled_and_closed_ranges_past_the_list_are_never_drawn(self):
+        far = FIRST + 400
+        self.network(range(FIRST + 1, FIRST + 400), settled=[FIRST, far, far + 1])
+        self.closed.add(far + 2)
+        self.service.reserve()
+        self.assertEqual(self.pool(), list(range(far + 3, far + 3 + POOL)))
+
+    def test_reported_ranges_do_not_shrink_the_pool(self):
+        self.network(())
+        for number in range(FIRST + 1, FIRST + 31):
+            self.stage(expiry.reservation(number, "0014" + f"{number:040x}", self.now))
+        self.service.reserve()
+        self.assertEqual(len(self.pool()), POOL)
+        self.assertEqual(self.pool()[0], FIRST + 31)
+
+    def test_small_network_asks_core_nothing_more(self):
+        self.network(range(FIRST + 1, FIRST + 91))
+        self.service.reserve()
+        self.assertEqual(self.asked, [])
+
+    def test_the_chain_reach_still_bounds_the_draw(self):
+        self.network(range(FIRST + 1, FIRST + 400))
+        call = self.g._call
+        self.g._call = lambda method, args: (dict(head_hash=self.g.tip, self_admitted=[
+            n for n in args[5] if int(n) < FIRST + 440]) if method == "getpgngoldticketplan" and len(args) == 6
+            else call(method, args))
+        self.service.reserve()
+        self.assertEqual(self.pool(), list(range(FIRST + 400, FIRST + 440)))
+
+    def test_expired_tickets_come_back_to_the_pool_at_their_hour(self):
+        self.network(range(FIRST + 1, FIRST + 301))
+        window = self.service.window()[2]
+        self.now += HOUR - 2
+        self.assertNotIn(FIRST + 1, self.store.available(window, self.now, owner=expiry.BOB))
+        self.now += 1
+        self.assertIn(FIRST + 1, self.store.available(window, self.now, owner=expiry.BOB)[:POOL])
+
+
+# One test each: the shared fixture opens one in-memory database per test.
+for count in (0, 1, 99, 100, 101, 299, 300, 301, 399, 400, 1500, 3000):
+    setattr(AlwaysHundred, f"test_node_draws_among_100_with_{count}_miners", lambda self, n=count: self.node(n))
+for count in (100, 400, 1500):
+    setattr(AlwaysHundred, f"test_light_miner_draws_among_100_with_{count}_miners", lambda self, n=count: self.light(n))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -38,7 +38,7 @@ from gold_chain_rules import rules_for
 from horizon_core_rpc import CoreRpcError
 from light_gateway import SCRIPT, CoreObservationError, HeadChanged, InvalidScope, _hash
 from relay_gold import decode_piece, encode_piece
-from self_reservations import FULL, SKEW, SelfReservation, lane_request
+from self_reservations import FULL, POOL, SKEW, SelfReservation, lane_request
 from work_relay import STALE
 
 RESERVATION = "reservation"
@@ -93,6 +93,7 @@ class SelfReservationService:
         self._settled = (None, frozenset())
         self._window = (None, None, ())  # head, plan anchor, ranges
         self._admitted = (None, {})      # head, {range outside the list: Core admits a claim on it}
+        self._beyond = (None, {})        # head, {first range: (Core admits some, ranges to draw past the list)}
         self._lock = threading.Lock()
 
     @property
@@ -178,6 +179,52 @@ class SelfReservationService:
                 total = count
             self._settled = tip, frozenset(covered)
             return self._settled[1]
+
+    def _further(self, tip, first):
+        """The ranges a claim is valid on at this tip among the MAX_ADMITTED_QUERY from first on, past the
+        drawing list. Core applies its validation rule; a range the ledger settled is left out."""
+        with self._lock:
+            if self._beyond[0] != tip:
+                self._beyond = (tip, {})
+            kept = self._beyond[1].get(first)
+        if kept is None:
+            page = [str(number) for number in range(first, min(first + MAX_ADMITTED_QUERY, 1 << 64))]
+            admitted = self._admit(tip, page) if page else set()
+            settled = self._qualified(tip) if admitted and rules_for(self.gateway.genesis).report_audits_from else ()
+            kept = bool(admitted), tuple(int(number) for number in page
+                                         if number in admitted and int(number) not in settled)
+            with self._lock:
+                if self._beyond[0] == tip:
+                    self._beyond[1][first] = kept
+        return kept
+
+    def _full_pool(self, observed, now, *, observed_places=None, deferred=(), **draw):
+        """The ranges a new ticket is drawn from, with at least POOL of them available to this owner.
+
+        Core lists self_window (400) free ranges and does not know the live reservations: past 300 live
+        tickets that list alone holds fewer than 100 available ones. It is then read further up, as far as
+        the chain admits a claim (self_reach). Nothing changes while the list is enough."""
+        tip, anchor, ranges = observed
+        rules, store = rules_for(self.gateway.genesis), self.store
+        numbers = self._draw_window(observed, observed_places=observed_places, deferred=deferred)
+        if store is None or not rules.self_reach or not ranges:
+            return numbers
+        first = ranges[-1] + 1
+        while len(store.available(numbers, now, **draw)) < POOL:
+            try:
+                admitted, page = self._further(tip, first)
+            except HeadChanged:
+                raise
+            except (CoreRpcError, CoreObservationError):
+                break  # a wider pool is never worth losing the draw: the list itself stands
+            if not admitted:
+                break
+            places = None if observed_places is None else {}
+            numbers += self._draw_window((tip, anchor, page), observed_places=places, deferred=deferred)
+            if places:
+                observed_places.update(places)
+            first += MAX_ADMITTED_QUERY
+        return numbers
 
     def _admit(self, tip, page):
         state = self.gateway._call("getpgngoldticketplan", [tip, None, False, False, None, page])
@@ -351,9 +398,9 @@ class SelfReservationService:
         if (store.strangers(now, open_ranges=open_ranges) >= door.strangers
                 and (proven_range is None or not door.proven(self.gateway, owner, proven_range, head))):
             raise CoreObservationError("light_door_full")
-        number = store.draw(self._draw_window((head, anchor, ranges), deferred=deferred), now, owner=owner,
-                            exclude={int(value) for value in payload["done"]},
-                            offer_request=lambda n: lane_request(self.gateway.genesis, anchor, n))
+        wanted = dict(owner=owner, exclude={int(value) for value in payload["done"]},
+                      offer_request=lambda n: lane_request(self.gateway.genesis, anchor, n))
+        number = store.draw(self._full_pool((head, anchor, ranges), now, deferred=deferred, **wanted), now, **wanted)
         if number is None:
             raise CoreObservationError("issuer_work_window_unavailable")
         if store.rules.report_audits_from:
@@ -408,10 +455,12 @@ class SelfReservationService:
         signer = assignments.self_signer(genesis)
         own = None if store is None or signer is None else store.own_range(signer.script, now)
         observed_places = {}
-        numbers = self._draw_window(observed, observed_places=observed_places, deferred=deferred)
+        numbers = self._draw_window(observed, observed_places=observed_places, deferred=deferred) if signer is None \
+            else self._full_pool(observed, now, observed_places=observed_places, deferred=deferred, owner=signer.script)
         piece = assignments.accept_self(
             genesis, numbers, lambda number: lane_request(genesis, anchor, number), now,
-            open_ranges=self.open_ranges(observed, *(() if own is None else (own,))),
+            # A range read past the list was admitted by Core at this same tip.
+            open_ranges=self.open_ranges(observed, *(() if own is None else (own,))) | set(numbers),
             observed_places=observed_places,
             before_write=(lambda: self._check_tip(observed[0])) if rules_for(genesis).report_audits_from else None)
         if rules_for(genesis).report_audits_from:

@@ -74,6 +74,9 @@ class Gateway:
 
     def _call(self, method, args):
         if method == "getpgngoldticketplan":
+            if len(args) == 6:  # is a claim valid on these ranges? This chain ends with its window.
+                assert args[:5] == [self.tip, None, False, False, None]
+                return dict(head_hash=self.tip, self_admitted=[n for n in args[5] if int(n) in self.window])
             assert args == [self.tip, None, False, True]
             return dict(head_hash=self.tip, anchor=ANCHOR, ticket_rule="self_reservation",
                         self_draw_from=self.mode, self_reservation_window=list(map(str, self.window)))

@@ -533,9 +533,9 @@ class SelfReservationTest(unittest.TestCase):
         for number in (2000, 2001, 2002):
             self.assertIs(store.receive(piece("0014" + f"{number:040x}", number, NOW + HOUR), NOW), True)
         counts = Counter(store.draw(window, NOW) for _ in range(20_000))
-        self.assertEqual(set(counts), set(window[3:POOL]))
+        self.assertEqual(set(counts), set(window[3:3 + POOL]))  # the three taken are replaced at once
         # "pouce": the k-th of n free ranges (k from 0) comes out with chance (2(n-k)-1)/n^2.
-        free = window[3:POOL]
+        free = window[3:3 + POOL]
         n = len(free)
         for k, number in enumerate(free):
             expected = 20_000 * (2 * (n - k) - 1) / n ** 2
