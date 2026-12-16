@@ -59,6 +59,8 @@ class CompactGoldBatches:
     def __init__(self, gateway, database):
         self.gateway, self.database = gateway, database
         self._pending_lock = Lock()
+        self._cover_lock = Lock()
+        self._cover_ready = False
         self._pending_projection = None
         self._early_projection = None
         with closing(sqlite3.connect(database)) as db, db:
@@ -144,6 +146,22 @@ class CompactGoldBatches:
                 piece BLOB NOT NULL, PRIMARY KEY(genesis,block,first))""")
             db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_chunk_height
                 ON compact_gold_placed_chunks(genesis,height DESC,block,first)""")
+            # Inverted index of retained relay pieces, not a second archive of paths.
+            # No candidate batch enters here. The detail index keeps its original bound.
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_cover (
+                id INTEGER PRIMARY KEY, genesis TEXT NOT NULL, block TEXT NOT NULL, first INTEGER NOT NULL,
+                UNIQUE(genesis,block,first))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_cover_members (
+                cover INTEGER NOT NULL, request_id TEXT NOT NULL, PRIMARY KEY(cover,request_id)) WITHOUT ROWID""")
+            db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_cover_request
+                ON compact_gold_cover_members(request_id)""")
+            for table, first in (("batches", "-1"), ("chunks", "OLD.first")):
+                db.execute(f"""CREATE TRIGGER IF NOT EXISTS compact_gold_cover_drop_{table}
+                    AFTER DELETE ON compact_gold_placed_{table} BEGIN
+                    DELETE FROM compact_gold_cover_members WHERE cover=(SELECT id FROM compact_gold_cover
+                        WHERE genesis=OLD.genesis AND block=OLD.block AND first={first});
+                    DELETE FROM compact_gold_cover WHERE genesis=OLD.genesis AND block=OLD.block AND first={first};
+                    END""")
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_batch_revision (
                 genesis TEXT PRIMARY KEY, revision INTEGER NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_batch_changes (
@@ -363,20 +381,34 @@ class CompactGoldBatches:
                 if rules.report_audits_from and not rules.autonomous_audits_active(height):
                     self._exclude_placed_members(db, g.genesis, parent, rows)
                 if first is None:
-                    db.execute("INSERT OR IGNORE INTO compact_gold_placed_batches VALUES (?,?,?,?)",
+                    added = db.execute("INSERT OR IGNORE INTO compact_gold_placed_batches VALUES (?,?,?,?)",
                                (g.genesis, block, height, bytes(piece)))
+                    if added.rowcount:
+                        self._index_piece(db, g.genesis, block, -1, rows, piece)
                     db.execute("""DELETE FROM compact_gold_placed_batches WHERE genesis=? AND rowid NOT IN
                                   (SELECT rowid FROM compact_gold_placed_batches WHERE genesis=?
                                    ORDER BY height DESC LIMIT ?)""", (g.genesis, g.genesis, self.MAX_PLACED_BATCHES))
                 else:
-                    db.execute("INSERT OR IGNORE INTO compact_gold_placed_chunks VALUES (?,?,?,?,?)",
+                    added = db.execute("INSERT OR IGNORE INTO compact_gold_placed_chunks VALUES (?,?,?,?,?)",
                                (g.genesis, block, first, height, bytes(piece)))
+                    if added.rowcount:
+                        self._index_piece(db, g.genesis, block, first, rows, piece)
                     db.execute("""DELETE FROM compact_gold_placed_chunks WHERE rowid IN
                                   (SELECT rowid FROM compact_gold_placed_chunks WHERE genesis=?
                                    ORDER BY height DESC,block,first LIMIT -1 OFFSET ?)""",
                                (g.genesis, self.MAX_PLACED_CHUNKS))
         except sqlite3.Error as error:
             raise CoreObservationError("Gold report batch unavailable") from error
+
+    @staticmethod
+    def _index_piece(db, genesis, block, first, rows, piece):
+        from relay_gold import CHUNK_REPORTS, MAX_PAYLOAD
+        # Each member necessarily includes three 64-character hashes.
+        if len(rows) * 3 * 64 > len(piece) or len(piece) > MAX_PAYLOAD or (first != -1 and len(rows) > CHUNK_REPORTS):
+            return
+        slot = db.execute("INSERT INTO compact_gold_cover(genesis,block,first) VALUES (?,?,?)",
+                          (genesis, block, first)).lastrowid
+        db.executemany("INSERT INTO compact_gold_cover_members VALUES (?,?)", ((slot, r[0]) for r in rows))
 
     def placed_relayed(self, floor, limit):
         """The placed-batch pieces received from neighbours, from height floor on, newest first."""
@@ -427,12 +459,133 @@ class CompactGoldBatches:
         except sqlite3.Error as error:
             raise CoreObservationError("Gold report places unavailable") from error
 
+    def _recover_cover(self):
+        """Recover retained pieces from older versions once before selecting.
+
+        Decode outside the write transaction. Missing index rows are the
+        restart cursor, also after a rollback that inserted more pieces.
+        """
+        if self._cover_ready:
+            return
+        from relay_gold import CHUNK_REPORTS, MAX_PAYLOAD, PlacedBatchKind, PlacedChunkKind
+        g = self.gateway
+        with self._cover_lock:
+            if self._cover_ready:
+                return
+            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+                for table, first, kind in (('batches', '-1', PlacedBatchKind),
+                                           ('chunks', 'p.first', PlacedChunkKind)):
+                    parser = kind(g)
+                    cursor = 0
+                    while True:
+                        rows = db.execute(f"""SELECT p.rowid,p.block,{first},p.piece
+                            FROM compact_gold_placed_{table} p
+                            WHERE p.rowid>? AND p.genesis=? AND length(p.piece) BETWEEN 1 AND ?
+                            AND NOT EXISTS (SELECT 1 FROM compact_gold_cover c
+                                WHERE c.genesis=p.genesis AND c.block=p.block AND c.first={first})
+                            ORDER BY p.rowid LIMIT ?""",
+                            (cursor, g.genesis, MAX_PAYLOAD, CHUNK_REPORTS)).fetchall()
+                        if not rows:
+                            break
+                        cursor = rows[-1][0]
+                        ready = []
+                        for rowid, block, offset, piece in rows:
+                            if type(piece) is not bytes:
+                                continue
+                            try:
+                                item = parser._item(piece)
+                            except (KeyError, TypeError, IndexError, ValueError):
+                                continue
+                            if item["block"] == block and item.get("first", -1) == offset:
+                                ready.append((rowid,block,offset,piece,item["rows"]))
+                        if not ready:
+                            continue
+                        with db:
+                            db.execute("BEGIN IMMEDIATE")
+                            for rowid, block, offset, piece, members in ready:
+                                if db.execute(f"""SELECT 1 FROM compact_gold_placed_{table} p
+                                        WHERE p.rowid=? AND p.genesis=? AND p.block=? AND {first}=? AND p.piece=?
+                                        AND NOT EXISTS (SELECT 1 FROM compact_gold_cover c WHERE
+                                          c.genesis=p.genesis AND c.block=p.block AND c.first={first})""",
+                                        (rowid,g.genesis,block,offset,piece)).fetchone():
+                                    self._index_piece(db,g.genesis,block,offset,members,piece)
+            self._cover_ready = True
+
+    def _covered_for_draw(self, references, excluded, head):
+        """A reference is never proof. Check the retained piece and this exact active child."""
+        if not references:
+            return
+        from light_gateway import BlockUnknown
+        from relay_gold import MAX_PAYLOAD, PlacedBatchKind, PlacedChunkKind
+        g = self.gateway
+        rules = rules_for(g.genesis)
+        checked = {}
+        for (block, first), requests in references.items():
+            if requests <= excluded:
+                continue
+            try:
+                with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+                    if first == -1:
+                        kind = PlacedBatchKind
+                        row = db.execute("""SELECT height,piece FROM compact_gold_placed_batches
+                            WHERE genesis=? AND block=? AND length(piece) BETWEEN 1 AND ?""",
+                                         (g.genesis, block, MAX_PAYLOAD)).fetchone()
+                    else:
+                        kind = PlacedChunkKind
+                        row = db.execute("""SELECT height,piece FROM compact_gold_placed_chunks
+                            WHERE genesis=? AND block=? AND first=? AND length(piece) BETWEEN 1 AND ?""",
+                                         (g.genesis, block, first, MAX_PAYLOAD)).fetchone()
+                if not row or type(row[1]) is not bytes:
+                    continue
+                height, piece = row
+                item = kind(g)._item(piece)
+                if (item["block"] != block or item.get("first", -1) != first
+                        or not 0 < height <= head["head_height"] or not rules.reports_audited(height)):
+                    continue
+                members = requests.intersection(item["batch"].positions)
+                if not members:
+                    continue
+            except (KeyError, TypeError, IndexError, AttributeError, ValueError):
+                continue  # Corrupt piece or invalid path cannot establish membership.
+            except sqlite3.Error as error:
+                raise CoreObservationError("Gold report places unavailable") from error
+            if block not in checked:
+                try:
+                    try:
+                        header = g._call("getblockheader", [block])
+                    except BlockUnknown:
+                        checked[block] = False
+                        continue
+                    if (header["hash"] != block or type(header["height"]) is not int
+                            or type(header["confirmations"]) is not int or not _hash(header["previousblockhash"])):
+                        raise CoreObservationError("Incomplete report coverage header")
+                    at = header["height"]
+                    if header["confirmations"] <= 0 or at > head["head_height"]:
+                        checked[block] = False
+                        continue
+                    active = g._call("getblockhash", [at])
+                    if not _hash(active):
+                        raise CoreObservationError("Invalid report coverage block")
+                    checked[block] = ((at, header["previousblockhash"], self.block_report_root(block))
+                                      if active == block else False)
+                except (CoreObservationError, KeyError, TypeError, IndexError, AttributeError, ValueError):
+                    checked[block] = None  # Only defer this draw, never persist a temporary Core error.
+            if checked[block] is None or checked[block] == (height, item["parent"], item["root"]):
+                excluded.update(members)
+
     def placed_for_draw(self, requests, head, *, observed_places=None):
         """Resolve indexed batch members against this branch, once per parent and per draw."""
         from light_gateway import BlockUnknown
         g = self.gateway
         try:
+            self._recover_cover()
             with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+                db.execute("BEGIN")
+                # Probe requests before slots. SQLite otherwise starts at every piece of this genesis.
+                coverage = db.execute("""SELECT c.block,c.first,m.request_id
+                    FROM compact_gold_cover_members m CROSS JOIN compact_gold_cover c ON c.id=m.cover
+                    WHERE m.request_id IN (SELECT value FROM json_each(?)) AND c.genesis=?""",
+                    (json.dumps(list(requests)), g.genesis)).fetchall()
                 rows = db.execute("""SELECT parent,root,request_id FROM compact_gold_report_places
                     WHERE genesis=? AND request_id IN (SELECT value FROM json_each(?))""",
                     (g.genesis, json.dumps(list(requests)))).fetchall()
@@ -443,6 +596,11 @@ class CompactGoldBatches:
         indexed = {}
         if observed_places is not None:
             observed_places.update({request: set() for request in requests})
+        references = {}
+        for block, first, request in coverage:
+            references.setdefault((block, first), set()).add(request)
+            if observed_places is not None:
+                observed_places[request].add((block, first))
         for parent, root, request in rows:
             if observed_places is not None:
                 observed_places[request].add((parent, root))
@@ -473,6 +631,7 @@ class CompactGoldBatches:
             except (CoreObservationError, KeyError, TypeError, IndexError, AttributeError, ValueError):
                 # Defer only uncertain candidates for this one draw. Never persist an exclusion.
                 excluded.update(*roots.values())
+        self._covered_for_draw(references, excluded, head)
         return excluded
 
     def placed_reservations(self, pieces, height):

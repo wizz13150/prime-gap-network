@@ -602,7 +602,10 @@ class SelfReservations:
                 # A new candidate only triggers a fresh selection, never a durable exclusion.
                 known = observed_places[piece.request]
                 places = db.execute('''SELECT parent,root FROM compact_gold_report_places
-                    WHERE genesis=? AND request_id=?''', (self.genesis, piece.request))
+                    WHERE genesis=? AND request_id=? UNION ALL
+                    SELECT c.block,c.first FROM compact_gold_cover_members m
+                    CROSS JOIN compact_gold_cover c ON c.id=m.cover WHERE c.genesis=? AND m.request_id=?''',
+                    (self.genesis, piece.request, self.genesis, piece.request))
                 if any(place not in known for place in places):
                     return None
             if any(p.owner == owner and p not in previous for p in rows):
