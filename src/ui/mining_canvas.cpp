@@ -1596,8 +1596,22 @@ public:
     }
     QVariantList miningCardStates() const {
         QVariantList result;
-        for(const auto& card:miningLaneCards())result.append(MiningCardState(card.stableId,card.snapshot.gpuName.isEmpty()?card.label:card.snapshot.gpuName,
-            card.snapshot.raw.contains("legacy_miner_bound")?card.snapshot.raw.value("legacy_miner_bound").toBool():minerLaneLive(card.snapshot)));
+        const auto frame=property("pgn_network_ticket_frame").toJsonObject();
+        const auto phase=frame.value("phase").toString();
+        const auto managed=property("pgn_managed_source_device").toString();
+        const bool waiting=property("pgn_light_worker_frame").isValid()&&!managed.isEmpty()&&
+            (phase=="Starting"||phase=="Reconnecting"||phase=="Waiting for current telemetry");
+        for(const auto& card:miningLaneCards()){
+            const bool active=card.snapshot.raw.contains("legacy_miner_bound")
+                ?card.snapshot.raw.value("legacy_miner_bound").toBool():minerLaneLive(card.snapshot);
+            auto state=MiningCardState(card.stableId,card.snapshot.gpuName.isEmpty()?card.label:card.snapshot.gpuName,active);
+            if(waiting&&!active&&managed.compare(card.stableId,Qt::CaseInsensitive)==0){
+                auto pending=state.toMap();
+                pending.insert("observation",phase.toUpper());
+                state=pending;
+            }
+            result.append(state);
+        }
         return result;
     }
 private:
