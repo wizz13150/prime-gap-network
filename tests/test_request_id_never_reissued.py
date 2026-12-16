@@ -164,6 +164,59 @@ class ReportSetAside(unittest.TestCase):
         self.assertNotIn(cycle.REPORT_PUBLISHED_LATE, messages)
         self.assertEqual(cursor, self.LIMIT)
 
+    def test_expiry_behind_a_slow_cursor_does_not_file_the_same_aside_again(self):
+        # The foreground queue and the background sender share the same clock.
+        # Hold the first cursor write until the whole queued cohort reaches E.
+        elapsed = Event()
+        write = cycle.atomic_bytes
+        calls = []
+
+        def hold_cursor(path, data):
+            if Path(path).name == "planned-work-cursor.json" and json.loads(data)["round"] == 1:
+                self.assertTrue(elapsed.wait(5), "the background sender was not started")
+            return write(path, data)
+
+        def refused(messages, clock, work):
+            if cycle.REPORT_SET_ASIDE in messages:
+                calls.append(work["number"])
+                clock.forward(3600)
+                elapsed.set()
+            raise client.WorkServiceUnavailable("issuer stopped")
+
+        with mock.patch.object(cycle, "atomic_bytes", hold_cursor):
+            rounds, messages, cursor, stopped, published = self.mine(
+                refused, lambda messages, published: cycle.REPORT_FILED in messages)
+        self.assertFalse(stopped, messages)
+        self.assertEqual(rounds, list(range(self.LIMIT)))
+        self.assertEqual(calls, [0])
+        self.assertEqual(published, set(range(cycle.MAX_PENDING_REPORTS, self.LIMIT)))
+        self.assertEqual(cursor, self.LIMIT)
+        self.assertEqual(messages.count(cycle.REPORT_SET_ASIDE), 1)
+        self.assertEqual(messages.count(cycle.REPORT_FILED), 1, messages)
+        self.assertEqual(messages.count("A report could not be delivered. Mining continues with the next ticket."),
+                         cycle.MAX_PENDING_REPORTS - 1, messages)
+        self.assertNotIn(cycle.REPORT_PUBLISHED_LATE, messages)
+
+    def test_plan_change_does_not_claim_that_the_hour_has_passed(self):
+        changed = Event()
+
+        def refused(messages, clock, work):
+            if cycle.REPORT_SET_ASIDE in messages:
+                changed.set()
+                raise client.WorkPlanChanged("another plan")
+            raise client.WorkServiceUnavailable("issuer stopped")
+
+        rounds, messages, cursor, stopped, published = self.mine(
+            refused, lambda messages, published: changed.is_set() and
+            any("plan changed" in m or m == cycle.REPORT_FILED for m in messages))
+        self.assertFalse(stopped, messages)
+        self.assertEqual((rounds, cursor), (list(range(self.LIMIT)), self.LIMIT))
+        self.assertEqual(published, set(range(1, self.LIMIT)))
+        self.assertEqual(messages.count(cycle.REPORT_SET_ASIDE), 1, messages)
+        self.assertNotIn(cycle.REPORT_FILED, messages)
+        self.assertEqual(sum("plan changed" in m for m in messages), 1, messages)
+        self.assertNotIn(cycle.REPORT_PUBLISHED_LATE, messages)
+
     def test_slow_report_is_not_set_aside(self):
         failure, rounds, attempts, cursor, messages = keeps.MiningLoop.publish(
             keeps.MiningLoop(), client.WorkConnectionError("Work service returned HTTP 400"), forgive_after=3)

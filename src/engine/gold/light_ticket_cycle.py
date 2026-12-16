@@ -43,6 +43,7 @@ _FOLLOWUP_QUIET = object()
 REPORT_SET_ASIDE = "A report could not be published yet. It is retried in the background and mining continues."
 REPORT_PUBLISHED_LATE = "A report set aside has been published."
 REPORT_FILED = "A report set aside reached its hour unpublished. It is filed on the disk."
+REPORT_NOT_DELIVERED = "A report could not be delivered. Mining continues with the next ticket."
 SET_ASIDE_RETRY_CEILING_SECONDS = 60.0
 # Longest wait between two asks for a ticket. At 60 s a miner sat idle up to a minute after the
 # network came back (7 December, 3 min 18 s from restart to the first ticket on WIZZ).
@@ -533,7 +534,7 @@ class LightTicketCycle:
                         return
                     attempt_report(number, work, root, hour_ends, min(delay * 2, SET_ASIDE_RETRY_CEILING_SECONDS))
                 except (WorkPlanInactive, WorkPlanChanged):
-                    tell(REPORT_FILED)  # its ticket can no longer count
+                    tell("The work plan changed or closed. The unpublished report remains on disk.")
                     return
                 except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError):
                     if monotonic() >= hour_ends:
@@ -566,7 +567,7 @@ class LightTicketCycle:
             while True:
                 # A head check or the retry wait can cross the issuer's original hour.
                 if monotonic() >= hour_ends:
-                    tell(REPORT_FILED)
+                    tell(REPORT_NOT_DELIVERED)
                     finish_round(number)
                     return True
                 if set_aside.is_set():
@@ -579,7 +580,7 @@ class LightTicketCycle:
                     return True
                 try:
                     if signed_hour_over(work, hour_ends):
-                        tell(REPORT_FILED)
+                        tell(REPORT_NOT_DELIVERED)
                         finish_round(number)
                         return True
                     attempt_report(number, work, root, hour_ends, delay)
@@ -596,8 +597,7 @@ class LightTicketCycle:
                     if monotonic() >= hour_ends:
                         # Past its hour E, the network has given this ticket to another miner by now.
                         # The report stays on the disk and mining goes on.
-                        if self.on_publication_wait is not None:
-                            self.on_publication_wait("A report could not be delivered. Mining continues with the next ticket.")
+                        tell(REPORT_NOT_DELIVERED)
                         finish_round(number)
                         return True
                     if monotonic() - last_check >= ASSIGNMENT_CHECK_SECONDS:
