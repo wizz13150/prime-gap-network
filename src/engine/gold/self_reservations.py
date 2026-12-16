@@ -530,7 +530,7 @@ class SelfReservations:
                 return min(self.rng.choice(pool), self.rng.choice(pool))
         return None
 
-    def reserve(self, signer, window, request_for, now=None, *, open_ranges=None):
+    def reserve(self, signer, window, request_for, now=None, *, open_ranges=None, observed_places=None):
         """The node's own live reservation; a new one only when it has none.
 
         The same piece, with the same hour E, is returned until E. A reservation that
@@ -596,6 +596,15 @@ class SelfReservations:
                 return own
             if adopting:
                 return None  # the proposed adoption no longer holds in the committing snapshot
+            if piece is not None and observed_places is not None and piece.request in observed_places:
+                # The selection may predate a relay delivery, even at the same tip. Compare
+                # placement keys inside our existing writer, before any withdrawal or insert.
+                # A new candidate only triggers a fresh selection, never a durable exclusion.
+                known = observed_places[piece.request]
+                places = db.execute('''SELECT parent,root FROM compact_gold_report_places
+                    WHERE genesis=? AND request_id=?''', (self.genesis, piece.request))
+                if any(place not in known for place in places):
+                    return None
             if any(p.owner == owner and p not in previous for p in rows):
                 return None  # a different head or concurrent request: let the caller refresh
             self._remember_own(db, owner, current)

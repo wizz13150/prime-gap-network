@@ -427,6 +427,54 @@ class CompactGoldBatches:
         except sqlite3.Error as error:
             raise CoreObservationError("Gold report places unavailable") from error
 
+    def placed_for_draw(self, requests, head, *, observed_places=None):
+        """Resolve indexed batch members against this branch, once per parent and per draw."""
+        from light_gateway import BlockUnknown
+        g = self.gateway
+        try:
+            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+                rows = db.execute("""SELECT parent,root,request_id FROM compact_gold_report_places
+                    WHERE genesis=? AND request_id IN (SELECT value FROM json_each(?))""",
+                    (g.genesis, json.dumps(list(requests)))).fetchall()
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold report places unavailable") from error
+        # Both candidates and verified relay placements use this table. Never treat a row alone
+        # as settlement. No SQLite cursor, write lock or selection cache across Core reads.
+        indexed = {}
+        if observed_places is not None:
+            observed_places.update({request: set() for request in requests})
+        for parent, root, request in rows:
+            if observed_places is not None:
+                observed_places[request].add((parent, root))
+            if parent == head["head_hash"]:
+                continue
+            indexed.setdefault(parent, {}).setdefault(root, set()).add(request)
+        excluded = set()
+        for parent, roots in indexed.items():
+            try:
+                try:
+                    header = g._call("getblockheader", [parent])
+                except BlockUnknown:
+                    # The parent itself was absent after a rebuild. A missing
+                    # child/body after a known active header is inconclusive.
+                    continue
+                if (type(header) is not dict or type(header.get("height")) is not int
+                        or header["height"] < 0 or type(header.get("confirmations")) is not int
+                        or header.get("hash", parent) != parent):
+                    raise CoreObservationError("Incomplete report placement header")
+                height = header["height"] + 1
+                if header["confirmations"] <= 0 or height > head["head_height"]:
+                    continue
+                block = g._call("getblockhash", [height])
+                if not _hash(block):
+                    raise CoreObservationError("Invalid report placement block")
+                root = self.block_report_root(block)
+                excluded.update(roots.get(root, ()))
+            except (CoreObservationError, KeyError, TypeError, IndexError, AttributeError, ValueError):
+                # Defer only uncertain candidates for this one draw. Never persist an exclusion.
+                excluded.update(*roots.values())
+        return excluded
+
     def placed_reservations(self, pieces, height):
         """A peer may have the accepted batch, but missed the original report.
         The index also contains candidates. Only a canonical place ends Searching.

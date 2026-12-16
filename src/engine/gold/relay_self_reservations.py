@@ -307,6 +307,20 @@ class SelfReservationService:
             raise InvalidScope("Expected a range number as proven work")
         return int(payload["proven_range"])
 
+    def _draw_window(self, observed, *, observed_places=None):
+        """Filter only a new draw. Keep the unfiltered plan for signed tickets and admission."""
+        tip, anchor, ranges = observed
+        genesis = self.gateway.genesis
+        batches = getattr(getattr(self.gateway, "gold_settlement", None), "batches", None)
+        if not ranges or batches is None or not rules_for(genesis).report_audits_from:
+            return list(ranges)
+        # A relayed place carries no lane number. Resolve its request under this exact anchor.
+        requests = {lane_request(genesis, anchor, n): n for n in ranges}
+        excluded = batches.placed_for_draw(requests, self._check_tip(tip), observed_places=observed_places)
+        self._check_tip(tip)
+        blocked = {requests[key] for key in excluded}
+        return [n for n in ranges if n not in blocked]
+
     def offer(self, payload):
         """POST /v1/self-reservation-offer: a free range for this owner to sign. Nothing is kept or signed."""
         if (type(payload) is not dict or not {"owner", "head_hash", "done"} <= payload.keys()
@@ -331,7 +345,8 @@ class SelfReservationService:
         if (store.strangers(now, open_ranges=open_ranges) >= door.strangers
                 and (proven_range is None or not door.proven(self.gateway, owner, proven_range, head))):
             raise CoreObservationError("light_door_full")
-        number = store.draw(list(ranges), now, owner=owner, exclude={int(value) for value in payload["done"]},
+        number = store.draw(self._draw_window((head, anchor, ranges)), now, owner=owner,
+                            exclude={int(value) for value in payload["done"]},
                             offer_request=lambda n: lane_request(self.gateway.genesis, anchor, n))
         if number is None:
             raise CoreObservationError("issuer_work_window_unavailable")
@@ -383,9 +398,12 @@ class SelfReservationService:
         assignments, store = self.gateway.ticket_assignments, self.store
         signer = assignments.self_signer(genesis)
         own = None if store is None or signer is None else store.own_range(signer.script, now)
+        observed_places = {}
+        numbers = self._draw_window(observed, observed_places=observed_places)
         piece = assignments.accept_self(
-            genesis, list(ranges), lambda number: lane_request(genesis, anchor, number), now,
-            open_ranges=self.open_ranges(observed, *(() if own is None else (own,))))
+            genesis, numbers, lambda number: lane_request(genesis, anchor, number), now,
+            open_ranges=self.open_ranges(observed, *(() if own is None else (own,))),
+            observed_places=observed_places)
         if rules_for(genesis).report_audits_from:
             self._check_tip(observed[0])
         return piece
