@@ -195,7 +195,18 @@ void NetworkSeriesChart::retime()
         if (block.height == sample.height && block.medianMs >= 0. && std::abs(block.medianMs - sample.chainTimeMs) < 1.)
             sample.timeMs = block.timeMs;
     }
-    for (std::size_t i = 1; i < samples_.size(); ++i) samples_[i].timeMs = std::max(samples_[i].timeMs, samples_[i - 1].timeMs + 1.);
+    for (std::size_t i = 1; i < samples_.size(); ++i) {
+        if (samples_[i].timeMs > samples_[i - 1].timeMs) continue;
+        if (samples_[i].timeMs == samples_[i].chainTimeMs) {
+            // An unmatched reading keeps its own time. Revert only the conflicting
+            // earlier placements to the strictly ordered times of the snapshot.
+            for (auto j = i; j > 0 && samples_[j - 1].timeMs >= samples_[j].timeMs; --j)
+                samples_[j - 1].timeMs = samples_[j - 1].chainTimeMs;
+        } else {
+            // Preserve the existing separation of coincident header times.
+            samples_[i].timeMs = samples_[i - 1].timeMs + 1.;
+        }
+    }
 }
 
 void NetworkSeriesChart::setUtc(bool value)
