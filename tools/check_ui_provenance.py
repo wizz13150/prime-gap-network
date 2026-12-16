@@ -17,6 +17,8 @@ import stage_component_bundle as stage
 
 WINDOWS = "windows-x86_64"
 LINUX = "linux-x86_64"
+AUDIT_RCC = "assets/audit-animation.rcc"
+LENS_RCC = "assets/number-lens.rcc"
 PROGRAM = {WINDOWS: "payload/ui/PGN-Horizon.exe", LINUX: "payload/ui/PGN-Horizon"}
 
 
@@ -48,7 +50,14 @@ def _windows_record(path):
     fingerprint = field(r"([a-f0-9]{64}) [* ](?:[^\r\n]*[/\\])?PGN-Horizon\.exe", "image digest")
     success = field(r"CONSTRUCTION ET TESTS REUSSIS : ([a-f0-9]{7,64})(?: .*)?", "success marker")
     require(commit.startswith(success), "Windows checkout and completed build differ")
-    return commit, genesis, fingerprint
+    resources = {}
+    for name in (AUDIT_RCC, LENS_RCC):
+        pattern = r"^([a-f0-9]{64}) [* ](?:[^\r\n]*[/\\])?assets[/\\]" + re.escape(Path(name).name) + "$"
+        matches = re.findall(pattern, text, re.MULTILINE)
+        require(len(matches) <= 1, "duplicate Windows RCC digest for " + name)
+        if matches:
+            resources[name] = (matches[0], None)
+    return commit, genesis, fingerprint, resources
 
 
 def _pins(release, genesis):
@@ -56,7 +65,7 @@ def _pins(release, genesis):
     require(type(release.commit) is str and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", release.commit),
             "expected the full release source commit")
     stage._version(release.version)
-    commit, network, windows_digest = _windows_record(release.windows_log)
+    commit, network, windows_digest, windows_rcc = _windows_record(release.windows_log)
     ubuntu = stage._json(stage._read_plain(release.linux_receipt, stage.MAX_MANIFEST))
     require(isinstance(ubuntu, dict) and isinstance(ubuntu.get("fichiers"), dict),
             "missing Ubuntu build files")
@@ -67,7 +76,38 @@ def _pins(release, genesis):
     require(isinstance(image, dict) and stage._integer(image.get("octets"), 1, stage.MAX_FILE)
             and type(image.get("sha256")) is str and stage.DIGEST.fullmatch(image["sha256"]),
             "invalid Ubuntu UI file record")
-    return {WINDOWS: (windows_digest, None), LINUX: (image["sha256"], image["octets"])}
+    linux_rcc = {}
+    if AUDIT_RCC in ubuntu["fichiers"]:
+        item = ubuntu["fichiers"][AUDIT_RCC]
+        require(isinstance(item, dict) and stage._integer(item.get("octets"), 1, stage.MAX_FILE)
+                and isinstance(item.get("sha256"), str) and stage.DIGEST.fullmatch(item["sha256"]),
+                "invalid Ubuntu RCC file record")
+        linux_rcc[AUDIT_RCC] = (item["sha256"], item["octets"])
+    return {WINDOWS: (windows_digest, None, windows_rcc), LINUX: (image["sha256"], image["octets"], linux_rcc)}
+
+
+def _check_rcc(archive, ui, platform, pins):
+    # A partial repack may regenerate the inventory around stale resources.
+    # Their expected bytes must come from the same build records as the UI.
+    prefix = "payload/ui/"
+    def resource(path):
+        return path.startswith(prefix + "assets/") and path.lower().endswith(".rcc")
+    names = [name for name in archive.namelist() if resource(name)]
+    files = [row for row in ui["files"] if resource(row["path"])]
+    if not (pins or names or files):
+        return
+    required = {AUDIT_RCC, LENS_RCC} if platform == WINDOWS else {AUDIT_RCC}
+    require(set(pins) == required, "missing independent RCC build records")
+    expected = sorted(prefix + key for key in pins)
+    require(sorted(names) == sorted(row["path"] for row in files) == expected, "RCC inventory differs")
+    for row in files:
+        name = row["path"]
+        digest, size = pins[name.removeprefix(prefix)]
+        require(row["sha256"] == digest and 0 < archive.getinfo(name).file_size == row["bytes"] <= stage.MAX_FILE
+                and (size is None or size == row["bytes"]), "RCC inventory differs from build: " + name)
+        with archive.open(name) as stream:
+            require(hashlib.file_digest(stream, "sha256").hexdigest() == digest,
+                    "RCC bytes differ from build: " + name)
 
 
 def check_ui(archive, manifest, release):
@@ -85,10 +125,11 @@ def _check_ui(archive, manifest, release, records):
             "missing, duplicate or wrong-platform UI")
     if records is None:
         records = _pins(release, manifest["genesis_hash"])
-    digest, size = records[platform]
+    digest, size, resources = records[platform]
     ui = rows[0]
     require(ui.get("primary") == names[0] and ui.get("version") == release.version,
             "primary or version differs from the intended UI")
+    _check_rcc(archive, ui, platform, resources)
     return _check_image(archive, ui, digest, size)
 
 
