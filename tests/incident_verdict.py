@@ -11,6 +11,7 @@ import sys
 # A method result is evidence at its own boundary only. Retire each limit
 # with the associated end-to-end witness, never on a successful mock alone.
 LIMITS={
+    'ARB': 'Démarrage et refus Work reproduits avant attribution. La réponse historique manque.',
     'APS': 'Contrôle du chargement et des deux écarts témoins. Exécution du complément sur le paquet à établir.',
     'AD0': 'Erreur 503, calcul puis attente reproduits. Origine de la pause GPU1 inconnue.',
     'C09': 'Arrêt et reprise provoqués. Le créneau historique ne contient pas la trace des commandes.',
