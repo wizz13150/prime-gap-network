@@ -91,6 +91,8 @@ def main():
             "test_ticket60_coverage.Cover.test_real_trim_after_relay_without_local_report",
             "test_ticket60_coverage.Cover.test_rebuild_uses_the_retained_packet_after_upgrade_or_rollback",
             "test_ticket60_coverage.Cover.test_temporary_core_error_is_not_a_permission_to_redraw",
+            "test_ticket60_coverage.Cover.test_return_of_placed_branch_during_signature_cannot_leave_a_new_lease",
+            "test_ticket60_coverage.Cover.test_writer_contention_requires_fresh_head_for_local_and_light",
             "test_signed_opening_priority.SignedOpeningPriority.test_completed_subject_at_real_capacity_replays_before_unanswered_ones",
             "test_signed_opening_restart.SignedOpeningRestart.test_owner_service_crash_before_any_relay_does_not_require_miner_resigning",
             "test_signed_opening_branches.SignedOpeningBranches.test_sixth_branch_admits_a_fresh_opening_and_returns_to_evicted_signed_pair",

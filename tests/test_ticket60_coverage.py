@@ -182,6 +182,102 @@ class Cover(unittest.TestCase):
         self.assertIsNone(q.service.store.held(signer.script, q.now))
         self.assertEqual(q.draws(), (60, 60))
 
+    def test_return_of_placed_branch_during_signature_cannot_leave_a_new_lease(self):
+        for stage in ('sign', 'verify', 'light'):
+            with self.subTest(stage=stage):
+                self.path = self.path.with_name(stage + '.sqlite')
+                self.received(chunk=stage == 'verify')
+                p = Peer(self.path, tip=FORK)
+                signer = p.ticket_assignments.self_signer(f.CHAIN)
+                store = p.service.store
+                who = CLIENT if stage == 'light' else signer.script
+                self.assertIsNone(store.held(who, p.now))
+                target, method = (signer, 'sign') if stage == 'sign' else (store, 'verify')
+                function = getattr(target, method)
+                def switch(*args):
+                    result = function(*args)
+                    p.tip = HEAD
+                    return result
+
+                if stage == 'light':
+                    offer = p.service.offer(dict(owner=who, head_hash=FORK, done=[]))
+                    self.assertEqual(int(offer['range']), 59)
+                    with patch.object(f, 'ANCHOR', f.CHAIN):
+                        piece = f.reservation(59, who, p.now)
+                with patch.object(target, method, switch), self.assertRaises(f.HeadChanged):
+                    if stage == 'light':
+                        p.service.deposit(dict(head_hash=FORK, reservation=piece.wire()))
+                    else:
+                        p.service.reserve(p.now)
+                after = Peer(self.path, tip=HEAD, now=p.now + 1)
+                self.assertIsNone(after.service.store.held(who, after.now))
+                self.assertEqual(after.draws(), (60, 60))
+
+    def test_move_during_check_cannot_change_existing_hour_or_block_other_writers(self):
+        self.received()
+        p = Peer(self.path, tip=FORK)
+        original = p._head
+        def observed():
+            with closing(sqlite3.connect(self.path, timeout=0)) as db:
+                db.execute('BEGIN IMMEDIATE')
+                db.rollback()
+            return original()
+        with patch.object(p, '_head', observed):
+            accepted = p.service.reserve(p.now)
+            self.assertEqual(accepted.range, 59)
+            p.tip = HEAD
+            self.assertEqual(p.service.reserve(p.now + 1), accepted)
+        after = Peer(self.path, tip=HEAD, now=accepted.deadline)
+        self.assertEqual(after.draws(), (60, 60))
+
+    def test_writer_contention_requires_fresh_head_for_local_and_light(self):
+        for light in (False, True):
+            for move in (False, True):
+                with self.subTest(light=light, move=move):
+                    self.path = self.path.with_name(f'wait-{light}-{move}.sqlite')
+                    self.received(chunk=light)
+                    p = Peer(self.path, tip=FORK)
+                    store = p.service.store
+                    who = CLIENT if light else p.signer.script
+                    with patch.object(f, 'ANCHOR', f.CHAIN):
+                        piece = f.reservation(59, who, p.now)
+                    connect = sqlite3.connect
+                    seen = []
+                    class Contended(sqlite3.Connection):
+                        def execute(db, statement, *params):
+                            if statement != 'BEGIN IMMEDIATE' or seen:
+                                return super().execute(statement, *params)
+                            # A real competing SQLite writer intervenes exactly
+                            # after the first head check. No thread timing needed.
+                            with closing(connect(self.path)) as writer:
+                                writer.execute('BEGIN IMMEDIATE')
+                                if move:
+                                    p.tip = HEAD
+                                waiting = super().execute('PRAGMA busy_timeout').fetchone()[0]
+                                seen.append(waiting)
+                                self.assertEqual(waiting, 0)
+                                return super().execute(statement, *params)
+                    def reserve():
+                        if light:
+                            return p.service.deposit(dict(head_hash=FORK, reservation=piece.wire()))['kept']
+                        return p.service.reserve(p.now).range == 59
+                    def opening(*args, **kwargs):
+                        return connect(*args, **kwargs, factory=Contended)
+                    with patch.object(sqlite3, 'connect', opening):
+                        if move:
+                            with self.assertRaises(f.HeadChanged):
+                                reserve()
+                        else:
+                            self.assertTrue(reserve())
+                    self.assertEqual(seen, [0])
+                    after = Peer(self.path, tip=p.tip, now=p.now + 1)
+                    saved = after.service.store.held(who, after.now)
+                    if move:
+                        self.assertIsNone(saved)
+                        self.assertEqual(after.draws(), (60, 60))
+                    else:
+                        self.assertEqual((saved.range, saved.deadline), (59, p.now + f.HOUR))
+
     def test_reference_lifetime_tracks_the_packet_and_not_the_path(self):
         for chunk in (False, True):
             with self.subTest(chunk=chunk):

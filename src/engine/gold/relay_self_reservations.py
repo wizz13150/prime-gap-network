@@ -378,10 +378,12 @@ class SelfReservationService:
         if piece.range not in open_ranges:
             # Closed by a Gold, or our view lags: the miner asks for a new offer.
             return {**result, "kept": False, "refusal": "closed"}
-        verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers)
+        check = (lambda: self._check_tip(head)) if store.rules.report_audits_from else None
+        verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers, before_write=check)
         if verdict == FULL and proven_range is not None and door.proven(self.gateway, piece.owner, proven_range, head):
             # Core is asked about proven work only when the quota would refuse the owner.
-            verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers, proven=True)
+            verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers, proven=True,
+                                  before_write=check)
         if verdict is True:
             if store.rules.report_audits_from:
                 self._check_tip(head)
@@ -403,7 +405,8 @@ class SelfReservationService:
         piece = assignments.accept_self(
             genesis, numbers, lambda number: lane_request(genesis, anchor, number), now,
             open_ranges=self.open_ranges(observed, *(() if own is None else (own,))),
-            observed_places=observed_places)
+            observed_places=observed_places,
+            before_write=(lambda: self._check_tip(observed[0])) if rules_for(genesis).report_audits_from else None)
         if rules_for(genesis).report_audits_from:
             self._check_tip(observed[0])
         return piece

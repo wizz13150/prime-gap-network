@@ -30,7 +30,7 @@ import re
 from secrets import SystemRandom, token_hex
 import sqlite3
 import struct
-from time import time
+from time import monotonic, time
 
 from gold_chain_rules import rules_for
 from gold_ticket_plan import read_compact
@@ -50,6 +50,32 @@ FORGED, EXPIRED, BACKDATED, AHEAD, TAKEN, HELD, FULL = (
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _GENERATION = re.compile(r"[0-9a-f]{32}\Z")
 _SCRIPT = re.compile(r"(?:[0-9a-f]{2}){1,10000}\Z")
+
+
+def _begin_admission(db, before_write):
+    """Never use a branch check from before a wait for another writer."""
+    if before_write is None:
+        db.execute("BEGIN IMMEDIATE")
+        return
+    budget = db.execute("PRAGMA busy_timeout").fetchone()[0]
+    until = monotonic() + budget / 1000
+    while True:
+        before_write()  # May call Core. No SQLite transaction here.
+        db.execute("PRAGMA busy_timeout=0")
+        try:
+            db.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as error:
+            left = int((until - monotonic()) * 1000)
+            if getattr(error, "sqlite_errorcode", 0) & 255 != sqlite3.SQLITE_BUSY or left <= 0:
+                raise
+            # Use SQLite's own wait within the original timeout. Relinquish
+            # this turn without reading or writing and re-observe the branch.
+            db.execute(f"PRAGMA busy_timeout={left}")
+            db.execute("BEGIN IMMEDIATE")
+            db.rollback()
+        else:
+            db.execute(f"PRAGMA busy_timeout={budget}")
+            return
 
 
 def self_reservation_identity(genesis):
@@ -440,7 +466,7 @@ class SelfReservations:
         with closing(sqlite3.connect(self.path)) as db:
             return self._strangers(db, self._now(now), open_ranges)
 
-    def serve(self, piece, now=None, *, open_ranges, strangers, proven=False):
+    def serve(self, piece, now=None, *, open_ranges, strangers, proven=False, before_write=None):
         """Keep a reservation a Light Miner signed and deposited at this door (rule 7).
 
         Returns True when the piece is held here (kept now, or already the winner of its range: a retry
@@ -473,8 +499,10 @@ class SelfReservations:
             return BACKDATED
         if not self.verify(piece.owner, piece.signature, piece.challenge()):
             return FORGED
+        # A new Light deposit must still refer to the branch that admitted it.
+        # The fast path for an already held piece above never rewrites its hour.
         with closing(sqlite3.connect(self.path, timeout=30, isolation_level=None)) as db:
-            db.execute("BEGIN IMMEDIATE")
+            _begin_admission(db, before_write)
             try:
                 now = self._now(supplied_time)
                 if piece.deadline <= now:
@@ -530,7 +558,8 @@ class SelfReservations:
                 return min(self.rng.choice(pool), self.rng.choice(pool))
         return None
 
-    def reserve(self, signer, window, request_for, now=None, *, open_ranges=None, observed_places=None):
+    def reserve(self, signer, window, request_for, now=None, *, open_ranges=None, observed_places=None,
+                before_write=None):
         """The node's own live reservation; a new one only when it has none.
 
         The same piece, with the same hour E, is returned until E. A reservation that
@@ -578,8 +607,11 @@ class SelfReservations:
                                         signer.sign(owner, challenge))
             if not self.verify(owner, piece.signature, piece.challenge()):
                 raise ValueError("The local identity did not sign its reservation")
+        # A tip change while signing can reactivate an existing placement
+        # without touching SQLite. Check after verification, before taking
+        # any writer lock or withdrawing a previously accepted piece.
         with closing(sqlite3.connect(self.path, timeout=30)) as db, db:
-            db.execute("BEGIN IMMEDIATE")
+            _begin_admission(db, before_write)
             current = self._now(now)
             rows = self._rows(db, current)
             spent = self._spent(db, owner)
