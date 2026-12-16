@@ -188,6 +188,10 @@ _ANSWER_FIELDS = frozenset({"genesis", "request", "beacon", "actor", "answers"})
 _RECEIPT_FIELDS = frozenset({"genesis", "request", "range", "receipt"})
 
 
+def _store_busy(error):
+    return (getattr(error, "sqlite_errorcode", 0) & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
 def _digest(data):
     return sha256(data).digest()
 
@@ -272,6 +276,8 @@ class OpenAuditService:
         self._opening_retry_head = None
         self._transient_retry_head = None
         self._branch_cursor = ("", "", "")
+        self._retry_branch_cursor = None
+        self._replay_busy = False
         self._idle_replay = set()  # Disk-only openings restored but not yet handed out.
         self._replay_pending = self._answer_store is not None
         self._replay_wait_head = None
@@ -693,7 +699,9 @@ class OpenAuditService:
                     except (CoreRpcError, *READ_UNAVAILABLE, KeyError, ValueError, TypeError):
                         continue
                 return matches
-        except sqlite3.Error:
+        except sqlite3.Error as error:
+            if _store_busy(error):
+                self._replay_busy = True
             self.stats["errors"] += 1
             return []
 
@@ -801,8 +809,7 @@ class OpenAuditService:
                 if not kept.rowcount:
                     raise CoreObservationError("The audit opening journal is full")
         except sqlite3.Error as error:
-            if (not draining and self._opening_inbox is not None
-                    and (getattr(error, "sqlite_errorcode", 0) & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)):
+            if not draining and self._opening_inbox is not None and _store_busy(error):
                 try:
                     return self._queue_opening(key, data)
                 except sqlite3.Error as inbox_error:
@@ -889,7 +896,9 @@ class OpenAuditService:
                             key = subject, beacon
                             replies_by_draw[key] = replies_by_draw.get(key, 0) + 1
                     rows.sort(key=lambda row: (-replies_by_draw.get(row[:2], 0), row[2] is not None))
-        except sqlite3.Error:
+        except sqlite3.Error as error:
+            if head is not None and _store_busy(error):
+                self._replay_busy = True
             self._replay_pending = True
             self._replay_wait_head = head
             self.stats["errors"] += 1
@@ -1588,7 +1597,16 @@ class OpenAuditService:
         changed = head != self._last_head
         if self._inbox_pending:
             self._drain_openings()
-        returning = self._returning_draws(head) if changed else ()
+        # A writer can interrupt the branch lookup or the subsequent answer read.
+        # Keep the interrupted page until readable, even across a head change.
+        # The first branch lookup opens SQLite with timeout=0. While busy,
+        # skip the more expensive answer read and proceed with the other work.
+        retry_store = self._retry_branch_cursor is not None
+        if retry_store:
+            self._branch_cursor = self._retry_branch_cursor
+        page_start = self._branch_cursor
+        self._replay_busy = False
+        returning = self._returning_draws(head) if changed or retry_store else ()
         if changed:
             first, self._last_head = self._last_head is None, head
             if not first and self.on_new_head is not None:
@@ -1596,8 +1614,10 @@ class OpenAuditService:
                     self.on_new_head()
                 except Exception:
                     self.stats["errors"] += 1
-        if returning or (self._replay_pending and self._replay_wait_head != head):
+        if not self._replay_busy and (returning or (
+                self._replay_pending and (retry_store or self._replay_wait_head != head))):
             self._recover_answers(head=head, returning=returning)
+        self._retry_branch_cursor = page_start if self._replay_busy else None
         if self._opening_retry and self._opening_retry_head != head:
             self._opening_retry_head = head
             self._retry_openings()
