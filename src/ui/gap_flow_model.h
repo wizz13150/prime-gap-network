@@ -71,13 +71,15 @@ public:
         if(audit_||reportReady_){expire(now);return;}
         const auto target=frame.value("target_merit").toDouble();
         const auto threshold=std::isfinite(target)&&target>0?std::optional<double>(target):std::nullopt;
-        auto rows=frame.value("record_pairs").toArray();
         const auto scope=frame.value("scopes").toObject().value("ticket").toObject();
-        for(const auto& row:scope.value("recent").toArray())rows.append(row);
-        for(const auto& row:scope.value("best").toArray())rows.append(row);
-        int arrivals=0,examined=0;
+        // Recent is newest first. Replay discoveries oldest first, before
+        // the size-ranked fallbacks can claim the same pairs.
+        const auto recent=scope.value("recent").toArray();
+        QJsonArray rows;
+        for(auto i=std::min<qsizetype>(512,recent.size());i>0;--i)rows.append(recent.at(i-1));
+        for(const auto& ranking:{frame.value("record_pairs").toArray(),scope.value("best").toArray()})
+            for(const auto& row:ranking){if(rows.size()>=512)break;rows.append(row);}
         for(const auto& value:rows){
-            if(++examined>512)break;
             const auto row=value.toObject();const auto lower=row.value("lower_prime").toString();
             const int gap=row.value("gap").toInt();bool valid=false;
             const auto merit=row.value("merit").isString()?row.value("merit").toString().toDouble(&valid):row.value("merit").toDouble(-1);
@@ -95,8 +97,11 @@ public:
                 events_.erase(ordinary==events_.end()?events_.begin():ordinary);++coalesced_;
             }
             const double seed=double(qHash(key)&0xffff)/65535.;
-            const int stagger=tier==MeritTier::Ordinary?std::min(240,arrivals++*24):0;
-            events_.append({key,pair,producer,gap,merit,seed,tier,now+stagger});
+            // A second packet can arrive before the first burst has launched.
+            // Keep the 240 ms bound without letting a later find overtake it.
+            const qint64 spacing=tier==MeritTier::Ordinary?24:0;
+            const qint64 born=events_.isEmpty()?now:std::clamp(events_.constLast().born+spacing,now,now+240);
+            events_.append({key,pair,producer,gap,merit,seed,tier,born});
             ++received_;
         }
         initialized_=true;expire(now);
