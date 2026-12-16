@@ -9,7 +9,7 @@ import struct
 from threading import Lock
 from time import monotonic, time
 
-from chain_gold_claims import ChainGoldClaims
+from chain_gold_claims import ChainGoldClaims, receipt_hours
 from horizon_core_rpc import CoreRpcError
 from compact_audit_relay import AUDIT_LEASE_SECONDS, CompactAuditRelay
 from genesis_audit_queue import GenesisAuditQueue
@@ -712,6 +712,7 @@ class PlannedWorkGateway(LightGateway):
             if self.ticket_assignments is not None:
                 self._add_ticket_issue_times(view, head, pending_page)
             self._add_claim_signed_hours(view)
+            self._add_settled_signed_hours(view)
             if payload["kind"] == "tickets":
                 self._ticket_display_keys(view, payload.get("request_id"))
                 if request_id is None and rules_for(self.genesis).report_audits_from:
@@ -744,6 +745,25 @@ class PlannedWorkGateway(LightGateway):
             if deadline is not None:
                 lease.update(deadline_time=deadline, deadline_clock="issuer_time", issued_time=deadline - 3600,
                              issued_time_source="issuer_wall", compute_deadline_source="issuer_hour")
+
+    def _add_settled_signed_hours(self, view):
+        """A settled ticket keeps the issue time signed in it, read from the block that carries its audits: the same on
+        every node, for ever (Alex, 16 Dec 2026: "issued ne doit jamais changer"). Never the time of a block."""
+        for lease in view["state"]["leases"]:
+            height, number = lease.get("settlement_height"), lease.get("ticket_number")
+            if type(height) is not int or height <= 0 or not isinstance(number, str) or not number.isdigit():
+                continue
+            try:
+                hours = self._settled_hours(self._call("getblockhash", [height]))
+            except (CoreObservationError, CoreRpcError):
+                continue  # asked again on the next page
+            deadline = hours.get((int(number) - 1, lease.get("miner_script")))
+            if deadline is not None:
+                lease.update(issued_time=deadline - TICKET_HOUR_SECONDS, issued_time_source="issuer_wall")
+
+    @lru_cache(maxsize=2048)
+    def _settled_hours(self, block_hash):
+        return receipt_hours(self._call("getblock", [block_hash, 2]))
 
     def _add_ticket_issue_times(self, view, head, pending=()):
         state = view["state"]

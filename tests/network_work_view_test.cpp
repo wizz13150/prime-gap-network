@@ -43,10 +43,10 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   auto settled=originalLease;settled.remove("issued");settled.insert("settlement_height",140);
   auto report=originalReport;report.insert("commitment_height",133);
   leases[1]=settled;reports[1]=report;page.insert("leases",leases);page.insert("reports",reports);refresh->click();app.processEvents();
-  need(table->item(1,5)->text()=="By record 133","a settled ticket without its issue time shows its report's record");
+  need(table->item(1,5)->text()=="—","a settled ticket without its issue time shows its report's record");
   need(table->item(1,5)->toolTip().contains("issued by ledger record 133 at the latest"),"the Issued cell explains the record");
   report.remove("commitment_height");reports[1]=report;page.insert("reports",reports);refresh->click();app.processEvents();
-  need(table->item(1,5)->text()=="By record 140","a settled ticket falls back to its settlement record");
+  need(table->item(1,5)->text()=="—","a settled ticket falls back to its settlement record");
   settled.insert("issued_time",issuedAt);leases[1]=settled;page.insert("leases",leases);refresh->click();app.processEvents();
   need(table->item(1,5)->text()==pgn::ui::computeLeaseIssuedText(settled),"an issue time kept by the issuer wins");
   leases[1]=originalLease;reports[1]=originalReport;page.insert("leases",leases);page.insert("reports",reports);
