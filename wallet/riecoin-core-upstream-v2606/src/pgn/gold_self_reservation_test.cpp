@@ -147,7 +147,15 @@ static void RuleTable()
          "Before the height the audit opens on the next block; from it, on the report's own block");
     Need(!ClaimAnchorActive(autonomous, k - 1) && ClaimAnchorActive(autonomous, k) &&
          !ClaimAnchorActive(WeeklyAuditGoldRules, 1 << 30), "Only 1b003fb5 opens audits on the report's block");
-    autonomous.claim_anchor_from = 0;
+    const auto p = PriorAnchorFrom1b003fb5;
+    Need(p > k && autonomous.prior_anchor_from == p && autonomous.prior_anchor_reach == PriorAnchorReach,
+         "16 Dec 2026: the audits of 1b003fb5 are available before the report's block from a later height");
+    Need(PriorAnchorAllowed(autonomous, p, p - 1) && PriorAnchorAllowed(autonomous, p + 6, p) &&
+         !PriorAnchorAllowed(autonomous, p - 1, p - 2) && !PriorAnchorAllowed(autonomous, p + 7, p) &&
+         !PriorAnchorAllowed(autonomous, p, p) && !PriorAnchorAllowed(WeeklyAuditGoldRules, 1 << 20, (1 << 20) - 1),
+         "An earlier anchor: below the report's block, at most the reach, only on 1b003fb5 from its height");
+    autonomous.claim_anchor_from = autonomous.prior_anchor_from = 0;
+    autonomous.prior_anchor_reach = 0;
     autonomous.ticket_unique_from = autonomous.autonomous_audits_from = 0;
     Need(autonomous == WeeklyAuditGoldRules, "The 16 December reset changes nothing else");
     const auto beta85 = GoldChainRulesFor(*uint256::FromHex("093328ec9407c5dcc8ded42988d83b83e9bb20310c7bb9ede44045299e1ef0d5"));
