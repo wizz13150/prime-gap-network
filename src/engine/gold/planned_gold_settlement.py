@@ -336,6 +336,97 @@ class PlannedGoldSettlement:
             return self.batches.block_report_root(block)
         return None
 
+    def _cohort_child(self, parent, head_height):
+        """The canonical child of this parent on a chain with owner-bound report batches."""
+        g = self.gateway
+        try:
+            header = g._call("getblockheader", [parent])
+        except BlockUnknown:
+            # The parent itself was absent after a rebuild. A missing child
+            # of a known canonical parent is a different observation.
+            return None
+        if (type(header) is not dict or header.get("hash", parent) != parent
+                or type(header["height"]) is not int or header["height"] < 0
+                or type(header["confirmations"]) is not int):
+            raise CoreObservationError("Incomplete report parent")
+        height = header["height"] + 1
+        rules = rules_for(g.genesis)
+        if (header["confirmations"] <= 0 or height > head_height or not rules.reports_audited(height)
+                or rules.autonomous_audits_active(height)):
+            return None
+        block = g._call("getblockhash", [height])
+        if not _hash(block):
+            raise CoreObservationError("Incomplete report child")
+        root = self.batches.block_report_root(block)
+        if not root:
+            return None
+        return block, height, root
+
+    def _matching_cohort(self, db, parent, anchor, root):
+        """Rebuild only a complete exact match. An unplaced candidate alone proves nothing."""
+        g = self.gateway
+        try:
+            # public fields of the stored report only, excluding signature and assignment
+            fields = ",".join(f"json_extract(evidence,'$.compact_gold_reports[0][{i}]')" for i in range(3,8))
+            rows = db.execute(f"""SELECT request_id,range_hex,round,actor_script,count_root,scientific_root,NULL
+                  FROM compact_gold_reports WHERE genesis=? AND parent=? AND plan_anchor=?
+                UNION ALL SELECT request_id,{fields},NULL FROM expired_self_reports
+                  WHERE genesis=? AND json_valid(evidence) AND json_extract(evidence,'$.compact_gold_reports[0][8]')=?
+                    AND json_extract(evidence,'$.compact_gold_reports[0][3]')=range_hex
+                    AND json_extract(evidence,'$.compact_gold_reports[0][2]')=?
+                    AND json_extract(evidence,'$.compact_gold_reports[0][1]')=request_id
+                    AND json_extract(evidence,'$.compact_gold_reports[0][0]')=genesis
+                LIMIT ?""", (g.genesis,parent,anchor,g.genesis,parent,anchor,MAX_REPORT_BATCH+1)).fetchall()
+            if not 0 < len(rows) <= MAX_REPORT_BATCH or any(
+                    r[0] != lane_request(g.genesis, anchor, int(r[1], 16)) for r in rows):
+                return None
+            batch = self.batches.report_batch(g.genesis, rows, owned=True)
+            if batch.root != root:
+                return None
+        except (TypeError, ValueError, IndexError):
+            return None
+        return batch, rows
+
+    def retained_place(self, report, head_height, page):
+        """Read-only fallback for an owner checking in before any new ticket draw.
+        The report itself cannot supply the sibling hashes or choose the child.
+        """
+        g = self.gateway
+        if not g.archive_free_gold or report.chain != g.genesis or not rules_for(g.genesis).report_audits_from:
+            return None
+        try:
+            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+                keys = (g.genesis, report.request, f"{report.range_number:016x}", report.owner,
+                        report.count_root, report.scientific_root)
+                parents = db.execute("""SELECT parent,plan_anchor FROM compact_gold_reports
+                    WHERE genesis=? AND request_id=? AND range_hex=? AND actor_script=?
+                    AND count_root=? AND scientific_root=?
+                    UNION SELECT json_extract(evidence,'$.compact_gold_reports[0][8]'),
+                                 json_extract(evidence,'$.compact_gold_reports[0][2]')
+                    FROM expired_self_reports WHERE genesis=? AND request_id=? AND range_hex=?
+                    AND json_valid(evidence) AND json_extract(evidence,'$.compact_gold_reports[0][5]')=?
+                    AND json_extract(evidence,'$.compact_gold_reports[0][6]')=?
+                    AND json_extract(evidence,'$.compact_gold_reports[0][7]')=?""", keys + keys).fetchall()
+                for parent, anchor in parents:
+                    if not _hash(parent) or not _hash(anchor):
+                        continue
+                    if (parent, anchor) not in page:
+                        page.clear()  # at most one Merkle tree, only for this work request
+                        child = self._cohort_child(parent, head_height)
+                        cohort = child and self._matching_cohort(db, parent, anchor, child[2])
+                        page[parent, anchor] = (child, cohort[0] if cohort else None)
+                    child, batch = page[parent, anchor]
+                    if batch is None or report.request not in batch.positions:
+                        continue
+                    block, height, root = child
+                    position, path = batch.path_for(report.request)
+                    if (report.batch_root(position, path, owned=True) == root
+                            and g._call("getblockhash", [height]) == block):
+                        return dict(block=block, height=height, position=position, path=path)
+        except (sqlite3.Error, KeyError, TypeError, IndexError, ValueError, AttributeError) as error:
+            raise CoreObservationError("Retained report placement unavailable") from error
+        return None
+
     def _recover_missing_places(self, db, head, anchor, window, due):
         """Old peers can have every public leaf and no batch journal. Parent is only
         a grouping hint. Never infer membership from a matching parent or a partial set."""
@@ -351,27 +442,10 @@ class PlannedGoldSettlement:
                 parents.setdefault(parent, set()).add(request)
         for parent, needed in parents.items():
             try:
-                try:
-                    header = g._call("getblockheader", [parent])
-                except BlockUnknown:
-                    # The parent itself was absent after a rebuild. A missing child
-                    # of a known canonical parent is a different observation.
+                child = self._cohort_child(parent, head["head_height"])
+                if child is None:
                     continue
-                if (type(header) is not dict or header.get("hash", parent) != parent
-                        or type(header["height"]) is not int or header["height"] < 0
-                        or type(header["confirmations"]) is not int):
-                    raise CoreObservationError("Incomplete report parent")
-                height = header["height"] + 1
-                rules = rules_for(g.genesis)
-                if (header["confirmations"] <= 0 or height > head["head_height"] or not rules.reports_audited(height)
-                        or rules.autonomous_audits_active(height)):
-                    continue
-                block = g._call("getblockhash", [height])
-                if not _hash(block):
-                    raise CoreObservationError("Incomplete report child")
-                root = self.batches.block_report_root(block)
-                if not root:
-                    continue
+                root = child[2]
             except HeadChanged:
                 raise
             except (CoreObservationError, KeyError, TypeError, ValueError, IndexError, AttributeError):
@@ -385,26 +459,10 @@ class PlannedGoldSettlement:
                 (g.genesis, parent, root, json.dumps(list(needed)))))
             if not needed:
                 continue
-            try:
-                # public fields of the stored report only, excluding signature and assignment
-                fields = ",".join(f"json_extract(evidence,'$.compact_gold_reports[0][{i}]')" for i in range(3,8))
-                rows = db.execute(f"""SELECT request_id,range_hex,round,actor_script,count_root,scientific_root,NULL
-                      FROM compact_gold_reports WHERE genesis=? AND parent=? AND plan_anchor=?
-                    UNION ALL SELECT request_id,{fields},NULL FROM expired_self_reports
-                      WHERE genesis=? AND json_valid(evidence) AND json_extract(evidence,'$.compact_gold_reports[0][8]')=?
-                        AND json_extract(evidence,'$.compact_gold_reports[0][3]')=range_hex
-                        AND json_extract(evidence,'$.compact_gold_reports[0][2]')=?
-                        AND json_extract(evidence,'$.compact_gold_reports[0][1]')=request_id
-                        AND json_extract(evidence,'$.compact_gold_reports[0][0]')=genesis
-                    LIMIT ?""", (g.genesis,parent,anchor,g.genesis,parent,anchor,MAX_REPORT_BATCH+1)).fetchall()
-                if not 0 < len(rows) <= MAX_REPORT_BATCH or any(
-                        r[0] != lane_request(g.genesis, anchor, int(r[1], 16)) for r in rows):
-                    continue
-                batch = self.batches.report_batch(g.genesis, rows, owned=True)
-                if batch.root != root:
-                    continue
-            except (TypeError, ValueError, IndexError):
+            cohort = self._matching_cohort(db, parent, anchor, root)
+            if cohort is None:
                 continue
+            batch, rows = cohort
             current = g._head()
             if not current["ready"] or current["head_hash"] != tip:
                 raise HeadChanged("The report batch moved during place recovery")

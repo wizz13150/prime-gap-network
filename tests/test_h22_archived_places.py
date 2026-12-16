@@ -1,6 +1,7 @@
 """Synthetic public H21 cohort. Only the canonical H22 child decides."""
 from contextlib import closing
 import json
+from dataclasses import replace
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -200,6 +201,39 @@ class LostPlaces(unittest.TestCase):
         with self.assertRaises(f.HeadChanged):
             q.offer()
         self.assertEqual(self.count('compact_gold_report_places'), 0)
+
+    def test_owner_can_open_before_any_new_draw_without_writing_a_place(self):
+        from test_opening_place import Fixture, BEACON
+        from relay_open_audits import report_wire
+        from open_gold_audits import place_from_wire
+
+        self.expire_without_child()
+        node = Fixture(self.path)
+        self.addCleanup(node.service.stop)
+        node.chain = {21: f.PARENT, 22: f.BLOCK, 23: BEACON, 440: TIP}
+        node.headers = {block: dict(hash=block, height=h, confirmations=441-h) for h, block in node.chain.items()}
+        node.roots = {f.BLOCK: self.batch.root}
+        node.light_door = f.LightDoor(clock=lambda: self.now)
+        owner = self.claims[26].owner
+        retained = [replace(self.claims[n], assigned_ticket='01') for n in TARGETS]
+
+        def ask(reports):
+            return node.service.miner_work(owner, [report_wire(r) for r in reports])['open']
+
+        wrong = replace(retained[0], count_root='22'*32)
+        self.assertEqual(ask([wrong]), [])
+        self.assertEqual(self.count('compact_gold_report_places'), 0)
+        work = ask(retained)
+        self.assertEqual(len(work), 3)
+        for item, report in zip(work, retained):
+            pos, path = self.batch.path_for(report.request)
+            self.assertEqual(item['request'], report.request)
+            self.assertEqual(place_from_wire(item['place']), (f.BLOCK, pos, tuple(path)))
+        self.assertEqual(self.count('compact_gold_report_places'), 0)
+        self.assertEqual(self.db.execute('SELECT included_in FROM expired_self_reports').fetchall(), [(None,)]*3)
+        node.chain[22] = f.FORK
+        node.roots[f.FORK] = 'aa'*32
+        self.assertEqual(ask(retained), [])
 
     def test_extra_same_parent_candidate_does_not_authorize_a_subset(self):
         self.expire_without_child()

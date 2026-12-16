@@ -1293,7 +1293,7 @@ class OpenAuditService:
                 if not answer:
                     first = request
                 answer.append(dict(opening=opening.to_wire(), work=work))
-            page = {}
+            page, cohort = {}, {}
             for wire in reports:
                 report = report_from_wire(wire, self.genesis)
                 if report.owner != actor:
@@ -1310,7 +1310,7 @@ class OpenAuditService:
                 if (draw is None or draw.get("request_id") != report.request or draw.get("report_id") != report_id
                         or draw.get("owner") != report.owner):
                     # Not the Gold claimed on its range: on a chain that audits every report, a ticket of a batch.
-                    found = self._report_place(report, height)
+                    found = self._report_place(report, height, cohort)
                     if found is None:
                         continue
                     place = (found["block"], found["position"], tuple(found["path"]))
@@ -1431,7 +1431,7 @@ class OpenAuditService:
                 return
         self._remember_place(held[0], retry_only=True)
 
-    def _report_place(self, report, height):
+    def _report_place(self, report, height, cohort=None):
         """Where a block of this branch carries this ticket in its report batch (chains that audit every report)."""
         if not rules_for(self.genesis).report_audits_from or height is None:
             return None
@@ -1449,6 +1449,10 @@ class OpenAuditService:
                     opening = held[0]
                     if opening.report.owned_leaf == report.owned_leaf:
                         found = batches.opening_place(report, opening.place, height)
+            if found is None:
+                recover = getattr(self.gateway.gold_settlement, "retained_place", None)
+                if recover is not None:
+                    found = recover(report, height, {} if cohort is None else cohort)
         except (CoreRpcError, *READ_UNAVAILABLE):
             return None
         if found is None or not rules_for(self.genesis).reports_audited(found["height"]):
