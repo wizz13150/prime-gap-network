@@ -156,7 +156,7 @@ constexpr bool ReportAuditsActive(const GoldChainRules& rules, int32_t claim_hei
 }
 
 // AutonomousAuditGoldRules whose audits open on the report's own block from CLAIM_ANCHOR_FROM (Alex, 16 Dec 2026).
-inline constexpr int32_t ClaimAnchorFrom1b003fb5{20};
+inline constexpr int32_t ClaimAnchorFrom1b003fb5{9};
 inline constexpr GoldChainRules ClaimAnchorGoldRules{[] {
     auto rules = AutonomousAuditGoldRules;
     rules.claim_anchor_from = ClaimAnchorFrom1b003fb5;
