@@ -8,6 +8,16 @@ from pathlib import Path
 import sys
 
 
+# A method result is evidence at its own boundary only. Retire each limit
+# with the associated end-to-end witness, never on a successful mock alone.
+LIMITS={
+    'AGC': 'Admission 8.9 testée sur hôte. Calcul sur la carte et image du paquet à établir.',
+    'F08': 'Sélection et refus vérifiés sur hôte. Images livrées et matériel à vérifier.',
+    'C18': 'Sélection et inventaire simulés. Le clic et la relance Ubuntu restent à reproduire.',
+    'D40': 'Comparaison de partitions. La réception du résultat CPU complet reste à établir.',
+}
+
+
 def report(out, records, rows, refs, by_id, targets, aliases, rev, base, native, here, tests):
     def methods(file):
         return records.get(file,{}).get("events",{})
@@ -58,8 +68,11 @@ def report(out, records, rows, refs, by_id, targets, aliases, rev, base, native,
                 evidence+=' ['+Path(origin).name+']'
             old.append(evidence+' ('+status+')')
             state.append(status)
-        results.append((code, row.split('|')[2].strip(), current, ', '.join(cases),
-                        aggregate(state),', '.join(old)))
+        total=aggregate(state)
+        if total=='OK' and code in LIMITS:
+            total='PARTIEL'
+            old.append(LIMITS[code])
+        results.append((code, row.split('|')[2].strip(), current, ', '.join(cases),total,', '.join(old)))
     def table(name,head,lines):
         target=out/name
         part=target.with_suffix('.tmp')
@@ -87,6 +100,7 @@ def report(out, records, rows, refs, by_id, targets, aliases, rev, base, native,
     table('historique.tsv',['ligne','module','62031cb brut','banc','réussis','sautés'],baseline)
     focus=[r for r in results if r[0] in targets]
     current=Counter(r[2] for r in focus)
+    coverage=Counter(r[4] for r in results)
     count=Counter(x[0] for r in records.values() for x in r['events'].values())
     inc=Counter(x[0] for f,r in records.items() if f in by_id.values() for x in r['events'].values())
     now=datetime.now().astimezone().isoformat()
@@ -95,11 +109,12 @@ def report(out, records, rows, refs, by_id, targets, aliases, rev, base, native,
              if p.is_file() and p.name.startswith(('incident_','test_incident_'))}
     meta={'date':now,'head':rev,'sources':sources,'registre':sha(here/'INCIDENTS.md'),
           'base':sha(here/'base-62031cb.txt'),'commande':sys.argv,'python':sys.version,'platform':sys.platform,
-          'lanceur':sha(here/'lancer.sh'),'incidents':current,'cas':inc,'total':count}
+          'lanceur':sha(here/'lancer.sh'),'incidents':current,'cas':inc,'total':count,'registre_entier':coverage}
     (out/'execution.json').write_text(json.dumps(meta,indent=2,ensure_ascii=False),encoding='utf8')
     md=['# PGN Horizon · verdict par incident','',f'Base {rev} · {now}', '',
         f'{len(focus)} incidents prioritaires · {dict(current)}',f'Méthodes M15 · {dict(inc)}',
-        f'Tous fichiers · {len(records)} · {dict(count)}','',
+        f'Tous fichiers · {len(records)} · {dict(count)}',
+        f'Registre entier · {len(results)} · {dict(coverage)}','',
         'OK indique que les assertions ont réussi sur les données du banc. XFAIL signale un défaut reproduit. '
         'XPASS exige une relecture du témoin devenu vert. SAUT, ABSENT et ERREUR ne valident rien.',
         'A55 compare aussi la racine sans les séparateurs visuels U+200B. Le test Qt historique garde '
@@ -108,7 +123,8 @@ def report(out, records, rows, refs, by_id, targets, aliases, rev, base, native,
         'Les 29 paires F20/F22 comprennent les numéros documentés 9, 50, 868, 964, 1002 et 1087 '
         'et 23 numéros reconstitués. Les rapports et blocs simulés ne prouvent aucun versement réel. '
         'Pour le ticket 290, les hauteurs et les montants proviennent du registre, les trois écarts sont simulés.',
-        'Un incident sans scénario prioritaire ni méthode référencée est marqué NON COUVERT. '
+        'Un incident sans scénario ni méthode référencée est marqué NON COUVERT. '
+        'PARTIEL signifie que le test local laisse une partie du scénario à vérifier. '
         'Un OK sur une reproduction locale ne clôt pas un incident en exploitation.','',
         'Les références conservent le verdict réel des branches et des tests historiques. Un échec ancien '
         'reste visible même si le scénario M15 correspondant réussit. Les numéros de cas sans sources complètes '
@@ -119,10 +135,11 @@ def report(out, records, rows, refs, by_id, targets, aliases, rev, base, native,
         '|---|---|---|---|']
     for code,description,status,method,_,old in focus:
         md.append('| '+description+' | '+method.replace('|','\\|')+' | '+status+' | '+(old or '—')+' |')
-    md.extend(['','## Autres cas du registre','','| Incident | Tests historiques | Verdict |','|---|---|---|'])
-    for code,description,_,_,total,old in results:
+    md.extend(['','## Autres cas du registre','','| Incident | Scénarios, références et limites | Verdict |','|---|---|---|'])
+    for code,description,_,method,total,old in results:
         if code not in targets:
-            md.append('| '+description+' | '+(old or 'Aucun test cité')+' | '+total+' |')
+            evidence=' · '.join(x for x in (method,old) if x).replace('|','\\|')
+            md.append('| '+description+' | '+(evidence or 'Aucun test cité')+' | '+total+' |')
     output=out/'VERDICTS.md'
     temp=output.with_suffix('.tmp')
     temp.write_text('\n'.join(md)+'\n',encoding='utf8')
@@ -131,6 +148,7 @@ def report(out, records, rows, refs, by_id, targets, aliases, rev, base, native,
     incomplete={'ABSENT','ERREUR','XPASS','ÉCHEC'}
     if any(r[4] in incomplete for r in results) or any(r['verdict'] in incomplete for r in records.values()):
         return 1
-    if current['XFAIL'] or count['XFAIL']:return 2
+    if current['XFAIL'] or count['XFAIL'] or coverage['XFAIL']:return 2
+    if coverage['NON COUVERT'] or coverage['PARTIEL']:return 1
     if count['SAUT'] or current['SAUT']:return 1
     return 0
