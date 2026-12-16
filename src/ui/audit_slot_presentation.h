@@ -25,6 +25,16 @@ inline AuditSlotIndicator auditSlotIndicator(const QJsonObject& report,int slot,
  if(state!="assigned"&&state!="committed"&&state!="passed"&&state!="failed")return unavailable("Unrecognized audit slot state.");
  const auto p=auditStatusPresentation(state);return {state,state=="passed"?"Passed":p.text,p.tooltip,p.color};
 }
+// The slot of a table row. While neither slot's details are known, both follow the row's own status (its stage
+// key), so a dot never contradicts the status beside it (Alex, 16 Dec 2026).
+inline AuditSlotIndicator auditSlotIndicator(const QJsonObject& report,int slot,bool submitted,const QString& stage){
+ auto value=auditSlotIndicator(report,slot,submitted);
+ if(!report.value("jobs").toArray().isEmpty())return value;
+ const QString state=stage=="audits_assigned"?"assigned":stage=="audits_passed"?"passed":stage=="audit_failed"?"failed":stage=="pending_audits"?"awaiting":QString{};
+ if(state.isEmpty()){value.color=ticketStagePresentation("assigned").color;return value;}
+ const auto p=auditStatusPresentation(state);
+ return {state,state=="passed"?"Passed":p.text,p.tooltip+"\nFrom the ticket's status; this audit's own details are not loaded.",p.color};
+}
 inline QIcon auditSlotIcon(const AuditSlotIndicator& value){
  QPixmap image(32,32);image.setDevicePixelRatio(2);image.fill(Qt::transparent);QPainter painter(&image);
  painter.setRenderHint(QPainter::Antialiasing);painter.setPen(QPen(value.color,2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));painter.setBrush(Qt::NoBrush);
@@ -35,10 +45,10 @@ inline QIcon auditSlotIcon(const AuditSlotIndicator& value){
  else painter.drawLine(QPointF(4,8),QPointF(12,8));
  return QIcon(image);
 }
-inline void presentAuditSlot(QTableWidgetItem* item,const QJsonObject& report,int slot,bool submitted){
- const auto value=auditSlotIndicator(report,slot,submitted);item->setText({});item->setIcon(auditSlotIcon(value));item->setTextAlignment(Qt::AlignCenter);
+inline void presentAuditSlot(QTableWidgetItem* item,const QJsonObject& report,int slot,bool submitted,const QString& stage={}){
+ const auto value=auditSlotIndicator(report,slot,submitted,stage);item->setText({});item->setIcon(auditSlotIcon(value));item->setTextAlignment(Qt::AlignCenter);
  const auto label=QString("Audit %1: %2").arg(slot+1).arg(value.label);
- item->setData(Qt::AccessibleTextRole,label);item->setData(Qt::UserRole+2,value.state);item->setToolTip(label+"\n"+value.tooltip);
+ item->setData(Qt::UserRole+3,value.color);item->setData(Qt::AccessibleTextRole,label);item->setData(Qt::UserRole+2,value.state);item->setToolTip(label+"\n"+value.tooltip);
 }
 class AuditSlotDelegate final:public QStyledItemDelegate {
 public:using QStyledItemDelegate::QStyledItemDelegate;

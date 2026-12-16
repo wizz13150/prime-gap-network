@@ -173,10 +173,10 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
    }
    tickets.append(ticket);
   };
-  const auto job=[](const char* state){return QJsonObject{{"state",state}};};
+  const auto job=[](int slot,const char* state){return QJsonObject{{"slot",slot},{"attempt",0},{"state",state}};};
   add(1,false,false,{},false);add(2,true,true,{},false);add(3,true,false,{},false);
-  add(4,true,false,{job("assigned"),job("assigned")},false);add(5,true,false,{job("committed"),job("assigned")},false);
-  add(6,true,false,{job("passed"),job("passed")},true);add(7,true,false,{job("failed")},false);
+  add(4,true,false,{job(0,"assigned"),job(1,"assigned")},false);add(5,true,false,{job(0,"committed"),job(1,"assigned")},false);
+  add(6,true,false,{job(0,"passed"),job(1,"passed")},true);add(7,true,false,{job(0,"failed"),job(1,"failed")},false);
   QJsonObject all{{"leases",tickets},{"reports",observed},{"audits",checks},{"genesis",QString(64,'a')},{"bestblockhash",QString(64,'b')},{"height",150},{"active_lease_count",7}};
   NetworkWorkView switches([&](int,NetworkWorkView::Result done){done(all,{});},[](const QString&,NetworkWorkView::Result done){done({},"Unavailable");});
   switches.resize(1280,800);switches.show();app.processEvents();
@@ -197,6 +197,29 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
    reload->click();app.processEvents();need(rows->rowCount()==6,"a refresh keeps the choice");
    emit keys->linkActivated("stage:"+stages[n]);app.processEvents();
    need(rows->rowCount()==7&&keys->text()==pgn::ui::ticketStageLegendText(),"a second click brings the rows back");
+  }
+  {// Each audit dot has the colour the legend gives to its state.
+   const QHash<QString,QStringList> dots{{"Ticket 3",{"awaiting","awaiting"}},{"Ticket 4",{"assigned","assigned"}},{"Ticket 5",{"committed","assigned"}},{"Ticket 6",{"passed","passed"}},{"Ticket 7",{"failed","failed"}}};
+   for(int row=0;row<rows->rowCount();++row){
+    const auto wanted=dots.value(rows->item(row,0)->text());
+    for(int slot=0;slot<2;++slot){const auto* dot=rows->item(row,2+slot);
+     if(wanted.isEmpty())need(dot->data(Qt::UserRole+2)=="unavailable"&&dot->data(Qt::UserRole+3).value<QColor>()==rows->item(row,4)->foreground().color(),"no audit yet: a grey dash");
+     else need(dot->data(Qt::UserRole+2)==wanted[slot]&&dot->data(Qt::UserRole+3).value<QColor>()==pgn::ui::auditStatusPresentation(wanted[slot]).color,"an audit dot has the colour of its state");
+    }
+   }
+   const QHash<QString,QString> follows{{"pending_audits","awaiting"},{"audits_assigned","assigned"},{"audits_passed","passed"},{"audit_failed","failed"}};
+   for(auto entry=follows.begin();entry!=follows.end();++entry)for(int slot=0;slot<2;++slot)
+    need(pgn::ui::auditSlotIndicator({},slot,true,entry.key()).color==pgn::ui::ticketStagePresentation(entry.key()).color&&pgn::ui::auditSlotIndicator({},slot,true,entry.key()).state==entry.value(),"without details, a dot follows the ticket's status");
+  }
+  {// Hiding the status of the selected ticket empties its details; hiding another one keeps them.
+   auto* evidence=switches.findChild<QTreeWidget*>("pgn-network-ticket-evidence");need(evidence,"evidence panel present");
+   int row=-1;for(int r=0;r<rows->rowCount();++r)if(rows->item(r,0)->text()=="Ticket 4")row=r;
+   rows->selectRow(row);app.processEvents();need(rows->selectedItems().size()>0,"ticket 4 selected");
+   const auto subject=[&]{return evidence->property("pgn_evidence_id").toString();};
+   const auto before=evidence->topLevelItemCount();
+   emit keys->linkActivated("stage:assigned");app.processEvents();need(rows->selectedItems().size()>0&&evidence->topLevelItemCount()==before,"another status hidden: the selection stays");
+   emit keys->linkActivated("stage:audits_assigned");app.processEvents();need(rows->selectedItems().isEmpty()&&subject().isEmpty()&&!evidence->topLevelItemCount(),"the details of a hidden ticket are gone");
+   emit keys->linkActivated("stage:assigned");emit keys->linkActivated("stage:audits_assigned");app.processEvents();need(rows->rowCount()==7,"all rows back");
   }
   for(const auto& stage:stages)emit keys->linkActivated("stage:"+stage);
   app.processEvents();need(!rows->rowCount(),"every status can be hidden");

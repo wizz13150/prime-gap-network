@@ -408,7 +408,11 @@ private:
         if(hidden==hiddenStages_)return;
         hiddenStages_=hidden;
         legend_->setText(ticketStageLegendText(hiddenStages_));
+        const auto rowOf=[this](const QString& id){for(int row=0;row<table_->rowCount();++row)if(table_->item(row,0)->data(Qt::UserRole).toString()==id)return row;return -1;};
+        const auto selected=selectedId_;const bool wasShown=!selected.isEmpty()&&rowOf(selected)>=0;
         render();
+        // The panel never keeps the details of a ticket this click has just hidden.
+        if(wasShown&&selectedId_==selected&&rowOf(selected)<0){selectionDismissed_=true;clearInspection();if(atlas_)atlas_->setSelected({});}
         if(isVisible())prefetchVisible();
     }
     void toggleStage(const QString& link){
@@ -527,7 +531,7 @@ private:
             }
             for(int slot=0;slot<2;++slot){
                 auto* item=table_->item(row,2+slot);
-                presentAuditSlot(item,auditState,slot,submitted);
+                presentAuditSlot(item,auditState,slot,submitted,staged?QString{}:railStage);
                 if(staged)item->setToolTip(QString("Audit %1: no audit recorded for this report.").arg(slot+1));
             }
         }
