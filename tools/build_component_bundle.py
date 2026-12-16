@@ -2,6 +2,9 @@
 
 Local publisher preparation only: no signing, upload, execution or installation.
 Uses the same path/context/dependency validator as the receiving client.
+An unsigned build can precede release qualification. For a UI release pass
+ui_release with independent build records. The publisher must still recheck
+the exact archive before signing, even if this build already succeeded.
 """
 from pathlib import Path
 import argparse
@@ -197,7 +200,12 @@ def _prepare(cohort, context_path, sequence, release_version, abi):
     return manifest, encoded, sources, context_hash, omitted
 
 
-def _build_archive(stream, inputs):
+# Omission is the existing upstream assembly mode. An explicit but missing
+# release must never silently downgrade an intended qualification to this mode.
+_UNQUALIFIED = object()
+
+
+def _build_archive(stream, inputs, *, ui_release=_UNQUALIFIED):
     manifest, encoded, sources, context_hash, omitted = inputs
     expected = {item['path']: item for part in manifest['components'] for item in part['files']}
     stage.require(expected.keys() == sources.keys(), 'Component inventory differs')
@@ -227,21 +235,37 @@ def _build_archive(stream, inputs):
     # Use the same ZIP preflight as the authenticated client.
     stream.seek(0)
     stage._zip_preflight(stream)
+    if ui_release is not _UNQUALIFIED:
+        from check_ui_provenance import UiRelease, check_ui
+        stage.require(type(ui_release) is UiRelease, "UI provenance: missing release inputs")
+        name = "payload/ui/" + primary_programs(manifest["platform"])["ui"]
+        stage.require(name in sources, "UI provenance: expected a UI component")
+        cohort = sources[name].parent
+        for record in (ui_release.windows_log, ui_release.linux_receipt):
+            stage.require(isinstance(record, Path) and not stage._plain_chain(record).is_relative_to(cohort),
+                          "UI provenance: build records must be outside the cohort")
+        stage._primary_format(sources[name], manifest["platform"])
+        # Check the completed ZIP, before exposing bytes or linking the output.
+        with zipfile.ZipFile(stream) as archive:
+            index = stage._zip_index(archive)
+            embedded = stage._json(archive.read(index["component-bundle.json"]))
+            stage.require(embedded == manifest, "UI provenance: archive manifest changed")
+            check_ui(archive, embedded, ui_release)
     return dict(schema='PGN_COMPONENT_BUILD_RECEIPT_V1',archive_sha256=privacy['archive_sha256'],
         bytes=size,expanded_bytes=privacy['expanded_bytes'],files=len(sources),
         manifest=manifest,context_sha256=context_hash,privacy=privacy,
         omitted_optional_installer_metadata=omitted,installation_performed=False)
 
 
-def build_in_memory(cohort, context_path, sequence, release_version, abi):
+def build_in_memory(cohort, context_path, sequence, release_version, abi, *, ui_release=_UNQUALIFIED):
     """Return the exact authenticated-update payload without a local archive file."""
     inputs = _prepare(cohort, context_path, sequence, release_version, abi)
     with io.BytesIO() as stream:
-        receipt = _build_archive(stream, inputs)
+        receipt = _build_archive(stream, inputs, ui_release=ui_release)
         return stream.getvalue(), receipt
 
 
-def build(cohort, context_path, output, sequence, release_version, abi):
+def build(cohort, context_path, output, sequence, release_version, abi, *, ui_release=_UNQUALIFIED):
     inputs = _prepare(cohort, context_path, sequence, release_version, abi)
     destination = stage._plain_chain(output)
     stage.require(not destination.exists() and destination.parent.is_dir(), 'New output in an existing folder required')
@@ -249,7 +273,7 @@ def build(cohort, context_path, output, sequence, release_version, abi):
     os.close(handle)
     try:
         with open(temporary,'w+b') as stream:
-            receipt = _build_archive(stream, inputs)
+            receipt = _build_archive(stream, inputs, ui_release=ui_release)
         os.link(temporary,destination)
     finally:
         Path(temporary).unlink(missing_ok=True)
@@ -261,7 +285,19 @@ def main():
     parser.add_argument('--cohort',type=Path,required=True);parser.add_argument('--context',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True);parser.add_argument('--sequence',type=int,required=True)
     parser.add_argument('--release-version',required=True);parser.add_argument('--abi',required=True)
+    parser.add_argument('--ui-source-commit')
+    parser.add_argument('--ui-version')
+    parser.add_argument('--windows-log', type=Path)
+    parser.add_argument('--linux-receipt', type=Path)
     args=parser.parse_args()
-    result=build(args.cohort,args.context,args.output,args.sequence,args.release_version,args.abi)
+    evidence = (args.ui_source_commit, args.ui_version, args.windows_log, args.linux_receipt)
+    ui_release = _UNQUALIFIED
+    if any(field is not None for field in evidence):
+        if not all(evidence):
+            parser.error('UI provenance requires --ui-source-commit, --ui-version, --windows-log and --linux-receipt')
+        from check_ui_provenance import UiRelease
+        ui_release = UiRelease(*evidence)
+    result=build(args.cohort,args.context,args.output,args.sequence,args.release_version,args.abi,
+                 ui_release=ui_release)
     print(json.dumps(result,separators=(',',':')))
 if __name__=='__main__':main()

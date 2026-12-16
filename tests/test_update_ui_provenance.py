@@ -3,6 +3,7 @@
 Use the original incident images. No signing material exists in these tests.
 """
 import io
+import json
 import unittest
 import zipfile
 
@@ -12,6 +13,41 @@ import publish_update_metadata as publisher
 
 
 class Promotion(pkg.Package):
+    def evidence(self):
+        windows = self.root / "build.log"
+        ubuntu = self.root / "build.json"
+        commit, genesis = "b" * 40, self.f.context["genesis_hash"]
+        win_hash = pkg.stage.sha(self.header[pkg.WIN] + pkg.FRESH)
+        linux = self.header[pkg.LINUX] + pkg.FRESH
+        windows.write_text(f"source {commit}\nPGN_GOLD_TESTNET_GENESIS:STRING={genesis}\n"
+                           f"{win_hash} *PGN-Horizon.exe\nCONSTRUCTION ET TESTS REUSSIS : {commit[:7]}\n")
+        ubuntu.write_text(json.dumps(dict(commit=commit, genese=genesis, fichiers={
+            "PGN-Horizon": dict(octets=len(linux), sha256=pkg.stage.sha(linux))})))
+        return provenance.UiRelease(commit, "1.0.75", windows, ubuntu)
+
+    def test_qualified_ui_matches_both_builds_before_exposure(self):
+        release = self.evidence()
+        for platform in (pkg.WIN, pkg.LINUX):
+            with self.subTest(platform=platform):
+                args = self.assembled(platform)
+                zip_bytes, receipt = pkg.builder.build_in_memory(*args, ui_release=release)
+                self.assertEqual(pkg.stage.sha(zip_bytes), receipt["archive_sha256"])
+                with self.assertRaisesRegex(pkg.stage.StageError, "UI provenance"):
+                    pkg.builder.build_in_memory(*args, ui_release=None)
+                old = self.assembled(platform, pkg.STALE)
+                target = self.root / (platform + ".zip")
+                with self.assertRaisesRegex(pkg.stage.StageError, "UI provenance: UI inventory"):
+                    pkg.builder.build(*old[:2], target, *old[2:], ui_release=release)
+                self.assertFalse(target.exists())
+
+    def test_other_platform_from_a_different_revision_blocks_qualification(self):
+        release = self.evidence()
+        entry = json.loads(release.linux_receipt.read_text())
+        entry["commit"] = "a" * 40
+        release.linux_receipt.write_text(json.dumps(entry))
+        with self.assertRaisesRegex(pkg.stage.StageError, "Windows and Ubuntu must both match"):
+            pkg.builder.build_in_memory(*self.assembled(pkg.WIN), ui_release=release)
+
     def test_unqualified_ui_never_reaches_signing_or_reserves_a_sequence(self):
         for platform in (pkg.WIN, pkg.LINUX):
             for source in (pkg.FRESH, pkg.STALE):
