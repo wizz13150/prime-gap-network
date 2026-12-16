@@ -64,7 +64,7 @@ QJsonObject test(bool late, bool mismatch=false)
             old += issued=="—" && bound.contains(date(firstTime));
             current += issued=="—" && bound.contains(date(firstTime+7200));
             settled += expiry == "Settled";
-            signedCount += issued==date(firstTime-300) && expiry==date(firstTime+3300);
+            signedCount += issued==date(firstTime-300) && expiry=="Settled";
         }
         return QJsonObject{{"old",old},{"current",current},{"settled",settled},
                            {"signed",signedCount},{"calls",calls},{"count",table->rowCount()}};

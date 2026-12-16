@@ -8,4 +8,4 @@ class IssuedBounds(unittest.TestCase):
         rows = observations()['cached']
         self.assertEqual(rows['initial'], dict(old=20, current=0, settled=20, signed=0, calls=1, count=20))
         self.assertEqual(rows['mixed']['signed'], 1)
-        self.assertEqual(rows['mixed']['settled'], 19)
+        self.assertEqual(rows['mixed']['settled'], 20)  # 16 Dec 2026: a settled ticket says Settled, its signed hour stays
