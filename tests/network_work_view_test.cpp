@@ -107,7 +107,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   }
   need(rows&&fields&&reload&&open&&filter&&rows->rowCount()==1,"staged ticket controls");
   const auto stage=[&](){return rows->item(0,4)->text();};
-  need(stage()=="Report submitted","a matching staged observation precedes any audit");
+  need(stage()=="Awaiting audits","a finished ticket is orange at once: its audits are available");
   for(int col:{2,3})need(rows->item(0,col)->data(Qt::UserRole+2)=="unavailable","staged reports have no audit slots");
   need(rows->item(0,5)->text()==pgn::ui::computeLeaseIssuedText(lease)&&
        rows->item(0,6)->text()==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm"),"submission preserves the signed ticket hour");
@@ -117,7 +117,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
     if(auto* item=fields->topLevelItem(i);item->text(0)==name)return item->text(1);
    return QString{};
   };
-  need(!reads&&!open->isEnabled()&&field("Report status")=="Report submitted","atomic page suffices without a block");
+  need(!reads&&!open->isEnabled()&&field("Report status")=="Awaiting audits","atomic page suffices without a block");
   need(field("Report received (local)")==QDateTime::fromSecsSinceEpoch(issuedAt+75).toString("yyyy-MM-dd HH:mm:ss"),
        "display the recorded receipt time separately");
   // The evidence panel inserts soft line breaks in long proofs.
@@ -132,9 +132,9 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
    reload->click();app.processEvents();
   };
   auto exact=lease, echoed=observation;exact.insert("request",physical);echoed.insert("request_id",physical);
-  show(exact,{echoed});need(stage()=="Report submitted","exact lookup can echo the physical request");
+  show(exact,{echoed});need(stage()=="Awaiting audits","exact lookup can echo the physical request");
   auto minimal=observation;minimal.remove("ticket_request");show(lease,{minimal});
-  need(stage()=="Report submitted","an observation may use only the display key");
+  need(stage()=="Awaiting audits","an observation may use only the display key");
   auto other=observation;other.insert("ticket_request",QString(64,'e'));show(lease,{other});
   need(stage()=="Status unavailable","wrong physical ticket cannot qualify");
   auto old=lease;old.remove("report_staged");show(old,{observation});
@@ -185,16 +185,19 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   QPushButton* reload=nullptr;for(auto* button:switches.findChildren<QPushButton*>())if(button->text()=="Refresh work")reload=button;
   need(rows&&keys&&find&&reload&&rows->rowCount()==7,"legend fixture shows its seven statuses");
   const auto shown=[&]{QSet<QString> out;for(int row=0;row<rows->rowCount();++row)out.insert(rows->item(row,0)->text());return out;};
-  const QStringList stages{"assigned","report_staged","pending_audits","audits_assigned","audits_committed","audits_passed","audit_failed"};
-  const QStringList names{"Searching","Report submitted","Awaiting audits","Audits assigned","Audits 1/2 committed","Assigned audits passed","Audit failed"};
+  // One grey only (Alex, 16 Dec 2026): ticket 2, finished with no audit drawn yet, is orange like ticket 3.
+  const QStringList stages{"assigned","pending_audits","pending_audits","audits_assigned","audits_committed","audits_passed","audit_failed"};
+  const QStringList names{"Searching","Awaiting audits","Awaiting audits","Audits assigned","Audits 1/2 committed","Assigned audits passed","Audit failed"};
+  need(!keys->text().contains("Report&nbsp;submitted")&&keys->text().count("href='stage:")==6,"the legend has one grey, Searching");
   for(int n=0;n<7;++n){
    bool found=false;for(int row=0;row<7;++row)found|=rows->item(row,0)->text()==QString("Ticket %1").arg(n+1)&&rows->item(row,4)->text()==names[n];
    need(found,qPrintable("fixture row shows its own status: "+names[n]));
-   need(keys->text().contains("href='stage:"+stages[n]+"'"),"each status has its legend entry, grey included");
+   need(keys->text().contains("href='stage:"+stages[n]+"'"),"each status has its legend entry");
+   const int same=int(stages.count(stages[n]));
    emit keys->linkActivated("stage:"+stages[n]);app.processEvents();
-   need(rows->rowCount()==6&&!shown().contains(QString("Ticket %1").arg(n+1)),"one click hides only the rows of that status");
+   need(rows->rowCount()==7-same&&!shown().contains(QString("Ticket %1").arg(n+1)),"one click hides only the rows of that status");
    need(keys->text()==pgn::ui::ticketStageLegendText({stages[n]})&&keys->text().count("line-through")==1,"the legend entry is greyed");
-   reload->click();app.processEvents();need(rows->rowCount()==6,"a refresh keeps the choice");
+   reload->click();app.processEvents();need(rows->rowCount()==7-same,"a refresh keeps the choice");
    emit keys->linkActivated("stage:"+stages[n]);app.processEvents();
    need(rows->rowCount()==7&&keys->text()==pgn::ui::ticketStageLegendText(),"a second click brings the rows back");
   }

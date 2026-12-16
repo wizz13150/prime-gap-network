@@ -36,17 +36,19 @@ inline AuditStatusPresentation ticketStagePresentation(const QString& state){
     if(state=="audit_failed")result.text="Audit failed";
     return result;
 }
-// The engine holds this ticket's report; no block contains it yet.
+// The engine holds this finished ticket's report and no audit is drawn yet: its audits are available, orange
+// (Alex, 16 Dec 2026: one grey only, "Searching"; a finished ticket is orange, then violet, blue, green).
 inline AuditStatusPresentation stagedReportPresentation(){
-    return {"Report submitted","The engine received this report. Block inclusion has not been confirmed.",QColor("#9aacb4")};
+    auto result=ticketStagePresentation("pending_audits");
+    result.tooltip="The ticket is finished: its audits are available to the next miners.";
+    return result;
 }
-// Every entry is a switch (Alex, 16 Dec 2026): a click hides or shows the rows of that stage. Grey is back with
-// "Searching" and "Report submitted", which the table now shows before any block knows the ticket.
+// Every entry is a switch (Alex, 16 Dec 2026): a click hides or shows the rows of that stage.
 inline QString ticketStageLegendText(const QSet<QString>& hidden={}){
     QStringList entries;
-    for(const auto* state:{"assigned","report_staged","pending_audits","audits_assigned","audits_committed","audits_passed","audit_failed"}){
+    for(const auto* state:{"assigned","pending_audits","audits_assigned","audits_committed","audits_passed","audit_failed"}){
         const QString key(state);
-        auto status=key=="report_staged"?stagedReportPresentation():ticketStagePresentation(key);
+        auto status=ticketStagePresentation(key);
         if(key=="audits_committed")status={"Audits committed","",auditStatusPresentation("committed").color};
         const bool off=hidden.contains(key);
         entries.append(QString("<a href='stage:%1' style='color:%2;text-decoration:%3'>%4&nbsp;%5</a>")
@@ -115,7 +117,7 @@ inline AuditStatusPresentation ticketAuditPresentation(const QString& summary, c
 
 // The legend entry of the very status a row shows. Empty: the status is unknown, and its row is never hidden.
 inline QString ticketLegendKey(const QString& summary,const QJsonObject& audit,bool audited,bool submitted,bool staged){
-    if(staged)return "report_staged";
+    if(staged)return "pending_audits";
     const auto stage=ticketStageForTicket(summary,audit,audited,submitted);
     if(stage=="audits_assigned"&&ticketAuditPresentation(summary,audit,audited,submitted).color==auditStatusPresentation("committed").color)
         return "audits_committed";

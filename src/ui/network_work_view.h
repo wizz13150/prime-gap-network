@@ -679,7 +679,7 @@ private:
                     if(const auto deadline=lease.contains("report_root")?ticketHour(lease):0;lease.contains("report_root")){
                         bool audited=lease.value("audited").toBool();
                         for(const auto& check:value.value("audits").toArray())if(workRowForLease(check.toObject(),lease)&&check.toObject().value("audited").toBool())audited=true;
-                        field("Report status",staged?QStringLiteral("Report submitted")
+                        field("Report status",staged?QStringLiteral("Awaiting audits")
                             :lease.contains("settlement_height")?QStringLiteral("Settled")
                             :audited?QStringLiteral("Waiting for block · both audits passed, the next Gold block settles it")
                             :lease.value("ticket_closed").toBool()?QStringLiteral("Closed · its miner never filed the final receipt; its block stays in the chain")
