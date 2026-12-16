@@ -58,7 +58,7 @@ other_branches = {'test_autonomous_witness_proto', 'test_autonomous_audits'}
 present = {p.stem for p in tests.glob('test_*.py')}
 # Coverage also belongs to modules whose names do not say 'audit', 'ticket' or 'update'.
 # Keep an explicit list so that deletion of the file cannot turn the next run green.
-cross = set("""test_bounded_proof_transport test_catchup_budget_flow test_cpu_only_source
+cross = set("""test_bounded_proof_transport test_catchup_budget_flow test_cpu_only_source test_s71_cpu_control
 test_audit_close_window test_audit_same_draw_recovery test_release_contacts
 test_open_delivery_reassignment test_open_delivery_retention test_external_core_transition
 test_number_lens_views test_updater_startup_warmup test_light_owned_progress

@@ -2498,8 +2498,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     pairedReportRetry.finished(ticket,stored,stillCurrent,QDateTime::currentMSecsSinceEpoch());
    });
   };
+  canvas->setProperty("pgn_source_only_control",true);
+  canvas->setProperty("pgn_gpu_only_control",true);  // Gold has no CPU controls, even while the GPU worker is unavailable.
   if(lightWorker->configured()){
-   canvas->setProperty("pgn_source_only_control",true);
    const auto resumeWindow=std::make_shared<QElapsedTimer>();resumeWindow->start();
    // Alex, 14 Dec 2026: ON on any GPU card mines on that card (named by its UUID, kept in mining-gpu.txt); one GPU at a time.
    const auto switchTo=std::make_shared<QString>(),switchFrom=std::make_shared<QString>();

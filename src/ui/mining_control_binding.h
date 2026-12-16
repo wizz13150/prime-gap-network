@@ -13,6 +13,7 @@ inline void registerMiningSourceDevice(QWidget* canvas,const QString& device){
  canvas->setProperty("pgn_source_only_control",true);
 }
 inline bool miningSourceManaged(const QWidget* canvas,const QString& device,bool cpuControl){
+ if(cpuControl&&canvas->property("pgn_gpu_only_control").toBool())return false;
  return !canvas->property("pgn_source_only_control").toBool()||cpuControl
   ||canvas->property("pgn_controlled_source_devices").toStringList().contains(device,Qt::CaseInsensitive)
   ||device.compare(canvas->property("pgn_managed_source_device").toString(),Qt::CaseInsensitive)==0;

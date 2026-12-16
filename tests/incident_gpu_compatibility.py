@@ -65,6 +65,9 @@ def fixture_code():
                     'pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"ready",{});')
     start = app.index('canvas->setProperty("pgn_source_only_control",true);')
     initial = app[start:app.index(';',start)+1]
+    following = app[start+len(initial):].lstrip()
+    if following.startswith('canvas->setProperty("pgn_gpu_only_control",'):
+        initial += following[:following.index(';')+1]
     logic = part(worker,'static std::string jsonString(const char *text)', 'struct PgnHostTables')
     release = (SRC/'mining/prime_gap_engine.cpp').read_text(encoding='utf-8')
     code = code.replace('/* RELEASE */',part(release,'QString primeGapSourceManifest()',
