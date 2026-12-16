@@ -38,6 +38,7 @@ class ReportIndex:
         self.again = set()  # heights to read a second time: what settled their reports may have left
         self.low = self.high = None  # every block of [low, high] was read, each one the parent of the next
         self.below = None  # hash of the parent of the lowest one
+        self.floor = 0  # what happened up to this height is final here: a branch that left below it is read anew
         self._whole, self._changed = True, set()
 
     def pending(self):
@@ -92,7 +93,7 @@ class ReportIndex:
         again, even when its own block is old: the block that settled it may have left too."""
         if self.high is None:
             return
-        for h in range(self.high, max(self.low - 1, self.high - DEPTH), -1):
+        for h in range(self.high, max(self.low, self.floor, self.high - DEPTH) - 1, -1):
             if h <= height and h in self.blocks and self.blocks[h][0] == block_hash(h):
                 break
         else:
@@ -109,14 +110,15 @@ class ReportIndex:
 
     def keep(self):
         """After the reports were asked: drop the old settled blocks, then save what changed."""
-        for h in [h for h, (_, reports) in self.blocks.items() if h <= self.high - DEPTH
+        self.floor = max(self.floor, self.high - DEPTH)  # a reorganisation lowers high, never this floor
+        for h in [h for h, (_, reports) in self.blocks.items() if h <= self.floor
                   and all(p.subject in self.settled for p in reports)]:
             seen = max((self.settled[p.subject] for p in self.blocks[h][1]), default=0)
-            if seen > self.high - DEPTH:
+            if seen > self.floor:
                 self.dropped[h] = seen
             del self.blocks[h]
             self._changed.add(h)
-        self.dropped = {h: tip for h, tip in self.dropped.items() if tip > self.high - DEPTH}
+        self.dropped = {h: tip for h, tip in self.dropped.items() if tip > self.floor}
         kept = {p.subject for _, reports in self.blocks.values() for p in reports}
         self.settled = {s: tip for s, tip in self.settled.items() if s in kept}
         if self.path is None:
@@ -137,7 +139,7 @@ class ReportIndex:
                 db.execute("DELETE FROM place")
                 db.execute("INSERT INTO place VALUES (?,?,?,?)",
                            (self.chain, self.low, self.high, json.dumps(
-                               [self.settled, sorted(self.dropped.items()), sorted(self.again), self.below])))
+                               [self.settled, sorted(self.dropped.items()), sorted(self.again), self.below, self.floor])))
             self._whole, self._changed = False, set()
         except (OSError, sqlite3.Error):
             self._whole = True  # the blocks remain the only truth: write everything next time
@@ -155,12 +157,12 @@ class ReportIndex:
                                               h, block, position, tuple(path))
                                        for script, position, path in json.loads(reports)))
                       for h, block, reports in rows}
-            if not low <= high or any(h not in blocks for h in range(max(low, high - DEPTH + 1), high + 1)):
+            settled, dropped, again, below, floor = json.loads(settled)
+            if not low <= high or any(h not in blocks for h in range(max(low, floor + 1), high + 1)):
                 return
-            settled, dropped, again, below = json.loads(settled)
             self.blocks, self.low, self.high = blocks, low, high
             self.settled, self.dropped, self.again = dict(settled), dict(dropped), set(again)
-            self.below = below
+            self.below, self.floor = below, floor
             self._whole = False
         except (OSError, sqlite3.Error, TypeError, ValueError, KeyError):
             self._reset()

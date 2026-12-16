@@ -882,12 +882,15 @@ public:
     }
 };
 
-// One settled report per ticket (GoldChainRules::ticket_unique_from): off on every chain, and what it does when on.
+// One settled report per ticket (GoldChainRules::ticket_unique_from): on from block 1 of the 16 December testnet only.
 static void UniqueTickets()
 {
-    for (const auto& entry : GoldChainRuleTable)
-        Need(!entry.rules.ticket_unique_from && !UniqueTicketsActive(entry.rules, std::numeric_limits<int32_t>::max()),
-             "No chain settles one report per ticket yet: nothing is activated");
+    for (const auto& entry : GoldChainRuleTable) {
+        const bool december_16 = &entry == &GoldChainRuleTable.back();
+        Need(UniqueTicketsActive(entry.rules, 1) == december_16 &&
+             UniqueTicketsActive(entry.rules, std::numeric_limits<int32_t>::max()) == december_16,
+             "Only the 16 December testnet settles one report per ticket, from its first block");
+    }
     Need(!UniqueTicketsActive(GoldChainRulesFor(uint256::ONE), 1000000), "An unknown genesis does not either");
     auto on = WeeklyAuditGoldRules;
     on.ticket_unique_from = 700;
