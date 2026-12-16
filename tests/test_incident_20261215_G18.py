@@ -12,7 +12,8 @@ class G18(pkg.Package):
         super().setUp()
         source = self.root / 'build-source'
         source.write_bytes(pkg.FRESH)
-        windows, first = pkg.builder.build_in_memory(*self.assembled(pkg.WIN, source.read_bytes()))
+        windows, first = pkg.builder.build_in_memory(*self.assembled(pkg.WIN, source.read_bytes()),
+                                                    ui_release=self.evidence())
         linux = self.assembled(pkg.LINUX, source.read_bytes())
         prepared = pkg.builder._prepare(*linux)
         with zipfile.ZipFile(io.BytesIO(windows)) as z:

@@ -1,4 +1,4 @@
-"""F01 promotion tests. The upstream builder can assemble an unqualified UI.
+"""F01 promotion tests. Both assembly and publication require independent build evidence.
 
 Use the original incident images. No signing material exists in these tests.
 """
@@ -13,17 +13,19 @@ import publish_update_metadata as publisher
 
 
 class Promotion(pkg.Package):
-    def evidence(self):
-        windows = self.root / "build.log"
-        ubuntu = self.root / "build.json"
-        commit, genesis = "b" * 40, self.f.context["genesis_hash"]
-        win_hash = pkg.stage.sha(self.header[pkg.WIN] + pkg.FRESH)
-        linux = self.header[pkg.LINUX] + pkg.FRESH
-        windows.write_text(f"source {commit}\nPGN_GOLD_TESTNET_GENESIS:STRING={genesis}\n"
-                           f"{win_hash} *PGN-Horizon.exe\nCONSTRUCTION ET TESTS REUSSIS : {commit[:7]}\n")
-        ubuntu.write_text(json.dumps(dict(commit=commit, genese=genesis, fichiers={
-            "PGN-Horizon": dict(octets=len(linux), sha256=pkg.stage.sha(linux))})))
-        return provenance.UiRelease(commit, "1.0.75", windows, ubuntu)
+    def test_omitting_evidence_cannot_export_either_ui_even_before_signing(self):
+        for platform in (pkg.WIN, pkg.LINUX):
+            for source in (pkg.STALE, pkg.FRESH):
+                args = self.assembled(platform, source)
+                target = self.root / (platform + ".zip")
+                with self.subTest(platform=platform, source=source, mode="memory"):
+                    with self.assertRaisesRegex(pkg.stage.StageError, "UI provenance: missing"):
+                        pkg.builder.build_in_memory(*args)
+                with self.subTest(platform=platform, source=source, mode="file"):
+                    with self.assertRaisesRegex(pkg.stage.StageError, "UI provenance: missing"):
+                        pkg.builder.build(*args[:2], target, *args[2:])
+                    self.assertFalse(target.exists())
+                target.unlink(missing_ok=True)
 
     def test_qualified_ui_matches_both_builds_before_exposure(self):
         release = self.evidence()
@@ -51,7 +53,7 @@ class Promotion(pkg.Package):
     def test_unqualified_ui_never_reaches_signing_or_reserves_a_sequence(self):
         for platform in (pkg.WIN, pkg.LINUX):
             for source in (pkg.FRESH, pkg.STALE):
-                archive, receipt = pkg.builder.build_in_memory(*self.assembled(platform, source))
+                archive, receipt = pkg.builder.build_in_memory(*self.assembled(platform, source), ui_release=self.evidence(source))
                 path = self.root / "payload.zip"
                 path.write_bytes(archive)
                 directory = self.root / "empty"
@@ -69,8 +71,8 @@ class Promotion(pkg.Package):
         for platform in (pkg.WIN, pkg.LINUX):
             reference = self.header[platform] + pkg.FRESH
             expected = pkg.stage.sha(reference)
-            current, receipt = pkg.builder.build_in_memory(*self.assembled(platform))
-            stale, old_receipt = pkg.builder.build_in_memory(*self.assembled(platform, pkg.STALE))
+            current, receipt = pkg.builder.build_in_memory(*self.assembled(platform), ui_release=self.evidence())
+            stale, old_receipt = pkg.builder.build_in_memory(*self.assembled(platform, pkg.STALE), ui_release=self.evidence(pkg.STALE))
             ui = receipt["manifest"]["components"][0]
             other = old_receipt["manifest"]["components"][0]
             with zipfile.ZipFile(io.BytesIO(current)) as archive:

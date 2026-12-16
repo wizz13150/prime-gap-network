@@ -6,12 +6,15 @@ import build_component_bundle as builder
 import generate_component_manifest as component
 import stage_component_bundle as stage
 from test_component_staging import pe
+from incident_updates_packages import build_records
 
 class ComponentBundleTests(unittest.TestCase):
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name);self.code=self.root/'code';self.code.mkdir();(self.code/'PGN-Horizon.exe').write_bytes(pe())
   self.marker='UpdateRuntime/_internal/cryptography-50.0.2.dist-info/REQUESTED';f=self.code/self.marker;f.parent.mkdir(parents=True);f.write_bytes(b'')
   self.context=self.root/'context.json';self.context.write_text(json.dumps(dict(schema='PGN_COMPONENT_STAGE_CONTEXT_V1',network='testnet',genesis_hash='5'*64,platform='windows-x86_64',compatibility_set='qa.cohort',minimum_sequence=1,installed=[dict(id='ui',version='1.0',abi='qa.1')],protected_roots=[str(self.code)])))
+ def evidence(self, version):
+  return build_records(self.root, "5"*64, version, pe(), b"inert Ubuntu fixture")
  def tearDown(self):self.temp.cleanup()
  def manifest(self,files):
   value=component.build(dict(release_version='1.0',network='testnet',published=False,components=[dict(id='ui',version='1.0',root=str(self.code),files=files)]));(self.code/'components.json').write_text(json.dumps(value))
@@ -28,7 +31,7 @@ class ComponentBundleTests(unittest.TestCase):
      builder.build(self.code,self.context,self.root/'bundle.zip',2,release,'qa.1')
     self.assertFalse((self.root/'bundle.zip').exists())
  def test_only_known_empty_installer_marker_is_omitted(self):
-  self.manifest(['PGN-Horizon.exe',self.marker]);r=builder.build(self.code,self.context,self.root/'bundle.zip',2,'1.0','qa.1')
+  self.manifest(['PGN-Horizon.exe',self.marker]);r=builder.build(self.code,self.context,self.root/'bundle.zip',2,'1.0','qa.1',ui_release=self.evidence('1.0'))
   self.assertEqual(r['files'],1);self.assertEqual(r['omitted_optional_installer_metadata'],[self.marker]);self.assertTrue(r['privacy']['PASS'])
   with zipfile.ZipFile(self.root/'bundle.zip')as z:self.assertEqual(set(z.namelist()),{'component-bundle.json','payload/ui/PGN-Horizon.exe'})
  def test_other_empty_code_is_still_refused(self):
@@ -42,7 +45,7 @@ class ComponentBundleTests(unittest.TestCase):
    dict(id='ui',version='2.0',root=str(self.code),files=['PGN-Horizon.exe',self.marker]),
    dict(id='core',version='2.0',root=str(core),files=['pgn-core.exe','core-template.json'])]))
   (self.code/'components.json').write_text(json.dumps(value))
-  archive=self.root/'bundle.zip';builder.build(self.code,self.context,archive,2,'2.0','qa.1')
+  archive=self.root/'bundle.zip';builder.build(self.code,self.context,archive,2,'2.0','qa.1',ui_release=self.evidence('2.0'))
   context,_=stage.context_from_bytes(self.context.read_bytes())
   with zipfile.ZipFile(archive)as z:raw=z.read('component-bundle.json')
   self.assertEqual(stage._manifest(raw,context,['core'])[3],['core','ui'])
@@ -64,7 +67,7 @@ class ComponentBundleTests(unittest.TestCase):
  def test_deployment_survives_actual_archive(self):
   _,value=self.deployment();(self.code/'UpdateRuntime/deployment.json').write_text(json.dumps(value))
   self.manifest(['PGN-Horizon.exe',self.marker,'UpdateRuntime/horizon-updater.exe','UpdateRuntime/deployment.json'])
-  builder.build(self.code,self.context,self.root/'bundle.zip',2,'1.0','qa.1')
+  builder.build(self.code,self.context,self.root/'bundle.zip',2,'1.0','qa.1',ui_release=self.evidence('1.0'))
   with zipfile.ZipFile(self.root/'bundle.zip')as z:
    self.assertEqual(json.loads(z.read('payload/ui/UpdateRuntime/deployment.json')),value)
  def test_deployment_must_bind_actual_helper_and_network(self):

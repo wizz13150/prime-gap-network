@@ -2,9 +2,8 @@
 
 Local publisher preparation only: no signing, upload, execution or installation.
 Uses the same path/context/dependency validator as the receiving client.
-An unsigned build can precede release qualification. For a UI release pass
-ui_release with independent build records. The publisher must still recheck
-the exact archive before signing, even if this build already succeeded.
+Any bundle carrying Horizon needs independent Windows and Ubuntu build records.
+The publisher must still recheck the exact archive before signing.
 """
 from pathlib import Path
 import argparse
@@ -200,12 +199,7 @@ def _prepare(cohort, context_path, sequence, release_version, abi):
     return manifest, encoded, sources, context_hash, omitted
 
 
-# Omission is the existing upstream assembly mode. An explicit but missing
-# release must never silently downgrade an intended qualification to this mode.
-_UNQUALIFIED = object()
-
-
-def _build_archive(stream, inputs, *, ui_release=_UNQUALIFIED):
+def _build_archive(stream, inputs, *, ui_release=None):
     manifest, encoded, sources, context_hash, omitted = inputs
     expected = {item['path']: item for part in manifest['components'] for item in part['files']}
     stage.require(expected.keys() == sources.keys(), 'Component inventory differs')
@@ -235,7 +229,7 @@ def _build_archive(stream, inputs, *, ui_release=_UNQUALIFIED):
     # Use the same ZIP preflight as the authenticated client.
     stream.seek(0)
     stage._zip_preflight(stream)
-    if ui_release is not _UNQUALIFIED:
+    if ui_release is not None or any(part['id'] == 'ui' for part in manifest['components']):
         from check_ui_provenance import UiRelease, check_ui
         stage.require(type(ui_release) is UiRelease, "UI provenance: missing release inputs")
         name = "payload/ui/" + primary_programs(manifest["platform"])["ui"]
@@ -257,7 +251,7 @@ def _build_archive(stream, inputs, *, ui_release=_UNQUALIFIED):
         omitted_optional_installer_metadata=omitted,installation_performed=False)
 
 
-def build_in_memory(cohort, context_path, sequence, release_version, abi, *, ui_release=_UNQUALIFIED):
+def build_in_memory(cohort, context_path, sequence, release_version, abi, *, ui_release=None):
     """Return the exact authenticated-update payload without a local archive file."""
     inputs = _prepare(cohort, context_path, sequence, release_version, abi)
     with io.BytesIO() as stream:
@@ -265,7 +259,7 @@ def build_in_memory(cohort, context_path, sequence, release_version, abi, *, ui_
         return stream.getvalue(), receipt
 
 
-def build(cohort, context_path, output, sequence, release_version, abi, *, ui_release=_UNQUALIFIED):
+def build(cohort, context_path, output, sequence, release_version, abi, *, ui_release=None):
     inputs = _prepare(cohort, context_path, sequence, release_version, abi)
     destination = stage._plain_chain(output)
     stage.require(not destination.exists() and destination.parent.is_dir(), 'New output in an existing folder required')
@@ -291,7 +285,7 @@ def main():
     parser.add_argument('--linux-receipt', type=Path)
     args=parser.parse_args()
     evidence = (args.ui_source_commit, args.ui_version, args.windows_log, args.linux_receipt)
-    ui_release = _UNQUALIFIED
+    ui_release = None
     if any(field is not None for field in evidence):
         if not all(evidence):
             parser.error('UI provenance requires --ui-source-commit, --ui-version, --windows-log and --linux-receipt')
