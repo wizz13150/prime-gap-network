@@ -127,14 +127,14 @@ public:
     }
     void start() override
     {
-        kill_.stop();
-        lastError_.clear();
         if (process_.state() != QProcess::NotRunning) {   // the previous run's controller is still draining
             QTimer::singleShot(0, &process_, [this] {
                 if (onFailure) onFailure(QStringLiteral("The previous benchmark is still stopping: try again in a few seconds"));
             });
             return;
         }
+        kill_.stop();
+        lastError_.clear();
         stopping_ = false;
         if (workspace_.isEmpty() ||
             QDir::fromNativeSeparators(workspace_).contains(QStringLiteral("/cpu-controller"), Qt::CaseInsensitive)) {
@@ -152,7 +152,8 @@ public:
     {
         stopping_ = true;
         process_.closeWriteChannel();
-        kill_.start(killAfterMs);
+        // A refused restart calls stop() again. Keep the original drain deadline.
+        if (!kill_.isActive()) kill_.start(killAfterMs);
     }
     bool running() const { return process_.state() != QProcess::NotRunning; }
 
