@@ -898,14 +898,15 @@ public:
     }
 };
 
-// One settled report per ticket (GoldChainRules::ticket_unique_from): on from block 1 of the 16 December testnet only.
+// One settled report per ticket (GoldChainRules::ticket_unique_from): on from block 1 of the 16 December testnet and of
+// the 17 December testnet restarted from Beta 116, the last two entries.
 static void UniqueTickets()
 {
     for (const auto& entry : GoldChainRuleTable) {
-        const bool december_16 = &entry == &GoldChainRuleTable.back();
+        const bool december_16 = &entry == &GoldChainRuleTable.back() || &entry == &GoldChainRuleTable.back() - 1;
         Need(UniqueTicketsActive(entry.rules, 1) == december_16 &&
              UniqueTicketsActive(entry.rules, std::numeric_limits<int32_t>::max()) == december_16,
-             "Only the 16 December testnet settles one report per ticket, from its first block");
+             "Only the 16 and 17 December testnets settle one report per ticket, from their first block");
     }
     Need(!UniqueTicketsActive(GoldChainRulesFor(uint256::ONE), 1000000), "An unknown genesis does not either");
     auto on = WeeklyAuditGoldRules;
