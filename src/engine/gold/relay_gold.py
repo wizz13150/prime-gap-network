@@ -238,6 +238,7 @@ class _CandidateRelay:
     def __init__(self):
         self.tip = None
         self.suspended = False
+        self.history = []
         self.live = OrderedDict()  # height -> (block, kind, public pieces)
         self.bytes = 0
         self.ready = {}
@@ -326,6 +327,66 @@ class _CandidateRelay:
         whole._item(piece)  # reconstruct the exact root with every owned leaf
         return PLACED, [piece]
 
+    def _remember(self, kind, at, block, parent):
+        if at in self.live:
+            return
+        try:
+            result = self._recover(kind, block, parent)
+        except (TypeError, ValueError, IndexError, KeyError):
+            return  # incomplete or changed members never suffice
+        if result is None:
+            return
+        if kind.gateway._call("getblockhash", [at]) != block:
+            raise CoreObservationError("Report batch branch changed")
+        name, pieces = result
+        self.ready.pop(name, None)
+        self.live[at] = (block, name, pieces)
+        self.bytes += sum(map(len, pieces))
+        while self.bytes > (kind.depth + 1) * MAX_PAYLOAD:
+            self._drop(kind, min(self.live))
+
+    def resume_one(self, kind, height):
+        """One stored parent, or one header along the active branch, per sweep.
+        Both wire formats share the resulting packets. History never claims a lot.
+        """
+        if not self.history:
+            return
+        from light_gateway import BlockUnknown
+        entry = self.history.pop()
+        g = kind.gateway
+        floor = height - kind.depth
+        try:
+            if isinstance(entry, tuple):
+                at, block = entry  # dense history: follow the previous header
+            else:
+                parent = g._call("getblockheader", [entry])
+                if (parent["hash"] != entry or type(parent["height"]) is not int
+                        or type(parent["confirmations"]) is not int):
+                    raise CoreObservationError("Uncertain candidate parent")
+                at = parent["height"] + 1
+                if parent["confirmations"] <= 0 or not floor <= at < height or at in self.live:
+                    return
+                block = g._call("getblockhash", [at])
+            if not floor <= at < height or not rules_for(g.genesis).reports_audited(at):
+                return
+            if not _hash(block):
+                raise CoreObservationError("Uncertain candidate height")
+            header = g._call("getblockheader", [block])
+            if (header["hash"] != block or type(header["height"]) is not int or header["height"] != at
+                    or type(header["confirmations"]) is not int or not _hash(header["previousblockhash"])):
+                raise CoreObservationError("Uncertain candidate block")
+            previous = header["previousblockhash"]
+            if header["confirmations"] <= 0 or (isinstance(entry, str) and previous != entry):
+                return
+            if isinstance(entry, tuple) and at > floor:
+                self.history.append((at - 1, previous))
+            entry = previous  # an unreadable body must not block older headers
+            self._remember(kind, at, block, previous)
+        except BlockUnknown:
+            return
+        except (CoreObservationError, sqlite3.Error, KeyError, TypeError, ValueError):
+            self.history.insert(0, entry)  # let the other parents through first
+
     def observe(self, kind, head):
         at, block = head["head_height"], head["head_hash"]
         if not self.suspended and self.tip == (at, block):
@@ -341,20 +402,15 @@ class _CandidateRelay:
                 raise CoreObservationError("Cannot establish report batch parent")
             parent = header["previousblockhash"]
             self._retain(kind, at, block, parent)
-            try:
-                # A rollback can return to an already retained canonical tip.
-                result = None if at in self.live else self._recover(kind, block, parent)
-            except (TypeError, ValueError, IndexError, KeyError):
-                result = None  # incomplete or changed members never suffice
-            if result is not None:
-                if kind.gateway._call("getblockhash", [at]) != block:
-                    raise CoreObservationError("Report batch branch changed")
-                name, pieces = result
-                self.ready.pop(name, None)
-                self.live[at] = (block, name, pieces)
-                self.bytes += sum(map(len, pieces))
-                while self.bytes > (kind.depth + 1) * MAX_PAYLOAD:
-                    self._drop(kind, next(iter(self.live)))
+            self._remember(kind, at, block, parent)
+            if self.tip not in ((at, block), (at - 1, parent)):
+                # A canonical old tip also needs a replay when we skipped heights.
+                try:
+                    parents = kind.batches.candidate_parents(parent, kind.depth)
+                except sqlite3.Error:
+                    # Only the optional history index is busy. Keep the verified tip.
+                    parents = None
+                self.history = parents if parents is not None else [(at - 1, parent)]
             self.tip = (at, block)
             self.suspended = False
         except (CoreObservationError, sqlite3.Error, KeyError, TypeError, ValueError):
@@ -379,6 +435,7 @@ class _CandidateRelay:
         self.detached.clear()
         self.tip = None
         self.suspended = False
+        self.history.clear()
 
     def pieces(self, name):
         if name not in self.ready:
@@ -600,6 +657,8 @@ class PlacedBatchKind:
         self._candidates.observe(self, head)
         if self._candidates.suspended:
             return []
+        if self.name == PLACED:
+            self._candidates.resume_one(self, head["head_height"])
         self._retry_one()
         if self._reannounce and self._last_head != head["head_hash"]:
             if self._last_head is not None:

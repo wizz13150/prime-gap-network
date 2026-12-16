@@ -300,6 +300,23 @@ class CompactGoldBatches:
 
     MAX_PLACED_BATCHES = 1024
 
+    def candidate_parents(self, current, depth):
+        """Cold start. Seek each distinct parent on the covering primary key.
+        Stop as soon as walking the last depth blocks would cost less.
+        """
+        parents, after = [], ""
+        with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+            while len(parents) <= depth:
+                row = db.execute("""SELECT parent FROM compact_gold_report_places
+                    WHERE genesis=? AND parent>? ORDER BY parent LIMIT 1""",
+                    (self.gateway.genesis, after)).fetchone()
+                if not row:
+                    return parents
+                after, = row
+                if after != current:
+                    parents.append(after)
+        return None
+
     def public_candidates(self, block, parent, root=None, limit=1):
         """Probe retained paths by parent, then reconstruct only the committed root.
         A relayed candidate is bounded by the batch wire limit. Never read a
