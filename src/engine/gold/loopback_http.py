@@ -9,7 +9,9 @@ import re
 import threading
 from time import monotonic
 
+from autonomous_deposit import _MAX_SCRIPT
 from gold_audit_proof import MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES
+from gold_chain_rules import rules_for
 from gold_publication import MAX_PROOF_HEX
 from light_gateway import ActorOrRoundNotAssigned, CoreObservationError, HeadChanged, InvalidScope, RoundAlreadyAudited, SelfReservationNotAdmitted, TicketPlanInactive
 
@@ -324,6 +326,8 @@ class _Handler(BaseHTTPRequestHandler):
         # Open audit dialogue (relay_open_audits): up to 8 retained reports, or one opening with its report.
         limits["/v1/open-audit-work"] = 8 * 1024 + MAX_BODY_BYTES
         limits["/v1/open-audit-open"] = 2 * MAX_BODY_BYTES
+        if rules_for(getattr(self.server.gateway, "genesis", None)).autonomous_audits_from:
+            limits["/v1/planned-report"] = 2 * _MAX_SCRIPT + MAX_BODY_BYTES  # the report carries its 100 witnesses
         limit = limits.get(path, MAX_BODY_BYTES)
         raw = self._read_body(lengths, limit)
         if raw is None:
