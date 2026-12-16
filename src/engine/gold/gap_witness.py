@@ -79,9 +79,15 @@ def retained_gaps(folder):
     path = Path(folder) / INDEX
     if path.is_symlink() or not path.is_file():
         return archived_gaps(folder)
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
-        rows = db.execute("SELECT lo,hi,gap FROM gaps WHERE visible=1 AND count_ok=1 ORDER BY lo LIMIT ?",
-                          (MAX_GAPS + 1,)).fetchall()
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+            rows = db.execute("SELECT lo,hi,gap FROM gaps WHERE visible=1 AND count_ok=1 ORDER BY lo LIMIT ?",
+                              (MAX_GAPS + 1,)).fetchall()
+    except sqlite3.Error as error:
+        # The archive lane may delete the index between the check above and this read (Astra B157).
+        if path.is_symlink() or not path.is_file():
+            return archived_gaps(folder)
+        raise ValueError("The retained gaps of this ticket cannot be read") from error
     if len(rows) > MAX_GAPS:
         raise ValueError("Too many retained gaps")
     result = []

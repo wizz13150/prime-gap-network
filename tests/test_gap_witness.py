@@ -132,6 +132,19 @@ class Witness(unittest.TestCase):
             wrong[0] = "4"
             with self.assertRaises(ValueError):
                 g.ticket_witnesses(folder, self.START, self.END, wrong)
+            # The archive lane deletes the index between the check and the read (Astra B157).
+            (folder / g.INDEX).write_bytes(b"")
+            real_connect = sqlite3.connect
+
+            def vanishing(*args, **kwargs):
+                (folder / g.INDEX).unlink()
+                return real_connect(*args, **kwargs)
+            with mock.patch.object(g.sqlite3, "connect", vanishing):
+                self.assertEqual(g.ticket_witnesses(folder, self.START, self.END, ["3"] * 100), live)
+            (folder / g.INDEX).write_bytes(b"not a database")
+            with self.assertRaises(ValueError):
+                g.retained_gaps(folder)
+            (folder / g.INDEX).unlink()
         with mock.patch.object(archive, "load", return_value=None), self.assertRaises(ValueError):
             g.ticket_witnesses(folder, self.START, self.END, ["3"] * 100)
         with (folder / exported.NAME).open("r+b") as stream:  # one altered byte: the export is refused
