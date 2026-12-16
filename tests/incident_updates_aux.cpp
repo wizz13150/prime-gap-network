@@ -73,6 +73,8 @@ QJsonArray recovery(const QJsonArray& attempts){
 #include "ui/position_formats.h"
 #include "booking/decimal_range.cpp"
 namespace pgn::ui {
+//@binding
+//@staged
 QJsonArray refreshLease(const QJsonArray& pages){
  QJsonArray result;
  const QString id(64,'c');

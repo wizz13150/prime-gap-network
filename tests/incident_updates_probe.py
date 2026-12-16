@@ -74,6 +74,8 @@ def aux_source():
     template = (HERE / 'incident_updates_aux.cpp').read_text('utf-8')
     workview = 'ui/network_work_view.h'
     parts = {
+        'binding': region(workview, 'inline bool workRowForRequest(', 'inline bool workRowForLease('),
+        'staged': region(workview, 'static bool stagedReport(', 'bool pageConflict('),
         'leases': region(workview, 'const auto leases=value.value("leases").toArray();',
                          'const auto field=[guard]', 'auto consume=[guard,id,generation]'),
         'range': region(workview, 'const auto first=lease.value("start").toString(),last=',
