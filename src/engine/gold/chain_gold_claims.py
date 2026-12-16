@@ -108,6 +108,61 @@ def claimed_deadline(block):
     return None
 
 
+def receipt_hours(block):
+    """{(range, owner script hex): E} of every ticket whose audits a block settles (getblock verbosity 2).
+
+    Alex, 16 Dec 2026: the issue time of a ticket never changes. It is signed in the ticket's lease, and the receipt
+    of its two audits ends with that lease: every node reads the same hour from the same block. Read exactly as Core
+    writes it (EncodeCompactEarlyReceipt). A receipt that does not read to its last byte gives nothing."""
+    try:
+        payload = bytes.fromhex(block["tx"][0]["vin"][0]["txinwitness"][1])
+        receipts = [payload]
+        if payload.startswith(b"PGN-EARLY-BATCH-1"):
+            count, i = _compact(payload, 17)
+            receipts = []
+            for _ in range(min(count, 2500)):
+                size, i = _compact(payload, i)
+                receipts.append(payload[i:i + size])
+                i += size
+    except (KeyError, IndexError, TypeError, ValueError):
+        return {}
+    hours = {}
+    for data in receipts:
+        if data[:17] not in (b"PGN-EARLY-COUNT-1", b"PGN-EARLY-COUNT-2"):
+            continue
+        try:
+            number = int.from_bytes(data[49:57], "little")   # after the tag and the request
+            size, i = _compact(data, 61)                     # after the round
+            owner = data[i:i + size]
+            i += size + 32                                   # scientific root
+            if data[16:17] == b"2":                          # its place in the block's report batch
+                count, i = _compact(data, i + 4)
+                i += 32 * count
+            size, i = _compact(data, i); i += size + 32      # owner signature, audit anchor
+            size, i = _compact(data, i); i += size + 32      # challenger script, nonce
+            size, i = _compact(data, i); i += size + 96      # pledge, count commitment and opening
+            for _ in range(8):
+                _, i = _compact(data, i)                     # sampled counts
+            for _ in range(2):
+                selector, i = data[i], i + 1                 # auditor, answer
+                if selector == 3:
+                    size, i = _compact(data, i); i += size
+                size, i = _compact(data, i); i += size
+            if i + 8 > len(data):
+                continue                                     # no lease: a chain with an issuer
+            deadline = int.from_bytes(data[i:i + 8], "little")
+            size, i = _compact(data, i + 8)
+            lease_owner = data[i:i + size]
+            i += size + 16                                   # generation
+            size, i = _compact(data, i); i += size
+            if (i + 40 == len(data) and lease_owner == owner and int.from_bytes(data[i + 32:], "little") == number
+                    and 3600 < deadline < 1 << 63):
+                hours[number, owner.hex()] = deadline
+        except IndexError:
+            continue
+    return hours
+
+
 class ChainGoldClaims:
     def __init__(self, call):
         self.call = call
