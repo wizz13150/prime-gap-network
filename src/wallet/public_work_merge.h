@@ -64,6 +64,30 @@ struct PublicWorkSource
     // Only the node that issued a ticket knows its dates, even once it is confirmed.
     static bool dated(const Row& row) { return row.lease.value("issued_time").toInteger() > 0; }
 
+    // Keep progress selection independent of the hour signed by the
+    // issuer. Copy only a complete pair on this same verified member.
+    static void keepMemberHour(Row& target, const Row& source)
+    {
+        const auto& from = source.lease;
+        auto& to = target.lease;
+        if (to.contains("issued_time") || to.contains("deadline_time") ||
+            !to.value("ticket_in_block").toBool() || !from.value("ticket_in_block").toBool() ||
+            from.value("issued_time_source") != "issuer_wall" || from.value("deadline_clock") != "issuer_time" ||
+            from.value("compute_deadline_source") != "issuer_hour") return;
+        const auto issued = from.value("issued_time").toInteger();
+        const auto hour = from.value("deadline_time").toInteger();
+        if (issued <= 0 || hour <= issued || hour - issued != 3600) return;
+        for (const char* name : {"request", "miner_script", "report_root", "start", "end"}) {
+            const QLatin1String key(name);
+            if (from.value(key).toString().isEmpty() || from.value(key) != to.value(key)) return;
+        }
+        for (const char* name : {"issued_time", "issued_time_source", "deadline_time", "deadline_clock",
+                                 "compute_deadline_source"}) {
+            const QLatin1String key(name);
+            to.insert(key, from.value(key));
+        }
+    }
+
     static void addDates(QList<Row>& rows, const QList<Row>& known)
     {
         QHash<QString, QJsonObject> leases;
@@ -112,8 +136,15 @@ public:
                 if (previous == known.constEnd()) {
                     known.insert(id, m_pending.size());
                     m_pending.append(row);
-                } else if (progress(row) > progress(m_pending.at(*previous))) {
-                    m_pending[*previous] = row;
+                } else {
+                    auto& best = m_pending[*previous];
+                    if (progress(row) > progress(best)) {
+                        auto next = row;
+                        PublicWorkSource::keepMemberHour(next, best);
+                        best = next;
+                    } else {
+                        PublicWorkSource::keepMemberHour(best, row);
+                    }
                 }
             }
         }
