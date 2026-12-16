@@ -169,6 +169,10 @@ class SelfReservation:
                    payload["deadline"], payload["generation"], payload["signature"])
 
 
+class PoolShort(Exception):
+    """A new ticket would be drawn among fewer ranges than the caller asked for: read the chain further up."""
+
+
 class SelfReservations:
     """Own and received reservations of one issuer-free chain, kept across restarts."""
 
@@ -550,7 +554,7 @@ class SelfReservations:
                         gone.add(number)
         return sorted(set(window) - gone)
 
-    def draw(self, window, now=None, *, owner=None, exclude=(), offer_request=None):
+    def draw(self, window, now=None, *, owner=None, exclude=(), offer_request=None, minimum=0):
         """A range among the 100 lowest available ones.
 
         Alex, 16 Dec 2026: a ticket that is taken is replaced at once, 100 tickets are always available.
@@ -562,8 +566,13 @@ class SelfReservations:
         issuer on 7 Dec 2026 (tirage_mode.py), so old tickets keep a slightly better chance here too.
         A range any miner already reported on is not free (rule 6); exclude: more ranges the
         owner says it already computed (a Light Miner that changed door).
-        Ranges a neighbour says were searched (hinted) are drawn only when no other is left."""
+        Ranges a neighbour says were searched (hinted) are drawn only when no other is left.
+
+        minimum: PoolShort is raised below it, judged on the very list the ticket is chosen from: a
+        reservation that arrived since the caller last looked cannot shrink the pool."""
         free = self.available(window, now, owner=owner, exclude=exclude, offer_request=offer_request)
+        if len(free) < minimum:
+            raise PoolShort(len(free))
         hinted = self.hinted()
         for candidates in ([number for number in free if number not in hinted], free):
             pool = candidates[:POOL]
@@ -572,7 +581,7 @@ class SelfReservations:
         return None
 
     def reserve(self, signer, window, request_for, now=None, *, open_ranges=None, observed_places=None,
-                before_write=None):
+                before_write=None, minimum=0):
         """The node's own live reservation; a new one only when it has none.
 
         The same piece, with the same hour E, is returned until E. A reservation that
@@ -583,7 +592,7 @@ class SelfReservations:
 
         window: the ranges a new ticket is drawn from. open_ranges: the ranges a claim is still valid on,
         when the chain says more than the drawing list (relay_self_reservations.open_ranges); the
-        drawing list itself otherwise.
+        drawing list itself otherwise. minimum: see draw; a live ticket is kept whatever the pool holds.
         """
         issued = self._now(now)
         if signer.chain != self.genesis:
@@ -606,7 +615,7 @@ class SelfReservations:
                     (self.genesis, owner, str(own.range), own.generation)).fetchone()
                 if origin == (OWN,) or self._withdrawn(db, owner, own.range, own.request, issued) == own:
                     return own
-        number = None if adopting else self.draw(window, issued, owner=owner)
+        number = None if adopting else self.draw(window, issued, owner=owner, minimum=minimum)
         piece = None
         if number is not None:
             request = request_for(number)

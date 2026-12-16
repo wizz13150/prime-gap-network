@@ -38,7 +38,7 @@ from gold_chain_rules import rules_for
 from horizon_core_rpc import CoreRpcError
 from light_gateway import SCRIPT, CoreObservationError, HeadChanged, InvalidScope, _hash
 from relay_gold import decode_piece, encode_piece
-from self_reservations import FULL, POOL, SKEW, SelfReservation, lane_request
+from self_reservations import FULL, POOL, SKEW, PoolShort, SelfReservation, lane_request
 from work_relay import STALE
 
 RESERVATION = "reservation"
@@ -198,33 +198,36 @@ class SelfReservationService:
                     self._beyond[1][first] = kept
         return kept
 
-    def _full_pool(self, observed, now, *, observed_places=None, deferred=(), **draw):
-        """The ranges a new ticket is drawn from, with at least POOL of them available to this owner.
+    def _from_full_pool(self, observed, choose, *, observed_places=None, deferred=None):
+        """choose(ranges, minimum) draws a new ticket. It raises PoolShort while fewer than minimum ranges are
+        available, and the list is then read further up, as far as the chain admits a claim (self_reach).
 
-        Core lists self_window (400) free ranges and does not know the live reservations: past 300 live
-        tickets that list alone holds fewer than 100 available ones. It is then read further up, as far as
-        the chain admits a claim (self_reach). Nothing changes while the list is enough."""
+        Alex: 100 tickets are always available. Core lists self_window (400) free ranges and does not know the
+        live reservations, so past 300 live tickets that list alone holds fewer. The draw itself judges the
+        count: nothing can shrink the pool between the two. Only a chain read to the end of its reach lets a
+        ticket be drawn among fewer. A Core that cannot answer makes the new ticket wait, never a live one."""
         tip, anchor, ranges = observed
-        rules, store = rules_for(self.gateway.genesis), self.store
+        rules, deferred = rules_for(self.gateway.genesis), set() if deferred is None else deferred
         numbers = self._draw_window(observed, observed_places=observed_places, deferred=deferred)
-        if store is None or not rules.self_reach or not ranges:
-            return numbers
-        first = ranges[-1] + 1
-        while len(store.available(numbers, now, **draw)) < POOL:
+        if self.store is None or not rules.self_reach or not ranges:
+            return choose(numbers, 0)
+        first = ranges[-1] + 1  # above the highest Gold: the reach ends at most self_reach further
+        stop = min(first + rules.self_reach, 1 << 64)
+        while True:
             try:
-                admitted, page = self._further(tip, first)
-            except HeadChanged:
-                raise
-            except (CoreRpcError, CoreObservationError):
-                break  # a wider pool is never worth losing the draw: the list itself stands
-            if not admitted:
-                break
+                return choose(numbers, POOL if first < stop else 0)
+            except PoolShort:
+                # A page without one admitted range is not the end: Golds may close all of it.
+                page = self._further(tip, first)[1]
+                first += MAX_ADMITTED_QUERY
+            if not page:
+                continue
+            # A report whose hour ended up there returns to the draw as it does on the list.
+            deferred |= self._reconcile(self._check_tip(tip), anchor, page) or set()
             places = None if observed_places is None else {}
             numbers += self._draw_window((tip, anchor, page), observed_places=places, deferred=deferred)
             if places:
                 observed_places.update(places)
-            first += MAX_ADMITTED_QUERY
-        return numbers
 
     def _admit(self, tip, page):
         state = self.gateway._call("getpgngoldticketplan", [tip, None, False, False, None, page])
@@ -400,7 +403,8 @@ class SelfReservationService:
             raise CoreObservationError("light_door_full")
         wanted = dict(owner=owner, exclude={int(value) for value in payload["done"]},
                       offer_request=lambda n: lane_request(self.gateway.genesis, anchor, n))
-        number = store.draw(self._full_pool((head, anchor, ranges), now, deferred=deferred, **wanted), now, **wanted)
+        number = self._from_full_pool((head, anchor, ranges), lambda numbers, minimum: store.draw(
+            numbers, now, minimum=minimum, **wanted), deferred=deferred)
         if number is None:
             raise CoreObservationError("issuer_work_window_unavailable")
         if store.rules.report_audits_from:
@@ -455,14 +459,13 @@ class SelfReservationService:
         signer = assignments.self_signer(genesis)
         own = None if store is None or signer is None else store.own_range(signer.script, now)
         observed_places = {}
-        numbers = self._draw_window(observed, observed_places=observed_places, deferred=deferred) if signer is None \
-            else self._full_pool(observed, now, observed_places=observed_places, deferred=deferred, owner=signer.script)
-        piece = assignments.accept_self(
+        open_ranges = self.open_ranges(observed, *(() if own is None else (own,)))
+        piece = self._from_full_pool(observed, lambda numbers, minimum: assignments.accept_self(
             genesis, numbers, lambda number: lane_request(genesis, anchor, number), now,
             # A range read past the list was admitted by Core at this same tip.
-            open_ranges=self.open_ranges(observed, *(() if own is None else (own,))) | set(numbers),
-            observed_places=observed_places,
-            before_write=(lambda: self._check_tip(observed[0])) if rules_for(genesis).report_audits_from else None)
+            open_ranges=open_ranges | set(numbers), observed_places=observed_places, minimum=minimum,
+            before_write=(lambda: self._check_tip(observed[0])) if rules_for(genesis).report_audits_from else None),
+            observed_places=observed_places, deferred=deferred)
         if rules_for(genesis).report_audits_from:
             self._check_tip(observed[0])
         return piece

@@ -7,6 +7,8 @@ from contextlib import closing
 
 import test_expired_self_reports as expiry
 import test_settled_draw as draw
+from horizon_core_rpc import CoreRpcError
+from light_gateway import CoreObservationError
 from self_reservations import HOUR, POOL, lane_request
 
 FIRST = draw.FIRST
@@ -40,6 +42,19 @@ class AlwaysHundred(unittest.TestCase):
                 (genesis,owner,range,request,deadline,generation,signature,received,local) VALUES (?,?,?,?,?,?,?,?,0)""",
                 [(expiry.CHAIN, "0014" + f"{number:040x}", str(number), f"{number:064x}", self.now + HOUR - 1,
                   f"{number:032x}", "00", self.now) for number in numbers])
+
+    def admitting(self, judge):
+        """Core's answer about the ranges past its list, judged by judge(range number, number of the question)."""
+        call, questions = self.g._call, []
+
+        def rpc(method, args):
+            if method == "getpgngoldticketplan" and len(args) == 6:
+                questions.append(args[5])
+                return dict(head_hash=self.g.tip, self_admitted=[n for n in args[5] if judge(int(n), len(questions))])
+            return call(method, args)
+
+        self.g._call = rpc
+        return questions
 
     def pool(self):
         """The list the next ticket was really chosen from."""
@@ -93,13 +108,86 @@ class AlwaysHundred(unittest.TestCase):
         self.assertEqual(self.asked, [])
 
     def test_the_chain_reach_still_bounds_the_draw(self):
+        """Fewer than 100 only when the chain itself has no other range left: its whole reach was read."""
         self.network(range(FIRST + 1, FIRST + 400))
-        call = self.g._call
-        self.g._call = lambda method, args: (dict(head_hash=self.g.tip, self_admitted=[
-            n for n in args[5] if int(n) < FIRST + 440]) if method == "getpgngoldticketplan" and len(args) == 6
-            else call(method, args))
+        questions = self.admitting(lambda number, _: number < FIRST + 440)
         self.service.reserve()
         self.assertEqual(self.pool(), list(range(FIRST + 400, FIRST + 440)))
+        asked = {int(n) for page in questions for n in page}
+        self.assertGreaterEqual(max(asked), FIRST + 65536)
+
+    # The four shortages the review of 16 Dec 2026 reproduced (99 tickets, then none).
+    def test_a_core_error_never_shrinks_the_pool(self):
+        self.network(range(FIRST + 1, FIRST + 302))
+        call, failing = self.g._call, [True]
+
+        def rpc(method, args):
+            if failing[0] and method == "getpgngoldticketplan" and len(args) == 6:
+                raise CoreRpcError(-28, "busy")
+            return call(method, args)
+
+        self.g._call = rpc
+        with self.assertRaises((CoreRpcError, CoreObservationError)):
+            self.service.reserve()
+        self.draw.assert_not_called()
+        failing[0] = False
+        self.service.reserve()
+        self.assertEqual(len(self.pool()), POOL)
+
+    def test_a_core_error_never_takes_a_live_ticket_away(self):
+        self.network(range(FIRST + 1, FIRST + 301))
+        piece = self.service.reserve()
+        self.take(n for n in range(FIRST + 301, FIRST + 400) if n != piece.range)
+        self.service._beyond = (None, {})
+        call = self.g._call
+
+        def rpc(method, args):
+            if method == "getpgngoldticketplan" and len(args) == 6:
+                raise CoreRpcError(-28, "busy")
+            return call(method, args)
+
+        self.g._call = rpc
+        self.assertEqual(self.service.reserve(), piece)
+
+    def closed_page(self, miners):
+        self.network(range(FIRST + 1, FIRST + 1 + miners))
+        self.admitting(lambda number, _: number >= FIRST + 400 + 2 * 1024)
+        self.service.reserve()
+        self.assertEqual(len(self.pool()), POOL)
+
+    def test_a_closed_page_is_not_the_end_of_the_chain(self):
+        self.closed_page(301)
+
+    def test_a_closed_page_after_a_full_list_is_not_the_end_of_the_chain(self):
+        self.closed_page(399)
+
+    def test_a_ticket_taken_between_the_count_and_the_draw_is_replaced(self):
+        self.network(range(FIRST + 1, FIRST + 301))
+        available, calls = self.store.available, []
+
+        def racing(*args, **kwargs):
+            if not calls:
+                calls.append(1)
+                self.take([FIRST + 301])  # another miner, at the last moment
+            return available(*args, **kwargs)
+
+        self.store.available = racing
+        self.service.reserve()
+        self.assertEqual(self.pool(), list(range(FIRST + 302, FIRST + 302 + POOL)))
+
+    def test_an_expired_report_past_the_list_returns_to_the_pool(self):
+        self.network(range(FIRST + 1, FIRST + 400))
+        far = FIRST + 403
+        self.stage(expiry.reservation(far, "0014" + f"{far:040x}", self.now))
+        self.service.reserve()
+        self.assertNotIn(far, self.pool())
+        self.now += HOUR + 1
+        with closing(sqlite3.connect(self.store.path)) as db, db:
+            db.execute("DELETE FROM self_reservations")
+        self.take(range(FIRST + 1, FIRST + 400))
+        self.service.reserve()
+        self.assertIn(far, self.pool())
+        self.assertEqual(len(self.pool()), POOL)
 
     def test_expired_tickets_come_back_to_the_pool_at_their_hour(self):
         self.network(range(FIRST + 1, FIRST + 301))
