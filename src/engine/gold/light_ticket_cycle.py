@@ -588,8 +588,8 @@ class LightTicketCycle:
                 except (WorkPlanInactive, WorkPlanChanged):
                     tell("The work plan changed or closed. The unpublished report remains on disk.")
                     return
-                except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError):
-                    if monotonic() >= hour_ends:
+                except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError) as error:
+                    if monotonic() >= hour_ends or getattr(error, "self_reservation_refused", False) is True:
                         tell(REPORT_FILED)
                         return
                     delay = min(delay * 2, SET_ASIDE_RETRY_CEILING_SECONDS)
@@ -646,7 +646,10 @@ class LightTicketCycle:
                     if not follow_gold_plan:
                         raise
                     keep_hour()
-                    if monotonic() >= hour_ends:
+                    if monotonic() >= hour_ends or getattr(error, "self_reservation_refused", False) is True:
+                        # Core refused the ticket's own reservation: a Gold closed its range and a closed range
+                        # never reopens. Waiting for hour E held every later ticket after a restart (WIZZ,
+                        # 16 Dec 2026, 22:58-23:41 after block 13).
                         # Past its hour E, the network has given this ticket to another miner by now.
                         # The report stays on the disk and mining goes on.
                         tell(REPORT_NOT_DELIVERED)

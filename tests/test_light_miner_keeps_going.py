@@ -276,6 +276,23 @@ class MiningLoop(unittest.TestCase):
         self.assertLess(attempts.count(0) * 90, 600)
         self.assertEqual(cursor, 0)  # the round starts again with its new ticket
 
+    def test_report_whose_range_core_refuses_is_left_at_once(self):
+        # 16 December, WIZZ: the Gold of ticket 96 made block 13 and closed its range. After a restart the
+        # miner offered the ticket's report with its reservation, Core refused it ("Self reservation
+        # rejected", HTTP 503) and the miner retried until hour E: no ticket from 22:58 to 23:41.
+        refused = client._RetryableWorkResponse("Work service returned HTTP 503", http_status=503)
+        refused.self_reservation_refused = True
+        failure, rounds, attempts, cursor, messages = self.publish(refused)
+        self.assertIsNone(failure)
+        self.assertEqual((attempts, cursor), ([0, 1], 2))
+        self.assertEqual(messages, ["A report could not be delivered. Mining continues with the next ticket."])
+
+    def test_other_503_still_waits_for_the_report(self):
+        plain = client._RetryableWorkResponse("Work service returned HTTP 503", http_status=503)
+        failure, rounds, attempts, cursor, messages = self.publish(plain, forgive_after=3)
+        self.assertIsNone(failure)
+        self.assertEqual((attempts[:4], cursor), ([0, 0, 0, 0], 2))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
