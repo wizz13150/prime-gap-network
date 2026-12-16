@@ -81,12 +81,16 @@ def load_live(metadata):
     return docs,raw
 
 
-def check_policy(docs,now):
+def check_release_deadlines(docs,now):
     root,targets=docs['root'].signed,docs['targets'].signed
     if root.expires-now<ROOT_MINIMUM:
         raise RefreshRefused(f'root.json expires {_utc(root.expires)} (less than 7 days): a new root must be signed; a freshness refresh cannot help')
     if targets.expires-now<TARGETS_MINIMUM:
         raise RefreshRefused(f'targets.json v{targets.version} expires {_utc(targets.expires)} (less than 7 days): publish a real release; a freshness refresh never re-signs targets')
+
+
+def check_policy(docs,now):
+    check_release_deadlines(docs,now)
     if now+TIMESTAMP_LIFETIME<=docs['timestamp'].signed.expires:
         raise RefreshRefused(f'The live timestamp already expires {_utc(docs["timestamp"].signed.expires)}, later than now + 14 days: check the system clock')
 

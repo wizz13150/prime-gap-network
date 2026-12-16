@@ -7,7 +7,7 @@ No production key, no network (local fetcher, local bare git remote), no GPU.
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
 import argparse,json,os,shutil,subprocess,sys,unittest
-P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tools'),str(P/'src/update')]
+P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tests'),str(P/'tools'),str(P/'src/update')]
 import publish_update_metadata as publisher
 import refresh_update_freshness as refresh
 import run_daily_freshness as runner
@@ -16,7 +16,10 @@ from horizon_update_client import AuthenticatedUpdates,digest
 from test_authenticated_updates import Transport
 import test_component_install as fixtures
 from tuf.api.exceptions import BadVersionNumberError
-from tuf.api.metadata import Metadata
+from unittest.mock import patch
+from securesystemslib.signer import CryptoSigner
+from tuf.api.metadata import Metadata, MetaFile, Root, Snapshot, Targets, Timestamp
+from tuf.api.serialization.json import JSONSerializer
 from tuf.ngclient import Updater
 
 META='https://updates.invalid/metadata/';TARGETS='https://updates.invalid/targets/'
@@ -188,6 +191,80 @@ class FreshnessTests(unittest.TestCase):
         self.assertEqual(git(origin,'rev-parse','main'),pushed)
         text=log.read_text(encoding='utf-8')
         for expected in ('skip: timestamp renewed','pushed '+pushed[:12],'PAUSE:'):self.assertIn(expected,text)
+
+
+class DailyDeadlines(unittest.TestCase):
+    now = datetime(2026, 12, 16, 21, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.roles = {r: CryptoSigner.generate_ed25519() for r in ("root", "targets", "snapshot", "timestamp")}
+        self.args = ["--repo", "fixture", "--keys", "unused", "--dry-run"]
+
+    def channel(self, root_days=365, targets_days=90, age=12):
+        def signed(role):
+            document = Metadata(role)
+            document.sign(self.roles[role.type])
+            return document.to_bytes(JSONSerializer(compact=True))
+
+        root = Root(expires=self.now + timedelta(days=root_days), consistent_snapshot=True)
+        for name, signer in self.roles.items():
+            root.add_key(signer.public_key, name)
+        targets = signed(Targets(version=88, expires=self.now + timedelta(days=targets_days)))
+        snapshot = Snapshot(version=90, expires=self.now + timedelta(days=20))
+        snapshot.meta["targets.json"] = MetaFile.from_data(88, targets, ["sha256"])
+        snapshot = signed(snapshot)
+        timestamp = Timestamp(version=170, expires=self.now + timedelta(days=14, hours=-age))
+        timestamp.snapshot_meta = MetaFile.from_data(90, snapshot, ["sha256"])
+        self.files = {"root.json": signed(root), "targets.json": targets, "88.targets.json": targets,
+                      "90.snapshot.json": snapshot, "snapshot.json": snapshot, "timestamp.json": signed(timestamp)}
+
+    def git(self, repo, verb, *params):
+        if verb == "fetch":
+            return b""
+        if verb == "rev-parse":
+            return b"1" * 40
+        if verb == "ls-tree":
+            return b"".join((runner.CHANNEL + "/" + name).encode() + b"\0" for name in self.files)
+        self.assertEqual(verb, "cat-file")
+        return self.files[params[-1].rsplit("/", 1)[1]]
+
+    def check(self, code, message, renew=False):
+        log = []
+        with (patch.object(runner, "git", self.git),
+              patch.object(runner, "Log", return_value=log.append),
+              patch.object(runner, "datetime") as clock,
+              patch.object(refresh, "publisher_signer", return_value=(
+                  Path("unused").resolve(), self.roles.__getitem__)) as signer,
+              patch.object(refresh, "_write", side_effect=AssertionError("dry run wrote metadata"))):
+            clock.now.return_value = self.now
+            actual = runner.main(self.args)
+        self.assertEqual(actual, code, log)
+        self.assertIn(message, log[-1])
+        self.assertEqual(signer.call_count, int(renew))
+
+    def test_root_crosses_minimum_between_daily_checks(self):
+        self.channel(root_days=6.75)
+        self.check(2, "root.json expires")
+
+    def test_targets_cross_minimum_between_daily_checks(self):
+        self.channel(targets_days=6.75)
+        self.check(2, "targets.json v88 expires")
+
+    def test_exactly_seven_days_and_recent_timestamp_still_skip(self):
+        self.channel(root_days=7, targets_days=7)
+        self.check(0, "skip: timestamp renewed")
+
+    def test_new_release_immediately_followed_by_a_check(self):
+        self.channel(age=0)
+        self.check(0, "skip: timestamp renewed")
+
+    def test_due_healthy_refresh_dry_run(self):
+        self.channel(age=24)
+        self.check(0, "timestamp v171", renew=True)
+
+    def test_due_refresh_already_refused(self):
+        self.channel(targets_days=6.75, age=24)
+        self.check(2, "targets.json v88 expires")
 
 
 if __name__=='__main__':unittest.main()

@@ -98,10 +98,12 @@ def run(args,log,now=None):
         if left<timedelta(days=3):log('ALERTE: the live timestamp expires in less than 3 days')
         if targets.expires-now<timedelta(days=14):
             log(f'ALERTE: targets.json expires {targets.expires:%Y-%m-%d %H:%M}Z: a real release is needed before then')
-        if left>refresh.TIMESTAMP_LIFETIME-timedelta(hours=args.min_hours):
-            log(f'skip: timestamp renewed less than {args.min_hours} h ago')
-            return 0
         try:
+            if left>refresh.TIMESTAMP_LIFETIME-timedelta(hours=args.min_hours):
+                # A daily check can cross a release deadline even with a fresh timestamp.
+                refresh.check_release_deadlines(docs,now.replace(microsecond=0))
+                log(f'skip: timestamp renewed less than {args.min_hours} h ago')
+                return 0
             receipt=refresh.refresh(metadata,args.keys,now,dry_run=args.dry_run)
         except refresh.RefreshRefused as error:
             log('REFUSED: '+str(error))
