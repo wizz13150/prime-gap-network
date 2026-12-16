@@ -36,11 +36,23 @@ inline std::optional<VerifiedPrivateGoldReceipt> ReadPrivateGoldFixtureWitness(s
     // a mixed batch. On the one chain that opens audits on the report's block, autonomous audits run from block 1:
     // both readings of the switch height give the same answer here.
     const auto rules = GoldChainRulesFor(chain);
-    const auto claim_height = ClaimAnchorActive(rules, anchor->nHeight) ? anchor->nHeight : anchor->nHeight - 1;
+    const auto& report=terms.report;
+    const bool ticket = report.proof.report_index != 0 || !report.proof.report_path.empty();
+    // An audit taken before its report was in a block (PriorAnchorAllowed, Alex 16 Dec 2026): the anchor is the
+    // tip its auditor read, and the block that holds the report is read from the report's own fact.
+    const CBlockIndex* prior_claim{nullptr};
+    if (rules.prior_anchor_from > 0) {
+        const auto fact = ticket ? view.GetPgnFact(AutonomousTicketDepositKey(chain, report))
+                                 : view.GetPgnFact(GoldPhysicalClaimKey(chain, report.range));
+        const auto* placed = fact ? BranchIndex(parent, manager.m_blockman.LookupBlockIndex(fact->block)) : nullptr;
+        if (placed && PriorAnchorAllowed(rules, placed->nHeight, anchor->nHeight)) prior_claim = placed;
+    }
+    const auto claim_height = prior_claim ? prior_claim->nHeight :
+        ClaimAnchorActive(rules, anchor->nHeight) ? anchor->nHeight : anchor->nHeight - 1;
     if (receipt->autonomous.has_value() != AutonomousAuditsActive(rules, claim_height)) return {};
     if (!EarlyAuditMatchesPlan(view,parent,*anchor,history,ranges,policy.schedule.archive,
-                               policy.signature,terms,plans,OpenEarlyGoldAuditAnswers(chain,parent))) return {};
-    const auto& report=terms.report;
+                               policy.signature,terms,plans,OpenEarlyGoldAuditAnswers(chain,parent),prior_claim))
+        return {};
     const ReportScope report_scope{ToHash(chain),ToHash(report.request)};
     const auto identity=ReportIdentity(report_scope,report.proof.count_root,report.proof.scientific_root);
     if (receipt->autonomous) {
@@ -52,9 +64,10 @@ inline std::optional<VerifiedPrivateGoldReceipt> ReadPrivateGoldFixtureWitness(s
             const auto deposit = view.GetPgnFact(AutonomousTicketDepositKey(chain, report));
             const auto claim_blocks = AuditClaimBlocks(*anchor, rules);
             if (!deposit || deposit->work != AutonomousDepositBinding(report) ||
+                (prior_claim ? deposit->block != prior_claim->GetBlockHash() :
                 std::ranges::none_of(claim_blocks, [&](const CBlockIndex* block) {
                     return block && block->phashBlock && deposit->block == block->GetBlockHash();
-                })) return {};
+                }))) return {};
         }
         const auto sample = AutonomousSample(chain, terms, identity);
         if (!VerifyAutonomousSampleAnswers(chain, identity, *receipt, sample.indices, policy.signature)) return {};

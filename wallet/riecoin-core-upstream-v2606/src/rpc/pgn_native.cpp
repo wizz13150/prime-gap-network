@@ -1275,6 +1275,103 @@ RPCMethod getpgngoldauditdraw()
  }};
 }
 
+// The draw of a finished report that is not in a block yet (Alex, 16 Dec 2026: "les audits deviennent
+// affectables dès que la ligne est orange"). The anchor is this tip: block validation recomputes the same draw
+// once the report is placed, at most prior_anchor_reach blocks above it (PriorAnchorAllowed).
+RPCMethod getpgngoldpriordraw()
+{
+ return RPCMethod{"getpgngoldpriordraw","Issuer-free chains: the audit draw of a finished report before its block, anchored at this tip.",{
+  {"range",RPCArg::Type::NUM,RPCArg::Optional::NO,"The report's range"},
+  {"head_hash",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"Exact active chain tip: the anchor"},
+  {"request_id",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"The report's request"},
+  {"report_id",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"The report's identity"},
+  {"owner",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"The report's owner, never drawn"}},
+ RPCResult{RPCResult::Type::OBJ,"","Prior audit draw",{
+  {RPCResult::Type::BOOL,"autonomous","Always true"},
+  {RPCResult::Type::BOOL,"prior","Always true: the report is not in a block yet"},
+  {RPCResult::Type::STR_HEX,"request_id","Request"},
+  {RPCResult::Type::STR_HEX,"report_id","Report identity"},
+  {RPCResult::Type::STR_HEX,"owner","Owner, never drawn"},
+  {RPCResult::Type::STR,"start",true,"First integer of the range"},
+  {RPCResult::Type::STR,"end",true,"End of the range (exclusive)"},
+  {RPCResult::Type::STR,"target_numerator",true,"Merit target numerator"},
+  {RPCResult::Type::STR,"target_denominator",true,"Merit target denominator"},
+  {RPCResult::Type::BOOL,"audited","Already settled on this branch"},
+  {RPCResult::Type::STR_HEX,"beacon","The anchor: this tip"},
+  {RPCResult::Type::STR_HEX,"seed","Sample seed"},
+  {RPCResult::Type::BOOL,"bootstrap","Bootstrap"},
+  {RPCResult::Type::BOOL,"solo","Solo bootstrap"},
+  {RPCResult::Type::NUM,"window","Ranks that may answer"},
+  {RPCResult::Type::NUM,"entries","Drawable entries"},
+  {RPCResult::Type::ARR,"ranked","Authors in rank order",{{RPCResult::Type::STR_HEX,"script","Author"}}}}},RPCExamples{""},
+ [](const RPCMethod&,const JSONRPCRequest& request)->UniValue{
+  using namespace compact_gold_audit;
+  auto& manager=EnsureAnyChainman(request.context);LOCK(cs_main);RequireNative(manager);
+  const auto& chain=manager.GetConsensus().hashGenesisBlock;
+  const auto& tip=Tip(manager);
+  const auto rules=GoldChainRulesFor(chain);
+  if (!NativeArchiveFreeGold(chain) || !OpenGoldAudits(rules) || rules.prior_anchor_from<=0 ||
+      tip.nHeight+1<rules.prior_anchor_from)
+    throw JSONRPCError(RPC_MISC_ERROR,"This chain audits a report only once it is in a block");
+  if (request.params[1].get_str()!=tip.GetBlockHash().GetHex())
+    throw JSONRPCError(RPC_VERIFY_ERROR,"The accepted tip changed");
+  const auto range=request.params[0].getInt<uint64_t>();
+  const auto exact_hash=[](const UniValue& value,const char* what){
+    const auto text=value.get_str();
+    const auto hash=uint256::FromHex(text);
+    if (!hash || hash->GetHex()!=text) throw JSONRPCError(RPC_INVALID_PARAMETER,what);
+    return *hash;
+  };
+  const auto audited_request=exact_hash(request.params[2],"Expected an exact report request");
+  const auto report=exact_hash(request.params[3],"Expected an exact report identity");
+  const auto owner_bytes=ParseHex(request.params[4].get_str());
+  if (owner_bytes.empty() || HexStr(owner_bytes)!=request.params[4].get_str())
+    throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected an exact report owner script");
+  const CScript owner{owner_bytes.begin(),owner_bytes.end()};
+  const auto& view=manager.ActiveChainstate().CoinsTip();
+  const auto history=ReadOwnHistory(manager);
+  const auto& budget=*manager.m_options.pgn_candidate_science_budget;
+  const auto draw=ReadPriorGoldDraw(view,tip,history.archive,chain,budget.schedule.archive,budget.signature,owner,
+                                    tip.nHeight+1);
+  if (!draw) throw JSONRPCError(RPC_VERIFY_ERROR,"The recent Gold work is unavailable");
+  UniValue result{UniValue::VOBJ};
+  result.pushKV("autonomous",true);
+  result.pushKV("prior",true);
+  result.pushKV("request_id",audited_request.GetHex());
+  result.pushKV("report_id",report.GetHex());
+  result.pushKV("owner",HexStr(owner));
+  const auto ranges=ReadChainRangePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy);
+  const auto science=ReadChainSciencePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy,
+      &budget.schedule,&budget.signature,ReplayCacheStorage::MemoryOnly,&tip);
+  if(ranges.policy&&science.policy){
+    const auto& pool=ranges.policy->Definition();
+    const Integer start=pool.origin+pool.width*range;
+    Integer end=start+pool.width;
+    if(pool.limit&&end>*pool.limit)end=*pool.limit;
+    if(end>start){
+      result.pushKV("start",start.convert_to<std::string>());
+      result.pushKV("end",end.convert_to<std::string>());
+      const auto& evidence=science.policy->Definition().evidence;
+      result.pushKV("target_numerator",evidence.target_numerator.convert_to<std::string>());
+      result.pushKV("target_denominator",evidence.target_denominator.convert_to<std::string>());
+    }
+  }
+  const bool settled=view.GetPgnFact(EarlyReportAuditKey(chain,TicketAuditSubject(audited_request,owner))).has_value() ||
+      view.GetPgnFact(EarlyGoldAuditRequestKey(chain,audited_request)).has_value();
+  result.pushKV("audited",settled);
+  result.pushKV("beacon",tip.GetBlockHash().GetHex());
+  result.pushKV("seed",GoldOpenAuditSeed(chain,tip.GetBlockHash(),audited_request,report).GetHex());
+  result.pushKV("bootstrap",draw->bootstrap);
+  result.pushKV("solo",draw->solo);
+  result.pushKV("window",uint64_t{GoldAuditDrawWindow(0,draw->rules)});
+  result.pushKV("entries",uint64_t{draw->ranked.size()});
+  UniValue ranked{UniValue::VARR};
+  for (size_t rank=0;rank<draw->ranked.size()&&rank<draw->rules.limit;++rank) ranked.push_back(HexStr(draw->ranked[rank]));
+  result.pushKV("ranked",ranked);
+  return result;
+ }};
+}
+
 // Read only: the deposits a block built on this tip may include, judged by the code that validates the block.
 RPCMethod checkpgnreportdeposits()
 {
@@ -2049,6 +2146,6 @@ void RegisterPgnNativeRPCCommands(CRPCTable& table){
  static const CRPCCommand verify_epoch_lease{"hidden", &pgnverifyepochlease};
  table.appendCommand(lease_authorities.name, &lease_authorities);
  table.appendCommand(verify_epoch_lease.name, &verify_epoch_lease);
- static const CRPCCommand commands[]{{"hidden",&pgnpreviewauditcandidate},{"hidden",&pgnpreviewticketlane},{"mining",&getpgnstate},{"mining",&getpgncoverage},{"mining",&getpgnticketrequest},{"mining",&getpgnbootstraptemplate},{"mining",&getpgnscientificwork},{"mining",&getpgnscientifictemplate},{"mining",&getpgnreportcommit},{"mining",&getpgnreports},{"mining",&getpgnauditevent},{"mining",&getpgngoldticketplan},{"mining",&getpgngoldauditseed},{"mining",&getpgngoldauditdraw},{"mining",&getpgngoldreportanchor},{"mining",&pgnpreviewearlyaudit},{"mining",&pgnpreviewgoldauditstatement},{"mining",&getpgncompactreceipts},{"mining",&getpgnrosetteclaims},{"mining",&getpgnauditstate},{"mining",&getpgnauditpaymentstate},{"mining",&getpgnauditactivity},{"mining",&getpgnparticipants},{"mining",&getpgnleaderboard},{"mining",&getpgnworkdutystatus},{"mining",&getpgnnetworkmetrics},{"mining",&getpgnworkview},{"mining",&getpgnticketatlas}};
+ static const CRPCCommand commands[]{{"hidden",&pgnpreviewauditcandidate},{"hidden",&pgnpreviewticketlane},{"mining",&getpgnstate},{"mining",&getpgncoverage},{"mining",&getpgnticketrequest},{"mining",&getpgnbootstraptemplate},{"mining",&getpgnscientificwork},{"mining",&getpgnscientifictemplate},{"mining",&getpgnreportcommit},{"mining",&getpgnreports},{"mining",&getpgnauditevent},{"mining",&getpgngoldticketplan},{"mining",&getpgngoldauditseed},{"mining",&getpgngoldauditdraw},{"mining",&getpgngoldpriordraw},{"mining",&getpgngoldreportanchor},{"mining",&pgnpreviewearlyaudit},{"mining",&pgnpreviewgoldauditstatement},{"mining",&getpgncompactreceipts},{"mining",&getpgnrosetteclaims},{"mining",&getpgnauditstate},{"mining",&getpgnauditpaymentstate},{"mining",&getpgnauditactivity},{"mining",&getpgnparticipants},{"mining",&getpgnleaderboard},{"mining",&getpgnworkdutystatus},{"mining",&getpgnnetworkmetrics},{"mining",&getpgnworkview},{"mining",&getpgnticketatlas}};
  for(const auto& command:commands)table.appendCommand(command.name,&command);
 }

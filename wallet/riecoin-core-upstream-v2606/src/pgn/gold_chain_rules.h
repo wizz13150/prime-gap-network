@@ -104,6 +104,16 @@ struct GoldChainRules {
     //    A claim below the height keeps the beacon after it, so the block at this height anchors both kinds.
     //    A Core update sets it: every node must run that Core before the height.
     int32_t claim_anchor_from{0};
+    // When a ticket's audits become available (Alex, 16 Dec 2026: "les audits deviennent affectables dès que la
+    // ligne est orange", the block only turns a line green).
+    // 0: once its report is in a block (claim_anchor_from).
+    // > 0: a ticket (a report of a block's batch, not the block's Gold) placed in a block at this height or above
+    //    may also be audited on an earlier block of its branch, at most prior_anchor_reach blocks below its own:
+    //    the tip its auditor read when it took the audit, before the report was in any block. The draw reads the
+    //    Gold work up to that anchor, so every node knows it as soon as the ticket is finished. The receipt still
+    //    enters a block after the report's. A Core update sets it: every node must run that Core before the height.
+    int32_t prior_anchor_from{0};
+    uint32_t prior_anchor_reach{0};
 
     constexpr bool SelfReservation() const
     {
@@ -157,9 +167,15 @@ constexpr bool ReportAuditsActive(const GoldChainRules& rules, int32_t claim_hei
 
 // AutonomousAuditGoldRules whose audits open on the report's own block from CLAIM_ANCHOR_FROM (Alex, 16 Dec 2026).
 inline constexpr int32_t ClaimAnchorFrom1b003fb5{9};
+// ClaimAnchorGoldRules whose tickets may be audited before their block from PriorAnchorFrom1b003fb5 (Alex, 16 Dec
+// 2026): the anchor is the tip the auditor read, at most PriorAnchorReach blocks below the ticket's block.
+inline constexpr int32_t PriorAnchorFrom1b003fb5{14};
+inline constexpr uint32_t PriorAnchorReach{6};
 inline constexpr GoldChainRules ClaimAnchorGoldRules{[] {
     auto rules = AutonomousAuditGoldRules;
     rules.claim_anchor_from = ClaimAnchorFrom1b003fb5;
+    rules.prior_anchor_from = PriorAnchorFrom1b003fb5;
+    rules.prior_anchor_reach = PriorAnchorReach;
     return rules;
 }()};
 
@@ -181,6 +197,13 @@ constexpr bool AutonomousAuditsActive(const GoldChainRules& rules, int32_t claim
 constexpr bool ClaimAnchorActive(const GoldChainRules& rules, int32_t anchor_height)
 {
     return rules.claim_anchor_from > 0 && anchor_height >= rules.claim_anchor_from;
+}
+
+// True when a ticket placed at `claim_height` may be audited on the earlier block at `anchor_height`.
+constexpr bool PriorAnchorAllowed(const GoldChainRules& rules, int32_t claim_height, int32_t anchor_height)
+{
+    return rules.prior_anchor_from > 0 && claim_height >= rules.prior_anchor_from && anchor_height >= 1 &&
+           anchor_height < claim_height && uint32_t(claim_height - anchor_height) <= rules.prior_anchor_reach;
 }
 
 // The anchor an audit of a report claimed at `claim_height` opens on: the claim block itself, or the block after it.
