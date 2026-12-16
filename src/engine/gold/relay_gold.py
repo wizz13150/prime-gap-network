@@ -61,6 +61,7 @@ import sqlite3
 import threading
 
 from gold_audit_proof import GoldReport, MAX_GOLD_SCRIPT_BYTES, MAX_REPORT_BATCH, RECEIPT_TAG, ReportSlice, receipt_batch
+from gold_chain_rules import rules_for
 from gold_publication import pushed_payload, validate_gold_candidate
 from horizon_gold_proof import canonical_hex
 from light_gateway import CoreObservationError, InvalidScope, SCRIPT, _hash, _validate_signature
@@ -228,6 +229,163 @@ def _batch_order(report):
     return bytes.fromhex(report[0])[::-1]
 
 
+class _CandidateRelay:
+    """Derive public placed pieces when a complete candidate becomes the tip.
+    Shared by both wire formats on the existing relay driver. Never adopt a
+    winning batch or retain an extra archive. A later branch can win again.
+    """
+
+    def __init__(self):
+        self.tip = None
+        self.suspended = False
+        self.live = OrderedDict()  # height -> (block, kind, public pieces)
+        self.bytes = 0
+        self.ready = {}
+        self.sent = OrderedDict()
+        self.detached = set()
+
+    def _drop(self, kind, height):
+        _, name, pieces = self.live.pop(height)
+        self.bytes -= sum(map(len, pieces))
+        self.ready.pop(name, None)
+        if hasattr(kind._transport, "withdraw_publications"):
+            kind._transport.withdraw_publications(piece_id(name, data) for data in pieces)
+
+    def _retain(self, kind, at, block, parent):
+        # Both endpoints of the transfer can hold the exact same public
+        # packet in WorkRelay. A stale local publisher is not enough to stop
+        # the transport's automatic inventory replay to a new neighbour.
+        active = {at: block, at - 1: parent}
+
+        def ancestor(height):
+            current = kind.gateway._call("getblockhash", [height])
+            if not _hash(current):
+                raise CoreObservationError("Uncertain placed report ancestry")
+            return current
+
+        moved = self.tip != (at - 1, parent)
+        if moved and (self.live or self.sent) and self.tip and at - kind.depth <= self.tip[0] < at - 1:
+            active[self.tip[0]] = ancestor(self.tip[0])
+            moved = active[self.tip[0]] != self.tip[1]
+
+        def orphan(h, old):
+            if h < at - kind.depth or h > at:
+                return True
+            if h not in active:
+                if not moved:
+                    return False
+                active[h] = ancestor(h)
+            return active[h] != old
+
+        # Complete every observation before changing any membership. A
+        # transient read in the middle must still allow full withdrawal.
+        retired = [h for h, (old, _, _) in self.live.items() if orphan(h, old)]
+        removed = [i for i, (height, old) in list(self.sent.items()) if orphan(height, old)]
+        for h in retired:
+            self._drop(kind, h)
+        if moved:
+            self.detached.clear()
+        for identity in removed:
+            height, _ = self.sent.pop(identity)
+            if height >= at - kind.depth:
+                self.detached.add(identity)
+        if removed:
+            kind._transport.withdraw_publications(removed)
+
+    def checked(self, kind, data, height, block):
+        transport = kind._transport
+        if transport is not None and hasattr(transport, "withdraw_publications"):
+            identity = piece_id(kind.name, data)
+            self.detached.discard(identity)
+            self.sent[identity] = height, block
+            if len(self.sent) > transport.max_pieces:
+                self.sent.popitem(last=False)
+
+    @staticmethod
+    def _recover(kind, block, parent):
+        batches = kind.batches
+        if not batches.public_candidates(block, parent):
+            return None
+        root = batches.block_report_root(block)
+        if not _hash(root):
+            return None
+        # A batch candidate has three 64-byte digests per member before framing.
+        cap = MAX_PAYLOAD // 192
+        rows = batches.public_candidates(block, parent, root, cap + 1)
+        if not rows or len(rows) > cap or any(None in row for row in rows):
+            return None
+        whole = PlacedBatchKind(kind.gateway)
+        try:
+            piece = whole.encode(block, parent, root, rows)
+        except ValueError:
+            chunks = PlacedChunkKind(kind.gateway)
+            pieces = chunks.encode_chunks(block, parent, root, rows)
+            for data in pieces:
+                chunks._item(data)
+            return PLACED_CHUNK, pieces
+        whole._item(piece)  # reconstruct the exact root with every owned leaf
+        return PLACED, [piece]
+
+    def observe(self, kind, head):
+        at, block = head["head_height"], head["head_hash"]
+        if not self.suspended and self.tip == (at, block):
+            return
+        if not rules_for(kind.gateway.genesis).reports_audited(at):
+            self._clear(kind)
+            return
+        try:
+            header = kind._header(block)
+            if (not header or type(header.get("height")) is not int or header["height"] != at
+                    or type(header.get("confirmations")) is not int or header["confirmations"] <= 0
+                    or not _hash(header.get("previousblockhash"))):
+                raise CoreObservationError("Cannot establish report batch parent")
+            parent = header["previousblockhash"]
+            self._retain(kind, at, block, parent)
+            try:
+                # A rollback can return to an already retained canonical tip.
+                result = None if at in self.live else self._recover(kind, block, parent)
+            except (TypeError, ValueError, IndexError, KeyError):
+                result = None  # incomplete or changed members never suffice
+            if result is not None:
+                if kind.gateway._call("getblockhash", [at]) != block:
+                    raise CoreObservationError("Report batch branch changed")
+                name, pieces = result
+                self.ready.pop(name, None)
+                self.live[at] = (block, name, pieces)
+                self.bytes += sum(map(len, pieces))
+                while self.bytes > (kind.depth + 1) * MAX_PAYLOAD:
+                    self._drop(kind, next(iter(self.live)))
+            self.tip = (at, block)
+            self.suspended = False
+        except (CoreObservationError, sqlite3.Error, KeyError, TypeError, ValueError):
+            self.suspend(kind)
+
+    def suspend(self, kind):
+        """Hide uncertain inventory while retaining bounded evidence for the next branch check."""
+        if not self.suspended:
+            self.suspended = True
+            if hasattr(kind._transport, "withdraw_publications"):
+                ids = set(self.sent)
+                for _, name, pieces in self.live.values():
+                    ids.update(piece_id(name, data) for data in pieces)
+                kind._transport.withdraw_publications(ids)
+
+    def _clear(self, kind):
+        for h in list(self.live):
+            self._drop(kind, h)
+        if self.sent:
+            kind._transport.withdraw_publications(self.sent)
+            self.sent.clear()
+        self.detached.clear()
+        self.tip = None
+        self.suspended = False
+
+    def pieces(self, name):
+        if name not in self.ready:
+            self.ready[name] = tuple(data for _, k, pieces in self.live.values() if k == name for data in pieces)
+        return self.ready[name]
+
+
 class PlacedBatchKind:
     """The report batch of a block this branch accepted, with its reports: where a block of another miner carries
     each ticket, so its own node can find it (compact_gold_report_places) and its miner can open its audit.
@@ -251,6 +409,8 @@ class PlacedBatchKind:
         self._prefer_overflow = False
         self._own_cursor = (0, 0)
         self._received_cursor = 0
+        self._candidates = _CandidateRelay()
+        self._candidate_cursor = 0
         self._prefer_received = False
         self._too_large = OrderedDict()
 
@@ -289,6 +449,8 @@ class PlacedBatchKind:
             item = self._item(data)
         except ValueError:
             return False
+        if self._candidates.suspended:
+            return None  # transport retries after the driver revalidates the branch
         head = self.gateway._head()
         if not head["ready"]:
             return None
@@ -306,7 +468,11 @@ class PlacedBatchKind:
         try:
             if not self.batches.owned(item["parent"]):
                 return STALE  # a chain that does not audit every report keeps no places
-            return True if self.batches.block_report_root(item["block"]) == item["root"] else False
+            if self.batches.block_report_root(item["block"]) != item["root"]:
+                return False
+            if rules_for(self.gateway.genesis).reports_audited(header["height"]):
+                self._candidates.checked(self, data, header["height"], item["block"])
+            return True
         except (CoreObservationError, KeyError, TypeError, IndexError):
             return None
 
@@ -423,8 +589,16 @@ class PlacedBatchKind:
             yield piece
 
     def pieces(self):
-        head = self.gateway._head()
+        try:
+            head = self.gateway._head()
+        except CoreObservationError:
+            self._candidates.suspend(self)
+            return []
         if not head["ready"]:
+            self._candidates.suspend(self)
+            return []
+        self._candidates.observe(self, head)
+        if self._candidates.suspended:
             return []
         self._retry_one()
         if self._reannounce and self._last_head != head["head_hash"]:
@@ -435,6 +609,13 @@ class PlacedBatchKind:
         floor = head["head_height"] - self.depth
         own, received = self._own(floor), self._received(floor)
         out = {}
+        promoted = self._candidates.pieces(self.name)
+        if promoted and self.limit > 0:
+            # One rotating slot; preserve both ordinary publishers even with limit=1.
+            stride = 2 if self.limit == 1 else 1
+            if self._candidate_cursor % stride == 0:
+                out[promoted[(self._candidate_cursor // stride) % len(promoted)]] = None
+            self._candidate_cursor += 1
         # Independent cursors. Alternate even with a cap of one, then let the other side fill.
         while len(out) < self.limit:
             first, second = (received, own) if self._prefer_received else (own, received)
@@ -444,6 +625,8 @@ class PlacedBatchKind:
                 if data is None:
                     break
             self._prefer_received = not self._prefer_received
+            if self._candidates.detached and piece_id(self.name, data) in self._candidates.detached:
+                continue
             out[data] = None
         return list(out)
 
@@ -728,7 +911,9 @@ def add_gold_kinds(relay, gateway, payments=None):
             and getattr(settlement, "receipts", None) is not None):
         if getattr(settlement, "batches", None) is not None:
             relay.add_kind(BatchKind(gateway))  # before gold: a claim's batch is announced first
+            candidates = _CandidateRelay()
             for kind in (PlacedBatchKind(gateway), PlacedChunkKind(gateway)):
+                kind._candidates = candidates
                 kind._reannounce = getattr(relay, "reannounce", None)
                 kind._transport = getattr(relay, "relay", None)
                 relay.add_kind(kind)

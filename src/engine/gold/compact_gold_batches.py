@@ -300,6 +300,28 @@ class CompactGoldBatches:
 
     MAX_PLACED_BATCHES = 1024
 
+    def public_candidates(self, block, parent, root=None, limit=1):
+        """Probe retained paths by parent, then reconstruct only the committed root.
+        A relayed candidate is bounded by the batch wire limit. Never read a
+        lease, signature, historic path blob or unbounded set of reports.
+        """
+        genesis = self.gateway.genesis
+        with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+            if root is None:
+                # The producer and previously received pieces have their own publishers.
+                return db.execute("""SELECT 1 FROM compact_gold_report_places p
+                    WHERE p.genesis=? AND p.parent=?
+                    AND NOT EXISTS (SELECT 1 FROM compact_gold_batches b
+                        WHERE b.genesis=? AND b.parent=? AND b.block=?)
+                    AND NOT EXISTS (SELECT 1 FROM compact_gold_placed_batches b
+                        WHERE b.genesis=? AND b.block=?) LIMIT 1""",
+                    (genesis,parent,genesis,parent,block,genesis,block)).fetchone()
+            return db.execute("""SELECT p.request_id,p.owner,r.count_root,r.scientific_root
+                FROM compact_gold_report_places p LEFT JOIN compact_gold_reports r
+                ON r.genesis=p.genesis AND r.request_id=p.request_id AND r.actor_script=p.owner
+                WHERE p.genesis=? AND p.parent=? AND p.root=? LIMIT ?""",
+                (genesis,parent,root,limit)).fetchall()
+
     def own_placements(self, floor, after, scan):
         """One bounded page of accepted batch descriptors. The stored positions are dense from zero."""
         try:

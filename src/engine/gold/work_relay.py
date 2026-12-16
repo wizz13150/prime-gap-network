@@ -344,6 +344,23 @@ class WorkRelay:
                 self.on_piece(h.hex(), kind, data)
 
     # ---------------------------------------------------------------- local pieces
+    def withdraw_publications(self, hashes):
+        """A local publisher retired these exact ids before its next announcement.
+        No rejection mark: the branch may return. Keep other pieces and rate limits.
+        """
+        with self._lock:
+            for h in hashes:
+                pending = self._pending.get(h)
+                if pending is not None and pending[2] is None:
+                    self._drop_pending(h)
+                stored = self._store.pop(h, None)
+                if stored is not None:
+                    self._store_bytes -= len(stored[1])
+                    self._seen.discard(h)
+                    for state in self._peers.values():
+                        state.invq.pop(h, None)
+                        state.known.discard(h)
+
     def reannounce(self, kinds):
         """Announce again the stored pieces of these kinds to every neighbour, even those already told.
 
