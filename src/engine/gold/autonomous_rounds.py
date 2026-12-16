@@ -275,7 +275,6 @@ class AutonomousRounds:
                 if answers or taken:
                     jobs[subject] = held[0].placed_in(placed), held[1]
                     moved[subject], anchors[subject] = answers, held[2]
-            prior = {} if incomplete else self._prior_jobs(rules, tip, height, pending, prior)
             if service._head() != tip:
                 return
             self.index.keep()
@@ -291,18 +290,26 @@ class AutonomousRounds:
                     held = self.answers.setdefault(subject, {})
                     for slot, answer in answers.items():
                         held.setdefault(slot, answer)
-                for request, (job, _, _) in self.prior.items():
-                    # Gone, or drawn again on another tip: the answers of the old draw are worthless.
-                    if request not in prior or prior[request][0].draw.beacon != job.draw.beacon:
-                        self.answers.pop(prior_key(request), None)
-                        self.disputes.pop(prior_key(request), None)
-                        self.offered.pop(prior_key(request), None)
-                self.prior, self.anchors = prior, anchors
+                self.anchors = anchors
                 self.head, self.height, self.incomplete = tip, height, incomplete
                 self.pending, self.jobs, self.draws = pending, jobs, draws
+        # A report finished since the last look is offered at once, not at the next block (Alex, 16 Dec 2026).
+        with self.lock:
+            same, held, pending, incomplete = self.head == tip, dict(self.prior), dict(self.pending), self.incomplete
+        if same:
+            prior = {} if incomplete else self._prior_jobs(rules, tip, height, pending, held)
+            if service._head() == tip:
+                with self.lock:
+                    for request, (job, _, _) in self.prior.items():
+                        # Gone, or drawn again on another tip: the answers of the old draw are worthless.
+                        if request not in prior or prior[request][0].draw.beacon != job.draw.beacon:
+                            self.answers.pop(prior_key(request), None)
+                            self.disputes.pop(prior_key(request), None)
+                            self.offered.pop(prior_key(request), None)
+                    self.prior = prior
         # A temporarily unavailable preview never consumes the answers.
         with self.lock:
-            ready = [s for s, pair in self.answers.items() if len(pair) == 2]
+            ready = [s for s, pair in self.answers.items() if len(pair) == 2 and not s.startswith(PRIOR)]
         for subject in ready:
             self._qualify(subject)
 
