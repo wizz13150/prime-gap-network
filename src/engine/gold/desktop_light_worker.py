@@ -208,12 +208,9 @@ def main():
         # Its relay threads are daemons that can still be writing to the log: a normal interpreter shutdown then
         # aborts on the log's lock (benxy, 11 Dec 2026: "_enter_buffered_busy", SIGABRT, own_gateway_exit code 6),
         # and Horizon counts that restart as a failure. Every database write is its own transaction, so the
-        # process ends here with its real code, after the log is flushed.
-        for stream in (sys.stdout, sys.stderr):
-            try:
-                stream.flush()
-            except (OSError, ValueError):
-                pass
+        # process ends here with its real code. The ready marker is flushed at
+        # emission and logging.StreamHandler flushes completed records. A final
+        # flush here could itself block behind a daemon holding the log lock.
         os._exit(code if type(code) is int else 1)
     wallet = sys.argv[1:2] == ["--wallet"]
     parser = argparse.ArgumentParser()
