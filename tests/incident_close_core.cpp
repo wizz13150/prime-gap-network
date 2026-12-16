@@ -1,0 +1,125 @@
+#include "ui/mining_worker_close_guard.h"
+#include <QApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLockFile>
+#include <QPointer>
+#include <QTimer>
+#include <memory>
+#include <optional>
+#include <cstdio>
+
+namespace pgn::wallet {
+enum class CoreRpcChannel {Inspection, General};
+enum class CoreLinkState {Starting};
+struct Epoch {bool matches(Epoch)const{return true;}};
+struct CoreRuntime : QObject {
+ bool connected_{}, live{}, launching{}, stopping_{}, suspended{};
+ bool managedUpgradePending_{},restartAfterManagedUpgrade_{};
+ int stopCalls{};
+ std::function<void()> onStopped;
+ std::unique_ptr<QLockFile> ownershipLock_;
+ QElapsedTimer clock_, managedUpgradeRetry_;
+ bool connected()const{return connected_;}
+ bool startPending()const{return launching;}
+ qint64 processId()const{return live?1:0;}
+ bool processAlive()const{return live;}
+ Epoch epoch(){return {};}
+ void suspendRecoveryForMaintenance(){suspended=true;}
+ void report(QString){}
+ void setLinkState(CoreLinkState,QString){}
+ void rpc(QString method,QJsonArray,std::function<void(QJsonValue,QString)> reply,bool,int,QString,CoreRpcChannel){
+  if(method!="stop" || !live || !suspended || !connected_)std::abort();
+  ++stopCalls;
+  reply({},{});  // Request acknowledged. Exit is a separate observation.
+ }
+ void observeExit(){
+  live=connected_=false;
+  //@release
+ }
+ void stop();
+ void stopOwned();
+};
+//@stop
+}
+
+namespace pgn::ui {
+struct WalletCoreView: QWidget {
+ pgn::wallet::CoreRuntime runtime;
+ bool closing{};
+ void setCoreClosing(bool v){closing=v;}
+ pgn::wallet::CoreRuntime* networkRuntime(){return &runtime;}
+};
+void abortMiningUpdateShutdown(QWidget* view,QString error){view->setProperty("error",error);}
+//@view
+}
+struct Transition {
+ bool pending(qulonglong){return false;}
+ bool commit(qulonglong){return true;}
+ bool needsOwnedCoreStop(){return false;}
+ bool finishAfterOwnedCoreStop(){return true;}
+};
+struct HorizonRestart {QString program;QStringList arguments;QString workingDirectory;};
+
+int main(int argc,char** argv){
+ QApplication app(argc,argv);
+ const auto mode=app.arguments().at(1);
+ const bool useLocalCore=mode!="remote", goldOnlyTestnet=true;
+ const bool owns=mode=="owned"||mode=="launch";
+ QWidget window;
+ pgn::ui::WalletCoreView view;
+ QWidget* inspectWallet=&view;
+ QLabel* roleNotice=nullptr;
+ std::optional<HorizonRestart> restart;
+ const auto roleTransition=std::make_shared<Transition>();
+ window.setProperty("pgn_worker_close_epoch",1);
+ auto& core=view.runtime;
+ const auto profile=QDir::current().filePath("managed-profile.lock");
+ const auto other=QDir::current().filePath("external-profile.lock");
+ QLockFile external(other), secondOwner(other), next(profile);
+ if(!external.tryLock())return 10;
+ core.launching=mode=="launch";
+ core.live=owns;
+ core.connected_=owns&&!core.launching;
+ if(owns){
+  core.ownershipLock_=std::make_unique<QLockFile>(profile);
+  if(!core.ownershipLock_->tryLock())return 11;
+ }
+ bool early=false, closed=false, held=false;
+ int callbacks=0;
+ core.onStopped=[&]{++callbacks;};
+ auto closeOwned=[&]{
+  QCloseEvent event;
+  QCoreApplication::sendEvent(&window,&event);
+  if(event.isAccepted()){closed=true;early|=core.live;}
+ };
+ //@guard
+ closeOwned();
+ if(!closed)closeOwned();  // A repeated close must not issue another stop.
+ QCoreApplication::processEvents();
+ if(core.launching){
+  held=!closed&&core.stopCalls==0&&view.closing;
+  core.launching=false;
+  core.connected_=true;
+ }
+ QElapsedTimer deadline; deadline.start();
+ while(!closed&&!core.stopCalls&&deadline.elapsed()<3000)
+   QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents,20);
+ QCoreApplication::processEvents();
+ if(core.stopCalls){
+  early|=closed||next.tryLock();
+  core.observeExit();
+ }
+ while(!closed&&deadline.elapsed()<3000)
+   QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents,20);
+ const bool reopened=next.tryLock();
+ const bool untouched=external.isLocked()&&!secondOwner.tryLock();
+ QJsonObject result{{"closed",closed},{"early",early},{"stops",core.stopCalls},
+                    {"reopened",reopened},{"external_preserved",untouched},
+                    {"held_until_verified",held},{"callbacks",callbacks}};
+ puts(QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
+}
