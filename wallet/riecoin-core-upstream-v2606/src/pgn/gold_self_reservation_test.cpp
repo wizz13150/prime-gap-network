@@ -16,6 +16,8 @@
 #include <util/translation.h>
 #include <array>
 #include <cstring>
+#include <limits>
+#include <map>
 #include <iostream>
 #include <set>
 #include <vector>
@@ -679,6 +681,132 @@ static void ReportAudits()
     Need(!kzg_preview::EncodeCompactEarlyReceipt(receipt, limits), "A place past its path is refused");
 }
 
+// The facts of a branch, applied and undone as the chainstate does, without a chain.
+class FactView final : public CCoinsViewBacked {
+public:
+    std::map<uint256, FactClaim> facts;
+    explicit FactView(CCoinsView& base) : CCoinsViewBacked(&base) {}
+    std::optional<FactClaim> GetPgnFact(const uint256& key) const override
+    {
+        const auto found = facts.find(key);
+        return found == facts.end() ? std::nullopt : std::optional{found->second};
+    }
+    void Apply(const FactCommit& step)
+    {
+        for (const auto& change : step.changes) {
+            Need(GetPgnFact(change.fact) == change.before, "A step applies to the facts it was made from");
+            if (change.after) facts.insert_or_assign(change.fact, *change.after); else facts.erase(change.fact);
+        }
+    }
+    void Undo(const FactCommit& step)
+    {
+        for (const auto& change : step.changes) {
+            Need(GetPgnFact(change.fact) == change.after, "A step is undone from the facts it left");
+            if (change.before) facts.insert_or_assign(change.fact, *change.before); else facts.erase(change.fact);
+        }
+    }
+};
+
+// One settled report per ticket (GoldChainRules::ticket_unique_from): off on every chain, and what it does when on.
+static void UniqueTickets()
+{
+    for (const auto& entry : GoldChainRuleTable)
+        Need(!entry.rules.ticket_unique_from && !UniqueTicketsActive(entry.rules, std::numeric_limits<int32_t>::max()),
+             "No chain settles one report per ticket yet: nothing is activated");
+    Need(!UniqueTicketsActive(GoldChainRulesFor(uint256::ONE), 1000000), "An unknown genesis does not either");
+    auto on = WeeklyAuditGoldRules;
+    on.ticket_unique_from = 700;
+    Need(!UniqueTicketsActive(on, 699) && UniqueTicketsActive(on, 700) && UniqueTicketsActive(on, 701),
+         "The rule holds from its carrier height on, never before");
+
+    const uint256 chain{uint256::ONE};
+    const auto ticket = [](uint64_t range, unsigned char owner, unsigned char report) {
+        EarlyGoldAuditFact fact{range, Work(40, range), Work(41, report), {}, {}, Author(owner), {Author(8), Author(9)}};
+        fact.batch_member = true;
+        fact.leaf = TicketAuditSubject(fact.request, fact.owner);
+        return fact;
+    };
+    const auto gold = [&](uint64_t range, unsigned char owner, unsigned char report) {
+        auto fact = ticket(range, owner, report);
+        fact.batch_member = false;
+        fact.leaf = {};
+        return fact;
+    };
+    const auto step = [&](unsigned char from, unsigned char to) {
+        FactHistoryStep result;
+        result.direction = FactDirection::Forward;
+        result.forward.before = FactHead{chain, Work(42, from)};
+        result.forward.after = FactHead{chain, Work(42, to)};
+        return result;
+    };
+    using Receipts = std::vector<EarlyGoldAuditFact>;
+    auto& empty = CoinsViewEmpty::Get();
+    const auto first = ticket(70, 1, 1), rival = ticket(70, 2, 2), other = ticket(71, 2, 3);
+    Need(first.request == rival.request && first.leaf != rival.leaf, "Two miners reported on the same ticket");
+
+    // Off: today's chain, fact for fact. The rival's report is settled too.
+    {
+        FactView view{empty};
+        auto one = step(1, 2), two = step(2, 3);
+        Need(AppendEarlyGoldAuditFacts(one, view, Receipts{first}, false) && one.forward.changes.size() == 1 &&
+             one.forward.changes[0].fact == EarlyReportAuditKey(chain, first.leaf), "Off: a ticket leaves its one fact");
+        view.Apply(one.forward);
+        Need(AppendEarlyGoldAuditFacts(two, view, Receipts{rival}, false), "Off: the rival's report is settled as before");
+    }
+    // On: the first settled report closes the ticket, for the rival as for its owner.
+    FactView view{empty};
+    auto settled = step(1, 2);
+    Need(AppendEarlyGoldAuditFacts(settled, view, Receipts{first}, true) && settled.forward.changes.size() == 2,
+         "On: a ticket leaves its report and its range");
+    view.Apply(settled.forward);
+    Need(TicketRangeTaken(view, chain, 70) && !TicketRangeTaken(view, chain, 71), "Only its own range is taken");
+    Need(!TicketRangeTaken(view, uint256{2}, 70), "Another chain keeps its own ranges");
+    Need(!CheckEarlyGoldAuditFacts(view, chain, Receipts{rival}, true), "On: a second report on the ticket is refused");
+    Need(!CheckEarlyGoldAuditFacts(view, chain, Receipts{first}, true), "On: the same report is refused twice, as before");
+    Need(CheckEarlyGoldAuditFacts(view, chain, Receipts{other}, true), "On: every other ticket is settled as before");
+    auto refused = step(2, 3);
+    Need(!AppendEarlyGoldAuditFacts(refused, view, Receipts{other, rival}, true) && refused.forward.changes.empty(),
+         "A refused block writes nothing");
+    // Two reports on one ticket in one block.
+    FactView fresh{empty};
+    Need(!CheckEarlyGoldAuditFacts(fresh, chain, Receipts{first, rival}, true) &&
+         CheckEarlyGoldAuditFacts(fresh, chain, Receipts{first, rival}, false), "On: one block settles a ticket once");
+    // A reorganisation gives the ticket back, then the rival may win it.
+    view.Undo(settled.forward);
+    Need(view.facts.empty() && CheckEarlyGoldAuditFacts(view, chain, Receipts{rival}, true),
+         "A block taken back frees its tickets");
+
+    // One Gold, one block: a Gold is never refused because of a ticket, whatever came first.
+    view.Apply(settled.forward);
+    auto later = step(2, 3);
+    Need(AppendEarlyGoldAuditFacts(later, view, Receipts{gold(70, 2, 4)}, true) && later.forward.changes.size() == 2,
+         "A Gold on a ticket already settled is audited exactly as before");
+    FactView claimed{empty};
+    claimed.facts.emplace(GoldPhysicalClaimKey(chain, 70), FactClaim{Work(41, 4), Work(42, 2)});
+    Need(!CheckEarlyGoldAuditFacts(claimed, chain, Receipts{first}, true) &&
+         CheckEarlyGoldAuditFacts(claimed, chain, Receipts{first}, false) &&
+         CheckEarlyGoldAuditFacts(claimed, chain, Receipts{gold(70, 2, 4)}, true),
+         "On: a range with a Gold keeps its Gold, not a ticket beside it");
+    FactView audited{empty};
+    auto won = step(1, 2);
+    Need(AppendEarlyGoldAuditFacts(won, audited, Receipts{gold(70, 2, 4)}, true) && won.forward.changes.size() == 2 &&
+         !won.forward.changes.empty(), "A Gold writes its two facts, never a ticket's");
+    audited.Apply(won.forward);
+    Need(!CheckEarlyGoldAuditFacts(audited, chain, Receipts{first}, true), "On: no ticket is settled after its Gold");
+    Need(!CheckEarlyGoldAuditFacts(fresh, chain, Receipts{first, gold(70, 2, 4)}, true) &&
+         !CheckEarlyGoldAuditFacts(fresh, chain, Receipts{gold(70, 2, 4), first}, true),
+         "On: one block never settles a ticket and its Gold, in either order");
+
+    // Settled before the height: no range was recorded, so that ticket may be settled once more, then never again.
+    FactView crossing{empty};
+    auto before = step(1, 2), after = step(2, 3);
+    Need(AppendEarlyGoldAuditFacts(before, crossing, Receipts{first}, false), "Before the height");
+    crossing.Apply(before.forward);
+    Need(AppendEarlyGoldAuditFacts(after, crossing, Receipts{rival}, true), "Once after the height");
+    crossing.Apply(after.forward);
+    Need(!CheckEarlyGoldAuditFacts(crossing, chain, Receipts{ticket(70, 3, 5)}, true), "Never twice after the height");
+}
+
 int main()
 {
     ECC_Context ecc;
@@ -693,6 +821,7 @@ int main()
         LeaseWire();
         OwnerCache();
         ReportAudits();
+        UniqueTickets();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return 1;

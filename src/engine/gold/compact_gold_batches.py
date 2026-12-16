@@ -12,6 +12,7 @@ from genesis_audit_queue import exact_audit_states, settled_audit_requests
 from gold_audit_proof import GoldReport, MAX_GOLD_CLAIM_HEX, MAX_REPORT_BATCH, ReportBatch
 from gold_chain_rules import rules_for
 from horizon_gold_proof import canonical_hex
+from lease_epoch import TICKET_HOUR_SECONDS
 from light_gateway import CoreObservationError, InvalidScope, _hash, _uint, _wire
 
 
@@ -364,6 +365,8 @@ class CompactGoldBatches:
                         ON r.genesis=m.genesis AND r.request_id=m.request_id
                     WHERE m.genesis=? AND m.parent=? AND m.winner=? AND m.position>=? AND m.position<?
                     ORDER BY m.position""", (self.gateway.genesis, parent, winner, first, end)).fetchall()
+                if rules_for(self.gateway.genesis).ticket_unique_from:
+                    rows = self._original_rows(db, parent, winner, first, end, root, rows)
         except sqlite3.Error as error:
             raise CoreObservationError("Gold report batch unavailable") from error
         if len(rows) == end - first and all(row[0] == i for i, row in enumerate(rows, first)):
@@ -379,6 +382,25 @@ class CompactGoldBatches:
                         return []
             return [row[:6] for row in rows]
         return []
+
+    def _original_rows(self, db, parent, winner, first, end, root, rows):
+        """A ticket of an included report can be reported again after its hour (ticket_unique_from): read the
+        original leaf in the archive, checked against the batch root, never the later report."""
+        genesis = self.gateway.genesis
+        kept = {row[0]: row for row in rows}
+        archived = db.execute("""SELECT m.position,m.request_id,m.path,e.evidence
+            FROM compact_gold_batch_members m JOIN expired_self_reports e USING(genesis,request_id)
+            WHERE m.genesis=? AND m.parent=? AND m.winner=? AND m.position>=? AND m.position<?""",
+                              (genesis, parent, winner, first, end)).fetchall() if root is not None else ()
+        for position, request, path, evidence in archived:
+            try:
+                _, _, _, _, _, owner, count, science, *_ = json.loads(evidence)["compact_gold_reports"][0]
+                if GoldReport(genesis, request, 0, 0, owner, count, science).batch_root(
+                        position, json.loads(path), owned=True) == root:
+                    kept[position] = (position, request, owner, count, science, path, parent)
+            except (IndexError, KeyError, TypeError, ValueError):
+                continue
+        return [kept[position] for position in sorted(kept)]
 
     MAX_PLACED_CHUNKS = 8192
 
@@ -550,7 +572,7 @@ class CompactGoldBatches:
                                     self._index_piece(db,g.genesis,block,offset,members,piece)
             self._cover_ready = True
 
-    def _covered_for_draw(self, references, excluded, head):
+    def _covered_for_draw(self, references, excluded, head, *, over=(), unique=False):
         """A reference is never proof. Check the retained piece and this exact active child."""
         if not references:
             return
@@ -582,6 +604,8 @@ class CompactGoldBatches:
                         or not 0 < height <= head["head_height"] or not rules.reports_audited(height)):
                     continue
                 members = requests.intersection(item["batch"].positions)
+                if over:
+                    members -= {row[0] for row in item["rows"] if (row[0], row[1]) in over}
                 if not members:
                     continue
             except (KeyError, TypeError, IndexError, AttributeError, ValueError):
@@ -610,12 +634,34 @@ class CompactGoldBatches:
                 except (CoreObservationError, KeyError, TypeError, IndexError, AttributeError, ValueError):
                     checked[block] = None  # Only defer this draw, never persist a temporary Core error.
             if checked[block] is None or checked[block] == (height, item["parent"], item["root"]):
+                try:
+                    if unique and checked[block] is not None and self._hour_over(block):
+                        continue
+                except CoreObservationError:
+                    pass  # only defers this draw
                 excluded.update(members)
+
+    def _hour_over(self, block):
+        """Only under the one-report rule. A place known without its signed hour keeps its ticket one hour
+        after its block at most: the ticket was issued before that block."""
+        header = self.gateway._call("getblockheader", [block])
+        if type(header) is not dict or header.get("hash", block) != block or type(header.get("time")) is not int:
+            raise CoreObservationError("Incomplete report placement time")
+        return header["time"] + TICKET_HOUR_SECONDS <= int(getattr(self.gateway.ticket_assignments, "clock", time)())
+
+    def _expired_owners(self, requests):
+        """(request, owner) of the archived reports: their signed hour is known and over."""
+        with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+            return set(db.execute("""SELECT request_id,json_extract(evidence,'$.compact_gold_reports[0][5]')
+                FROM expired_self_reports WHERE genesis=? AND json_valid(evidence)
+                AND request_id IN (SELECT value FROM json_each(?))""",
+                (self.gateway.genesis, json.dumps(list(requests)))))
 
     def placed_for_draw(self, requests, head, *, observed_places=None):
         """Resolve indexed batch members against this branch, once per parent and per draw."""
         from light_gateway import BlockUnknown
         g = self.gateway
+        unique = rules_for(g.genesis).unique_tickets_active(head["head_height"] + 1)
         try:
             self._recover_cover()
             with closing(sqlite3.connect(self.database, timeout=.2)) as db:
@@ -625,9 +671,10 @@ class CompactGoldBatches:
                     FROM compact_gold_cover_members m CROSS JOIN compact_gold_cover c ON c.id=m.cover
                     WHERE m.request_id IN (SELECT value FROM json_each(?)) AND c.genesis=?""",
                     (json.dumps(list(requests)), g.genesis)).fetchall()
-                rows = db.execute("""SELECT parent,root,request_id FROM compact_gold_report_places
+                rows = db.execute("""SELECT parent,root,request_id,owner FROM compact_gold_report_places
                     WHERE genesis=? AND request_id IN (SELECT value FROM json_each(?))""",
                     (g.genesis, json.dumps(list(requests)))).fetchall()
+            over = self._expired_owners(requests) if unique else ()
         except sqlite3.Error as error:
             raise CoreObservationError("Gold report places unavailable") from error
         # Both candidates and verified relay placements use this table. Never treat a row alone
@@ -640,10 +687,10 @@ class CompactGoldBatches:
             references.setdefault((block, first), set()).add(request)
             if observed_places is not None:
                 observed_places[request].add((block, first))
-        for parent, root, request in rows:
+        for parent, root, request, owner in rows:
             if observed_places is not None:
                 observed_places[request].add((parent, root))
-            if parent == head["head_hash"]:
+            if parent == head["head_hash"] or (request, owner) in over:
                 continue
             indexed.setdefault(parent, {}).setdefault(root, set()).add(request)
         excluded = set()
@@ -666,11 +713,12 @@ class CompactGoldBatches:
                 if not _hash(block):
                     raise CoreObservationError("Invalid report placement block")
                 root = self.block_report_root(block)
-                excluded.update(roots.get(root, ()))
+                if not unique or (root in roots and not self._hour_over(block)):
+                    excluded.update(roots.get(root, ()))
             except (CoreObservationError, KeyError, TypeError, IndexError, AttributeError, ValueError):
                 # Defer only uncertain candidates for this one draw. Never persist an exclusion.
                 excluded.update(*roots.values())
-        self._covered_for_draw(references, excluded, head)
+        self._covered_for_draw(references, excluded, head, over=over, unique=unique)
         return excluded
 
     def placed_reservations(self, pieces, height):
@@ -1006,6 +1054,14 @@ class CompactGoldBatches:
         if result.rowcount != 1:
             raise CoreObservationError("Accepted Gold is missing its active report batch")
 
+    def _own_leaf(self, request, owner, count, science, position, path, root):
+        """This exact report is the batch member, not a later report on the same range."""
+        try:
+            return GoldReport(self.gateway.genesis, request, 0, 0, owner, count, science).batch_root(
+                position, json.loads(path), owned=True) == root
+        except (IndexError, KeyError, TypeError, ValueError):
+            return False
+
     def has_canonical(self, request, head):
         g = self.gateway
         try:
@@ -1146,7 +1202,7 @@ class CompactGoldBatches:
                             incremental = old_projection
                 if projection is None:
                     sql = """SELECT b.block,b.height,m.request_id,r.range_hex,r.round,
-                        r.actor_script,r.count_root,r.scientific_root FROM compact_gold_batches b
+                        r.actor_script,r.count_root,r.scientific_root,m.position,m.path,b.root FROM compact_gold_batches b
                         JOIN compact_gold_batch_members m USING(genesis,parent,winner)
                         JOIN compact_gold_reports r ON r.genesis=m.genesis AND r.request_id=m.request_id
                         WHERE b.genesis=? AND b.height<?"""
@@ -1158,6 +1214,9 @@ class CompactGoldBatches:
                         sql += " AND b.height>=?"
                         params += (old_height,)
                     entries = db.execute(sql+" ORDER BY b.height DESC,r.range_hex",params).fetchall()
+                    if rules_for(g.genesis).ticket_unique_from:
+                        entries = [e for e in entries if self._own_leaf(e[2], e[5], e[6], e[7], *e[8:])]
+                    entries = [e[:8] for e in entries]
                 ready = {request for request, in db.execute("""SELECT request_id FROM compact_gold_receipts
                     WHERE genesis=? AND checked_head=?""",(g.genesis,head["head_hash"]))}
         except sqlite3.Error as error:
@@ -1332,6 +1391,8 @@ class CompactGoldBatches:
                                      ORDER BY height DESC""", (g.genesis,request,head["head_height"])*2).fetchall()
         except sqlite3.Error as error:
             raise CoreObservationError("Gold report inclusion unavailable") from error
+        if rules_for(g.genesis).ticket_unique_from:
+            rows = [row for row in rows if self._own_leaf(request, row[9], row[7], row[8], row[4], row[5], row[0])]
         inclusion = None
         for root,block,height,parent,position,path,signature,count,science,actor,number,round_index,anchor in rows:
             if g._call("getblockhash",[height]) != block:

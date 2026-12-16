@@ -64,6 +64,16 @@ class GoldChainRules:
     # Permission is judged at the height carrying the receipt, never by counting live peers.
     universal_auditors_from: int = 0
 
+    # Core ticket_unique_from. 0: never. > 0: from this carrier height a block settles one ticket report per range
+    # at most. Only then may a report a block carries, but nobody settled, go back to the draw at its signed hour:
+    # without the chain rule both reports would be audited and paid.
+    ticket_unique_from: int = 0
+
+    def unique_tickets_active(self, carrier_height):
+        """Core UniqueTicketsActive."""
+        return (self.report_audits_from > 0 and type(carrier_height) is int
+                and 0 < self.ticket_unique_from <= carrier_height)
+
     def universal_auditors_active(self, receipt_height):
         return (self.open_audits and type(receipt_height) is int and
                 0 < self.universal_auditors_from <= receipt_height)

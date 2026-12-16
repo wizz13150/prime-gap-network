@@ -476,6 +476,8 @@ class PlannedGoldSettlement:
         """A child or a neighbour's place can arrive after E. Recover only the proven place,
         never a lease. A new tip can also orphan that place again."""
         genesis, tip = self.gateway.genesis, head["head_hash"]
+        # Under the one-report rule a place never pins an archived ticket: its hour is over.
+        unique = rules_for(genesis).unique_tickets_active(head["head_height"] + 1)
         rows = db.execute("""SELECT request_id,proof,included_in,
                               json_extract(evidence,'$.compact_gold_reports[0]'),json_extract(evidence,'$.places')
             FROM expired_self_reports e WHERE genesis=? AND range_hex IN (SELECT value FROM json_each(?))
@@ -504,8 +506,8 @@ class PlannedGoldSettlement:
             except (CoreObservationError, KeyError, TypeError, ValueError, IndexError):
                 deferred.add(request)
                 continue  # never clear a known inclusion on an unavailable observation
-            if (found is None and pinned is None) or (found and pinned == tip and not evicted
-                                                       and (parent, root, owner, pos, path) in known):
+            pin = tip if found and not unique else None
+            if pinned == pin and (found is None or (not evicted and (parent, root, owner, pos, path) in known)):
                 continue
             with db:
                 db.execute("BEGIN IMMEDIATE")
@@ -523,32 +525,37 @@ class PlannedGoldSettlement:
                                    (json.dumps(place), *key, proof))
                 db.execute("""UPDATE expired_self_reports SET included_in=?
                               WHERE genesis=? AND request_id=? AND proof=?""",
-                           (tip if found else None, *key, proof))
+                           (pin, *key, proof))
 
     @staticmethod
-    def _retire_self_report(db, key, proof, deadline, now, tip, links):
+    def _retire_self_report(db, key, proof, deadline, now, tip, links, *, included=False):
         # A batch cannot be edited in place: its paths commit the entire member list.
         # Save its membership, not just this report's path. Other reports stay active.
+        # included: a block carries the report. Its batch and its place stay for the neighbours and for a late
+        # audit of this very report; only the ticket is free again.
         evidence = dict(links, members=[], places=links["places"] + links["evicted"])
-        for parent, winner, *_ in links["batches"]:
+        for parent, winner, *_ in () if included else links["batches"]:
             batch = key[0], parent, winner
             evidence["members"].extend(db.execute("""DELETE FROM compact_gold_batch_members
                 WHERE genesis=? AND parent=? AND winner=? RETURNING *""", batch))
             db.execute("DELETE FROM compact_gold_batches WHERE genesis=? AND parent=? AND winner=?", batch)
-        if any(block for _, _, _, block, _ in links["batches"]):
+        if included or any(block for _, _, _, block, _ in links["batches"]):
             # Invalidate the pending-work projection, including in another gateway on this DB.
             db.execute("""INSERT INTO compact_gold_batch_revision VALUES (?,1)
                 ON CONFLICT(genesis) DO UPDATE SET revision=revision+1""", (key[0],))
-        for parent, root, *_ in links["relayed"]:
+        for parent, root, *_ in () if included else links["relayed"]:
             db.execute("DELETE FROM compact_gold_relayed_batches WHERE genesis=? AND parent=? AND root=?",
                        (key[0], parent, root))
         # Capture the acknowledgement before the report deletion trigger runs.
         for table in ("compact_gold_report_acks", "compact_gold_report_places", "compact_gold_recent_reports",
                       "compact_gold_report_display_times", "genesis_gold_batch_reports", "genesis_gold_publications",
                       "compact_gold_assignments", "compact_gold_reports"):
+            if included and table == "compact_gold_report_places":
+                continue
             evidence[table] = db.execute(f"DELETE FROM {table} WHERE genesis=? AND request_id=? RETURNING *",
                                          key).fetchall()
-        db.execute("DELETE FROM evicted_self_places WHERE genesis=? AND request_id=?", key)
+        if not included:
+            db.execute("DELETE FROM evicted_self_places WHERE genesis=? AND request_id=?", key)
         for table in ("self_reservations", "own_reservation_hours", "retired_reservation_hours"):
             evidence[table] = db.execute(f"""DELETE FROM {table}
                 WHERE genesis=? AND request=? AND deadline<=? RETURNING *""", (*key, now)).fetchall()
@@ -561,6 +568,8 @@ class PlannedGoldSettlement:
         """Only for ranges with neither Gold nor qualified report at this exact Core head.
         Resolve the branch evidence before locking, then recheck tip and local evidence under lock."""
         g, tip, now = self.gateway, head["head_hash"], int(store.clock())
+        # One hour, also for a report a block carries, once the chain settles one report per range.
+        unique = rules_for(g.genesis).unique_tickets_active(head["head_height"] + 1)
         with closing(sqlite3.connect(self.database)) as db:
             window = json.dumps([f"{n:016x}" for n in ranges])
             rows = db.execute("""SELECT r.request_id,r.range_hex,r.actor_script,a.proof
@@ -588,7 +597,8 @@ class PlannedGoldSettlement:
                     owners[_tagged_hash("PGN/GOLD/CERTIFIED-BATCH-REPORT/1", _id(g.genesis) + _id(subject))] = request
                 try:
                     # Even a pending opening on the accepted branch proves inclusion.
-                    known = {owners[row["request_id"]] for row in exact_audit_states(g._call, list(owners), tip)}
+                    known = {owners[row["request_id"]] for row in exact_audit_states(g._call, list(owners), tip)
+                             if row["audited"] or not unique}
                 except HeadChanged:
                     raise
                 except CoreObservationError:
@@ -599,8 +609,11 @@ class PlannedGoldSettlement:
                     piece, key = due[request], (g.genesis, request)
                     links = self._self_links(db, key)
                     try:
-                        if self._self_included(db, key, links, head):
+                        included = self._self_included(db, key, links, head)
+                        if included and not unique:
                             continue
+                        if included:
+                            links = self._self_links(db, key)  # the check itself may have restored an evicted place
                         if not store.verify(piece.owner, piece.signature, piece.challenge()):
                             continue
                     except HeadChanged:
@@ -617,7 +630,8 @@ class PlannedGoldSettlement:
                             current_head = g._head()
                             if not current_head["ready"] or current_head["head_hash"] != tip:
                                 raise HeadChanged("The self-reservation window moved during expiry")
-                            self._retire_self_report(db, key, current[0], piece.deadline, now, tip, links)
+                            self._retire_self_report(db, key, current[0], piece.deadline, now, tip, links,
+                                                     included=included)
             return deferred
 
     def _deposit_admission(self, parent, height):
@@ -720,7 +734,10 @@ class PlannedGoldSettlement:
                 if (claim.range_number not in window[2] and
                         claim.range_number not in service.admission_ranges(window, claim.range_number)):
                     raise InvalidScope("This reservation expired or its range was included")
-        confirmed = self.batches.has_canonical(claim.request, observation)
+        # A request names the range, whoever reports on it. Once an included report can be reissued, only the
+        # exact report's own place (below) confirms it, never the place of an earlier one.
+        confirmed = (not rules_for(g.genesis).unique_tickets_active(height)
+                     and self.batches.has_canonical(claim.request, observation))
         reservation = retry = None
         if self_report and not autonomous:
             # A peer's placement proves this exact report, not a Gold for its
