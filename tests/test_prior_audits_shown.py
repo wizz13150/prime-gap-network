@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import autonomous_rounds
 import test_m20_autonomous as m20
 from autonomous_audits import AuditJob, Placed
 from autonomous_rounds import PRIOR_ANSWER, TAKEN, PriorAnswerKind, TakenKind
@@ -187,6 +188,7 @@ class Bench(unittest.TestCase):
 
     def setUp(self):
         self.enterContext(patch("gold_chain_rules.RULE_TABLE", ((m.CHAIN, RULES),)))
+        self.enterContext(patch.object(autonomous_rounds, "LISTEN_SECONDS", 0))  # test_audit_jamais_double has it
         self.folder = self.enterContext(TemporaryDirectory(ignore_cleanup_errors=True))
         self.calls, self.events, self.refused = [], [], set()
         self.blocks = {FIRST - 1: OLDER, FIRST: m.PARENT}

@@ -20,6 +20,8 @@ class Node:
         self.refusals, self.sent = refusals, 0
 
     def __call__(self, head, action, body):
+        if "taken" in body["answers"]:
+            return dict(request=body["request"], accepted=True)
         self.sent += 1
         if self.sent <= self.refusals:
             raise ValueError("Unknown autonomous report at this head")
@@ -27,7 +29,9 @@ class Node:
 
 
 def answer_once(node):
-    job = SimpleNamespace(placed=SimpleNamespace(subject="aa" * 32, block="bb" * 32), draw=SimpleNamespace(beacon="cc" * 32),
+    report = SimpleNamespace(request="aa" * 32, identity=bytes(32))
+    job = SimpleNamespace(placed=SimpleNamespace(subject="aa" * 32, block="bb" * 32),
+                          draw=SimpleNamespace(beacon="cc" * 32, report=report),
                           answer=lambda *a, **k: SimpleNamespace(slot=1, proofs=b"\1", signature=b"\2"),
                           committed=lambda slot: b"")
     statuses = []
