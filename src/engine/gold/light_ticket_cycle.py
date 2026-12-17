@@ -360,11 +360,13 @@ class LightTicketCycle:
                     self.on_publication_wait("Gold audit answer retained. Waiting to retry delivery.")
 
         pending = deque()
-        with ThreadPoolExecutor(max_workers=2) as sender:
+        # A refused answer is sent again for a minute. It waits on its own: it never holds the ticket loop
+        # (17 Dec 2026: the GPU stopped up to two minutes between two tickets) nor the answers after it.
+        with ThreadPoolExecutor(max_workers=1 + 2 * AUDIT_SLOTS_PER_TICKET) as sender:
             recovery = sender.submit(replay)
 
             def submit(send):
-                while pending and (pending[0].done() or len(pending) >= 2 * AUDIT_SLOTS_PER_TICKET):
+                while pending and pending[0].done():
                     pending.popleft().result()
                 pending.append(sender.submit(deliver, send))
 
