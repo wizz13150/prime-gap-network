@@ -570,3 +570,24 @@ class RestartKeepsTheAudits(Bench):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AnswerSentAfterTheBlock(Bench):
+    def test_an_answer_held_through_a_block_is_kept(self):
+        """Alex, 17 Dec: violet for the whole ticket. The answer leaves when the miner's ticket ends, often
+        after the block that placed the report: the node keeps it under the report's place (Fable's reserve)."""
+        node = self.node(1)
+        worker = node.miner(m.OWNER)
+        node.service.step()
+        tasks = worker.open_audit_round(node.head()["head_hash"])
+        self.assertEqual(len(tasks), 3)
+        held = []
+        for task in tasks:
+            self.assertTrue(worker.compute(task, submit=held.append), self.events)
+        self.blocks[m.HEIGHT] = m.BLOCK
+        node.height = m.HEIGHT
+        node.service.step()
+        with patch("autonomous_rounds.ANSWER_ATTEMPTS", 1):
+            self.assertEqual([send() for send in held], [True] * 3, self.events)
+        answered = sum(row.count((slot, m.OWNER, "committed")) for row in node.placed_rows() for slot in (0, 1))
+        self.assertEqual(answered, 3)

@@ -662,6 +662,7 @@ class AutonomousRounds:
                 if self.head == tip:
                     break
             time.sleep(HEAD_WAIT_SECONDS)
+        asked = subject
         with self.lock:
             if type(subject) is not str or self.head != tip:
                 raise InvalidScope("Unknown autonomous report at this head")
@@ -670,9 +671,15 @@ class AutonomousRounds:
             elif subject in self.jobs:
                 job = self.jobs[subject][0]
             else:
-                raise InvalidScope("Unknown autonomous report at this head")
+                # Computed before the report's block and sent when the miner's ticket ended (Alex, 17 Dec 2026):
+                # the report was placed meanwhile. Same draw, kept under its place, as the relay does.
+                subject, job = next(((s, j) for s, (j, _) in self.jobs.items()
+                                     if j.prior and j.draw.report.request == subject), (None, None))
+                if job is None:
+                    raise InvalidScope("Unknown autonomous report at this head")
+        unplaced = job.prior and type(item) is dict and item.get("block") is None
         try:
-            answer, points = self._judge(job, actor, item)
+            answer, points = self._judge(_unplaced(job) if unplaced else job, actor, item)
         except (KeyError, ValueError, TypeError) as error:
             raise InvalidScope("Invalid autonomous answer") from error
         if self.service._head() != tip:
@@ -689,9 +696,9 @@ class AutonomousRounds:
         if self.announce is not None:
             self.announce()
         if subject.startswith(PRIOR):
-            return dict(request=subject[len(PRIOR):], slot=answer.slot, accepted=True)
+            return dict(request=asked, slot=answer.slot, accepted=True)
         self._qualify(subject)
-        return dict(request=subject, slot=answer.slot, accepted=True)
+        return dict(request=asked, slot=answer.slot, accepted=True)
 
     def _judge(self, job, actor, item):
         answer, points = _answer(job, actor, item)
