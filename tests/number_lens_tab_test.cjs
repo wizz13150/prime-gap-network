@@ -1,23 +1,27 @@
 // Opens every view of the Number Lens (tab 03) in a real WebView2, on a recorded read of the real testnet, and judges what
 // the page shows: figures of that chain and nothing else, no view empty, no script error, one layout for every view.
+// No view may read another chain than the running one: neither its reports on disk, nor what was kept from it.
 // node number_lens_tab_test.cjs <pgn-number-lens-tab-test.exe> [chain.qz] [folder for captures] [miner folder]
 const assert = require("node:assert/strict"), {spawn} = require("node:child_process");
-const fs = require("node:fs"), os = require("node:os"), path = require("node:path"), zlib = require("node:zlib");
+const crypto = require("node:crypto"), fs = require("node:fs"), os = require("node:os"), path = require("node:path"), zlib = require("node:zlib");
 const exe = process.argv[2], chain = process.argv[3] || path.join(__dirname, "data", "number-lens-chain.qz"), shots = process.argv[4], miner = process.argv[5];
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const listed = fs.readFileSync(path.join(__dirname, "data", "number-lens-views.txt"), "utf8").split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith("#"));
 // Earlier chains, made-up examples, and words that mean nothing has been connected.
-const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|teaching|lesson · synthetic|lorem|placeholder|coming soon|not measurable|\bundefined\b|\bNaN\b|\[object/i;
+const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|teaching|lesson · synthetic|lorem|placeholder|coming soon|not measurable|\bworlds?\b|\bundefined\b|\bNaN\b|\[object/i;
 
 (async () => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "pgn-lens-tab-")), port = 9300 + Math.floor(Math.random() * 600);
-  // This computer has no report on the recorded chain; it keeps one of an earlier chain (the sealed test report).
+  // This computer has no report on the recorded chain; it keeps one of another chain (the sealed test report).
   const fixture = path.join(__dirname, "data", "own-reports"), about = fs.readFileSync(path.join(fixture, "README.txt"), "utf8");
   const field = name => new RegExp("^" + name + " (\\S+)", "m").exec(about)[1], data = path.join(profile, "data");
   // qCompress: four bytes of length, then a zlib stream.
   const genesis = JSON.parse(zlib.inflateSync(fs.readFileSync(chain).subarray(4))).genesis;
   fs.cpSync(path.join(fixture, field("ticket")), path.join(data, field("genesis"), "light-worker", "tickets", field("ticket")), {recursive: true});
   fs.mkdirSync(path.join(data, genesis), {recursive: true});
+  // What only that other chain holds: its genesis, its declared total and its primes.
+  const other = JSON.parse(fs.readFileSync(path.join(fixture, field("ticket"), "network-report.json"), "utf8"));
+  const foreign = [field("genesis"), field("genesis").slice(0, 8), Number(field("count_total")).toLocaleString("en-US") + " declared", ...other.body.computed.best.map(pair => pair.lower_prime)];
   const child = spawn(exe, [chain, profile, miner || path.join(data, genesis, "light-worker")], {stdio: "inherit",
     env: {...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-allow-origins=*`}});
   let code = null; child.on("exit", c => code = c ?? 1);
@@ -63,21 +67,28 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
       // While Horizon computes, the view says so: never an empty panel under the controls.
       check(await until(`[...document.querySelectorAll("#native-${key} :is(svg,table,.tokens,.truth,.live,.plate,h3,p:not(.lead))")].some(e => e.offsetParent !== null || e.getClientRects().length)`, 1500), `${key}: nothing is said while the view is computed`);
       // A null model of a thousand worlds takes a few seconds; a view still reading after that is a failure.
-      const reading = `/^(Reading|Loading|Computing|Waiting|Sieving)\\b[^\\n]*(…|\\.\\.\\.)|^Comparing with chance: Horizon is.*/m.exec(document.getElementById("native-${key}")?.innerText || "")?.[0] || ""`;
+      const reading = `/^(Reading|Loading|Computing|Waiting|Sieving)\\b[^\\n]*(…|\\.\\.\\.)|^(Comparing with chance: )?Horizon is (sieving|measuring|computing|comparing).*/im.exec(document.getElementById("native-${key}")?.innerText || "")?.[0] || ""`;
       await until(`!(${reading})`, 45000);
       const still = await run(reading); check(!still, `${key}: still "${still}"`);
       const seen = await run(`(() => {
         const pane = document.getElementById("native-${key}"); if (!pane) return null;
         const h = pane.querySelector("h2"), lead = pane.querySelector(".lead"), box = e => { const r = e?.getBoundingClientRect(); return r ? Math.round(r.left * 10) / 10 : null; }, s = h && getComputedStyle(h);
         const inside = document.documentElement.scrollWidth <= innerWidth + 1;
-        return {frames: pane.querySelectorAll("iframe").length, images: pane.querySelectorAll("img").length, text: pane.innerText, title: h?.innerText, left: [box(h), box(lead)], font: s && s.fontSize + " " + s.fontWeight, first: h?.nextElementSibling === lead,
+        // One order everywhere: the verdict before its tiles, the tiles of a single figure above it, no block twice.
+        const tiles = [...pane.querySelectorAll(".tokens")], plates = [...pane.querySelectorAll(".plate")];
+        const disorder = tiles.some(t => t.nextElementSibling?.matches("p.live, p.truth")) ? "tiles before the verdict" :
+          !tiles.some(t => !t.closest(".plate")) && plates[0]?.querySelector(".viz-scroll") && plates[0].querySelector(":scope > h3 + .tokens") && !plates.some((b, i) => i && b.querySelector(".tokens")) ? "tiles inside the figure" :
+          new Set(tiles.map(t => t.closest(".plate")?.querySelector("h3")?.innerText + "|" + t.innerText)).size < tiles.length ? "a block of tiles twice" : "";
+        return {disorder, frames: pane.querySelectorAll("iframe").length, images: pane.querySelectorAll("img").length, text: pane.innerText, title: h?.innerText, left: [box(h), box(lead)], font: s && s.fontSize + " " + s.fontWeight, first: h?.nextElementSibling === lead,
           lead: lead?.innerText || "", inside, tools: [...pane.querySelectorAll(":scope > .tools button, :scope > .tools select")].filter(e => e.offsetParent).map(e => Math.round(e.getBoundingClientRect().height))};
       })()`);
       if (!seen) { check(false, `${key}: no view`); continue; }
       check(!errors.length, `${key}: script error ${errors[0]}`);
       check(!stale.test(seen.text), `${key}: "${seen.text.match(stale)?.[0]}" is on the page`);
+      if (!miner) check(!foreign.some(mark => seen.text.includes(mark)), `${key}: reads another chain (${foreign.find(mark => seen.text.includes(mark))})`);
       check(!seen.frames && !seen.images, `${key}: a frozen picture or document is shown`);
       check(seen.first && /\.$/.test(seen.lead) && seen.lead.length <= 130, `${key}: the sentence under the title is missing or too long: ${seen.lead}`);
+      check(!seen.disorder, `${key}: ${seen.disorder}`);
       check(seen.inside, `${key}: wider than the tab`);
       check(seen.tools.every(h => h === 30), `${key}: controls of ${[...new Set(seen.tools)]} px`);
       const layout = `${seen.left} · ${seen.font}`; layouts.set(layout, [...(layouts.get(layout) || []), key]);
@@ -98,8 +109,30 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     await shows("provenance", "488", "150027151465673676881");
     await shows("fixture-records", "31.90");
     await shows("merit-tail", "59 for", "Near misses average");
-    // Retained-list ceiling: what the report declares against what its list keeps, and whose chain it is.
-    if (!miner) await shows("cap", Number(field("count_total")).toLocaleString("en-US") + " declared gaps are kept", "earlier test chain", field("genesis").slice(0, 8));
+    if (!miner) {
+      // Retained-list ceiling: nothing from the other chain, then the report of the running chain once it is there.
+      await shows("cap", "No report of this computer on this chain.");
+      check(await run(`!document.querySelector("#native-cap :is(svg[role=img], table, .tokens)")`), "cap: data is shown with no report on this chain");
+      const sealed = structuredClone(other), canon = v => Array.isArray(v) ? "[" + v.map(canon) + "]" : v && typeof v === "object" ? "{" + Object.keys(v).sort().map(k => JSON.stringify(k) + ":" + canon(v[k])) + "}" : JSON.stringify(v);
+      sealed.body.genesis = genesis;
+      sealed.body.computed.counts[0] = String(Number(sealed.body.computed.counts[0]) + 5);
+      sealed.report_root = crypto.createHash("sha256").update(canon(sealed.body)).digest("hex");
+      const here = path.join(data, genesis, "light-worker", "tickets", field("ticket"));
+      fs.mkdirSync(here, {recursive: true});
+      fs.writeFileSync(path.join(here, "network-report.json"), JSON.stringify(sealed));
+      await open("cap"); await sleep(600);
+      await run(`document.querySelector('#native-cap [data-ask="refresh-declared"]')?.click()`);
+      check(await until(`/1,200 declared gaps are kept/.test(document.getElementById("native-cap").innerText)`, 15000), "cap: the report of the running chain is not shown");
+      // Findings notebook: what was pinned on another chain stays unread.
+      const pinned = title => JSON.stringify(JSON.stringify([{title, view: "two-orders", when: "2026-12-01 10:00:00", note: ""}]));
+      await run(`localStorage.setItem("pgn-lens-findings", ${pinned("Pinned before chains were told apart")});
+        localStorage.setItem("pgn-lens-findings:${field("genesis")}", ${pinned("Pinned on another chain")});
+        localStorage.setItem("pgn-lens-findings:${genesis}", ${pinned("Pinned on this chain")});
+        window.pgnLensChannel({channel: "host", role: "full_node", genesis: "${genesis}"})`);
+      await shows("findings-notebook", "Pinned on this chain");
+      const notes = await text("native-findings-notebook");
+      check(!/Pinned before chains|Pinned on another chain/.test(notes), "findings-notebook: reads the findings of another chain");
+    }
     // Views that compare whole tickets: 29 tickets published nothing more in the last 20 blocks, enough for each of them.
     for (const key of ["extremes-live", "gap-lengths", "residue-maps", "merit-series", "your-gaps", "gap-scale-live", "residue-ring-live", "gap-spacing", "ticket-map", "persistence-diagram"]) {
       await open(key);

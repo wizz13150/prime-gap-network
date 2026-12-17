@@ -62,7 +62,8 @@ protected:
 
     void pageReady() {
         ready_ = true;
-        present({{"channel", "host"}, {"role", sources_.fullNode ? "full_node" : "light_miner"}});
+        present({{"channel", "host"}, {"role", sources_.fullNode ? "full_node" : "light_miner"},
+                 {"genesis", sources_.genesis}});
         presentCorpus();
         if (isVisible()) {
             refresh();
@@ -113,24 +114,22 @@ protected:
         readChainExtremes();
     }
 
-    // Retained-list ceiling: the gaps each report of this computer declares and keeps. A computer that has no report on
-    // the current chain shows those of an earlier one, and says so; no other view reads them.
+    // Retained-list ceiling: what each report of this computer declares and keeps. Reports of the current chain only.
     void readDeclared() {
         if (declaredRead_ && declaredRead_->running()) return;
         if (sources_.minerState.isEmpty() || sources_.genesis.isEmpty()) {
-            present({{"channel", "declared"}, {"status", "unavailable"},
-                     {"error", "This computer has no miner folder for the current chain."}});
+            present(science::ownListPacket({}, sources_.genesis));
             return;
         }
-        const auto miner = science::minerFolderWithReports(sources_.minerState, sources_.genesis);
+        const auto genesis = sources_.genesis;
         const QPointer<LensHost> owner(this);
-        declaredRead_ = science::OwnReportRead::start(miner.state, miner.genesis, {}, {}, {},
-            [owner, miner](science::OwnReportScan scan, QString error) {
+        declaredRead_ = science::OwnReportRead::start(sources_.minerState, genesis, {}, {}, {},
+            [owner, genesis](science::OwnReportScan scan, QString error) {
                 if (!owner) return;
                 if (!error.isEmpty())
                     owner->present({{"channel", "declared"}, {"status", "unavailable"}, {"error", error.left(300)}});
                 else
-                    owner->present(science::ownListPacket(scan, miner));
+                    owner->present(science::ownListPacket(scan, genesis));
             });
     }
 

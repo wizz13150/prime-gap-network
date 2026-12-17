@@ -253,39 +253,6 @@ inline OwnReportScan readOwnReports(const QString& stateFolder, const QString& g
     return scan;
 }
 
-// The miner folder whose reports are read. A computer that has not mined the current chain yet may keep the sealed
-// reports of an earlier PGN chain beside it: <data>/<genesis>/<miner>. The primes are the same numbers on every
-// chain, so these reports stay valid data; earlier says that they are not those of the current chain.
-struct MinerFolder {
-    QString state, genesis;
-    bool earlier = false;
-};
-inline bool holdsOwnReport(const QString& stateFolder)
-{
-    const QFileInfo tickets(QDir(stateFolder).filePath(QStringLiteral("tickets")));
-    if (!tickets.isDir() || tickets.isSymLink() || tickets.isJunction()) return false;
-    QDirIterator entries(tickets.absoluteFilePath(), QDir::Dirs | QDir::NoDotAndDotDot);
-    for (std::size_t seen = 0; entries.hasNext() && seen < own_reports_detail::MaxPageFiles; ++seen)
-        if (QFileInfo::exists(QDir(entries.next()).filePath(QStringLiteral("network-report.json")))) return true;
-    return false;
-}
-inline MinerFolder minerFolderWithReports(const QString& stateFolder, const QString& genesis)
-{
-    const MinerFolder current{stateFolder, genesis, false};
-    if (holdsOwnReport(stateFolder)) return current;
-    const QString miner = QFileInfo(stateFolder).fileName();
-    QDir chain(QFileInfo(stateFolder).absolutePath());  // <data>/<genesis>
-    if (miner.isEmpty() || chain.dirName() != genesis || !chain.cdUp()) return current;
-    static const QRegularExpression name(QStringLiteral("\\A[0-9a-f]{64}\\z"));
-    // The most recent one first: QDir::Time sorts by last change of the chain folder.
-    for (const auto& other : chain.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time)) {
-        if (other.fileName() == genesis || !name.match(other.fileName()).hasMatch() || other.isSymLink() || other.isJunction()) continue;
-        const auto state = QDir(other.absoluteFilePath()).filePath(miner);
-        if (holdsOwnReport(state)) return {state, other.fileName(), true};
-    }
-    return current;
-}
-
 // The chain's report roots from one PGN_WORK_VIEW_V1 page (Core or gateway).
 struct ChainReportRoot {
     QString root;

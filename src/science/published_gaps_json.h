@@ -58,12 +58,12 @@ inline QList<QJsonObject> publishedGapPackets(const PublishedGapSnapshot& snapsh
 
 // What each report declares against what its list keeps: [request, start, positions, declared gaps, kept gaps]. The
 // declared total is the sum of the 100 counts of the report; only the miner's own copy holds it, the chain does not.
-inline QJsonObject ownListPacket(const OwnReportScan& scan, const MinerFolder& miner)
+inline QJsonObject ownListPacket(const OwnReportScan& scan, const QString& genesis)
 {
     QJsonArray rows;
     for (const auto& report : scan.reports)
         rows.append(QJsonArray{report.request, report.start, report.positions, report.countTotal, int(report.best.size())});
-    return {{"channel", "declared"}, {"status", "ready"}, {"genesis", miner.genesis}, {"earlier", miner.earlier},
+    return {{"channel", "declared"}, {"status", "ready"}, {"genesis", genesis},
             {"skipped", int(scan.skipped.size())}, {"more", bool(scan.next)}, {"rows", rows}};
 }
 
