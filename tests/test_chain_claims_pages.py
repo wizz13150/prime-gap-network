@@ -139,8 +139,8 @@ class Pages(unittest.TestCase):
         seen, total = self.read_all(gateway, 3)
         self.assertEqual((total, len(seen), len(set(seen))), (11, 11, 11))
 
-    def test_drawn_audits_turn_the_row_violet(self):
-        """Alex, 10 Dec 2026: a claimed Gold stayed 'Awaiting audits' after its audits were drawn."""
+    def test_the_chain_draw_is_never_violet(self):
+        """Alex, 17 Dec 2026: violet only once a miner took the audit; the chain's draw alone stays orange."""
         gateway = Gateway(claims=4, audited=0)
         auditor, other = "0014" + "3" * 40, "0014" + "4" * 40
         rows = gateway._chain_claims.rows
@@ -149,15 +149,10 @@ class Pages(unittest.TestCase):
         rows[3]["draw"].update(beacon="e" * 64, ranked=[], window=2, solo=True)
         page = gateway.work_view(dict(head_hash=HEAD, kind="tickets", offset=0, limit=10))["view"]
         jobs = {audit["request_id"]: audit["jobs"] for audit in page["audits"]}
-        self.assertEqual([(j["slot"], j["actor"], j["state"]) for j in jobs[request(0)]],
-                         [(0, auditor, "assigned"), (1, other, "assigned")], "two drawn auditors, the miner never")
-        self.assertEqual([j["actor"] for j in jobs[request(1)]], [auditor, auditor], "solo bootstrap: one author twice")
-        self.assertEqual(jobs[request(2)], [], "no beacon yet: nobody is drawn, the row waits")
-        self.assertEqual([j["actor"] for j in jobs[request(3)]], [OWNER, OWNER], "a lone miner audits its own Gold")
-        self.assertTrue(all(j["issued"] == HEIGHT + 1 and j["expired"] is False for j in jobs[request(0)]))
+        self.assertEqual([jobs[request(n)] for n in range(4)], [[], [], [], []], "drawn, nobody took them: orange")
 
     def test_answers_fill_the_dots_and_the_hour_returns_the_row_to_orange(self):
-        """Alex, 10 Dec 2026: violet hollow, then filled (blue) live; at E = issue + 1 h, back to orange."""
+        """Alex, 10 Dec 2026: an answer fills its dot (blue) live; at E = issue + 1 h, back to orange."""
         import time as clock
         gateway = Gateway(claims=3, audited=0)
         auditor, other = "0014" + "3" * 40, "0014" + "4" * 40
@@ -179,9 +174,9 @@ class Pages(unittest.TestCase):
         jobs = {audit["request_id"]: audit["jobs"] for audit in page["audits"]}
         leases = {lease["request"]: lease for lease in page["state"]["leases"]}
         self.assertEqual([(j["slot"], j["actor"], j["state"], j["expired"]) for j in jobs[request(0)]],
-                         [(0, other, "committed", False), (1, auditor, "assigned", False)])
+                         [(0, other, "committed", False)])
         self.assertTrue(all(j["expired"] for j in jobs[request(1)]), "at E every audit returns to the pool")
-        self.assertEqual([(j["state"], j["expired"]) for j in jobs[request(2)]], [("assigned", False)] * 2)
+        self.assertEqual(jobs[request(2)], [], "no answer yet: orange")
         self.assertEqual(leases[request(0)]["deadline_time"], now + 1800)
         self.assertEqual(leases[request(0)]["issued_time"], now + 1800 - 3600)
         self.assertEqual(leases[request(0)]["compute_deadline_source"], "issuer_hour")
@@ -204,9 +199,9 @@ class Pages(unittest.TestCase):
         gateway.open_audits = Service()
         page = gateway.work_view(dict(head_hash=HEAD, kind="tickets", offset=0, limit=10))["view"]
         jobs = {audit["request_id"]: [(j["actor"], j["state"]) for j in audit["jobs"]] for audit in page["audits"]}
-        self.assertEqual(jobs[request(0)], [(other, "committed"), (auditor, "assigned")], "one answer: 1/2")
+        self.assertEqual(jobs[request(0)], [(other, "committed")], "one answer: 1/2")
         self.assertEqual(jobs[request(1)], [(auditor, "committed")] * 2, "solo: one author fills both")
-        self.assertEqual(jobs[request(2)], [(auditor, "committed"), (other, "assigned")], "the miner never counts")
+        self.assertEqual(jobs[request(2)], [(auditor, "committed")], "the miner never counts")
 
 
 if __name__ == "__main__":

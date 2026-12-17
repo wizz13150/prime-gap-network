@@ -57,10 +57,31 @@ class VioletOnlyWhenTaken(unittest.TestCase):
         gateway.open_audits = SimpleNamespace(autonomous=SimpleNamespace(audit_jobs=lambda *a: None))
         view = {"state": {"leases": [{"request": "cc" * 32, "state": "submitted_pending_audits",
                                        "miner_script": MINER, "report_root": "33" * 32}]},
+                "reports": [],
                 "audits": [{"request_id": "cc" * 32, "audited": False,
                             "jobs": self.drawn + [{"slot": 1, "actor": MINER, "state": "committed"}]}]}
         gateway._show_autonomous_audits(view)
         self.assertEqual([job["state"] for job in view["audits"][0]["jobs"]], ["committed"])
+
+    def test_a_ticket_without_gold_finds_its_audit_and_turns_blue(self):
+        """17 Dec 2026 03:09, WIZZ on Beta 122: tickets 5, 13 and 14 (no Gold) were audited, yet their dots stayed on the
+        chain's draw. Their audit has a key of its own, which the row only takes after the colours were applied."""
+        from planned_work_gateway import PlannedWorkGateway
+        ticket, key, root = "dd" * 32, "ee" * 32, "44" * 32
+        asked = []
+
+        def audit_jobs(request, owner, report_id, drawn):
+            asked.append(request)
+            return [{"slot": 0, "actor": MINER, "state": "committed"}, {"slot": 1, "actor": MINER, "state": "committed"}]
+        gateway = PlannedWorkGateway.__new__(PlannedWorkGateway)
+        gateway.open_audits = SimpleNamespace(autonomous=SimpleNamespace(audit_jobs=audit_jobs))
+        view = {"state": {"leases": [{"request": ticket, "state": "submitted_pending_audits", "miner_script": MINER,
+                                       "report_root": root}]},
+                "reports": [{"request_id": key, "ticket_request": ticket, "miner_script": MINER, "report_root": root}],
+                "audits": [{"request_id": key, "audited": False, "jobs": self.drawn}]}
+        gateway._show_autonomous_audits(view)
+        self.assertEqual(asked, [ticket])
+        self.assertEqual([job["state"] for job in view["audits"][0]["jobs"]], ["committed", "committed"])
 
 
 if __name__ == "__main__":

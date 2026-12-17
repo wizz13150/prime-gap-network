@@ -47,10 +47,10 @@ def network_metrics_window(span):
 
 
 def _claim_audit_jobs(draw, claim_height, deadline, answers, now):
-    """The two audits of a claimed Gold as tab 02 shows them, live (Alex, 10 Dec 2026): answers already given
-    are committed (blue, filled dot), the others stay with the authors Core draws (violet, hollow dot). At the
-    ticket's hour E (issue + 1 h, signed in the claim) every audit not in a block returns to the pool: shown
-    expired, the row turns orange. Display only: Core decides who may answer and what a block carries.
+    """The audits of a claimed Gold as tab 02 shows them: an answer already given is committed (blue). The chain's
+    draw is never shown as an assignment (Alex, 17 Dec 2026: violet only once a miner took the audit, otherwise
+    orange). At the ticket's hour E (issue + 1 h, signed in the claim) an answer not in a block returns to the pool:
+    shown expired, the row turns orange. Display only: Core decides who may answer and what a block carries.
 
     One author's answer covers both slots (open_gold_audits.answer), yet outside solo Core needs two distinct
     authors, never the miner: one blue dot per distinct author. Only a solo chain lets one author fill both."""
@@ -60,36 +60,9 @@ def _claim_audit_jobs(draw, claim_height, deadline, answers, now):
         authors = authors * 2  # solo: a lone author's answer covers both audits
     jobs = [{"slot": slot, "actor": actor, "state": "committed", "expired": False, "attempt": 0,
              "issued": claim_height + 1} for slot, actor in enumerate(authors[:2])]
-    given = {job["actor"] for job in jobs}
-    drawn = _drawn_audit_jobs(draw, claim_height)
-    others = [job for job in drawn if job["actor"] not in given]
-    if solo and not others and not jobs:
-        others = drawn
-    for job in others[:2 - len(jobs)]:
-        jobs.append({**job, "slot": len(jobs)})
     if type(deadline) is int and now >= deadline:
         jobs = [{**job, "expired": True, "state": "assigned"} for job in jobs]
     return jobs
-
-
-def _drawn_audit_jobs(draw, claim_height):
-    """The audits of a claimed Gold as the chain draws them (Alex, 10 Dec 2026: "je vois pas quand ça devient
-    violet"). Until the block after the claim exists there is no beacon and nobody is drawn: no job, the row stays
-    "Awaiting audits". From the beacon on, Core ranks the authors who may answer in the next block: the first two
-    within the window are the two audits, shown assigned to them. Their answers travel off-chain until a block
-    carries the receipt; then Core says audited and the row turns green."""
-    ranked = draw.get("ranked")
-    window = draw.get("window")
-    if not _hash(draw.get("beacon")) or type(ranked) is not list or type(window) is not int or window <= 0:
-        return []
-    actors = [actor for actor in ranked[:min(2, window)] if isinstance(actor, str) and SCRIPT.fullmatch(actor)]
-    if draw.get("solo") is True and len(actors) == 1:
-        actors = actors * 2  # solo bootstrap: one author may answer both audits
-    owner = draw.get("owner")
-    if draw.get("solo") is True and not actors and isinstance(owner, str) and SCRIPT.fullmatch(owner):
-        actors = [owner, owner]  # a lone miner: Core never ranks the miner, who answers both audits of its own Gold
-    return [{"slot": slot, "actor": actor, "state": "assigned", "expired": False, "attempt": 0,
-             "issued": claim_height + 1} for slot, actor in enumerate(actors)]
 
 
 class PlannedWorkGateway(LightGateway):
@@ -1130,7 +1103,7 @@ class PlannedWorkGateway(LightGateway):
             report = dict(request_id=key, ticket_request=request, report_root=root, miner_script=owner,
                           scientific_accepted=False, source="gateway_pending", commitment_height=height,
                           commitment_block=block)
-            audit = dict(request_id=key, audited=False, jobs=_drawn_audit_jobs(draw, height))
+            audit = dict(request_id=key, audited=False, jobs=[])  # orange until a miner takes an audit
             rows.append((lease, report, audit))
         return sorted(rows, key=lambda row: (-row[1]["commitment_height"], row[0]["request"], row[0]["miner_script"]))
 
@@ -1208,6 +1181,10 @@ class PlannedWorkGateway(LightGateway):
         if rounds is None:
             return
         audits = {row.get("request_id"): row for row in view["audits"]}
+        # A ticket without a Gold is audited under a key of its own: its row still carries the ticket's request
+        # here (_ticket_display_keys renames it after), so the audit is found through the report.
+        audit_keys = {(row.get("ticket_request"), row.get("miner_script"), row.get("report_root")): row.get("request_id")
+                      for row in view["reports"] if row.get("ticket_request")}
         for lease in view["state"]["leases"]:
             if (lease.get("state") == "report_submitted" and lease.get("report_staged") is True
                     and lease.get("request") not in audits):
@@ -1218,7 +1195,8 @@ class PlannedWorkGateway(LightGateway):
                     view["audits"].append(row)
                     audits[row["request_id"]] = row
                 continue
-            audit = audits.get(lease.get("request"))
+            identity = lease.get("request"), lease.get("miner_script"), lease.get("report_root")
+            audit = audits.get(audit_keys.get(identity, lease.get("request")))
             if lease.get("state") != "submitted_pending_audits" or audit is None or audit.get("audited") is not False:
                 continue
             jobs = rounds.audit_jobs(lease.get("ticket_request", lease.get("request")), lease.get("miner_script"),
