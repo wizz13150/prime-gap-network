@@ -18,10 +18,9 @@ from types import SimpleNamespace
 
 from gold_chain_rules import rules_for
 from gold_gateway_server import _PooledTlsServer, _local_certificate, renew_owned_certificate
-from light_frames import LIGHT_PEER_ROUTES
 from light_wallet_worker import Wallet, WalletError
 from light_peer_client import AddressBook, FullNodeFinder, light_gateway_contacts
-from loopback_http import GET_OPERATIONS, POST_OPERATIONS, _Handler
+from loopback_http import GET_OPERATIONS, LIGHT_MINER_ROUTES, POST_OPERATIONS, _Handler
 from pgn_session import atomic_bytes
 
 
@@ -37,14 +36,14 @@ class RemoteGateway:
 
     def __init__(self, finder):
         self.finder, self.genesis = finder, finder.genesis
-        for route in LIGHT_PEER_ROUTES:
+        for route in LIGHT_MINER_ROUTES:
             operation = GET_OPERATIONS.get(route) or POST_OPERATIONS[route]
             # One operation serves two routes (the ticket atlas, whole or of a range): the payload tells them apart.
             setattr(self, operation, self._asker(GET_OPERATIONS, POST_OPERATIONS, operation))
 
     def _asker(self, reads, writes, operation):
-        read = next((route for route, name in reads.items() if name == operation and route in LIGHT_PEER_ROUTES), None)
-        write = next((route for route, name in writes.items() if name == operation and route in LIGHT_PEER_ROUTES), None)
+        read = next((route for route, name in reads.items() if name == operation and route in LIGHT_MINER_ROUTES), None)
+        write = next((route for route, name in writes.items() if name == operation and route in LIGHT_MINER_ROUTES), None)
         return lambda *payload: self.finder.ask(write, payload[0]) if payload else self.finder.ask(read)
 
 
@@ -55,7 +54,7 @@ class _LightHandler(_Handler):
 
 
 class LightLocalServer(_PooledTlsServer):
-    public_routes = LIGHT_PEER_ROUTES
+    public_routes = LIGHT_MINER_ROUTES
     allow_reuse_address = sys.platform != "win32"  # on Windows it would let two programs share the port
 
     def __init__(self, gateway, tls, port=0, workers=16):

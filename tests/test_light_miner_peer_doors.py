@@ -36,11 +36,11 @@ import light_frames  # noqa: E402
 import light_peer_client  # noqa: E402
 import light_local_gateway  # noqa: E402
 from gold_chain_rules import SELF_RESERVATION_RULES, rules_for  # noqa: E402
-from light_frames import LIGHT_PEER_ROUTES, LightPeers, is_light_frame, pack, to_text  # noqa: E402
+from light_frames import LightPeers, is_light_frame, pack, to_text  # noqa: E402
 from light_peer_client import (AddressBook, FullNodeFinder, PeerConnection, PeerError, TESTNET_MAGIC,  # noqa: E402
                                read_addresses)
 from light_work_client import LightWorkClient  # noqa: E402
-from loopback_http import LOCAL_OPERATIONS, LoopbackHttpHarness  # noqa: E402
+from loopback_http import LIGHT_MINER_ROUTES, LOCAL_OPERATIONS, LoopbackHttpHarness  # noqa: E402
 from neighbour_relay import RoutedTransport  # noqa: E402
 from horizon_core_rpc import CoreRpc, CoreRpcError  # noqa: E402
 
@@ -221,7 +221,7 @@ class PeerCase(base.ClientCase):
         """The Light Miner's own gateway on this computer, and the miner's client of it."""
         server = LoopbackHttpHarness(light_local_gateway.RemoteGateway(finder))
         server.RequestHandlerClass = light_local_gateway._LightHandler
-        server.public_routes = LIGHT_PEER_ROUTES
+        server.public_routes = LIGHT_MINER_ROUTES
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
         thread.start()
         self.addCleanup(thread.join, 5)
@@ -815,7 +815,7 @@ class Options(unittest.TestCase):
         self.assertIsInstance(made.light_peers, LightPeers)
 
     def test_no_option_turns_it_on_or_off(self):
-        for option in ("--light-miners", "--no-light-miners"):
+        for option in ("--light-miners", "--light-door"):
             with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
                 self.gateway_of("--owned", option)
 

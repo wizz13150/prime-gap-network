@@ -24,8 +24,8 @@ deposits it at a full node that serves Light Miners. That node never signs for i
   offer    draws a free range for the owner and names its request id (nothing is kept);
   deposit  checks the signed piece exactly as a neighbour's, with the door's stricter
            rules (SelfReservations.serve), keeps it, and the relay announces it.
-A node is a door only when its gateway carries a LightDoor (gateway.light_door, off by
-default). LightDoor holds the limits that keep audit B2 from becoming possible without
+A node is a door only when its gateway carries a LightDoor (gateway.light_door, on
+every full node of the application). LightDoor holds the limits that keep audit B2 from becoming possible without
 even a node: a quota of live reservations for owners without proven work, proven work
 (a Gold of the owner in the recent blocks of this branch, read from Core) outside it.
 """
@@ -48,7 +48,6 @@ _FIELDS = frozenset({"genesis", "owner", "range", "request", "deadline", "genera
 DOOR_SCHEMA = "PGN_LIGHT_SELF_RESERVATION_V1"
 # Of the 100 ranges of the draw, one door keeps at most this many for owners without proven work.
 DOOR_STRANGERS = 20
-MAX_DOOR_STRANGERS = 50
 # Ranges a Light Miner may name as already computed (it changed door, or this door restarted).
 MAX_DONE_RANGES = 64
 MAX_ADMITTED_QUERY = 1024  # ranges per getpgngoldticketplan question (Core refuses more)
@@ -63,8 +62,6 @@ class LightDoor:
     """The limits of a full node that serves Light Miners. A gateway without one is not a door."""
 
     def __init__(self, strangers=DOOR_STRANGERS, *, clock=time):
-        if type(strangers) is not int or not 0 <= strangers <= MAX_DOOR_STRANGERS:
-            raise ValueError("A door keeps between 0 and %d reservations of unproven owners" % MAX_DOOR_STRANGERS)
         self.strangers, self.clock = strangers, clock
 
     def proven(self, gateway, owner, range_number, head):

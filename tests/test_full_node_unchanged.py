@@ -209,7 +209,7 @@ def probe():
             return lambda *_given, **_options: None
 
     trace["launch"] = []
-    for extra in ([], ["--owned"], ["--owned", "--neighbour-relay"], ["--owned", "--light-door"]):
+    for extra in ([], ["--owned"], ["--owned", "--neighbour-relay"]):
         built, calls = {}, []
 
         class Server:
@@ -301,7 +301,7 @@ class Beta130(unittest.TestCase):
         self.assertGreater(len(answers), 50)
         self.assertGreater(len(submitted), 50)
         self.assertEqual(free, 4)
-        self.assertEqual([launch["code"] for launch in now["launch"]], [0] * 4)
+        self.assertEqual([launch["code"] for launch in now["launch"]], [0] * 3)
         self.assertTrue(all("served" in launch for launch in now["launch"]))
 
     def test_light_miners_are_served_besides(self):
@@ -312,8 +312,8 @@ class Beta130(unittest.TestCase):
             self.assertGreater(answered, 50, "each question got its answer, even with the node's slots all taken")
             self.assertEqual(in_the_nodes_slots, 0, "never in a slot of the node's miner or neighbours")
         # Every full node that Horizon launches (--owned), without any setting; never a gateway that is not its own.
-        self.assertEqual(now["door"], [[False, False], [True, True], [True, True], [True, True]])
-        self.assertEqual(before["door"], [[False, False], [False, False], [False, False], [True, False]])
+        self.assertEqual(now["door"], [[False, False], [True, True], [True, True]])
+        self.assertEqual(before["door"], [[False, False]] * 3)
 
 
 if __name__ == "__main__":

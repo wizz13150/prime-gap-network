@@ -553,16 +553,6 @@ class LightWorkClient:
         its protected work key."""
         return rules_for(self.genesis).self_reservation
 
-    def other_door_clients(self):
-        """One client per other configured full node, each bound to that node alone (see
-        LightTicketCycle.publish_compact: a Gold is confirmed at, or published through, every door)."""
-        if not self.door_dialogue:
-            return []
-        current = self._preferred
-        return [LightWorkClient(f"https://{host}:{port}", self.genesis, pin, timeout=self.timeout,
-                                ca_file=self._ca_file)
-                for host, port, pin in self._gateways if (host, port, pin) != current]
-
     @property
     def gold_followup_head(self):
         return self._gold_followup_heads.get(self._preferred)

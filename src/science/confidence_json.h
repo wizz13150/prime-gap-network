@@ -40,7 +40,7 @@ inline QJsonObject lineupFor(const QString& kind, const QString& seedText)
     packet.insert("answer", l.answer);
     packet.insert("start", double(confidence::LineupStart));
     packet.insert("width", double(confidence::LineupWidth));
-    packet.insert("model", kind == QLatin1String("lengths") ? "Cramér · every integer a coin flip with chance 1 / ln n"
+    packet.insert("model", kind == QLatin1String("lengths") ? "Cramér · each integer independently prime with probability 1 / ln n"
                                                              : "Shuffle · the same gaps, in a random order");
     return packet;
 }

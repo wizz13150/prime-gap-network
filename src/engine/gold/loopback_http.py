@@ -59,17 +59,16 @@ ROUTES = {**dict.fromkeys(GET_OPERATIONS, "GET"), **dict.fromkeys(POST_OPERATION
 # these gateway methods instead (gold_gateway_server.owned_compact_audit_take/_reply).
 OWNED_POST_OPERATIONS = {"/v1/compact-audit-take": "owned_compact_audit_take",
                          "/v1/compact-audit-reply": "owned_compact_audit_reply"}
-# Answered only by a full node that serves Light Miners (gateway.light_door, off by default).
-# Never offered to Work peers (native_work_transport.WORK_ROUTES): a Light Miner comes over HTTPS, or over
-# a peer link with its own messages, places and slots (light_frames).
+# Answered only by a full node that serves Light Miners (gateway.light_door). Never offered to Work peers
+# (native_work_transport.WORK_ROUTES): a Light Miner has its own messages, places and slots (light_frames).
 LIGHT_DOOR_OPERATIONS = frozenset({"/v1/self-reservation-offer", "/v1/self-reservation"})
 # Answered only to the node's own miner, on the node's own listener.
 LOCAL_OPERATIONS = frozenset({"/v1/owned-work-reserve", "/v1/owned-ticket-state"})
-# Everything a door's public listener answers (gold_gateway_server.LightDoorServer). The relay in front
-# of it only passes bytes on: this table, not the relay, decides what a stranger on the Internet reaches.
-# Left out on purpose: LOCAL_OPERATIONS and /v1/work-peers (the node's own miner), the replica,
-# plan approval, social, payment vote and legacy routes.
-LIGHT_DOOR_PUBLIC_ROUTES = frozenset({
+# Everything a full node answers to a Light Miner: what a stranger on the network reaches is decided here.
+# The network history, the atlas of a range and the social pages are drawn by its Horizon. They only read the
+# chain, or pass on an event its author signed. Left out on purpose: LOCAL_OPERATIONS and /v1/work-peers (the
+# node's own miner), the replica, plan approval, payment vote and legacy routes.
+LIGHT_MINER_ROUTES = frozenset({
     "/v1/status", "/v1/network-metrics", "/v1/audit-backlog", "/v1/ticket-atlas",
     "/v1/self-reservation-offer", "/v1/self-reservation",
     "/v1/planned-work", "/v1/planned-report", "/v1/planned-gold-work", "/v1/planned-gold-submit",
@@ -78,8 +77,8 @@ LIGHT_DOOR_PUBLIC_ROUTES = frozenset({
     "/v1/compact-audit-offer", "/v1/compact-audit-take", "/v1/compact-audit-reply",
     "/v1/open-audit-work", "/v1/open-audit-open", "/v1/open-audit-answer",
     "/v1/wallet-coin", "/v1/wallet-submit", "/v1/wallet-activity", "/v1/wallet-fee",
-    "/v1/work-view", "/v1/audit-activity"})
-assert LIGHT_DOOR_PUBLIC_ROUTES <= ROUTES.keys() and LIGHT_DOOR_OPERATIONS <= LIGHT_DOOR_PUBLIC_ROUTES
+    "/v1/work-view", "/v1/audit-activity", "/v1/ticket-atlas-scope", "/v1/network-history", "/v1/social"})
+assert LIGHT_MINER_ROUTES <= ROUTES.keys() and LIGHT_DOOR_OPERATIONS <= LIGHT_MINER_ROUTES
 # No request of this protocol nests deeper than a few levels. The parser's own limit depends on the
 # Python version (3.14 reads thousands of levels), so the bound is stated here.
 MAX_JSON_DEPTH = 32
@@ -295,9 +294,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._error(code, "invalid_http_request")
 
     def _local_client(self):
-        """The node's own miner: a loopback client of the node's own listener. Behind a door's relay every
-        stranger also arrives from 127.0.0.1, so a public listener never treats anyone as local."""
-        return self.client_address[0] == "127.0.0.1" and not getattr(self.server, "public_door", False)
+        """The node's own miner: a loopback client of the node's own listener."""
+        return self.client_address[0] == "127.0.0.1"
 
     def _route(self):
         self._body_consumed = False

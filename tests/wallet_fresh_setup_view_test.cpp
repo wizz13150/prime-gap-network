@@ -35,11 +35,18 @@ int main(int argc,char** argv){
  const auto suggested=QDir::cleanPath(QFileInfo(pgn::wallet::defaultCoreDataDirectory(QString(64,'b'))).absoluteFilePath());
  if(!suggested.startsWith(QDir::cleanPath(userData)))return 16;
  {
-  auto* first=pgn::ui::createWalletCoreView(root,{},true);first->show();app.processEvents();
+  auto* first=pgn::ui::createWalletCoreView(root,{},true);
+  // Horizon works alone here: it never sends the user to the wallet pages (Robert, 17 Dec 2026, new chain).
+  int sent=0;pgn::ui::bindWalletStartupAttention(first,[&sent](QString){++sent;});
+  auto* firstPages=first->findChild<QStackedWidget*>("pgn-wallet-pages");
+  const auto quiet=[&]{return !sent&&!first->property("pgn_wallet_setup_required").toBool()&&firstPages&&firstPages->currentIndex()==0;};
+  if(!quiet())return 21;
+  first->show();app.processEvents();
   const auto profilePath=QDir(configuration).filePath("wallet-core.json");
   QElapsedTimer created;created.start();while(!QFileInfo::exists(profilePath)&&created.elapsed()<8000){app.processEvents();QThread::msleep(5);}
   QFile saved(profilePath);if(!saved.open(QIODevice::ReadOnly))return 17;const auto profile=QJsonDocument::fromJson(saved.readAll()).object();saved.close();
   if(profile.value("data_directory").toString()!=suggested||profile.value("wallet")!="PGN"||profile.value("create_wallet")!=true||!first->findChildren<QWizard*>().isEmpty())return 18;
+  if(!quiet())return 22;
   for(int i=0;i<40;++i){app.processEvents();QThread::msleep(5);}delete first;app.processEvents();
   // Only this run's own profile folder (unique PGN-TEST name) is removed, so the next part starts fresh.
   if(!configuration.startsWith(QDir::cleanPath(userData))||!QDir(configuration).removeRecursively())return 19;
@@ -47,11 +54,12 @@ int main(int argc,char** argv){
  // A suggestion that cannot be used (here: inside the application folder) leaves the same usable
  // page with its reason, and nothing is created.
  qputenv("APPDATA",QFile::encodeName(root));qputenv("XDG_DATA_HOME",QFile::encodeName(root));qputenv("PGN_HORIZON_HOME",QFile::encodeName(root));
- auto* view=pgn::ui::createWalletCoreView(root,{},true);view->setStyleSheet("QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());view->resize(850,650);view->show();app.processEvents();
+ auto* view=pgn::ui::createWalletCoreView(root,{},true);int called=0;pgn::ui::bindWalletStartupAttention(view,[&called](QString){++called;});view->setStyleSheet("QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());view->resize(850,650);view->show();app.processEvents();
  auto* pages=view->findChild<QStackedWidget*>("pgn-wallet-pages");auto* create=view->findChild<QPushButton*>("pgn-wallet-create-initial");auto* open=view->findChild<QPushButton*>("pgn-wallet-open-core");
  {QElapsedTimer refused;refused.start();auto* status=view->findChild<QLabel*>("pgn-wallet-management-status");
   while(!(status&&status->text().contains("outside the Horizon application folder")&&create&&create->isEnabled())&&refused.elapsed()<8000){app.processEvents();QThread::msleep(5);}
   if(!status||!status->text().contains("outside the Horizon application folder"))return 20;}
+ if(called!=1)return 23; // Now the user must act: the Wallet tab is opened once, with the reason.
  if(!view->property("pgn_wallet_setup_required").toBool()||!pages||pages->currentIndex()!=1||!create||!open||!create->isVisible()||!create->isEnabled()||!open->isVisible()||!open->isEnabled()||!view->findChildren<QWizard*>().isEmpty())return 6;
  if(QFileInfo::exists(data)||QFileInfo::exists(root+"/data")||QFileInfo::exists(configuration))return 7;
  if(argc>1){QDir().mkpath(QString::fromLocal8Bit(argv[1]));QPixmap image(view->size());view->render(&image);if(!image.save(QDir(QString::fromLocal8Bit(argv[1])).filePath("wallet-first-run-management.png")))return 9;}

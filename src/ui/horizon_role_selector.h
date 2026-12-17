@@ -96,7 +96,7 @@ private:
 class HorizonRoleSelector final : public QWidget {
 public:
     HorizonRoleSelector(app::HorizonRoleSelection startup, std::function<bool(app::HorizonRole)> restartInRole,
-                        QLabel* notice, QWidget* parent, const QString& lightUnavailable = {})
+                        QLabel* notice, QWidget* parent)
         : QWidget(parent), active_(startup.role) {
         setObjectName("pgn-startup-role-control");
         auto* row = new QHBoxLayout(this);
@@ -115,10 +115,7 @@ public:
         presentExchanges();
         auto* mode = new HorizonRoleSwitch(active_, this);
         const auto target = active_ == app::HorizonRole::FullNode ? app::HorizonRole::LightMiner : app::HorizonRole::FullNode;
-        const bool available = target != app::HorizonRole::LightMiner || lightUnavailable.isEmpty();
-        const auto hint = available ? QStringLiteral("Switch to %1 with a restart.").arg(app::horizonRoleLabel(target))
-                                    : lightUnavailable;
-        mode->setEnabled(available);
+        const auto hint = QStringLiteral("Switch to %1 with a restart.").arg(app::horizonRoleLabel(target));
         mode->setToolTip(hint);
         mode->setAccessibleDescription(hint);
         addExchangeHint(row);

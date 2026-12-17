@@ -557,44 +557,65 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    QObject::connect(socket,&QLocalSocket::readyRead,&app,activate);QObject::connect(socket,&QLocalSocket::disconnected,socket,&QObject::deleteLater);if(socket->canReadLine())QTimer::singleShot(0,socket,activate);
   }
  });
- // First-start assistant (app/horizon_first_run.h). Only on the very first start of a new
- // installation, before the role is read and before anything is created or started: it
+ // First-start assistant (app/horizon_first_run.h). At the first ordinary start of each new
+ // version, before the role is read and before anything is created or started: it
  // writes the role file and the settings that the normal start below then reads. Its
  // window stays up, on its last screen, until the main window is shown.
+ const auto firstRunContext=[root,applicationDirectory,testnetMode,goldOnlyTestnet,installedGenesis](const QSettings& settings,bool used,bool mined){
+  const auto bundleRoot=pgn::wallet::managedCoreBundleRoot(root,applicationDirectory);
+  const auto coreRuntime=pgn::wallet::coreRuntimeDirectory(root,testnetMode);
+  const auto firstRolePath=pgn::app::horizonRoleFile(pgn::app::mutableDataRoot(root));
+  pgn::ui::FirstRunContext context;
+  context.findings=pgn::app::inspectFirstRunData(pgn::wallet::legacyCoreDataDirectory(installedGenesis),testnetMode);
+  context.defaultCorpusFolder=pgn::app::defaultExtraCorpusDirectory();
+  context.validateCorpusFolder=[](const QString& folder){return pgn::app::validateExtraCorpusDirectory(folder);};
+  context.validateCoreFolder=[testnetMode,bundleRoot](const QString& folder){return pgn::app::inspectExistingCoreFolder(folder,testnetMode,bundleRoot).error;};
+  context.probeHardware=[root](QObject* owner,std::function<void(pgn::ui::FirstRunHardware)> done){
+   const auto host=QDir(root).filePath("EngineRuntime/network/horizon-engine-host"
+#ifdef _WIN32
+                                       ".exe"
+#endif
+                                       );
+   if(!QFileInfo(host).isFile()){done({});return;}
+   pgn::engine::localRuntimeQuery(owner,host,{"--hardware"},{},[done](QJsonObject value,QString){
+    pgn::ui::FirstRunHardware hardware;
+    if(const auto sample=pgn::engine::localHardwareSnapshot(value))for(const auto& gpu:sample->devices){
+     bool counted=false;const auto bytes=gpu.memoryTotalBytes.toULongLong(&counted);
+     hardware.graphicsCards.append(counted&&bytes?QStringLiteral("%1 · %2 GB").arg(gpu.name).arg(qRound(double(bytes)/1073741824.0)):gpu.name);
+    }
+    done(hardware);
+   });
+  };
+  if(used){
+   // The choices already made here, as this start would apply them without the assistant.
+   context.current=pgn::app::currentFirstRunAnswers(settings,
+       pgn::app::readStartupRole(goldOnlyTestnet,pgn::app::issuerFreeGenesis(installedGenesis),firstRolePath).role,
+       mined||!pgn::update::interruptedMiningRequest(pgn::app::mutableDataRoot(root),installedGenesis).isEmpty());
+   pgn::app::showConfiguredCore(context.findings,coreRuntime);
+  }
+  return context;
+ };
+ pgn::app::FirstRunLaunch launch;
  std::unique_ptr<pgn::ui::FirstRunWindow> firstRunWindow;
  QStringList firstRunNotices;
  {
   QSettings settings;
   const auto coreRuntime=pgn::wallet::coreRuntimeDirectory(root,testnetMode);
-  pgn::app::FirstRunLaunch launch;
   launch.arguments=startupArguments;launch.roleChoiceOffered=goldOnlyTestnet;launch.developerLegacy=startup.developerLegacy;
   launch.dataMovedOrReset=resetRun.has_value()||(migration&&migration->state!=pgn::app::HorizonMigrationOutcome::State::NothingToDo);
   launch.homeAvailable=!pgn::app::horizonHome().isEmpty();
   launch.disabledByEnvironment=qEnvironmentVariableIsSet(pgn::app::firstRunDisableVariable);
+  launch.version=pgn::ui::inspectInstalledPackageComponentVersions(
+      pgn::ui::walletComponentVersionsContext(root,coreRuntime,testnetMode),pgn::ui::ComponentInventory::Manifest).value("release_version").toString();
   const auto traces=pgn::app::inspectFirstRunTraces(settings,pgn::app::firstRunPlaces(pgn::app::mutableDataRoot(root),coreRuntime));
-  if(pgn::app::beginFirstRun(settings,traces,launch)==pgn::app::FirstRunDecision::Show){
+  const bool used=pgn::app::firstRunInstallationUsed(settings,traces,launch);
+  // Only for a version that did not keep miningAtClose yet.
+  const bool mined=!settings.contains(pgn::app::first_run_key::version)&&pgn::app::minedUntilLastClose(pgn::app::mutableDataRoot(root));
+  if(pgn::app::beginFirstRun(settings,launch)==pgn::app::FirstRunDecision::Show){
+   const auto firstRolePath=pgn::app::horizonRoleFile(pgn::app::mutableDataRoot(root));
    const auto bundleRoot=pgn::wallet::managedCoreBundleRoot(root,applicationDirectory);
-   pgn::ui::FirstRunContext context;
-   context.findings=pgn::app::inspectFirstRunData(pgn::wallet::legacyCoreDataDirectory(installedGenesis),testnetMode);
-   context.defaultCorpusFolder=pgn::app::defaultExtraCorpusDirectory();
-   context.validateCorpusFolder=[](const QString& folder){return pgn::app::validateExtraCorpusDirectory(folder);};
-   context.validateCoreFolder=[testnetMode,bundleRoot](const QString& folder){return pgn::app::inspectExistingCoreFolder(folder,testnetMode,bundleRoot).error;};
-   context.probeHardware=[root](QObject* owner,std::function<void(pgn::ui::FirstRunHardware)> done){
-    const auto host=QDir(root).filePath("EngineRuntime/network/horizon-engine-host"
-#ifdef _WIN32
-                                        ".exe"
-#endif
-                                        );
-    if(!QFileInfo(host).isFile()){done({});return;}
-    pgn::engine::localRuntimeQuery(owner,host,{"--hardware"},{},[done](QJsonObject value,QString){
-     pgn::ui::FirstRunHardware hardware;
-     if(const auto sample=pgn::engine::localHardwareSnapshot(value))for(const auto& gpu:sample->devices){
-      bool counted=false;const auto bytes=gpu.memoryTotalBytes.toULongLong(&counted);
-      hardware.graphicsCards.append(counted&&bytes?QStringLiteral("%1 · %2 GB").arg(gpu.name).arg(qRound(double(bytes)/1073741824.0)):gpu.name);
-     }
-     done(hardware);
-    });
-   };
+   auto context=firstRunContext(settings,used,mined);
+   const auto currentChoices=context.current;
    startupWindow.finish();
    firstRunWindow=std::make_unique<pgn::ui::FirstRunWindow>(std::move(context));
    new HorizonNativeFrameTheme(firstRunWindow.get());
@@ -606,8 +627,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    };
    firstRunWindow->show();firstRunWindow->raise();firstRunWindow->activateWindow();
    waiting.exec();
-   const auto firstRolePath=pgn::app::horizonRoleFile(pgn::app::mutableDataRoot(root));
    pgn::app::FirstRunHooks hooks;
+   hooks.forgetMining=[data=pgn::app::mutableDataRoot(root)]{
+    try{pgn::update::clearMiningRequested(data);}catch(const std::exception& error){std::cerr<<"First start: "<<error.what()<<"\n";}
+   };
    hooks.adoptCoreFolder=[testnetMode,bundleRoot,coreRuntime](const QString& folder)->QString{
     const auto chosen=pgn::app::inspectExistingCoreFolder(folder,testnetMode,bundleRoot);
     if(!chosen.error.isEmpty())return chosen.error;
@@ -615,10 +638,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(!bundle.error.isEmpty())return bundle.error;
     return pgn::wallet::publishWalletSetup(coreRuntime,pgn::wallet::selectedWalletDeployment(bundle.deployment,{QDir::cleanPath(folder),chosen.walletName,true},bundleRoot));
    };
-   // A closed assistant, or Horizon asked to quit while it was open: the defaults, and it never returns.
+   // A closed assistant, or Horizon asked to quit while it was open: the current choices, or the defaults
+   // of a new installation, and it does not return for this version.
    const bool completed=outcome&&outcome->first==pgn::ui::FirstRunResult::Completed;
-   firstRunNotices=(completed?pgn::app::applyFirstRun(outcome->second,settings,firstRolePath,QStringLiteral("completed"),hooks)
-                             :pgn::app::closeFirstRun(settings,firstRolePath)).warnings;
+   firstRunNotices=(completed?pgn::app::applyFirstRun(outcome->second,settings,firstRolePath,QStringLiteral("completed"),hooks,currentChoices?&*currentChoices:nullptr)
+                             :pgn::app::closeFirstRun(settings,firstRolePath,currentChoices?&*currentChoices:nullptr)).warnings;
    if(!outcome)return 0;
    for(const auto& notice:firstRunNotices){std::cerr<<"First start: "<<notice.toStdString()<<"\n";firstRunWindow->card()->addLaunchNotice(notice);}
    startupWindow.mirror=[card=QPointer<pgn::ui::FirstRunCard>(firstRunWindow->card())](const QString& step){if(card)card->setLaunchStep(step);};
@@ -626,6 +650,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    app.processEvents(QEventLoop::ExcludeUserInputEvents);
   }
  }
+ // Read by the assistant only. The health check of an update changes nothing.
+ if(!startupArguments.contains("--update-healthcheck"))QSettings().remove(pgn::app::first_run_key::miningAtClose);
  // Testers' flight recorder. It must outlive the window it observes.
  pgn::app::HorizonDiagnostics flightRecorder(pgn::app::mutableDataRoot(root),testnetMode);
  if(firstRunWindow)pgn::diagnostics::recordEvent("first_run",{{"outcome",QSettings().value(pgn::app::first_run_key::outcome).toString()},
@@ -1094,9 +1120,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  auto* lens=new QWidget;
  auto* lensBox=new QVBoxLayout(lens);lensBox->setContentsMargins(0,0,0,0);lensBox->setSpacing(0);
  pgn::ui::NumberLensSources lensSources;
- lensSources.atlas=[lightStatus,&inspectWallet](auto consume){
-  if(lightStatus)lightStatus->readTicketAtlas(std::move(consume));
-  else pgn::ui::readWalletTicketAtlas(inspectWallet,{},{},256,std::move(consume));
+ lensSources.atlas=[lightStatus,&inspectWallet](const QString& start,const QString& end,int bins,pgn::ui::NumberLensReply consume){
+  if(lightStatus)lightStatus->readTicketAtlas(start,end,bins,std::move(consume));
+  else pgn::ui::readWalletTicketAtlas(inspectWallet,start,end,bins,std::move(consume));
  };
  // Revealed reports of the current chain: Full Node reads its own Core, Light Miner the gateway.
  lensSources.fullNode=useLocalCore;
@@ -1124,12 +1150,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // Removed inherited navigation does not erase the underlying PGN tools.
  // Persistent nonmodal dialogs preserve selections/history across closing.
  QPointer<pgn::ui::HorizonRoleSelector> roleSelector;
+ std::function<bool(pgn::app::HorizonRole)> restartInRole;
  if(goldOnlyTestnet){
   roleNotice=new QLabel(shell);roleNotice->setTextFormat(Qt::PlainText);roleNotice->setWordWrap(true);
   roleNotice->setObjectName("pgn-startup-role-notice");
   roleNotice->setStyleSheet("QLabel{background:#101c21;color:#ffbd69;padding:6px 14px;}");
   topBox->addWidget(roleSelector=new pgn::ui::HorizonRoleSelector(startupRole,
-      [&window,&roleNotice,roleTransition,closeOwned,&captureMiningUpdate,pendingUpdateResume](pgn::app::HorizonRole role){
+      restartInRole=[&window,&roleNotice,roleTransition,closeOwned,&captureMiningUpdate,pendingUpdateResume](pgn::app::HorizonRole role){
        if(window.property("pgn_closing").toBool()||window.property("pgn_update_shutdown").toBool())return false;
        const auto epoch=window.property("pgn_worker_close_epoch").toULongLong();
        if(!roleTransition->stage(role,epoch))return false;
@@ -1197,7 +1224,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // ends with the first mining request, whoever makes it: Horizon never insists against the user.
  const auto firstRunMining=std::make_shared<pgn::app::FirstRunAutoMining>(QSettings());
  const auto recordMiningRequested=[&captureMiningUpdate,firstRunMining,data=pgn::app::mutableDataRoot(root),installedGenesis](const char* by){
-  if(firstRunMining->pending()){QSettings settings;firstRunMining->settle(settings);}
+  {QSettings settings;firstRunMining->settle(settings);settings.remove(pgn::app::first_run_key::miningAtClose);}
   try{pgn::update::recordMiningRequested(data,installedGenesis,captureMiningUpdate?captureMiningUpdate():QJsonArray{});}
   catch(const std::exception& error){
    pgn::diagnostics::recordEvent("mining_request_marker_error",{{"by",by},{"error",QString::fromUtf8(error.what())}});
@@ -2592,7 +2619,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        "work-key.secret-ref"
 #endif
    ));
-   const std::function<bool()> firstRunWallet=[localWorkKey,needsLocalWallet=!pairedWallet]{return !needsLocalWallet||QFileInfo(localWorkKey).isFile();};
+   // On a chain without an issuer the miner creates its own protected key when it starts: waiting for the key
+   // here would wait forever after every chain change (Robert, 17 Dec 2026).
+   const std::function<bool()> firstRunWallet=[localWorkKey,needsLocalWallet=!pairedWallet&&!issuerFreeChain]{return !needsLocalWallet||QFileInfo(localWorkKey).isFile();};
    const auto scanInProgress=std::make_shared<bool>(false);
    auto* hardwareTimer=new QTimer(lightWorker);
    hardwareTimer->setInterval(5000);
@@ -2760,7 +2789,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    // RR: live GPU numbers on screen 01 once per second, display only; the 5 s path above is unchanged.
    if(!paired)new pgn::app::LiveGpuSampler(canvas,[canvas,pgn]{pgn->present(pgn::ui::miningCardStates(canvas));},lightWorker);
    pgn::ui::bindMiningResourceControls(canvas,[canvas,lightWorker,device,pendingControl,requestLightMining,switchTo,switchFrom,switchStarted,switchRun,recordMiningRequested,pendingUpdateResume,state,isPaired=paired.has_value(),
-       localWorkKey,needsLocalWallet=!pairedWallet,major,walletButton,toolsButton,inspectWallet]
+       localWorkKey,needsLocalWallet=!pairedWallet&&!issuerFreeChain,major,walletButton,toolsButton,inspectWallet]
        (const QString& deviceId,const QString& id,bool on,int){
     if(on&&deviceId==device->deviceId&&needsLocalWallet&&!QFileInfo(localWorkKey).isFile()){
      pgn::diagnostics::recordEvent("mining_request_refused",{{"by","device card"},{"reason","no receiving address"}});
@@ -3191,6 +3220,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // stays stopped. An update or a mode change keeps it (their restart resumes the
  // same choices); a crash, a power cut or a killed process never reaches this point.
  new pgn::ui::MiningCloseRequestWatch(&window,[&window,roleTransition,data=pgn::app::mutableDataRoot(root)]{
+  {QSettings settings;pgn::app::rememberMiningAtClose(settings,QFileInfo::exists(pgn::update::miningRequestedPath(data)));}
   try{pgn::update::miningCloseRequested(data,window.property("pgn_update_shutdown").toBool(),
        roleTransition->pending(window.property("pgn_worker_close_epoch").toULongLong()));}
   catch(const std::exception& error){
@@ -3385,6 +3415,48 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
                   "You can try again with the Updates button at the bottom of the window."),QMessageBox::Ok,&window);
   box->setObjectName("pgn-update-rollback-notice");box->setAttribute(Qt::WA_DeleteOnClose);box->setModal(false);box->show();
  });
+ // After the updater: its health check is the launch that stays open. Once the update is kept, the assistant
+ // of this version comes over the window. Nothing stops meanwhile, and only a changed choice is applied, by
+ // the controls this window already has.
+ if(updateHealthcheck&&restartInRole){
+  auto* kept=new QTimer(&window);
+  QObject::connect(kept,&QTimer::timeout,&window,[&window,&captureMiningUpdate,&stopOwned,&roleNotice,kept,restartInRole,firstRunMining,
+      firstRunContext,launch=pgn::app::firstRunAfterUpdate(launch),rolePath,toolsButton,store=updateState+"/installation",applicationDirectory,installedGenesis]{
+   const auto closing=[&window]{return window.property("pgn_closing").toBool()||window.property("pgn_update_shutdown").toBool();};
+   if(closing()){kept->stop();return;}
+   if(!window.isVisible()||window.isMinimized()||!pgn::app::updateKept(store,installedGenesis,applicationDirectory))return;
+   kept->stop();
+   QSettings settings;
+   if(pgn::app::beginFirstRun(settings,launch)!=pgn::app::FirstRunDecision::Show)return;
+   auto context=firstRunContext(settings,true,false);
+   context.current->autoMine=firstRunMining->pending()||(captureMiningUpdate&&!captureMiningUpdate().isEmpty());
+   const auto current=*context.current;
+   auto* assistant=new pgn::ui::FirstRunWindow(std::move(context),&window);
+   new HorizonNativeFrameTheme(assistant);
+   assistant->card()->onDone=[&stopOwned,&roleNotice,assistant,firstRunMining,current,restartInRole,rolePath,toolsButton,closing](pgn::ui::FirstRunResult result,const pgn::app::FirstRunAnswers& answers){
+    assistant->hide();assistant->deleteLater();
+    if(closing())return;
+    QSettings settings;
+    std::optional<pgn::app::HorizonRole> newRole;
+    pgn::app::FirstRunHooks hooks;
+    hooks.changeRole=[&newRole](pgn::app::HorizonRole role){newRole=role;return true;};
+    hooks.changeMining=[&](bool on){if(on)firstRunMining->wish(settings);else if(stopOwned)stopOwned(QStringLiteral("first-run"));else firstRunMining->settle(settings);};
+    const auto applied=result==pgn::ui::FirstRunResult::Completed?pgn::app::applyFirstRun(answers,settings,rolePath,QStringLiteral("completed"),hooks,&current)
+                                                                :pgn::app::closeFirstRun(settings,rolePath,&current);
+    // The profile shows, and sends, the name that was just chosen.
+    if(applied.nameSaved||(result==pgn::ui::FirstRunResult::Completed&&answers.name.isEmpty()&&!current.name.isEmpty())){
+     if(auto* field=toolsButton->findChild<QLineEdit*>("pgn-public-profile-name"))field->setText(answers.name);
+     if(applied.publicationAgreed)if(auto* publish=toolsButton->findChild<QPushButton*>("pgn-public-profile-save"))publish->click();
+    }
+    if(roleNotice&&!applied.warnings.isEmpty()){roleNotice->setText(applied.warnings.join(QStringLiteral("\n")));roleNotice->show();}
+    pgn::diagnostics::recordEvent("first_run",{{"outcome",settings.value(pgn::app::first_run_key::outcome).toString()},{"after_update",true},
+      {"notices",QJsonArray::fromStringList(applied.warnings)}});
+    if(newRole)restartInRole(*newRole);
+   };
+   assistant->show();assistant->raise();assistant->activateWindow();
+  });
+  kept->start(2000);
+ }
  return app.exec();
 }
 

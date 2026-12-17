@@ -13,8 +13,8 @@ most, so one question or one answer may take several messages:
 "data" is the JSON text, deflated, in base64. A node that does not know the route, or serves no Light
 Miner, answers "capability_unavailable": the Light Miner asks another node.
 
-What a stranger reaches is decided here (LIGHT_PEER_ROUTES), never by the caller. Strangers have their own
-few request slots, places and memory: they never take those of the node's own miner or of its neighbours.
+What a stranger reaches is decided by loopback_http.LIGHT_MINER_ROUTES, never by the caller. Strangers have their
+own few request slots, places and memory: they never take those of the node's own miner or of its neighbours.
 """
 
 from base64 import b64decode, b64encode
@@ -27,16 +27,12 @@ from threading import BoundedSemaphore, Lock
 from time import monotonic
 import zlib
 
-from loopback_http import (GET_OPERATIONS, LIGHT_DOOR_PUBLIC_ROUTES, POST_OPERATIONS, ROUTES, _distinct_object,
+from loopback_http import (GET_OPERATIONS, LIGHT_MINER_ROUTES, POST_OPERATIONS, ROUTES, _distinct_object,
                            _reject_constant, body_limit, json_too_deep, work_operation_result)
 
 
 LIGHT_ROUTE = "/v1/light"
 SCHEMA = "PGN_LIGHT_PEER_V1"
-# A Light Miner's Horizon also draws the network history, the ticket atlas of a range and the social pages:
-# its full node answers them too. They only read the chain, or pass on an event its author signed.
-LIGHT_PEER_ROUTES = LIGHT_DOOR_PUBLIC_ROUTES | {"/v1/ticket-atlas-scope", "/v1/network-history", "/v1/social"}
-assert LIGHT_PEER_ROUTES <= ROUTES.keys()
 CHUNK = 45_000                       # deflated bytes per message: 60,000 characters of base64
 MAX_ANSWER_BYTES = 8 * 1024 * 1024   # JSON text of one answer
 MAX_PARTS = 64                       # of one question or one answer, deflated (2.9 MB)
@@ -212,7 +208,7 @@ class LightPeers:
             raise ValueError("Malformed light message")
         if getattr(self.gateway, "light_door", None) is None:
             return 404, error("capability_unavailable")
-        if route not in LIGHT_PEER_ROUTES:
+        if route not in LIGHT_MINER_ROUTES:
             return 404, error("unknown_route")
         # Deflated text is never much longer than the text itself: no more parts than the route's own limit.
         limit = body_limit(self.gateway, route)

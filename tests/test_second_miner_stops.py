@@ -21,7 +21,7 @@ import test_expired_self_reports as expiry
 import test_settled_draw as settled
 from light_ticket_cycle import LightTicketCycle, TAKEN_IN_A_ROW, TICKET_TAKEN, TicketTaken
 from light_work_client import WorkHeadChanged, WorkServiceUnavailable
-from loopback_http import LIGHT_DOOR_PUBLIC_ROUTES, LOCAL_OPERATIONS, ROUTES
+from loopback_http import LIGHT_MINER_ROUTES, LOCAL_OPERATIONS, ROUTES
 from native_work_transport import WORK_ROUTES
 from report_commitment import digest
 from self_reservations import HOUR, SelfReservations
@@ -95,7 +95,7 @@ class WhoKeepsTheTicket(unittest.TestCase):
     def test_only_the_nodes_own_miner_can_ask(self):
         self.assertIn("/v1/owned-ticket-state", LOCAL_OPERATIONS)
         self.assertEqual(ROUTES["/v1/owned-ticket-state"], "POST")
-        self.assertFalse(LOCAL_OPERATIONS & (LIGHT_DOOR_PUBLIC_ROUTES | WORK_ROUTES))
+        self.assertFalse(LOCAL_OPERATIONS & (LIGHT_MINER_ROUTES | WORK_ROUTES))
 
 
 class ThroughTheNode(door_case.DoorCase):

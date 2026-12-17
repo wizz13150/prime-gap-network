@@ -31,7 +31,7 @@ import self_reservations  # noqa: E402
 from gold_chain_rules import FRONTIER_RULES, SELF_RESERVATION_RULES, open_audit_seed, rules_for  # noqa: E402
 from horizon_core_rpc import CoreRpcError  # noqa: E402
 from light_gateway import CoreObservationError, HeadChanged, InvalidScope  # noqa: E402
-from loopback_http import (LIGHT_DOOR_OPERATIONS, LIGHT_DOOR_PUBLIC_ROUTES, MAX_BODY_BYTES, POST_OPERATIONS,  # noqa: E402
+from loopback_http import (LIGHT_DOOR_OPERATIONS, LIGHT_MINER_ROUTES, MAX_BODY_BYTES, POST_OPERATIONS,  # noqa: E402
                            ROUTES, LoopbackHttpHarness, json_too_deep)
 from native_work_transport import WORK_ROUTES  # noqa: E402
 from open_ticket_assignments import OpenTicketAssignments  # noqa: E402
@@ -413,13 +413,6 @@ class Quota(DoorCase):
         with self.assertRaises(CoreObservationError):
             door.self_reservation_offer({"owner": OTHER, "head_hash": HEAD, "done": [], "proven_range": "5"})
 
-    def test_door_settings(self):
-        for bad in (-1, 51, 2.0, "20", None, True):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
-                LightDoor(bad)
-        self.assertEqual(LightDoor().strangers, 20)
-
-
 def post(port, path, payload, *, host=None, raw=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     try:
@@ -442,10 +435,8 @@ def get(port, path):
 
 
 class Http(DoorCase):
-    def serve(self, gateway, *, public=False):
+    def serve(self, gateway):
         server = LoopbackHttpHarness(gateway)
-        if public:
-            server.public_door, server.public_routes = True, LIGHT_DOOR_PUBLIC_ROUTES
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         thread.start()
         self.addCleanup(thread.join, 5)
@@ -478,48 +469,22 @@ class Http(DoorCase):
             self.assertEqual((status, reply["error"]), (404, "capability_unavailable"), path)
 
     def test_never_offered_to_work_peers(self):
-        # A Light Miner comes over HTTPS through a door's listener. A Core peer has its own relay kind.
+        # A Light Miner has its own messages (light_frames). A Core peer has its own relay kind.
         self.assertFalse(LIGHT_DOOR_OPERATIONS & WORK_ROUTES)
         self.assertLessEqual(LIGHT_DOOR_OPERATIONS, POST_OPERATIONS.keys())
         for path in LIGHT_DOOR_OPERATIONS:
             self.assertTrue(callable(getattr(PlannedWorkGateway, POST_OPERATIONS[path])))
 
-    def test_the_public_listener(self):
-        door, _, _ = self.node("door")
-        door.reserve_owned_work = mock.Mock(return_value={"schema": "X"})
-        door.work_peers = mock.Mock(return_value={"schema": "X"})
-        door.social = mock.Mock(return_value={"schema": "X"})
-        door.application_owned_work = True
-        door.compact_audit_take = mock.Mock(return_value={"schema": "shared"})
-        door.owned_compact_audit_take = mock.Mock(return_value={"schema": "owned"})
-        public, private = self.serve(door, public=True), self.serve(door)
-        # The node's own routes do not exist there, whatever the client address (always 127.0.0.1 behind a relay).
-        for path in ("/v1/owned-work-reserve", "/v1/social", "/v1/early-audit-replica", "/v1/gold-plan-approval",
-                     "/v1/audit-payment-votes", "/v1/late-audit-challenge", "/v1/submit-ticket"):
-            self.assertEqual(post(public, path, {})[1]["error"], "unknown_route", path)
-        self.assertEqual(get(public, "/v1/work-peers")[1]["error"], "unknown_route")
-        door.reserve_owned_work.assert_not_called()
-        door.social.assert_not_called()
-        # Nobody is the local miner on it: the shared audit route answers, never the owned one.
-        self.assertEqual(post(public, "/v1/compact-audit-take", {})[1], {"schema": "shared"})
-        self.assertEqual(post(private, "/v1/compact-audit-take", {})[1], {"schema": "owned"})
-        # The private listener is unchanged.
-        self.assertEqual(post(private, "/v1/owned-work-reserve", {})[1], {"schema": "X"})
-        self.assertEqual(get(private, "/v1/work-peers")[1], {"schema": "X"})
-        # The door dialogue is served on both.
-        status, reply = post(public, "/v1/self-reservation-offer", {"owner": MINER, "head_hash": HEAD, "done": []})
-        self.assertEqual((status, reply["schema"]), (200, DOOR_SCHEMA))
-
-    def test_the_public_table(self):
-        self.assertLessEqual(LIGHT_DOOR_PUBLIC_ROUTES, ROUTES.keys())
+    def test_what_a_light_miner_reaches(self):
+        self.assertLessEqual(LIGHT_MINER_ROUTES, ROUTES.keys())
         for path in ("/v1/status", "/v1/planned-work", "/v1/planned-report", "/v1/planned-gold-work",
                      "/v1/planned-gold-submit", "/v1/planned-gold-inclusion", "/v1/open-audit-work",
                      "/v1/open-audit-open", "/v1/open-audit-answer", "/v1/wallet-coin", "/v1/wallet-submit",
                      "/v1/wallet-activity", "/v1/wallet-fee", "/v1/work-view", "/v1/network-metrics"):
-            self.assertIn(path, LIGHT_DOOR_PUBLIC_ROUTES)
-        for path in ("/v1/owned-work-reserve", "/v1/work-peers", "/v1/early-audit-replica", "/v1/social",
+            self.assertIn(path, LIGHT_MINER_ROUTES)
+        for path in ("/v1/owned-work-reserve", "/v1/work-peers", "/v1/early-audit-replica",
                      "/v1/audit-payment-votes", "/v1/gold-plan-approval", "/v1/gold-plan-approval-scope"):
-            self.assertNotIn(path, LIGHT_DOOR_PUBLIC_ROUTES)
+            self.assertNotIn(path, LIGHT_MINER_ROUTES)
 
     def test_json_depth_is_bounded_whatever_the_python(self):
         self.assertFalse(json_too_deep(b'{"a":[[[[1]]]],"b":"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["}'))
@@ -532,34 +497,6 @@ class Http(DoorCase):
         port = self.serve(door)
         status, reply = post(port, "/v1/self-reservation", None, raw=b"[" * 2000 + b"]" * 2000)
         self.assertEqual((status, reply["error"]), (400, "invalid_json"))
-
-
-class DoorListener(unittest.TestCase):
-    def test_listener_is_public_and_local(self):
-        from gold_gateway_server import GoldGatewayServer, LightDoorServer
-        self.assertIs(LightDoorServer.public_door, True)
-        self.assertIs(LightDoorServer.public_routes, LIGHT_DOOR_PUBLIC_ROUTES)
-        self.assertFalse(hasattr(GoldGatewayServer, "public_door"))
-        tls = mock.Mock()
-        with self.assertRaises(ValueError):
-            LightDoorServer(object(), tls, 0, public_authority="not a name")
-        server = LightDoorServer(object(), tls, 0, public_authority="door.example.org:8443")
-        try:
-            self.assertEqual(server.server_address[0], "127.0.0.1")
-            self.assertEqual(server.accepted_hosts, {f"127.0.0.1:{server.server_port}", "door.example.org:8443"})
-            # Its own slots: a full door never takes a slot of the node's own listener.
-            self.assertEqual(server.slots._initial_value, 16)
-        finally:
-            server.server_close()
-
-    def test_the_option_is_off_by_default_and_checked(self):
-        from gold_gateway_server import main
-        base = ["--genesis", "7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b", "--rpc-port", "1",
-                "--cookie", "c", "--state-root", "s", "--tls-cert", "a", "--tls-key", "b", "--port", "1"]
-        for extra in (["--light-door"], ["--light-door-port", "5"], ["--light-door-strangers", "3"],
-                      ["--light-door-authority", "door.example.org:8443"]):
-            with self.subTest(extra=extra), mock.patch("sys.stderr"), self.assertRaises(SystemExit):
-                main(base + extra)  # an issuer chain has no door; door settings need --light-door
 
 
 if __name__ == "__main__":

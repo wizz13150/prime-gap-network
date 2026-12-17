@@ -13,8 +13,6 @@ def main_fragments():
     def between(left, right):
         at = source.index(left)
         return source[at:source.index(right, at)]
-    if "lightMinerUnavailable" in source:
-        raise AssertionError("main.cpp closes the Light Miner card again")
     return between("const bool issuerFreeChain=goldOnlyTestnet", "const auto roleTransition=")
 
 
@@ -44,17 +42,15 @@ int main(int argc, char **argv){
             must(file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(body)==body.size(), "write door");
         };
         auto exercise=[&](bool savedLight){
-            FirstRunContext context;
             @ROLE@
             must(issuerFreeChain, "this chain has no fixed issuer");
             must(useLocalCore==!savedLight, "Full Node default and saved mode");
             must(startupRole.warning.isEmpty(), "nothing to explain");
-            must(context.lightMinerUnavailable.isEmpty(), "both roles are offered");
             // Tasks 81 and 82: whatever the package names, the Light Miner waits for the full node it finds itself.
             auto launch=pgn::app::lightLaunchEnvironment(root,installedGenesis,{},false,applicationDirectory);
             must(!pgn::app::preferLightGateway(launch,root+"/runtime/light-gateway",installedGenesis) &&
                  !launch.contains("PGN_HORIZON_LIGHT_ORIGIN"), "no fixed address");
-            Assistant view({}, {1380,970}, false, context.lightMinerUnavailable);
+            Assistant view;
             must(view.full->isChecked() && view.light->isEnabled(), "card availability");
             view.light->click();
             must(view.card->answers().role==HorizonRole::LightMiner, "role after interaction");
