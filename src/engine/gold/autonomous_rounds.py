@@ -24,7 +24,7 @@ from light_gateway import CoreObservationError, InvalidScope
 from relay_gold import decode_piece, encode_piece
 from self_reservations import SelfReservation
 from ticket_intent import _id
-from work_relay import MAX_PIECE, STALE
+from work_relay import STALE
 
 
 def select_slots(remaining, limit=AUDIT_SLOTS_PER_TICKET):
@@ -68,7 +68,7 @@ class Slot:
 _WIRE = {"block", "beacon", "slot", "proofs", "signature"}
 ANSWER = "deposit-answer"
 PRIOR_ANSWER = "prior-answer"
-TAKEN = "audit-taken"
+TAKEN = "taken-audit"  # Beta 127 sent "audit-taken", whose signature did not name the audits: ignored
 MAX_DISPUTES = 8  # per report: enough to show that an audit failed
 
 
@@ -139,6 +139,18 @@ class AutonomousWorker:
             target = offer["draw"].get("target_numerator"), offer["draw"].get("target_denominator")
             tasks.extend(Slot(job, i, target=None if None in target else target) for i in slots)
         return tuple(tasks)
+
+    def tell_taken(self, worker, head, tasks):
+        """The miner signs the very audits it takes, so that its neighbours' tables show them violet and nobody can
+        paint another one in its name. A colour never costs the miner its work."""
+        taken = [[task.job.draw.report.request, task.job.draw.report.identity[::-1].hex(), task.job.draw.beacon,
+                  task.slot] for task in tasks]
+        if not taken:
+            return
+        try:
+            worker._open_audit_exchange(head, "answer", dict(request=taken[0][0], answers={"taken": taken}))
+        except Exception:
+            pass  # an older node, or a new block: the audits are named again when they are next handed out
 
     def samples(self, worker, task):
         """The function that gives (count, trace) for each centile of this slot."""
@@ -385,6 +397,8 @@ class AutonomousRounds:
             elif subject in jobs and (request, jobs[subject][0].draw.beacon) in self.refused:
                 del jobs[subject]
                 anchors.pop(subject, None)
+                if job is not None and job.placed == placed:
+                    jobs[subject] = self.jobs[subject]
                 again = True
         return again
 
@@ -431,6 +445,8 @@ class AutonomousRounds:
         """One draw per report, the same on every node that holds the same answers: the one with both answers,
         else the oldest one answered; this node's own while nobody answered. Caller holds the lock."""
         key, job, draw, anchor = self._find(request, report_id)
+        if key in self.service.receipt_pieces and len(self.answers.get(key, {})) == 2:
+            return  # Core already accepted the receipt of these two answers: no draw replaces them
         known = {beacon: held for beacon, held in self.rivals.get((request, report_id), {}).items() if held[1]}
         own = self.answers.get(key, {})
         if own:
@@ -465,23 +481,25 @@ class AutonomousRounds:
         self.adopted = {key for key in self.adopted if key[0] in requests}
         self.refused = {key for key in self.refused if key[0] in requests}
 
-    def note_taken(self, actor, head, signature, reports, offers):
-        """The audits this signed request of a miner was given, for the neighbours' tables (violet)."""
+    def note_taken(self, actor, head, signature, request, taken):
+        """The audits a miner says it took, signed by it, for the neighbours' tables (violet). Only those this node
+        handed to it are kept."""
+        try:
+            _check_taken(request, taken)
+        except (TypeError, ValueError) as error:
+            raise InvalidScope("Expected the audits this miner took") from error
         with self.lock:
-            for offer in offers:
-                draw = offer["draw"]
-                for slot in offer["slots"]:
-                    try:
-                        piece = encode_piece(dict(genesis=self.service.genesis, request=draw["request_id"],
-                                                  report=draw["report_id"], beacon=draw["beacon"], slot=slot,
-                                                  actor=actor, head=head, reports=reports, signature=signature))
-                    except ValueError:
-                        return  # a colour never costs the miner its work
-                    if len(piece) <= MAX_PIECE:
-                        self.takes.setdefault((draw["request_id"], draw["report_id"]), {}).setdefault(
-                            (draw["beacon"], slot), piece)
-        if offers and self.announce is not None:
+            for index, (number, report, beacon, slot) in enumerate(taken):
+                found = self._find(number, report)
+                if (found is None or found[1].draw.beacon != beacon
+                        or self.offered.get(found[0], {}).get(slot) != actor):
+                    continue
+                self.takes.setdefault((number, report), {}).setdefault((beacon, slot), encode_piece(dict(
+                    genesis=self.service.genesis, actor=actor, head=head, request=request, taken=taken, item=index,
+                    signature=signature)))
+        if self.announce is not None:
             self.announce()
+        return dict(request=request, accepted=True)
 
     def _rows(self):
         """What a restart must not lose: the draw, the answers and the taken audits of every finished report."""
@@ -493,7 +511,7 @@ class AutonomousRounds:
                 draw=draw, anchor=anchor, adopted=(job.draw.report.request, job.draw.beacon) in self.adopted,
                 answers=[[a.actor, _prior_wire(job, a)] for _, a in sorted(self.answers.get(key, {}).items())],
                 taken=sorted(self.offered.get(key, {}).items()),
-                takes=[[*at, piece.decode("ascii")] for at, piece in sorted(self.takes.get(
+                signed=[[*at, piece.decode("ascii")] for at, piece in sorted(self.takes.get(
                     (job.draw.report.request, job.draw.report.identity[::-1].hex()), {}).items())]), sort_keys=True))
                 for key, job, draw, anchor in held if self.answers.get(key) or self.offered.get(key))
 
@@ -539,7 +557,7 @@ class AutonomousRounds:
                     _require(points is None, "Unexpected stored answer")
                     answers[answer.slot] = answer
                 taken = {slot: actor for slot, actor in state["taken"] if slot in (0, 1) and type(actor) is str}
-                takes = {(beacon, slot): piece.encode("ascii") for beacon, slot, piece in state["takes"]}
+                takes = {(beacon, slot): piece.encode("ascii") for beacon, slot, piece in state.get("signed", ())}
             except (KeyError, TypeError, ValueError):
                 continue  # computed again, as before
             with self.lock:
@@ -783,17 +801,46 @@ class AutonomousRounds:
             self.service.qualify_placed(job, self.curve, answers)
         except (CoreRpcUnavailable, CoreObservationError, CoreRpcError, OSError, ValueError, KeyError, TypeError) as error:
             self.service.stats["errors"] += 1
-            request, beacon = job.draw.report.request, job.draw.beacon
             if isinstance(error, CoreRpcError) and self.service._core_verdict(error) is False:
-                with self.lock:
-                    if (request, beacon) in self.adopted and self.jobs.get(subject, (None,))[0] == job:
-                        # Core drew other auditors on that block: back to this node's own draw, audited here.
-                        self.refused.add((request, beacon))
-                        self.adopted.discard((request, beacon))
-                        for held in (self.jobs, self.anchors, self.answers, self.offered):
-                            held.pop(subject, None)
-                        self.incomplete = True
-                        self.touched.add(request)
+                self._leave(subject, job)
+
+    def _leave(self, subject, job):
+        """Core refused the receipt of a draw taken from a neighbour: it drew other auditors on that block. The
+        answers set aside for it come back, on their own draw; else this node asks Core for a draw again."""
+        rules, r = rules_for(self.service.genesis), job.draw.report
+        key = r.request, r.identity[::-1].hex()
+        with self.lock:
+            aside = {beacon: held for beacon, held in self.rivals.get(key, {}).items() if held[1]}
+        usable = {beacon for beacon, (height, _) in aside.items() if self._on_branch(beacon, height)}
+        with self.lock:
+            held = self.jobs.get(subject)
+            if (r.request, job.draw.beacon) not in self.adopted or held is None or held[0] != job:
+                return
+            self.refused.add((r.request, job.draw.beacon))
+            self.adopted.discard((r.request, job.draw.beacon))
+            for kept in (self.jobs, self.anchors, self.answers, self.offered, self.disputes):
+                kept.pop(subject, None)
+            self.touched.add(r.request)
+            rivals = self.rivals.get(key, {})
+            for beacon in sorted(usable & rivals.keys(), key=lambda b: (len(rivals[b][1]) < 2, rivals[b][0], b)):
+                height, answers = rivals[beacon]
+                claim = self.draws.get(subject)
+                if (r.request, beacon) in self.refused:
+                    continue
+                try:
+                    if claim is not None and claim.get("beacon") == beacon:
+                        self.jobs[subject] = AuditJob.from_draw(rules, job.placed, self.height, claim), claim
+                    elif rules.prior_anchor_allowed(job.placed.height, height):
+                        self.jobs[subject], self.anchors[subject] = self._drawn_on(*held, beacon, height), height
+                        self.adopted.add((r.request, beacon))  # judged by Core like any other
+                    else:
+                        continue
+                except (KeyError, TypeError, ValueError):
+                    continue
+                self.answers[subject] = dict(answers)
+                del rivals[beacon]
+                return  # its receipt is made at the next turn, or its missing answer is offered
+            self.incomplete = True
 
 
 class DepositAnswerKind:
@@ -991,51 +1038,64 @@ def _unplaced(job):
                                                          job.start, job.end, True)
 
 
+def _check_taken(request, taken):
+    _require(type(taken) is list and 1 <= len(taken) <= AUDIT_SLOTS_PER_TICKET, "Unexpected number of taken audits")
+    for item in taken:
+        _require(type(item) is list and len(item) == 4 and type(item[3]) is int and item[3] in (0, 1),
+                 "Malformed taken audit")
+        for value in item[:3]:
+            _id(value)
+    _require(request == taken[0][0] and len({tuple(item) for item in taken}) == len(taken), "Malformed taken audits")
+
+
 class TakenKind:
-    """An audit a miner took, between neighbours: its line is violet on every node. It carries the miner's own
-    signed request for work. It only colours the table: no audit is withheld from a miner because of it."""
+    """An audit a miner took, between neighbours: its line is violet on every node. The miner signed the list of the
+    audits it took (report, draw and slot); the piece names one of them. It only colours the table: no audit is
+    withheld from a miner because of it."""
     name = TAKEN
-    fields = frozenset({"genesis", "request", "report", "beacon", "slot", "actor", "head", "reports", "signature"})
+    fields = frozenset({"genesis", "actor", "head", "request", "taken", "item", "signature"})
 
     def __init__(self, rounds):
         self.rounds = rounds
 
     def _item(self, data):
         item = decode_piece(data, self.rounds.service.genesis, self.fields)
-        for key in ("request", "report", "beacon", "head"):
-            _id(item[key])
-        _require(type(item["slot"]) is int and item["slot"] in (0, 1) and type(item["actor"]) is str
-                 and type(item["reports"]) is list and type(item["signature"]) is str, "Malformed taken audit")
-        return item
+        _id(item["head"])
+        _check_taken(item["request"], item["taken"])
+        _require(type(item["item"]) is int and 0 <= item["item"] < len(item["taken"]) and type(item["actor"]) is str
+                 and type(item["signature"]) is str, "Malformed taken audit")
+        return item, *item["taken"][item["item"]]
 
     def verify(self, data):
         rounds, service = self.rounds, self.rounds.service
         try:
-            item = self._item(data)
-            signed = dialogue_challenge(service.genesis, item["head"], item["actor"], "open-work",
-                                        dict(actor=item["actor"], reports=item["reports"]))
+            item, request, report, beacon, _ = self._item(data)
+            signed = dialogue_challenge(service.genesis, item["head"], item["actor"], "open-answer",
+                                        dict(actor=item["actor"], request=item["request"],
+                                             answers={"taken": item["taken"]}))
         except Exception:
             return False
         with rounds.lock:
-            found = rounds._find(item["request"], item["report"])
-            if (item["request"], item["beacon"]) in rounds.refused:
+            found = rounds._find(request, report)
+            if (request, beacon) in rounds.refused:
                 return STALE
         if found is None:
             return None
-        if item["beacon"] != found[1].draw.beacon:
-            height = rounds._anchor_verdict(found[1], item["beacon"])
+        if beacon != found[1].draw.beacon:
+            height = rounds._anchor_verdict(found[1], beacon)
             if type(height) is not int:
                 return height
         return service._verify(item["actor"], item["signature"], signed)
 
     def deliver(self, data):
-        rounds, item = self.rounds, self._item(data)
+        rounds = self.rounds
+        item, request, report, _, slot = self._item(data)
         with rounds.lock:
-            found = rounds._find(item["request"], item["report"])
+            found = rounds._find(request, report)
             if found is None:
                 return
-            rounds.offered.setdefault(found[0], {}).setdefault(item["slot"], item["actor"])
-            rounds.touched.add(item["request"])
+            rounds.offered.setdefault(found[0], {}).setdefault(slot, item["actor"])
+            rounds.touched.add(request)
 
     def pieces(self):
         rounds = self.rounds
