@@ -15,6 +15,7 @@ import test_incident_17dec_unsigned_offer as offered
 import autonomous_rounds as ar
 
 m, shown = offered.m, offered.other.shown
+LISTEN_SECONDS = ar.LISTEN_SECONDS
 
 
 def key(task):
@@ -36,6 +37,7 @@ class OneSearchPerAudit(shown.Bench):
         self.left, self.right = self.node(1), self.node(2)
         for node in (self.left, self.right):
             node.service.step()
+        self.enterContext(patch.object(ar, "LISTEN_SECONDS", LISTEN_SECONDS))  # from the next restart on
 
     def auditor(self, node, actor, seconds, meanwhile=lambda: None):
         """A miner whose audits last that long; `meanwhile` happens halfway through each of them."""
@@ -125,6 +127,37 @@ class OneSearchPerAudit(shown.Bench):
             free = {(offer["draw"]["request_id"], slot) for offer in node.service.autonomous.offers(
                 m.OWNER, node.head()["head_hash"]) for slot in offer["slots"]}
             self.assertFalse(free & over)
+
+    def test_a_node_that_restarts_hears_its_neighbours_first(self):
+        """The bench, 22:18:28: B came back, its miner took three audits answered while it was closed, two seconds
+        before its neighbours' answers reached it. The next block settled them: 18 refusals, three answers lost."""
+        self.net.remove(2)  # B is closed
+        self.talk(self.left)
+        answered = self.left.miner(m.A)
+        done = {key(task) for task in self.takes(answered, self.left) if answered.compute(task)}
+        self.assertEqual(len(done), 3)
+        self.net.link(1, 2)
+        self.right.restart()
+        self.right.service.step()
+        back = self.auditor(self.right, m.B, 18)
+        for task in self.takes(back, self.right):
+            back.compute(task)
+        self.assertFalse(done & set(self.searched), "answered while it was closed")
+        self.talk(self.left, self.right)
+        self.now += LISTEN_SECONDS
+        while tasks := self.takes(back, self.right):
+            for task in tasks:
+                self.assertTrue(back.compute(task))
+        self.assertFalse(done & set(self.searched))
+        self.once(2 * shown.TICKETS - 3)
+
+    def test_a_node_without_neighbours_audits_alone_after_a_restart(self):
+        self.net.remove(2)
+        self.left.restart()
+        self.left.service.step()
+        self.assertEqual(self.takes(self.left.miner(m.A), self.left), ())
+        self.now += LISTEN_SECONDS
+        self.assertEqual(len(self.takes(self.left.miner(m.A), self.left)), 3)
 
 
 if __name__ == "__main__":

@@ -50,6 +50,9 @@ PRIOR = "prior:"
 ANSWER_ATTEMPTS = 6  # an answer refused while the node reads a new block is sent again for a minute
 ANSWER_RETRY_SECONDS = 10
 TAKE_HOLD_SECONDS = 120  # an audit a miner took is not handed to another one meanwhile: its answer is being computed
+# A node that starts hands out no audit before its neighbours told it what was answered while it was closed. They
+# announce it as they connect, and again 15 s later (EXCHANGE_LIFETIME) if this node was not listening yet.
+LISTEN_SECONDS = 30
 HEAD_WAIT_STEPS, HEAD_WAIT_SECONDS = 6, 0.5  # an answer on a block not read yet waits up to 3 s for it
 
 
@@ -225,6 +228,7 @@ class AutonomousRounds:
         self.answers = {}
         self.disputes = {}  # subject -> {(actor, slot): wire}: searches that differ from the miner's deposit
         self.announce = None  # the neighbour relay's publish_soon, once it carries DepositAnswerKind
+        self.offers_from = 0  # LISTEN_SECONDS after the first head read, on a node with a relay
         self.incomplete = False
         # Finished reports not in a block yet, audited on the tip their auditor read (Alex, 16 Dec 2026: "les
         # audits deviennent affectables dès que la ligne est orange"): request -> (job, draw, anchor height).
@@ -362,6 +366,8 @@ class AutonomousRounds:
                         held.setdefault(slot, answer)
                     self.offered.setdefault(subject, set()).update(taken)
                 self.anchors = anchors
+                if self.head is None and self.announce is not None:
+                    self.offers_from = time.monotonic() + LISTEN_SECONDS
                 self.head, self.height, self.incomplete = tip, height, incomplete
                 self.pending, self.jobs, self.draws = pending, jobs, draws
         # A report finished since the last look is offered at once, not at the next block (Alex, 16 Dec 2026).
@@ -657,7 +663,7 @@ class AutonomousRounds:
 
     def offers(self, actor, tip, limit=AUDIT_SLOTS_PER_TICKET):
         with self.lock:
-            if self.head != tip or not limit:
+            if self.head != tip or not limit or time.monotonic() < self.offers_from:
                 return []
             remaining = {}
             every = list(self.jobs.items()) + [(prior_key(request), (job, draw))
