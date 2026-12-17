@@ -76,7 +76,7 @@ void saving(const QTemporaryDir& dir)
     need(pgn::app::saveHorizonRole(nested, HorizonRole::FullNode), "save creates its folder");
     need(content(nested) == "full-node\n", "exact Full Node bytes");
     need(pgn::app::saveHorizonRole(nested, HorizonRole::LightMiner), "save replaces");
-    need(content(nested) == "light-miner-p2p\n", "exact Light Miner bytes");
+    need(content(nested) == "light-miner\n", "exact Light Miner bytes");
     need(pgn::app::readHorizonRole(true, nested, HorizonRole::FullNode).role == HorizonRole::LightMiner, "round trip");
     need(pgn::app::horizonRoleUsesLocalCore(HorizonRole::FullNode) &&
          !pgn::app::horizonRoleUsesLocalCore(HorizonRole::LightMiner), "only a Full Node runs its own Core");
@@ -126,13 +126,8 @@ void issuerFree(const QTemporaryDir& dir)
     // The choice made today is kept, without a warning: the Light Miner finds its full node by itself.
     need(pgn::app::saveHorizonRole(path, HorizonRole::LightMiner), "save light");
     const auto chosen = pgn::app::readStartupRole(true, true, path);
-    need(chosen.role == HorizonRole::LightMiner && chosen.warning.isEmpty() && !chosen.earlierLight, "the chosen Light Miner is kept");
+    need(chosen.role == HorizonRole::LightMiner && chosen.warning.isEmpty(), "the chosen Light Miner is kept");
     need(pgn::app::readStartupRole(true, false, path).role == HorizonRole::LightMiner, "on an issuer chain too");
-    // A choice made on an older chain, when this one had no Light Miner: that computer has run as a Full Node
-    // since, and an update does not turn the network's node off. The user is told the mode is back.
-    write(path, "light-miner\n");
-    const auto earlier = pgn::app::readStartupRole(true, true, path);
-    need(earlier.role == HorizonRole::FullNode && earlier.earlierLight && !earlier.warning.isEmpty(), "an old choice runs as Full Node");
     // Chains with an issuer keep their behaviour exactly.
     const auto issuer = pgn::app::readStartupRole(true, false, path);
     need(issuer.role == HorizonRole::LightMiner && issuer.warning.isEmpty(), "issuer chain keeps the saved mode");

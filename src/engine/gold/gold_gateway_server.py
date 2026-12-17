@@ -773,7 +773,8 @@ class GoldGatewayServer(_PooledTlsServer):
             lights = self._light_peers()
             if lights is not None and is_light_frame(payload):
                 # A Light Miner's question: its own few slots, never those of this node's miner or neighbours.
-                lights.offer(peer, identity, payload, partial(self._answer_light_peer, rpc, peer, identity))
+                lights.offer(peer, identity, payload, partial(self._answer_light_peer, rpc, peer, identity),
+                             partial(self._release_light_peer, rpc))
                 continue
             if not self.slots.acquire(blocking=False):
                 self._send_native_work(rpc, peer, identity, work_overloaded(identity))
@@ -803,6 +804,15 @@ class GoldGatewayServer(_PooledTlsServer):
 
     def _answer_light_peer(self, rpc, peer, identity, status, value):
         self._send_native_work(rpc, peer, identity, work_reply(identity, status, value))
+
+    @staticmethod
+    def _release_light_peer(rpc, peer):
+        """Core's inbound Work places are shared with the neighbours: a Light Miner without a place here
+        must not keep one there. It asks another full node."""
+        try:
+            rpc.call("disconnectnode", ["", peer])
+        except (OSError, RuntimeError):
+            pass  # already gone
 
     @staticmethod
     def _send_native_work(rpc, peer, identity, response):
@@ -1046,8 +1056,6 @@ def main(argv=None):
                         help="Public DNS name and port Light Miners use to reach the door (their Host header)")
     parser.add_argument("--light-door-strangers", type=int,
                         help="Live reservations this door keeps for owners without proven work")
-    parser.add_argument("--light-miners", action="store_true",
-                        help="Answer the Light Miners that reach this node over its ordinary P2P port")
     config = issuer_free_work_profile(parser.parse_args(argv))
     if not config.light_door and (config.light_door_port is not None or config.light_door_authority
                                   or config.light_door_strangers is not None):
@@ -1069,14 +1077,13 @@ def main(argv=None):
             parser.error(str(error))
     else:
         light_door = None
-    if config.light_miners and light_door is None:
-        # Only when its owner asks (17 Dec 2026, Alex: a Full Node stays exactly what it was). It then answers
-        # the Light Miners that find it on the P2P network, over the port it already has: no new port, no
-        # address, no relay (tasks 81, 82).
-        from gold_chain_rules import rules_for
+    from gold_chain_rules import rules_for
+    serve_light_peers = bool(config.common_owned_work and rules_for(config.genesis).self_reservation)
+    if serve_light_peers and light_door is None:
+        # Every full node of the application answers the Light Miners that find it on the P2P network, as peers
+        # serve peers (Alex, 17 Dec 2026), over the port it already has: no setting, no new port, no address
+        # (tasks 81, 82). They have their own slots, never those of its miner or of its neighbours.
         from relay_self_reservations import LightDoor
-        if not config.common_owned_work or not rules_for(config.genesis).self_reservation:
-            parser.error("Only the application's full node of an issuer-free chain answers Light Miners")
         light_door = LightDoor()
     if not 0 <= config.port < 65536 or not 1 <= config.workers <= 64:
         parser.error("Invalid local gateway port or worker count")
@@ -1221,7 +1228,7 @@ def main(argv=None):
     if light_door is not None:
         if ticket_assignments is not None and ticket_assignments.self_signer(config.genesis) is not None:
             gateway.light_door = light_door
-            if config.light_miners:
+            if serve_light_peers:
                 gateway.light_peers = LightPeers(gateway)
         elif config.light_door:
             parser.error("A door needs this node's own Work identity")

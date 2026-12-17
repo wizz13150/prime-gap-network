@@ -40,7 +40,9 @@ assert LIGHT_PEER_ROUTES <= ROUTES.keys()
 CHUNK = 45_000                       # deflated bytes per message: 60,000 characters of base64
 MAX_ANSWER_BYTES = 8 * 1024 * 1024   # JSON text of one answer
 MAX_PARTS = 64                       # of one question or one answer, deflated (2.9 MB)
-MAX_LIGHT_PEERS = 12                 # Light Miners at once: half of the Work places Core gives to inbound peers
+# Core shares its Work places and exchanges between all peers (work_transport.h: 24 inbound places, 32 exchanges
+# each way). Light Miners never hold more than half of either: the rest stays free for full nodes.
+MAX_LIGHT_PEERS = 12
 LIGHT_WORKERS = 4
 LIGHT_SLOTS = 16
 CALLS_PER_PEER = 4                   # unfinished questions or answers kept for one Light Miner
@@ -144,6 +146,7 @@ class LightPeers:
             self._bytes -= held.size
 
     def _admit(self, peer):
+        """(admitted, peers to release): the Light Miners that stay connected never exceed the places."""
         now = self.clock()
         with self._lock:
             for key in [key for key, held in self._calls.items() if held.until <= now]:
@@ -152,15 +155,23 @@ class LightPeers:
             known = peer in self._peers and now - self._peers[peer] < QUIET_SECONDS
             if not known and active >= self.places:
                 self._peers.setdefault(peer, -QUIET_SECONDS + now)  # no place, yet still not a neighbour
-                return False
+                return False, [peer]
             self._peers[peer] = now
-            return True
+            if len(self._peers) <= self.places:
+                return True, []
+            return True, [other for other, seen in self._peers.items() if now - seen >= QUIET_SECONDS]
 
     # ------------------------------------------------------------ offers
-    def offer(self, peer, identity, payload, send):
-        """Answer one message through send(status, value), from the Light Miners' own slots."""
-        if not self._admit(peer):
+    def offer(self, peer, identity, payload, send, release=lambda _peer: None):
+        """Answer one message through send(status, value), from the Light Miners' own slots.
+
+        release(peer) ends the connection of a Light Miner that has no place here."""
+        admitted, leaving = self._admit(peer)
+        if not admitted:
             send(503, error("light_places_full"))
+        for other in leaving:
+            release(other)
+        if not admitted:
             return
         if not self._slots.acquire(blocking=False):
             send(503, error("work_queue_full"))

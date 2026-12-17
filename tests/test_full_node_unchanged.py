@@ -1,7 +1,8 @@
-"""A Full Node that does not answer Light Miners is the Full Node of Beta 130 (Alex, 17 Dec 2026).
+"""For its own work, a Full Node is the Full Node of Beta 130, and it serves Light Miners besides (Alex, 17 Dec 2026).
 
 The same scenario runs in two processes: one with the engine of Beta 130, taken from git, the other with
-today's. Every call to the Core, every peer asked, every answer and every option must be the same. It covers
+today's, which has Light Miners connected and asking all along. For the node, its miner and its neighbours,
+every call to the Core, every peer asked, every answer and every option must be the same. It covers
 the five engine files that the Light Miner changed: gold_gateway_server, neighbour_relay, audit_payments,
 native_work_transport and loopback_http. Nothing here starts a Core, a miner or a connection.
 """
@@ -33,20 +34,39 @@ def probe():
     import native_work_transport as transport
     import neighbour_relay
 
-    trace = {}
+    try:
+        from light_frames import LightPeers, is_light_frame
+    except ImportError:  # Beta 130
+        LightPeers = None
+
+        def is_light_frame(_payload):
+            return False
+    trace, light_trace = {}, {}
+    LIGHT = [900, 901]  # two Light Miners connected to today's node
+
+    def with_lights(ids):
+        return LIGHT[:1] + ids + LIGHT[1:] if LightPeers and type(ids) is list and ids else ids
+
+    def light_peers(node):
+        if LightPeers:
+            node.light_peers = LightPeers(node)
+            for peer in LIGHT:
+                assert node.light_peers._admit(peer) == (True, [])
+        return node
+
     genesis = "551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd"
     peer_lists = [[], [4], [7, 8, 9], [1, "x", -1, None, 2], list(range(40))]
 
     # 1. Who this node treats as a neighbour: relay, audit payments, signed Work, owned audits.
     class Rpc:
         def __init__(self, ids):
-            self.ids, self.calls = ids, []
+            self.ids, self.calls = with_lights(ids), []
 
         def call(self, method, arguments=None):
             self.calls.append([method, arguments])
             if method == "getpgnworkpeers":
                 return self.ids
-            if method == "getpeerinfo":
+            if method == "getpeerinfo":  # (Core lists every peer)
                 return [{"id": peer, "transport_protocol_type": "v2", "session_id": "ab" * 32}
                         for peer in self.ids or () if type(peer) is int]
             raise AssertionError(method)
@@ -54,6 +74,7 @@ def probe():
     def gateway(rpc=None):
         made = object.__new__(server_module.GoldGateway)
         made.genesis = genesis
+        light_peers(made)
         if rpc is not None:
             made.work_signer = SimpleNamespace(rpc=rpc)
         return made
@@ -61,7 +82,9 @@ def probe():
     trace["relay"], trace["payments"], trace["signed work"], trace["owned audits"] = [], [], [], []
     for ids in (*peer_lists, None, {"peers": 1}):
         rpc = Rpc(ids)
-        trace["relay"].append([neighbour_relay.RoutedTransport(rpc, None, None).peers(), rpc.calls])
+        lights = getattr(gateway(), "light_peers", None)
+        options = {} if lights is None else {"neighbours": lights.neighbours}
+        trace["relay"].append([neighbour_relay.RoutedTransport(rpc, None, None, **options).peers(), rpc.calls])
         if type(ids) is not list:
             continue
         rpc, asked = Rpc(ids), []
@@ -115,7 +138,14 @@ def probe():
 
     for name, slots in (("offers", 4), ("offers, no free slot", 0)):
         for relayed in (False, True):
-            waiting, sent, stop = list(frames), [], Event()
+            waiting, sent, stop, submitted = [], [], Event(), []
+            for frame in frames:
+                asked = frame and is_light_frame(frame.get("payload"))
+                if not asked and LightPeers:  # a Light Miner asks between two offers of the neighbours
+                    identity = f"c{len(waiting):031x}"
+                    waiting.append({"peer": LIGHT[len(waiting) % 2], "id": identity, "payload": json.dumps(
+                        {"id": identity, "route": "/v1/light", "payload": light}, separators=(",", ":"))})
+                waiting.append(frame)
 
             class Core:
                 def call(self, method, arguments=None):
@@ -131,14 +161,28 @@ def probe():
 
             server = object.__new__(server_module.GoldGatewayServer)
             server.gateway = answering()
+            light_peers(server.gateway)
             server.gateway.work_signer = SimpleNamespace(rpc=Core())
             server.relay = SimpleNamespace(offer=lambda *given: json.dumps(given)) if relayed else None
             server.slots = BoundedSemaphore(4)
-            server.executor = SimpleNamespace(submit=lambda function, *given: function(*given))
+
+
+            def submit(function, *given):
+                submitted.append(given[2])
+                function(*given)
+            server.executor = SimpleNamespace(submit=submit)
             for _ in range(4 - slots):
                 server.slots.acquire()
             server._poll_native_work(stop)
-            trace[f"{name}, relay {relayed}"] = sent
+            lights = getattr(server.gateway, "light_peers", None)
+            if lights is not None:
+                lights._pool.shutdown()
+            # The questions on the Light Miners' own route are theirs; all the others must be answered as before.
+            theirs = {frame["id"] for frame in frames if frame and '"/v1/light"' in frame.get("payload", "")}
+            mine = [item for item in sent if item[1] not in theirs and not item[1].startswith("c")]
+            trace[f"{name}, relay {relayed}"] = [mine, [item for item in submitted if item not in theirs], server.slots._value]
+            light_trace[f"{name}, relay {relayed}"] = [len([item for item in sent if item[1].startswith("c")]),
+                                                       len([item for item in submitted if item.startswith("c")])]
 
     # 3. The longest question accepted on every HTTP route.
     trace["limits"] = {}
@@ -207,9 +251,10 @@ def probe():
                 code = f"exit {stop.code}"
             finally:
                 mock.patch.stopall()
-        built.update(code=code, calls=calls, door=node.light_door is not None, node=sorted(vars(node)))
+        light_trace.setdefault("door", []).append([node.light_door is not None, "light_peers" in vars(node)])
+        built.update(code=code, calls=calls, node=sorted(set(vars(node)) - {"light_peers"}))
         trace["launch"].append(built)
-    print(json.dumps(trace, sort_keys=True, default=lambda value: value.value if isinstance(value, HTTPStatus) else type(value).__name__))
+    print(json.dumps([trace, light_trace], sort_keys=True, default=lambda value: value.value if isinstance(value, HTTPStatus) else type(value).__name__))
 
 
 class Beta130(unittest.TestCase):
@@ -239,23 +284,36 @@ class Beta130(unittest.TestCase):
         return json.loads(done.stdout.splitlines()[-1])
 
     def test_the_same_trace(self):
-        self.assertEqual(sorted(self.before), sorted(self.now))
-        for part in self.before:
+        (before, _), (now, _) = self.before, self.now
+        self.assertEqual(sorted(before), sorted(now))
+        for part in before:
             with self.subTest(part):
-                self.assertEqual(self.before[part], self.now[part])
+                self.assertEqual(before[part], now[part])
 
     def test_the_scenario_really_ran(self):
-        self.assertEqual(self.now["relay"][2][0], [7, 8, 9])
-        self.assertEqual(self.now["payments"][2][0], [7, 8, 9])
-        self.assertEqual([peer for peer, _ in self.now["signed work"][2][0]], [7, 8, 9])
-        self.assertEqual([peer for peer, _, _ in self.now["owned audits"][2][0][0]], [7, 9])
-        self.assertGreater(len(self.now["offers, relay True"]), 50)
-        self.assertEqual([launch["code"] for launch in self.now["launch"]][1:], [self.now["launch"][1]["code"]] * 3)
-        self.assertEqual([launch["door"] for launch in self.now["launch"]], [False, False, False, True])
-        self.assertTrue(all("served" in launch for launch in self.now["launch"][1:]))
-        # A Light Miner's question gets the answer that an unknown route always got.
-        light = [text for _, _, _, text in self.now["offers, relay True"] if "capability_unavailable" in text]
-        self.assertGreaterEqual(len(light), 3)
+        now, _ = self.now
+        self.assertEqual(now["relay"][2][0], [7, 8, 9])
+        self.assertEqual(now["payments"][2][0], [7, 8, 9])
+        self.assertEqual(now["payments"][4][0], list(range(len(now["payments"][4][0]))), "no neighbour lost its turn")
+        self.assertEqual([peer for peer, _ in now["signed work"][2][0]], [7, 8, 9])
+        self.assertEqual([peer for peer, _, _ in now["owned audits"][2][0][0]], [7, 9])
+        answers, submitted, free = now["offers, relay True"]
+        self.assertGreater(len(answers), 50)
+        self.assertGreater(len(submitted), 50)
+        self.assertEqual(free, 4)
+        self.assertEqual([launch["code"] for launch in now["launch"]], [0] * 4)
+        self.assertTrue(all("served" in launch for launch in now["launch"]))
+
+    def test_light_miners_are_served_besides(self):
+        (_, before), (_, now) = self.before, self.now
+        for part in ("offers, relay True", "offers, relay False", "offers, no free slot, relay True", "offers, no free slot, relay False"):
+            self.assertEqual(before[part], [0, 0])
+            answered, in_the_nodes_slots = now[part]
+            self.assertGreater(answered, 50, "each question got its answer, even with the node's slots all taken")
+            self.assertEqual(in_the_nodes_slots, 0, "never in a slot of the node's miner or neighbours")
+        # Every full node that Horizon launches (--owned), without any setting; never a gateway that is not its own.
+        self.assertEqual(now["door"], [[False, False], [True, True], [True, True], [True, True]])
+        self.assertEqual(before["door"], [[False, False], [False, False], [False, False], [True, False]])
 
 
 if __name__ == "__main__":

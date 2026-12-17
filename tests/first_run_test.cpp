@@ -239,7 +239,7 @@ void answersApplied()
         auto settings = fresh.settings();
         const auto applied = applyFirstRun(answers, *settings, fresh.rolePath, "completed", hooks);
         need(applied.warnings.isEmpty() && applied.roleSaved && applied.nameSaved && applied.publicationAgreed, "applied without warning");
-        need(content(fresh.rolePath) == "light-miner-p2p\n", "the role file holds the choice");
+        need(content(fresh.rolePath) == "light-miner\n", "the role file holds the choice");
         need(adoptions == 0 && !applied.corpusWanted && !settings->contains(first_run_key::extraCorpusWanted),
              "Full Node options are not applied to a Light Miner");
         need(settings->value("public/profileName") == "Wizz_31" && settings->value("public/profileDraft") == "  Wizz_31 " &&

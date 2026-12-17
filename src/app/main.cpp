@@ -633,8 +633,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  const auto rolePath=pgn::app::horizonRoleFile(pgn::app::mutableDataRoot(root));
  const bool issuerFreeChain=goldOnlyTestnet&&pgn::app::issuerFreeGenesis(installedGenesis);
  const auto startupRole=pgn::app::readStartupRole(goldOnlyTestnet,issuerFreeChain,rolePath);
- // Said once: the next start finds the mode this computer has really been running in.
- if(issuerFreeChain&&startupRole.earlierLight)(void)pgn::app::saveHorizonRole(rolePath,startupRole.role);
  const bool useLocalCore=pgn::app::horizonRoleUsesLocalCore(startupRole.role);
  const auto roleTransition=std::make_shared<pgn::app::HorizonRoleTransition>(startupRole.role,rolePath);
  QLabel* roleNotice=nullptr;

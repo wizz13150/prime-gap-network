@@ -109,13 +109,11 @@ void configuration()
          owned.value("PGN_HORIZON_OWNED_WORK_DISCOVERY") == "1" && owned.contains("PGN_HORIZON_VERIFIED_WORK_BOOTSTRAP"), "unchanged");
 }
 
+// Every full node serves Light Miners (17 Dec 2026): nothing in its settings speaks of them.
 void fullNodeSetting()
 {
-    const auto arguments = [](const QJsonObject& config) { return pgn::app::goldGatewayFeatureArguments(config); };
-    need(arguments({}) == QStringList{}, "without the setting a full node is launched as before");
-    need(arguments({{"light_miners", false}}) == QStringList{}, "and when it says no");
-    need(arguments({{"light_miners", true}}) == QStringList{"--light-miners"}, "only its owner turns it on");
-    need(!arguments({{"light_miners", "no"}}), "anything else is refused, like every other setting");
+    need(pgn::app::goldGatewayFeatureArguments(QJsonObject{}) == QStringList{}, "no option");
+    need(pgn::app::goldGatewayFeatureArguments(QJsonObject{{"light_miners", false}}) == QStringList{}, "no setting turns it off");
 }
 
 // The gateway's program is started at once, kept running, and stopped with Horizon.

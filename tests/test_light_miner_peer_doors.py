@@ -159,6 +159,14 @@ class StandInCore:
                 self.claimed.discard((peer, bytes.fromhex(identity)))
                 self.peers[peer].sendall(frame("pgnwork", b"\1\2" + bytes.fromhex(identity) + text.encode()))
             return True
+        if method == "disconnectnode":
+            assert params[0] == ""
+            with self.lock:
+                link = self.peers.pop(params[1], None)
+            if link is None:
+                raise CoreRpcError(-29, "Node not found in connected nodes")
+            link.shutdown(socket.SHUT_RDWR)
+            return None
         raise AssertionError(method)
 
     def stop(self):
@@ -251,6 +259,45 @@ class Mining(PeerCase):
         self.assertEqual(self.ticket(client)[0], head)
         self.assertEqual(self.held(second), kept, "same piece, same hour")
         self.assertEqual(len(self.signed), 1)
+
+    def test_two_full_nodes_stay_connected_and_one_takes_over_at_once(self):
+        first, second, third = self.node("first"), self.node("second"), self.node("third")
+        finder = self.finder(first, second)
+        finder.start()
+        self.assertTrue(finder.found.wait(5))
+
+        def connected():
+            home, spare = finder.home(), finder._spare
+            return None if home is None or spare is None else (home.port, spare.port)
+
+        def wait(condition):
+            until = monotonic() + 8
+            while not condition() and monotonic() < until:
+                sleep(.02)
+            self.assertTrue(condition())
+        wait(connected)
+        both = {first.core.address[1]: first, second.core.address[1]: second}
+        home, spare = connected()
+        self.assertEqual({home, spare}, set(both))
+        finder.book.learn([third.core.address], private=True)
+        # Nothing is searched for the next question: the second one is already there.
+        with mock.patch.object(finder, "connect", side_effect=AssertionError("no search is needed")):
+            both[home].core.stop()
+            self.assertEqual(finder.ask("/v1/status")[0], 200, "the very question that met the failure")
+            self.assertEqual(finder.home().port, spare)
+        finder._next_spare = 0.0
+        finder._wake.set()
+        wait(lambda: connected() == (spare, third.core.address[1]))
+
+    def test_one_full_node_is_enough(self):
+        node = self.node()
+        finder = self.finder(node)
+        finder.start()
+        self.assertTrue(finder.found.wait(5))
+        _, client = self.local(finder)
+        self.ticket(client)
+        self.assertIsNone(finder._spare)
+        self.assertEqual(len(node.core.call("getpgnworkpeers")), 1, "never twice to the same node")
 
     def test_discovery_goes_from_node_to_node(self):
         far = self.node("far")
@@ -382,7 +429,7 @@ class FullNode(PeerCase):
                     {"call": call, "reply": 1}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 lights.answer(1, "00" * 16, text(bad))
-        self.assertTrue(lights._admit(1))
+        self.assertEqual(lights._admit(1), (True, []))
         self.assertEqual(lights.answer(1, "00" * 16, text(good))[1]["received"], 0)
         with self.assertRaises(ValueError):
             lights.answer(1, "00" * 16, text({**good, "part": 2}))
@@ -400,7 +447,9 @@ class FullNode(PeerCase):
         node.social = lambda payload: busy.wait(5) and {} or {}
         first = self.connect(node)
         self.assertEqual(first.ask("/v1/status")[0], 200)
-        self.assertEqual(self.connect(node).ask("/v1/status"), (503, light_frames.error("light_places_full")))
+        refused = mock.Mock()
+        node.light_peers.offer(99, "00" * 16, "", refused)
+        refused.assert_called_once_with(503, light_frames.error("light_places_full"))
         self.assertEqual(node.server.slots._value, node.server.slots._initial_value)
         asking = [Thread(target=first.ask, args=("/v1/social", {}), daemon=True) for _ in range(3)]
         for thread in asking:
@@ -410,6 +459,39 @@ class FullNode(PeerCase):
         busy.set()
         for thread in asking:
             thread.join(5)
+
+    def test_light_miners_leave_half_of_the_core_to_the_neighbours(self):
+        import re
+        text = (Path(light_frames.__file__).parents[3] / "wallet/riecoin-core-upstream-v2606/src/pgn"
+                / "work_transport.h").read_text(encoding="utf-8")
+        inbound = int(re.search(r"MAX_INBOUND_PEERS\{(\d+)\}", text).group(1))
+        exchanges = int(re.search(r"MAX_EXCHANGES\{(\d+)\}", text).group(1)) // 2  # each way
+        self.assertLessEqual(light_frames.MAX_LIGHT_PEERS, inbound // 2)
+        self.assertLessEqual(light_frames.LIGHT_SLOTS, exchanges // 2)
+        self.assertLess(light_peer_client.CHECK_SECONDS * 1.5, light_frames.QUIET_SECONDS)
+
+    def test_a_light_miner_without_a_place_keeps_none_in_the_core(self):
+        node = self.node()
+        node.light_peers.places = 2
+        kept = [self.connect(node) for _ in range(2)]
+        for connection in kept:
+            self.assertEqual(connection.ask("/v1/status")[0], 200)
+        staying = node.core.call("getpgnworkpeers")
+        third = self.connect(node)
+        try:
+            self.assertEqual(third.ask("/v1/status")[0], 503)
+        except PeerError:
+            pass  # the connection ended before the answer was read: the same to a Light Miner
+        self.assertTrue(third.closed.wait(5))
+        self.assertEqual(node.core.call("getpgnworkpeers"), staying)
+        # One that asks nothing any more gives its place in the Core as well.
+        now = monotonic()
+        node.light_peers.clock = lambda: now + light_frames.QUIET_SECONDS + 1
+        self.assertEqual(kept[0].ask("/v1/status")[0], 200)
+        newcomer = self.connect(node)
+        self.assertEqual(newcomer.ask("/v1/status")[0], 200)
+        self.assertTrue(kept[1].closed.wait(5))
+        self.assertEqual(len(node.core.call("getpgnworkpeers")), 2)
 
     def test_a_light_miner_is_no_neighbour_of_the_relay(self):
         node = self.node()
@@ -468,11 +550,23 @@ class Program(PeerCase):
         return process
 
     def get(self, state, path):
+        """Asked again after a cut, as the miner does: like a full node's own, this server gives a connection
+        two seconds to send its question, and a busy computer may take longer."""
+        for last in (False, False, True):
+            try:
+                return self._get(state, path)
+            except ConnectionError:
+                if last:
+                    raise
+
+    def _get(self, state, path, wait=0):
         saved = json.loads((state / "light.json").read_text())
         self.assertEqual((saved["schema"], saved["genesis"]), ("PGN_HORIZON_LIGHT_LOCAL_V1", self.GENESIS))
         trust = ssl.create_default_context(cafile=str(state / "gateway-cert.pem"))
         connection = http.client.HTTPSConnection("127.0.0.1", saved["port"], timeout=10, context=trust)
         try:
+            connection.connect()
+            sleep(wait)
             connection.request("GET", path)
             reply = connection.getresponse()
             return reply.status, json.loads(reply.read())
@@ -501,6 +595,8 @@ class Program(PeerCase):
                 self.assertTrue((state / "light.json").exists(), process.poll())
                 self.assertEqual(self.get(state, "/v1/status"), (200, head))
                 self.assertEqual(self.get(state, "/v1/work-peers")[1]["error"], "unknown_route")
+                with self.assertRaises(ConnectionError):
+                    self._get(state, "/v1/status", wait=2.6)
                 keys.append((state / "gateway-cert.pem").read_bytes())
                 process.stdin.write(b"stop\n")
                 process.stdin.flush()
@@ -671,7 +767,7 @@ class Wire(unittest.TestCase):
 
 
 class Options(unittest.TestCase):
-    """A full node answers Light Miners only when its owner asks for it."""
+    """Every full node of the application answers Light Miners: there is no setting (Alex, 17 Dec 2026)."""
     ISSUER_FREE = "551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd"
 
     def gateway_of(self, *extra):
@@ -713,22 +809,20 @@ class Options(unittest.TestCase):
             self.assertIs(built["gateway"], made)
         return made
 
-    def test_on_when_the_owner_asks(self):
-        made = self.gateway_of("--owned", "--light-miners")
+    def test_on_for_every_full_node(self):
+        made = self.gateway_of("--owned")
         self.assertIsNotNone(made.light_door)
         self.assertIsInstance(made.light_peers, LightPeers)
 
-    def test_off_for_every_other_full_node(self):
-        made = self.gateway_of("--owned")
-        self.assertIsNone(made.light_door)
-        self.assertIsNone(made.light_peers)
+    def test_no_option_turns_it_on_or_off(self):
+        for option in ("--light-miners", "--no-light-miners"):
+            with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                self.gateway_of("--owned", option)
 
     def test_a_gateway_that_is_not_the_applications_is_left_as_it_was(self):
         made = self.gateway_of()
         self.assertIsNone(made.light_door)
         self.assertIsNone(made.light_peers)
-        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
-            self.gateway_of("--light-miners")
 
 
 if __name__ == "__main__":

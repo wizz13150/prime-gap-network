@@ -2,9 +2,9 @@
 
 Tasks 81 and 82: no address, gateway or relay is written in Horizon. The Light Miner does what a node
 does. It knows the nodes it met before (its address book); without any, it asks the packaged Core for the
-first contacts the Core itself would use. Every node it meets gives the addresses it knows. The first
-full node that says it is ready and serves Light Miners becomes its full node, and another one takes over
-when it stops answering. No block is downloaded and no chain is kept.
+first contacts the Core itself would use. Every node it meets gives the addresses it knows. It stays
+connected to two full nodes that are ready: it asks one, and the other takes over at once when that one
+stops answering. No block is downloaded and no chain is kept.
 
 Only what Core's own protocol needs is spoken here: the version handshake, ping, the address messages and
 the Work messages (wallet/riecoin-core-upstream-v2606/src/pgn/work_transport.h).
@@ -44,7 +44,8 @@ PARALLEL_CONNECTIONS = 8
 PARALLEL_CALLS = 3           # of the 4 exchanges Core allows one peer
 BETTER_SECONDS = 0.6         # once a full node answered, how long a higher one may still be preferred
 BOOK_LIMIT = 512
-CHECK_SECONDS = 30.0
+CHECK_SECONDS = 30.0         # under light_frames.QUIET_SECONDS: both full nodes keep a place for this Light Miner
+SPARE_SECONDS = 120.0        # between two searches of a second full node while there is none
 STUCK_SECONDS = 1800.0
 REFUSED_OFFERS = 5           # tickets refused in a row before another full node is asked
 AVOID_SECONDS = 600.0
@@ -427,7 +428,8 @@ class FullNodeFinder:
         self.genesis, self.book, self.first_contacts = genesis, book, tuple(first_contacts)
         self._contacts = {}  # what each first contact answered: the packaged Core is asked once
         self.connect, self.clock = connect, clock
-        self._home = None
+        self._home = self._spare = None  # the full node asked, and the one that takes over
+        self._next_spare, self._spare_height = 0.0, -1
         self._height, self._moved = -1, 0.0
         self._changed = Condition(Lock())
         self._stop = Event()
@@ -446,10 +448,11 @@ class FullNodeFinder:
         self._stop.set()
         self._wake.set()
         with self._changed:
-            home, self._home = self._home, None
+            connections, self._home, self._spare = (self._home, self._spare), None, None
             self._changed.notify_all()
-        if home is not None:
-            home.close()
+        for connection in connections:
+            if connection is not None:
+                connection.close()
         if self._thread is not None:
             self._thread.join(CONNECT_SECONDS + 1)
 
@@ -463,14 +466,23 @@ class FullNodeFinder:
         if avoid:
             self._avoid[connection.host, connection.port] = self.clock() + AVOID_SECONDS
         with self._changed:
+            if self._spare is connection:
+                self._spare = None
             if self._home is connection:
-                self._home = None
+                spare, self._spare = self._spare, None
+                self._home = None if spare is None or spare.closed.is_set() else spare
+                self._height, self._moved, self._failures, self._refused = -1, self.clock(), 0, 0
+                self._next_spare = 0.0
+                self._changed.notify_all()
         connection.close()
         self._wake.set()
 
     def _settle(self, connection, height):
         with self._changed:
             previous, self._home = self._home, connection
+            if self._spare is connection:
+                self._spare = None
+                self._next_spare = 0.0
             self._height, self._moved, self._failures, self._refused = height, self.clock(), 0, 0
             self._changed.notify_all()
         if previous is not None and previous is not connection:
@@ -519,7 +531,7 @@ class FullNodeFinder:
             return None
         return height
 
-    def search(self, *, above=-1, known=()):
+    def search(self, *, above=-1, known=(), first_contacts=True):
         """The best full node among all that can be reached, as (connection, height), or None.
 
         Nodes are tried several at a time; each gives the addresses it knows, which are tried in turn."""
@@ -571,7 +583,7 @@ class FullNodeFinder:
         workers = [Thread(target=visit, name="light-search", daemon=True) for _ in range(PARALLEL_CONNECTIONS)]
         for worker in workers:
             worker.start()
-        best, until, contacts = [], None, list(self.first_contacts) if above < 0 else []
+        best, until, contacts = [], None, list(self.first_contacts) if first_contacts else []
         while not self._stop.is_set():
             if until is not None and self.clock() >= until:
                 break
@@ -630,9 +642,46 @@ class FullNodeFinder:
             self._height, self._moved = height, now
         elif now - self._moved >= STUCK_SECONDS:
             self._moved = now
-            better = self.search(above=height, known=[(home.host, home.port)])
+            spare = self._spare
+            if spare is not None and self._spare_height > height:
+                self._settle(spare, self._spare_height)
+                return
+            known = [(node.host, node.port) for node in (home, spare) if node is not None]
+            better = self.search(above=height, known=known, first_contacts=False)
             if better is not None:
                 self._settle(*better)
+
+    def _keep_spare(self, home):
+        """A second full node, connected and ready. The Light Miner also works with one."""
+        spare = self._spare
+        if spare is not None:
+            try:
+                height = None if spare.closed.is_set() else self._status(spare)
+            except OSError:
+                height = None
+            if height is not None:
+                self._spare_height = height
+                return
+            self.leave(spare)
+            self._next_spare = 0.0
+        now = self.clock()
+        if now < self._next_spare:
+            return
+        self._next_spare = now + SPARE_SECONDS
+        found = self.search(known=[(home.host, home.port), *self._avoid], first_contacts=False)
+        if found is None:
+            return
+        connection, height = found
+        with self._changed:
+            waited = self._home is None and not self._stop.is_set()
+            if not waited and not self._stop.is_set():
+                self._spare, self._spare_height = connection, height
+                connection = None
+        if waited:  # the first one left meanwhile
+            self._settle(connection, height)
+        elif connection is not None:
+            connection.close()
+        self.book.save()
 
     def _run(self):
         pause = 2.0
@@ -640,6 +689,7 @@ class FullNodeFinder:
             self._wake.clear()
             home = self.home()
             if home is not None and not home.closed.is_set():
+                self._keep_spare(home)
                 self._wake.wait(CHECK_SECONDS)
                 if not self._wake.is_set():
                     self._check(home)
