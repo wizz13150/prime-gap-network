@@ -714,6 +714,9 @@ class PlannedWorkGateway(LightGateway):
             self._add_claim_signed_hours(view)
             self._add_settled_signed_hours(view)
             if payload["kind"] == "tickets":
+                # Alex, 17 Dec: one list, the newest ticket first whatever its colour, never grouped by colour.
+                state["leases"].sort(key=lambda lease: -lease["deadline_time"]
+                                     if type(lease.get("deadline_time")) is int else 0)
                 self._ticket_display_keys(view, payload.get("request_id"))
                 if request_id is None and rules_for(self.genesis).report_audits_from:
                     state["ticket_page_revision"] = self._ticket_page_revision(assigned, pending, claims)

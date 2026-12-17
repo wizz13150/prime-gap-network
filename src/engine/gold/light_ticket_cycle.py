@@ -688,6 +688,19 @@ class LightTicketCycle:
         ):
             if submit_audit is None and follow_gold_plan and audit_handoff is not None:
                 submit_audit = lifetime.enter_context(self._audit_sender(stopping, audit_handoff))
+            # Alex, 17 Dec: an audit a miner takes when its ticket starts is violet while that ticket is
+            # searched, blue once answered. The answer is computed before the search, as before, and
+            # sent when the search ends (or when the loop stops), never in the second it was taken.
+            held_answers = []
+            send_answer = submit_audit
+
+            def release_answers():
+                while held_answers:
+                    send_answer(held_answers.pop(0))
+
+            if follow_gold_plan and submit_audit is not None:
+                submit_audit = held_answers.append
+                lifetime.callback(release_answers)
             audit_network = (lifetime.enter_context(ThreadPoolExecutor(max_workers=1))
                              if follow_gold_plan and audit_handoff is not None else network)
             audit_cancelled = Event()
@@ -879,6 +892,7 @@ class LightTicketCycle:
                         work, root = self.compute_planned(assignment, run_job, start_closing_check)
                     except TicketTaken:
                         work = None
+                release_answers()
                 if work is None:
                     # Same round, another ticket: the reports still being published are left alone.
                     self._taken_in_a_row += 1

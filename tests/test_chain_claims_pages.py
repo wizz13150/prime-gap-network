@@ -206,3 +206,21 @@ class Pages(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NewestFirst(unittest.TestCase):
+    def test_rows_follow_the_issue_hour_never_the_colour(self):
+        # Alex, 17 Dec: 09:13, 09:08, 08:51, 08:56 is disorder; one list, the newest ticket first.
+        gateway = Gateway(claims=3, audited=3)
+        hours = {request(0): 1000, request(1): 4000, request(2): 2000}
+        settled = iter([5000, 3000, 1500])
+
+        def signed_hours(view):
+            for lease in view["state"]["leases"]:
+                lease["deadline_time"] = hours.get(lease["request"]) or next(settled)
+
+        gateway._add_settled_signed_hours = signed_hours
+        page = gateway.work_view(dict(head_hash=HEAD, kind="tickets", offset=0, limit=100))["view"]
+        times = [lease["deadline_time"] for lease in page["state"]["leases"]]
+        self.assertEqual(times, sorted(times, reverse=True))
+        self.assertEqual(len(times), 6)
