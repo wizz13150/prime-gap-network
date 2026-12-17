@@ -1770,6 +1770,7 @@ class PlannedWorkGateway(LightGateway):
 
     def planned_report(self, payload):
         if self.archive_free_gold:
+            self._refuse_settled_report(payload)
             return self.gold_settlement.stage_report(payload)
         if (self.report_database is None or type(payload) is not dict or "signature" not in payload
                 or "genesis_audit_quotes" in payload):
@@ -1798,6 +1799,22 @@ class PlannedWorkGateway(LightGateway):
         except sqlite3.Error as error:
             raise CoreObservationError("Signed report storage unavailable") from error
         return {**observation, "report_staged": True}
+
+    def _refuse_settled_report(self, payload):
+        """A report on a range the ledger settled, or that Core closed (most often by this very report's Gold in a
+        block), is answered as audited (409): its miner stops offering it. Before, it was refused as not admitted
+        and offered again until hour E (WIZZ, 17 Dec 2026: the same refusal every few seconds)."""
+        service = getattr(self, "self_reservations", None)
+        if (service is None or type(payload) is not dict or type(payload.get("assigned_ticket")) is not str
+                or not _hash(payload.get("head_hash")) or not rules_for(self.genesis).report_audits_from):
+            return
+        try:
+            number = int.from_bytes(bytes.fromhex(payload["assigned_ticket"])[-8:], "little")
+            settled = service.replay_settled(payload["head_hash"], number)
+        except (ValueError, CoreObservationError):
+            return  # stage_report gives the exact refusal
+        if settled:
+            raise RoundAlreadyAudited()
 
     def prepare_report_batch(self, anchor, head_hash, *, exclude_requests=None):
         """Encode the candidate witness without a chain write or acceptance claim."""

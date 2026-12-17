@@ -588,6 +588,8 @@ class LightTicketCycle:
                 except (WorkPlanInactive, WorkPlanChanged):
                     tell("The work plan changed or closed. The unpublished report remains on disk.")
                     return
+                except WorkRoundAlreadyAudited:
+                    return  # its range is settled or closed in a block: nothing is left to offer
                 except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError):
                     if monotonic() >= hour_ends:
                         tell(REPORT_FILED)
