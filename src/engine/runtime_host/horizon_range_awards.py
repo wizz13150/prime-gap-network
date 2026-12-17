@@ -20,7 +20,7 @@ import sys
 
 import horizon_scientific_gaps as science
 from horizon_core_rpc import CoreRpc
-from horizon_gold_proof import push
+from horizon_gold_proof import compact, push
 from horizon_gold_publications import Reader
 from horizon_ticket_archive import load as completed_ticket
 from pgn_paths import state_path
@@ -28,6 +28,7 @@ from pgn_paths import state_path
 RANGE_SIZE = 250_000_000_000_000
 RANGES_PER_FILE = 40_000
 RANGE_ORIGIN = 0
+SEGMENTS = 100  # Core PartitionCount: the hundredths a report commits
 COIN_SCALE = 10**10
 RED, BRONZE, SILVER, GOLD, QUADRIGANTIUM = range(5)
 MAX_REPORTS = 64 * 2**20
@@ -129,19 +130,46 @@ def gold_gap(payload):
 
 def rosette_claims(payload):
     """Yield the (request, lower prime, gap) of each near miss in a Gold block."""
+    for request, lower, gap, _ in rosette_proofs(payload):
+        yield request, lower, gap
+
+
+def rosette_proofs(payload):
+    """The same, with the place each near miss proves in its report: (segment index, siblings, segment, roots)."""
     reader = Reader(payload)
     combined = payload.startswith(b"PGN/GOLD-ROSETTE-CLAIMS/2\0")
     reader.domain(b"PGN/GOLD-ROSETTE-CLAIMS/2\0" if combined else b"PGN/GOLD-ROSETTE-CLAIMS/1\0")
     for _ in range(reader.count()):
         request = reader.take(32)[::-1].hex()
-        opens_roots = int.from_bytes(reader.take(4), "little") >> 31
+        index = int.from_bytes(reader.take(4), "little")
         reader.count()
-        reader.take(32 * reader.count())
-        reader.field(len(payload))
-        yield request, *certified_gap(reader.field(len(payload)))
-        if opens_roots:
-            reader.take(64)
+        siblings = [reader.take(32) for _ in range(reader.count())]
+        segment = reader.field(len(payload))
+        lower, gap = certified_gap(reader.field(len(payload)))
+        roots = (reader.take(32), reader.take(32)) if index >> 31 else None
+        yield request, lower, gap, (index & 0x7fff_ffff, siblings, segment, roots)
     reader.end()
+
+
+def in_report(proof, report):
+    """True when a near miss proves its place in this report (Core verifySegment and CombinedGoldScientificRoot)."""
+    def integer(value):
+        raw = value.to_bytes((value.bit_length() + 7) // 8, "big")
+        return compact(len(raw)) + raw
+
+    index, siblings, segment, roots = proof
+    expected = bytes.fromhex(report["details_root"])
+    if roots is not None:
+        if sha256(b"PGN/GOLD-SCIENTIFIC-ROOT/2\0" + roots[0] + roots[1]).digest() != expected:
+            return False
+        expected = roots[0]
+    node = sha256(segment).digest()
+    for sibling in siblings:
+        pair = sibling + node if index % 2 else node + sibling
+        node, index = sha256(b"PGN result node V1\0" + pair).digest(), index // 2
+    identity = (bytes.fromhex(report["ticket"]) + integer(report["start"]) + integer(report["end"] - report["start"])
+                + compact(SEGMENTS))
+    return sha256(b"PGN range root V1\0" + identity + node).digest() == expected
 
 
 def gap_identity(lower, gap):
@@ -185,7 +213,8 @@ def read_reports(rpc):
         audits = {row["request_id"]: row for row in page["audits"]}
         for row in page["reports"]:
             request = row["request_id"]
-            lease, audit = leases[request], audits[request]
+            # A ticket without a Gold is listed under its audit key, and leased under its own request.
+            lease, audit = leases[row.get("ticket_request", request)], audits[request]
             jobs = audit["jobs"]
             validated = (row["state"] == "audits_passed" and row["scientific_accepted"] is True
                          and audit["audited"] is True
@@ -195,7 +224,9 @@ def read_reports(rpc):
             reports[request] = dict(
                 ticket=row["ticket"], owner=row["miner_script"], height=row["height"],
                 target_height=jobs[0]["issued"] if early else row["height"],
-                start=int(lease["start"]), end=int(lease["end"]), validated=validated)
+                start=int(lease["start"]), end=int(lease["end"]), validated=validated,
+                **{name: source[name] for source, name in ((row, "ticket_request"), (audit, "details_root"))
+                   if name in source})
         if len(page["reports"]) < 100:
             return reports, tip, height
 
@@ -219,6 +250,7 @@ def read_awards(rpc, reports, height):
     era, rewards, exceptional, exceptional_target = reward_policy(read_genesis(rpc))
     awards, times, targets = [], {}, {}
     pots, pending, golds = Counter(), [], 0
+    tickets = {report["ticket_request"]: report for report in reports.values() if "ticket_request" in report}
     for at in range(1, height + 1):
         block, outputs = read_block(rpc, at)
         times[at], targets[at] = block["time"], block.get("merit_target_q16")
@@ -257,8 +289,13 @@ def read_awards(rpc, reports, height):
 
         pending = []
         payload = tagged(outputs, b"PGN-GOLD-ROSETTE-CLAIMS-1")
-        for request, lower, gap in rosette_claims(payload) if payload else ():
-            report = reports[request]
+        for request, lower, gap, proof in rosette_proofs(payload) if payload else ():
+            report, ticket = reports.get(request), tickets.get(request)
+            # A ticket and a later Gold of another miner can share a request: the proof names the report, as in Core.
+            if ticket is not None and (report is None or in_report(proof, ticket)):
+                report = ticket
+            if report is None:
+                raise ValueError(f"Block {at} pays a rosette of an unknown report")
             colour = rosette(lower, gap, targets[report["target_height"]])
             pending.append((gap_identity(lower, gap), colour, report["owner"], gap, lower))
     return awards, times, len(pending)

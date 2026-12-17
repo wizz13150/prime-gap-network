@@ -3,6 +3,7 @@
 
 #include "gold_rosette_claim_wire.h"
 #include "gold_rosette_fact.h"
+#include "gold_rosette_report.h"
 #include "native_gold_rosette_ordered.h"
 
 #include <chain.h>
@@ -27,6 +28,7 @@ std::optional<std::vector<VerifiedGoldRosetteClaim>> VerifyNativeGoldRosetteClai
     const auto* genesis = parent.GetAncestor(0);
     if (!genesis || !genesis->phashBlock || genesis->GetBlockHash() != audits.audit_chain) return {};
 
+    const auto reports = RosetteReportsAt(audits, parent.nHeight + 1);
     std::map<int32_t, ChainSciencePolicy> policies;
     std::set<uint256> gaps;
     std::vector<VerifiedGoldRosetteClaim> claims;
@@ -37,9 +39,9 @@ std::optional<std::vector<VerifiedGoldRosetteClaim>> VerifyNativeGoldRosetteClai
     };
     const auto prepare = [&](std::size_t index) -> std::optional<PreparedClaim> {
         const auto& item = (*encoded)[index];
-        const auto found = audits.find(item.request);
-        if (found == audits.end()) return {};
-        const auto& audit = found->second;
+        const auto* found = RosetteReport(reports, item);
+        if (!found) return {};
+        const auto& audit = *found;
         if (!audit.compact_gold_proof || !NativeAuditReportQualified(audits, audit) ||
             audit.report.commitment.request != item.request || audit.report.height <= 0 ||
             audit.report.height > parent.nHeight) return {};

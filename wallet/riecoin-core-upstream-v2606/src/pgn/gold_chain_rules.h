@@ -114,6 +114,17 @@ struct GoldChainRules {
     //    enters a block after the report's. A Core update sets it: every node must run that Core before the height.
     int32_t prior_anchor_from{0};
     uint32_t prior_anchor_reach{0};
+    // Whose rosettes a Gold may carry (Robert, 17 Dec 2026: "elles voyagent avec les plages auditees entre les
+    // noeuds ; aucune ne doit se perdre").
+    // 0: only those of a report that won a Gold. A claim names its report by its request, and the audit of a ticket
+    //    without a Gold is recorded under its request and owner: its rosettes are refused, so they are never paid.
+    // > 0: from this carrier height on, a Gold block also carries the rosettes of the tickets audited without a Gold,
+    //    whoever audited or searched them and whenever their audit was settled. The claim keeps its format. Its gap
+    //    gives its range, and the range its one settled ticket: ticket_unique_from must hold at that height.
+    //    Nothing else changes: the report's owner is paid, in equal shares per colour, an empty pot is carried over,
+    //    and a gap is never paid twice. A Core update sets it: every node must run that Core before the height, an
+    //    older one refuses the block.
+    int32_t ticket_rosettes_from{0};
 
     constexpr bool SelfReservation() const
     {
@@ -182,11 +193,16 @@ inline constexpr GoldChainRules ClaimAnchorGoldRules{[] {
 // Gold Testnet 2026-12-17 (Alex, restarted from Beta 116): the audits of a finished ticket are available at once,
 // to any miner, from block 1. Grey while searched, orange when finished, violet when taken, blue when answered,
 // green in a block.
+// The rosettes of the tickets audited without a Gold are paid from TicketRosettesFrom551f12d3 on (Robert, 17 Dec 2026).
+// 0: not delivered yet, the chain keeps its rules bit for bit. The delivery sets the height here and in
+// src/engine/gold/gold_chain_rules.py (TICKET_ROSETTES_FROM_551F12D3), far enough ahead for every node to update first.
+inline constexpr int32_t TicketRosettesFrom551f12d3{0};
 inline constexpr GoldChainRules ColourGoldRules{[] {
     auto rules = AutonomousAuditGoldRules;
     rules.claim_anchor_from = 1;
     rules.prior_anchor_from = 1;
     rules.prior_anchor_reach = PriorAnchorReach;
+    rules.ticket_rosettes_from = TicketRosettesFrom551f12d3;
     return rules;
 }()};
 
@@ -194,6 +210,13 @@ inline constexpr GoldChainRules ColourGoldRules{[] {
 constexpr bool UniqueTicketsActive(const GoldChainRules& rules, int32_t carrier_height)
 {
     return rules.ticket_unique_from > 0 && carrier_height >= rules.ticket_unique_from;
+}
+
+// True when a Gold block at carrier_height may carry the rosettes of a ticket audited without a Gold.
+constexpr bool TicketRosettesActive(const GoldChainRules& rules, int32_t carrier_height)
+{
+    return rules.ticket_rosettes_from > 0 && carrier_height >= rules.ticket_rosettes_from &&
+           UniqueTicketsActive(rules, carrier_height);
 }
 
 // True when reports included at claim_height carry their audit deposits: nobody needs their owner afterwards.

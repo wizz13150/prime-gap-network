@@ -80,6 +80,15 @@ class GoldChainRules:
     prior_anchor_from: int = 0
     prior_anchor_reach: int = 0
 
+    # Core ticket_rosettes_from (Robert, 17 Dec 2026: "aucune ne doit se perdre"). 0: a Gold carries only the rosettes
+    # of reports that won a Gold. > 0: from this carrier height it also carries those of the tickets audited without one.
+    ticket_rosettes_from: int = 0
+
+    def ticket_rosettes_active(self, carrier_height):
+        """Core TicketRosettesActive."""
+        return (type(carrier_height) is int and 0 < self.ticket_rosettes_from <= carrier_height
+                and self.unique_tickets_active(carrier_height))
+
     def prior_anchor_open(self, next_height):
         """A report finished now, placed at next_height at the earliest, may be audited before its block."""
         return type(next_height) is int and 0 < self.prior_anchor_from <= next_height
@@ -148,9 +157,11 @@ PRIOR_ANCHOR_FROM_1B003FB5 = 12  # Core PriorAnchorFrom1b003fb5
 PRIOR_ANCHOR_REACH = 6  # Core PriorAnchorReach
 CLAIM_ANCHOR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=CLAIM_ANCHOR_FROM_1B003FB5,
                              prior_anchor_from=PRIOR_ANCHOR_FROM_1B003FB5, prior_anchor_reach=PRIOR_ANCHOR_REACH)
+# Core TicketRosettesFrom551f12d3: the same height. 0: not delivered yet, nothing changes. The delivery sets both.
+TICKET_ROSETTES_FROM_551F12D3 = 0
 # Core ColourGoldRules (Alex, 17 Dec 2026): the audits of a finished ticket at once, from block 1.
 COLOUR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=1, prior_anchor_from=1,
-                       prior_anchor_reach=PRIOR_ANCHOR_REACH)
+                       prior_anchor_reach=PRIOR_ANCHOR_REACH, ticket_rosettes_from=TICKET_ROSETTES_FROM_551F12D3)
 
 # Same order and values as GoldChainRuleTable in Core.
 RULE_TABLE = (

@@ -1388,7 +1388,8 @@ class OpenAuditService:
                         continue
                 if draw.get("audited") is True:
                     resolved.add(subject)
-                    if place is None:
+                    # Core takes these rosettes from now on: a Gold's, and a ticket's where the rule is active.
+                    if place is None or rules_for(self.genesis).ticket_rosettes_active(height + 1):
                         audited.append(report.request)
                     if self._gone(subject, height):
                         settled.append(report.request)

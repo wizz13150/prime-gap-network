@@ -375,14 +375,14 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         if (!encoded->empty() || view.GetPgnFact(cohort)) {
             auto parent_ledger=ReadNativeAuditLedger(view,parent,history,budget.policy,budget.schedule,budget.signature);
             if (!parent_ledger) return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
-            if (!AppendRosetteAuditSources(view,parent,history,*encoded,*parent_ledger))
+            if (!AppendRosetteAuditSources(view,parent,history,*encoded,ranges.policy->Definition(),*parent_ledger))
                 return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
             if (view.GetPgnFact(cohort)) {
                 const auto prior=history.Load(view,parent,parent.nHeight,budget.schedule.archive);
                 if (!prior.block || !prior.block->Coinbase())
                     return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
                 const auto previous=ReadGoldRosetteOutputs(*prior.block->Coinbase(),rosette_budget);
-                if (!previous || !AppendRosetteAuditSources(view,parent,history,*previous,*parent_ledger))
+                if (!previous || !AppendRosetteAuditSources(view,parent,history,*previous,ranges.policy->Definition(),*parent_ledger))
                     return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
             }
             const auto science_at=[&](const CBlockIndex& earlier) {
