@@ -4,8 +4,11 @@ The node indexes the local validated branch. Partial answers are replaceable:
 a peer with only the blocks can recompute both slots. Core remains the only
 authority for qualification and settlement. No network enables this by default.
 """
+from contextlib import closing
 from dataclasses import dataclass
-from threading import RLock
+import json
+import sqlite3
+from threading import Lock, RLock
 import time
 
 from autonomous_audits import AuditJob, Placed, reservation
@@ -13,15 +16,15 @@ from autonomous_deposit import Deposit
 from autonomous_index import VALIDATED, ReportIndex, validated
 from autonomous_opening_proto import _require
 from autonomous_witness_proto import Answer, centile_point
-from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET
+from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET, dialogue_challenge
 from gold_audit_proof import MAX_SIGNATURE_BYTES
-from gold_chain_rules import rules_for
+from gold_chain_rules import open_audit_seed, rules_for
 from horizon_core_rpc import CoreRpcError, CoreRpcUnavailable
 from light_gateway import CoreObservationError, InvalidScope
 from relay_gold import decode_piece, encode_piece
 from self_reservations import SelfReservation
 from ticket_intent import _id
-from work_relay import STALE
+from work_relay import MAX_PIECE, STALE
 
 
 def select_slots(remaining, limit=AUDIT_SLOTS_PER_TICKET):
@@ -64,6 +67,8 @@ class Slot:
 
 _WIRE = {"block", "beacon", "slot", "proofs", "signature"}
 ANSWER = "deposit-answer"
+PRIOR_ANSWER = "prior-answer"
+TAKEN = "audit-taken"
 MAX_DISPUTES = 8  # per report: enough to show that an audit failed
 
 
@@ -72,6 +77,11 @@ def _answer_wire(job, answer, points=None):
     wire = dict(block=job.placed.block, beacon=job.draw.beacon, slot=answer.slot,
                 proofs=answer.proofs.hex(), signature=answer.signature.hex())
     return wire if points is None else dict(wire, points=points.hex())
+
+
+def _prior_wire(job, answer):
+    """The same bytes before and after a block holds the report: a neighbour that has them asks nothing again."""
+    return dict(_answer_wire(job, answer), block=None)
 
 
 def _answer(job, actor, item):
@@ -183,6 +193,8 @@ class AutonomousRounds:
     """
     def __init__(self, service, curve, admits, store=None):
         self.service, self.curve, self.admits = service, curve, admits
+        self.store = store  # beside the index: the audits of finished reports survive a restart
+        self._save_lock, self._saved, self._restored = Lock(), None, store is None
         self.index = ReportIndex(service.genesis, store)
         self.lock = RLock()
         self.head = None
@@ -200,6 +212,13 @@ class AutonomousRounds:
         self.prior = {}
         self.offered = {}  # prior_key(request) -> {slot: actor}: the audits a miner took (violet)
         self.anchors = {}  # subject -> anchor height of a placed report audited before its block
+        # The ticket table is the same on every node (Alex, 17 Dec 2026): the audits taken and answered before a
+        # block travel between neighbours. Two nodes may have drawn one report on two blocks; see _choose.
+        self.rivals = {}  # (request, report id) -> {beacon: (height, {slot: answer})}: answers on another draw
+        self.adopted = set()  # (request, beacon): draws taken from a neighbour, left if Core refuses their receipt
+        self.refused = set()  # (request, beacon) of such a refusal
+        self.takes = {}  # (request, report id) -> {(beacon, slot): signed piece}: the audits a miner took
+        self.touched = set()  # requests a neighbour changed while refresh was reading Core: kept as they are now
 
     def _index(self, rules, height):
         """True once every block since the activation was read; the newest ones come first."""
@@ -239,6 +258,9 @@ class AutonomousRounds:
                 self.draws.clear()
                 self.pending.clear()
             return
+        self._restore(rules)
+        with self.lock:
+            self.touched = set()
         if self.head != tip or self.incomplete:
             jobs, draws = {}, {}
             # Complete only when the last block read is this tip, not its rival of the same height.
@@ -286,6 +308,7 @@ class AutonomousRounds:
                 return
             self.index.keep()
             with self.lock:
+                incomplete |= self._merge_touched(rules, pending, jobs, moved, anchors)
                 for subject, (old, _) in self.jobs.items():
                     new = jobs.get(subject)
                     if not new or not self._same(old, new[0]):
@@ -306,10 +329,17 @@ class AutonomousRounds:
         # A report finished since the last look is offered at once, not at the next block (Alex, 16 Dec 2026).
         with self.lock:
             same, held, pending, incomplete = self.head == tip, dict(self.prior), dict(self.pending), self.incomplete
+            self.touched = set()
         if same:
-            prior = {} if incomplete else self._prior_jobs(rules, tip, height, pending, held)
-            if service._head() == tip:
-                with self.lock:
+            if incomplete:  # blocks still to read: nothing new is offered, and nothing held is lost
+                placed = {p.deposit.report.request for p in pending.values()}
+                prior = {request: kept for request, kept in held.items() if request not in placed}
+            else:
+                prior = self._prior_jobs(rules, tip, height, pending, held)
+            current = prior is not None and service._head() == tip
+            with self.lock:
+                if current:
+                    prior.update((r, self.prior[r]) for r in self.touched if r in prior and r in self.prior)
                     for request, (job, _, _) in self.prior.items():
                         # Gone, or drawn again on another tip: the answers of the old draw are worthless.
                         if request not in prior or prior[request][0].draw.beacon != job.draw.beacon:
@@ -317,6 +347,8 @@ class AutonomousRounds:
                             self.disputes.pop(prior_key(request), None)
                             self.offered.pop(prior_key(request), None)
                     self.prior = prior
+                    self._forget()
+        self._save()
         # A temporarily unavailable preview never consumes the answers.
         with self.lock:
             ready = [s for s, pair in self.answers.items() if len(pair) == 2 and not s.startswith(PRIOR)]
@@ -329,10 +361,197 @@ class AutonomousRounds:
         except (CoreRpcError, CoreRpcUnavailable, OSError, ValueError):
             return False
 
+    # ------------------------------------------------------- audits of finished reports, between neighbours
+    def _merge_touched(self, rules, pending, jobs, moved, anchors):
+        """What neighbours brought while refresh was reading Core for this new block is kept, without reading again:
+        among hundreds of nodes a message always comes meanwhile. True when a draw must be asked again at the next
+        turn. Caller holds the lock."""
+        again = False
+        for subject, placed in pending.items():
+            request = placed.deposit.report.request
+            if request not in self.touched:
+                continue
+            job, held = self.jobs.get(subject, (None,))[0], self.prior.get(request)
+            if subject in self.anchors and job is not None and job.placed == placed:
+                jobs[subject], anchors[subject] = self.jobs[subject], self.anchors[subject]
+                moved.pop(subject, None)
+            elif (held is not None and held[0].placed.deposit == placed.deposit and
+                    rules.prior_anchor_allowed(placed.height, held[2])):
+                key = prior_key(request)
+                answers, taken = dict(self.answers.get(key, {})), dict(self.offered.get(key, {}))
+                if answers or taken:
+                    jobs[subject] = held[0].placed_in(placed), held[1]
+                    moved[subject], anchors[subject] = (answers, taken), held[2]
+            elif subject in jobs and (request, jobs[subject][0].draw.beacon) in self.refused:
+                del jobs[subject]
+                anchors.pop(subject, None)
+                again = True
+        return again
+
+    def _find(self, request, report_id):
+        """(key, job, draw, anchor height) of this exact report, in a block or not, or None. Caller holds the lock."""
+        held = self.prior.get(request)
+        if held is not None and held[0].draw.report.identity[::-1].hex() == report_id:
+            return (prior_key(request), *held)
+        for subject, (job, draw) in self.jobs.items():
+            r = job.draw.report
+            if r.request == request and r.identity[::-1].hex() == report_id:
+                anchor = self.anchors.get(subject)
+                return subject, job, draw, (rules_for(self.service.genesis).audit_anchor_height(job.placed.height)
+                                            if anchor is None else anchor)
+        return None
+
+    def _anchor_verdict(self, job, beacon):
+        """The height of a block an audit before the report's block may be drawn on, None when this node cannot
+        tell yet, STALE when it is out of reach."""
+        if beacon == job.draw.beacon and job.prior:
+            return self.service._header_height(beacon)
+        height = self.service._header_height(beacon)
+        if type(height) is not int or not self._on_branch(beacon, height):
+            return None
+        with self.lock:
+            claim = job.placed.height if job.placed.block is not None else (self.height or 0) + 1
+        if height >= claim:
+            return None if job.placed.block is None else STALE
+        return height if rules_for(self.service.genesis).prior_anchor_allowed(claim, height) else STALE
+
+    def _drawn_on(self, job, draw, beacon, height):
+        """This report's audit on the block a neighbour drew it on. Core gives a draw for its own tip only: the
+        interval and the auditors come from this node's draw, the samples from that block. Core still judges the
+        receipt on its own draw at that block, and a refusal brings this node back to its own (_qualify)."""
+        if job.prior and job.draw.beacon == beacon:
+            return job, draw
+        rules, r = rules_for(self.service.genesis), job.draw.report
+        draw = dict(draw, prior=True, beacon=beacon, window=rules.draw.window(0),
+                    seed=open_audit_seed(r.chain, beacon, r.request, r.identity[::-1].hex()))
+        other = AuditJob.from_prior_draw(rules, Placed(job.placed.deposit, None, None, 0, ()), height, draw)
+        return (other if job.placed.block is None else other.placed_in(job.placed)), draw
+
+    def _choose(self, request, report_id):
+        """One draw per report, the same on every node that holds the same answers: the one with both answers,
+        else the oldest one answered; this node's own while nobody answered. Caller holds the lock."""
+        key, job, draw, anchor = self._find(request, report_id)
+        known = {beacon: held for beacon, held in self.rivals.get((request, report_id), {}).items() if held[1]}
+        own = self.answers.get(key, {})
+        if own:
+            known[job.draw.beacon] = anchor, own
+        if not known:
+            return
+        beacon = min(known, key=lambda b: (len(known[b][1]) < 2, known[b][0], b))
+        if beacon == job.draw.beacon:
+            return
+        height, answers = known[beacon]
+        rivals = self.rivals.setdefault((request, report_id), {})
+        if own:
+            rivals[job.draw.beacon] = anchor, dict(own)
+        rivals.pop(beacon, None)
+        job, new = self._drawn_on(job, draw, beacon, height)
+        self.answers[key] = dict(answers)
+        self.disputes.pop(key, None)
+        if key.startswith(PRIOR):
+            self.prior[request] = job, new, height
+        else:
+            self.jobs[key], self.anchors[key] = (job, new), height
+        self.adopted.add((request, beacon))
+
+    def _forget(self):
+        """Keep nothing of a report that is settled or out of its hour. Caller holds the lock."""
+        current = {(job.draw.report.request, job.draw.report.identity[::-1].hex())
+                   for job, *_ in (*self.prior.values(), *self.jobs.values())}
+        for kept in (self.rivals, self.takes):
+            for key in [key for key in kept if key not in current]:
+                del kept[key]
+        requests = {request for request, _ in current}
+        self.adopted = {key for key in self.adopted if key[0] in requests}
+        self.refused = {key for key in self.refused if key[0] in requests}
+
+    def note_taken(self, actor, head, signature, reports, offers):
+        """The audits this signed request of a miner was given, for the neighbours' tables (violet)."""
+        with self.lock:
+            for offer in offers:
+                draw = offer["draw"]
+                for slot in offer["slots"]:
+                    try:
+                        piece = encode_piece(dict(genesis=self.service.genesis, request=draw["request_id"],
+                                                  report=draw["report_id"], beacon=draw["beacon"], slot=slot,
+                                                  actor=actor, head=head, reports=reports, signature=signature))
+                    except ValueError:
+                        return  # a colour never costs the miner its work
+                    if len(piece) <= MAX_PIECE:
+                        self.takes.setdefault((draw["request_id"], draw["report_id"]), {}).setdefault(
+                            (draw["beacon"], slot), piece)
+        if offers and self.announce is not None:
+            self.announce()
+
+    def _rows(self):
+        """What a restart must not lose: the draw, the answers and the taken audits of every finished report."""
+        with self.lock:
+            held = [(prior_key(request), job, draw, anchor) for request, (job, draw, anchor) in self.prior.items()]
+            held += [(subject, *self.jobs[subject], anchor) for subject, anchor in self.anchors.items()
+                     if subject in self.jobs]
+            return sorted((job.draw.report.request, job.placed.deposit.script().hex(), json.dumps(dict(
+                draw=draw, anchor=anchor, adopted=(job.draw.report.request, job.draw.beacon) in self.adopted,
+                answers=[[a.actor, _prior_wire(job, a)] for _, a in sorted(self.answers.get(key, {}).items())],
+                taken=sorted(self.offered.get(key, {}).items()),
+                takes=[[*at, piece.decode("ascii")] for at, piece in sorted(self.takes.get(
+                    (job.draw.report.request, job.draw.report.identity[::-1].hex()), {}).items())]), sort_keys=True))
+                for key, job, draw, anchor in held if self.answers.get(key) or self.offered.get(key))
+
+    def _save(self):
+        if self.store is None or not self._restored:
+            return
+        with self._save_lock:
+            rows = self._rows()
+            if rows == self._saved:
+                return
+            try:
+                with closing(sqlite3.connect(self.store, timeout=2)) as db, db:
+                    db.execute("CREATE TABLE IF NOT EXISTS prior_audits (chain TEXT, request TEXT, script TEXT, state TEXT)")
+                    db.execute("DELETE FROM prior_audits")
+                    db.executemany("INSERT INTO prior_audits VALUES (?,?,?,?)",
+                                   [(self.service.genesis, *row) for row in rows])
+                self._saved = rows
+            except sqlite3.Error:
+                self.service.stats["errors"] += 1  # written again at the next turn
+
+    def _restore(self, rules):
+        """Once, after a restart: the audits already taken and answered, each answer checked again."""
+        if self._restored:
+            return
+        try:
+            with closing(sqlite3.connect(self.store, timeout=2)) as db:
+                found = db.execute("SELECT 1 FROM sqlite_master WHERE name='prior_audits'").fetchone()
+                rows = db.execute("SELECT script,state FROM prior_audits WHERE chain=?",
+                                  (self.service.genesis,)).fetchall() if found else []
+        except sqlite3.OperationalError:
+            return  # busy: read at the next turn, and nothing is written over it meanwhile
+        except sqlite3.Error:
+            rows = []
+        for script, state in rows:
+            try:
+                state = json.loads(state)
+                item = Deposit.read(self.service.genesis, bytes.fromhex(script), self.curve, self.service._verify)
+                draw, anchor, request = state["draw"], state["anchor"], item.report.request
+                job = AuditJob.from_prior_draw(rules, Placed(item, None, None, 0, ()), anchor, draw)
+                answers = {}
+                for actor, wire in state["answers"]:
+                    answer, points = self._judge(job, actor, wire)
+                    _require(points is None, "Unexpected stored answer")
+                    answers[answer.slot] = answer
+                taken = {slot: actor for slot, actor in state["taken"] if slot in (0, 1) and type(actor) is str}
+                takes = {(beacon, slot): piece.encode("ascii") for beacon, slot, piece in state["takes"]}
+            except (KeyError, TypeError, ValueError):
+                continue  # computed again, as before
+            with self.lock:
+                self.prior[request] = job, draw, anchor
+                self.answers[prior_key(request)], self.offered[prior_key(request)] = answers, taken
+                self.takes[request, item.report.identity[::-1].hex()] = takes
+                if state.get("adopted") is True:
+                    self.adopted.add((request, job.draw.beacon))
+        self._restored = True
+
     def _staged(self):
-        """The signed deposits of the reports finished on this node and not in a block yet."""
-        import sqlite3
-        from contextlib import closing
+        """The signed deposits of the reports finished on this node and not in a block yet; None: unreadable now."""
         store = getattr(getattr(self.service.gateway, "gold_settlement", None), "database", None)
         if store in (None, ":memory:"):
             return []
@@ -342,16 +561,20 @@ class AutonomousRounds:
                                      WHERE genesis=? AND deadline>?""",
                                   (self.service.genesis, int(time.time()))).fetchall()
         except sqlite3.Error:
-            return []
+            return None
 
     def _prior_jobs(self, rules, tip, height, pending, held):
         """Every finished report of this node that no block holds yet, with the draw of the tip its audits
-        were first offered on, while a block placing it now could still settle them on that tip."""
+        were first offered on, while a block placing it now could still settle them on that tip. None: unreadable
+        now, what is held stays."""
         if not rules.prior_anchor_open(height + 1):
             return {}
+        staged = self._staged()
+        if staged is None:
+            return None
         placed = {p.deposit.report.request for p in pending.values()}
         found = {}
-        for request, report_id, script in self._staged():
+        for request, report_id, script in staged:
             if request in placed or request in self.service.settled or type(script) is not bytes:
                 continue
             kept = held.get(request)
@@ -444,10 +667,11 @@ class AutonomousRounds:
             if points is None and self._second_of_one_author(job, subject, actor, answer.slot):
                 raise InvalidScope("Two distinct authors required before activation")
             self._keep(subject, actor, answer, points, item)
-        if subject.startswith(PRIOR):
-            return dict(request=subject[len(PRIOR):], slot=answer.slot, accepted=True)
+        self._save()
         if self.announce is not None:
             self.announce()
+        if subject.startswith(PRIOR):
+            return dict(request=subject[len(PRIOR):], slot=answer.slot, accepted=True)
         self._qualify(subject)
         return dict(request=subject, slot=answer.slot, accepted=True)
 
@@ -557,8 +781,19 @@ class AutonomousRounds:
             answers = (pair[0], pair[1])
         try:
             self.service.qualify_placed(job, self.curve, answers)
-        except (CoreRpcUnavailable, CoreObservationError, CoreRpcError, OSError, ValueError, KeyError, TypeError):
+        except (CoreRpcUnavailable, CoreObservationError, CoreRpcError, OSError, ValueError, KeyError, TypeError) as error:
             self.service.stats["errors"] += 1
+            request, beacon = job.draw.report.request, job.draw.beacon
+            if isinstance(error, CoreRpcError) and self.service._core_verdict(error) is False:
+                with self.lock:
+                    if (request, beacon) in self.adopted and self.jobs.get(subject, (None,))[0] == job:
+                        # Core drew other auditors on that block: back to this node's own draw, audited here.
+                        self.refused.add((request, beacon))
+                        self.adopted.discard((request, beacon))
+                        for held in (self.jobs, self.anchors, self.answers, self.offered):
+                            held.pop(subject, None)
+                        self.incomplete = True
+                        self.touched.add(request)
 
 
 class DepositAnswerKind:
@@ -635,3 +870,177 @@ class DepositAnswerKind:
                 found.extend(self.encode(rounds.service.genesis, subject, actor, wire)
                              for (actor, _), wire in held.items())
         return found
+
+
+class PriorAnswerKind:
+    """One answer to an audit taken before its report's block, between neighbours (Alex, 17 Dec 2026: the ticket
+    table is the same on every node, alone or among 500). The piece names the report, never its place: it is the
+    same before and after a block. An older engine ignores this kind."""
+    name = PRIOR_ANSWER
+    fields = frozenset({"genesis", "request", "report", "actor", "answer"})
+
+    def __init__(self, rounds):
+        self.rounds = rounds
+
+    def _item(self, data):
+        item = decode_piece(data, self.rounds.service.genesis, self.fields)
+        _id(item["request"]), _id(item["report"])
+        _require(type(item["actor"]) is str and type(item["answer"]) is dict and item["answer"].get("block", 0) is None
+                 and type(item["answer"].get("beacon")) is str, "Malformed prior answer")
+        _id(item["answer"]["beacon"])
+        return item
+
+    def _job(self, item):
+        """(verdict, job, height): this report's audit on the block the answer was drawn on."""
+        rounds, beacon = self.rounds, item["answer"]["beacon"]
+        with rounds.lock:
+            found = rounds._find(item["request"], item["report"])
+            if (item["request"], beacon) in rounds.refused:
+                return STALE, None, None
+        if found is None:
+            return None, None, None  # the finished report has not reached this node yet
+        height = rounds._anchor_verdict(found[1], beacon)
+        if type(height) is not int:
+            return height, None, None
+        job, _ = rounds._drawn_on(found[1], found[2], beacon, height)
+        return True, job, height
+
+    def _known(self, item, job):
+        """The answers held on that draw. Caller holds the lock."""
+        rounds = self.rounds
+        found = rounds._find(item["request"], item["report"])
+        if found is None:
+            return None
+        if found[1].draw.beacon == job.draw.beacon:
+            return rounds.answers.get(found[0], {})
+        return rounds.rivals.get((item["request"], item["report"]), {}).get(job.draw.beacon, (0, {}))[1]
+
+    def verify(self, data):
+        rounds = self.rounds
+        try:
+            item = self._item(data)
+        except Exception:
+            return False
+        actor = item["actor"]
+        verdict, job, _ = self._job(item)
+        if job is None:
+            return verdict
+        if not job.draw.allowed(actor):
+            return None  # this node drew later, perhaps among other auditors: the receipt will tell
+        try:
+            answer, points = rounds._judge(_unplaced(job), actor, item["answer"])
+        except Exception:
+            return False
+        with rounds.lock:
+            known = self._known(item, job)
+            if known is None:
+                return None
+            if points is not None:
+                found = rounds._find(item["request"], item["report"])
+                if found[1].draw.beacon != job.draw.beacon:
+                    return None
+                held = rounds.disputes.get(found[0], {})
+                return True if (actor, answer.slot) in held or len(held) < MAX_DISPUTES else STALE
+            if answer.slot in known:
+                return True if known[answer.slot] == answer else STALE
+            if not (job.draw.universal or job.draw.solo) and any(a.actor == actor for a in known.values()):
+                return STALE
+        return True
+
+    def deliver(self, data):
+        rounds, item = self.rounds, self._item(data)
+        _, job, height = self._job(item)
+        if job is None:
+            raise ValueError("The report of this answer moved")
+        request, report = item["request"], item["report"]
+        answer, points = _answer(_unplaced(job), item["actor"], item["answer"])
+        with rounds.lock:
+            known, found = self._known(item, job), rounds._find(request, report)
+            if found is None:
+                return
+            if found[1].draw.beacon == job.draw.beacon:
+                if points is None and rounds._second_of_one_author(found[1], found[0], item["actor"], answer.slot):
+                    return
+                rounds._keep(found[0], item["actor"], answer, points, item["answer"])
+            elif points is None:
+                rounds.rivals.setdefault((request, report), {})[job.draw.beacon] = height, {answer.slot: answer, **known}
+                rounds._choose(request, report)
+            rounds.touched.add(request)
+            subject = found[0]
+        if not subject.startswith(PRIOR):
+            rounds._qualify(subject)
+
+    def pieces(self):
+        rounds, found = self.rounds, []
+        with rounds.lock:
+            held = [(prior_key(request), job) for request, (job, _, _) in rounds.prior.items()]
+            held += [(subject, rounds.jobs[subject][0]) for subject in rounds.anchors if subject in rounds.jobs]
+            for key, job in held:
+                r = job.draw.report
+                wires = [(a.actor, _prior_wire(job, a)) for a in rounds.answers.get(key, {}).values()]
+                wires += [(actor, dict(wire, block=None)) for (actor, _), wire in rounds.disputes.get(key, {}).items()]
+                found.extend(encode_piece(dict(genesis=rounds.service.genesis, request=r.request,
+                                               report=r.identity[::-1].hex(), actor=actor, answer=wire))
+                             for actor, wire in wires)
+        return found
+
+
+def _unplaced(job):
+    """The job its auditor answered: before any block."""
+    return job if job.placed.block is None else AuditJob(Placed(job.placed.deposit, None, None, 0, ()), job.draw,
+                                                         job.start, job.end, True)
+
+
+class TakenKind:
+    """An audit a miner took, between neighbours: its line is violet on every node. It carries the miner's own
+    signed request for work. It only colours the table: no audit is withheld from a miner because of it."""
+    name = TAKEN
+    fields = frozenset({"genesis", "request", "report", "beacon", "slot", "actor", "head", "reports", "signature"})
+
+    def __init__(self, rounds):
+        self.rounds = rounds
+
+    def _item(self, data):
+        item = decode_piece(data, self.rounds.service.genesis, self.fields)
+        for key in ("request", "report", "beacon", "head"):
+            _id(item[key])
+        _require(type(item["slot"]) is int and item["slot"] in (0, 1) and type(item["actor"]) is str
+                 and type(item["reports"]) is list and type(item["signature"]) is str, "Malformed taken audit")
+        return item
+
+    def verify(self, data):
+        rounds, service = self.rounds, self.rounds.service
+        try:
+            item = self._item(data)
+            signed = dialogue_challenge(service.genesis, item["head"], item["actor"], "open-work",
+                                        dict(actor=item["actor"], reports=item["reports"]))
+        except Exception:
+            return False
+        with rounds.lock:
+            found = rounds._find(item["request"], item["report"])
+            if (item["request"], item["beacon"]) in rounds.refused:
+                return STALE
+        if found is None:
+            return None
+        if item["beacon"] != found[1].draw.beacon:
+            height = rounds._anchor_verdict(found[1], item["beacon"])
+            if type(height) is not int:
+                return height
+        return service._verify(item["actor"], item["signature"], signed)
+
+    def deliver(self, data):
+        rounds, item = self.rounds, self._item(data)
+        with rounds.lock:
+            found = rounds._find(item["request"], item["report"])
+            if found is None:
+                return
+            rounds.offered.setdefault(found[0], {}).setdefault(item["slot"], item["actor"])
+            rounds.touched.add(item["request"])
+
+    def pieces(self):
+        rounds = self.rounds
+        with rounds.lock:
+            current = {(job.draw.report.request, job.draw.beacon) for job, *_ in (*rounds.prior.values(),
+                                                                                  *rounds.jobs.values())}
+            return [piece for (request, _), held in rounds.takes.items() for (beacon, _), piece in held.items()
+                    if (request, beacon) in current]

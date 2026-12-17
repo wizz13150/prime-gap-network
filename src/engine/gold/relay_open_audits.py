@@ -140,6 +140,7 @@ def open_audit_route(gateway, action, payload):
             if offers:
                 result["answer"] = result["answer"][:1]
                 result["autonomous"] = offers
+                service.autonomous.note_taken(actor, head["head_hash"], payload["signature"], payload["reports"], offers)
     elif action == "open":
         result = service.miner_open(actor, payload["opening"])
     elif (getattr(service, "autonomous", None) is not None and type(payload["answers"]) is dict
@@ -2215,9 +2216,17 @@ class ReceiptKind:
                     or checked.get("request_id") != item["request"]
                     or checked.get("report_id") != draw.get("report_id")):
                 return False
-        return True if (type(checked) is dict and checked.get("answers_verified") is True
-                        and checked.get("receipt_hex") == item["receipt"]
-                        and checked.get("challenge_anchor") == draw.get("beacon")) else False
+        if (type(checked) is not dict or checked.get("answers_verified") is not True
+                or checked.get("receipt_hex") != item["receipt"]):
+            return False
+        anchor = checked.get("challenge_anchor")
+        if anchor == draw.get("beacon"):
+            return True
+        if draw.get("autonomous") is not True or type(anchor) is not str:
+            return False
+        # Audited before its block (PriorAnchorAllowed): as collect() judges it. Each such receipt was a strike
+        # against the neighbour that sent it, and eight in an hour silenced it (17 Dec 2026).
+        return True if service._anchor_accepted(anchor, draw) else service.foreign_beacon(anchor)
 
     def deliver(self, data):
         item = self._item(data)
@@ -2247,8 +2256,9 @@ def add_open_audit_kinds(relay, gateway, **options):
             relay.add_kind(kind)
         names = (OPENING, ANSWER, RECEIPT)
         if service.autonomous is not None:
-            from autonomous_rounds import DepositAnswerKind
-            names += (relay.add_kind(DepositAnswerKind(service.autonomous)).name,)
+            from autonomous_rounds import DepositAnswerKind, PriorAnswerKind, TakenKind
+            names += tuple(relay.add_kind(kind(service.autonomous)).name
+                           for kind in (DepositAnswerKind, PriorAnswerKind, TakenKind))
             service.autonomous.announce = relay.publish_soon
         if callable(getattr(relay, "reannounce", None)):
             service.on_new_head = lambda: relay.reannounce(names)
