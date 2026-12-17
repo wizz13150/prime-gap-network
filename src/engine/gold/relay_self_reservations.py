@@ -523,8 +523,10 @@ class SelfReservationService:
         self._check_tip(head)
 
     def replay_settled(self, head, number):
-        """A saved proof is not a new draw. Only a settled ledger entry can end this replay."""
-        settled = number in self._qualified(head)
+        """A saved proof is not a new draw. The replay ends when the ledger settled its range, or when Core no
+        longer admits a claim on it (most often a Gold, this ticket's own, already closed the range in a block):
+        Core then refuses every replay, and retrying until hour E would keep the miner without a new ticket."""
+        settled = number in self._qualified(head) or str(number) not in self._admit(head, [str(number)])
         self._check_tip(head)
         return settled
 
