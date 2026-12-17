@@ -17,7 +17,7 @@ def observe(view=None):
     runtime = (native.ROOT / 'src/wallet/core_runtime.cpp').read_text(encoding='utf-8')
     selection = section(view, 'auto deployment=bundle.deployment;', 'setupOpen_=false;management_->finishSetup(error);')
     arguments = section(runtime, 'QStringList args{"-datadir="+profile_.dataDirectory',
-                        '// Task 82: the wallet folder sits beside the chain')
+                        '// The wallet folder sits beside the chain')
     source = CPP.replace('/* SELECTION */', selection).replace('/* ARGS */', arguments)
     with tempfile.TemporaryDirectory(dir=HERE if HERE != TESTS else None) as tmp:
         folder = Path(tmp).resolve()
