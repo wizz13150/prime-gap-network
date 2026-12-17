@@ -2,6 +2,7 @@
 // current Gold chain and malformed envelopes, then the incremental index
 // (cache by block hash, reorganisations, cancel, bounds) on a test chain.
 #include "science/published_gaps.h"
+#include "science/published_gaps_json.h"
 #include "wallet/core_block_source.h"
 
 #include <QCoreApplication>
@@ -11,6 +12,7 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QSet>
 #include <QTimer>
 
 #include <iostream>
@@ -376,6 +378,87 @@ void checkIndex(const QVector<Fixture>& real)
     require(outcome.error.isEmpty() && outcome.snapshot.tip == chain.blocks.last().hash, "a deep reorganisation was not followed");
     require(chain.blockReads - reads == height, "a deep reorganisation did not restart from block 1");
 }
+// A recorded read of the whole testnet at block 59 (17 Dec 2026). Every block is readable: 23 of them were not,
+// because they carry large audit evidence in their witness or a coinbase past 65,000 bytes.
+void checkRecordedChain(const QString& path)
+{
+    QFile file(path);
+    require(file.open(QIODevice::ReadOnly), "the recorded chain is missing");
+    const auto recorded = QJsonDocument::fromJson(qUncompress(file.readAll())).object();
+    const auto blocks = recorded.value("blocks").toArray();
+    require(blocks.size() == 59, "the recorded chain is not complete");
+    ChainBlockSource source;
+    source.tip = [&](auto reply) { reply(int(blocks.size()), recorded.value("tip").toString(), {}); };
+    source.hashAt = [&](int height, auto reply) { reply(blocks.at(height - 1).toObject().value("hash").toString(), {}); };
+    source.blockAt = [&](int height, auto reply) {
+        const auto row = blocks.at(height - 1).toObject();
+        reply({height, row.value("hash").toString(), row.value("previous").toString(), row.value("coinbase").toString()}, {});
+    };
+    auto index = PublishedGapIndex::create(recorded.value("genesis").toString(), source);
+    const auto outcome = run(*index);
+    require(outcome.error.isEmpty() && outcome.snapshot.height == 59, "the recorded chain was not read to its tip");
+    require(outcome.snapshot.unreadableHeights.isEmpty(), "real blocks of the chain are refused as unreadable");
+    int gold = 0;
+    QSet<QString> primes;
+    for (const auto& gap : outcome.snapshot.gaps) {
+        gold += gap.kind == PublishedGap::Kind::Gold;
+        primes.insert(gap.lower);
+    }
+    require(outcome.snapshot.goldBlocks == 59 && gold == 59 && outcome.snapshot.gaps.size() == 547 && primes.size() == 547,
+            "gaps published in the recorded chain are missing");
+    require(published_gaps_detail::isHex(QString(400000, 'a')) && !published_gaps_detail::isHex("abc") &&
+                !published_gaps_detail::isHex("AB") && !published_gaps_detail::isHex({}),
+            "the hexadecimal check is wrong");
+}
+// What the Number Lens receives and exports: every gap, exact, in bounded pages.
+void checkPackets(const QVector<Fixture>& real)
+{
+    PublishedGapSnapshot snapshot;
+    snapshot.genesis = hashOf("genesis");
+    snapshot.height = 7;
+    for (const auto& block : real) snapshot.gaps += decodeCoinbaseScience(block.coinbase).gaps;
+    require(snapshot.gaps.size() > 2, "the real blocks carry gaps");
+    const auto packets = publishedGapPackets(snapshot, 4, 300);
+    require(packets.size() > 1, "the pages are not bounded");
+    int seen = 0;
+    for (int i = 0; i < packets.size(); ++i) {
+        const auto& packet = packets[i];
+        require(packet.value("channel") == "published" && packet.value("source") == "chain" && packet.value("status") == "ready" &&
+                    packet.value("generation").toInt() == 4 && packet.value("page").toInt() == i &&
+                    packet.value("pages").toInt() == packets.size() && packet.value("meta").toObject().value("height").toInt() == 7,
+                "a page of gaps is not identified");
+        for (const auto& value : packet.value("rows").toArray()) {
+            const auto row = value.toArray();
+            const auto& gap = snapshot.gaps[seen++];
+            require(row.size() == 5 && row.at(0).toInt(-1) == gap.height &&
+                        row.at(1) == (gap.kind == PublishedGap::Kind::Gold ? "gold" : "near") && row.at(2) == gap.request &&
+                        row.at(3) == gap.lower && row.at(4).toInteger() == qint64(gap.gap),
+                    "a gap changed on its way to the page");
+        }
+    }
+    require(seen == snapshot.gaps.size(), "gaps were lost between the pages");
+
+    const auto& gap = snapshot.gaps.first();
+    const auto csv = publishedGapsCsv(snapshot, gap.lower, "1000");
+    require(csv.count("\r\n") == snapshot.gaps.size() + 1 && csv.contains(("\"" + gap.lower + "\",\"" + gap.upper + "\"").toUtf8()) &&
+                csv.contains(",\"1\",\"" + gap.request.toUtf8()),
+            "the spreadsheet is not complete or not exact");
+    const auto json = publishedGapsJson(snapshot, {}, {});
+    require(json.value("gaps").toArray().size() == snapshot.gaps.size() &&
+                json.value("gaps").toArray().at(0).toObject().value("ticket").toString().isEmpty(),
+            "a ticket number was invented without the grid of the chain");
+    require(publishedGapPackets({}, 1).size() == 1, "an empty chain must still answer");
+
+    OwnReportScan scan;
+    OwnReport report;
+    report.request = gap.request;
+    report.best.append({gap.lower, gap.upper, gap.gap});
+    scan.reports.append(report);
+    const auto own = ownGapPackets(scan, 2);
+    require(own.size() == 1 && own[0].value("source") == "own" && own[0].value("rows").toArray().at(0).toArray().at(3) == gap.lower,
+            "the gaps of this computer are not sent as its own");
+    require(ownGapsCsv(scan, {}, {}).count("\r\n") == 2, "the export of this computer's gaps is incomplete");
+}
 // The Core adapter answers with an error, never silence, once Core is gone.
 void checkCoreAdapter()
 {
@@ -401,6 +484,8 @@ int main(int argc, char** argv)
         checkMalformed(*withNearMisses);
         checkIndex(real);
         checkCoreAdapter();
+        checkPackets(real);
+        if (argc > 2) checkRecordedChain(QString::fromLocal8Bit(argv[2]));
     } catch (const std::exception& failure) {
         std::cerr << "FAIL published gaps: " << failure.what() << "\n";
         return 1;

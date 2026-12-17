@@ -1118,9 +1118,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  auto* lens=new QWidget;
  auto* lensBox=new QVBoxLayout(lens);lensBox->setContentsMargins(0,0,0,0);lensBox->setSpacing(0);
  pgn::ui::NumberLensSources lensSources;
- lensSources.atlas=[lightStatus,&inspectWallet](auto consume){
-  if(lightStatus)lightStatus->readTicketAtlas(std::move(consume));
-  else pgn::ui::readWalletTicketAtlas(inspectWallet,{},{},256,std::move(consume));
+ lensSources.atlas=[lightStatus,&inspectWallet](const QString& start,const QString& end,int bins,pgn::ui::NumberLensReply consume){
+  if(lightStatus)lightStatus->readTicketAtlas(start,end,bins,std::move(consume));
+  else pgn::ui::readWalletTicketAtlas(inspectWallet,start,end,bins,std::move(consume));
  };
  // Revealed reports of the current chain: Full Node reads its own Core, Light Miner the gateway.
  lensSources.fullNode=useLocalCore;
