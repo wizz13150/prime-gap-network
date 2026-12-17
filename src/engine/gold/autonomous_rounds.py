@@ -71,6 +71,8 @@ ANSWER = "deposit-answer"
 PRIOR_ANSWER = "prior-answer"
 TAKEN = "taken-audit"  # Beta 127 sent "audit-taken", whose signature did not name the audits: ignored
 MAX_DISPUTES = 8  # per report: enough to show that an audit failed
+MAX_TAKES = 8  # per audit: the successive miners that took it
+MAX_OFFERED = 256  # per report: the miners it was handed to, a bound only
 
 
 def _answer_wire(job, answer, points=None):
@@ -223,7 +225,7 @@ class AutonomousRounds:
         # audits deviennent affectables dès que la ligne est orange"): request -> (job, draw, anchor height).
         # Their answers are kept under prior_key(request) until a block holds the report.
         self.prior = {}
-        self.offered = {}  # prior_key(request) -> {slot: actor}: the audits a miner took (violet)
+        self.offered = {}  # subject or prior_key(request) -> {(slot, actor)}: who an audit was handed to, never shown
         self.anchors = {}  # subject -> anchor height of a placed report audited before its block
         # The ticket table is the same on every node (Alex, 17 Dec 2026): the audits taken and answered before a
         # block travel between neighbours. Two nodes may have drawn one report on two blocks; see _choose.
@@ -231,8 +233,9 @@ class AutonomousRounds:
         self.adopted = set()  # (request, beacon): draws taken from a neighbour, left if Core refuses their receipt
         self.refused = set()  # (request, beacon) of such a refusal
         self.takes = {}  # (request, report id) -> {(beacon, slot): signed piece}: the audits a miner took
-        # (request, report id) -> {slot: (actor, end)}: the first take of an audit, here or at a neighbour, holds it
-        # for TAKE_HOLD_SECONDS. Never renewed: a miner that stops delays an audit once, whatever it signs.
+        # (request, report id) -> {slot: {actor: end}}: who said it takes an audit, here or at a neighbour, first come
+        # first; violet until TAKE_HOLD_SECONDS are over. Only the first take keeps the others away, and none is ever
+        # renewed: a miner that stops delays an audit once, whatever it signs.
         self.held = {}
         self.touched = set()  # requests a neighbour changed while refresh was reading Core: kept as they are now
 
@@ -306,22 +309,29 @@ class AutonomousRounds:
             moved, anchors = {}, {}
             with self.lock:
                 prior, kept = dict(self.prior), {s: (self.jobs.get(s), a) for s, a in self.anchors.items()}
+
+            def on_branch(block, at):
+                """A Core that does not answer erases no audit: what is held stays, read again at the next turn."""
+                nonlocal incomplete
+                found = self._on_branch(block, at)
+                incomplete |= found is None
+                return found is not False
             for subject, placed in pending.items():
                 old, anchor = kept.get(subject, (None, None))
                 if (old is not None and old[0].prior and old[0].placed == placed and
-                        rules.prior_anchor_allowed(placed.height, anchor) and self._on_branch(old[0].draw.beacon, anchor)):
+                        rules.prior_anchor_allowed(placed.height, anchor) and on_branch(old[0].draw.beacon, anchor)):
                     jobs[subject], anchors[subject] = old, anchor  # same job: its answers stay
                     continue
                 held = prior.get(placed.deposit.report.request)
                 if (held is None or not rules.prior_anchor_allowed(placed.height, held[2]) or
-                        placed.deposit != held[0].placed.deposit or not self._on_branch(held[0].draw.beacon, held[2])):
+                        placed.deposit != held[0].placed.deposit or not on_branch(held[0].draw.beacon, held[2])):
                     continue
                 key = prior_key(placed.deposit.report.request)
                 with self.lock:
-                    answers, taken = dict(self.answers.get(key, {})), self.offered.get(key)
+                    answers, taken = dict(self.answers.get(key, {})), set(self.offered.get(key, ()))
                 if answers or taken:
                     jobs[subject] = held[0].placed_in(placed), held[1]
-                    moved[subject], anchors[subject] = (answers, dict(taken or {})), held[2]
+                    moved[subject], anchors[subject] = (answers, taken), held[2]
             if service._head() != tip:
                 return
             self.index.keep()
@@ -337,14 +347,15 @@ class AutonomousRounds:
                         self.answers.pop(subject, None)
                         self.disputes.pop(subject, None)
                         self.offered.pop(subject, None)
+                        if subject not in moved:
+                            self.held.pop(_report_key(old), None)
                         if new or subject in pending:
                             service._drop_receipt(subject)
                 for subject, (answers, taken) in moved.items():
                     held = self.answers.setdefault(subject, {})
                     for slot, answer in answers.items():
                         held.setdefault(slot, answer)
-                    for slot, actor in taken.items():
-                        self.offered.setdefault(subject, {}).setdefault(slot, actor)
+                    self.offered.setdefault(subject, set()).update(taken)
                 self.anchors = anchors
                 self.head, self.height, self.incomplete = tip, height, incomplete
                 self.pending, self.jobs, self.draws = pending, jobs, draws
@@ -368,6 +379,8 @@ class AutonomousRounds:
                             self.answers.pop(prior_key(request), None)
                             self.disputes.pop(prior_key(request), None)
                             self.offered.pop(prior_key(request), None)
+                        if request in prior and prior[request][0].draw.beacon != job.draw.beacon:
+                            self.held.pop(_report_key(job), None)
                     self.prior = prior
                     self._forget()
         self._save()
@@ -378,10 +391,11 @@ class AutonomousRounds:
             self._qualify(subject)
 
     def _on_branch(self, block, height):
+        """None when Core does not answer: its silence says nothing of the branch."""
         try:
             return self.service.rpc.call("getblockhash", [height]) == block
         except (CoreRpcError, CoreRpcUnavailable, OSError, ValueError):
-            return False
+            return None
 
     # ------------------------------------------------------- audits of finished reports, between neighbours
     def _merge_touched(self, rules, pending, jobs, moved, anchors):
@@ -400,7 +414,7 @@ class AutonomousRounds:
             elif (held is not None and held[0].placed.deposit == placed.deposit and
                     rules.prior_anchor_allowed(placed.height, held[2])):
                 key = prior_key(request)
-                answers, taken = dict(self.answers.get(key, {})), dict(self.offered.get(key, {}))
+                answers, taken = dict(self.answers.get(key, {})), set(self.offered.get(key, ()))
                 if answers or taken:
                     jobs[subject] = held[0].placed_in(placed), held[1]
                     moved[subject], anchors[subject] = (answers, taken), held[2]
@@ -502,12 +516,15 @@ class AutonomousRounds:
             for index, (number, report, beacon, slot) in enumerate(taken):
                 found = self._find(number, report)
                 if (found is None or found[1].draw.beacon != beacon
-                        or self.offered.get(found[0], {}).get(slot) != actor):
+                        or (slot, actor) not in self.offered.get(found[0], ())):
                     continue
-                self._hold(found[1], slot, actor)
-                self.takes.setdefault((number, report), {}).setdefault((beacon, slot), encode_piece(dict(
-                    genesis=self.service.genesis, actor=actor, head=head, request=request, taken=taken, item=index,
-                    signature=signature)))
+                live = slot in self._taken((number, report))
+                self._hold((number, report), slot, actor)
+                pieces = self.takes.setdefault((number, report), {})
+                if not live or (beacon, slot) not in pieces:  # the neighbours learn who took it over
+                    pieces[beacon, slot] = encode_piece(dict(
+                        genesis=self.service.genesis, actor=actor, head=head, request=request, taken=taken,
+                        item=index, signature=signature))
         if self.announce is not None:
             self.announce()
         return dict(request=request, accepted=True)
@@ -521,7 +538,7 @@ class AutonomousRounds:
             return sorted((job.draw.report.request, job.placed.deposit.script().hex(), json.dumps(dict(
                 draw=draw, anchor=anchor, adopted=(job.draw.report.request, job.draw.beacon) in self.adopted,
                 answers=[[a.actor, _prior_wire(job, a)] for _, a in sorted(self.answers.get(key, {}).items())],
-                taken=sorted(self.offered.get(key, {}).items()),
+                taken=sorted(self.offered.get(key, ())), holds=self._hold_times(_report_key(job)),
                 signed=[[*at, piece.decode("ascii")] for at, piece in sorted(self.takes.get(
                     (job.draw.report.request, job.draw.report.identity[::-1].hex()), {}).items())]), sort_keys=True))
                 for key, job, draw, anchor in held if self.answers.get(key) or self.offered.get(key))
@@ -567,14 +584,16 @@ class AutonomousRounds:
                     answer, points = self._judge(job, actor, wire)
                     _require(points is None, "Unexpected stored answer")
                     answers[answer.slot] = answer
-                taken = {slot: actor for slot, actor in state["taken"] if slot in (0, 1) and type(actor) is str}
+                taken = {(slot, actor) for slot, actor in state["taken"] if slot in (0, 1) and type(actor) is str}
                 takes = {(beacon, slot): piece.encode("ascii") for beacon, slot, piece in state.get("signed", ())}
+                held = self._read_holds(state.get("holds", ()))
             except (KeyError, TypeError, ValueError):
                 continue  # computed again, as before
             with self.lock:
                 self.prior[request] = job, draw, anchor
                 self.answers[prior_key(request)], self.offered[prior_key(request)] = answers, taken
                 self.takes[request, item.report.identity[::-1].hex()] = takes
+                self.held[_report_key(job)] = held
                 if state.get("adopted") is True:
                     self.adopted.add((request, job.draw.beacon))
         self._restored = True
@@ -608,7 +627,8 @@ class AutonomousRounds:
                 continue
             kept = held.get(request)
             if (kept is not None and kept[0].placed.deposit.script() == script and
-                    rules.prior_anchor_allowed(height + 1, kept[2]) and self._on_branch(kept[0].draw.beacon, kept[2])):
+                    rules.prior_anchor_allowed(height + 1, kept[2])
+                    and self._on_branch(kept[0].draw.beacon, kept[2]) is not False):
                 found[request] = kept
                 continue
             try:
@@ -646,9 +666,9 @@ class AutonomousRounds:
                 # A search that differs is not repeated by the same auditor: the report waits for another one.
                 if any(author == actor for author, _ in self.disputes.get(subject, ())):
                     continue
-                held = self.held.get(_report_key(job), {})
+                first = {i: next(iter(takes.items())) for i, takes in self.held.get(_report_key(job), {}).items()}
                 slots = [i for i in (0, 1) if i not in pair
-                         and not (i in held and held[i][0] != actor and now < held[i][1])]
+                         and not (i in first and first[i][0] != actor and now < first[i][1])]
                 if not (job.draw.universal or job.draw.solo):
                     # Historical draw during a staggered activation.
                     if any(item.actor == actor for item in pair.values()):
@@ -660,18 +680,46 @@ class AutonomousRounds:
                 job, draw = (self.jobs[subject] if subject in self.jobs else
                              self.prior[subject[len(PRIOR):]][:2])
                 p = job.placed
-                # Every audit handed to a miner is recorded, in a block or not (Alex, 17 Dec 2026: violet only
-                # once a miner took it, at most 3 at a ticket's start; the others stay orange).
-                taken = self.offered.setdefault(subject, {})
-                for slot in slots:
-                    taken[slot] = actor
+                # Every audit handed to a miner is recorded, in a block or not, so that its draw stays. It turns
+                # violet only once that miner says it takes it (note_taken): a miner asks for work during its
+                # search too, and leaves those audits to the others.
+                handed = self.offered.setdefault(subject, set())
+                if len(handed) >= MAX_OFFERED:
+                    handed.clear()
+                handed.update((slot, actor) for slot in slots)
                 offers.append(dict(deposit=p.deposit.script().hex(), block=p.block, height=p.height,
                                    position=p.position, path=list(p.path), draw=draw, slots=slots))
             return offers
 
-    def _hold(self, job, slot, actor):
+    def _hold(self, report, slot, actor):
         """Two miners never compute one audit at the same time (Alex, 17 Dec 2026). Caller holds the lock."""
-        self.held.setdefault(_report_key(job), {}).setdefault(slot, (actor, time.monotonic() + TAKE_HOLD_SECONDS))
+        takes = self.held.setdefault(report, {}).setdefault(slot, {})
+        if len(takes) < MAX_TAKES:
+            takes.setdefault(actor, time.monotonic() + TAKE_HOLD_SECONDS)
+
+    def _taken(self, report):
+        """{slot: miner} of the audits taken and still awaited, for the ticket table (violet). A miner that stopped
+        gives its audit back: orange again, as offers() hands it out. Caller holds the lock."""
+        now, found = time.monotonic(), {}
+        for slot, takes in self.held.get(report, {}).items():
+            for actor, end in takes.items():
+                if now < end:
+                    found.setdefault(slot, actor)
+        return found
+
+    def _hold_times(self, report):
+        """The takes in their order, their end in wall time: a restart neither ends nor prolongs them."""
+        shift = time.time() - time.monotonic()
+        return [[slot, actor, round(end + shift) if end else 0]
+                for slot, takes in sorted(self.held.get(report, {}).items()) for actor, end in takes.items()]
+
+    @staticmethod
+    def _read_holds(saved):
+        now, wall, held = time.monotonic(), time.time(), {}
+        for slot, actor, end in saved:  # never longer than a new hold, whatever the clock did meanwhile
+            left = end - wall
+            held.setdefault(slot, {})[actor] = now + left if 0 < left <= TAKE_HOLD_SECONDS + 1 else 0
+        return held
 
     def receive(self, actor, tip, subject, item):
         # The answer often arrives with the block that follows it: the indexer reads that block within seconds
@@ -741,9 +789,9 @@ class AutonomousRounds:
             held[(actor, answer.slot)] = dict(item)
             self.service.stats["dissent"] += 1
             job = self.prior[subject[len(PRIOR):]][0] if subject.startswith(PRIOR) else self.jobs[subject][0]
-            takes = self.held.get(_report_key(job), {})
-            for slot in [slot for slot, (author, _) in takes.items() if author == actor]:
-                takes[slot] = actor, 0  # this report now needs another auditor, at once
+            for takes in self.held.get(_report_key(job), {}).values():
+                if actor in takes:
+                    takes[actor] = 0  # this report now needs another auditor, at once
 
     def placed_ranges(self, tip):
         """The ranges of the reports the blocks of this branch hold and that are not audited yet, as Core confirmed
@@ -782,7 +830,7 @@ class AutonomousRounds:
                 if (report.request, report.owner, report.identity[::-1].hex()) == (request, owner, report_id):
                     pair = self.answers.get(subject, {})
                     disputed = {slot: actor for actor, slot in self.disputes.get(subject, ())}
-                    taken = dict(self.offered.get(subject, {}))
+                    taken = self._taken(_report_key(job))
                     break
             else:
                 return None
@@ -808,7 +856,7 @@ class AutonomousRounds:
             if request not in self.prior:
                 return None
             anchor = self.prior[request][2]
-            pair, taken = dict(self.answers.get(key, {})), dict(self.offered.get(key, {}))
+            pair, taken = dict(self.answers.get(key, {})), self._taken(_report_key(self.prior[request][0]))
             disputed = {slot: actor for actor, slot in self.disputes.get(key, ())}
         jobs = []
         for slot in (0, 1):
@@ -1129,8 +1177,8 @@ class TakenKind:
             found = rounds._find(request, report)
             if found is None:
                 return
-            rounds.offered.setdefault(found[0], {}).setdefault(slot, item["actor"])
-            rounds._hold(found[1], slot, item["actor"])
+            rounds.offered.setdefault(found[0], set()).add((slot, item["actor"]))
+            rounds._hold((request, report), slot, item["actor"])
             rounds.touched.add(request)
 
     def pieces(self):
@@ -1138,5 +1186,6 @@ class TakenKind:
         with rounds.lock:
             current = {(job.draw.report.request, job.draw.beacon) for job, *_ in (*rounds.prior.values(),
                                                                                   *rounds.jobs.values())}
-            return [piece for (request, _), held in rounds.takes.items() for (beacon, _), piece in held.items()
-                    if (request, beacon) in current]
+            # A take that is over is not announced: it would hold the audit again on a node that starts.
+            return [piece for report, held in rounds.takes.items() for (beacon, slot), piece in held.items()
+                    if (report[0], beacon) in current and slot in rounds._taken(report)]

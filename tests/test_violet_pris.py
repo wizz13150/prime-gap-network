@@ -19,6 +19,7 @@ MINER, GHOST = "0014" + "ee" * 20, "0014" + "78" * 20
 def rounds_with(reports):
     rounds = AutonomousRounds.__new__(AutonomousRounds)
     rounds.lock, rounds.answers, rounds.disputes, rounds.offered, rounds.jobs = RLock(), {}, {}, {}, {}
+    rounds.held = {}
     for subject, (request, root) in reports.items():
         report = SimpleNamespace(request=request, owner=MINER, identity=bytes.fromhex(root)[::-1], chain=GENESIS)
         job = SimpleNamespace(draw=SimpleNamespace(report=report),
@@ -46,7 +47,11 @@ class VioletOnlyWhenTaken(unittest.TestCase):
         self.assertEqual(sum(len(slots) for _, slots in chosen), 3)
         for subject, slots in chosen:
             for slot in slots:
-                self.rounds.offered.setdefault(subject, {})[slot] = MINER
+                self.rounds.offered.setdefault(subject, set()).add((slot, MINER))
+        self.assertEqual(self.states("s43") + self.states("s2"), [])  # handed out, not taken yet
+        for subject, slots in chosen:
+            for slot in slots:
+                self.rounds._hold(self.reports[subject], slot, MINER)
         violet = self.states("s43") + self.states("s2")
         self.assertEqual(len(violet), 3)
         self.assertTrue(all(state == "assigned" for _, state in violet))
