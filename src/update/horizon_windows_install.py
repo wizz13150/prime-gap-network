@@ -1,7 +1,7 @@
 """Windows adapter for the shared native component installer."""
 import os
 from horizon_cohort_lifecycle import NativeCohortLifecycle
-from horizon_windows_lifecycle import OwnedWindowsProcess, ProcessAbsentError, owned_ipc, graceful_update_drain
+from horizon_windows_lifecycle import OwnedWindowsProcess, owned_ipc, graceful_update_drain
 
 
 class WindowsCohortLifecycle(NativeCohortLifecycle):

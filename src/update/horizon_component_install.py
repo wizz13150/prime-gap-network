@@ -6,8 +6,7 @@ The application lifecycle adapter must drain its exact owned jobs and verify
 the candidate's startup before publishing the selector.
 """
 from pathlib import Path
-from contextlib import ExitStack, contextmanager
-from tempfile import TemporaryFile
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -16,7 +15,7 @@ import shutil
 import sys
 import uuid
 import stage_component_bundle as stage
-from build_component_bundle import COMPONENT_PREFIX, PRIMARY, primary_programs
+from build_component_bundle import COMPONENT_PREFIX, primary_programs
 from horizon_update_client import locked_cache, MAX_EVIDENCE
 
 MARKER = b'PGN_COMPONENT_INSTALL_STORE_V1\n'

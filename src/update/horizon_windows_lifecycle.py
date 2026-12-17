@@ -7,11 +7,7 @@ Core, workers or the UI. The UI owns the ordered mining/CPU/Core drain.
 from pathlib import Path
 import ctypes
 import hashlib
-import json
 import os
-import subprocess
-import time
-
 
 from horizon_lifecycle import LifecycleError, ProcessAbsentError
 from horizon_lifecycle import owned_ipc as _owned_ipc, graceful_update_drain as _graceful_update_drain
