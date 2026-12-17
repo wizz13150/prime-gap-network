@@ -527,16 +527,19 @@ class AutonomousRounds:
 
     def prior_audit_jobs(self, request):
         """The audits of a finished report not in a block yet, as the ticket table shows them (Alex, 16 Dec 2026):
-        none until a miner takes them (orange), assigned once taken (violet), committed once answered (blue)."""
+        none until a miner takes them (orange), assigned once taken (violet), committed once answered (blue).
+        issued: the block that drew them. Horizon refuses a whole page that holds an audit without it, so the first
+        audit taken before a block froze the ticket table (WIZZ, 17 Dec 2026)."""
         key = prior_key(request)
         with self.lock:
             if request not in self.prior:
                 return None
+            anchor = self.prior[request][2]
             pair, taken = dict(self.answers.get(key, {})), dict(self.offered.get(key, {}))
             disputed = {slot: actor for actor, slot in self.disputes.get(key, ())}
         jobs = []
         for slot in (0, 1):
-            row = dict(slot=slot, expired=False, attempt=0)
+            row = dict(slot=slot, expired=False, attempt=0, issued=anchor)
             if slot in pair:
                 jobs.append(dict(row, actor=pair[slot].actor, state="committed"))
             elif slot in disputed:
