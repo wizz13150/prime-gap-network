@@ -456,6 +456,24 @@ class SeveralGoldsInOneRange(Net):
             script = a.queue.for_block(a.core.tip, ROOM, gold=(request_of(1), proof))
             self.assertEqual(same(self.chain.claims(script)), same(other))
 
+    def test_a_gold_without_rosettes_says_why_in_the_journal(self):
+        a = self.node()
+        with self.assertLogs(level="WARNING") as journal:
+            self.assertIsNone(a.queue.for_block(a.core.tip, ROOM))
+        self.assertIn("(none to carry): 0 waiting here, 0 of its own range after its place", journal.output[0])
+        later = self.find("A", 1, 900)
+        self.chain.block(audits=[request_of(1)])
+        self.sync()
+        a.stage(*later)
+        with self.assertLogs(level="WARNING") as journal:
+            self.assertIsNone(a.queue.for_block(a.core.tip, ROOM, gold=(request_of(1), gold_proof(1, 500))))
+        self.assertIn(f"(none to carry): {len(later)} waiting here, {len(later)} of its own range after its place",
+                      journal.output[0])
+        with self.assertLogs(level="WARNING") as journal:
+            self.assertIsNone(a.queue.for_block(a.core.tip, 0))
+        self.assertIn("(no room left)", journal.output[0])
+        self.assertEqual(same(self.chain.claims(a.queue.for_block(a.core.tip, ROOM))), same(later), "nothing changed")
+
     def test_the_place_is_read_like_segment_and_record_index(self):
         found = [NearMiss("A", 7, place, combined=place % 2 == 1) for place in (3, 9, 10, 11, 487, 999)]
         self.assertEqual([claim_position(c.entry) for c in found], [(c.key[0], c.lower) for c in found])

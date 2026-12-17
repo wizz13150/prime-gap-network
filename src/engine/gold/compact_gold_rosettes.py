@@ -8,6 +8,7 @@ a near miss already paid, so a claim held by many nodes is still paid once.
 
 from contextlib import closing
 from itertools import chain
+import logging
 import sqlite3
 
 from gold_audit_proof import MAX_GOLD_SCRIPT_BYTES, ROSETTE_TAG, rosette_batch
@@ -398,6 +399,7 @@ class CompactGoldRosettes:
         gold: the (request, native proof) of a further Gold of an already audited range. A range's first Gold
         needs none: Core takes the near misses of a range only once a block carries its audit."""
         if max_bytes <= 0:
+            self._nothing_carried(head, max_bytes, None, "no room left")
             return None
         if gold is not None:
             request, proof = canonical_hex(gold[0], 32)[::-1], gold[1]
@@ -423,6 +425,7 @@ class CompactGoldRosettes:
                 self._settle(head, verified, returning)
             except CoreObservationError:
                 if not claims:
+                    self._nothing_carried(head, max_bytes, gold, "Core could not verify them")
                     raise
                 break  # what is verified already still rides
             before = len(claims)
@@ -434,4 +437,26 @@ class CompactGoldRosettes:
             if len(claims) - before == len(selected):
                 break  # every claim that fits is in
             tried.update((gap, wire) for gap, _, wire in selected)
-        return rosette_batch(claims.items()) if claims else None
+        if claims:
+            return rosette_batch(claims.items())
+        self._nothing_carried(head, max_bytes, gold, "none to carry")
+        return None
+
+    def _nothing_carried(self, head, max_bytes, gold, why):
+        """One journal line when a Gold leaves without rosettes: the near misses waiting here, and those of its own
+        range kept for a later Gold because they lie after it (banc 2, 18 Dec 2026). It only reads."""
+        genesis, waiting, later = self.gateway.genesis, 0, 0
+        try:
+            with closing(sqlite3.connect(self.database)) as db:
+                for table, waits in (("claims", ""), ("reserve", " AND anchor=''")):
+                    waiting += db.execute(f"""SELECT COUNT(*) FROM compact_gold_rosette_{table} NOT INDEXED
+                                             WHERE genesis=?{waits}""", (genesis,)).fetchone()[0]
+                    if gold is not None:
+                        later += sum(type(wire) is bytes and self._later_in_range(wire, gold) for wire, in db.execute(
+                            f"""SELECT entry FROM compact_gold_rosette_{table}
+                                WHERE genesis=? AND substr(entry,1,32)=?{waits}""", (genesis, gold[0])))
+        except sqlite3.Error as error:
+            logging.warning("Gold at %s carries no rosette (%s); rosette store unreadable: %s", head, why, error)
+            return
+        logging.warning("Gold at %s carries no rosette (%s): %d waiting here, %d of its own range after its place, "
+                        "%d bytes of room", head, why, waiting, later, max_bytes)
