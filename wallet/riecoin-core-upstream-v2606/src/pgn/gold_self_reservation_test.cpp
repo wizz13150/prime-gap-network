@@ -1047,7 +1047,7 @@ static void TicketRosettes()
     const auto fact = [&](uint64_t range) { return FactClaim{Work(50, range), Work(51, range)}; };
     for (const uint64_t range : {0, 7, 49}) view.facts.emplace(EarlyTicketRangeKey(chain, range), fact(range));
     const auto found = [&](const Integer& lower, std::string_view version = "PGN certified gap V2") {
-        detail::Writer out{{}, EncodingLimits{0, 4096, 32, 0}};
+        pgn::core::detail::Writer out{{}, EncodingLimits{0, 4096, 32, 0}};
         out.domain(version);
         out.integer(lower);
         out.integer(Integer{40});
