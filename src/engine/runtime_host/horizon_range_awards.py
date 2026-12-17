@@ -185,7 +185,8 @@ def read_reports(rpc):
         audits = {row["request_id"]: row for row in page["audits"]}
         for row in page["reports"]:
             request = row["request_id"]
-            lease, audit = leases[request], audits[request]
+            # A ticket without a Gold is listed under its audit key, and leased under its own request.
+            lease, audit = leases[row.get("ticket_request", request)], audits[request]
             jobs = audit["jobs"]
             validated = (row["state"] == "audits_passed" and row["scientific_accepted"] is True
                          and audit["audited"] is True

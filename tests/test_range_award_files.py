@@ -221,6 +221,22 @@ class RangeAwardFileTests(unittest.TestCase):
         reports, _, _ = files.read_reports(self.rpc)
         self.assertEqual([row["validated"] for row in reports.values()], [False, True])
 
+    def test_a_report_without_gold_is_read_under_its_audit_key(self):
+        # lot131b-4h, 18 Dec 2026: the export stopped with a KeyError on such a report.
+        original = self.rpc.call
+
+        def call(method, params=()):
+            page = original(method, params)
+            if method == "getpgnworkview":
+                row = page["reports"][0]
+                row["ticket_request"], row["request_id"] = row["request_id"], "audit-key"
+                page["audits"][0]["request_id"] = "audit-key"
+            return page
+        self.rpc.call = call
+        reports, _, _ = files.read_reports(self.rpc)
+        self.assertIn("audit-key", reports)
+        self.assertEqual(reports["audit-key"]["start"], self.rpc.reports[0][3])
+
     def test_retained_gaps_must_match_the_audited_counts(self):
         folder, body, _ = self.ticket(count=11)
         start, counts, _ = files.retained_counts(folder)
