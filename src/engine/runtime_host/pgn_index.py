@@ -3,6 +3,7 @@
 from bisect import bisect_right
 from contextlib import contextmanager
 from collections.abc import MutableMapping
+from pathlib import Path
 import json
 import sqlite3
 import threading
@@ -413,6 +414,30 @@ class GapIndex(MutableMapping):
             raise ValueError("Record role must be count or detail")
         return role + "_ok"
 
+    def policy_rows(self, role, below):
+        import math
+
+        column = self._policy_column(role)
+        below = min(int(below), int(self.projection.value["prefix"]))
+        for lo, hi, gap in self.db.execute(
+            "SELECT lo,hi,gap FROM gaps WHERE visible=1 AND "
+            + column
+            + "=1 AND lo<? ORDER BY lo",
+            (blob(below),),
+        ):
+            low = number(lo)
+            yield gap, gap / math.log(low), low
+
+    def policy_count(self, role, below):
+        column = self._policy_column(role)
+        prefix = int(self.projection.value["prefix"])
+        if int(below) >= prefix:
+            return self.projection.value[role + "_total"]
+        return self.db.execute(
+            "SELECT COUNT(*) FROM gaps WHERE visible=1 AND " + column + "=1 AND lo<?",
+            (blob(below),),
+        ).fetchone()[0]
+
     def policy_top(self, role, below, limit=100):
         import math
 
@@ -433,6 +458,26 @@ class GapIndex(MutableMapping):
             )
         ]
 
+    def policy_recent(self, role, below, limit=10):
+        import math
+
+        column = self._policy_column(role)
+        prefix = int(self.projection.value["prefix"])
+        if role == "count" and int(below) >= prefix and limit <= 30:
+            return [
+                (g, g / math.log(int(lo)), int(lo))
+                for g, lo, seq in self.projection.value["recent"][:limit]
+            ]
+        return [
+            (g, g / math.log(number(lo)), number(lo))
+            for lo, g in self.db.execute(
+                "SELECT lo,gap FROM gaps WHERE visible=1 AND "
+                + column
+                + "=1 AND lo<? ORDER BY seq DESC LIMIT ?",
+                (blob(min(int(below), prefix)), limit),
+            )
+        ]
+
     def policy_bin_counts(self, role, below):
         column = self._policy_column(role)
         prefix = int(self.projection.value["prefix"])
@@ -447,6 +492,27 @@ class GapIndex(MutableMapping):
         ):
             counts[i] = n
         return counts
+
+    def iter_rows(self, threshold, below):
+        import math
+
+        for lo, hi, gap in self.db.execute(
+            "SELECT lo,hi,gap FROM gaps WHERE lo<? AND gap>=? ORDER BY lo",
+            (blob(below), threshold),
+        ):
+            low = number(lo)
+            yield gap, gap / math.log(low), low
+
+    def count_rows(self, threshold, below):
+        value = self.projection.value
+        if not self.projection.dynamic and below == int(value["prefix"]):
+            if threshold == self.projection.count:
+                return value["count_total"]
+            if threshold == self.projection.detail:
+                return value["detail_total"]
+        return self.db.execute(
+            "SELECT COUNT(*) FROM gaps WHERE lo<? AND gap>=?", (blob(below), threshold)
+        ).fetchone()[0]
 
     def top(self, threshold, below, limit=100):
         import math
@@ -507,6 +573,21 @@ class GapIndex(MutableMapping):
             )
         ]
 
+    def bin_counts(self, threshold, below):
+        if (
+            not self.projection.dynamic
+            and below == int(self.projection.value["prefix"])
+            and threshold == self.projection.count
+        ):
+            return list(self.projection.value["counts"])
+        counts = [0] * (len(self.bounds) - 1)
+        for index, count in self.db.execute(
+            "SELECT bin,COUNT(*) FROM gaps WHERE lo<? AND gap>=? GROUP BY bin",
+            (blob(below), threshold),
+        ):
+            counts[index] = count
+        return counts
+
     def close(self):
         self.db.close()
 
@@ -564,6 +645,8 @@ def read_presentation_snapshot(path):
 
 
 def _read_metadata_snapshot(path, keys):
+    from pathlib import Path
+
     path = state_path(path)
     if not path.is_file():
         return {}
