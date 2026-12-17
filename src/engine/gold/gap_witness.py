@@ -84,7 +84,7 @@ def retained_gaps(folder):
             rows = db.execute("SELECT lo,hi,gap FROM gaps WHERE visible=1 AND count_ok=1 ORDER BY lo LIMIT ?",
                               (MAX_GAPS + 1,)).fetchall()
     except sqlite3.Error as error:
-        # The archive lane may delete the index between the check above and this read (Astra B157).
+        # The archive lane may delete the index between the check above and this read.
         if path.is_symlink() or not path.is_file():
             return archived_gaps(folder)
         raise ValueError("The retained gaps of this ticket cannot be read") from error

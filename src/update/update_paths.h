@@ -8,7 +8,7 @@ namespace pgn::update {
 // complete network/root/manifest digests remain verified in their receipts.
 inline QString updateStateDirectory(const QString& genesis){
  if(!QRegularExpression("^[0-9a-f]{64}$").match(genesis).hasMatch())return {};
- // Task 82: installed versions live in the Horizon home (horizon_home.h).
+ // Installed versions live in the Horizon home (horizon_home.h).
  const auto base=pgn::app::horizonStateRoot();
  return base.isEmpty()?QString{}:base+"/updates/"+genesis.left(20);
 }

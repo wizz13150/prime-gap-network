@@ -17,7 +17,7 @@ struct ExistingCoreNetworkSelection {
     QStringList peers;
     bool p2pLoopbackOnly{};
 };
-// Task 82: a new node keeps its chain in the Horizon home and its wallet beside
+// A new node keeps its chain in the Horizon home and its wallet beside
 // it (horizonWalletDirectory), never in %APPDATA% any more.
 inline QString defaultCoreDataDirectory(const QString& genesis={}){
     return pgn::app::horizonChainDirectory(genesis);

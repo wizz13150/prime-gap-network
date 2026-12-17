@@ -284,7 +284,7 @@ private:
                 QStringLiteral("%1 incoming connection(s): other computers reach this one on port 31569.").arg(in));
         } else {
             // Not a problem for this computer: outgoing connections are enough to mine. But a node nobody can
-            // reach does not help others join: all nodes are equal only if they are reachable (task 81, 9 Dec).
+            // reach does not help others join: all nodes are equal only if they are reachable.
             // A closed port cannot be proven from here. On Windows, the button adds one firewall rule for the
             // port, valid across updates, through Windows' own elevation prompt.
 #ifdef Q_OS_WIN

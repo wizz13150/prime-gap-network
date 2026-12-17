@@ -40,7 +40,7 @@ public:
  // The folder holding blocks and chainstate for this network. It is not the
  // parent of the wallet folder once a profile keeps its wallets elsewhere.
  QString networkDirectory()const;
- // Task 82: a profile with its own wallet folder (Core -walletdir).
+ // A profile with its own wallet folder (Core -walletdir).
  void setWalletDirectory(const QString& directory){walletDirectoryOverride_=directory;}
  QString network()const{return chain_;}
  QJsonArray wallets()const{return wallets_;}

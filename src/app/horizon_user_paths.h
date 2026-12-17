@@ -16,7 +16,7 @@ inline QString cleanApplicationRoot(const QString& root){return QDir::cleanPath(
 // Pure resolution: inspecting/cancelling setup does not create a directory.
 inline QString resolvedMutableDataRoot(const QString& codeRoot,const QString& genesis,bool explicitLegacyRoot,bool testnet=true){
  if(explicitLegacyRoot)return QDir(cleanApplicationRoot(codeRoot)).filePath("data");
- // Task 82: the mutable data root sits in the Horizon home (horizon_home.h).
+ // The mutable data root sits in the Horizon home (horizon_home.h).
  const auto base=horizonStateRoot();
  if(base.isEmpty()||!QFileInfo(base).isAbsolute())return {};
  const auto scope=QRegularExpression("^[0-9a-f]{64}$").match(genesis).hasMatch()?genesis:QString(testnet?"unconfigured":"unconfigured-main");

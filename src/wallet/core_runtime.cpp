@@ -364,7 +364,7 @@ void CoreRuntime::startPreparedCore(){
       app::fullNodeMeetsPeersDirectly(gold,seedPort,profile_.rpcPort,profile_.p2pLoopbackOnly));
   args+=app::fullNodeWorkTransportArguments(gold,hostConfig,app::issuerFreeGenesis(profile_.genesisHash));
   if(profile_.explicitWalletMode)args.append(profile_.walletDisabled?"-disablewallet=1":"-disablewallet=0");
-  // Task 82: the wallet folder sits beside the chain in the Horizon home.
+  // The wallet folder sits beside the chain in the Horizon home.
   // Core refuses a -walletdir that does not exist yet.
   if(!profile_.walletDirectory.isEmpty()){
    if(!QDir().mkpath(profile_.walletDirectory)){failStart("The wallet folder cannot be created; no client launched");return;}
