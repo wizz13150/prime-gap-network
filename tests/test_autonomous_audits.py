@@ -215,6 +215,56 @@ class AutonomousAuditTests(unittest.TestCase):
         self.assertEqual(set(service.settled), {self.winner.subject, self.ticket.subject})
         self.assertFalse(service.receipt_pieces)
 
+    def test_a_receipt_audited_before_its_block_is_carried(self):
+        """17 Dec 2026, tickets 2 and 24: audited before their block, their receipt names the tip the auditors read,
+        which Core accepts (PriorAnchorAllowed). The node dropped it as another branch's and never carried it."""
+        from autonomous_audits import Placed
+        rules = replace(RULES, prior_anchor_from=HEIGHT, prior_anchor_reach=6)
+        state = dict(ready=True, head_hash=vectors.beacon(68), head_height=HEIGHT + 1)
+        heights = {vectors.beacon(60): HEIGHT - 1, BLOCK: HEIGHT, vectors.beacon(68): HEIGHT + 1}
+        by_range = {p.deposit.report.range_number: p for p in self.placed}
+        jobs = {}
+
+        def read(method, args):
+            if method == "getpgngoldauditdraw":
+                return draw_for(by_range[args[0]], 68)
+            if method == "getblockheader":
+                return dict(height=heights[args[0]])
+            if method == "getblockhash":
+                return next(block for block, height in heights.items() if height == args[0])
+            self.assertEqual(method, "pgnpreviewearlyaudit")
+            for job in jobs.values():
+                try:
+                    job.verify(key, bytes.fromhex(args[7]), verify)
+                except ValueError:
+                    continue
+                r = job.draw.report
+                return dict(answers_verified=True, autonomous_opening_verified=True, request_id=r.request,
+                            report_id=r.identity[::-1].hex(), challenge_anchor=job.draw.beacon, receipt_hex=args[7])
+            self.fail("No valid receipt")
+
+        gateway = SimpleNamespace(genesis=CHAIN, _head=lambda: state.copy(), rpc=SimpleNamespace(call=read),
+                                  work_signer=SimpleNamespace(sign=no_owner, verify=verify))
+        with patch("gold_chain_rules.RULE_TABLE", ((CHAIN, rules),)):
+            service = OpenAuditService(gateway)
+            self.addCleanup(service.stop)
+            placed = self.ticket
+            unplaced = Placed(placed.deposit, None, None, 0, ())
+            draw = dict(draw_for(placed, 60), prior=True)
+            draw.pop("claim_block")
+            job = AuditJob.from_draw(rules, unplaced, HEIGHT - 1, draw).placed_in(placed)
+            jobs[placed.subject] = job
+            answers = tuple(answer_placed_report(rules, unplaced, HEIGHT - 1, draw, key, actor, slot,
+                                                 compute_centile, sign) for slot, actor in enumerate((A, B)))
+            self.assertTrue(service.qualify_placed(job, key, answers))
+            self.assertTrue(service.collect(), "the receipt goes in the next block")
+            self.assertEqual(service._drop_settled(), set())
+            self.assertIn(placed.subject, service.receipt_pieces)
+            heights[vectors.beacon(61)] = heights.pop(vectors.beacon(60))  # a reorganisation: its anchor left the branch
+            self.assertIsNone(service.collect())
+            self.assertEqual(service._drop_settled(), {placed.subject})
+            self.assertNotIn(placed.subject, service.receipt_pieces)
+
     def test_only_historical_reports_still_request_owner_opening(self):
         r = self.winner.deposit.report
         draw = draw_for(self.winner)

@@ -1734,10 +1734,23 @@ class OpenAuditService:
                 anchor = self._anchor(request, item["receipt"])
                 if anchor is None or "beacon" not in draw:
                     skip.add(request)  # its anchor unreadable, or no beacon yet at this head: never carried blind
-                elif "beacon" in draw and anchor != draw["beacon"]:
+                elif not self._anchor_accepted(anchor, draw):
                     skip.add(request)
                     self._drop_receipt(request)  # another branch's receipt: rebuilt here from this branch's answers
         return skip
+
+    def _anchor_accepted(self, anchor, draw):
+        """Whether Core takes a receipt on this anchor at this head: the draw's own beacon, or the tip its auditors
+        read before the report's block, on this branch and within reach of that block (PriorAnchorAllowed)."""
+        if anchor == draw.get("beacon"):
+            return True
+        height = self._header_height(anchor) if anchor else None
+        try:
+            on_branch = type(height) is int and self.rpc.call("getblockhash", [height]) == anchor
+        except Exception:
+            return False
+        claim_height = self._header_height(draw.get("claim_block"))
+        return on_branch and rules_for(self.genesis).prior_anchor_allowed(claim_height, height)
 
     def _anchor(self, subject, receipt):
         """The challenge anchor of a held receipt, read from Core once per receipt (None: unreadable now; "" when
@@ -1864,8 +1877,8 @@ class OpenAuditService:
                 try:
                     item = json.loads(data)
                     draw = self._draw_at(head, item["range"], None, item.get("member"))
-                    if (draw is None or draw["audited"] or draw["request_id"] != item["request"]
-                            or not draw.get("beacon") or self._anchor(subject, item["receipt"]) != draw["beacon"]):
+                    if (draw is None or draw["audited"] or draw["request_id"] != item["request"] or not draw.get("beacon")
+                            or not self._anchor_accepted(self._anchor(subject, item["receipt"]), draw)):
                         continue
                     checked.append((subject, data, item["request"], item["receipt"]))
                 except (CoreRpcError, ValueError, KeyError, TypeError):
