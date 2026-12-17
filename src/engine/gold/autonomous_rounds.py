@@ -44,6 +44,8 @@ def select_slots(remaining, limit=AUDIT_SLOTS_PER_TICKET):
 
 
 PRIOR = "prior:"
+ANSWER_ATTEMPTS = 6  # an answer refused while the node reads a new block is sent again for a minute
+ANSWER_RETRY_SECONDS = 10
 
 
 def prior_key(request):
@@ -150,17 +152,21 @@ class AutonomousWorker:
         body = dict(request=job.placed.subject, answers={"autonomous": _answer_wire(job, answer, points)})
 
         def send():
+            # The answer is computed at the end of the miner's own search, often just as a block arrives: the
+            # node refuses it until it has read that block. The answer stays valid, so it is sent again.
             from light_work_client import WorkConnectionError
-            try:
-                reply = worker._open_audit_exchange(worker.cycle._ready_head(), "answer", body)
-            except (OSError, ValueError, WorkConnectionError):
-                worker.status("Autonomous audit answer not confirmed")
-                return False
-            if (not isinstance(reply, dict) or reply.get("request") != body["request"]
-                    or reply.get("slot") != task.slot or reply.get("accepted") is not True):
-                worker.status("Autonomous audit answer not confirmed")
-                return False
-            return True
+            for attempt in range(ANSWER_ATTEMPTS):
+                if attempt:
+                    time.sleep(ANSWER_RETRY_SECONDS)
+                try:
+                    reply = worker._open_audit_exchange(worker.cycle._ready_head(), "answer", body)
+                except (OSError, ValueError, WorkConnectionError):
+                    continue
+                if (isinstance(reply, dict) and reply.get("request") == body["request"]
+                        and reply.get("slot") == task.slot and reply.get("accepted") is True):
+                    return True
+            worker.status("Autonomous audit answer not confirmed")
+            return False
 
         if submit is None:
             return send()
