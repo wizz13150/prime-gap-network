@@ -1125,6 +1125,17 @@ class PlannedGoldSettlement:
                         parameters.append(witness)
                 elif followup:
                     parameters = [proof]
+                    # A further Gold of an audited range is a Gold like any other: it carries the waiting near
+                    # misses too, and those of its own range only up to its place (Robert, 17 Dec 2026).
+                    if self.rosettes is not None:
+                        try:
+                            rosette_script = self.rosettes.for_block(parent, publication_receipt_budget(proof, ""),
+                                                                     gold=(request, proof))
+                        except CoreObservationError:
+                            rosette_script = None  # the Gold goes without them; the next one carries them
+                        if rosette_script is not None:
+                            parameters.extend([None] * (9 - len(parameters)))
+                            parameters.append(rosette_script)
                 elif stored[4] is not None:
                     parameters = [proof, root, None, json.loads(stored[4])["commitment"]]
                 else:
