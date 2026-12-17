@@ -681,7 +681,10 @@ class LightWorkClient:
             with connection.getresponse() as reply:
                 http_status = reply.status
                 if reply.status == 409:
-                    if (route == "/v1/planned-work" and payload and "ticket_authorization" in payload
+                    # A replayed round, or a report whose range the node already sees closed (its Gold in a
+                    # block): nothing is left to send for it.
+                    if ((route == "/v1/planned-report" or (route == "/v1/planned-work" and payload
+                                                           and "ticket_authorization" in payload))
                             and _planned_work_error_fields(reply) == {
                                 "schema": "PGN_LIGHT_ERROR_V1", "error": "round_already_audited"}):
                         raise WorkRoundAlreadyAudited("The report for this issued Gold round has already been audited")

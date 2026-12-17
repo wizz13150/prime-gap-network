@@ -46,7 +46,7 @@ def select_slots(remaining, limit=AUDIT_SLOTS_PER_TICKET):
 PRIOR = "prior:"
 ANSWER_ATTEMPTS = 6  # an answer refused while the node reads a new block is sent again for a minute
 ANSWER_RETRY_SECONDS = 10
-HEAD_WAIT_STEPS, HEAD_WAIT_SECONDS = 10, 0.5  # an answer on a block not read yet waits up to 5 s for it
+HEAD_WAIT_STEPS, HEAD_WAIT_SECONDS = 6, 0.5  # an answer on a block not read yet waits up to 3 s for it
 
 
 def prior_key(request):
@@ -413,7 +413,8 @@ class AutonomousRounds:
             return offers
 
     def receive(self, actor, tip, subject, item):
-        # The answer often arrives with the block that follows it: the indexer reads that block within seconds.
+        # The answer often arrives with the block that follows it: the indexer reads that block within seconds
+        # (3 s at most here, under the miner's 5 s request timeout).
         # Waiting for it here spares the miner a refusal and a resend (WIZZ, 17 Dec 2026).
         for _ in range(HEAD_WAIT_STEPS):
             with self.lock:
@@ -472,11 +473,13 @@ class AutonomousRounds:
             self.service.stats["dissent"] += 1
 
     def placed_ranges(self, tip):
-        """The ranges of the reports the blocks of this branch hold and that are not audited yet."""
+        """The ranges of the reports the blocks of this branch hold and that are not audited yet, as Core confirmed
+        them at this tip (self.draws): during a reorganisation a report of the rival branch never counts."""
         with self.lock:
             if self.head != tip:
                 return frozenset()
-            return frozenset(placed.deposit.report.range_number for placed in self.pending.values())
+            return frozenset(placed.deposit.report.range_number for subject, placed in self.pending.items()
+                             if subject in self.draws)
 
     def members_for_display(self, tip):
         """Every ticket without a Gold read from the blocks and not audited yet, as own_members_for_display:

@@ -644,6 +644,9 @@ class LightTicketCycle:
                     raise WorkPlanChanged("The ticket finished after its plan closed") from error
                 except WorkPlanChanged:
                     raise
+                except WorkRoundAlreadyAudited:
+                    finish_round(number)  # its range is settled or closed in a block: nothing is left to send
+                    return True
                 except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError) as error:
                     if not follow_gold_plan:
                         raise
