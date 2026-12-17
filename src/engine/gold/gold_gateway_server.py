@@ -1154,6 +1154,15 @@ def main(argv=None):
     database = config.state_root / "publications.sqlite"
     early = authority = epoch_authority = ticket_assignments = open_audit_options = None
     awaited = protected_key_to_await(config)  # before the opening below (see protected_key_to_await)
+    if awaited is not None:
+        # Every node shows the network's tickets, mining or not: create now the key the Light Miner
+        # would create at its first start, so a fresh install never waits for it.
+        try:
+            Wallet(config.protected_work_state, Path(sys.executable).absolute().parent.parent,
+                   config.genesis).identity(create=True)
+            awaited = None
+        except WalletError:
+            logging.warning("The Light Miner's protected key could not be created: waiting for it")
     if config.early_audit_wallet:
         help_text = rpc.call("help", ["getpgnscientifictemplate"])
         if not isinstance(help_text, str) or "early_gold_audits" not in help_text:

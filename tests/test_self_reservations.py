@@ -707,6 +707,16 @@ class ProtectedKeyAwaitTest(unittest.TestCase):
         self.assertLess(source.index("awaited = protected_key_to_await(config)"),
                         source.index("protected = Wallet(config.protected_work_state"))
 
+    def test_a_fresh_node_creates_its_key_without_mining(self):
+        # 17 Dec: a node that never mined showed an empty ticket table. The gateway now creates the
+        # key the Light Miner would create, before opening it, so every node shows the tickets.
+        import inspect
+        from gold_gateway_server import main
+        source = inspect.getsource(main)
+        created = source.index(".identity(create=True)")
+        self.assertLess(source.index("awaited = protected_key_to_await(config)"), created)
+        self.assertLess(created, source.index("protected = Wallet(config.protected_work_state"))
+
 
 class IssuerFreeGenesisAgreementTest(unittest.TestCase):
     """The app's list of issuer-free chains and the engine's rule table must name the same geneses."""
