@@ -153,7 +153,7 @@ class BlockAuditTests(unittest.TestCase):
         first, other = self.miner(m.A), self.miner(m.B)
         a, b, _ = self.jobs(first, 3)
         self.assertTrue(first.compute(a))
-        self.assertTrue(first.compute(a))
+        self.assertFalse(first.compute(a), "already answered")
         self.assertFalse(self.service.collect())
         *_, last = self.jobs(other, 3)
         self.assertEqual(last, b)

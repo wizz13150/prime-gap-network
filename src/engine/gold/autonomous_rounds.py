@@ -1,4 +1,4 @@
-"""Block-backed audit work. No presence list or owner callback; the only job lease is a short one, never renewed.
+"""Block-backed audit work. No presence list or owner callback; the only job lease is a short one.
 
 The node indexes the local validated branch. Partial answers are replaceable:
 a peer with only the blocks can recompute both slots. Core remains the only
@@ -50,6 +50,9 @@ PRIOR = "prior:"
 ANSWER_ATTEMPTS = 6  # an answer refused while the node reads a new block is sent again for a minute
 ANSWER_RETRY_SECONDS = 10
 TAKE_HOLD_SECONDS = 120  # an audit a miner took is not handed to another one meanwhile: its answer is being computed
+# A node that starts hands out no audit before its neighbours told it what was answered while it was closed. They
+# announce it as they connect, and again 15 s later (EXCHANGE_LIFETIME) if this node was not listening yet.
+LISTEN_SECONDS = 30
 HEAD_WAIT_STEPS, HEAD_WAIT_SECONDS = 6, 0.5  # an answer on a block not read yet waits up to 3 s for it
 
 
@@ -71,7 +74,7 @@ ANSWER = "deposit-answer"
 PRIOR_ANSWER = "prior-answer"
 TAKEN = "taken-audit"  # Beta 127 sent "audit-taken", whose signature did not name the audits: ignored
 MAX_DISPUTES = 8  # per report: enough to show that an audit failed
-MAX_TAKES = 8  # per audit: the successive miners that took it
+MAX_TAKES = 8  # per audit: its successive takes; the next ones hold nothing
 MAX_OFFERED = 256  # per report: the miners it was handed to, a bound only
 
 
@@ -145,21 +148,26 @@ class AutonomousWorker:
 
     def tell_taken(self, worker, head, tasks):
         """The miner signs the very audits it takes, so that its neighbours' tables show them violet and nobody can
-        paint another one in its name. A colour never costs the miner its work."""
+        paint another one in its name. Signed for all those it keeps, then for each as its search begins.
+        False: this node knows that another one took or answered it. Its silence never costs the miner its work."""
         taken = [[task.job.draw.report.request, task.job.draw.report.identity[::-1].hex(), task.job.draw.beacon,
                   task.slot] for task in tasks]
         if not taken:
-            return
+            return True
         try:
-            worker._open_audit_exchange(head, "answer", dict(request=taken[0][0], answers={"taken": taken}))
+            reply = worker._open_audit_exchange(head or worker.cycle._ready_head(), "answer",
+                                                dict(request=taken[0][0], answers={"taken": taken}))
         except Exception:
-            pass  # an older node, or a new block: the audits are named again when they are next handed out
+            return True  # an older node, or a new block
+        return reply.get("accepted") is not False
 
     def samples(self, worker, task):
         """The function that gives (count, trace) for each centile of this slot."""
         return self.compute
 
     def perform(self, worker, task, submit):
+        if not self.tell_taken(worker, None, (task,)):
+            return False  # two miners never compute one audit
         job, actor = task.job, worker.cycle.script
         compute, found = self.samples(worker, task), []
 
@@ -220,6 +228,7 @@ class AutonomousRounds:
         self.answers = {}
         self.disputes = {}  # subject -> {(actor, slot): wire}: searches that differ from the miner's deposit
         self.announce = None  # the neighbour relay's publish_soon, once it carries DepositAnswerKind
+        self.offers_from = 0  # LISTEN_SECONDS after the first head read, on a node with a relay
         self.incomplete = False
         # Finished reports not in a block yet, audited on the tip their auditor read (Alex, 16 Dec 2026: "les
         # audits deviennent affectables dès que la ligne est orange"): request -> (job, draw, anchor height).
@@ -233,9 +242,9 @@ class AutonomousRounds:
         self.adopted = set()  # (request, beacon): draws taken from a neighbour, left if Core refuses their receipt
         self.refused = set()  # (request, beacon) of such a refusal
         self.takes = {}  # (request, report id) -> {(beacon, slot): signed piece}: the audits a miner took
-        # (request, report id) -> {slot: {actor: end}}: who said it takes an audit, here or at a neighbour, first come
-        # first; violet until TAKE_HOLD_SECONDS are over. Only the first take keeps the others away, and none is ever
-        # renewed: a miner that stops delays an audit once, whatever it signs.
+        # (request, report id) -> {slot: {signature: (actor, end)}}: the takes of an audit, here or at a neighbour,
+        # first come first; violet, and closed to the other miners, until TAKE_HOLD_SECONDS are over. A miner signs
+        # again as its search begins; one that stops delays an audit once.
         self.held = {}
         self.touched = set()  # requests a neighbour changed while refresh was reading Core: kept as they are now
 
@@ -357,6 +366,8 @@ class AutonomousRounds:
                         held.setdefault(slot, answer)
                     self.offered.setdefault(subject, set()).update(taken)
                 self.anchors = anchors
+                if self.head is None and self.announce is not None:
+                    self.offers_from = time.monotonic() + LISTEN_SECONDS
                 self.head, self.height, self.incomplete = tip, height, incomplete
                 self.pending, self.jobs, self.draws = pending, jobs, draws
         # A report finished since the last look is offered at once, not at the next block (Alex, 16 Dec 2026).
@@ -507,27 +518,28 @@ class AutonomousRounds:
 
     def note_taken(self, actor, head, signature, request, taken):
         """The audits a miner says it took, signed by it, for the neighbours' tables (violet) and so that no other
-        miner is handed them meanwhile. Only those this node handed to it are kept."""
+        miner is handed them meanwhile. Only those this node handed to it are kept. Not accepted: see _free."""
         try:
             _check_taken(request, taken)
         except (TypeError, ValueError) as error:
             raise InvalidScope("Expected the audits this miner took") from error
+        accepted = True
         with self.lock:
             for index, (number, report, beacon, slot) in enumerate(taken):
                 found = self._find(number, report)
                 if (found is None or found[1].draw.beacon != beacon
                         or (slot, actor) not in self.offered.get(found[0], ())):
                     continue
-                live = slot in self._taken((number, report))
-                self._hold((number, report), slot, actor)
-                pieces = self.takes.setdefault((number, report), {})
-                if not live or (beacon, slot) not in pieces:  # the neighbours learn who took it over
-                    pieces[beacon, slot] = encode_piece(dict(
-                        genesis=self.service.genesis, actor=actor, head=head, request=request, taken=taken,
-                        item=index, signature=signature))
+                if not self._free(found[0], found[1], slot, actor):
+                    accepted = False
+                    continue
+                self._hold((number, report), slot, actor, signature)
+                self.takes.setdefault((number, report), {})[beacon, slot] = encode_piece(dict(
+                    genesis=self.service.genesis, actor=actor, head=head, request=request, taken=taken,
+                    item=index, signature=signature))
         if self.announce is not None:
             self.announce()
-        return dict(request=request, accepted=True)
+        return dict(request=request, accepted=accepted)
 
     def _rows(self):
         """What a restart must not lose: the draw, the answers and the taken audits of every finished report."""
@@ -651,24 +663,18 @@ class AutonomousRounds:
 
     def offers(self, actor, tip, limit=AUDIT_SLOTS_PER_TICKET):
         with self.lock:
-            if self.head != tip or not limit:
+            if self.head != tip or not limit or time.monotonic() < self.offers_from:
                 return []
             remaining = {}
             every = list(self.jobs.items()) + [(prior_key(request), (job, draw))
                                                for request, (job, draw, _) in self.prior.items()]
-            now = time.monotonic()
             for subject, (job, _) in every:
                 if subject in self.service.receipt_pieces or not job.draw.allowed(actor):
                     continue
                 if subject in self.jobs and subject not in self.draws:
                     continue  # its draw could not be read at this head: offered again once it is
                 pair = self.answers.get(subject, {})
-                # A search that differs is not repeated by the same auditor: the report waits for another one.
-                if any(author == actor for author, _ in self.disputes.get(subject, ())):
-                    continue
-                first = {i: next(iter(takes.items())) for i, takes in self.held.get(_report_key(job), {}).items()}
-                slots = [i for i in (0, 1) if i not in pair
-                         and not (i in first and first[i][0] != actor and now < first[i][1])]
+                slots = [i for i in (0, 1) if self._free(subject, job, i, actor)]
                 if not (job.draw.universal or job.draw.solo):
                     # Historical draw during a staggered activation.
                     if any(item.actor == actor for item in pair.values()):
@@ -691,18 +697,27 @@ class AutonomousRounds:
                                    position=p.position, path=list(p.path), draw=draw, slots=slots))
             return offers
 
-    def _hold(self, report, slot, actor):
-        """Two miners never compute one audit at the same time (Alex, 17 Dec 2026). Caller holds the lock."""
+    def _hold(self, report, slot, actor, signature):
+        """An old copy of a take changes nothing: each signature holds once. Caller holds the lock."""
         takes = self.held.setdefault(report, {}).setdefault(slot, {})
         if len(takes) < MAX_TAKES:
-            takes.setdefault(actor, time.monotonic() + TAKE_HOLD_SECONDS)
+            takes.setdefault(signature, (actor, time.monotonic() + TAKE_HOLD_SECONDS))
+
+    def _free(self, subject, job, slot, actor):
+        """May this miner compute this audit? Two miners never compute one audit (Alex, 17 Dec 2026), and a search
+        that differs is not repeated by the same auditor: the report waits for another one. Caller holds the lock."""
+        now = time.monotonic()
+        return (slot not in self.answers.get(subject, ())
+                and not any(author == actor for author, _ in self.disputes.get(subject, ()))
+                and not any(who != actor and now < end
+                            for who, end in self.held.get(_report_key(job), {}).get(slot, {}).values()))
 
     def _taken(self, report):
         """{slot: miner} of the audits taken and still awaited, for the ticket table (violet). A miner that stopped
         gives its audit back: orange again, as offers() hands it out. Caller holds the lock."""
         now, found = time.monotonic(), {}
         for slot, takes in self.held.get(report, {}).items():
-            for actor, end in takes.items():
+            for actor, end in takes.values():
                 if now < end:
                     found.setdefault(slot, actor)
         return found
@@ -710,15 +725,16 @@ class AutonomousRounds:
     def _hold_times(self, report):
         """The takes in their order, their end in wall time: a restart neither ends nor prolongs them."""
         shift = time.time() - time.monotonic()
-        return [[slot, actor, round(end + shift) if end else 0]
-                for slot, takes in sorted(self.held.get(report, {}).items()) for actor, end in takes.items()]
+        return [[slot, actor, round(end + shift) if end else 0, signature]
+                for slot, takes in sorted(self.held.get(report, {}).items())
+                for signature, (actor, end) in takes.items()]
 
     @staticmethod
     def _read_holds(saved):
         now, wall, held = time.monotonic(), time.time(), {}
-        for slot, actor, end in saved:  # never longer than a new hold, whatever the clock did meanwhile
+        for slot, actor, end, signature in saved:  # never longer than a new hold, whatever the clock did meanwhile
             left = end - wall
-            held.setdefault(slot, {})[actor] = now + left if 0 < left <= TAKE_HOLD_SECONDS + 1 else 0
+            held.setdefault(slot, {})[signature] = actor, now + left if 0 < left <= TAKE_HOLD_SECONDS + 1 else 0
         return held
 
     def receive(self, actor, tip, subject, item):
@@ -789,9 +805,8 @@ class AutonomousRounds:
             held[(actor, answer.slot)] = dict(item)
             self.service.stats["dissent"] += 1
             job = self.prior[subject[len(PRIOR):]][0] if subject.startswith(PRIOR) else self.jobs[subject][0]
-            for takes in self.held.get(_report_key(job), {}).values():
-                if actor in takes:
-                    takes[actor] = 0  # this report now needs another auditor, at once
+            for takes in self.held.get(_report_key(job), {}).values():  # it now needs another auditor, at once
+                takes.update((signature, (who, 0)) for signature, (who, _) in takes.items() if who == actor)
 
     def placed_ranges(self, tip):
         """The ranges of the reports the blocks of this branch hold and that are not audited yet, as Core confirmed
@@ -1178,7 +1193,7 @@ class TakenKind:
             if found is None:
                 return
             rounds.offered.setdefault(found[0], set()).add((slot, item["actor"]))
-            rounds._hold((request, report), slot, item["actor"])
+            rounds._hold((request, report), slot, item["actor"], item["signature"])
             rounds.touched.add(request)
 
     def pieces(self):

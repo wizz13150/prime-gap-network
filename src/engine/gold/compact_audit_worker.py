@@ -16,7 +16,7 @@ from subprocess import SubprocessError
 from threading import Event, Lock, Thread
 from time import monotonic, time
 
-from compact_audit_dialogue import MAX_PENDING_REPORTS, audit_draw_key, dialogue_challenge, job_id
+from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET, MAX_PENDING_REPORTS, audit_draw_key, dialogue_challenge, job_id
 from early_gold_count_proof import EarlyGoldCountProof
 from gold_audit_proof import (CountCommitment, EarlyGoldAudit, GoldAudit, GoldReport, MAX_GOLD_SCRIPT_BYTES,
                               receipt_batch, rosette_batch, rosette_claim)
@@ -258,7 +258,7 @@ class CompactAuditHandoff:
         self._lookup_asked_at = None
         # An audit is taken when its calculation is next (request_lookup), not a whole ticket before: meanwhile
         # another miner computes it too, and the slower one works for nothing (17 Dec 2026).
-        self._take_audits, self._left_audits = True, False
+        self._take_audits, self._left_audits = AUDIT_SLOTS_PER_TICKET, False
 
     def request_lookup(self, *, min_interval=0.0):
         """Ask the background relay lookup (prepare_audits) to look again now, out of its back-off.
@@ -915,7 +915,7 @@ class CompactAuditHandoff:
     def try_one(self, cancelled, head):
         if cancelled():
             return None
-        self._take_audits = True  # computed at once
+        self._take_audits = 1  # computed at once
         jobs = self.open_audit_round(head)
         if jobs:
             return jobs[0]
@@ -1182,7 +1182,7 @@ class CompactAuditHandoff:
         while not cancelled():
             prepared = []
             searched = False  # True only when this pass's open audit round got its node's answer (_round_reached)
-            self._take_audits = self._lookup_asked_at is None or bool(self._lookup_waiting)
+            self._take_audits = limit if self._lookup_asked_at is None or self._lookup_waiting else 0
             self._left_audits = False
             try:
                 prepared.extend(self.open_audit_round(self.cycle._ready_head())[:limit])
@@ -1802,7 +1802,8 @@ class CompactAuditHandoff:
                 self._left_audits = True
             elif self.autonomous is not None and work.get("autonomous"):
                 try:
-                    taken = self.autonomous.assignments(self, head, work)
+                    # Signed for what this miner keeps, never for what it leaves.
+                    taken = self.autonomous.assignments(self, head, work)[:max(0, self._take_audits - len(jobs))]
                     jobs.extend(taken)
                     self.autonomous.tell_taken(self, head, taken)
                 except (KeyError, TypeError, ValueError) as error:
