@@ -21,12 +21,11 @@ from horizon_gold_proof import canonical_hex, compact
 from lease_epoch import (FINAL_RECEIPT_GRACE_SECONDS, TICKET_HOUR_SECONDS, audit_reissue_challenge,
                          epoch_lease_reference)
 from light_gateway import (ActorOrRoundNotAssigned, CoreObservationError, HeadChanged, InvalidScope,
-                           RoundAlreadyAudited, TicketAssignmentRejected,
-                           TicketPlanInactive, _hash, _uint, _validate_signature, _wire)
+                           RoundAlreadyAudited, _hash, _uint, _validate_signature, _wire)
 from native_active_work import NativeActiveWork
 from gold_chain_rules import rules_for
 from self_reservations import SelfReservations
-from ticket_intent import _script, assigned_ticket_challenge, early_ticket_challenge, scoped_audit_challenge
+from ticket_intent import _script, assigned_ticket_challenge, early_ticket_challenge
 
 
 TICKET_REGISTRIES = ("open_gold_tickets", "work_epoch_leases", "replica_gold_tickets")

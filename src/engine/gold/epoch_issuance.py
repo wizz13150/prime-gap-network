@@ -105,25 +105,6 @@ class EpochIssuance:
                 raise ValueError("The retained audit challenge differs from the signed offer")
 
     @staticmethod
-    def _read_owned_replica(db, key):
-        return db.execute("""SELECT head,challenger,seal,pledge,report,nonce,replica
-            FROM work_epoch_owned_challenges WHERE (epoch,request,lease_hash)=(?,?,?)""", key).fetchone()
-
-    def owned_replica(self, request, proof, now):
-        with closing(sqlite3.connect(self.path, timeout=0.15)) as db:
-            replica = self._read_owned_replica(db, self._owned_offer_key(db, request, proof, now, allow_expired=True))
-            return replica if replica is not None and replica[4] is not None else None
-
-    def retain_owned_replica(self, db, request, proof, now, offer, report, nonce, replica):
-        key = self._owned_offer_key(db, request, proof, now)
-        if self._read_owned_offer(db, key) != offer:
-            raise ValueError("The signed audit offer changed before the report was replicated")
-        db.execute("""UPDATE work_epoch_owned_challenges SET report=?,nonce=?,replica=?
-            WHERE (epoch,request,lease_hash)=(?,?,?) AND report IS NULL""", (report, nonce, replica, *key))
-        if self._read_owned_replica(db, key) != (*offer, report, nonce, replica):
-            raise ValueError("The local Work lease already contains a different audit replica")
-
-    @staticmethod
     def _never_reissued(db):
         """SQL kept out of every reissue: an expired lease (alias t) whose request id is already known.
 
