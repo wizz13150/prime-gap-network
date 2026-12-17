@@ -38,7 +38,8 @@ inline bool RosetteClaimInReport(const GoldRosetteClaimProof& claim, const Nativ
         root = roots->first;
     }
     const auto& bytes = claim.evidence.segment_bytes;
-    const EncodingLimits limits{bytes.size(), bytes.size(), 32, audit.range.segments};
+    // The same limits encode the nodes and the root of the report, which can be longer than a short segment.
+    const EncodingLimits limits{bytes.size(), bytes.size() + 256, 32, audit.range.segments};
     try {
         return verifySegment(audit.range, decodeSegment(audit.range, bytes, limits), claim.evidence.inclusion, root,
                              limits, AuditSha);
