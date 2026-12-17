@@ -531,8 +531,8 @@ private:
             }
             for(int slot=0;slot<2;++slot){
                 auto* item=table_->item(row,2+slot);
-                presentAuditSlot(item,auditState,slot,submitted,staged?QString{}:railStage);
-                if(staged)item->setToolTip(QString("Audit %1: no audit recorded for this report.").arg(slot+1));
+                presentAuditSlot(item,auditState,slot,submitted,staged?QStringLiteral("pending_audits"):railStage);
+                if(staged)item->setToolTip(QString("Audit %1: available to the next miners.").arg(slot+1));
             }
         }
         table_->setRowCount(renderedRows);

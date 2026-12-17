@@ -108,7 +108,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   need(rows&&fields&&reload&&open&&filter&&rows->rowCount()==1,"staged ticket controls");
   const auto stage=[&](){return rows->item(0,4)->text();};
   need(stage()=="Awaiting audits","a finished ticket is orange at once: its audits are available");
-  for(int col:{2,3})need(rows->item(0,col)->data(Qt::UserRole+2)=="unavailable","staged reports have no audit slots");
+  for(int col:{2,3})need(rows->item(0,col)->data(Qt::UserRole+2)=="awaiting","a finished ticket's audit dots are orange: available");
   need(rows->item(0,5)->text()==pgn::ui::computeLeaseIssuedText(lease)&&
        rows->item(0,6)->text()==QDateTime::fromSecsSinceEpoch(expiresAt).toString("yyyy-MM-dd HH:mm"),"submission preserves the signed ticket hour");
   rows->setCurrentCell(0,0);rows->selectRow(0);app.processEvents();
@@ -202,7 +202,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
    need(rows->rowCount()==7&&keys->text()==pgn::ui::ticketStageLegendText(),"a second click brings the rows back");
   }
   {// Each audit dot has the colour the legend gives to its state.
-   const QHash<QString,QStringList> dots{{"Ticket 3",{"awaiting","awaiting"}},{"Ticket 4",{"assigned","assigned"}},{"Ticket 5",{"committed","assigned"}},{"Ticket 6",{"passed","passed"}},{"Ticket 7",{"failed","failed"}}};
+   const QHash<QString,QStringList> dots{{"Ticket 2",{"awaiting","awaiting"}},{"Ticket 3",{"awaiting","awaiting"}},{"Ticket 4",{"assigned","assigned"}},{"Ticket 5",{"committed","assigned"}},{"Ticket 6",{"passed","passed"}},{"Ticket 7",{"failed","failed"}}};
    for(int row=0;row<rows->rowCount();++row){
     const auto wanted=dots.value(rows->item(row,0)->text());
     for(int slot=0;slot<2;++slot){const auto* dot=rows->item(row,2+slot);
@@ -224,16 +224,16 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
    emit keys->linkActivated("stage:audits_assigned");app.processEvents();need(rows->selectedItems().isEmpty()&&subject().isEmpty()&&!evidence->topLevelItemCount(),"the details of a hidden ticket are gone");
    emit keys->linkActivated("stage:assigned");emit keys->linkActivated("stage:audits_assigned");app.processEvents();need(rows->rowCount()==7,"all rows back");
   }
-  for(const auto& stage:stages)emit keys->linkActivated("stage:"+stage);
+  for(const auto& stage:QSet<QString>(stages.begin(),stages.end()))emit keys->linkActivated("stage:"+stage);  // one click per legend entry
   app.processEvents();need(!rows->rowCount(),"every status can be hidden");
   find->setText("3");app.processEvents();need(shown()==QSet<QString>{"Ticket 3"},"a ticket asked for by its number always shows");
   find->clear();app.processEvents();need(!rows->rowCount(),"the choice returns after the search");
-  for(const auto& stage:stages)emit keys->linkActivated("stage:"+stage);
+  for(const auto& stage:QSet<QString>(stages.begin(),stages.end()))emit keys->linkActivated("stage:"+stage);  // one click per legend entry
   auto& unknown=all;auto bare=unknown.value("audits").toArray();while(!bare.isEmpty())bare.removeFirst();
   unknown.insert("audits",bare);reload->click();app.processEvents();
-  for(const auto& stage:stages)emit keys->linkActivated("stage:"+stage);
+  for(const auto& stage:QSet<QString>(stages.begin(),stages.end()))emit keys->linkActivated("stage:"+stage);  // one click per legend entry
   app.processEvents();need(rows->rowCount()==5&&rows->item(0,4)->text()=="Status unavailable","an unknown status is never hidden");
-  for(const auto& stage:stages)emit keys->linkActivated("stage:"+stage);
+  for(const auto& stage:QSet<QString>(stages.begin(),stages.end()))emit keys->linkActivated("stage:"+stage);  // one click per legend entry
   all.insert("audits",checks);reload->click();app.processEvents();
   // A real click on the first entry, through the label itself.
   const QPoint first(keys->fontMetrics().horizontalAdvance("● Sea"),keys->height()/2);
