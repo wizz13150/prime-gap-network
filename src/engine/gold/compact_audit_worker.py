@@ -243,6 +243,7 @@ class CompactAuditHandoff:
         self._settled_seen = OrderedDict()  # issuer-free Golds: request -> head height its settlement was first seen
         # Fresh settlements and idle recovery share a queue, one key per exact archive.
         self._rosettes_due = OrderedDict()
+        self._rosettes_early = OrderedDict()  # Golds already queued at their audit, before their settlement
         self._rosette_after = ""
         self._rosette_scan = self._pending_rosettes()
         self._rosette_lock = Lock()
@@ -521,6 +522,10 @@ class CompactAuditHandoff:
             return path.with_suffix(".rosettes-" + path.suffix[1:])
         return path.with_suffix(".rosettes")
 
+    def _offered_early(self, path):
+        # On these chains an active record only comes here from _early_rosettes.
+        return path.suffix == ".json" and rules_for(self.client.genesis).open_audits
+
     @staticmethod
     def _rosette_key(path, report):
         return report.request + path.suffix.removeprefix(".settled")
@@ -529,6 +534,22 @@ class CompactAuditHandoff:
     def _late_ack(path, state):
         # Two archives can share a request, but have different blinding factors.
         return path.with_suffix(".rosettes-done-" + sha256(canonical_bytes(state)).hexdigest())
+
+    def _early_rosettes(self, path, state, report):
+        """Queue the rosettes of a Gold as soon as a block carries its audit: Core takes them from then on.
+        Its settlement waits for SETTLE_DEPTH blocks, counted again from zero at each restart of the node, so the
+        ranking of a young chain stayed at 0 (17 Dec 2026). The active record does not move, and the settlement
+        offers the same proof once more."""
+        key = report.request, state.get("report_root")
+        if self.rosette_builder is None or path.suffix != ".json":
+            return
+        with self._files:
+            if key in self._rosettes_early:
+                return
+            self._rosettes_early[key] = None
+            while len(self._rosettes_early) > 4096:
+                self._rosettes_early.popitem(last=False)
+            self._rosettes_due.setdefault(self._rosette_key(path, report), [path, state, report, 0])
 
     def _late_rosettes(self, path, state, report):
         """A reissued or superseded report can settle on a returning branch."""
@@ -651,7 +672,7 @@ class CompactAuditHandoff:
             prepared.unlink(missing_ok=True)
             return
         if not prepared.is_file() or (path.suffix != ".json" and not prepared.stat().st_size):
-            if path.suffix == ".json" and not detailed.is_file():
+            if path.suffix == ".json" and not self._offered_early(path) and not detailed.is_file():
                 return
             # The exact generation may survive under network-report-<root>.json
             # even if a newer ticket has replaced the unversioned report.
@@ -685,6 +706,8 @@ class CompactAuditHandoff:
             # Keep the original archive for a later draw. A second cold pass
             # must not rebuild this generation after delivery or an empty result.
             atomic_bytes(ack, b"")
+        if self._offered_early(path):
+            return  # Offered at its audit: the settlement offers this same proof again, without building it.
         prepared.unlink(missing_ok=True)
 
     def _pending_rosettes(self):
@@ -707,8 +730,8 @@ class CompactAuditHandoff:
     def _save_rosette_turn(self, prepared):
         # A failed offer must give the next proof a turn even if the worker
         # restarts between every pair of idle passes. Never trust a cursor as a path.
-        if self._rosette_after == prepared.name:
-            return
+        if self._rosette_after == prepared.name or not _ROSETTE_NAME.fullmatch(prepared.name):
+            return  # an active record's proof is not part of this scan
         try:
             row = dict(genesis=self.client.genesis, owner=self.cycle.script, after=prepared.name)
             atomic_bytes(prepared.parent / "rosettes.cursor", canonical_bytes(row))
@@ -761,7 +784,10 @@ class CompactAuditHandoff:
                 return
             request, due = next(iter(self._rosettes_due.items()))
             self._rosettes_due.move_to_end(request)
-        path, state, report, failures = due
+            path, state, report, failures = due
+            if self._offered_early(path) and not path.is_file():
+                self._rosettes_due.pop(request, None)  # set aside meanwhile: its settlement queued the same proof
+                return
         prepared = self._rosette_path(path)
         attempts = prepared.with_name(prepared.name + ".attempts")
         try:
@@ -1588,6 +1614,7 @@ class CompactAuditHandoff:
                     pass
                 except OSError as error:
                     self._attention("Rosette offer kept in memory", error)
+                self._rosettes_due.pop(self._rosette_key(path, report), None)
                 self._rosettes_due.setdefault(self._rosette_key(archived, report), [archived, state, report, 0])
             self._retire_files(path, state.get("request"))
         self.status("Gold audit settled in a block")
@@ -1610,6 +1637,9 @@ class CompactAuditHandoff:
         challenger = work.get("challenger")
         # One record that cannot be set aside or opened never stops the others, nor the audits to answer.
         failures = (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError)
+        for request in work.get("audited", ()):
+            if request in held and held[request] is not archive:
+                self._early_rosettes(*held[request])
         for request in work.get("settled", ()):
             if request in held:
                 path, state, report = held[request]

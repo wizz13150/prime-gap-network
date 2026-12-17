@@ -1,0 +1,178 @@
+"""The ranking counts Silver, Bronze and Rust from the next Gold, not 16 blocks later (Alex, 17 Dec 2026).
+
+Testnet 551f12d3, block 19: 19 Golds, no rosette at all. The miner offered them only once the node called the Gold
+settled for good, SETTLE_DEPTH blocks after its audit, a count kept in memory: each new version installed during the
+night started it again. Core takes the rosettes of a Gold as soon as a block carries its audit.
+Real miner, real node service, real node queue. The chain, the proofs and the transport are fixtures.
+"""
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from incident_gold_reorg import AuditFork, data, relay, worker
+import test_compact_gold_rosettes as r
+from test_rosette_restart import one_pass
+
+
+def native(builder, work, computed, lower):
+    gap = int(next(row["gap"] for row in computed["best"] if row["lower_prime"] == lower))
+
+    def integer(n):
+        b = n.to_bytes((n.bit_length() + 7) // 8, "big")
+        return bytes([len(b)]) + b
+    return dict(verified=True, network_accepted=False, details_root=data.report().scientific_root, segment_index=0,
+                record_index=int(lower) % (1 << 64), siblings=[], segment_bytes="aa",
+                scientific_bytes=(b"PGN certified gap V1\0" + integer(int(lower)) + integer(gap)).hex())
+
+
+class Chain:
+    """Core's getpgnrosetteclaims: the rosettes of a request whose audit a block of this branch carries."""
+
+    def __init__(self, core):
+        self.core, self.counted = core, set()
+
+    def call(self, method, params):
+        head, script = params
+        assert (method, head) == ("getpgnrosetteclaims", self.core.head)
+        if 7 not in self.core.audited:
+            raise r.CoreRpcError(-25, "Rosette claim does not match settled audit history")
+        entries = entries_of(script)
+        assert entries and all(key[0][::-1].hex() == data.REQUEST for key, _ in entries)
+        return dict(head=head, claims=[dict(gap=r.gap_hex(key[2] % 256), request=data.REQUEST, entry=entry.hex(),
+                                            confirmed=entry in self.counted) for key, entry in entries])
+
+
+def entries_of(script):
+    return worker.CompactAuditHandoff._rosette_entries(script)
+
+
+class EarlyRosettes(AuditFork):
+    def setUp(self):
+        super().setUp()
+        self.saved()
+        self.chain = Chain(self.core)
+        gate = r.FakeGateway(self.chain)
+        gate.genesis = data.CHAIN
+        gate._ready_head = lambda head, label: dict(head_hash=head)
+        gate._call = lambda method, params: dict(hash=params[0], confirmations=1 + self.core.height - next(
+            height for height, block in self.core.branch.items() if block == params[0]))
+        self.queue = r.CompactGoldRosettes(gate, str(Path(self.root) / "rosettes.sqlite"))
+        self.sent = []
+        self.builds = self.enterContext(patch.object(worker, "build", side_effect=native))
+        self.client.stage_rosette_claims = self.stage
+
+    def stage(self, head, script):
+        self.sent.append(script)
+        try:
+            return self.queue.stage(dict(head_hash=head, claims=script))
+        except r.InvalidScope:
+            raise worker.WorkConnectionError("Work service returned HTTP 400").at(
+                ("127.0.0.1", 1, ""), "/v1/rosette-claims", 400) from None
+
+    def new_miner(self):
+        miner = self.miner()
+        miner.rosette_builder = self.root / "offline-helper"
+        miner.cycle._ready_head = lambda: self.core.head
+        miner._open_audit_exchange = lambda head, op, body: self.service.miner_work(data.OWNER, body["reports"])
+        return miner
+
+    def idle(self, miner):
+        miner.open_audit_round(self.core.head)
+        one_pass(miner)
+
+    def next_gold(self):
+        """What this node puts into its next Gold block, counted by the chain once that block is accepted."""
+        script = self.queue.for_block(self.core.head, 100000)
+        self.core.mine()
+        if script:
+            self.chain.counted.update(entry for _, entry in entries_of(script))
+        return script
+
+    def test_the_gold_after_the_audit_carries_the_rosettes(self):
+        before = self.path.read_bytes()
+        miner = self.new_miner()
+        self.idle(miner)
+        self.assertEqual(self.sent, [], "never before a block carries the audit")
+        self.core.mine(audited=7)
+        job = object()
+        miner.open_audit_round(self.core.head)
+        self.assertEqual(one_pass(miner, job), (job,))
+        self.assertEqual(self.sent, [], "an audit to answer always comes first")
+        self.idle(miner)
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.next_gold(), "the rosettes are in the very next Gold block")
+        self.assertTrue(self.chain.counted)
+        self.assertEqual(self.path.read_bytes(), before, "the audited report stays active, untouched")
+
+    def test_no_new_version_of_the_night_starts_the_wait_again(self):
+        # Each install restarts the node and the miner. The depth was counted again from zero each time.
+        self.core.mine(audited=7)
+        for _ in range(3):
+            self.service.gone.clear()
+            self.idle(self.new_miner())
+            self.next_gold()
+        self.assertTrue(self.chain.counted)
+        self.assertNotIn(data.REQUEST, self.service.settled)
+        self.assertEqual(self.builds.call_count, len(self.chain.counted), "each proof is built once")
+
+    def test_offered_once_per_run_then_once_at_the_settlement(self):
+        self.core.mine(audited=7)
+        miner = self.new_miner()
+        for _ in range(4):
+            self.idle(miner)
+        self.assertEqual(len(self.sent), 1)
+        self.next_gold()
+        for _ in range(relay.SETTLE_DEPTH + 1):
+            self.core.mine()
+            self.idle(miner)
+        self.assertFalse(self.path.exists())
+        self.assertTrue(self.path.with_suffix(".json.settled").is_file(), "settled at the same depth as before")
+        self.assertEqual(self.sent, self.sent[:1] * 2)
+        self.assertEqual(self.builds.call_count, len(self.chain.counted))
+        self.assertFalse(list(self.path.parent.glob("*.rosettes")), "no proof file left behind")
+        self.assertFalse(miner._rosettes_due)
+        self.assertIsNone(self.next_gold(), "never carried twice")
+
+    def test_a_reorganisation_never_puts_them_in_a_block_that_core_would_refuse(self):
+        self.core.mine(audited=7)
+        miner = self.new_miner()
+        self.idle(miner)
+        self.core.audited.clear()
+        self.change_tip("e7" * 32)
+        self.assertIsNone(self.queue.for_block(self.core.head, 100000), "the Gold block goes without them")
+        self.core.mine(audited=7)
+        self.assertTrue(self.next_gold(), "back with the audit")
+
+    def test_an_outage_or_a_refusal_never_touches_the_audit(self):
+        before = self.path.read_bytes()
+        self.core.mine(audited=7)
+        miner = self.new_miner()
+        real = self.client.stage_rosette_claims
+        self.client.stage_rosette_claims = lambda *a: (_ for _ in ()).throw(worker.WorkServiceUnavailable("down"))
+        for _ in range(worker.ROSETTE_ATTEMPTS + 2):
+            self.idle(miner)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.client.stage_rosette_claims = real
+        self.idle(miner)
+        self.assertTrue(self.next_gold(), "an outage is not an attempt")
+
+    def test_a_ticket_without_a_gold_is_not_offered_early(self):
+        # Core takes only the rosettes of a ticket whose Gold won a block.
+        self.core.mine(audited=7)
+        reply = self.service.miner_work(data.OWNER, [relay.report_wire(self.report)])
+        self.assertEqual(reply["audited"], [data.REQUEST])
+        place = dict(block=data.HEAD, position=1, path=["ab" * 32])
+        real = self.service.draw
+
+        def draw(number, actor=None, member=None):
+            if member is None:
+                return dict(real(number), request_id="cc" * 32)
+            return dict(real(number), request_id=data.REQUEST)
+        with patch.object(self.service, "draw", side_effect=draw), \
+                patch.object(self.service, "_report_place", return_value=place):
+            reply = self.service.miner_work(data.OWNER, [relay.report_wire(self.report)])
+        self.assertEqual((reply["audited"], reply["open"]), ([], []))
+
+
+if __name__ == "__main__":
+    unittest.main()
