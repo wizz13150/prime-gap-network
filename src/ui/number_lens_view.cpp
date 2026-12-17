@@ -21,6 +21,7 @@
 #include "science/your_gaps_json.h"
 #include "science/delay_nulls_json.h"
 #include "science/own_reports.h"
+#include "science/published_gaps_json.h"
 #include "ui/number_lens_bridge.h"
 #include "wallet/disclosed_reports.h"
 #include "wallet/revealed_corpus.h"
@@ -75,7 +76,8 @@ protected:
 
     void handle(const QJsonObject& message) {
         const auto event = message.value("event").toString();
-        if (event == "refresh-atlas" || event == "viewport-atlas") refresh();
+        if (event == "refresh-atlas") refresh();
+        else if (event == "viewport-atlas") focusAtlas(message.value("bin").toInt());
         else if (event == "refresh-disclosures") refreshDisclosures();
         else if (event == "nulls-table") analyseTableNulls(message);
         else if (event == "nulls-lags") analyseLagNulls(message);
@@ -114,6 +116,9 @@ protected:
         extra.insert("source", source);
         extra.insert("status", status);
         if (!error.isEmpty()) extra.insert("error", error.left(300));
+        present(extra);
+        // The gaps themselves come from the same read: their views wait and fail with it.
+        extra.insert("channel", "published");
         present(extra);
     }
 
@@ -408,7 +413,7 @@ protected:
         ownRead_ = science::OwnReportRead::start(sources_.minerState, sources_.genesis, policy, {}, {},
             [owner](science::OwnReportScan scan, QString error) {
                 if (!owner) return;
-                owner->ownCursor_ = std::move(scan.next);
+                owner->ownCursor_ = scan.next;
                 owner->ownPaged_ = scan.page > 1 || bool(owner->ownCursor_);
                 owner->ownPager_->setVisible(owner->ownPaged_ || !error.isEmpty());
                 owner->ownNext_->setEnabled(bool(owner->ownCursor_));
@@ -421,9 +426,12 @@ protected:
                 owner->ownStatus_->setText(tr("Your reports · page %1 · %2 read · %3 skipped. "
                                                "Local charts cover this page only.")
                     .arg(scan.page).arg(scan.reports.size()).arg(scan.skipped.size()));
+                for (const auto& packet : science::ownGapPackets(scan, ++owner->gapGeneration_)) owner->present(packet);
                 auto input = science::ownExtremeInput(scan);
                 if (owner->ownPaged_ && scan.reports.isEmpty())
                     input.error = tr("This page has no readable local reports.");
+                scan.next.reset();  // the cursor is used once, by the next page
+                owner->ownScan_ = std::move(scan);
                 owner->analyseExtremes("own", std::move(input));
             });
     }
@@ -453,6 +461,7 @@ protected:
                     owner->presentExtremes("chain", "unavailable", error);
                     return;
                 }
+                for (const auto& packet : science::publishedGapPackets(snapshot, ++owner->gapGeneration_)) owner->present(packet);
                 QStringList starts;
                 for (const auto& row : owner->snapshot_.value("rows").toArray()) starts.append(row.toObject().value("start").toString());
                 owner->analyseExtremes("chain", science::chainExtremeInput(snapshot, owner->snapshot_.value("range_origin").toString(),
@@ -460,24 +469,74 @@ protected:
             });
     }
 
+    // The ticket registry over the range the network has explored. The whole domain names that range, then a second read
+    // cuts it in bins of whole tickets. The page may then look inside one bin.
     void refresh() {
         if (!ready_ || busy_ || (attempted_.isValid() && !attempted_.hasExpired(1500))) return;
         attempted_.start();
         busy_ = true;
         present({{"status", "loading"}});
         const QPointer<LensHost> owner(this);
-        sources_.atlas([owner](QJsonObject view, QString error) {
+        sources_.atlas({}, {}, 256, [owner](QJsonObject whole, QString error) {
             if (!owner) return;
-            owner->busy_ = false;
-            if (!error.isEmpty() || view.value("schema") != "PGN_TICKET_ATLAS_V1") {
+            if (!error.isEmpty() || whole.value("schema") != "PGN_TICKET_ATLAS_V1") {
+                owner->busy_ = false;
                 if (error.isEmpty()) error = QStringLiteral("Verified ticket registry unavailable");
                 owner->present({{"status", "unavailable"}, {"error", error.left(300)}});
                 return;
             }
-            // The WebView needs aggregate occupancy only. CoreRuntime validated
-            // the exact decimal bounds and anchor before delivering this view.
-            view.remove("details");
-            owner->present({{"status", "ready"}, {"atlas", view}});
+            const auto start = whole.value("observed_start").toString(), end = whole.value("observed_end").toString();
+            const int bins = atlasBins(start, end, whole.value("ticket_width").toString());
+            if (!bins) return owner->presentExplored(whole);  // no ticket yet
+            owner->sources_.atlas(start, end, bins, [owner, whole](QJsonObject explored, QString scoped) {
+                if (!owner) return;
+                const bool usable = scoped.isEmpty() && explored.value("schema") == "PGN_TICKET_ATLAS_V1";
+                owner->presentExplored(usable ? explored : whole);
+            });
+        });
+    }
+    void presentExplored(const QJsonObject& view) {
+        busy_ = false;
+        explored_ = shown_ = view;
+        presentAtlas(false);
+    }
+    void presentAtlas(bool focused) {
+        // The WebView needs aggregate occupancy only. CoreRuntime validated
+        // the exact decimal bounds and anchor before delivering this view.
+        shown_.remove("details");
+        present({{"status", "ready"}, {"focused", focused}, {"atlas", shown_}});
+    }
+    // One bin per ticket when they fit, 512 bins otherwise; 0 when the range is not usable.
+    static int atlasBins(const QString& start, const QString& end, const QString& width) {
+        static const QRegularExpression decimal(QStringLiteral("\\A(?:0|[1-9][0-9]{0,159})\\z"));
+        for (const auto& text : {start, end, width})
+            if (!decimal.match(text).hasMatch()) return 0;
+        using boost::multiprecision::cpp_int;
+        const cpp_int a(start.toStdString()), b(end.toStdString()), w(width.toStdString());
+        if (a >= b || w == 0) return 0;
+        const cpp_int tickets = (b - a + w - 1) / w;
+        return tickets > 512 ? 512 : tickets.convert_to<int>();
+    }
+    // bin: 1-based bin of the registry on screen; 0 goes back to the explored range.
+    void focusAtlas(int bin) {
+        if (!ready_ || busy_ || explored_.isEmpty()) return;
+        if (bin <= 0) {
+            shown_ = explored_;
+            presentAtlas(false);
+            return;
+        }
+        const auto chosen = shown_.value("bins").toArray().at(bin - 1).toObject();
+        const auto start = chosen.value("start").toString(), end = chosen.value("end").toString();
+        const int bins = atlasBins(start, end, shown_.value("ticket_width").toString());
+        if (!bins) return;
+        busy_ = true;
+        const QPointer<LensHost> owner(this);
+        sources_.atlas(start, end, bins, [owner](QJsonObject view, QString error) {
+            if (!owner) return;
+            owner->busy_ = false;
+            const bool usable = error.isEmpty() && view.value("schema") == "PGN_TICKET_ATLAS_V1";
+            owner->shown_ = usable ? view : owner->explored_;
+            owner->presentAtlas(usable);
         });
     }
 
@@ -571,6 +630,23 @@ private:
                             csv ? wallet::disclosuresCsv(snapshot_) : QJsonDocument(snapshot_).toJson(QJsonDocument::Indented)});
             return;
         }
+        if (key == "published-csv" || key == "published-json" || key == "own-gaps-csv") {
+            const bool own = key == "own-gaps-csv";
+            const auto gaps = gapIndex_ ? gapIndex_->snapshot() : science::PublishedGapSnapshot{};
+            if (own ? ownScan_.reports.isEmpty() : gaps.gaps.isEmpty()) {
+                present({{"channel", "export"}, {"key", key}, {"status", "failed"}, {"error", "no gap is loaded yet"}});
+                return;
+            }
+            const auto origin = snapshot_.value("range_origin").toString(), width = snapshot_.value("ticket_width").toString();
+            if (own) writeFile(key, {QStringLiteral("pgn-your-gaps.csv"), "text/csv", science::ownGapsCsv(ownScan_, origin, width)});
+            else if (key == "published-csv")
+                writeFile(key, {QStringLiteral("pgn-published-gaps-h%1.csv").arg(gaps.height), "text/csv",
+                                science::publishedGapsCsv(gaps, origin, width)});
+            else
+                writeFile(key, {QStringLiteral("pgn-published-gaps-h%1.json").arg(gaps.height), "application/json",
+                                QJsonDocument(science::publishedGapsJson(gaps, origin, width)).toJson(QJsonDocument::Indented)});
+            return;
+        }
         const auto file = number_lens::pageExport(data(), key);
         if (!file) {
             present({{"channel", "export"}, {"key", key}, {"status", "failed"}, {"error", "this export is not available"}});
@@ -613,6 +689,7 @@ private:
 
     NumberLensSources sources_;
     QJsonObject data_, snapshot_;
+    QJsonObject explored_, shown_;  // ticket registry: the explored range, and what the page shows of it
     QElapsedTimer attempted_, disclosed_;
     int generation_{};
     std::map<QString, NullSlot> nullJobs_;
@@ -620,6 +697,8 @@ private:
     std::shared_ptr<science::PublishedGapIndex> gapIndex_;  // cached blocks: later reads start at the last one
     std::shared_ptr<science::OwnReportRead> ownRead_;
     std::shared_ptr<science::OwnReportCursor> ownCursor_;
+    science::OwnReportScan ownScan_;  // the page of reports on screen, for its export
+    int gapGeneration_{};
     QWidget* ownPager_{};
     QLabel* ownStatus_{};
     QPushButton* ownNext_{};

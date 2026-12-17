@@ -4,7 +4,8 @@ Runs the page's own routing script (assets/number-lens.html, up to the route tab
 document, then checks that:
 - every view listed in tests/data/number-lens-views.txt is a route, and no route is missing from that list
   (a new view is added to the list in the same commit, so the list only grows);
-- every route leads somewhere: a section of its volume that exists, or a native pane "native-<id>" in the page.
+- every route leads to its own native pane "native-<id>" in the page: no view is a frozen document in a frame, and
+  nothing of an earlier chain or of a made-up example stays in the page (Alex, 17 Dec 2026: real data only).
 """
 import json
 import re
@@ -52,7 +53,7 @@ class NumberLensViews(unittest.TestCase):
         text = PAGE.read_text(encoding="utf-8")
         lines = text.split("\n")
         payload = json.loads(next(line for line in lines if line.startswith('{"groups":')))
-        cls.volumes = payload["volumes"]
+        cls.payload = payload
         cls.markup = text
 
     def test_live_views_refresh_errors_and_recovery(self):
@@ -71,13 +72,8 @@ class NumberLensViews(unittest.TestCase):
     def test_every_route_leads_somewhere(self):
         for key, (group, view) in self.routes.items():
             with self.subTest(view=key):
-                volume = view[4] if len(view) > 4 else None
-                if volume:
-                    section = view[5] if len(view) > 5 and view[5] else key
-                    document = self.volumes[volume - 1]
-                    self.assertIn(f'id="{section}"', document, f"volume {volume} has no section {section}")
-                else:
-                    self.assertRegex(self.markup, rf'id="native-{re.escape(key)}"', "no native pane for this view")
+                self.assertEqual(len(view), 4, "a view is never the section of a frozen volume")
+                self.assertEqual(self.markup.count(f'id="native-{key}"'), 1, "no native pane for this view")
 
     def test_every_view_has_a_family_and_a_sentence(self):
         # Study of 9 Dec 2026, step 2: one registry; the "All tools" catalogue lists every view from it.
@@ -113,10 +109,10 @@ class NumberLensViews(unittest.TestCase):
         self.assertIn('id="native-start"', self.markup)
 
     def test_every_view_drawn_by_horizon_says_how_to_read_it(self):
-        # Study step 4: What you see / What would be surprising / What can mislead. The volumes carry their own.
+        # Study step 4: What you see / What would be surprising / What can mislead.
         reading = self.catalogue["reading"]
         for key, (group, view) in self.routes.items():
-            if key in ("start", "tools") or (len(view) > 4 and view[4]):
+            if key in ("start", "tools"):
                 continue
             with self.subTest(view=key):
                 self.assertIn(key, reading, "this view has no reading boxes")
@@ -127,15 +123,34 @@ class NumberLensViews(unittest.TestCase):
 
     def test_views_compared_with_chance_are_the_live_ones(self):
         compared = {key for key, entry in self.catalogue["views"].items() if len(entry) > 2 and entry[2]}
-        self.assertEqual(compared, {"disclosure-span", "extremes-live", "gap-lengths", "jumping-champions", "residue-maps", "merit-series", "your-gaps", "fourier-spectrum", "autocorrelation", "recurrence-plot", "gap-after-gap", "three-gaps", "gap-spacing", "ulam-spirals", "ticket-map", "persistence-diagram", "spot-real", "surprise-board", "fingerprint-live", "two-orders", "delays", "matrix-live"})
+        self.assertEqual(compared, {"disclosure-span", "extremes-live", "gap-lengths", "jumping-champions", "residue-maps", "merit-series", "your-gaps", "fourier-spectrum", "autocorrelation", "recurrence-plot", "gap-after-gap", "three-gaps", "gap-spacing", "ulam-spirals", "ticket-map", "persistence-diagram", "spot-real", "surprise-board", "fingerprint-live", "two-orders", "delays", "matrix-live",
+                                    # 17 Dec 2026: the views of the two volumes, redrawn from the gaps of the chain.
+                                    "cap", "cap-v2", "fold", "gap-heatmap", "pattern-lab", "residue-ring", "field-test"})
 
-    def test_volume_two_demonstrations_are_reachable_beside_the_live_views(self):
+    def test_both_versions_of_a_view_are_kept(self):
         for key in ("disclosure-span", "two-orders", "cap", "delays"):
             with self.subTest(view=key):
-                live, frozen = self.routes[key][1], self.routes[key + "-v2"][1]
-                self.assertFalse(len(live) > 4 and live[4], "the live view reads the chain, not a volume")
-                self.assertEqual(frozen[4], 2)
-                self.assertEqual(self.routes[key][0], self.routes[key + "-v2"][0], "the two versions share a group")
+                self.assertIn(key, self.routes)
+                self.assertIn(key + "-v2", self.routes)
+
+    def test_nothing_frozen_or_made_up_is_left(self):
+        self.assertEqual(sorted(self.payload), ["data", "exports", "groups"])
+        self.assertEqual(sorted(self.payload["data"]), ["firstPairs"], "only the exact sieve is embedded")
+        self.assertEqual(sorted(self.payload["exports"]), ["firsts-csv"])
+        self.assertNotIn("<iframe", self.markup)
+        for text in ("27,637", "27637", "Volume I", "Previous test chain", "ynthetic", "Not measurable", "data:image"):
+            with self.subTest(text=text):
+                self.assertNotIn(text, self.markup)
+
+    def test_embedded_sieve_is_exact(self):
+        pairs = self.payload["data"]["firstPairs"]
+        prime = lambda n: n > 1 and all(n % d for d in range(2, int(n ** 0.5) + 1))
+        self.assertGreater(len(pairs), 50)
+        for pair in pairs:
+            with self.subTest(gap=pair["d"]):
+                self.assertEqual(pair["q"] - pair["p"], pair["d"])
+                self.assertTrue(prime(pair["p"]) and prime(pair["q"]))
+                self.assertFalse(any(prime(n) for n in range(pair["p"] + 1, pair["q"])))
 
 
 if __name__ == "__main__":
