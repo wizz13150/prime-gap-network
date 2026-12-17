@@ -148,6 +148,8 @@ class BlockAuditTests(unittest.TestCase):
         self.exercise(m.OWNER)
 
     def test_partial_survives_change_of_actor_and_duplicate(self):
+        # The second miner comes after the two minutes the first one's takes are held for.
+        self.enterContext(patch("autonomous_rounds.TAKE_HOLD_SECONDS", 0))
         first, other = self.miner(m.A), self.miner(m.B)
         a, b, _ = self.jobs(first, 3)
         self.assertTrue(first.compute(a))
