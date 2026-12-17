@@ -1223,8 +1223,11 @@ class PlannedWorkGateway(LightGateway):
                 continue
             jobs = rounds.audit_jobs(lease.get("ticket_request", lease.get("request")), lease.get("miner_script"),
                                      lease.get("report_root"), audit.get("jobs") or [])
-            if jobs is not None:
-                audit["jobs"] = jobs
+            if jobs is None:
+                # Not handed out by this node: the chain's draw is no assignment. Only answers stay (Alex, 17 Dec
+                # 2026: violet only once a miner took the audit, otherwise orange).
+                jobs = [job for job in audit.get("jobs") or [] if job.get("state") != "assigned"]
+            audit["jobs"] = jobs
 
     def _append_chain_claims(self, view, rows, count):
         """This page's share of the claimed Golds (placed by work_view, which shifted Core's page by all of

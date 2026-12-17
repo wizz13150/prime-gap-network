@@ -274,7 +274,7 @@ class AutonomousRounds:
                     answers, taken = dict(self.answers.get(key, {})), self.offered.get(key)
                 if answers or taken:
                     jobs[subject] = held[0].placed_in(placed), held[1]
-                    moved[subject], anchors[subject] = answers, held[2]
+                    moved[subject], anchors[subject] = (answers, dict(taken or {})), held[2]
             if service._head() != tip:
                 return
             self.index.keep()
@@ -284,12 +284,15 @@ class AutonomousRounds:
                     if not new or not self._same(old, new[0]):
                         self.answers.pop(subject, None)
                         self.disputes.pop(subject, None)
+                        self.offered.pop(subject, None)
                         if new or subject in pending:
                             service._drop_receipt(subject)
-                for subject, answers in moved.items():
+                for subject, (answers, taken) in moved.items():
                     held = self.answers.setdefault(subject, {})
                     for slot, answer in answers.items():
                         held.setdefault(slot, answer)
+                    for slot, actor in taken.items():
+                        self.offered.setdefault(subject, {}).setdefault(slot, actor)
                 self.anchors = anchors
                 self.head, self.height, self.incomplete = tip, height, incomplete
                 self.pending, self.jobs, self.draws = pending, jobs, draws
@@ -393,10 +396,11 @@ class AutonomousRounds:
                 job, draw = (self.jobs[subject] if subject in self.jobs else
                              self.prior[subject[len(PRIOR):]][:2])
                 p = job.placed
-                if subject.startswith(PRIOR):
-                    taken = self.offered.setdefault(subject, {})
-                    for slot in slots:
-                        taken[slot] = actor
+                # Every audit handed to a miner is recorded, in a block or not (Alex, 17 Dec 2026: violet only
+                # once a miner took it, at most 3 at a ticket's start; the others stay orange).
+                taken = self.offered.setdefault(subject, {})
+                for slot in slots:
+                    taken[slot] = actor
                 offers.append(dict(deposit=p.deposit.script().hex(), block=p.block, height=p.height,
                                    position=p.position, path=list(p.path), draw=draw, slots=slots))
             return offers
@@ -473,13 +477,15 @@ class AutonomousRounds:
     def audit_jobs(self, request, owner, report_id, drawn):
         """The two audits of one pending report as the ticket table shows them, or None for another report:
         an answer is committed, a search that differs is failed until an auditor confirms the deposit, and a
-        free slot keeps the author the chain draws. An included report has no hour left to lose."""
+        slot a miner took is assigned (violet). A free slot shows nothing: orange, open to any miner (Alex,
+        17 Dec 2026: never the chain's draw painted violet). An included report has no hour left to lose."""
         with self.lock:
             for subject, (job, _) in self.jobs.items():
                 report = job.draw.report
                 if (report.request, report.owner, report.identity[::-1].hex()) == (request, owner, report_id):
                     pair = self.answers.get(subject, {})
                     disputed = {slot: actor for actor, slot in self.disputes.get(subject, ())}
+                    taken = dict(self.offered.get(subject, {}))
                     break
             else:
                 return None
@@ -491,9 +497,8 @@ class AutonomousRounds:
                 jobs.append(dict(row, actor=pair[slot].actor, state="committed"))
             elif slot in disputed:
                 jobs.append(dict(row, actor=disputed[slot], state="failed"))
-            else:
-                jobs.extend(dict(row, actor=other["actor"], state="assigned") for other in drawn
-                            if other["slot"] == slot)
+            elif slot in taken:
+                jobs.append(dict(row, actor=taken[slot], state="assigned"))
         return jobs
 
     def prior_audit_jobs(self, request):

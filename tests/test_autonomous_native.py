@@ -127,9 +127,10 @@ class NativeBlockAudit(base.BlockAuditTests):
         def shown():
             return [(job["slot"], job["actor"], job["state"]) for job in rounds.audit_jobs(*scope, drawn)]
 
-        self.assertEqual(shown(), [(0, m.A, "assigned"), (1, m.B, "assigned")])
+        # Alex, 17 Dec 2026: violet is the miner who took the audit, never the chain's draw (B took nothing).
+        self.assertEqual(shown(), [(0, m.A, "assigned"), (1, m.A, "assigned")])
         self.assertTrue(worker.compute(a), self.events)
-        self.assertEqual(shown(), [(0, m.A, "committed"), (1, m.B, "assigned")])
+        self.assertEqual(shown(), [(0, m.A, "committed"), (1, m.A, "assigned")])
         with patch("gap_witness.trace", side_effect=lambda lo, hi, gaps: (len(gaps), bytes(32))):
             self.assertTrue(worker.compute(b), self.events)
         self.assertEqual(shown(), [(0, m.A, "committed"), (1, m.A, "failed")])
@@ -191,8 +192,8 @@ class Wiring(unittest.TestCase):
     def test_nothing_changes_on_a_chain_without_these_audits(self):
         import gold_chain_rules as rules
         for chain, rule in rules.RULE_TABLE:
-            if rule == rules.AUTONOMOUS_AUDIT_RULES:
-                continue  # the 16 December testnet, the only one with these audits
+            if rule.autonomous_audits_from:
+                continue  # the 16 and 17 December testnets (1b003fb5, 551f12d3), the only ones with these audits
             self.assertEqual(autonomous_reports(chain, "unused"), {})
             self.assertIsNone(autonomous_auditor(chain, "unused"))
 
