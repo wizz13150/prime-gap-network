@@ -1,27 +1,37 @@
 #pragma once
 // First-start assistant (Alex, 9 Dec 2026): the logic, without any widget.
 //
-// The assistant shows once, on the very first start of a new installation, and
-// never again:
-//  * the marker lives in the Horizon settings file, which no chain change, no
-//    update and no "Reset Horizon data" ever touches;
-//  * the marker is written BEFORE the assistant is displayed, so a crash, a
-//    kill or a closed assistant can never bring it back;
-//  * an installation that was already used (any trace below) gets the marker
-//    without seeing the assistant;
-//  * an automated or special launch neither shows nor marks.
-// Closing the assistant counts as finished: Horizon starts with the defaults.
+// Alex, 17 Dec 2026, replaces the rule of 9 Dec ("once, on a new installation"):
+// the assistant shows at the first ordinary start of EVERY new Horizon version,
+// always, whatever this computer already holds and however the version came
+// (installer or updater), and not again for that version:
+//  * the last version shown lives in the Horizon settings file, which no chain
+//    change and no "Reset Horizon data" ever touches;
+//  * it is written BEFORE the assistant is displayed, so a crash, a kill or a
+//    closed assistant can never bring it back for the same version;
+//  * an automated or special launch neither shows nor marks. The health check of
+//    the updater is one, and it is also the launch that stays open: once the
+//    update is kept, the assistant opens over that window, while mining goes on.
+// On a new installation the defaults and the pages are those of 9 Dec. On an
+// installation that was already used (any trace below) it opens on the choices
+// already made: going through it only confirms them, only a choice that was
+// changed is written, and closing it changes nothing. Mining is ticked only if
+// this computer was mining: an update never makes a computer start to mine.
 #include "app/horizon_home.h"
 #include "app/horizon_startup_role.h"
 #include "ui/public_profile_store.h"
 
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSettings>
 #include <QStorageInfo>
 #include <QStringList>
 #include <functional>
+#include <optional>
 
 namespace pgn::app {
 
@@ -30,6 +40,8 @@ inline constexpr auto done = "onboarding/first_run_done";
 inline constexpr auto outcome = "onboarding/first_run_outcome";
 inline constexpr auto utc = "onboarding/first_run_utc";
 inline constexpr auto role = "onboarding/first_run_role";
+inline constexpr auto version = "onboarding/first_run_version";
+inline constexpr auto miningAtClose = "onboarding/mining_at_close";
 inline constexpr auto autoMine = "onboarding/auto_mine";
 inline constexpr auto autoMinePending = "onboarding/auto_mine_pending";
 inline constexpr auto extraCorpusWanted = "storage/extra_corpus_wanted";
@@ -110,7 +122,7 @@ inline bool ownSettingsKey(const QString& key)
 }  // namespace first_run_detail
 
 // Every trace of an earlier use, in plain words for the flight log. Empty on a
-// new installation. One trace is enough to keep the assistant away.
+// new installation. One trace is enough to open the assistant on the current choices.
 inline QStringList inspectFirstRunTraces(const QSettings& settings, const FirstRunPlaces& places)
 {
     using namespace first_run_detail;
@@ -164,6 +176,7 @@ struct FirstRunLaunch {
     bool dataMovedOrReset{};    // a migration or a reset ran in this launch
     bool homeAvailable{true};
     bool disabledByEnvironment{};
+    QString version;            // the installed release; empty in a developer build
 };
 
 inline constexpr auto firstRunDisableVariable = "PGN_HORIZON_NO_FIRST_RUN";
@@ -182,27 +195,47 @@ inline bool firstRunLaunchIsOrdinary(const FirstRunLaunch& launch)
     return true;
 }
 
+// The launch that stays open after an update, seen as the ordinary launch it has become.
+inline FirstRunLaunch firstRunAfterUpdate(FirstRunLaunch launch)
+{
+    for (const auto* flag : {"--update-healthcheck", "--start-minimized"}) launch.arguments.removeAll(QString::fromLatin1(flag));
+    return launch;
+}
+
+// The updater selects the new version only once its health check has passed.
+inline bool updateKept(const QString& store, const QString& genesis, const QString& applicationDirectory)
+{
+    QFile file(QDir(store).filePath("current.json"));
+    if (!file.open(QIODevice::ReadOnly) || file.size() > 128 * 1024) return false;
+    const auto selected = QJsonDocument::fromJson(file.readAll()).object();
+    const auto running = QFileInfo(applicationDirectory).canonicalFilePath();
+    return selected.value("schema") == QStringLiteral("PGN_ACTIVE_COHORT_V1") && selected.value("genesis_hash") == genesis &&
+           !running.isEmpty() && QFileInfo(selected.value("cohort").toString()).canonicalFilePath() == running;
+}
+
 enum class FirstRunDecision {
-    Show,                  // new installation, ordinary launch: show it now
-    AlreadyDone,           // the marker exists
-    ExistingInstallation,  // used before: mark as done, show nothing
-    NotThisLaunch          // special launch: show nothing, mark nothing
+    Show,          // first ordinary launch of this version: show it now
+    AlreadyDone,   // already shown for this version
+    NotThisLaunch  // special launch: show nothing, mark nothing
 };
 
 inline bool firstRunDone(const QSettings& settings) { return settings.value(first_run_key::done, false).toBool(); }
 
-inline FirstRunDecision decideFirstRun(const QSettings& settings, const QStringList& traces, const FirstRunLaunch& launch)
+// Used before: the assistant opens on the current choices. To be asked before beginFirstRun marks.
+inline bool firstRunInstallationUsed(const QSettings& settings, const QStringList& traces, const FirstRunLaunch& launch)
 {
-    if (firstRunDone(settings)) return FirstRunDecision::AlreadyDone;
-    // The health check of an update must not change anything, the marker included.
-    if (launch.arguments.contains(QStringLiteral("--update-healthcheck")) || !launch.homeAvailable)
-        return FirstRunDecision::NotThisLaunch;
-    if (!traces.isEmpty() || launch.dataMovedOrReset) return FirstRunDecision::ExistingInstallation;
+    return firstRunDone(settings) || !traces.isEmpty() || launch.dataMovedOrReset;
+}
+
+inline FirstRunDecision decideFirstRun(const QSettings& settings, const FirstRunLaunch& launch)
+{
+    if (firstRunDone(settings) && settings.value(first_run_key::version).toString() == launch.version)
+        return FirstRunDecision::AlreadyDone;
     return firstRunLaunchIsOrdinary(launch) ? FirstRunDecision::Show : FirstRunDecision::NotThisLaunch;
 }
 
-// Outcomes: "shown" (displayed, not answered yet), "completed", "closed",
-// "existing-installation". Whatever the outcome, done stays true for good.
+// Outcomes: "shown" (displayed, not answered yet), "completed", "closed".
+// Whatever the outcome, done stays true for good.
 inline bool markFirstRun(QSettings& settings, const QString& outcome, const QString& role = {})
 {
     settings.setValue(first_run_key::done, true);
@@ -214,14 +247,76 @@ inline bool markFirstRun(QSettings& settings, const QString& outcome, const QStr
     return settings.status() == QSettings::NoError && firstRunDone(settings);
 }
 
-// One call for the start sequence: decides, and writes the marker whenever the
-// assistant must never show (again). Show already carries the marker "shown".
-inline FirstRunDecision beginFirstRun(QSettings& settings, const QStringList& traces, const FirstRunLaunch& launch)
+// One call for the start sequence: decides, and marks this version as shown before the display.
+inline FirstRunDecision beginFirstRun(QSettings& settings, const FirstRunLaunch& launch)
 {
-    const auto decision = decideFirstRun(settings, traces, launch);
-    if (decision == FirstRunDecision::Show) markFirstRun(settings, QStringLiteral("shown"));
-    else if (decision == FirstRunDecision::ExistingInstallation) markFirstRun(settings, QStringLiteral("existing-installation"));
+    const auto decision = decideFirstRun(settings, launch);
+    if (decision == FirstRunDecision::Show) {
+        settings.setValue(first_run_key::version, launch.version);
+        markFirstRun(settings, QStringLiteral("shown"));
+    }
     return decision;
+}
+
+// ---------------------------------------------------------------------------
+// The choices already made on this computer
+// ---------------------------------------------------------------------------
+
+// Betas up to 130 forget at a normal close that they were mining. What they leave is the log of the GPU
+// engine of THIS computer: never the wallet or its identity, which a computer that only watches may share
+// with a miner. Mining was on if that log was still written in the last two hours of Horizon (a ticket
+// lasts one hour at most) and the last mining request in the flight log is not a Stop.
+inline bool minedUntilLastClose(const QString& dataRoot)
+{
+    const QFileInfo engine(QDir(dataRoot).filePath("light-worker/native-worker.log"));
+    if (dataRoot.isEmpty() || !engine.isFile() || engine.size() == 0) return false;
+    const auto flights = QDir(QDir(dataRoot).filePath("diagnostics/flight"))
+                             .entryInfoList({QStringLiteral("flight-*.jsonl")}, QDir::Files, QDir::Name | QDir::Reversed);
+    if (flights.isEmpty()) return true;
+    if (engine.lastModified().secsTo(flights.first().lastModified()) > 2 * 3600) return false;
+    for (const auto& flight : flights) {
+        QFile file(flight.absoluteFilePath());
+        if (!file.open(QIODevice::ReadOnly) || file.size() > 4 * 1024 * 1024) continue;
+        std::optional<bool> requested;
+        for (const auto& line : file.readAll().split('\n')) {
+            if (!line.contains("mining_request")) continue;
+            const auto event = QJsonDocument::fromJson(line).object();
+            if (event.value("kind") == QStringLiteral("mining_request")) requested = event.value("d").toObject().value("on").toBool();
+        }
+        if (requested) return *requested;
+    }
+    return true;
+}
+
+// What Horizon would do now without the assistant. `role` is the one this start would take;
+// `mining` says that this computer was mining: a request that was cut off, or minedUntilLastClose.
+inline FirstRunAnswers currentFirstRunAnswers(const QSettings& settings, HorizonRole role, bool mining)
+{
+    FirstRunAnswers current;
+    current.role = role;
+    current.extraCorpusWanted = settings.value(first_run_key::extraCorpusWanted, false).toBool();
+    if (const auto folder = extraCorpusDirectory(settings); folder != defaultExtraCorpusDirectory())
+        current.extraCorpusFolder = folder;
+    current.name = settings.value("public/profileName").toString();
+    if (current.name == QStringLiteral("PGN")) current.name.clear();
+    // Agreed already, or a first name Horizon publishes by itself (public_profile_button.h).
+    const auto agreed = ui::confirmedSocialProfileName(settings);
+    current.publishName = !current.name.isEmpty() &&
+                          (agreed == current.name || (agreed.isEmpty() && !ui::publicNameTaken(settings) &&
+                                                      !settings.value("public/publishDeclined", false).toBool()));
+    current.autoMine = mining || settings.value(first_run_key::miningAtClose, false).toBool() ||
+                       settings.value(first_run_key::autoMinePending, false).toBool();
+    return current;
+}
+
+// A normal close ends the mining request. Whether this computer was mining is kept for the assistant of
+// the next version only: nothing else reads it, and each start and each mining request forget it.
+// A window may be closed twice (the first close stops the miner): the second one finds no request any more.
+inline void rememberMiningAtClose(QSettings& settings, bool mining)
+{
+    if (!mining) return;
+    settings.setValue(first_run_key::miningAtClose, true);
+    settings.sync();
 }
 
 // ---------------------------------------------------------------------------
@@ -232,6 +327,12 @@ struct FirstRunHooks {
     // Publishes the configuration of an existing PGN Core folder. Returns an
     // error text, empty on success. Absent: the folder is ignored with a warning.
     std::function<QString(const QString& folder)> adoptCoreFolder;
+    // Forgets a mining request that this start would resume. Absent: nothing to forget.
+    std::function<void()> forgetMining;
+    // Over a window already open, a change goes through the usual controls of that window instead of
+    // waiting for the next start. Never called for a choice left as it was.
+    std::function<bool(HorizonRole)> changeRole;
+    std::function<void(bool)> changeMining;
 };
 
 struct FirstRunApplied {
@@ -242,14 +343,17 @@ struct FirstRunApplied {
 // Writes, in this order: the role, the existing node folder, the extra corpus
 // wish, the name (and the agreement to publish it), the mining wish, and last
 // the marker. Nothing here starts a node, a download or a publication: the
-// normal start that follows reads these values.
+// normal start that follows reads these values. `current` holds the choices the assistant
+// opened on (an installation already used): a choice left as it was is not written again.
 inline FirstRunApplied applyFirstRun(const FirstRunAnswers& answers, QSettings& settings, const QString& rolePath,
-                                     const QString& outcome = QStringLiteral("completed"), const FirstRunHooks& hooks = {})
+                                     const QString& outcome = QStringLiteral("completed"), const FirstRunHooks& hooks = {},
+                                     const FirstRunAnswers* current = nullptr)
 {
     FirstRunApplied applied;
     const bool fullNode = answers.role == HorizonRole::FullNode;
 
-    applied.roleSaved = saveHorizonRole(rolePath, answers.role);
+    applied.roleSaved = (current && current->role == answers.role) ||
+                        (hooks.changeRole ? hooks.changeRole(answers.role) : saveHorizonRole(rolePath, answers.role));
     if (!applied.roleSaved)
         applied.warnings.append(QStringLiteral("Horizon could not save the startup mode. You can pick it again from the top bar."));
 
@@ -271,28 +375,55 @@ inline FirstRunApplied applyFirstRun(const FirstRunAnswers& answers, QSettings& 
         }
     }
 
-    // A name that is empty, invalid or "PGN" (the anonymous default) is not saved.
-    const auto name = ui::canonicalPublicName(answers.name);
-    if (name && !answers.name.trimmed().isEmpty() && *name != QStringLiteral("PGN")) {
-        applied.nameSaved = ui::savePublicProfileDraft(settings, answers.name);
-        if (!applied.nameSaved) applied.warnings.append(QStringLiteral("Your name could not be saved. Choose it again from PROFILE."));
-        else if (answers.publishName) applied.publicationAgreed = ui::confirmSavedSocialProfile(settings, answers.name);
-        // Unticked on purpose: Horizon never publishes this name by itself (public_profile_button.h).
-        else { settings.setValue("public/publishDeclined", true); settings.sync(); }
+    if (fullNode && current) {
+        if (!answers.extraCorpusWanted) settings.remove(first_run_key::extraCorpusWanted);
+        else if (answers.extraCorpusFolder.isEmpty()) setExtraCorpusDirectory(settings, {});  // back to the default place
     }
 
+    // A name that is empty, invalid or "PGN" (the anonymous default) is not saved.
+    const auto name = ui::canonicalPublicName(answers.name);
+    if (current && answers.name == current->name && answers.publishName == current->publishName) {
+        // The name and its agreement stay exactly as they were.
+    } else if (current && answers.name.trimmed().isEmpty()) {
+        ui::savePublicProfileDraft(settings, {});  // the field was emptied: anonymous again, as in PROFILE
+    } else if (name && !answers.name.trimmed().isEmpty() && *name != QStringLiteral("PGN")) {
+        applied.nameSaved = ui::savePublicProfileDraft(settings, answers.name);
+        if (!applied.nameSaved) applied.warnings.append(QStringLiteral("Your name could not be saved. Choose it again from PROFILE."));
+        else if (answers.publishName) {
+            settings.remove("public/publishDeclined");
+            applied.publicationAgreed = ui::confirmSavedSocialProfile(settings, answers.name);
+        }
+        // Unticked on purpose: Horizon never publishes this name by itself (public_profile_button.h).
+        else { settings.setValue("public/publishDeclined", true); settings.remove("public/confirmedProfileName"); settings.sync(); }
+    }
+
+    if (hooks.changeMining) {
+        if (!current || current->autoMine != answers.autoMine) hooks.changeMining(answers.autoMine);
+        markFirstRun(settings, outcome, horizonRoleLabel(answers.role));
+        return applied;
+    }
     settings.setValue(first_run_key::autoMine, answers.autoMine);
     if (answers.autoMine) settings.setValue(first_run_key::autoMinePending, true);
-    else settings.remove(first_run_key::autoMinePending);
+    else {
+        settings.remove(first_run_key::autoMinePending);
+        if (hooks.forgetMining) hooks.forgetMining();
+    }
 
     markFirstRun(settings, outcome, horizonRoleLabel(answers.role));
     return applied;
 }
 
-// Closing the assistant before the end: it never comes back, and Horizon
-// starts with the default choices (Full Node, nothing published, no automatic mining).
-inline FirstRunApplied closeFirstRun(QSettings& settings, const QString& rolePath)
+// Closing the assistant before the end: it does not come back for this version. A new installation
+// starts with the default choices (Full Node, nothing published, no automatic mining); one that was
+// already used starts exactly as it would have without the assistant.
+inline FirstRunApplied closeFirstRun(QSettings& settings, const QString& rolePath, const FirstRunAnswers* current = nullptr)
 {
+    if (current) {
+        markFirstRun(settings, QStringLiteral("closed"), horizonRoleLabel(current->role));
+        FirstRunApplied unchanged;
+        unchanged.roleSaved = true;
+        return unchanged;
+    }
     return applyFirstRun(firstRunDefaults(), settings, rolePath, QStringLiteral("closed"));
 }
 
@@ -308,6 +439,14 @@ public:
         : pending_(settings.value(first_run_key::autoMinePending, false).toBool()), spacingMs_(spacingMs) {}
 
     bool pending() const { return pending_; }
+    // The box was ticked over a window already open: the same wish, for this window or the next start.
+    void wish(QSettings& settings)
+    {
+        pending_ = true;
+        attempted_ = false;
+        settings.setValue(first_run_key::autoMinePending, true);
+        settings.sync();
+    }
     // True when an attempt may be made now; the caller then reports its result.
     bool due(qint64 nowMs)
     {
@@ -376,6 +515,20 @@ inline FirstRunFindings inspectFirstRunData(const QString& coreDataFolder, bool 
         if (disk.isValid() && disk.isReady()) found.freeBytes = disk.bytesAvailable();
     }
     return found;
+}
+
+// The node this Horizon is already configured with (wallet-core.json) is the one it will reuse.
+inline void showConfiguredCore(FirstRunFindings& found, const QString& coreRuntime)
+{
+    QFile file(QDir(coreRuntime).filePath("wallet-core.json"));
+    if (coreRuntime.isEmpty() || !file.open(QIODevice::ReadOnly) || file.size() > 32768) return;
+    const auto profile = QJsonDocument::fromJson(file.readAll()).object();
+    const auto data = profile.value("data_directory").toString();
+    if (data.isEmpty()) return;
+    const QDir network(profile.value("chain").toString() == QStringLiteral("test") ? QDir(data).filePath("testnet") : data);
+    const auto wallets = profile.value("wallet_directory").toString();
+    found.walletFolder = QDir::toNativeSeparators(wallets.isEmpty() ? network.filePath("wallets") : wallets);
+    found.chainFolder = QDir::toNativeSeparators(network.path());
 }
 
 inline QString firstRunFreeSpaceText(qint64 bytes)

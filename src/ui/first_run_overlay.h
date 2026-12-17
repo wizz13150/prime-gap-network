@@ -55,6 +55,8 @@ struct FirstRunHardware {
 // Everything the card needs from the application. Each function may be absent.
 struct FirstRunContext {
     app::FirstRunFindings findings;
+    // An installation already used: the pages open on these choices. Absent: the defaults.
+    std::optional<app::FirstRunAnswers> current;
     QString defaultCorpusFolder;
     std::function<QString(const QString&)> validateCorpusFolder;  // an empty text accepts the folder
     std::function<QString(const QString&)> validateCoreFolder;    // an empty text accepts the folder
@@ -591,6 +593,7 @@ public:
 
         setTabOrder(full_, corpus_);
         setTabOrder(corpus_, light_);
+        openOnCurrentChoices();
         present();
         presentHardware();
         // The search starts now, so the answer is there when the last page is reached.
@@ -701,6 +704,18 @@ protected:
     }
 
 private:
+    void openOnCurrentChoices()
+    {
+        if (!context_.current) return;
+        const auto current = *context_.current;
+        if (current.role == app::HorizonRole::LightMiner && light_->isEnabled()) light_->setChecked(true);
+        if (!current.extraCorpusFolder.isEmpty()) corpusFolder_ = current.extraCorpusFolder;
+        corpus_->setChecked(current.extraCorpusWanted);
+        if (!current.name.isEmpty() && !current.publishName) publishChoice_ = false;  // refused before: not ticked by itself
+        name_->setText(current.name);
+        autoMine_->setChecked(current.autoMine);
+    }
+
     FirstRunContext context_;
     FirstRunHardware hardware_;
     QString coreFolder_, corpusFolder_;
@@ -1070,7 +1085,7 @@ private:
         recapName_ = cell(3, QStringLiteral("NAME"), "pgn-first-run-recap-name");
         content->addWidget(recap);
         content->addStretch(1);
-        content->addWidget(first_run::label(QStringLiteral("This assistant shows only once. Mode, name and folders stay editable "
+        content->addWidget(first_run::label(QStringLiteral("This assistant shows once for each version. Mode, name and folders stay editable "
                                                            "from the top bar, PROFILE and Wallet."), "hint", page));
         connect(autoMine_, &QCheckBox::toggled, this, [this] { present(); });
         return page;
@@ -1086,8 +1101,10 @@ private:
         box->addStretch(2);
         box->addWidget(first_run::label(QStringLiteral("Skip the setup?"), "title", view));
         auto* text = first_run::label(
-            QStringLiteral("Horizon will start now as a Full Node, with the default choices: no name is published and mining "
-                           "waits for you.\n\nThis assistant will not come back. Mode, name and folders stay editable from "
+            (context_.current ? QStringLiteral("Horizon keeps your current choices: nothing is changed.")
+                              : QStringLiteral("Horizon will start now as a Full Node, with the default choices: no name is "
+                                               "published and mining waits for you.")) +
+            QStringLiteral("\n\nThis assistant will not come back for this version. Mode, name and folders stay editable from "
                            "the top bar, PROFILE and Wallet."), "sub", view);
         text->setObjectName("pgn-first-run-leave-text");
         box->addWidget(text);
@@ -1151,13 +1168,16 @@ private:
     {
         if (finished_) return;  // a double click answers once
         finished_ = true;
-        const auto chosen = result == FirstRunResult::Completed ? answers() : app::firstRunDefaults();
+        const bool unchanged = result == FirstRunResult::Closed && context_.current;
+        const auto chosen = result == FirstRunResult::Completed ? answers()
+                            : unchanged ? *context_.current : app::firstRunDefaults();
         const bool fullNode = chosen.role == app::HorizonRole::FullNode;
         launchTitle_->setText(QStringLiteral("Starting your %1").arg(app::horizonRoleLabel(chosen.role)));
-        QStringList steps{QStringLiteral("Choices saved"),
+        QStringList steps{unchanged ? QStringLiteral("Your choices are unchanged") : QStringLiteral("Choices saved"),
                           fullNode ? QStringLiteral("Starting the node and the first sync") : QStringLiteral("Creating your wallet")};
-        if (chosen.publishName) steps.append(QStringLiteral("Publishing your name when the network is ready"));
-        steps.append(chosen.autoMine ? QStringLiteral("Mining starts by itself") : QStringLiteral("Mining waits for you"));
+        if (chosen.publishName && !(context_.current && context_.current->publishName && context_.current->name == chosen.name))
+            steps.append(QStringLiteral("Publishing your name when the network is ready"));
+        if (!unchanged) steps.append(chosen.autoMine ? QStringLiteral("Mining starts by itself") : QStringLiteral("Mining waits for you"));
         for (const auto& step : steps) launchSteps_->addWidget(first_run::label(QStringLiteral("✓  ") + step, "good", this));
         step_->setText(QStringLiteral("PGN HORIZON"));
         footer_->hide();
@@ -1339,11 +1359,16 @@ public:
         setWindowIcon(QApplication::windowIcon());
         setMinimumSize(640, 480);
         setAutoFillBackground(false);
+        if (parent) {  // over the window of an update just installed, which keeps working behind
+            setWindowFlag(Qt::Window);
+            setWindowModality(Qt::WindowModal);
+        }
         card_ = new FirstRunCard(std::move(context), this);
         if (const auto* display = screen()) {
             const auto size = display->availableGeometry().size();
             resize(qMin(1380, qMax(800, size.width() - 32)), qMin(970, qMax(600, size.height() - 48)));
         } else resize(1380, 970);
+        if (parent) setGeometry(parent->geometry());
         placeCard();
     }
     FirstRunCard* card() const { return card_; }
@@ -1356,6 +1381,8 @@ protected:
     {
         // Closing never quits half-way: it asks, then starts Horizon with the defaults.
         // Once answered, the window stays until the main window replaces it.
+        // Over a window that has just closed, it must never hold Horizon back.
+        if (parentWidget() && !parentWidget()->isVisible()) { event->accept(); return; }
         event->ignore();
         card_->askToLeave();
     }

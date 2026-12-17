@@ -344,13 +344,21 @@ public:
     if(QFileInfo::exists(path)&&!QFile::remove(path)){status_->setText("Pending folder change could not be cancelled. Core and wallet data remain in their current folder.");return;}
     presentSetup();status_->setText("Pending folder change cancelled. The current Core folder is unchanged.");
    };
-   management_->onApplySetup=[this,root,testnet,presentSetup](const pgn::wallet::WalletSetupSelection& choice){
+   // Opens the management page, and the Wallet tab, only when the user must act.
+   const auto askUser=[this,workspace,walletPages](const QString& reason){
+    status_->setText(reason);
+    if(protectedAccountSelected_||property("pgn_wallet_setup_required").toBool()||
+       QFileInfo::exists(runtime_->runtimeDirectory()+"/wallet-core.json"))return;
+    setProperty("pgn_wallet_setup_required",true);workspace->setCurrentIndex(0);walletPages->setCurrentIndex(1);
+    if(startupAttention)startupAttention(reason);
+   };
+   management_->onApplySetup=[this,root,testnet,presentSetup,askUser](const pgn::wallet::WalletSetupSelection& choice){
     if(setupOpen_)return;setupOpen_=true;status_->setText("Checking PGN Core files…");
     const auto existingNetwork = management_->existingNetworkSettings();
     auto* verification=new QFutureWatcher<pgn::wallet::CoreBundle>(this);
-    connect(verification,&QFutureWatcher<pgn::wallet::CoreBundle>::finished,this,[this,root,testnet,presentSetup,verification,choice,existingNetwork]{
+    connect(verification,&QFutureWatcher<pgn::wallet::CoreBundle>::finished,this,[this,root,testnet,presentSetup,askUser,verification,choice,existingNetwork]{
      const auto bundle=verification->result();verification->deleteLater();
-     if(!bundle.error.isEmpty()){setupOpen_=false;management_->finishSetup(bundle.error);status_->setText(bundle.error);return;}
+     if(!bundle.error.isEmpty()){setupOpen_=false;management_->finishSetup(bundle.error);askUser(bundle.error);return;}
      QFile current(runtime_->runtimeDirectory()+"/wallet-core.json");QByteArray base;
      if(current.exists()){
       if(!current.open(QIODevice::ReadOnly)||current.size()>32768){setupOpen_=false;management_->finishSetup("Current Core settings could not be read.");return;}base=current.readAll();
@@ -381,7 +389,7 @@ public:
      }
      const auto selection=pgn::wallet::selectedWalletDeployment(deployment,choice,root,existingNetwork,loopbackP2pPort);
      const auto error=!selection.error.isEmpty()?selection.error:base.isEmpty()?pgn::wallet::publishWalletSetup(runtime_->runtimeDirectory(),selection):pgn::wallet::stageWalletSetupChange(runtime_->runtimeDirectory(),selection,base);
-     setupOpen_=false;management_->finishSetup(error);if(!error.isEmpty()){status_->setText(error);return;}presentSetup();
+     setupOpen_=false;management_->finishSetup(error);if(!error.isEmpty()){askUser(error);return;}presentSetup();
      setProperty("pgn_wallet_setup_required",false);
      if(base.isEmpty())launchCore();
      else status_->setText("Folder change saved. Pause mining and audits, then shut down PGN Core normally. The selection applies only after the owned Core has stopped and Horizon starts again.");
@@ -480,15 +488,16 @@ public:
   runtime_->onStopped=[this]{attachClock_.stop();accountPanel_->setEnabled(protectedAccountSelected_);setProperty("pgn_wallet_embedded",false);setProperty("pgn_wallet_frontend_loaded",false);};
   attachClock_.setInterval(500);connect(&attachClock_,&QTimer::timeout,this,[this]{attach();});
   const bool needsSetup=!QFileInfo::exists(runtime_->runtimeDirectory()+"/wallet-core.json");
-  setProperty("pgn_wallet_setup_required",needsSetup&&!protectedAccountSelected_);
+  setProperty("pgn_wallet_setup_required",false);
   if(needsSetup){
-   if(!protectedAccountSelected_){workspace->setCurrentIndex(0);walletPages->setCurrentIndex(1);}
+   // Horizon first opens the existing wallet or creates the node by itself: nothing is asked meanwhile
+   // (Robert, 17 Dec 2026: on a new chain the app opened on the Wallet tab with nothing to do there).
    // Recover only a single existing default wallet. Saved/custom profiles
    // follow the unchanged normal Core lifecycle above.
-   QTimer::singleShot(0,this,[this,root,testnet,presentSetup,walletPages]{
+   QTimer::singleShot(0,this,[this,root,testnet,presentSetup,askUser,walletPages]{
     setupOpen_=true;management_->setEnabled(false);status_->setText("Looking for an existing PGN wallet…");
     auto* discovery=new QFutureWatcher<pgn::wallet::ExistingWalletDiscovery>(this);
-    connect(discovery,&QFutureWatcher<pgn::wallet::ExistingWalletDiscovery>::finished,this,[this,discovery,presentSetup,walletPages]{
+    connect(discovery,&QFutureWatcher<pgn::wallet::ExistingWalletDiscovery>::finished,this,[this,discovery,presentSetup,askUser,walletPages]{
      const auto result=discovery->result();discovery->deleteLater();setupOpen_=false;management_->setEnabled(true);
      if(QFileInfo::exists(runtime_->runtimeDirectory()+"/wallet-core.json")){presentSetup();launchCore();return;}
      if(!result.found){
@@ -496,10 +505,10 @@ public:
       // Nothing to open and nothing to warn about: create the node in the suggested folder now,
       // exactly as the button would. Without this, Full Node waited forever on a click (Robert, 7 Dec).
       if(result.notice.isEmpty()&&management_->createSuggested()){status_->setText("Creating your PGN node in the suggested folder…");return;}
-      status_->setText(result.notice.isEmpty()?QString("No existing wallet found. Create a wallet below, or open an existing Core folder."):result.notice);return;
+      askUser(result.notice.isEmpty()?QString("No existing wallet found. Create a wallet below, or open an existing Core folder."):result.notice);return;
      }
      const auto error=pgn::wallet::publishWalletSetup(runtime_->runtimeDirectory(),result.setup);
-     management_->finishSetup(error);if(!error.isEmpty()){status_->setText(error);return;}
+     management_->finishSetup(error);if(!error.isEmpty()){askUser(error);return;}
      presentSetup();setProperty("pgn_wallet_setup_required",false);walletPages->setCurrentIndex(0);status_->setText(result.notice);launchCore();
     });
     const auto bundleRoot=pgn::wallet::managedCoreBundleRoot(root,QCoreApplication::applicationDirPath());

@@ -217,11 +217,22 @@ inline QVector<QByteArray> coinbaseOutputs(QByteArrayView raw)
     if (witness) {
         const auto items = reader.count();
         if (items > MaxWitnessItems) throw Malformed("witness over its limit");
-        for (quint64 i = 0; i < items; ++i) reader.field(MaxInputScriptBytes);
+        // A block that opens audits carries their whole evidence here, well past the size of a script.
+        for (quint64 i = 0; i < items; ++i) reader.field(quint64(MaxCoinbaseBytes));
     }
     reader.take(4);  // lock time
     reader.end();
     return scripts;
+}
+
+// Lower-case hexadecimal of whole bytes. A plain loop: a regular expression gives up on the longer coinbases
+// (about 65,000 bytes), and those are the ones that publish the most gaps.
+inline bool isHex(const QString& text)
+{
+    if (text.isEmpty() || text.size() % 2) return false;
+    for (const QChar c : text)
+        if (!((c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f'))) return false;
+    return true;
 }
 
 // The winning gap of a Gold block (Core: ReadLeaderboardWinner).
@@ -476,12 +487,11 @@ private:
                              if (self && self->m_generation == generation && self->m_done) self->append(decoded);
                          });
         watcher->setFuture(QtConcurrent::run([batch = std::move(m_batch)] {
-            static const QRegularExpression hex(QStringLiteral("\\A(?:[0-9a-f]{2})+\\z"));
             Decoded decoded;
             for (const auto& block : batch) {
                 BlockScience science;
-                if (!hex.match(block.coinbaseHex).hasMatch() ||
-                    block.coinbaseHex.size() > 2 * published_gaps_detail::MaxCoinbaseBytes) {
+                if (block.coinbaseHex.size() > 2 * published_gaps_detail::MaxCoinbaseBytes ||
+                    !published_gaps_detail::isHex(block.coinbaseHex)) {
                     science.status = BlockScience::Status::Unreadable;
                     science.problem = QStringLiteral("coinbase is not hexadecimal");
                 } else {

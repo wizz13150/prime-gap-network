@@ -1,0 +1,89 @@
+// Number Lens (tab 03) in a real WebView2, fed by a recorded read of the real PGN Gold testnet: the same sources
+// Horizon gives it (work view pages, ticket atlas, raw coinbases), decoded and analysed by the shipped code.
+// This program only hosts the tab, off the screen; tests/number_lens_tab_test.cjs opens every view in it and judges
+// what is on the page. Usage: pgn-number-lens-tab-test <chain.qz> <profile folder> [miner folder]
+#include "ui/number_lens_view.h"
+#include "wallet/disclosed_reports.h"
+#include "wallet/public_work_snapshot.h"
+
+#include <QApplication>
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QStandardPaths>
+#include <QTabWidget>
+#include <QTimer>
+
+#include <iostream>
+#include <type_traits>
+
+namespace {
+QJsonObject chain;
+
+// The atlas as Core answers it: the whole domain, or the range asked for.
+void atlas(const QString& start, const QString& end, pgn::ui::NumberLensReply reply) {
+    const auto views = chain.value("atlases").toArray();
+    if (start.isEmpty()) return reply(views.at(0).toObject(), {});
+    for (const auto& view : views)
+        if (view.toObject().value("start") == start && view.toObject().value("end") == end) return reply(view.toObject(), {});
+    reply({}, "This range was not recorded");
+}
+template <typename Atlas> Atlas atlasSource() {
+    if constexpr (std::is_constructible_v<Atlas, pgn::ui::NumberLensRead>)
+        return Atlas([](pgn::ui::NumberLensReply reply) { atlas({}, {}, std::move(reply)); });
+    else
+        return Atlas([](const QString& start, const QString& end, int, pgn::ui::NumberLensReply reply) { atlas(start, end, std::move(reply)); });
+}
+}
+
+int main(int argc, char** argv) {
+    qputenv("QT_QPA_PLATFORM", "windows");  // WebView2 needs a real window; it stays off the screen.
+    QApplication app(argc, argv);
+    if (argc < 3) return 2;
+    qputenv("WEBVIEW2_USER_DATA_FOLDER", argv[2]);
+    QFile file(QString::fromLocal8Bit(argv[1]));
+    if (!file.open(QIODevice::ReadOnly)) return 2;
+    chain = QJsonDocument::fromJson(qUncompress(file.readAll())).object();
+    const auto genesis = chain.value("genesis").toString();
+    const auto blocks = chain.value("blocks").toArray();
+    if (genesis.isEmpty() || blocks.isEmpty()) return 2;
+
+    pgn::ui::NumberLensSources sources;
+    sources.atlas = atlasSource<decltype(sources.atlas)>();
+    sources.fullNode = true;
+    sources.genesis = genesis;
+    sources.minerState = argc > 3 ? QString::fromLocal8Bit(argv[3]) : QString();
+    sources.disclosures = [genesis](pgn::ui::NumberLensReply reply) {
+        pgn::wallet::readDisclosedReports(genesis, "full_node", [](int offset, pgn::wallet::DisclosedPageReply page) {
+            auto view = chain.value("pages").toArray().at(offset / 100).toObject();
+            // The same joining of each ticket with its report and audits as CoreRuntime::readWorkView.
+            const bool bound = pgn::wallet::bindNativeTicketRows(view, {});
+            page(bound ? view : QJsonObject{}, bound ? QString() : QStringLiteral("Native ticket evidence mismatch"));
+        }, std::move(reply));
+    };
+    sources.blocks.tip = [](std::function<void(int, QString, QString)> reply) {
+        reply(chain.value("height").toInt(), chain.value("tip").toString(), {});
+    };
+    sources.blocks.hashAt = [blocks](int height, std::function<void(QString, QString)> reply) {
+        reply(blocks.at(height - 1).toObject().value("hash").toString(), {});
+    };
+    sources.blocks.blockAt = [blocks](int height, std::function<void(pgn::science::ChainBlock, QString)> reply) {
+        const auto row = blocks.at(height - 1).toObject();
+        reply({height, row.value("hash").toString(), row.value("previous").toString(), row.value("coinbase").toString()}, {});
+    };
+
+    auto* view = pgn::ui::createNumberLensViews(std::move(sources));
+    if (!view) { std::cerr << "FAILED: assets/number-lens.rcc is missing\n"; return 2; }
+    // As in Horizon: the window opens on another tab, then the tab is clicked.
+    QTabWidget window;
+    window.addTab(new QWidget, "01");
+    window.addTab(view, "03");
+    window.setAttribute(Qt::WA_ShowWithoutActivating);
+    window.setWindowFlag(Qt::Tool, true);
+    window.resize(1380, 620);  // what the tab gets in a 1380 x 728 Horizon window
+    window.move(-30000, -30000);
+    window.show();
+    window.setCurrentWidget(view);
+    QTimer::singleShot(15 * 60 * 1000, &app, &QCoreApplication::quit);  // never outlives its test
+    return app.exec();
+}
