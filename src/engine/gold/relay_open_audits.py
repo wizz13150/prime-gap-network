@@ -1305,7 +1305,7 @@ class OpenAuditService:
         served = self._require_served(actor)
         if type(reports) is not list or len(reports) > MAX_MINER_REPORTS:
             raise InvalidScope("Expected at most %d retained reports" % MAX_MINER_REPORTS)
-        answer, to_open, settled = [], [], []
+        answer, to_open, settled, audited = [], [], [], []
         pending, resolved = set(), set()
         height = self._height()
         try:
@@ -1383,6 +1383,8 @@ class OpenAuditService:
                         continue
                 if draw.get("audited") is True:
                     resolved.add(subject)
+                    if place is None:
+                        audited.append(report.request)
                     if self._gone(subject, height):
                         settled.append(report.request)
                     continue
@@ -1435,7 +1437,9 @@ class OpenAuditService:
                     self._own_pending.pop(next(iter(self._own_pending)))
                     self._own_incomplete = True
         return dict(challenger=self.challenger.script if self.challenger is not None else None,
-                    answer=answer, open=to_open, settled=settled)
+                    answer=answer, open=to_open, settled=settled,
+                    # Golds whose audit a block of this branch carries: Core takes their rosettes from now on.
+                    audited=audited)
 
     def _defer_place(self, subject, observed_head=None):
         # Caller holds the lock. A branch mismatch needs a different tip, not repeated I/O.
