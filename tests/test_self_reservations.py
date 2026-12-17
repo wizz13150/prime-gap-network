@@ -433,6 +433,20 @@ class SelfReservationTest(unittest.TestCase):
         self.assertIs(store.receive(new, NOW + 30, open_ranges={1001, 1002}), True)
         self.assertEqual(store.live(NOW + 30)[1001], new)
 
+    def test_a_report_in_a_block_frees_its_owner_at_every_node(self):
+        # 17 Dec 2026, ALEX started after WIZZ's report on ticket 92 had entered a block: its range stayed
+        # open (audits pending) and ALEX never held the report, so it kept WIZZ on ticket 92 and refused
+        # every later ticket of WIZZ until that hour ended: no grey line at ALEX.
+        store = self.store()
+        old = piece(OWNER_ONE, 1000, NOW + HOUR - 600)
+        self.assertIs(store.receive(old, NOW), True)
+        new = piece(OWNER_ONE, 1001, NOW + HOUR)
+        opened = {1000, 1001}
+        self.assertIs(store.judge(new, NOW + 30, open_ranges=opened), False, "the open range still holds its owner")
+        self.assertIs(store.judge(new, NOW + 30, open_ranges=opened, placed={1000}), True)
+        self.assertIs(store.receive(new, NOW + 30, open_ranges=opened, placed={1000}), True)
+        self.assertEqual(store.live(NOW + 30), {1001: new}, "the new ticket is shown, the placed one gives way")
+
     def test_same_winner_whatever_the_order(self):
         early = piece(OWNER_ONE, 1000, NOW + HOUR - 30)
         late = piece(OWNER_TWO, 1000, NOW + HOUR)

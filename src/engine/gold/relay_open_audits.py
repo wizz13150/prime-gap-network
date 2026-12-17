@@ -64,6 +64,7 @@ MAX_SETTLED = 4096           # settled requests remembered by one node
 MAX_DISSENT = MAX_OPEN_AUDITS * MAX_AUTHORS  # neighbours' signed dissents remembered (hostile-peer audit, M2)
 MAX_MINER_JOBS = 4           # drawn audits handed to the light miner per request
 MAX_MINER_REPORTS = 8        # retained reports the light miner asks about per request
+REANNOUNCE_SECONDS = 60      # the held audit pieces are announced again at least this often
 MAX_DISSENTS = 4096          # differing counts remembered by one node (the oldest forgotten)
 MAX_DRAWS_PER_HEAD = 4096    # draws read from Core and kept for one head
 # A Gold audited at the head, or its range claimed by another Gold there, is settled only once this many blocks
@@ -248,10 +249,13 @@ class OpenAuditService:
         self.gone = {}           # subject -> (height, hash) of the first observation
         self._ancestors = (None, {})  # one bounded cache for the current ready head
         self._audited_draws = {}      # subject -> actual observation at this head
-        # Called at each new head (add_open_audit_kinds: the relay announces the held audit pieces again), so a
-        # neighbour that dropped one while on another branch gets it once its branch changes.
+        # Called at each new head and at least every REANNOUNCE_SECONDS (add_open_audit_kinds: the relay announces
+        # the held audit pieces again). A neighbour that dropped one, because it was on another branch or had not
+        # read the report's block yet (ALEX, 17 Dec 2026: it started after WIZZ answered the audits of five tickets
+        # and showed them orange until the next block), gets it within a minute.
         self.on_new_head = None
         self._last_head = None
+        self._last_reannounce = time.monotonic()
         # Horizon waits for our miner's openings before closing. A work request is just one page:
         # the next page (even after a new block) cannot clear an unseen subject or refresh its age.
         self._own_seen = None
@@ -1666,13 +1670,17 @@ class OpenAuditService:
         if changed:
             self._retry_returning = ()
         returning = self._retry_returning or (self._returning_draws(head) if changed or retry_store else ())
+        now = time.monotonic()
+        due = now - self._last_reannounce >= REANNOUNCE_SECONDS
         if changed:
             first, self._last_head = self._last_head is None, head
-            if not first and self.on_new_head is not None:
-                try:
-                    self.on_new_head()
-                except Exception:
-                    self.stats["errors"] += 1
+            due = due or not first
+        if due and self.on_new_head is not None:
+            self._last_reannounce = now
+            try:
+                self.on_new_head()
+            except Exception:
+                self.stats["errors"] += 1
         if not self._replay_busy and (returning or (
                 self._replay_pending and (retry_store or self._replay_wait_head != head))):
             self._recover_answers(head=head, returning=returning)

@@ -132,6 +132,12 @@ class SelfReservationService:
                 except sqlite3.Error as error:
                     raise CoreObservationError("Self reservation history unavailable") from error
 
+    def placed_ranges(self, tip):
+        """The ranges whose report a block of this tip's branch holds, read from the blocks themselves: a
+        neighbour's ticket on one of them is spent here too, whether or not its report reached this node."""
+        rounds = getattr(getattr(self.gateway, "open_audits", None), "autonomous", None)
+        return frozenset() if rounds is None else rounds.placed_ranges(tip)
+
     def admission_ranges(self, observed, number):
         """Reconcile a received ticket or report without adding a range to the draw.
 
@@ -599,7 +605,7 @@ class ReservationKind:
             # The winner this node holds (its own or one it kept): valid, and what it announces.
             # The relay never asks twice for a piece it stores, so this is the local publish path.
             return True
-        verdict = store.judge(piece, open_ranges=open_ranges)
+        verdict = store.judge(piece, open_ranges=open_ranges, placed=self.service.placed_ranges(observed[0]))
         if verdict is False and store.own_range(piece.owner) not in (None, piece.range) and store.authentic(piece) is True:
             # A miner that lost its range moves on within seconds (light_ticket_cycle.TicketTaken). Its new
             # piece can get here before the one that beat it: judged again in a moment, not refused for good.
@@ -612,7 +618,8 @@ class ReservationKind:
         observed = self.service.window() if store is not None else None
         open_ranges = self.service.admission_ranges(observed, piece.range) if observed is not None else None
         if (open_ranges is None or piece.range not in open_ranges
-                or store.receive(piece, open_ranges=open_ranges) is not True):
+                or store.receive(piece, open_ranges=open_ranges,
+                                 placed=self.service.placed_ranges(observed[0])) is not True):
             raise ValueError("The reservation was not kept")
 
     def pieces(self):

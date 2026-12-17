@@ -257,19 +257,23 @@ class SelfReservations:
         winner = self.live(now).get(piece.range)
         return winner is not None and winner.owner != piece.owner and winner.rank() < piece.rank()
 
-    def judge(self, piece, now=None, *, open_ranges=None):
+    def judge(self, piece, now=None, *, open_ranges=None, placed=frozenset()):
         """The verdict receive would give, without keeping anything.
 
         True: valid and new. False: forged or against the rules (strike).
         STALE: expired, already known, or backdated against a known one (no strike).
         open_ranges: the chain window at the head. A known piece whose range left it was spent by a
-        Gold claim, so it no longer holds its owner's one live range."""
+        Gold claim, so it no longer holds its owner's one live range.
+        placed: the ranges whose report a block of this branch holds. Their tickets are spent even at a node
+        that never received the report before its block (ALEX, 17 Dec 2026: it kept WIZZ on ticket 92, whose
+        report was in a block, and refused every later ticket of WIZZ for the rest of that hour)."""
         now = self._now(now)
         verdict = self._judge_piece(piece, now)
         if verdict is not True:
             return verdict
         with closing(sqlite3.connect(self.path)) as db:
-            return self._judge_known(db, piece, self._rows(db, now), now, open_ranges, self._spent(db, piece.owner))
+            return self._judge_known(db, piece, self._rows(db, now), now, open_ranges,
+                                     self._spent(db, piece.owner) | placed)
 
     def authentic(self, piece, now=None):
         """True when the piece alone is valid (chain, hour, its owner's signature); else the verdict of judge."""
@@ -326,8 +330,8 @@ class SelfReservations:
             return STALE
         return True
 
-    def receive(self, piece, now=None, *, open_ranges=None):
-        """Keep a received piece when judge says True; returns the verdict."""
+    def receive(self, piece, now=None, *, open_ranges=None, placed=frozenset()):
+        """Keep a received piece when judge says True; returns the verdict. placed: as in judge."""
         supplied_time = now
         now = self._now(now)
         verdict = self._judge_piece(piece, now)
@@ -343,9 +347,9 @@ class SelfReservations:
                     db.execute("ROLLBACK")
                     return STALE
                 verdict = self._judge_known(db, piece, self._rows(db, now), now, open_ranges,
-                                            self._spent(db, piece.owner))
+                                            self._spent(db, piece.owner) | placed)
                 if verdict is True:
-                    self._keep(db, piece, now, open_ranges)
+                    self._keep(db, piece, now, open_ranges, placed=placed)
                 db.execute("COMMIT")
             except BaseException:
                 db.execute("ROLLBACK")
@@ -380,14 +384,14 @@ class SelfReservations:
                              (self.genesis, owner, str(number), request, now)).fetchone()
         return None if row is None else SelfReservation(self.genesis, owner, number, request, *row)
 
-    def _keep(self, db, piece, now, open_ranges, origin=RECEIVED):
-        """Keep a judged piece; the owner's spent tickets (their range left the window, or this node holds
-        the owner's report for it) give way to it.
+    def _keep(self, db, piece, now, open_ranges, origin=RECEIVED, placed=frozenset()):
+        """Keep a judged piece; the owner's spent tickets (their range left the window, this node holds
+        the owner's report for it, or a block holds that report: placed) give way to it.
         Pieces past their hour E are dropped here too: judge treats them as unknown (STALE), so a node that
         keeps receiving never grows its table with dead reservations."""
         db.execute("DELETE FROM self_reservations WHERE genesis=? AND deadline<=?", (self.genesis, now))
         self._remember_own(db, piece.owner, now)
-        spent = self._spent(db, piece.owner)
+        spent = self._spent(db, piece.owner) | placed
         for number, in db.execute("SELECT DISTINCT range FROM self_reservations WHERE genesis=? AND owner=?",
                                   (self.genesis, piece.owner)).fetchall():
             if int(number) in spent or (open_ranges is not None and int(number) not in open_ranges):

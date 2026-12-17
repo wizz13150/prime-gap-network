@@ -463,6 +463,13 @@ class AutonomousRounds:
             held[(actor, answer.slot)] = dict(item)
             self.service.stats["dissent"] += 1
 
+    def placed_ranges(self, tip):
+        """The ranges of the reports the blocks of this branch hold and that are not audited yet."""
+        with self.lock:
+            if self.head != tip:
+                return frozenset()
+            return frozenset(placed.deposit.report.range_number for placed in self.pending.values())
+
     def members_for_display(self, tip):
         """Every ticket without a Gold read from the blocks and not audited yet, as own_members_for_display:
         {(request, owner): ((range, owner, report id, block, height, draw), hour)}. No neighbour is needed."""
