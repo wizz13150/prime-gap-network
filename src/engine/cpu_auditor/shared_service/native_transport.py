@@ -1,5 +1,5 @@
 """Bounded native transport and OS controls; standard library only."""
-import ctypes,hashlib,json,os,queue,subprocess,threading,time
+import ctypes,hashlib,json,os,subprocess,threading,time
 from collections import deque
 from runtime_metrics import system_cpu_counters
 from native_image_identity import HASHES

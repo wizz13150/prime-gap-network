@@ -1,5 +1,4 @@
 """Preserve orphaned scientific work without blocking independent publication."""
-from pathlib import Path
 import json,re
 from pgn_session import atomic_bytes
 from report_commitment import canonical_bytes,verify_report_reveal

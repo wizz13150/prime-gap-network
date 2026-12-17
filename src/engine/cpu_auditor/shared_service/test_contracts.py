@@ -1,4 +1,4 @@
-import copy,json,pathlib,sys,tempfile,unittest
+import pathlib,sys,unittest
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parent))
 from contracts import validate,SCHEMA,PROBE,SOURCE,COVERAGE
 from merit_policy import minimum_gap,next_piece,next_threshold_integer

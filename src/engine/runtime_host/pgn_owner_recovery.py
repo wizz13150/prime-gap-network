@@ -1,7 +1,7 @@
 """Recover a detached owner's closed, exact output prefix into the session WAL."""
 
 from pathlib import Path
-import json, re, struct, time, hashlib
+import json, re, struct, hashlib
 from pgn_native_contract import checked_checkpoint
 
 

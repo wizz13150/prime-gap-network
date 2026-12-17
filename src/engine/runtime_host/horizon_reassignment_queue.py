@@ -6,7 +6,6 @@ index changes; adopting another ticket never retags scientific results.
 from copy import deepcopy
 import hashlib
 import json
-from pathlib import Path
 import threading
 from pgn_session import atomic_bytes
 from report_commitment import canonical_bytes

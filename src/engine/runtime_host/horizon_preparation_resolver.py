@@ -3,7 +3,6 @@
 Registration only journals inputs and wakes an optional resident preparation
 lane. Heavy preparation never runs in GPU callbacks or UI.
 """
-from pathlib import Path
 from contextlib import contextmanager
 import json
 import re

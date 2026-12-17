@@ -4,10 +4,9 @@ Computation and scientific admission are separate, as for the deferred GPU
 source. This adapter never promotes a PRP computation by setting an enable flag.
 """
 from pathlib import Path
-import copy,hashlib,json,math,threading,time
+import copy,hashlib,json,math,threading
 import datetime as dt
 from pgn_gap_projection import project,presentation,checked_pairs
-from pgn_native_contract import fields
 from pgn_session import atomic_bytes,SessionControllerLock
 from horizon_engine_host import ticket_configuration
 

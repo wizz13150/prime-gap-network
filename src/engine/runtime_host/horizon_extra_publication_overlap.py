@@ -4,9 +4,8 @@ No native credit, waiver, report or official cycle promotion is produced here.
 Completed source is retained under the existing preseal-required archive barrier.
 """
 from concurrent.futures import CancelledError
-from pathlib import Path
 from copy import deepcopy
-import hashlib,json,time
+import hashlib,time
 from pgn_session import atomic_bytes
 from report_commitment import canonical_bytes,validate_computed_report
 from horizon_compute_lease import computation_lease_active

@@ -242,26 +242,3 @@ def view(configuration, start, end, position=None, binding=None):
             else ""
         ),
     }
-
-
-def safe_view(configuration, start, end, position=None, binding=None):
-    try:
-        return view(configuration, start, end, position, binding)
-    except (ValueError, KeyError, TypeError, AttributeError) as error:
-        cfg = configuration or {}
-        minimum = cfg.get("count_gap", cfg.get("min_gap", TABLE[67]))
-        try:
-            minimum = int(minimum)
-        except (ValueError, TypeError):
-            minimum = TABLE[67]
-        return {
-            "requested": "Legacy / unavailable",
-            "actual_gap_min": None,
-            "actual_label": "Worker threshold: not bound",
-            "count_gap": minimum,
-            "segment_count": 0,
-            "bits": None,
-            "pin": None,
-            "error": str(error),
-            "summary": "Threshold policy needs admission",
-        }

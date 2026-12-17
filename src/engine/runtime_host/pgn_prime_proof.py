@@ -85,7 +85,3 @@ class PrimeProof:
 
 
 _proof = PrimeProof()
-
-
-def is_prime(value):
-    return _proof.prime(value)
