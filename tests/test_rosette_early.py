@@ -5,22 +5,26 @@ settled for good, SETTLE_DEPTH blocks after its audit, a count kept in memory: e
 night started it again. Core takes the rosettes of a Gold as soon as a block carries its audit.
 Real miner, real node service, real node queue. The chain, the proofs and the transport are fixtures.
 """
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
+import threading
 import unittest
 from unittest.mock import patch
 
 from incident_gold_reorg import AuditFork, data, relay, worker
+from horizon_gold_candidates import combined_scientific_root
 import test_compact_gold_rosettes as r
 from test_rosette_restart import one_pass
 
 
-def native(builder, work, computed, lower):
+def native(builder, work, computed, lower, *, root=None):
     gap = int(next(row["gap"] for row in computed["best"] if row["lower_prime"] == lower))
 
     def integer(n):
         b = n.to_bytes((n.bit_length() + 7) // 8, "big")
         return bytes([len(b)]) + b
-    return dict(verified=True, network_accepted=False, details_root=data.report().scientific_root, segment_index=0,
+    return dict(verified=True, network_accepted=False, details_root=root or data.report().scientific_root, segment_index=0,
                 record_index=int(lower) % (1 << 64), siblings=[], segment_bytes="aa",
                 scientific_bytes=(b"PGN certified gap V1\0" + integer(int(lower)) + integer(gap)).hex())
 
@@ -172,6 +176,77 @@ class EarlyRosettes(AuditFork):
                 patch.object(self.service, "_report_place", return_value=place):
             reply = self.service.miner_work(data.OWNER, [relay.report_wire(self.report)])
         self.assertEqual((reply["audited"], reply["open"]), ([], []))
+
+
+class DepositedGolds(EarlyRosettes):
+    """The reports as chain 551f12d3 really writes them: a deposit for the audits, no opening by their miner.
+
+    Block 27 (WIZZ, Beta 124): the 61 reports held carried a deposit and no early_proof, so the miner showed none of
+    them to its node, never read that its Golds were audited and never offered a rosette. Every test above runs again
+    on such a report."""
+
+    ROSETTES, MEMBERSHIP = "5b" * 32, "5a" * 32
+
+    def setUp(self):
+        signed, root = data.report, combined_scientific_root(self.ROSETTES, self.MEMBERSHIP)
+        self.enterContext(patch.object(data, "report", lambda *a: replace(signed(*a), scientific_root=root)))
+        super().setUp()
+        self.native = self.builds.side_effect = partial(native, root=self.ROSETTES)
+
+    def saved(self):
+        state = super().saved()
+        del state["early_proof"]
+        state.update(deposit="01", gold_membership_root=self.MEMBERSHIP, rosette_root=self.ROSETTES)
+        self.path.write_bytes(worker.canonical_bytes(state) + b"\n")
+        return state
+
+    def new_miner(self):
+        miner = super().new_miner()
+        self.asked = []
+
+        def exchange(head, op, body):
+            self.asked.append(op)
+            return self.service.miner_work(data.OWNER, body["reports"])
+        miner._open_audit_exchange = exchange
+        return miner
+
+    def test_its_miner_never_opens_it(self):
+        miner = self.new_miner()
+        for _ in range(3):
+            self.core.mine()
+            self.idle(miner)
+        self.assertEqual(set(self.asked), {"work"})
+        self.assertEqual(self.sent, [])
+
+    def test_a_deposit_without_a_gold_is_not_shown(self):
+        state = worker.read_state(self.path)
+        del state["gold_membership_root"], state["rosette_root"]
+        self.path.write_bytes(worker.canonical_bytes(state) + b"\n")
+        self.assertEqual(self.new_miner()._open_audit_reports(), {})
+
+    def test_audits_waiting_at_every_look_do_not_hold_them_back(self):
+        self.core.mine(audited=7)
+        miner = self.new_miner()
+        job, building, go = object(), threading.Event(), threading.Event()
+        real_round = miner.open_audit_round
+        miner.open_audit_round = lambda head: (real_round(head), (job,))[1]
+
+        def slow(*args):
+            building.set()
+            self.assertTrue(go.wait(10))
+            return self.native(*args)
+        self.builds.side_effect = slow
+        self.assertEqual(miner.prepare_audits(lambda: False, 3), (job,))
+        self.assertTrue(building.wait(10), "offered although an audit was found")
+        self.assertEqual(self.sent, [], "the audit did not wait for the proof")
+        self.assertEqual(miner.prepare_audits(lambda: False, 3), (job,), "nor does the next look")
+        go.set()
+        for thread in threading.enumerate():
+            if thread.name == "rosette-offers":
+                thread.join(10)
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.next_gold())
+        self.assertTrue(self.chain.counted)
 
 
 if __name__ == "__main__":

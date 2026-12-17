@@ -13,7 +13,7 @@ import re
 from secrets import token_hex
 import sqlite3
 from subprocess import SubprocessError
-from threading import Event, Lock
+from threading import Event, Lock, Thread
 from time import monotonic, time
 
 from compact_audit_dialogue import MAX_PENDING_REPORTS, audit_draw_key, dialogue_challenge, job_id
@@ -778,6 +778,22 @@ class CompactAuditHandoff:
         finally:
             self._rosette_lock.release()
 
+    def _offer_rosettes_aside(self, cancelled):
+        """Offer what is due beside the audits just found. A miner with audits waiting at every look never has an
+        idle pass: its rosettes would wait as long as the audits last (17 Dec 2026). The audits are handed
+        over at once: nothing here delays them or the ticket."""
+        if self.rosette_builder is None or self._rosette_lock.locked():
+            return
+
+        def offer():
+            for _ in range(max(1, len(self._rosettes_due))):
+                self._offer_due_rosettes(cancelled)
+
+        try:
+            Thread(target=offer, daemon=True, name="rosette-offers").start()
+        except RuntimeError as error:
+            self._attention("Rosette offers wait for the next look", error)
+
     def _offer_next_rosette(self, cancelled):
         with self._files:
             if not self._rosettes_due or cancelled():
@@ -1132,6 +1148,8 @@ class CompactAuditHandoff:
                 prepared.extend(self.open_audit_round(self.cycle._ready_head())[:limit])
                 reached = self._round_reached  # the round turns an unreachable node into "nothing": read it now
                 if prepared:
+                    if reached:
+                        self._offer_rosettes_aside(cancelled)
                     return tuple(prepared)
                 if limit == 1:
                     audit = self.try_one(cancelled, self.cycle._ready_head())
@@ -1520,7 +1538,10 @@ class CompactAuditHandoff:
         an opened Gold, so it is shown again until its node says it is settled and its record is set aside."""
         held = {}
         for path, state, report in self._active():
-            if (state.get("early_proof") is not None and report.assigned_ticket is not None
+            # A Gold deposited for the audits without its miner has no opening of its own, but its node must still
+            # say when a block carries its audit: without that its rosettes never left (17 Dec 2026).
+            followed = state.get("deposit") and state.get("gold_membership_root") is not None
+            if ((state.get("early_proof") is not None or followed) and report.assigned_ticket is not None
                     and (self._open_marks.get(report.request) != "settled" or path.is_file())):
                 held[report.request] = (path, state, report)
         self._more_active = len(held) > OPEN_REPORTS_PER_REQUEST - int(archive is not None)
@@ -1654,6 +1675,8 @@ class CompactAuditHandoff:
             if challenger is None or item.get("request") not in held:
                 continue
             path, state, report = held[item["request"]]
+            if state.get("early_proof") is None:
+                continue  # a deposit is never opened by its miner
             try:
                 self._open_own_gold(head, state, report, item["beacon"], challenger,
                                     **({"place": item["place"]} if "place" in item else {}))
