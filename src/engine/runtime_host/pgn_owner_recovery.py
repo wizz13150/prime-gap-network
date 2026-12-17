@@ -20,7 +20,7 @@ def _json(path, maximum=1048576):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _transport_v2(store, root, token, final):
+def _owner_output_transport(store, root, token, final):
     from pgn_output_spool import verified_segments, _encoded, _binding_name, BINDING_SCHEMA
     job = final.get('output_job')
     if not isinstance(job, dict):
@@ -238,7 +238,7 @@ def recover(store):
         final.get('orphan') is True or final.get('recovery_ticket_id') is not None
     ) and final.get('recovery_ticket_id') != store.folder.name:
         return False
-    transport = _transport_v2(store, root, token, final) if final.get('schema') == 'PGN_OWNER_OUTPUT_V2' else None
+    transport = _owner_output_transport(store, root, token, final) if final.get('schema') == 'PGN_OWNER_OUTPUT_V2' else None
     if final.get('schema') == 'PGN_OWNER_OUTPUT_V2' and transport is None:
         return False
     if not _bindings(store, root, token, identity, final, transport):
@@ -321,7 +321,7 @@ def recover(store):
     if transport is None:
         if _sha(root / 'stdout.log') != str(final['stdout_sha256']).upper():
             return False
-    elif _transport_v2(store, root, token, final) != transport:
+    elif _owner_output_transport(store, root, token, final) != transport:
         return False
     # The owner seals/never rewrites its log after done. No mutations occur before all checks above.
     for line in _output_lines(root, transport):
