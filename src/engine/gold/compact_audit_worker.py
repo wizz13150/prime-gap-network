@@ -1755,7 +1755,9 @@ class CompactAuditHandoff:
                 jobs.append(OpenAuditJob(opening, dict(job["work"])))
             if self.autonomous is not None and work.get("autonomous"):
                 try:
-                    jobs.extend(self.autonomous.assignments(self, head, work))
+                    taken = self.autonomous.assignments(self, head, work)
+                    jobs.extend(taken)
+                    self.autonomous.tell_taken(self, head, taken)
                 except (KeyError, TypeError, ValueError) as error:
                     self._attention("Autonomous audit needs attention", error)
             return tuple(jobs)

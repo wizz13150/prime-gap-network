@@ -140,7 +140,6 @@ def open_audit_route(gateway, action, payload):
             if offers:
                 result["answer"] = result["answer"][:1]
                 result["autonomous"] = offers
-                service.autonomous.note_taken(actor, head["head_hash"], payload["signature"], payload["reports"], offers)
     elif action == "open":
         result = service.miner_open(actor, payload["opening"])
     elif (getattr(service, "autonomous", None) is not None and type(payload["answers"]) is dict
@@ -148,6 +147,11 @@ def open_audit_route(gateway, action, payload):
         service._require_served(actor)
         result = service.autonomous.receive(actor, head["head_hash"], payload["request"],
                                             payload["answers"]["autonomous"])
+    elif (getattr(service, "autonomous", None) is not None and type(payload["answers"]) is dict
+          and payload["answers"].keys() == {"taken"}):
+        service._require_served(actor)
+        result = service.autonomous.note_taken(actor, head["head_hash"], payload["signature"], payload["request"],
+                                               payload["answers"]["taken"])
     else:
         result = service.miner_answers(actor, payload["request"], payload["answers"])
     return {"schema": ROUTE_SCHEMA, **head, **result}

@@ -21,15 +21,18 @@ from autonomous_audits import AuditJob, Placed
 from autonomous_rounds import PRIOR_ANSWER, TAKEN, PriorAnswerKind, TakenKind
 from horizon_core_rpc import CoreRpcError
 from incident_ticket_keys import probe
+from light_work_client import LightWorkClient, WorkConnectionError
 from neighbour_relay import NeighbourRelay
 from planned_work_gateway import PlannedWorkGateway
 from relay_open_audits import RECEIPT, OpenAuditService, add_open_audit_kinds
 from test_work_relay import Clock, Net
+from work_relay import STALE
 
 m = m20.m
 TICKETS = 3
 FIRST = m.HEIGHT - 1  # the tip when the tickets are finished; the block of HEIGHT holds them in the last tests
-RULES = replace(m.RULES, autonomous_audits_from=FIRST, claim_anchor_from=1, prior_anchor_from=1, prior_anchor_reach=6)
+OLDER = m.vectors.beacon(60)  # the block below FIRST
+RULES = replace(m.RULES, autonomous_audits_from=FIRST - 1, claim_anchor_from=1, prior_anchor_from=1, prior_anchor_reach=6)
 
 
 class Node(unittest.TestCase):
@@ -109,17 +112,25 @@ class Node(unittest.TestCase):
         self.assertEqual(args[1], self.head()["head_hash"], "Core draws on its own tip only")
         placed = self.case.placed[args[0]]
         if method == "getpgngoldauditdraw":
-            return dict(self.draw(placed, m.BLOCK), claim_block=m.BLOCK, window=RULES.draw.window(self.height - m.HEIGHT))
+            return self.claim_draw(placed)
         self.assertEqual(method, "getpgngoldpriordraw")
         return dict(self.draw(placed, args[1]), prior=True)
+
+    def claim_draw(self, placed):
+        return dict(self.draw(placed, m.BLOCK), claim_block=m.BLOCK, window=RULES.draw.window(self.height - m.HEIGHT))
 
     def preview(self, receipt):
         for placed in self.case.placed.values():
             for height, beacon in self.case.blocks.items():
-                if not RULES.prior_anchor_allowed(m.HEIGHT, height) or beacon in self.case.refused:
+                if beacon in self.case.refused:
                     continue
-                job = AuditJob.from_prior_draw(RULES, Placed(placed.deposit, None, None, 0, ()), height,
-                                               dict(self.draw(placed, beacon), prior=True)).placed_in(placed)
+                if beacon == m.BLOCK:
+                    job = AuditJob.from_draw(RULES, placed, self.height, self.claim_draw(placed))
+                elif RULES.prior_anchor_allowed(m.HEIGHT, height):
+                    job = AuditJob.from_prior_draw(RULES, Placed(placed.deposit, None, None, 0, ()), height,
+                                                   dict(self.draw(placed, beacon), prior=True)).placed_in(placed)
+                else:
+                    continue
                 try:
                     job.verify(m.key, bytes.fromhex(receipt), m.verify)
                 except ValueError:
@@ -178,7 +189,7 @@ class Bench(unittest.TestCase):
         self.enterContext(patch("gold_chain_rules.RULE_TABLE", ((m.CHAIN, RULES),)))
         self.folder = self.enterContext(TemporaryDirectory(ignore_cleanup_errors=True))
         self.calls, self.events, self.refused = [], [], set()
-        self.blocks = {FIRST: m.PARENT}
+        self.blocks = {FIRST - 1: OLDER, FIRST: m.PARENT}
         self.clock = Clock()
         self.net = Net(self.clock)
 
@@ -366,6 +377,123 @@ class SameTableOnEveryNode(Bench):
         self.assertEqual({job.draw.beacon for job, _ in alex.service.autonomous.jobs.values()}, {m.BLOCK})
         self.assertEqual(len(alex.service.autonomous.jobs), TICKETS, "every audit is offered again")
         self.assertNotIn(True, [kind.verify(piece) for piece in pieces])
+
+    def refuse_the_neighbours_draw(self, prepare):
+        """wizz answered everything on the older block; alex answered on its own draw, then took wizz's. Core says
+        no to the older block once the reports are placed."""
+        wizz, alex = self.node(1), self.node(2, finished=False)
+        wizz.height = FIRST - 1
+        self.work(wizz)
+        wizz.height = FIRST
+        prepare(alex)
+        mine = len(self.calls)
+        kind = PriorAnswerKind(alex.service.autonomous)
+        for piece in PriorAnswerKind(wizz.service.autonomous).pieces():
+            self.assertIs(kind.verify(piece), True)
+            kind.deliver(piece)
+        rounds = alex.service.autonomous
+        self.assertEqual({job.draw.beacon for job, *_ in (*rounds.prior.values(), *rounds.jobs.values())}, {OLDER})
+        self.refused.add(OLDER)
+        alex.service.receipt_pieces.clear()
+        self.blocks[m.HEIGHT] = m.BLOCK
+        alex.height = m.HEIGHT
+        for _ in range(3):
+            alex.service.step()
+        return alex, mine
+
+    def test_after_a_refusal_the_answers_of_its_own_draw_come_back(self):
+        def everything(alex):
+            alex.finish(*self.placed)
+            self.work(alex)
+
+        alex, mine = self.refuse_the_neighbours_draw(everything)
+        self.assertEqual(len(alex.service.receipt_pieces), TICKETS, "their receipts are made at once")
+        self.assertEqual(alex.placed_rows(), [[(slot, m.OWNER, "committed") for slot in (0, 1)]] * TICKETS)
+        self.work(alex)
+        self.assertEqual(len(self.calls), mine, "nothing is computed again")
+
+    def test_after_a_refusal_only_the_missing_answers_are_computed(self):
+        def first_round(alex):
+            alex.finish(*self.placed)
+            self.work(alex, rounds=1)
+
+        alex, mine = self.refuse_the_neighbours_draw(first_round)
+        self.work(alex)
+        self.assertEqual(len(self.calls) - mine, 4 * (2 * TICKETS - 3))
+        self.assertEqual(len(alex.service.receipt_pieces), TICKETS)
+
+    def test_after_a_refusal_the_answers_of_the_blocks_own_draw_come_back(self):
+        """alex learnt the reports from their block: its answers are on the draw of that block."""
+        wizz, alex = self.node(1), self.node(2, finished=False)
+        self.work(wizz)
+        self.blocks[m.HEIGHT] = m.BLOCK
+        alex.height = m.HEIGHT
+        self.work(alex, rounds=1)
+        alex.service.receipt_pieces.clear()
+        mine = len(self.calls)
+        self.refused.add(m.PARENT)
+        kind = PriorAnswerKind(alex.service.autonomous)
+        for piece in PriorAnswerKind(wizz.service.autonomous).pieces():
+            if kind.verify(piece) is True:
+                kind.deliver(piece)
+        self.work(alex)
+        self.assertEqual({job.draw.beacon for job, _ in alex.service.autonomous.jobs.values()}, {m.BLOCK})
+        self.assertEqual(len(self.calls) - mine, 4 * (2 * TICKETS - 3))
+        self.assertEqual(len(alex.service.receipt_pieces), TICKETS)
+
+    def test_a_signature_paints_only_the_audits_it_names(self):
+        """Fable, 17 Dec 2026: the signed request for work named no audit, and could paint any ticket violet."""
+        wizz, alex = self.node(1), self.node(2)
+        wizz.service.step(), alex.service.step()
+        worker = wizz.miner(m.OWNER)
+        tasks = worker.open_audit_round(wizz.head()["head_hash"])
+        kind, pieces = alex.relay.kinds[TAKEN], TakenKind(wizz.service.autonomous).pieces()
+        self.assertEqual(len(pieces), len(tasks))
+        named = {(t.job.draw.report.request, t.slot) for t in tasks}
+        other = next((r, slot) for r in (p.deposit.report for p in self.placed.values()) for slot in (0, 1)
+                     if (r.request, slot) not in named)
+        for piece in pieces:
+            for change in (lambda i: i["taken"].__setitem__(i["item"], [other[0].request, other[0].identity[::-1].hex(),
+                                                                         m.PARENT, other[1]]),
+                           lambda i: i["taken"][i["item"]].__setitem__(2, OLDER),
+                           lambda i: i["taken"][i["item"]].__setitem__(3, 1 - i["taken"][i["item"]][3]),
+                           lambda i: i["taken"].append([other[0].request, other[0].identity[::-1].hex(), m.PARENT,
+                                                        other[1]]),
+                           lambda i: i.__setitem__("item", len(i["taken"])),
+                           lambda i: i.__setitem__("head", OLDER)):
+                item = json.loads(piece)
+                change(item)
+                self.assertIs(kind.verify(json.dumps(item, sort_keys=True, separators=(",", ":")).encode()), False)
+        self.assertEqual(states(alex.page()), [[]] * TICKETS)
+        for piece in pieces:
+            self.assertIs(kind.verify(piece), True)
+            kind.deliver(piece)
+        self.assertEqual(alex.page()["audits"], wizz.page()["audits"])
+        # The piece of Beta 127, whose signature named nothing, is no longer carried; nobody is struck for it.
+        self.assertIs(alex.relay.verify("audit-taken", b"{}"), STALE)
+
+    def test_a_miner_names_only_what_its_node_gave_it(self):
+        node = self.node(1)
+        node.service.step()
+        r = self.placed[0].deposit.report
+        worker = node.miner(m.OWNER)
+        worker._open_audit_exchange(node.head()["head_hash"], "answer", dict(
+            request=r.request, answers={"taken": [[r.request, r.identity[::-1].hex(), m.PARENT, 0]]}))
+        self.assertEqual(TakenKind(node.service.autonomous).pieces(), [])
+        self.assertEqual(states(node.page()), [[]] * TICKETS)
+
+    def test_a_node_that_cannot_tell_its_neighbours_still_gives_the_work(self):
+        node = self.node(1)
+        node.service.step()
+        worker, exchange = node.miner(m.OWNER), LightWorkClient.exchange_open_audit
+
+        def refused(client, head, action, body):
+            if action == "answer" and "taken" in body["answers"]:
+                raise WorkConnectionError("Unknown open audit answer")
+            return exchange(client, head, action, body)
+
+        worker.client.exchange_open_audit = refused.__get__(worker.client)
+        self.assertEqual(len(worker.open_audit_round(node.head()["head_hash"])), 3)
 
     def test_answers_that_arrive_while_a_new_block_is_read(self):
         """Among many nodes a message always comes meanwhile: the block is read once, and no answer is lost."""
