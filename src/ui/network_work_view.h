@@ -496,14 +496,15 @@ private:
             QJsonObject auditState;for(const auto& check:display.value("audits").toArray())if(workRowForLease(check.toObject(),lease)){auditState=check.toObject();break;}const bool submitted=exactSummary?summaryStage!="assigned":lease.contains("report_root");
             const bool audited=exactSummary?summaryStage=="audits_passed":
                 lease.value("audited").toBool()||auditState.value("audited").toBool();
-            // The rail shows each ticket of this page in the very stage its Stage cell shows.
-            const auto railStage=ticketStageForTicket(summaryStage,auditState,audited,submitted);
+            // The rail shows each ticket of this page in the very stage its Stage cell shows: a finished ticket is
+            // orange there too (Alex, 17 Dec 2026).
+            const bool staged=!exactSummary&&stagedReport(display,lease);
+            const auto railStage=staged?QStringLiteral("pending_audits"):ticketStageForTicket(summaryStage,auditState,audited,submitted);
             bool knownStage=false;for(const auto* stage:pgn::wallet::AtlasStates)knownStage|=railStage==QLatin1String(stage);
             if(knownStage&&lease.value("start").isString()&&lease.value("end").isString())
                 railStages.append(QJsonObject{{"request",lease.value("request")},{"ticket_number",ticketNumber},
                     {"start",lease.value("start")},{"end",lease.value("end")},{"stage",railStage}});
             if((filter==1&&submitted)||(filter==2&&!submitted)||(filter==3&&!audited))continue;
-            const bool staged=!exactSummary&&stagedReport(display,lease);
             // A ticket asked for by its number always shows.
             if(number.isEmpty()&&hiddenStages_.contains(ticketLegendKey(summaryStage,auditState,audited,submitted,staged)))continue;
             const auto id=lease.value("request").toString();

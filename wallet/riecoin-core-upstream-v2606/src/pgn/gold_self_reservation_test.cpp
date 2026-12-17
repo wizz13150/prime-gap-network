@@ -898,6 +898,27 @@ public:
     }
 };
 
+// Block 2 of 551f12d3 may carry the receipt of the report of block 1 (audits open on the claim block from block 1);
+// every chain without that rule keeps the two-block gate it always had.
+static void ReceiptGate()
+{
+    Need(!AutonomousReceiptPossible(ColourGoldRules, 1) && AutonomousReceiptPossible(ColourGoldRules, 2) &&
+             AutonomousReceiptPossible(ColourGoldRules, 3),
+         "551f12d3: a receipt of the block 1 report may enter block 2");
+    for (const auto& entry : GoldChainRuleTable) {
+        if (entry.rules.claim_anchor_from != 0) continue;
+        for (int32_t height = 0; height < 40; ++height) {
+            Need(AutonomousReceiptPossible(entry.rules, height) == AutonomousAuditsActive(entry.rules, height - 2),
+                 "chains without the claim anchor keep the two-block receipt gate");
+        }
+    }
+    for (int32_t height = 0; height < 40; ++height) {
+        const int32_t claim = height - 1 >= ClaimAnchorGoldRules.claim_anchor_from ? height - 1 : height - 2;
+        Need(AutonomousReceiptPossible(ClaimAnchorGoldRules, height) == AutonomousAuditsActive(ClaimAnchorGoldRules, claim),
+             "1b003fb5: the gate follows its claim anchor height");
+    }
+}
+
 // One settled report per ticket (GoldChainRules::ticket_unique_from): on from block 1 of the 16 December testnet and of
 // the 17 December testnet restarted from Beta 116, the last two entries.
 static void UniqueTickets()
@@ -1017,6 +1038,7 @@ int main()
         OwnerCache();
         ReportAudits();
         UniqueTickets();
+        ReceiptGate();
         AutonomousReceipts();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';

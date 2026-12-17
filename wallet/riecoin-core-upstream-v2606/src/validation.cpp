@@ -4529,14 +4529,15 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
 
     // IsBlockMutated can cache the context-free commitment check before
     // this network and height are known. A standalone A2 witness is only
-    // possible two blocks after the first eligible report. ConnectBlockImpl
-    // checks the actual claim height of each receipt, including mixed batches.
+    // possible one block after the first eligible report when audits open on
+    // the claim block (AutonomousReceiptPossible), two blocks otherwise.
+    // ConnectBlockImpl checks the actual claim height of each receipt.
     const auto& coinbase_witness = block.vtx.front()->vin.front().scriptWitness.stack;
     if (coinbase_witness.size() == 2 &&
         pgn::core::compact_gold_audit::kzg_preview::IsAutonomousReceipt(coinbase_witness[1])) {
         const auto& consensus = chainman.GetConsensus();
         if (!consensus.pgn_native_proof ||
-            !pgn::core::AutonomousAuditsActive(pgn::core::GoldChainRulesFor(consensus.hashGenesisBlock), nHeight - 2) ||
+            !pgn::core::AutonomousReceiptPossible(pgn::core::GoldChainRulesFor(consensus.hashGenesisBlock), nHeight) ||
             !pgn::core::HasNativeCandidateBlockScienceEnvelope(block)) {
             return state.Invalid(BlockValidationResult::BLOCK_MUTATED, "bad-witness-nonce-size");
         }

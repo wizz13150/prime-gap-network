@@ -217,6 +217,14 @@ constexpr bool PriorAnchorAllowed(const GoldChainRules& rules, int32_t claim_hei
            anchor_height < claim_height && uint32_t(claim_height - anchor_height) <= rules.prior_anchor_reach;
 }
 
+// True when a block at `block_height` may carry an autonomous audit receipt. Its earliest claim is the block before it
+// once audits open on the claim block itself (ClaimAnchorActive: 551f12d3 from block 1), else two blocks before (the
+// beacon block in between). ConnectBlockImpl checks the actual claim height of each receipt.
+constexpr bool AutonomousReceiptPossible(const GoldChainRules& rules, int32_t block_height)
+{
+    return AutonomousAuditsActive(rules, ClaimAnchorActive(rules, block_height - 1) ? block_height - 1 : block_height - 2);
+}
+
 // The anchor an audit of a report claimed at `claim_height` opens on: the claim block itself, or the block after it.
 constexpr int32_t AuditAnchorHeight(const GoldChainRules& rules, int32_t claim_height)
 {
