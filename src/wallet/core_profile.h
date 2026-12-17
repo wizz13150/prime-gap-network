@@ -12,7 +12,7 @@ struct CoreProfile {
  int rpcPort{}, peerPort{};
  QString chain{"main"},frontend{"qt"},walletName;
  QString approvedDataDirectory;
- // Core -walletdir (task 82): wallets beside the chain, never inside it.
+ // Core -walletdir: wallets beside the chain, never inside it.
  // Empty for older profiles, whose wallets stay in <data>/[testnet/]wallets.
  QString walletDirectory;
  bool userSelectedDirectory{},createWallet{},walletDisabled{},p2pLoopbackOnly{},explicitWalletMode{};

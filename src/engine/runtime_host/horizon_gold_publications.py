@@ -5,7 +5,6 @@ from its canonical block rather than guessing that it contains the best gap.
 """
 import json
 import math
-from pathlib import Path
 from horizon_core_rpc import CoreRpcError
 from horizon_gold_proof import push
 

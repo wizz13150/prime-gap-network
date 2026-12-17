@@ -5,7 +5,7 @@ Logical ranges are lazy; each native child stays within one high word and policy
 
 from pathlib import Path
 import os
-import hashlib, json, re, struct
+import json, re, struct
 from pgn_threshold_policy import pin_range, verify_pin, at_position
 from pgn_artifact_lease import file_digest
 
@@ -139,56 +139,6 @@ def piece_fields(pin, start, end):
     ):
         raise ValueError("Physical threshold is outside the native integer domain")
     return _fields_for_segment(pin, segment)
-
-
-def resolve_args(args, end):
-    pin = getattr(args, "_threshold_pin", None)
-    minimum = getattr(args, "min_gap_requested", args.min_gap)
-    count = getattr(args, "count_gap_requested", args.count_gap)
-    detail = getattr(args, "detail_gap_requested", args.detail_gap)
-    result = fields(args.start, end, minimum, count, detail, pin)
-    for k, v in result.items():
-        setattr(args, k, v)
-    args._threshold_pin = result["threshold_policy"]
-    return result
-
-
-def config_fields(args, end):
-    resolve_args(args, end)
-    return {
-        k: getattr(args, k)
-        for k in (
-            "native_protocol",
-            "threshold_policy",
-            "min_gap_requested",
-            "count_gap_requested",
-            "detail_gap_requested",
-            "effective_gap_min",
-        )
-    }
-
-
-def reset_new_args(args, values):
-    args._threshold_pin = values.get("threshold_policy")
-    args.min_gap_requested = values.get(
-        "min_gap_requested", values.get("min_gap", "auto")
-    )
-    args.count_gap_requested = values.get(
-        "count_gap_requested", values.get("count_gap")
-    )
-    args.detail_gap_requested = values.get(
-        "detail_gap_requested", values.get("detail_gap")
-    )
-    args.min_gap = args.min_gap_requested
-    args.count_gap = args.count_gap_requested
-    args.detail_gap = args.detail_gap_requested
-
-
-def resume_args(args, configuration):
-    require_new_configuration(configuration)
-    args._threshold_pin = configuration["threshold_policy"]
-    for k in ("min_gap_requested", "count_gap_requested", "detail_gap_requested"):
-        setattr(args, k, configuration[k])
 
 
 def require_new_configuration(config):
@@ -418,38 +368,3 @@ def bind_plan(raw, metadata, observed_sha, start, length, gap, pin=None):
         )
         result["threshold_binding"] = binding
     return result
-
-
-def rebase_pin(pin, start, end):
-    import copy
-
-    verify_pin(pin)
-    if pin.get("schema") == "PGN_THRESHOLD_POLICY_V2":
-        start, end = logical_range(start, end)
-        return pin_range(
-            start,
-            end,
-            pin["requested"],
-            pin["count_override"],
-            pin["detail_override"],
-            policy_id=pin["policy_id"],
-        )
-    start, end = admitted_range(start, end)
-    if (
-        len(pin["segments"]) != 1
-        or start.bit_length() != pin["segments"][0]["bits"]
-        or (end - 1).bit_length() != pin["segments"][0]["bits"]
-    ):
-        raise ValueError("A policy/bit seam requires an explicit new admitted range")
-    p = copy.deepcopy(pin)
-    p["start"] = str(start)
-    p["end"] = str(end)
-    p["segments"][0].update(start=str(start), end=str(end))
-    p.pop("sha256", None)
-    p["sha256"] = (
-        hashlib.sha256(json.dumps(p, sort_keys=True, separators=(",", ":")).encode())
-        .hexdigest()
-        .upper()
-    )
-    verify_pin(p, start, end)
-    return p

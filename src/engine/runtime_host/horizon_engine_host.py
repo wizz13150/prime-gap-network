@@ -33,7 +33,7 @@ from pgn_threshold_policy import at_position, verify_pin
 from pgn_work_pieces import next_piece
 from pgn_index import SessionIndexWalBudgetExceeded
 
-from horizon_engine_capabilities import NATIVE_SOURCE, IMAGES, qualified_workers
+from horizon_engine_capabilities import IMAGES, qualified_workers
 
 ENGINE_HOST_VERSION = "2026.11.24.114"
 

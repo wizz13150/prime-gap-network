@@ -79,7 +79,7 @@ inline WalletSetupDeployment selectedWalletDeployment(const QJsonObject& verifie
     if(choice.walletDisabled)profile.insert("wallet_disabled",true);
     const auto directory=QDir::cleanPath(QFileInfo(choice.dataDirectory).absoluteFilePath());
     profile.insert("data_directory",directory);profile.insert("approved_data_directory",directory);profile.insert("data_directory_origin","user_setup");profile.insert("create_wallet",!choice.existing);
-    // Task 82: in the suggested node folder the wallet goes beside the chain,
+    // In the suggested node folder the wallet goes beside the chain,
     // in the Horizon home's wallet folder, so a chain reset never reaches it.
     // A folder the user picked elsewhere keeps its wallets inside, as before.
     if(!choice.walletDisabled&&sameFolder(directory,suggested)){

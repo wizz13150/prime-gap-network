@@ -1,5 +1,5 @@
 #pragma once
-// Task 82, step 5: nothing that Horizon started keeps running once Horizon is
+// Nothing that Horizon started keeps running once Horizon is
 // gone, whether it closed normally or crashed.
 //
 // Windows: Horizon puts itself in a Job Object with KILL_ON_JOB_CLOSE. Every

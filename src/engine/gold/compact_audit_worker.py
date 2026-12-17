@@ -428,7 +428,7 @@ class CompactAuditHandoff:
                     if observation.get("unbound_ticket") == dict(owner=report.owner,
                             report_root=report.identity[::-1].hex(), details_root=report.scientific_root):
                         continue
-                    # H440: the gateway may have archived this reservation while its miner
+                    # The gateway may have archived this reservation while its miner
                     # still holds the report. E governs only a fresh staging attempt, never
                     # the inclusion/receipt checks above or an audit after a reorganisation.
                     rules = rules_for(report.chain)

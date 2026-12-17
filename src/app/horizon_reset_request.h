@@ -1,5 +1,5 @@
 #pragma once
-// Task 82: "Reset Horizon data" (Repartir à zéro).
+// "Reset Horizon data" (Repartir à zéro).
 // The button only records the request and closes Horizon normally, which stops
 // mining and the node. The next start runs resetHorizonData() before anything
 // is launched, so chain, engine and cache are never removed while in use.

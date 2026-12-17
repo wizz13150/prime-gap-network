@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import sqlite3
 
-from report_commitment import audit_partitions, canonical_bytes, decimal, digest, hash_text
+from report_commitment import audit_partitions, canonical_bytes, decimal, hash_text
 from report_commitment import verify_audit_reveal, verify_report_reveal
 
 

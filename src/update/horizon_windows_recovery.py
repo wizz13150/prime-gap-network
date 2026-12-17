@@ -8,10 +8,9 @@ from contextlib import contextmanager
 from pathlib import Path
 import os
 import stage_component_bundle as stage
-from horizon_component_install import inventory
-from horizon_windows_lifecycle import OwnedWindowsProcess,ProcessAbsentError,graceful_update_drain,owned_ipc
+from horizon_windows_lifecycle import OwnedWindowsProcess,graceful_update_drain,owned_ipc
 from horizon_windows_install import WindowsCohortLifecycle
-from horizon_cohort_recovery import NativeRecovery, AbsentProcess
+from horizon_cohort_recovery import NativeRecovery
 
 
 @contextmanager

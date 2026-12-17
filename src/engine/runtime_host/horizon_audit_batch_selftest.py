@@ -1,7 +1,7 @@
 """Crash, concurrency and parent-conflict tests for ready audit publication."""
 from pathlib import Path
 from types import SimpleNamespace
-import copy, json, sys, tempfile, threading, unittest
+import copy, json, tempfile, threading, unittest
 from unittest.mock import patch
 from horizon_audit_batch import apply_group,reserve_assignments,commit_ready,save,LEGACY_AUDIT_USAGE,retain_assignments
 from horizon_coordination import PublicationPending, native_header_hash

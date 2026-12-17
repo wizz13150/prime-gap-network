@@ -1,5 +1,5 @@
 #pragma once
-// Task 82, Beta 70 first launch: bring the data that earlier versions left in
+// Bring the data that earlier versions left in
 // other places (Windows Temp, the portable folder, %APPDATA%\PGNCore,
 // ~/.config) into the Horizon home (horizon_home.h).
 //

@@ -248,7 +248,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
 #endif
  pgn::ui::AuditAnimationView::registerLocalRenderer();
  QApplication app(argc,argv);QCoreApplication::setOrganizationName("PGN");QCoreApplication::setApplicationName("PGN Horizon");
- // Task 82: settings live in an ini file in the Horizon home, not in the
+ // Settings live in an ini file in the Horizon home, not in the
  // registry or ~/.config. Before the first QSettings below.
  if(const auto settingsError=pgn::app::installHorizonSettings();!settingsError.isEmpty())std::cerr<<settingsError.toStdString()<<"\n";
  QApplication::setWindowIcon(QIcon(":/frontier/app-icon.png"));
@@ -481,10 +481,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(QProcess::startDetached(updateSelection.executable,startupArguments.mid(1),QFileInfo(updateSelection.executable).absolutePath()))return 0;
   std::cerr<<"Selected update could not be launched; opening the previous client\n";
  }
- // Task 82, step 5: this is the Horizon that stays. From here on, everything
+ // This is the Horizon that stays. From here on, everything
  // it starts ends with it, even if it crashes (horizon_child_job.h).
  if(const auto jobError=pgn::app::bindChildrenToHorizon();!jobError.isEmpty())std::cerr<<jobError.toStdString()<<"\n";
- // Task 82, step 4: first launch of Beta 70 copies the data that earlier
+ // First launch of Beta 70 copies the data that earlier
  // versions left elsewhere into the Horizon home, verifies it and switches.
  // Never during the updater's health check: it expects the previous paths.
  bool explicitLegacyRoot=explicitLegacyArgument,separateLegacyData=separateLegacyArgument;
@@ -522,7 +522,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // that still names it opens the copy in the Horizon home instead.
   if(explicitLegacyArgument&&pgn::app::migratedFromDataRoot(journal,installedGenesis,legacyData)){explicitLegacyRoot=false;separateLegacyData=false;}
  }
- // Task 82: a "Reset Horizon data" requested in the previous session runs
+ // A "Reset Horizon data" requested in the previous session runs
  // here, before the node or any engine starts. The wallet folder is kept.
  std::optional<pgn::app::HorizonResetRun> resetRun;
  if(!updateHealthcheck&&pgn::app::horizonResetPending(installedGenesis)){
@@ -1784,7 +1784,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     return prepared;
    }));
   });
-  // Task 82: "Reset Horizon data". Records the request, then closes and
+  // "Reset Horizon data". Records the request, then closes and
   // restarts Horizon normally (mining and the node stop first); the reset
   // itself runs at the next start, before anything is launched.
   // Diagnostic study of 9 Dec 2026, step 8 (finding F): the reset no longer sits among the cleanup buttons with the
@@ -2449,7 +2449,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   lightWorker->onReconnecting=[canvas,lightMining,device,pendingControl,testnetSummary](int delay){
    canvas->setProperty("pgn_worker_reconnect_delay_ms",delay);
    // A restart countdown is a failure of the running miner; a card switch reads it even between two hardware
-   // readings (Astra M1 terdecies). Waiting for this node's gateway passes 0 and is no failure.
+   // readings. Waiting for this node's gateway passes 0 and is no failure.
    if(delay>0)canvas->setProperty("pgn_switch_launch_failed",true);
    // The ON request stands during the wait, so the card must still offer OFF.
    if(!pendingControl->isEmpty()){
@@ -2517,11 +2517,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto switchTo=std::make_shared<QString>(),switchFrom=std::make_shared<QString>();
    const auto switchStarted=std::make_shared<bool>(false);
    const auto switchRun=std::make_shared<QElapsedTimer>();
-   // Astra M1 bis, 15 Dec 2026: a saved GPU resume never expires. After 120 s without a GPU it only says so; it is
+   // A saved GPU resume never expires. After 120 s without a GPU it only says so; it is
    // consumed when mining starts, and cancelled by OFF.
    if(!pendingUpdateResume->isEmpty())QTimer::singleShot(120000,&window,[pendingUpdateResume,status,&window,resumeAfterInterruption,device,isPaired=paired.has_value()]{
     // No GPU after 120 s, or a paired miner whose saved GPU is not its attached one (it never resumes on another GPU):
-    // say so; nothing starts on another GPU (Astra M1 duodecies).
+    // say so; nothing starts on another GPU.
     const bool expired=std::any_of(pendingUpdateResume->cbegin(),pendingUpdateResume->cend(),[device,isPaired](const auto& value){
         const auto choice=value.toObject();
         return choice.value("kind")=="gpu"&&(device->deviceId.isEmpty()||
@@ -2535,12 +2535,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    });
    const auto requestLightMining=[canvas,lightWorker,device,pendingUpdateResume,&window,recordMiningRequested,switchTo,switchFrom,switchStarted,switchRun,state](bool on,const char* by){
     pgn::diagnostics::recordEvent("mining_request",{{"on",on},{"by",by}});
-    // Astra M1 sexies: an OFF that does not come from a card switch itself ends the switch, so nothing starts again.
+    // An OFF that does not come from a card switch itself ends the switch, so nothing starts again.
     if(!on&&!QByteArray(by).startsWith("device card switch")&&!switchTo->isEmpty()){
      auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();
      intents.insert(*switchTo,QJsonObject{{"wanted",false}});canvas->setProperty("pgn_update_gpu_intents",intents);
      switchTo->clear();switchFrom->clear();*switchStarted=false;switchRun->invalidate();
-     // The GPU choice goes back to the attached GPU, so the cancelled one is never picked again (Astra M1 nonies).
+     // The GPU choice goes back to the attached GPU, so the cancelled one is never picked again.
      if(!device->deviceId.isEmpty()){
       QSaveFile choice(QDir(state).filePath("mining-gpu.txt"));
       if(choice.open(QIODevice::WriteOnly)&&choice.write(device->deviceId.toLatin1()+"\n")>=0)choice.commit();
@@ -2561,7 +2561,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     // its saved ON, even when no device id is available yet.
     for(qsizetype i=pendingUpdateResume->size();i-->0;){
      const auto choice=pendingUpdateResume->at(i).toObject();
-     // Astra M1 septies: any mining request, ON or OFF, settles every saved GPU resume (one GPU mines at a time).
+     // Any mining request, ON or OFF, settles every saved GPU resume (one GPU mines at a time).
      if(choice.value("kind")=="gpu")pendingUpdateResume->removeAt(i);
     }
     if(!on)lightWorker->requestStop();
@@ -2631,7 +2631,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        const auto reported=value.value("devices").toArray();
        // Alex, 14 Dec 2026: a GPU is chosen by its UUID, never by its index (indexes change at each reboot).
        // <state>/mining-gpu.txt may name one UUID; otherwise the compatible GPU with the most memory mines.
-       // The GPU that was mining before an update or an interruption resumes first (Astra M1, 15 Dec 2026: on a
+       // The GPU that was mining before an update or an interruption resumes first (15 Dec 2026: on a
        // computer with two compatible GPUs the biggest one replaced it and its saved resume expired, mining off).
        QString preferred;
        for(const auto& saved:*pendingUpdateResume){
@@ -2669,7 +2669,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        *device=*match;
        canvas->setProperty("pgn_managed_source_device",device->deviceId);
        pgn::ui::registerMiningSourceDevice(canvas,device->deviceId);
-       // Every local GPU this engine can drive gets a working On/Off button, not only the attached one (Astra M1).
+       // Every local GPU this engine can drive gets a working On/Off button, not only the attached one.
        if(!paired&&environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty())for(const auto& row:value.value("devices").toArray()){
         const auto adapter=row.toObject();const auto architecture=adapter.value("implementation_architecture").toInt();
         if(architecture==86||architecture==89||architecture==120)pgn::ui::registerMiningSourceDevice(canvas,adapter.value("id").toString());
@@ -2678,7 +2678,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        if(attached&&lightMining->changed)lightMining->changed();
        // The saved GPU is chosen first above; when it is not the attached one it cannot mine here (absent, or an explicit
        // profile names another GPU), and the GPU that was mining resumes on the attached GPU rather than staying off.
-       // Astra M1 ter: the GPU that was mining resumes on itself; only when it stays absent from this computer past
+       // The GPU that was mining resumes on itself; only when it stays absent from this computer past
        // 120 s does mining resume on the attached GPU. A paired miner resumes on its own GPU only.
        bool saved=false;
        for(const auto& entry:*pendingUpdateResume){
@@ -2692,15 +2692,15 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        }
        const bool switchCrashed=!switchTo->isEmpty()&&*switchStarted&&canvas->property("pgn_switch_launch_failed").toBool();
        if(!switchCrashed&&!switchTo->isEmpty()&&switchTo->compare(device->deviceId,Qt::CaseInsensitive)==0&&lightWorker->running()&&!lightWorker->stopping()){
-        // The switch ends only once the miner has run 60 s on the chosen GPU (Astra M1 ter).
+        // The switch ends only once the miner has run 60 s on the chosen GPU.
         if(!switchRun->isValid())switchRun->start();
         else if(switchRun->elapsed()>=60000){switchTo->clear();switchFrom->clear();*switchStarted=false;switchRun->invalidate();}
        }else if(switchCrashed||(!switchTo->isEmpty()&&!lightWorker->running()&&(!lightWorker->reconnecting()||(*switchStarted&&!lightWorker->preparing())))){
-        // Mining never stays off after an ON (Astra M1, M1 bis, M1 ter, 15 Dec 2026): it starts on the chosen GPU; when
+        // Mining never stays off after an ON: it starts on the chosen GPU; when
         // that GPU cannot be attached, or its start is refused, or it fails after launch (the worker restarts it), it
         // goes back once to the GPU that was mining. When that fails too, mining stops and says so: never a loop.
         const bool here=switchTo->compare(device->deviceId,Qt::CaseInsensitive)==0;
-        // A restart countdown after a launch is a failure of this GPU (Astra M1 quater: reconnecting() also covers it);
+        // A restart countdown after a launch is a failure of this GPU (reconnecting() also covers it);
         // waiting for this node's own gateway (preparing) is not.
         const bool failed=switchCrashed||(*switchStarted&&!lightWorker->preparing()&&(lightWorker->restarting()||lightWorker->reconnecting()||!lightWorker->requested()));
         if(here&&!*switchStarted)canvas->setProperty("pgn_switch_launch_failed",false);
@@ -2767,10 +2767,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,"Could not save the GPU choice");return;
      }
      pgn::diagnostics::recordEvent("mining_gpu_switch",{{"to",deviceId},{"from",device->deviceId}});
-     // A card choice settles every saved GPU resume: the user's latest choice wins (Astra M1 octies).
+     // A card choice settles every saved GPU resume: the user's latest choice wins.
      for(qsizetype i=pendingUpdateResume->size();i-->0;)
       if(pendingUpdateResume->at(i).toObject().value("kind")=="gpu")pendingUpdateResume->removeAt(i);
-     // Astra M1 quinquies: the way back exists only to a GPU that was mining or asked to mine, and a miner waiting in
+     // The way back exists only to a GPU that was mining or asked to mine, and a miner waiting in
      // its restart countdown is stopped too, so it cannot start again on the previous GPU.
      const bool wasMining=!lightWorker->stopping()&&(lightWorker->running()||lightWorker->requested()||lightWorker->restarting());
      if(switchTo->isEmpty())*switchFrom=wasMining?device->deviceId:QString{};
@@ -2780,15 +2780,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      }
      *switchTo=deviceId;*switchStarted=false;switchRun->invalidate();
      if(wasMining)requestLightMining(false,"device card switch");
-     // An update or a cut during the switch resumes mining on the chosen GPU (Astra M1 ter).
+     // An update or a cut during the switch resumes mining on the chosen GPU.
      auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();
      intents.insert(deviceId,QJsonObject{{"wanted",true}});canvas->setProperty("pgn_update_gpu_intents",intents);
      recordMiningRequested("device card switch");
      pgn::ui::resolveDeviceControl(canvas,deviceId,id,true,"Mining moves to this GPU");return;
     }
     if(on&&deviceId.compare(device->deviceId,Qt::CaseInsensitive)==0){
-     // ON on the attached GPU: the latest choice wins; a pending switch ends and this GPU is the saved choice
-     // (Astra M1 septies, M1 nonies).
+     // ON on the attached GPU: the latest choice wins; a pending switch ends and this GPU is the saved choice.
      if(!switchTo->isEmpty()){
       auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();
       intents.insert(*switchTo,QJsonObject{{"wanted",false}});canvas->setProperty("pgn_update_gpu_intents",intents);
@@ -2801,11 +2800,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      }
     }
     if(!on&&!switchTo->isEmpty()&&deviceId.compare(*switchTo,Qt::CaseInsensitive)==0){
-     // OFF on the GPU a switch is moving to cancels the switch: mining stays off, as asked (Astra M1 bis).
+     // OFF on the GPU a switch is moving to cancels the switch: mining stays off, as asked.
      pgn::diagnostics::recordEvent("mining_gpu_switch_cancelled",{{"to",*switchTo}});
      for(qsizetype i=pendingUpdateResume->size();i-->0;)
       if(pendingUpdateResume->at(i).toObject().value("kind")=="gpu")pendingUpdateResume->removeAt(i);
-     // The GPU choice goes back to the attached GPU, so the cancelled one is never picked again (Astra M1 octies).
+     // The GPU choice goes back to the attached GPU, so the cancelled one is never picked again.
      if(!device->deviceId.isEmpty()){
       QSaveFile choice(QDir(state).filePath("mining-gpu.txt"));
       if(choice.open(QIODevice::WriteOnly)&&choice.write(device->deviceId.toLatin1()+"\n")>=0)choice.commit();
@@ -3379,7 +3378,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
 
 int main(int argc,char** argv) {
 #ifdef Q_OS_LINUX
- // Task 82: the watchdog started by bindChildrenToHorizon (no Qt, no window).
+ // The watchdog started by bindChildrenToHorizon (no Qt, no window).
  if(argc==4&&std::string_view(argv[1])=="--horizon-watchdog")
   return pgn::app::runHorizonWatchdog(QByteArray(argv[2]),pid_t(std::atoll(argv[3])));
 #endif

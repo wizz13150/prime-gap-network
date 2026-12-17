@@ -1,6 +1,5 @@
 """Resident management lanes keep prepared useful work ahead of the single GPU lane."""
 from concurrent.futures import TimeoutError, CancelledError
-from pathlib import Path
 from copy import deepcopy
 from types import SimpleNamespace
 import json

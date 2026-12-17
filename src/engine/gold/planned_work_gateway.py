@@ -11,7 +11,7 @@ from time import monotonic, time
 
 from chain_gold_claims import ChainGoldClaims, receipt_hours
 from horizon_core_rpc import CoreRpcError
-from compact_audit_relay import AUDIT_LEASE_SECONDS, CompactAuditRelay
+from compact_audit_relay import CompactAuditRelay
 from genesis_audit_queue import GenesisAuditQueue
 from gold_audit_proof import EarlyAuditScope, MAX_GOLD_CLAIM_HEX
 from gold_chain_rules import rules_for

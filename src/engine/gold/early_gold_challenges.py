@@ -15,7 +15,7 @@ from horizon_core_rpc import CoreRpcError
 from horizon_gold_proof import compact
 from lease_epoch import TICKET_HOUR_SECONDS, LeaseEpoch
 from light_gateway import CoreObservationError, InvalidScope, _wire
-from ticket_intent import _id, _script
+from ticket_intent import _id
 
 
 class CoreEarlyAuditIssuer:

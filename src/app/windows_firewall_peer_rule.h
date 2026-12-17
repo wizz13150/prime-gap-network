@@ -1,11 +1,11 @@
 #pragma once
 
-// Task 81 (all nodes equal), 9 Dec 2026: a Full Node helps others join only if they can reach its
+// A Full Node helps others join only if they can reach its
 // P2P port. Windows Firewall allows a program by its path, and every Horizon update installs PGN Core
 // in a new cohort folder: each update asked again, and a missed or refused prompt closed the node to
 // the network for good (ALEX had over 40 such rules, one of them "Block"). One inbound rule for the
 // P2P port stays valid across updates. It is added only when the user presses the Diagnostics button,
-// through Windows' own elevation prompt (UAC): nothing is changed silently (task 82).
+// through Windows' own elevation prompt (UAC): nothing is changed silently.
 
 #include <QString>
 #include <QStringList>

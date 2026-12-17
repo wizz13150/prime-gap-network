@@ -1,5 +1,5 @@
 #pragma once
-// Task 82 "Un seul Horizon" (Alex, 7 Dec 2026): two places only.
+// "Un seul Horizon" (Alex, 7 Dec 2026): two places only.
 //  1. The portable UI folder (the release archive). It holds code, never data.
 //  2. The Horizon home, %LOCALAPPDATA%\PGN on Windows and ~/.local/share/PGN on
 //     Linux, for everything else: wallet, chain, engine and gateway state,

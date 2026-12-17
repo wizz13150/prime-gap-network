@@ -11,8 +11,6 @@ from public_attribution import attribution, validate_attribution
 
 MAX_REPORT_BYTES = 65536
 SEGMENTS = 100
-AUDIT_PARTITIONS = 10
-AUDIT_JOBS = 2
 
 
 def canonical_bytes(value):

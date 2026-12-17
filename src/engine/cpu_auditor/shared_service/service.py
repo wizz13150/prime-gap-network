@@ -1,5 +1,5 @@
 """UI-agnostic resident shared68 service. NDJSON control; no legacy miner imports."""
-import argparse,ctypes,hashlib,json,os,pathlib,queue,sys,threading,time,uuid
+import argparse,ctypes,json,os,pathlib,queue,sys,threading,time,uuid
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parent))
 from contracts import SOURCE,COVERAGE,digest,integer,validate
 from merit_policy import next_piece

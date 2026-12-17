@@ -6,9 +6,7 @@ import hashlib
 import json
 import errno
 import os
-import struct
 import uuid
-import shutil
 import threading, time, weakref, functools
 from pgn_index import GapIndex, read_metadata_snapshot
 from pgn_paths import state_path
@@ -920,14 +918,6 @@ class SessionStore:
             self.meta["completed_chunk_count"] = chunk["index"] + 1
             self.meta["current_chunk"] = None
         self.save()
-
-    def assert_no_live_instance(self, is_live):
-        chunk = self.meta.get("current_chunk")
-        instance = chunk.get("instance") if chunk else None
-        if instance and not instance.get("closed") and is_live(instance):
-            raise RuntimeError(
-                "Previous bound worker is still active; resume would create a second worker"
-            )
 
     @coordinator_only
     def close(self):

@@ -159,7 +159,7 @@ def boot_main(path):
         reader = threading.Thread(target=copy_output, name="PGN-worker-output")
         reader.start()
         while process.poll() is None:
-            # Task 82 (Alex, 7 Dec): when Horizon closes or crashes, the GPU
+            # When Horizon closes or crashes, the GPU
             # stops at once. No grace period; unfinished work is recomputed.
             # Output already written stays recoverable from the spool.
             if not parent_alive() and not orphan:
@@ -318,7 +318,7 @@ class DetachedWindowsProcess:
                            env=env, close_fds=True)
             try:
                 if os.environ.get("PGN_HORIZON_JOB") == "1":
-                    # Task 82: inside Horizon's kill-on-close job the controller
+                    # Inside Horizon's kill-on-close job the controller
                     # stays in it, so a Horizon crash ends it and its GPU child
                     # at once (src/app/horizon_child_job.h).
                     self.controller = subprocess.Popen(

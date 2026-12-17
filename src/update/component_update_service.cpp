@@ -410,7 +410,7 @@ static HANDLE startWindowsInstall(const QString& program,const QString& requestP
     const auto directory=QDir::toNativeSeparators(QFileInfo(program).absolutePath()).toStdWString();
     auto command=quote(program)+L" --request-file "+quote(requestPath)+L" --result-file "+quote(resultPath);
     PROCESS_INFORMATION process{};
-    // Task 82: the helper closes Horizon and starts the new version, so it
+    // The helper closes Horizon and starts the new version, so it
     // must leave Horizon's kill-on-close job. An outer job that forbids
     // breaking away makes CreateProcess fail; then start it as before.
     constexpr DWORD flags=EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW|BELOW_NORMAL_PRIORITY_CLASS;
@@ -526,7 +526,7 @@ DetachedComponentInstall startDetachedComponentInstall(const ComponentUpdateDepl
     helper.setStandardInputFile(QProcess::nullDevice());
     helper.setStandardOutputFile(detachedResultOutputPath(install.resultPath));
     helper.setStandardErrorFile(QProcess::nullDevice());
-    // Task 82: Horizon's watchdog ends what carries its owner mark when it
+    // Horizon's watchdog ends what carries its owner mark when it
     // exits; the helper must survive the close it performs.
     auto environment=QProcessEnvironment::systemEnvironment();environment.remove(QStringLiteral("PGN_HORIZON_OWNER"));
     helper.setProcessEnvironment(environment);

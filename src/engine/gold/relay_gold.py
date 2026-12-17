@@ -809,7 +809,6 @@ class GoldKind:
             if type(payload) is dict and "gold_candidate" in payload:
                 self.hold(payload)
             return result
-        planned_gold_work.relay_observed = operation
         return planned_gold_work
 
     def pieces(self):

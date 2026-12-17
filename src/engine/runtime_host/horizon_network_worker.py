@@ -9,7 +9,6 @@ import argparse
 import ctypes
 import hashlib
 import json
-import math
 import os
 import sys
 import threading
@@ -26,7 +25,6 @@ from horizon_engine_host import EngineService
 from horizon_status_stream import ticket_frame
 from horizon_audit_progress import WholeAuditPresentation
 from horizon_testnet_admission import AdmissionMonitor
-from pgn_native_contract import fields
 from pgn_session import atomic_bytes, SessionControllerBusy
 from pgn_paths import state_path
 from report_commitment import seal_report, verify_report_reveal, hash_text, MAX_REPORT_BYTES
@@ -131,7 +129,6 @@ class NetworkWorker:
             bind_control(self.running, self.quitting)
         self.sequence = 0
         self.device_lease = None
-        self.off_announced = False
         self.audits = NetworkAudits(self)
         self.startup_phase("audit_queues_opened")
         self.admission = AdmissionMonitor.from_worker(self)

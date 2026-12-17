@@ -1,5 +1,4 @@
 """One signed next-ticket reservation, prepared by an existing network worker."""
-from pathlib import Path
 import json
 import threading
 import time

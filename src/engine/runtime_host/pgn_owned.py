@@ -12,14 +12,13 @@ import json
 import os
 import re
 import subprocess
-import sys
 import time
 import hashlib
 import threading
 
 
 def horizon_home():
-    """The Horizon home of task 82 (src/app/horizon_home.h): %LOCALAPPDATA%\\PGN
+    """The Horizon home (src/app/horizon_home.h): %LOCALAPPDATA%\\PGN
     on Windows, $XDG_DATA_HOME/PGN (~/.local/share/PGN) on Linux, or the
     absolute PGN_HORIZON_HOME override. Nothing of Horizon lives elsewhere."""
     forced = os.environ.get("PGN_HORIZON_HOME", "")

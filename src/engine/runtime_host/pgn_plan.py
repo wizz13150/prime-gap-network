@@ -1,13 +1,7 @@
 """Actual Native memory/threshold plans; templates and legacy fixed800 plans are refused."""
 
-from pathlib import Path
 import json, subprocess
-from pgn_native_contract import (
-    module_metadata,
-    file_sha,
-    bind_plan,
-    require_new_configuration,
-)
+from pgn_native_contract import module_metadata, file_sha, bind_plan
 
 
 def query_plan(
@@ -54,52 +48,6 @@ def query_plan(
     return bind_plan(
         raw, meta, after, int(start), int(length), int(gap_min), threshold_pin
     )
-
-
-def query_endpoints(worker, configuration, environment, child_options):
-    from pgn_work_pieces import next_piece
-    from pgn_native_contract import piece_fields
-
-    f = require_new_configuration(configuration)
-    pin = f["threshold_policy"]
-    start, end = int(configuration["start"]), int(configuration["end"])
-    probes = []
-    cursor = start
-    while cursor < end:
-        piece = next_piece(pin, cursor, 30)
-        if piece.kind == "native":
-            probes.append(cursor)
-            break
-        cursor = piece.end
-    last = next_piece(pin, end - 1, 1)
-    if last.kind == "native" and end - 1 not in probes:
-        probes.append(end - 1)
-    plans = []
-    for first in probes:
-        local = piece_fields(pin, first, first + 1)
-        plan = query_plan(
-            worker,
-            first,
-            1,
-            environment,
-            child_options,
-            local["effective_gap_min"],
-            pin,
-        )
-        if not plan["range_valid"]:
-            raise ValueError(
-                "A physical search endpoint was not admitted: "
-                + str(plan.get("reason"))
-            )
-        plans.append(plan)
-    if not plans:
-        return {
-            "range_valid": True,
-            "fits": True,
-            "exact_prefix_only": True,
-            "reason": "Exact short-fragment coverage; no native allocation required",
-        }
-    return plans[-1]
 
 
 def choose_plan(candidates, start, length, query, preferred_worker=None):

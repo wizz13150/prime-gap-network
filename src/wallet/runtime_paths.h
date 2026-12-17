@@ -44,7 +44,7 @@ inline QString coreRuntimeDirectory(const QString& applicationRoot,bool testnet)
     const auto legacy=applicationRoot+(testnet?"/data/testnet/ui-runtime":"/data/runtime");
     const auto genesis=installedCoreGenesis(applicationRoot,testnet);
     if(runtimeProfileMatches(legacy,genesis,testnet))return legacy;
-    // Task 82: the profile lives in the Horizon home. A profile from an earlier
+    // The profile lives in the Horizon home. A profile from an earlier
     // version stays in use, untouched, until the first-launch move copies it;
     // a different genesis gets a new profile, an older one is never overwritten.
     const auto current=pgn::app::horizonCoreProfileDirectory(genesis,testnet);
