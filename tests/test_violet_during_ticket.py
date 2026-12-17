@@ -1,8 +1,7 @@
-"""Alex, 17 Dec 2026: an audit a miner takes when its ticket starts stays violet while that ticket is searched.
+"""17 Dec 2026: the answer of an audit leaves before the miner's own search, never after it.
 
-The answer used to leave about thirty seconds after the audits were taken, before the ticket's search began,
-so the violet stage was hardly ever on screen. The answer is still computed before the search, but it is sent
-once the search ends: violet during the ticket, blue after it.
+Betas 128 to 130 held it until the ticket ended, to keep the audit violet on screen. Nobody reserves an audit:
+on chain 551f12d3 a faster miner answered the same ones meanwhile, and the held answers were refused.
 """
 import tempfile, time, threading, unittest
 from pathlib import Path
@@ -14,8 +13,8 @@ from light_ticket_cycle import LightTicketCycle
 from test_d40_reprise import report
 
 
-class VioletDuringTicket(unittest.TestCase):
-    def test_answer_leaves_after_the_search_not_before(self):
+class AnswerLeavesBeforeTheSearch(unittest.TestCase):
+    def test_answer_leaves_before_the_search(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         home = Path(tmp.name)
@@ -31,7 +30,7 @@ class VioletDuringTicket(unittest.TestCase):
         opening = public.signed_opening(public.TICKET, None)
         job = OpenAuditJob(opening, dict(scope(public.TICKET.range_number), ticket='1' * 64))
         status = dict(ready=True, head_hash=public.TIP, head_height=18, ticket_plan={'anchor': exp.ANCHOR})
-        events = []
+        events, sent = [], threading.Event()
 
         def observe(*args, check_head, **kwargs):
             check_head(status)
@@ -50,22 +49,20 @@ class VioletDuringTicket(unittest.TestCase):
 
         def compute(planned, submit=None):
             events.append('computed')
-            submit(lambda: events.append('answer sent'))
+            submit(lambda: (events.append('answer sent'), sent.set()))
             return True
 
         audit.compute = compute
 
         def search(ticket):
+            sent.wait(10)
             events.append('ticket searched')
             return report(ticket)
 
         cycle.stream_planned(exp.ANCHOR, 0, search, lambda: False, audit_handoff=audit,
                              publish_report=lambda *a, **k: events.append('published'),
                              follow_gold_plan=True, round_limit=1)
-        self.assertEqual(events[:2], ['computed', 'ticket searched'])
-        self.assertIn('answer sent', events)
-        self.assertGreater(events.index('answer sent'), events.index('ticket searched'),
-                           "the answer leaves after the search: violet during the ticket")
+        self.assertEqual(events[:3], ['computed', 'answer sent', 'ticket searched'])
 
 
 if __name__ == '__main__':
