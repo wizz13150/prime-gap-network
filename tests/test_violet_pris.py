@@ -51,7 +51,7 @@ class VioletOnlyWhenTaken(unittest.TestCase):
         self.assertEqual(self.states("s43") + self.states("s2"), [])  # handed out, not taken yet
         for subject, slots in chosen:
             for slot in slots:
-                self.rounds._hold(self.reports[subject], slot, MINER)
+                self.rounds._hold(self.reports[subject], slot, MINER, "signed")
         violet = self.states("s43") + self.states("s2")
         self.assertEqual(len(violet), 3)
         self.assertTrue(all(state == "assigned" for _, state in violet))
