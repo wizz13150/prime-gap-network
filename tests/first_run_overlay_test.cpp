@@ -5,6 +5,8 @@
 #include "ui/first_run_overlay.h"
 
 #include <QApplication>
+#include <QEventLoop>
+#include <QTimer>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
@@ -80,12 +82,13 @@ struct Assistant {
     QStringList asked;
 
     explicit Assistant(pgn::app::FirstRunFindings findings = {}, QSize size = {1380, 970}, bool probe = false,
-                       QString lightUnavailable = {})
+                       QString lightUnavailable = {}, std::optional<FirstRunAnswers> current = {})
     {
         FirstRunContext context;
         context.lightMinerUnavailable = lightUnavailable;
         if (findings.home.isEmpty()) findings.home = "C:/Users/you/AppData/Local/PGN";
         context.findings = findings;
+        context.current = current;
         context.defaultCorpusFolder = "C:/Users/you/AppData/Local/PGN/extra-corpus";
         context.animations = false;
         context.pickFolder = [this](QWidget*, const QString& title, const QString&) { asked.append(title); return nextFolder; };
@@ -485,6 +488,89 @@ void closing()
     }
 }
 
+// An installation already used (17 Dec 2026): the pages open on the choices already made.
+void currentChoices()
+{
+    FirstRunAnswers light;
+    light.role = HorizonRole::LightMiner;
+    light.name = "Wizz_31";
+    light.publishName = true;
+    light.autoMine = false;
+    {
+        Assistant a({}, {1380, 970}, false, {}, light);
+        need(a.light->isChecked() && a.next->text() == "Continue as Light Miner", "a Light Miner opens on Light Miner");
+        need(a.name->text() == "Wizz_31" && a.publish->isChecked() && !a.autoMine->isChecked(), "name, agreement and idle mining are shown");
+        a.toPage(3);
+        a.next->click();
+        need(a.result == FirstRunResult::Completed && a.answers.role == HorizonRole::LightMiner && a.answers.name == "Wizz_31" &&
+             a.answers.publishName && !a.answers.autoMine, "going through it gives the same choices");
+    }
+    {
+        Assistant a({}, {1380, 970}, false, {}, light);
+        auto* close = a.find<QToolButton>("pgn-first-run-close");
+        close->click();
+        need(a.text("pgn-first-run-leave-text").contains("nothing is changed") && !a.text("pgn-first-run-leave-text").contains("Full Node"),
+             "closing is announced as changing nothing");
+        a.find<QPushButton>("pgn-first-run-leave")->click();
+        need(a.result == FirstRunResult::Closed && a.answers.role == HorizonRole::LightMiner && !a.answers.autoMine, "and gives the current choices");
+        need(a.text("pgn-first-run-launch-title") == "Starting your Light Miner", "the start names the real role");
+    }
+    {
+        FirstRunAnswers node;
+        node.name = "Ada";
+        node.publishName = false;
+        node.autoMine = true;
+        node.extraCorpusWanted = true;
+        node.extraCorpusFolder = "D:/corpus";
+        pgn::app::FirstRunFindings found;
+        found.walletFolder = "D:/Wallets";
+        found.chainFolder = "D:/PGNCore/testnet";
+        Assistant a(found, {1380, 970}, false, {}, node);
+        need(a.full->isChecked() && a.corpus->isChecked() && a.autoMine->isChecked(), "Full Node, corpus and mining are shown");
+        need(a.name->text() == "Ada" && !a.publish->isChecked(), "a name kept on this computer is not ticked for publication");
+        a.toPage(1);
+        need(a.card->answers().extraCorpusFolder == "D:/corpus", "the corpus folder is kept");
+        a.toPage(3);
+        need(a.text("pgn-first-run-recap-wallet") == "Existing, reused", "the existing wallet is announced");
+        a.name->setText("Ada L");
+        need(!a.publish->isChecked(), "an earlier refusal to publish is respected");
+    }
+}
+
+// After an update: over the main window, which goes on working behind.
+void overTheMainWindow()
+{
+    QWidget main;
+    main.resize(1200, 800);
+    main.show();
+    int worked = 0;
+    QTimer work;
+    QObject::connect(&work, &QTimer::timeout, &work, [&worked] { ++worked; });
+    work.start(5);
+    FirstRunContext context;
+    context.current = FirstRunAnswers{};
+    context.current->autoMine = true;
+    auto* assistant = new FirstRunWindow(std::move(context), &main);
+    int closed = 0;
+    assistant->card()->onDone = [&](FirstRunResult result, FirstRunAnswers answers) {
+        need(result == FirstRunResult::Closed && answers.autoMine, "closed with the mining as it is");
+        ++closed;
+        assistant->hide();
+    };
+    assistant->show();
+    QEventLoop waiting;
+    QTimer::singleShot(200, &waiting, &QEventLoop::quit);
+    waiting.exec();
+    need(assistant->isWindow() && assistant->isVisible() && main.isVisible() && worked > 3, "the window behind stays and works");
+    assistant->close();
+    need(assistant->isVisible() && !closed, "closing asks first");
+    assistant->card()->findChild<QPushButton*>("pgn-first-run-leave")->click();
+    need(closed == 1 && !assistant->isVisible() && main.isVisible(), "then only the assistant goes");
+    assistant->show();
+    need(main.close() && !main.isVisible(), "an open assistant never keeps Horizon from closing");
+    need(assistant->close(), "nor the program from ending");
+}
+
 // Every page fits its card, at the smallest window Horizon allows and at the usual one.
 void geometry()
 {
@@ -576,6 +662,8 @@ int main(int argc, char** argv)
         hardware();
         finishing();
         closing();
+        currentChoices();
+        overTheMainWindow();
         geometry();
         accessibility();
     } catch (const std::exception& error) {
