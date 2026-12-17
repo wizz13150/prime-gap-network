@@ -2,16 +2,23 @@
 // the page shows: figures of that chain and nothing else, no view empty, no script error, one layout for every view.
 // node number_lens_tab_test.cjs <pgn-number-lens-tab-test.exe> [chain.qz] [folder for captures] [miner folder]
 const assert = require("node:assert/strict"), {spawn} = require("node:child_process");
-const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
+const fs = require("node:fs"), os = require("node:os"), path = require("node:path"), zlib = require("node:zlib");
 const exe = process.argv[2], chain = process.argv[3] || path.join(__dirname, "data", "number-lens-chain.qz"), shots = process.argv[4], miner = process.argv[5];
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const listed = fs.readFileSync(path.join(__dirname, "data", "number-lens-views.txt"), "utf8").split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith("#"));
 // Earlier chains, made-up examples, and words that mean nothing has been connected.
-const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|teaching|lesson|lorem|placeholder|coming soon|not measurable|\bundefined\b|\bNaN\b|\[object/i;
+const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|teaching|lesson · synthetic|lorem|placeholder|coming soon|not measurable|\bundefined\b|\bNaN\b|\[object/i;
 
 (async () => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "pgn-lens-tab-")), port = 9300 + Math.floor(Math.random() * 600);
-  const child = spawn(exe, [chain, profile, ...(miner ? [miner] : [])], {stdio: "inherit",
+  // This computer has no report on the recorded chain; it keeps one of an earlier chain (the sealed test report).
+  const fixture = path.join(__dirname, "data", "own-reports"), about = fs.readFileSync(path.join(fixture, "README.txt"), "utf8");
+  const field = name => new RegExp("^" + name + " (\\S+)", "m").exec(about)[1], data = path.join(profile, "data");
+  // qCompress: four bytes of length, then a zlib stream.
+  const genesis = JSON.parse(zlib.inflateSync(fs.readFileSync(chain).subarray(4))).genesis;
+  fs.cpSync(path.join(fixture, field("ticket")), path.join(data, field("genesis"), "light-worker", "tickets", field("ticket")), {recursive: true});
+  fs.mkdirSync(path.join(data, genesis), {recursive: true});
+  const child = spawn(exe, [chain, profile, miner || path.join(data, genesis, "light-worker")], {stdio: "inherit",
     env: {...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-allow-origins=*`}});
   let code = null; child.on("exit", c => code = c ?? 1);
   const failures = [], check = (ok, text) => { if (!ok) failures.push(text); };
@@ -90,7 +97,9 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     await shows("method", "Every check passes on the 547 gaps.");
     await shows("provenance", "488", "150027151465673676881");
     await shows("fixture-records", "31.90");
-    await shows("cap", "59 for", "Near misses average");
+    await shows("merit-tail", "59 for", "Near misses average");
+    // Retained-list ceiling: what the report declares against what its list keeps, and whose chain it is.
+    if (!miner) await shows("cap", Number(field("count_total")).toLocaleString("en-US") + " declared gaps are kept", "earlier test chain", field("genesis").slice(0, 8));
     // Views that compare whole tickets: 29 tickets published nothing more in the last 20 blocks, enough for each of them.
     for (const key of ["extremes-live", "gap-lengths", "residue-maps", "merit-series", "your-gaps", "gap-scale-live", "residue-ring-live", "gap-spacing", "ticket-map", "persistence-diagram"]) {
       await open(key);

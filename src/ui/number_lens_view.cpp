@@ -91,6 +91,7 @@ protected:
         else if (event == "corpus-folder" && corpusAvailable()) QDesktopServices::openUrl(QUrl::fromLocalFile(sources_.corpusFolder));
         else if (event == "refresh-extremes") refreshExtremes(message.value("force").toBool());
         else if (event == "refresh-own") readOwnExtremes();
+        else if (event == "refresh-declared") readDeclared();
         else if (event == "champions") analyseChampions(message.value("ln_x").toDouble(std::nan("")));
         else if (event == "rhythms-sieve") analyseSieveRhythms();
         else if (event == "consecutive") analyseConsecutive(message.value("height").toString());
@@ -108,7 +109,29 @@ protected:
         extremesAsked_.start();
         // An automatic refresh of another chart must not reset a local page.
         if (force || !ownPaged_) readOwnExtremes();
+        readDeclared();
         readChainExtremes();
+    }
+
+    // Retained-list ceiling: the gaps each report of this computer declares and keeps. A computer that has no report on
+    // the current chain shows those of an earlier one, and says so; no other view reads them.
+    void readDeclared() {
+        if (declaredRead_ && declaredRead_->running()) return;
+        if (sources_.minerState.isEmpty() || sources_.genesis.isEmpty()) {
+            present({{"channel", "declared"}, {"status", "unavailable"},
+                     {"error", "This computer has no miner folder for the current chain."}});
+            return;
+        }
+        const auto miner = science::minerFolderWithReports(sources_.minerState, sources_.genesis);
+        const QPointer<LensHost> owner(this);
+        declaredRead_ = science::OwnReportRead::start(miner.state, miner.genesis, {}, {}, {},
+            [owner, miner](science::OwnReportScan scan, QString error) {
+                if (!owner) return;
+                if (!error.isEmpty())
+                    owner->present({{"channel", "declared"}, {"status", "unavailable"}, {"error", error.left(300)}});
+                else
+                    owner->present(science::ownListPacket(scan, miner));
+            });
     }
 
     void presentExtremes(const QString& source, const QString& status, const QString& error = {}, QJsonObject extra = {}) {
@@ -697,6 +720,7 @@ private:
     std::shared_ptr<science::PublishedGapIndex> gapIndex_;  // cached blocks: later reads start at the last one
     std::shared_ptr<science::OwnReportRead> ownRead_;
     std::shared_ptr<science::OwnReportCursor> ownCursor_;
+    std::shared_ptr<science::OwnReportRead> declaredRead_;  // Retained-list ceiling
     science::OwnReportScan ownScan_;  // the page of reports on screen, for its export
     int gapGeneration_{};
     QWidget* ownPager_{};

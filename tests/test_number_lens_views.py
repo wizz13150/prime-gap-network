@@ -7,6 +7,7 @@ document, then checks that:
 - every route leads to its own native pane "native-<id>" in the page: no view is a frozen document in a frame, and
   nothing of an earlier chain or of a made-up example stays in the page (Alex, 17 Dec 2026: real data only).
 """
+import html
 import json
 import re
 import shutil
@@ -18,6 +19,36 @@ ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "assets" / "number-lens.html"
 VIEWS = ROOT / "tests" / "data" / "number-lens-views.txt"
 NODE = shutil.which("node") or (r"C:\Program Files\nodejs\node.exe" if Path(r"C:\Program Files\nodejs\node.exe").is_file() else None)
+
+# Views of the published Beta 130 (6741a5da) that carry another title today. Alex validates each line.
+# A view may be renamed only here; it may never disappear.
+RENAMED = {
+    "disclosure-span-v2": (["Disclosure span · Volume II"], "Disclosure over time"),
+    "gap-section": (["Anatomy of a gap"], "Exact proof of a gap"),
+    "exact-records-live": (["Records on the current chain"], "Best gap of each ticket"),
+    "gap-scale": (["Gap sizes by prime scale"], "Gap sizes to 10³⁰"),
+    "spot-real": (["Can you find the real primes?"], "Spot the real data"),
+    "surprise-board": (["Which surprises survive all the looks?"], "Surprise board"),
+    "findings-notebook": (["Your findings, ready to check"], "Findings notebook"),
+    "ticket-map": (["Do some tickets look alike?"], "Map of tickets (UMAP)"),
+    "persistence-diagram": (["Do the ticket profiles hide groups or loops?"], "Persistence diagram (TDA)"),
+    "two-orders-v2": (["Numerical and chain order · Volume II"], "Order scatter"),
+    "cap-v2": (["Retained-list ceiling · Volume II"], "Gaps per ticket"),
+    "delays-v2": (["Disclosure delays · Volume II"], "Audit timeline"),
+    "residue-ring": (["Residue ring"], "Residue wheel"),
+    "field-test": (["Test Volume I on PGN"], "Tests on this chain"),
+    "source-export": (["Provenance and local exports"], "Source + Export"),
+    "production": (["PGN evidence layers"], "Evidence layers"),
+    "provenance": (["Volume II methodology"], "Block ledger"),
+    "folded-territory": (["Recurrence fingerprint"], "Folded ticket map"),
+    "fixture-records": (["Volume I fixture records"], "Record history"),
+    "fold": (["Fold at a proposed lag"], "Fold at a lag"),
+    "gap-heatmap": (["Distribution matrix"], "Gap distribution matrix"),
+    "data-access": (["Extended-data flow"], "Extended data"),
+    "method": (["Volume I controls"], "Exact checks"),
+}
+
+RELEASE = ROOT / "tests" / "data" / "number-lens-release-views.json"
 
 HARNESS = r"""
 const fs = require("fs");
@@ -75,6 +106,30 @@ class NumberLensViews(unittest.TestCase):
                 self.assertEqual(len(view), 4, "a view is never the section of a frozen volume")
                 self.assertEqual(self.markup.count(f'id="native-{key}"'), 1, "no native pane for this view")
 
+    def test_no_view_and_no_title_of_the_release_is_lost(self):
+        # Alex, 17 Dec 2026: every view of the mock-up becomes a real view; none is removed or replaced.
+        release = json.loads(RELEASE.read_text(encoding="utf-8"))
+        self.assertGreater(len(release), 50)
+        headings = {key: html.unescape(re.sub("<[^>]+>", "", text)) for key, text in
+                    re.findall(r'<h2 id="title-([^"]+)">([\s\S]*?)</h2>', self.markup)}
+        for key, was in release.items():
+            with self.subTest(view=key):
+                self.assertIn(key, self.routes, "this view of the release disappeared")
+                self.assertEqual(self.routes[key][0], was["tab"], "it left its sub-tab")
+                self.assertEqual(self.markup.count(f'id="native-{key}"'), 1, "its section disappeared")
+                title = self.routes[key][1][1]
+                self.assertEqual(headings.get(key), title, "the menu and the heading name different things")
+                for old in (was["title"], was["heading"]):
+                    if old and old != title:
+                        olds, new = RENAMED.get(key, ([], None))
+                        self.assertTrue(old in olds and new == title,
+                                        f'"{old}" became "{title}" without a line in RENAMED')
+        self.assertEqual(sorted(set(RENAMED) - set(release)), [], "RENAMED names a view the release never had")
+        for tab in sorted({was["tab"] for was in release.values()}):
+            with self.subTest(tab=tab):
+                self.assertIn(f'id="tab-{tab}"', self.markup, "this sub-tab disappeared")
+        self.assertIn('data-key="lessons"', self.markup, "the Lessons shortcut disappeared")
+
     def test_every_view_has_a_family_and_a_sentence(self):
         # Study of 9 Dec 2026, step 2: one registry; the "All tools" catalogue lists every view from it.
         self.assertIsNotNone(self.catalogue, "the view registry is missing")
@@ -125,7 +180,7 @@ class NumberLensViews(unittest.TestCase):
         compared = {key for key, entry in self.catalogue["views"].items() if len(entry) > 2 and entry[2]}
         self.assertEqual(compared, {"disclosure-span", "extremes-live", "gap-lengths", "jumping-champions", "residue-maps", "merit-series", "your-gaps", "fourier-spectrum", "autocorrelation", "recurrence-plot", "gap-after-gap", "three-gaps", "gap-spacing", "ulam-spirals", "ticket-map", "persistence-diagram", "spot-real", "surprise-board", "fingerprint-live", "two-orders", "delays", "matrix-live",
                                     # 17 Dec 2026: the views of the two volumes, redrawn from the gaps of the chain.
-                                    "cap", "cap-v2", "fold", "gap-heatmap", "pattern-lab", "residue-ring", "field-test"})
+                                    "merit-tail", "cap-v2", "fold", "gap-heatmap", "pattern-lab", "residue-ring", "field-test"})
 
     def test_both_versions_of_a_view_are_kept(self):
         for key in ("disclosure-span", "two-orders", "cap", "delays"):
