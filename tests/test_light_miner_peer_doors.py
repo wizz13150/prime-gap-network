@@ -604,8 +604,21 @@ class RealCore(PeerCase):
         self.assertEqual(rpc.call("listbanned", []), [])
 
     def test_the_first_contacts_come_from_the_core_itself(self):
+        """The Core is only read: no peer, no header, no block, and it is gone at the end."""
+        state, real = [], CoreRpc.call
+
+        def watched(rpc, method, *given):
+            if method == "stop":
+                chain = real(rpc, "getblockchaininfo", [])
+                state.append((chain["blocks"], chain["headers"], real(rpc, "getconnectioncount", []),
+                              real(rpc, "getnetworkinfo", [])["networkactive"]))
+            return real(rpc, method, *given)
+        patch = mock.patch.object(CoreRpc, "call", watched)
+        patch.start()
+        self.addCleanup(patch.stop)
         started = monotonic()
         nodes = light_peer_client.core_first_contacts(CORE)
+        self.assertEqual(state, [(0, 0, 0, False)])
         self.assertLess(monotonic() - started, 20)
         self.assertTrue(nodes)
         self.assertTrue(all(0 < port < 65536 for _, port in nodes))
@@ -658,7 +671,7 @@ class Wire(unittest.TestCase):
 
 
 class Options(unittest.TestCase):
-    """A full node of the application answers Light Miners unless its owner says no."""
+    """A full node answers Light Miners only when its owner asks for it."""
     ISSUER_FREE = "551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd"
 
     def gateway_of(self, *extra):
@@ -700,13 +713,13 @@ class Options(unittest.TestCase):
             self.assertIs(built["gateway"], made)
         return made
 
-    def test_on_for_the_applications_node(self):
-        made = self.gateway_of("--owned")
+    def test_on_when_the_owner_asks(self):
+        made = self.gateway_of("--owned", "--light-miners")
         self.assertIsNotNone(made.light_door)
         self.assertIsInstance(made.light_peers, LightPeers)
 
-    def test_off_when_the_owner_says_no(self):
-        made = self.gateway_of("--owned", "--no-light-miners")
+    def test_off_for_every_other_full_node(self):
+        made = self.gateway_of("--owned")
         self.assertIsNone(made.light_door)
         self.assertIsNone(made.light_peers)
 
@@ -714,6 +727,8 @@ class Options(unittest.TestCase):
         made = self.gateway_of()
         self.assertIsNone(made.light_door)
         self.assertIsNone(made.light_peers)
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            self.gateway_of("--light-miners")
 
 
 if __name__ == "__main__":

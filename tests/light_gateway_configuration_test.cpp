@@ -56,6 +56,23 @@ void configuration()
               {"fallbacks", QJsonArray{QJsonObject{{"origin", "https://other.invalid:8444"}, {"pin", QString(64, 'c')}}}}}).toJson());
     const auto packaged = pgn::app::lightLaunchEnvironment(dir.path(), genesis, {}, false);
     need(packaged.contains("PGN_HORIZON_LIGHT_FALLBACKS"), "fixture read");
+    // The package is read as before: a gateway of another chain, without TLS or without a full pin is refused.
+    QFile saved(dir.filePath("EngineRuntime/light/gateway.json"));
+    need(saved.open(QIODevice::ReadOnly), "package");
+    const auto named = saved.readAll();
+    saved.close();
+    need(packaged.value("PGN_HORIZON_LIGHT_ORIGIN") == "https://door.invalid:8444", "a gateway named for this chain");
+    need(!pgn::app::lightLaunchEnvironment(dir.path(), QString(64, 'd'), {}, false).contains("PGN_HORIZON_LIGHT_ORIGIN"), "of another chain");
+    for (const auto& [before, after] : {std::pair<QByteArray, QByteArray>{"https://door", "http://door"}, {QByteArray(64, 'b'), "short"}}) {
+        write(saved.fileName(), QByteArray(named).replace(before, after));
+        need(!pgn::app::lightLaunchEnvironment(dir.path(), genesis, {}, false).contains("PGN_HORIZON_LIGHT_ORIGIN"), "a bad gateway is refused");
+    }
+    write(saved.fileName(), QJsonDocument(QJsonObject{{"schema", "PGN_HORIZON_LIGHT_GATEWAY_V1"}, {"genesis", genesis}}).toJson());
+    need(!pgn::app::lightLaunchEnvironment(dir.path(), genesis, {}, false).contains("PGN_HORIZON_LIGHT_ORIGIN"), "the chain alone names nobody");
+    need(QFile::remove(saved.fileName()), "remove");
+    need(!pgn::app::lightLaunchEnvironment(dir.path(), genesis, {}, false).contains("PGN_HORIZON_LIGHT_ORIGIN"), "no package file");
+    write(saved.fileName(), named);
+
     auto environment = packaged;
     const auto nowhere = [&] {
         environment = packaged;
@@ -95,9 +112,9 @@ void configuration()
 void fullNodeSetting()
 {
     const auto arguments = [](const QJsonObject& config) { return pgn::app::goldGatewayFeatureArguments(config); };
-    need(arguments({}) == QStringList{}, "a full node serves Light Miners without any setting");
-    need(arguments({{"light_miners", true}}) == QStringList{}, "or when it says so");
-    need(arguments({{"light_miners", false}}) == QStringList{"--no-light-miners"}, "its owner can turn it off");
+    need(arguments({}) == QStringList{}, "without the setting a full node is launched as before");
+    need(arguments({{"light_miners", false}}) == QStringList{}, "and when it says no");
+    need(arguments({{"light_miners", true}}) == QStringList{"--light-miners"}, "only its owner turns it on");
     need(!arguments({{"light_miners", "no"}}), "anything else is refused, like every other setting");
 }
 

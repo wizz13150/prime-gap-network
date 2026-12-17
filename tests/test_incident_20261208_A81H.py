@@ -62,13 +62,18 @@ int main(int argc, char **argv){
         qputenv("PGN_HORIZON_LIGHT_ORIGIN","https://stale.invalid:8444");
         qputenv("PGN_HORIZON_LIGHT_PIN",QByteArray(64,'a'));
         exercise(false);
-        write(installedGenesis,"https",QString(64,'b'));
-        exercise(false);
+        const auto pin=QString(64,'b');
+        const auto named=[&]{return pgn::app::lightLaunchEnvironment(root,installedGenesis,{},false,applicationDirectory).contains("PGN_HORIZON_LIGHT_ORIGIN");};
+        must(!named(), "a stale environment names nobody");
+        write(QString(64,'c'),"https",pin); must(!named(), "a gateway of another chain"); exercise(false);
+        write(installedGenesis,"http",pin); must(!named(), "a gateway without TLS"); exercise(false);
+        write(installedGenesis,"https","short"); must(!named(), "a gateway without a full pin"); exercise(false);
+        write(installedGenesis,"https",pin); must(named(), "a valid gateway is read"); exercise(false);
         must(pgn::app::saveHorizonRole(rolePath,HorizonRole::LightMiner), "save explicit choice");
         exercise(true);
         must(QFile::remove(descriptor), "nothing named by the package");
         exercise(true);
-        std::cout << "A81H OK 4 views" << std::endl;
+        std::cout << "A81H OK 7 views" << std::endl;
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << std::endl;
@@ -88,7 +93,7 @@ class InitialRole(unittest.TestCase):
             exe, env = build(source, directory, includes=[TESTS])
             result = subprocess.run([exe], cwd=directory, env=env, capture_output=True, timeout=60, text=True)
             self.assertEqual(result.returncode, 0, result.stderr[-1600:])
-            self.assertIn("A81H OK 4 views", result.stdout)
+            self.assertIn("A81H OK 7 views", result.stdout)
 
 
 if __name__ == "__main__":

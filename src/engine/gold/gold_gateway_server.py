@@ -1046,8 +1046,8 @@ def main(argv=None):
                         help="Public DNS name and port Light Miners use to reach the door (their Host header)")
     parser.add_argument("--light-door-strangers", type=int,
                         help="Live reservations this door keeps for owners without proven work")
-    parser.add_argument("--no-light-miners", action="store_true",
-                        help="Do not answer the Light Miners that reach this node over its ordinary P2P port")
+    parser.add_argument("--light-miners", action="store_true",
+                        help="Answer the Light Miners that reach this node over its ordinary P2P port")
     config = issuer_free_work_profile(parser.parse_args(argv))
     if not config.light_door and (config.light_door_port is not None or config.light_door_authority
                                   or config.light_door_strangers is not None):
@@ -1069,14 +1069,15 @@ def main(argv=None):
             parser.error(str(error))
     else:
         light_door = None
-    serve_light_peers = light_door is not None and not config.no_light_miners
-    if light_door is None and config.common_owned_work and not config.no_light_miners:
+    if config.light_miners and light_door is None:
+        # Only when its owner asks (17 Dec 2026, Alex: a Full Node stays exactly what it was). It then answers
+        # the Light Miners that find it on the P2P network, over the port it already has: no new port, no
+        # address, no relay (tasks 81, 82).
         from gold_chain_rules import rules_for
-        if rules_for(config.genesis).self_reservation:
-            # A Light Miner holds no chain: every full node of the application answers those that find it on
-            # the P2P network, over the port it already has. No new port, no address, no relay (tasks 81, 82).
-            from relay_self_reservations import LightDoor
-            light_door, serve_light_peers = LightDoor(), True
+        from relay_self_reservations import LightDoor
+        if not config.common_owned_work or not rules_for(config.genesis).self_reservation:
+            parser.error("Only the application's full node of an issuer-free chain answers Light Miners")
+        light_door = LightDoor()
     if not 0 <= config.port < 65536 or not 1 <= config.workers <= 64:
         parser.error("Invalid local gateway port or worker count")
     if config.owned_ready_marker and not config.owned:
@@ -1220,7 +1221,7 @@ def main(argv=None):
     if light_door is not None:
         if ticket_assignments is not None and ticket_assignments.self_signer(config.genesis) is not None:
             gateway.light_door = light_door
-            if serve_light_peers:
+            if config.light_miners:
                 gateway.light_peers = LightPeers(gateway)
         elif config.light_door:
             parser.error("A door needs this node's own Work identity")
