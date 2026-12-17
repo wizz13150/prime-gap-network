@@ -2580,7 +2580,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        "work-key.secret-ref"
 #endif
    ));
-   const std::function<bool()> firstRunWallet=[localWorkKey,needsLocalWallet=!pairedWallet]{return !needsLocalWallet||QFileInfo(localWorkKey).isFile();};
+   // On a chain without an issuer the miner creates its own protected key when it starts: waiting for the key
+   // here would wait forever after every chain change (Robert, 17 Dec 2026).
+   const std::function<bool()> firstRunWallet=[localWorkKey,needsLocalWallet=!pairedWallet&&!issuerFreeChain]{return !needsLocalWallet||QFileInfo(localWorkKey).isFile();};
    const auto scanInProgress=std::make_shared<bool>(false);
    auto* hardwareTimer=new QTimer(lightWorker);
    hardwareTimer->setInterval(5000);
@@ -2748,7 +2750,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    // RR: live GPU numbers on screen 01 once per second, display only; the 5 s path above is unchanged.
    if(!paired)new pgn::app::LiveGpuSampler(canvas,[canvas,pgn]{pgn->present(pgn::ui::miningCardStates(canvas));},lightWorker);
    pgn::ui::bindMiningResourceControls(canvas,[canvas,lightWorker,device,pendingControl,requestLightMining,switchTo,switchFrom,switchStarted,switchRun,recordMiningRequested,pendingUpdateResume,state,isPaired=paired.has_value(),
-       localWorkKey,needsLocalWallet=!pairedWallet,major,walletButton,toolsButton,inspectWallet]
+       localWorkKey,needsLocalWallet=!pairedWallet&&!issuerFreeChain,major,walletButton,toolsButton,inspectWallet]
        (const QString& deviceId,const QString& id,bool on,int){
     if(on&&deviceId==device->deviceId&&needsLocalWallet&&!QFileInfo(localWorkKey).isFile()){
      pgn::diagnostics::recordEvent("mining_request_refused",{{"by","device card"},{"reason","no receiving address"}});
