@@ -179,11 +179,11 @@ void roles()
     need(a.light->isChecked(), "a chosen card cannot be unchecked into no choice at all");
 }
 
-// Fable audit A1 (9 Dec 2026): on a chain where readStartupRole starts a Full Node anyway, the Light
-// Miner card says why and cannot be chosen, by mouse or keyboard.
-void issuerFreeChain()
+// Fable audit A1 (9 Dec 2026): when the application gives a reason, the Light Miner card says why and
+// cannot be chosen, by mouse or keyboard. Without one (every chain since 17 Dec 2026) it can.
+void lightMinerReason()
 {
-    const QString why = QString::fromLatin1(pgn::app::issuerFreeLightUnavailable);
+    const QString why = QStringLiteral("Not on this chain");
     Assistant a({}, {1380, 970}, false, why);
     need(!a.light->isEnabled() && a.full->isChecked(), "the Light Miner card is disabled, Full Node chosen");
     need(a.light->toolTip() == why, "the card says why");
@@ -569,7 +569,7 @@ int main(int argc, char** argv)
     try {
         opening();
         roles();
-        issuerFreeChain();
+        lightMinerReason();
         navigation();
         names();
         data();

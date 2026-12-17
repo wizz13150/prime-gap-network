@@ -12,6 +12,7 @@
 #include "wallet/managed_core_profile.h"
 #include "app/horizon_light_configuration.h"
 #include "app/horizon_light_social.h"
+#include "app/horizon_light_gateway.h"
 #include "app/horizon_light_status.h"
 #include "app/horizon_light_wallet.h"
 #include "app/horizon_portable_social.h"
@@ -576,10 +577,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    pgn::ui::FirstRunContext context;
    context.findings=pgn::app::inspectFirstRunData(pgn::wallet::legacyCoreDataDirectory(installedGenesis),testnetMode);
    context.defaultCorpusFolder=pgn::app::defaultExtraCorpusDirectory();
-   // The same rule as readStartupRole below: no Light Miner on an issuer-free chain without a door.
-   if(goldOnlyTestnet&&pgn::app::issuerFreeGenesis(installedGenesis)
-      &&!pgn::app::lightDoorPublished(root,installedGenesis,applicationDirectory))
-    context.lightMinerUnavailable=QString::fromLatin1(pgn::app::issuerFreeLightUnavailable);
    context.validateCorpusFolder=[](const QString& folder){return pgn::app::validateExtraCorpusDirectory(folder);};
    context.validateCoreFolder=[testnetMode,bundleRoot](const QString& folder){return pgn::app::inspectExistingCoreFolder(folder,testnetMode,bundleRoot).error;};
    context.probeHardware=[root](QObject* owner,std::function<void(pgn::ui::FirstRunHardware)> done){
@@ -635,9 +632,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    {"notices",QJsonArray::fromStringList(firstRunNotices)}});
  const auto rolePath=pgn::app::horizonRoleFile(pgn::app::mutableDataRoot(root));
  const bool issuerFreeChain=goldOnlyTestnet&&pgn::app::issuerFreeGenesis(installedGenesis);
- // Plan 81 (I1): a door named in the package for this chain lets a Light Miner work alone.
- const bool lightDoors=issuerFreeChain&&pgn::app::lightDoorPublished(root,installedGenesis,applicationDirectory);
- const auto startupRole=pgn::app::readStartupRole(goldOnlyTestnet,issuerFreeChain,rolePath,lightDoors);
+ const auto startupRole=pgn::app::readStartupRole(goldOnlyTestnet,issuerFreeChain,rolePath);
+ // Said once: the next start finds the mode this computer has really been running in.
+ if(issuerFreeChain&&startupRole.earlierLight)(void)pgn::app::saveHorizonRole(rolePath,startupRole.role);
  const bool useLocalCore=pgn::app::horizonRoleUsesLocalCore(startupRole.role);
  const auto roleTransition=std::make_shared<pgn::app::HorizonRoleTransition>(startupRole.role,rolePath);
  QLabel* roleNotice=nullptr;
@@ -755,6 +752,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   auto networkObservation=std::make_shared<std::optional<pgn::wallet::ChainObservation>>();
   const auto lightState=QDir(pgn::app::mutableDataRoot(root)).filePath("light-worker");
   const auto ownedGatewayDirectory=QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/gold-gateway");
+  // Tasks 81 and 82: on an issuer-free chain a Light Miner finds its full node on the network by itself.
+  const bool peerLightMiner=issuerFreeChain&&!useLocalCore;
+  const auto lightGatewayDirectory=QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/light-gateway");
+  if(peerLightMiner)new pgn::app::HorizonLightGateway(&window,root,lightGatewayDirectory,installedGenesis,
+      pgn::wallet::managedCoreBundleRoot(root,applicationDirectory),pgn::wallet::defaultCoreDataDirectory(installedGenesis),lightState);
   const auto pairedExecutor=goldOnlyTestnet?pgn::app::horizonC3Executor(lightState,installedGenesis):std::nullopt;
   const auto lightEnvironment=goldOnlyTestnet
       ?pgn::app::lightLaunchEnvironment(root,installedGenesis,lightState,false,applicationDirectory)
@@ -763,8 +765,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(goldOnlyTestnet){
    // Plan 81: an issuer-free full node reads its own gateway, never one on another machine.
    const bool ownGateway=issuerFreeChain&&useLocalCore;
-   const auto statusOf=[lightEnvironment,ownGateway,ownedGatewayDirectory,installedGenesis](){
+   const auto statusOf=[lightEnvironment,ownGateway,ownedGatewayDirectory,peerLightMiner,lightGatewayDirectory,installedGenesis](){
     auto environment=lightEnvironment;
+    if(peerLightMiner)return pgn::app::preferLightGateway(environment,lightGatewayDirectory,installedGenesis)?environment:QProcessEnvironment{};
     if(ownGateway&&!pgn::app::preferOwnedGoldWork(environment,ownedGatewayDirectory,installedGenesis))return QProcessEnvironment{};
     return environment;
    };
@@ -776,12 +779,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    gatewayStatus=new pgn::app::HorizonLightStatus(&window,installedGenesis,
        QUrl(statusEnvironment.value("PGN_HORIZON_LIGHT_ORIGIN"),QUrl::StrictMode),
        statusEnvironment.value("PGN_HORIZON_LIGHT_PIN").toLatin1(),authoritiesOf(statusEnvironment),!useLocalCore,
-       pgn::app::lightStatusFallbacks(statusEnvironment,installedGenesis,applicationDirectory));
+       peerLightMiner?QJsonArray{}:pgn::app::lightStatusFallbacks(statusEnvironment,installedGenesis,applicationDirectory));
    gatewayStatus->setObjectName("pgn-gateway-status");
-   if(ownGateway&&!gatewayStatus->configured()){
-    // A new node provisions its gateway after Horizon starts: the status learns it then, in this session.
+   if((ownGateway||peerLightMiner)&&!gatewayStatus->configured()){
+    // A new node provisions its gateway after Horizon starts, and a Light Miner finds its full node then:
+    // the status learns it in this session.
     auto* provisioned=new QTimer(gatewayStatus);
-    provisioned->setInterval(3000);
+    provisioned->setInterval(peerLightMiner?500:3000);
     QObject::connect(provisioned,&QTimer::timeout,gatewayStatus,[provisioned,status=gatewayStatus,statusOf,authoritiesOf]{
      const auto environment=statusOf();
      if(environment.contains("PGN_HORIZON_LIGHT_ORIGIN")
@@ -1140,7 +1144,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        }
        QTimer::singleShot(0,&window,closeOwned);
        return true;
-      },roleNotice,top,issuerFreeChain&&!lightDoors?QString::fromLatin1(pgn::app::issuerFreeLightUnavailable):QString{}));
+      },roleNotice,top));
   // A Light Miner's full node is the one Horizon reads; its waits are measured like the miner's own.
   if(lightStatus)lightStatus->onExchange=[roleSelector](const pgn::ui::GatewayExchange& exchange){
    if(roleSelector)roleSelector->recordGatewayExchange(exchange);
@@ -1282,6 +1286,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    if(issuerFreeChain&&useLocalCore)
     wallet->prepareEnvironment=[ownedGatewayDirectory,installedGenesis](QProcessEnvironment& environment){
      (void)pgn::app::preferOwnedGoldWork(environment,ownedGatewayDirectory,installedGenesis);
+    };
+   if(peerLightMiner)
+    wallet->prepareEnvironment=[lightGatewayDirectory,installedGenesis](QProcessEnvironment& environment){
+     (void)pgn::app::preferLightGateway(environment,lightGatewayDirectory,installedGenesis);
     };
    if(lightStatus){
     const auto previous=std::move(lightStatus->onHead);
@@ -2329,6 +2337,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(window.property("pgn_owned_work_supported").toBool())
      (void)pgn::app::preferOwnedGoldWork(environment,directory,installedGenesis);
     return QString{};
+   };
+  }
+  if(peerLightMiner&&!paired){
+   lightWorker->preparingCheckMs=500;
+   lightWorker->beforeLaunch=[installedGenesis,directory=lightGatewayDirectory](QProcessEnvironment& environment){
+    return pgn::app::preferLightGateway(environment,directory,installedGenesis)?QString{}:QStringLiteral("Looking for a full node on the network");
    };
   }
   miningToggle->hide();testnetSummary->hide();

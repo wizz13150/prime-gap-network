@@ -1,0 +1,296 @@
+"""Light Miners over the network's own peer links: the frames, and the full node that answers them.
+
+Issuer-free chain, tasks 81 and 82: no fixed address, no gateway and no relay in between. A Light Miner
+finds full nodes the way nodes find each other, connects to one on its ordinary P2P port, and asks it
+the same questions it used to ask over HTTPS. They travel in Core's Work messages, which carry 64 KB at
+most, so one question or one answer may take several messages:
+
+  call   {"call", "route", "part", "parts", "data"}   one part of a question; the last part gets the answer
+         {"schema", "status", "parts", "data"}        the first part of the answer
+         {"schema", "received"}                       more parts of the question are awaited
+  more   {"call", "reply"}                            another part of the answer -> {"schema", "data"}
+
+"data" is the JSON text, deflated, in base64. A node that does not know the route, or serves no Light
+Miner, answers "capability_unavailable": the Light Miner asks another node.
+
+What a stranger reaches is decided here (LIGHT_PEER_ROUTES), never by the caller. Strangers have their own
+few request slots, places and memory: they never take those of the node's own miner or of its neighbours.
+"""
+
+from base64 import b64decode, b64encode
+from binascii import Error as Base64Error
+from concurrent.futures import ThreadPoolExecutor
+import json
+import logging
+import re
+from threading import BoundedSemaphore, Lock
+from time import monotonic
+import zlib
+
+from loopback_http import (GET_OPERATIONS, LIGHT_DOOR_PUBLIC_ROUTES, POST_OPERATIONS, ROUTES, _distinct_object,
+                           _reject_constant, body_limit, json_too_deep, work_operation_result)
+
+
+LIGHT_ROUTE = "/v1/light"
+SCHEMA = "PGN_LIGHT_PEER_V1"
+# A Light Miner's Horizon also draws the network history, the ticket atlas of a range and the social pages:
+# its full node answers them too. They only read the chain, or pass on an event its author signed.
+LIGHT_PEER_ROUTES = LIGHT_DOOR_PUBLIC_ROUTES | {"/v1/ticket-atlas-scope", "/v1/network-history", "/v1/social"}
+assert LIGHT_PEER_ROUTES <= ROUTES.keys()
+CHUNK = 45_000                       # deflated bytes per message: 60,000 characters of base64
+MAX_ANSWER_BYTES = 8 * 1024 * 1024   # JSON text of one answer
+MAX_PARTS = 64                       # of one question or one answer, deflated (2.9 MB)
+MAX_LIGHT_PEERS = 12                 # Light Miners at once: half of the Work places Core gives to inbound peers
+LIGHT_WORKERS = 4
+LIGHT_SLOTS = 16
+CALLS_PER_PEER = 4                   # unfinished questions or answers kept for one Light Miner
+CALL_SECONDS = 30.0
+HELD_BYTES = 16 * 1024 * 1024        # all unfinished questions and answers together
+QUIET_SECONDS = 60.0                 # a Light Miner that asks nothing for this long gives up its place
+_PREFIX = re.compile(r'\{"id":"[0-9a-f]{32}","route":"/v1/light","payload":')
+_CALL = re.compile(r"[0-9a-f]{32}\Z")
+
+
+def error(name):
+    return {"schema": "PGN_LIGHT_ERROR_V1", "error": name}
+
+
+def is_light_frame(payload):
+    """True for a Light Miner's message, so the reader of Work offers gives it its own slots. Another
+    spelling of the same message is an ordinary unknown route there."""
+    return isinstance(payload, str) and _PREFIX.match(payload) is not None
+
+
+def pack(value):
+    """The deflated parts of a JSON value, at least one."""
+    raw = zlib.compress(json.dumps(value, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode("ascii"), 6)
+    return [raw[at:at + CHUNK] for at in range(0, len(raw), CHUNK)]
+
+
+def inflate(parts, limit):
+    """The JSON text of the parts; ValueError when malformed or longer than limit."""
+    engine = zlib.decompressobj()
+    try:
+        text = engine.decompress(b"".join(parts), limit + 1)
+    except zlib.error as problem:
+        raise ValueError("Malformed light message") from problem
+    if len(text) > limit:
+        raise OverflowError("Light message too long")
+    if not engine.eof or engine.unused_data:
+        raise ValueError("Incomplete light message")
+    return text
+
+
+def read_json(text):
+    if json_too_deep(text):
+        raise ValueError("JSON nested too deep")
+    return json.loads(text.decode("utf-8"), object_pairs_hook=_distinct_object, parse_constant=_reject_constant)
+
+
+def to_text(part):
+    return b64encode(part).decode("ascii")
+
+
+def to_bytes(text):
+    if type(text) is not str or not 0 < len(text) <= 4 * ((CHUNK + 2) // 3):
+        raise ValueError("Malformed light message part")
+    try:
+        return b64decode(text, validate=True)
+    except Base64Error as problem:
+        raise ValueError("Malformed light message part") from problem
+
+
+def _count(value, limit):
+    return type(value) is int and 0 <= value < limit
+
+
+class _Held:
+    __slots__ = ("route", "parts", "total", "answer", "size", "until")
+
+    def __init__(self, route, total, until):
+        self.route, self.parts, self.total, self.until = route, [], total, until
+        self.answer, self.size = None, 0
+
+
+class LightPeers:
+    """The Light Miners connected to this full node, and the answers it gives them."""
+
+    def __init__(self, gateway, *, clock=monotonic, places=MAX_LIGHT_PEERS):
+        self.gateway, self.clock, self.places = gateway, clock, places
+        self._peers = {}   # Core peer id -> last message
+        self._calls = {}   # (peer, call) -> _Held
+        self._bytes = 0
+        self._lock = Lock()
+        self._slots = BoundedSemaphore(LIGHT_SLOTS)
+        self._pool = ThreadPoolExecutor(max_workers=LIGHT_WORKERS, thread_name_prefix="light-peers")
+
+    # ------------------------------------------------------------ peers
+    def neighbours(self, ids):
+        """The Work peers that are full nodes: a Light Miner holds no ticket, report or audit to exchange."""
+        present = {peer for peer in ids if type(peer) is int}
+        with self._lock:
+            for peer in [peer for peer in self._peers if peer not in present]:
+                self._leave(peer)
+            return [peer for peer in ids if type(peer) is not int or peer not in self._peers]
+
+    def _leave(self, peer):
+        self._peers.pop(peer, None)
+        for key in [key for key in self._calls if key[0] == peer]:
+            self._drop(key)
+
+    def _drop(self, key):
+        held = self._calls.pop(key, None)
+        if held is not None:
+            self._bytes -= held.size
+
+    def _admit(self, peer):
+        now = self.clock()
+        with self._lock:
+            for key in [key for key, held in self._calls.items() if held.until <= now]:
+                self._drop(key)
+            active = sum(1 for other, seen in self._peers.items() if other != peer and now - seen < QUIET_SECONDS)
+            known = peer in self._peers and now - self._peers[peer] < QUIET_SECONDS
+            if not known and active >= self.places:
+                self._peers.setdefault(peer, -QUIET_SECONDS + now)  # no place, yet still not a neighbour
+                return False
+            self._peers[peer] = now
+            return True
+
+    # ------------------------------------------------------------ offers
+    def offer(self, peer, identity, payload, send):
+        """Answer one message through send(status, value), from the Light Miners' own slots."""
+        if not self._admit(peer):
+            send(503, error("light_places_full"))
+            return
+        if not self._slots.acquire(blocking=False):
+            send(503, error("work_queue_full"))
+            return
+        try:
+            self._pool.submit(self._serve, peer, identity, payload, send)
+        except RuntimeError:
+            self._slots.release()
+
+    def _serve(self, peer, identity, payload, send):
+        try:
+            try:
+                status, value = self.answer(peer, identity, payload)
+            except (ValueError, RecursionError):
+                status, value = 400, error("invalid_work_frame")
+            except Exception:
+                logging.getLogger(__name__).exception("Light Miner message failed")
+                status, value = 503, error("core_observation_unavailable")
+            send(status, value)
+        finally:
+            self._slots.release()
+
+    def answer(self, peer, identity, payload):
+        """(status, value) of one message. The status is the transport's: the question's own is in the value."""
+        frame = read_json(payload.encode("utf-8"))
+        if type(frame) is not dict or set(frame) != {"id", "route", "payload"} or frame["id"] != identity:
+            raise ValueError("Malformed light message")
+        message = frame["payload"]
+        if type(message) is not dict or type(message.get("call")) is not str or not _CALL.match(message["call"]):
+            raise ValueError("Malformed light message")
+        key = peer, message["call"]
+        if set(message) == {"call", "reply"}:
+            return self._more(key, message["reply"])
+        if set(message) != {"call", "route", "part", "parts", "data"}:
+            raise ValueError("Malformed light message")
+        route, part, parts = message["route"], message["part"], message["parts"]
+        if type(route) is not str or not _count(parts, MAX_PARTS + 1) or not _count(part, parts):
+            raise ValueError("Malformed light message")
+        if getattr(self.gateway, "light_door", None) is None:
+            return 404, error("capability_unavailable")
+        if route not in LIGHT_PEER_ROUTES:
+            return 404, error("unknown_route")
+        # Deflated text is never much longer than the text itself: no more parts than the route's own limit.
+        limit = body_limit(self.gateway, route)
+        if parts > 1 + (limit + limit // 100 + 1024) // CHUNK:
+            return 200, self._first(key, 413, error("body_too_large"))
+        chunk = to_bytes(message["data"])
+        collected = self._collect(key, route, part, parts, chunk)
+        if collected is None:
+            return 200, {"schema": SCHEMA, "received": part}
+        return 200, self._first(key, *self._ask(route, collected, limit))
+
+    def _keep(self, key, route, total):
+        """The call's record, made on its first part, with the lock held."""
+        held = self._calls.get(key)
+        if held is None:
+            if sum(1 for peer, _ in self._calls if peer == key[0]) >= CALLS_PER_PEER:
+                # The oldest one was given up by the same Light Miner: nobody else loses anything.
+                self._drop(next(other for other in self._calls if other[0] == key[0]))
+            held = self._calls[key] = _Held(route, total, self.clock() + CALL_SECONDS)
+        return held
+
+    def _collect(self, key, route, part, parts, chunk):
+        """Every part of the question once the last one is here, otherwise None. Parts come in order."""
+        with self._lock:
+            held = self._calls.get(key)
+            if part == 0 and held is not None or part > 0 and held is None:
+                self._drop(key)
+                raise ValueError("Light message part out of order")
+            if parts == 1:
+                return [chunk]
+            if self._bytes + len(chunk) > HELD_BYTES:
+                self._drop(key)
+                raise ValueError("No room for this light message")
+            held = self._keep(key, route, parts)
+            if held.answer is not None or (held.route, held.total, len(held.parts)) != (route, parts, part):
+                self._drop(key)
+                raise ValueError("Light message part out of order")
+            held.parts.append(chunk)
+            held.size += len(chunk)
+            self._bytes += len(chunk)
+            if part + 1 < parts:
+                return None
+            collected = held.parts
+            self._drop(key)
+            return collected
+
+    def _ask(self, route, parts, limit):
+        """Run one question exactly as the door's HTTP listener does: same routes, same bounds, nobody local."""
+        try:
+            payload = read_json(inflate(parts, limit))
+        except OverflowError:
+            return 413, error("body_too_large")
+        except (ValueError, RecursionError):
+            return 400, error("invalid_json")
+        if ROUTES[route] == "GET":
+            if payload is not None:
+                return 400, error("unexpected_body")
+            operation, arguments = getattr(self.gateway, GET_OPERATIONS[route], None), ()
+        else:
+            operation, arguments = getattr(self.gateway, POST_OPERATIONS[route], None), (payload,)
+        if operation is None:
+            return 404, error("capability_unavailable")
+        status, value = work_operation_result(operation, *arguments)
+        return int(status), value
+
+    def _first(self, key, status, value):
+        parts = pack(value)
+        if len(parts) > MAX_PARTS:
+            status, parts = 503, pack(error("work_response_too_large"))
+        if len(parts) > 1:
+            size = sum(map(len, parts))
+            with self._lock:
+                if self._bytes + size > HELD_BYTES:
+                    status, parts = 503, pack(error("work_queue_full"))
+                else:
+                    held = self._keep(key, None, 0)
+                    held.answer, held.size = parts, size
+                    self._bytes += size
+        return {"schema": SCHEMA, "status": status, "parts": len(parts), "data": to_text(parts[0])}
+
+    def _more(self, key, index):
+        with self._lock:
+            held = self._calls.get(key)
+            if held is None or held.answer is None or not _count(index, len(held.answer)) or index == 0:
+                raise ValueError("Unknown light answer part")
+            part = held.answer[index]
+            if index + 1 == len(held.answer):
+                self._drop(key)
+        return 200, {"schema": SCHEMA, "data": to_text(part)}
+
+    def stop(self):
+        self._pool.shutdown(wait=False, cancel_futures=True)

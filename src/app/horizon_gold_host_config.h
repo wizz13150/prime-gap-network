@@ -142,6 +142,11 @@ inline std::optional<QStringList> goldGatewayFeatureArguments(const QJsonObject&
         }
     }
 
+    // A full node answers the Light Miners that reach it over its P2P port; "light_miners": false turns it off.
+    const auto lightMiners = config.value("light_miners");
+    if (!lightMiners.isUndefined() && !lightMiners.isBool()) return {};
+    if (lightMiners == QJsonValue(false)) arguments.append("--no-light-miners");
+
     const auto value = config.value("early_audit");
     if (value.isUndefined()) return arguments;
     if (!value.isObject()) return {};

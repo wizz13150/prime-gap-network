@@ -60,7 +60,8 @@ ROUTES = {**dict.fromkeys(GET_OPERATIONS, "GET"), **dict.fromkeys(POST_OPERATION
 OWNED_POST_OPERATIONS = {"/v1/compact-audit-take": "owned_compact_audit_take",
                          "/v1/compact-audit-reply": "owned_compact_audit_reply"}
 # Answered only by a full node that serves Light Miners (gateway.light_door, off by default).
-# Never offered to Work peers (native_work_transport.WORK_ROUTES): a Light Miner comes over HTTPS.
+# Never offered to Work peers (native_work_transport.WORK_ROUTES): a Light Miner comes over HTTPS, or over
+# a peer link with its own messages, places and slots (light_frames).
 LIGHT_DOOR_OPERATIONS = frozenset({"/v1/self-reservation-offer", "/v1/self-reservation"})
 # Answered only to the node's own miner, on the node's own listener.
 LOCAL_OPERATIONS = frozenset({"/v1/owned-work-reserve", "/v1/owned-ticket-state"})
@@ -82,6 +83,27 @@ assert LIGHT_DOOR_PUBLIC_ROUTES <= ROUTES.keys() and LIGHT_DOOR_OPERATIONS <= LI
 # No request of this protocol nests deeper than a few levels. The parser's own limit depends on the
 # Python version (3.14 reads thousands of levels), so the bound is stated here.
 MAX_JSON_DEPTH = 32
+
+
+def body_limit(gateway, path):
+    """The longest request body of a route, in bytes: the same over HTTP and for a Light Miner's message."""
+    extended = ("/v1/prepare-opening", "/v1/submit-opening", "/v1/planned-audit-message")
+    limits = {item: MAX_OPENING_BODY_BYTES for item in extended}
+    limits["/v1/planned-gold-submit"] = MAX_PROOF_HEX + MAX_BODY_BYTES
+    if getattr(gateway, "archive_free_gold", False):
+        limits["/v1/social"] = 2 * 24576 + MAX_BODY_BYTES
+        limits["/v1/planned-gold-work"] = MAX_GOLD_CLAIM_HEX + MAX_BODY_BYTES
+        limits["/v1/planned-gold-inclusion"] = MAX_GOLD_CLAIM_HEX + MAX_BODY_BYTES
+        limits["/v1/planned-gold-submit"] += MAX_GOLD_CLAIM_HEX + 2 * MAX_GOLD_SCRIPT_BYTES
+        limits["/v1/compact-receipts-stage"] = 2 * MAX_GOLD_SCRIPT_BYTES + MAX_BODY_BYTES
+        limits["/v1/late-audit-challenge"] = 2 * MAX_BODY_BYTES
+        limits["/v1/rosette-claims"] = 2 * MAX_GOLD_SCRIPT_BYTES + MAX_BODY_BYTES
+    # Open audit dialogue (relay_open_audits): up to 8 retained reports, or one opening with its report.
+    limits["/v1/open-audit-work"] = 8 * 1024 + MAX_BODY_BYTES
+    limits["/v1/open-audit-open"] = 2 * MAX_BODY_BYTES
+    if rules_for(getattr(gateway, "genesis", None)).autonomous_audits_from:
+        limits["/v1/planned-report"] = 2 * _MAX_SCRIPT + MAX_BODY_BYTES  # the report carries its 100 witnesses
+    return limits.get(path, MAX_BODY_BYTES)
 
 
 def json_too_deep(raw):
@@ -312,24 +334,7 @@ class _Handler(BaseHTTPRequestHandler):
         if method == "GET" and not lengths:
             self._get(path)
             return
-        extended = ("/v1/prepare-opening", "/v1/submit-opening", "/v1/planned-audit-message")
-        limits = {item: MAX_OPENING_BODY_BYTES for item in extended}
-        limits["/v1/planned-gold-submit"] = MAX_PROOF_HEX + MAX_BODY_BYTES
-        if getattr(self.server.gateway, "archive_free_gold", False):
-            limits["/v1/social"] = 2 * 24576 + MAX_BODY_BYTES
-            limits["/v1/planned-gold-work"] = MAX_GOLD_CLAIM_HEX + MAX_BODY_BYTES
-            limits["/v1/planned-gold-inclusion"] = MAX_GOLD_CLAIM_HEX + MAX_BODY_BYTES
-            limits["/v1/planned-gold-submit"] += MAX_GOLD_CLAIM_HEX + 2 * MAX_GOLD_SCRIPT_BYTES
-            limits["/v1/compact-receipts-stage"] = 2 * MAX_GOLD_SCRIPT_BYTES + MAX_BODY_BYTES
-            limits["/v1/late-audit-challenge"] = 2 * MAX_BODY_BYTES
-            limits["/v1/rosette-claims"] = 2 * MAX_GOLD_SCRIPT_BYTES + MAX_BODY_BYTES
-        # Open audit dialogue (relay_open_audits): up to 8 retained reports, or one opening with its report.
-        limits["/v1/open-audit-work"] = 8 * 1024 + MAX_BODY_BYTES
-        limits["/v1/open-audit-open"] = 2 * MAX_BODY_BYTES
-        if rules_for(getattr(self.server.gateway, "genesis", None)).autonomous_audits_from:
-            limits["/v1/planned-report"] = 2 * _MAX_SCRIPT + MAX_BODY_BYTES  # the report carries its 100 witnesses
-        limit = limits.get(path, MAX_BODY_BYTES)
-        raw = self._read_body(lengths, limit)
+        raw = self._read_body(lengths, body_limit(self.server.gateway, path))
         if raw is None:
             return
         if method == "POST":

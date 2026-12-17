@@ -158,6 +158,12 @@ private:
             if (preferOwnedGoldWork(own, QDir(dataRoot_).filePath("runtime/gold-gateway"), sources_.genesis))
                 add("this computer", own.value("PGN_HORIZON_LIGHT_ORIGIN"), own.value("PGN_HORIZON_LIGHT_PIN"),
                     own.value("PGN_HORIZON_LIGHT_CA"));
+        } else if (issuerFreeGenesis(sources_.genesis)) {
+            auto own = configured;
+            if (preferLightGateway(own, QDir(dataRoot_).filePath("runtime/light-gateway"), sources_.genesis))
+                add("network", own.value("PGN_HORIZON_LIGHT_ORIGIN"), own.value("PGN_HORIZON_LIGHT_PIN"),
+                    own.value("PGN_HORIZON_LIGHT_CA"));
+            return result;
         }
         add("main", configured.value("PGN_HORIZON_LIGHT_ORIGIN"), configured.value("PGN_HORIZON_LIGHT_PIN"), ca);
         int backup = 0;

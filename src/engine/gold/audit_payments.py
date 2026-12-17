@@ -196,7 +196,9 @@ class AuditPayments:
     def _network_peers(self):
         rpc = self.signer.rpc
         if self.gateway.supports_native_work():
-            for peer in rpc.call("getpgnworkpeers", [])[:MAX_NATIVE_PEERS]:
+            ids = rpc.call("getpgnworkpeers", [])
+            lights = getattr(self.gateway, "light_peers", None)
+            for peer in (ids if lights is None else lights.neighbours(ids))[:MAX_NATIVE_PEERS]:
                 yield partial(self._ask_native, rpc, peer)
         if self.entry is not None:
             for endpoint in self.entry._gateways:

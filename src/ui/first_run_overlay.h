@@ -60,8 +60,8 @@ struct FirstRunContext {
     std::function<QString(const QString&)> validateCoreFolder;    // an empty text accepts the folder
     std::function<QString(QWidget*, const QString&, const QString&)> pickFolder;  // title, start folder
     std::function<void(QObject*, std::function<void(FirstRunHardware)>)> probeHardware;
-    // Not empty when this chain cannot run a Light Miner yet (readStartupRole would start a Full Node
-    // anyway): the Light Miner card is shown, disabled, with this reason, and never chosen.
+    // Not empty when a chain cannot run a Light Miner: its card is shown, disabled, with this reason, and
+    // never chosen. Empty on every chain since the Light Miner finds its full node by itself.
     QString lightMinerUnavailable;
     bool animations{true};
 };

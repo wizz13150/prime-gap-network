@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from ipaddress import ip_address
 import json
 from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
+from functools import lru_cache, partial
 from http.server import HTTPServer
 from pathlib import Path
 import logging
@@ -31,7 +31,8 @@ from light_wallet_gateway import LightWalletGateway
 from light_work_client import LightWorkClient, WorkConnectionError, certificate_key_pin
 from native_work_transport import (IDENTITY_SCHEMA, REQUEST_ID, ReplyRouter, call_work_peer, connection_session,
                                    dispatch_work_frame, verify_work_peer, work_identity_challenge, work_overloaded,
-                                   work_rejected)
+                                   work_rejected, work_reply)
+from light_frames import LightPeers, is_light_frame
 from neighbour_relay import NeighbourRelay
 from relay_reports import register_report_kinds
 from work_relay import is_relay_frame
@@ -59,6 +60,7 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
     advertised_work = None
     work_signer = None
     native_work_peers = None
+    light_peers = None  # light_frames.LightPeers: the Light Miners connected to this node's Core
     application_owned_work = False
     _native_audit_scan_offset = 0
     _native_work_api = None
@@ -121,6 +123,11 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
                 return False
         return self._native_work_api
 
+    def work_neighbours(self, rpc):
+        """The Core's Work peers that are full nodes, without the Light Miners this node serves."""
+        ids = rpc.call("getpgnworkpeers", [])
+        return ids if self.light_peers is None or type(ids) is not list else self.light_peers.neighbours(ids)
+
     def work_peers(self):
         head = self._head()
         peers = self.native_work_peers
@@ -140,7 +147,7 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
 
     def _owned_audit_peers(self, authority, tip, epoch, until, challenger=None):
         rpc, owner = authority.rpc, authority.script
-        ids = rpc.call("getpgnworkpeers", [])
+        ids = self.work_neighbours(rpc)
         if type(ids) is not list or not ids:
             return
         ids = ids[:32]
@@ -396,7 +403,7 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
             return
         prior = getattr(self, "_native_active_cursors", {})
         self._native_active_cursors = {key: value for key, value in prior.items() if key[0] == active.scope}
-        for peer in active.authority.rpc.call("getpgnworkpeers", []):
+        for peer in self.work_neighbours(active.authority.rpc):
             try:
                 active.pull(peer, self._native_active_cursors)
             except (OSError, ValueError, RuntimeError):
@@ -685,7 +692,9 @@ class GoldGatewayServer(_PooledTlsServer):
                 rpc = self.gateway.work_signer.rpc
                 router = ReplyRouter(rpc)
                 router.start()
-                self.relay = NeighbourRelay(rpc, router, self.gateway.relay_active_work)
+                lights = self._light_peers()
+                self.relay = NeighbourRelay(rpc, router, self.gateway.relay_active_work,
+                                            neighbours=None if lights is None else lights.neighbours)
                 register_report_kinds(self.relay, self.gateway)  # reports and audit offers (relay_reports)
             from audit_payments import AuditPayments
             payments = AuditPayments(self.gateway)
@@ -725,6 +734,9 @@ class GoldGatewayServer(_PooledTlsServer):
                 self.relay = None
             if router is not None:
                 router.stop()
+            lights = self._light_peers()
+            if lights is not None:
+                lights.stop()
 
     def _poll_native_work(self, stop):
         rpc = self.gateway.work_signer.rpc
@@ -758,6 +770,11 @@ class GoldGatewayServer(_PooledTlsServer):
                     answer = work_rejected(identity)
                 self._send_native_work(rpc, peer, identity, answer)
                 continue
+            lights = self._light_peers()
+            if lights is not None and is_light_frame(payload):
+                # A Light Miner's question: its own few slots, never those of this node's miner or neighbours.
+                lights.offer(peer, identity, payload, partial(self._answer_light_peer, rpc, peer, identity))
+                continue
             if not self.slots.acquire(blocking=False):
                 self._send_native_work(rpc, peer, identity, work_overloaded(identity))
                 continue
@@ -780,6 +797,12 @@ class GoldGatewayServer(_PooledTlsServer):
             self._send_native_work(rpc, peer, identity, response if response is not None else work_rejected(identity))
         finally:
             self.slots.release()
+
+    def _light_peers(self):
+        return getattr(self.gateway, "light_peers", None)  # only a full node of the application has them
+
+    def _answer_light_peer(self, rpc, peer, identity, status, value):
+        self._send_native_work(rpc, peer, identity, work_reply(identity, status, value))
 
     @staticmethod
     def _send_native_work(rpc, peer, identity, response):
@@ -1023,6 +1046,8 @@ def main(argv=None):
                         help="Public DNS name and port Light Miners use to reach the door (their Host header)")
     parser.add_argument("--light-door-strangers", type=int,
                         help="Live reservations this door keeps for owners without proven work")
+    parser.add_argument("--no-light-miners", action="store_true",
+                        help="Do not answer the Light Miners that reach this node over its ordinary P2P port")
     config = issuer_free_work_profile(parser.parse_args(argv))
     if not config.light_door and (config.light_door_port is not None or config.light_door_authority
                                   or config.light_door_strangers is not None):
@@ -1044,6 +1069,14 @@ def main(argv=None):
             parser.error(str(error))
     else:
         light_door = None
+    serve_light_peers = light_door is not None and not config.no_light_miners
+    if light_door is None and config.common_owned_work and not config.no_light_miners:
+        from gold_chain_rules import rules_for
+        if rules_for(config.genesis).self_reservation:
+            # A Light Miner holds no chain: every full node of the application answers those that find it on
+            # the P2P network, over the port it already has. No new port, no address, no relay (tasks 81, 82).
+            from relay_self_reservations import LightDoor
+            light_door, serve_light_peers = LightDoor(), True
     if not 0 <= config.port < 65536 or not 1 <= config.workers <= 64:
         parser.error("Invalid local gateway port or worker count")
     if config.owned_ready_marker and not config.owned:
@@ -1185,9 +1218,12 @@ def main(argv=None):
                           publication_quotes=config.gold_publication_quotes)
     gateway.work_signer = authority
     if light_door is not None:
-        if ticket_assignments is None or ticket_assignments.self_signer(config.genesis) is None:
+        if ticket_assignments is not None and ticket_assignments.self_signer(config.genesis) is not None:
+            gateway.light_door = light_door
+            if serve_light_peers:
+                gateway.light_peers = LightPeers(gateway)
+        elif config.light_door:
             parser.error("A door needs this node's own Work identity")
-        gateway.light_door = light_door
     if open_audit_options is not None:
         gateway.open_audit_options = open_audit_options
     gateway.application_owned_work = config.owned

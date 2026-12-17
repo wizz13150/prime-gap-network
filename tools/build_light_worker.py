@@ -36,6 +36,7 @@ def main():
     worker = output / "dist" / "pgn-light-worker" / name
     subprocess.run([str(worker), "--help"], check=True)
     subprocess.run([str(worker), "--serve-gold", "--help"], check=True)
+    subprocess.run([str(worker), "--serve-light", "--help"], check=True)
 
 
 if __name__ == "__main__":

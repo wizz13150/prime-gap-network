@@ -13,6 +13,7 @@ enum class HorizonRole { LightMiner, FullNode };
 struct HorizonRoleSelection {
     HorizonRole role;
     QString warning;
+    bool earlierLight{false}; // Light Miner was saved before it could find its full node by itself
 };
 
 inline constexpr bool horizonRoleUsesLocalCore(HorizonRole role) {
@@ -37,7 +38,8 @@ inline HorizonRoleSelection readHorizonRole(bool enabled, const QString& path,
     if (info.isFile() && !info.isSymLink() && file.open(QIODevice::ReadOnly) && file.size() <= 16) {
         const auto mode = file.read(17);
         if (file.error() == QFile::NoError) {
-            if (mode == "light-miner\n") return {HorizonRole::LightMiner, {}};
+            if (mode == "light-miner-p2p\n") return {HorizonRole::LightMiner, {}};
+            if (mode == "light-miner\n") return {HorizonRole::LightMiner, {}, true};
             if (mode == "full-node\n") return {HorizonRole::FullNode, {}};
         }
     }
@@ -45,26 +47,23 @@ inline HorizonRoleSelection readHorizonRole(bool enabled, const QString& path,
         .arg(horizonRoleLabel(defaultWhenEnabled))};
 }
 
-// Plan 81: on an issuer-free chain a node reserves tickets only for its own miner. A Light Miner without
-// its own full node signs its reservation and hands it to a door: a full node named in the package
-// (EngineRuntime/light/gateway.json) that keeps and relays it. With no door named for this chain, such a
-// chain runs as a Full Node and a saved Light Miner choice (from an older chain) is not kept. With a door,
-// the saved choice is kept; a fresh installation still starts as a Full Node.
-inline constexpr const char* issuerFreeLightUnavailable =
-    "A Light Miner alone cannot receive tickets on this testnet yet: Horizon runs as a Full Node.";
-
-inline HorizonRoleSelection readStartupRole(bool goldOnlyTestnet, bool issuerFree, const QString& path,
-                                            bool lightDoors = false) {
+// On an issuer-free chain a Light Miner signs its own reservation and hands it to a full node, which it
+// finds by itself on the peer-to-peer network (engine: light_peer_client). A fresh installation still
+// starts as a Full Node. Until then this chain had no Light Miner: a computer whose old choice was
+// "light-miner" has run as a Full Node since, and an update never turns that node off by itself.
+inline HorizonRoleSelection readStartupRole(bool goldOnlyTestnet, bool issuerFree, const QString& path) {
     const auto selection = readHorizonRole(goldOnlyTestnet, path,
         issuerFree || !goldOnlyTestnet ? HorizonRole::FullNode : HorizonRole::LightMiner);
-    if (!issuerFree || lightDoors || selection.role == HorizonRole::FullNode) return selection;
-    return {HorizonRole::FullNode, QString::fromLatin1(issuerFreeLightUnavailable)};
+    if (!issuerFree || !selection.earlierLight) return selection;
+    return {HorizonRole::FullNode,
+            QStringLiteral("Light Miner is available again. Horizon still runs as a Full Node: choose Light Miner above to switch."),
+            true};
 }
 
 inline bool saveHorizonRole(const QString& path, HorizonRole role) {
     const QFileInfo info(path);
     if (info.isSymLink() || !QDir().mkpath(info.absolutePath())) return false;
-    const QByteArray mode = role == HorizonRole::LightMiner ? "light-miner\n" : "full-node\n";
+    const QByteArray mode = role == HorizonRole::LightMiner ? "light-miner-p2p\n" : "full-node\n";
     QSaveFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(mode) == mode.size() && file.commit();
 }

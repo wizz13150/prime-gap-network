@@ -71,7 +71,7 @@ def roles_code():
         'RESTART': ('struct HorizonRestart {', '\n};\n'),
         'COMMIT': ('const bool roleClose=roleTransition->pending(epoch);','if(!useLocalCore)return finish();'),
         'CAPTURE': ('captureMiningUpdate=[canvas,cpuFleet,pendingUpdateResume]', '// After every applied mining request:'),
-        'SWITCH': ('[&window,&roleNotice,roleTransition,closeOwned,&captureMiningUpdate,pendingUpdateResume]', ',roleNotice,top,'),
+        'SWITCH': ('[&window,&roleNotice,roleTransition,closeOwned,&captureMiningUpdate,pendingUpdateResume]', ',roleNotice,top)'),
         'RESTORE': ('try{*pendingUpdateResume=pgn::update::takeMiningUpdateResume(', 'if(resumeAfterInterruption)pgn::diagnostics::recordEvent'),
         'REQUEST': ('const auto requestLightMining=[canvas,lightWorker,device,', 'const auto localHost=QDir(root).filePath("EngineRuntime/network/'),
         'PICK': ('if(!paired&&profileGpu.isEmpty()&&environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty()){',
