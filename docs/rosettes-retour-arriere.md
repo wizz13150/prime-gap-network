@@ -80,10 +80,11 @@ Pour tout annuler, du plus récent au plus ancien :
 git revert --no-edit 848c676b 280f266b 285c06ac 0927b409
 ```
 
-N'annulez pas les commits de fusion `788aaa5a` et `6cd329d7` : ils apportent le lot correctif, pas les rosettes.
+N'annulez pas les commits de fusion `788aaa5a`, `6cd329d7` et `6574d92d` : ils apportent le lot correctif, pas les
+rosettes. La branche est fusionnée avec le lot `66007aa1` par `6574d92d`.
 
-Essai fait le 17 décembre sur une copie de `848c676b` : aucun conflit, et l'arbre obtenu est identique à celui du lot
-`762d54a6`, sans les rosettes.
+Essai fait le 17 décembre sur une copie de `6574d92d` : aucun conflit, et le code obtenu est identique à celui du lot
+`66007aa1`. Seule cette note reste ; `git revert` de son propre commit la retire aussi.
 
 Deux retours partiels passent aussi sans conflit. Ils n'ont été ni compilés ni testés :
 
