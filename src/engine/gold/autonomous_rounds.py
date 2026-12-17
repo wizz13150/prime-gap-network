@@ -46,6 +46,7 @@ def select_slots(remaining, limit=AUDIT_SLOTS_PER_TICKET):
 PRIOR = "prior:"
 ANSWER_ATTEMPTS = 6  # an answer refused while the node reads a new block is sent again for a minute
 ANSWER_RETRY_SECONDS = 10
+HEAD_WAIT_STEPS, HEAD_WAIT_SECONDS = 10, 0.5  # an answer on a block not read yet waits up to 5 s for it
 
 
 def prior_key(request):
@@ -412,6 +413,13 @@ class AutonomousRounds:
             return offers
 
     def receive(self, actor, tip, subject, item):
+        # The answer often arrives with the block that follows it: the indexer reads that block within seconds.
+        # Waiting for it here spares the miner a refusal and a resend (WIZZ, 17 Dec 2026).
+        for _ in range(HEAD_WAIT_STEPS):
+            with self.lock:
+                if self.head == tip:
+                    break
+            time.sleep(HEAD_WAIT_SECONDS)
         with self.lock:
             if type(subject) is not str or self.head != tip:
                 raise InvalidScope("Unknown autonomous report at this head")
