@@ -300,7 +300,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     socket->write(QJsonDocument(updateOwned()).toJson(QJsonDocument::Compact)+"\n");socket->flush();
    }else if(command=="close\n"){
     if(!closeOwned){socket->write("not-ready\n");socket->flush();return;}
-    socket->write("closing\n");socket->flush();QTimer::singleShot(50,&app,[&closeOwned]{closeOwned();});
+    socket->write("closing\n");socket->flush();QTimer::singleShot(50,&app,[&closeOwned]{if(closeOwned)closeOwned();});
    }else if(command.startsWith("start:")||command.startsWith("stop:")){
     const bool start=command.startsWith("start:");const auto id=QString::fromUtf8(command.mid(start?6:5)).trimmed();const QUuid parsed(id);
     const auto& action=start?startOwned:stopOwned;
@@ -628,8 +628,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    firstRunWindow->card()->onDone=[&outcome,&waiting](pgn::ui::FirstRunResult result,pgn::app::FirstRunAnswers answers){
     outcome.emplace(result,std::move(answers));waiting.quit();
    };
+   // Closed by its channel (a remote rollback): Horizon quits as when asked to while the assistant is open,
+   // so the choices already here are kept (WIZZ, 18 Dec 2026: "not-ready" until the window existed).
+   closeOwned=[&waiting]{waiting.quit();};
    firstRunWindow->show();firstRunWindow->raise();firstRunWindow->activateWindow();
    waiting.exec();
+   closeOwned=nullptr;
    pgn::app::FirstRunHooks hooks;
    hooks.forgetMining=[data=pgn::app::mutableDataRoot(root)]{
     try{pgn::update::clearMiningRequested(data);}catch(const std::exception& error){std::cerr<<"First start: "<<error.what()<<"\n";}
