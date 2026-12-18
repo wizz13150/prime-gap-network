@@ -234,6 +234,10 @@ class Announcement(unittest.TestCase):
                                                  if key != "peak_minute_24h"})), STALE)
         with self.assertRaises(node_load.Foreign):
             decode(signed(dict(self.fields, schema="PGN_NODE_LOAD_V2")))
+        # A later version may also grow the piece beyond 1 KB (the relay bounds every piece itself).
+        bigger = signed(dict(self.fields, schema="PGN_NODE_LOAD_V2", notes="x" * 1200))
+        self.assertGreater(len(bigger), node_load.MAX_BYTES)
+        self.assertEqual(self.mine.judge(bigger), STALE)
 
     def test_a_node_that_cannot_verify_its_own_signature_publishes_nothing_and_retries_once_a_minute(self):
         signs, clock = [], Clock(0.0)
@@ -268,7 +272,7 @@ class Announcement(unittest.TestCase):
         self.assertEqual(names, {"%016x" % n for n in range(2, 6)})
 
     def test_malformed_pieces_are_refused(self):
-        for data in (b"", b"{}", b'{"schema":2}', b"[]", b"x" * 2000, self.piece.replace(b'"time"', b' "time"')):
+        for data in (b"", b"{}", b'{"schema":2}', b"[]", b"x" * 1000, self.piece.replace(b'"time"', b' "time"')):
             self.assertIs(self.mine.judge(data), False)
 
     def test_the_kind_offers_only_the_own_latest_piece(self):
@@ -297,6 +301,14 @@ class Announcement(unittest.TestCase):
         self.mine.index()
         kind.pieces()
         self.assertIn(ids(node_load.NODE_LOAD, later), withdrawn)
+
+    def test_the_piece_held_stays_in_the_store_when_it_comes_again(self):
+        withdrawn = []
+        kind = NodeLoadKind(self.mine, withdraw=withdrawn.extend)
+        self.mine.receive(self.piece)
+        self.mine.receive(self.piece)  # offered again after the relay forgot it had seen it
+        kind.pieces()
+        self.assertNotIn(node_load.piece_id(node_load.NODE_LOAD, self.piece), withdrawn)
 
     def test_withdrawn_pieces_leave_the_real_relay_store(self):
         class Quiet:
@@ -552,6 +564,13 @@ class Index(unittest.TestCase):
         finally:
             mine.stop()
         self.assertIsNone(mine._thread)
+        # After the stop, a reader still never waits for Core: it gets the last index, then "stale".
+        mine.proven = None
+        mine._compute = lambda: self.fail("computed on the request path")
+        self.assertEqual(mine.index()["proof_source"], "chain_24h")
+        mine.clock.now += node_load.STALE_INDEX + 1
+        stale = mine.index()
+        self.assertEqual((stale["state"], stale["reason"]), (UNKNOWN, "stale"))
 
 
 # ---------------------------------------------------------------------------------------------------- step 6

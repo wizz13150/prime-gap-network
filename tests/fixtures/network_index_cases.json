@@ -1,0 +1,399 @@
+{
+ "busy": {
+  "availability": {
+   "answering": 3,
+   "newest_seconds": 10,
+   "oldest_seconds": 10
+  },
+  "capacity": {
+   "light_miners_estimate": 14,
+   "light_places": 36,
+   "light_used": 27,
+   "peak_minute_24h": 42,
+   "served_last_minute": 21,
+   "served_per_minute_last_hour": 21,
+   "work_places": 72,
+   "work_used": 47
+  },
+  "congestion": {
+   "oldest_audit_seconds": 600,
+   "refused_10_min": {
+    "quota": 0,
+    "saturation": 0,
+    "temporary": 6
+   },
+   "saturated_nodes": 0,
+   "saturated_since": null
+  },
+  "coverage": {
+   "declared": 0,
+   "known": 3,
+   "proven": 3
+  },
+  "genesis": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "load": {
+   "light_ratio": 0.75,
+   "median_node_ratio": 0.75,
+   "ratio": 0.75,
+   "work_ratio": 0.6527777777777778
+  },
+  "measured_state": "busy",
+  "nodes": [
+   {
+    "age_seconds": 10,
+    "node": "00000000",
+    "own": true,
+    "owner": "abababab",
+    "places": {
+     "light": [
+      9,
+      12
+     ],
+     "work": [
+      15,
+      24
+     ]
+    },
+    "proven": true,
+    "saturated": false,
+    "served_last_minute": 6
+   },
+   {
+    "age_seconds": 10,
+    "node": "00000000",
+    "own": false,
+    "owner": "abababab",
+    "places": {
+     "light": [
+      10,
+      12
+     ],
+     "work": [
+      18,
+      24
+     ]
+    },
+    "proven": true,
+    "saturated": false,
+    "served_last_minute": 7
+   },
+   {
+    "age_seconds": 10,
+    "node": "00000000",
+    "own": false,
+    "owner": "abababab",
+    "places": {
+     "light": [
+      8,
+      12
+     ],
+     "work": [
+      14,
+      24
+     ]
+    },
+    "proven": true,
+    "saturated": false,
+    "served_last_minute": 8
+   }
+  ],
+  "proof_source": "chain_24h",
+  "reason": "places_at_70",
+  "schema": "PGN_NETWORK_INDEX_V1",
+  "state": "busy",
+  "time": 10000
+ },
+ "fluid": {
+  "availability": {
+   "answering": 3,
+   "newest_seconds": 10,
+   "oldest_seconds": 10
+  },
+  "capacity": {
+   "light_miners_estimate": 5,
+   "light_places": 36,
+   "light_used": 10,
+   "peak_minute_24h": 42,
+   "served_last_minute": 21,
+   "served_per_minute_last_hour": 21,
+   "work_places": 72,
+   "work_used": 19
+  },
+  "congestion": {
+   "oldest_audit_seconds": 240,
+   "refused_10_min": {
+    "quota": 0,
+    "saturation": 0,
+    "temporary": 6
+   },
+   "saturated_nodes": 0,
+   "saturated_since": null
+  },
+  "coverage": {
+   "declared": 1,
+   "known": 4,
+   "proven": 3
+  },
+  "genesis": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "load": {
+   "light_ratio": 0.2777777777777778,
+   "median_node_ratio": 0.25,
+   "ratio": 0.2777777777777778,
+   "work_ratio": 0.2638888888888889
+  },
+  "measured_state": "fluid",
+  "nodes": [
+   {
+    "age_seconds": 10,
+    "node": "00000000",
+    "own": true,
+    "owner": "abababab",
+    "places": {
+     "light": [
+      3,
+      12
+     ],
+     "work": [
+      6,
+      24
+     ]
+    },
+    "proven": true,
+    "saturated": false,
+    "served_last_minute": 6
+   },
+   {
+    "age_seconds": 10,
+    "node": "00000000",
+    "own": false,
+    "owner": "abababab",
+    "places": {
+     "light": [
+      5,
+      12
+     ],
+     "work": [
+      9,
+      24
+     ]
+    },
+    "proven": true,
+    "saturated": false,
+    "served_last_minute": 7
+   },
+   {
+    "age_seconds": 10,
+    "node": "00000000",
+    "own": false,
+    "owner": "abababab",
+    "places": {
+     "light": [
+      2,
+      12
+     ],
+     "work": [
+      4,
+      24
+     ]
+    },
+    "proven": true,
+    "saturated": false,
+    "served_last_minute": 8
+   },
+   {
+    "age_seconds": 10,
+    "node": "00000000",
+    "own": false,
+    "owner": "cdcdcdcd",
+    "places": {
+     "light": [
+      12,
+      12
+     ],
+     "work": [
+      0,
+      24
+     ]
+    },
+    "proven": false,
+    "saturated": false,
+    "served_last_minute": 0
+   }
+  ],
+  "proof_source": "chain_24h",
+  "reason": "room_left",
+  "schema": "PGN_NETWORK_INDEX_V1",
+  "state": "fluid",
+  "time": 10000
+ },
+ "saturated": {
+  "availability": {
+   "answering": 3,
+   "newest_seconds": 10,
+   "oldest_seconds": 10
+  },
+  "capacity": {
+   "light_miners_estimate": 18,
+   "light_places": 36,
+   "light_used": 35,
+   "peak_minute_24h": 42,
+   "served_last_minute": 21,
+   "served_per_minute_last_hour": 21,
+   "work_places": 72,
+   "work_used": 65
+  },
+  "congestion": {
+   "oldest_audit_seconds": 900,
+   "refused_10_min": {
+    "quota": 0,
+    "saturation": 8,
+    "temporary": 6
+   },
+   "saturated_nodes": 2,
+   "saturated_since": 9400
+  },
+  "coverage": {
+   "declared": 0,
+   "known": 3,
+   "proven": 3
+  },
+  "genesis": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "load": {
+   "light_ratio": 0.9722222222222222,
+   "median_node_ratio": 1.0,
+   "ratio": 0.9722222222222222,
+   "work_ratio": 0.9027777777777778
+  },
+  "measured_state": "saturated",
+  "nodes": [
+   {
+    "age_seconds": 10,
+    "node": "00000000",
+    "own": true,
+    "owner": "abababab",
+    "places": {
+     "light": [
+      12,
+      12
+     ],
+     "work": [
+      22,
+      24
+     ]
+    },
+    "proven": true,
+    "saturated": true,
+    "served_last_minute": 6
+   },
+   {
+    "age_seconds": 10,
+    "node": "00000000",
+    "own": false,
+    "owner": "abababab",
+    "places": {
+     "light": [
+      11,
+      12
+     ],
+     "work": [
+      20,
+      24
+     ]
+    },
+    "proven": true,
+    "saturated": true,
+    "served_last_minute": 7
+   },
+   {
+    "age_seconds": 10,
+    "node": "00000000",
+    "own": false,
+    "owner": "abababab",
+    "places": {
+     "light": [
+      12,
+      12
+     ],
+     "work": [
+      23,
+      24
+     ]
+    },
+    "proven": true,
+    "saturated": false,
+    "served_last_minute": 8
+   }
+  ],
+  "proof_source": "chain_24h",
+  "reason": "places_at_90",
+  "schema": "PGN_NETWORK_INDEX_V1",
+  "state": "saturated",
+  "time": 10000
+ },
+ "unknown": {
+  "availability": {
+   "answering": 1,
+   "newest_seconds": 10,
+   "oldest_seconds": 10
+  },
+  "capacity": {
+   "light_miners_estimate": 2,
+   "light_places": 12,
+   "light_used": 4,
+   "peak_minute_24h": 12,
+   "served_last_minute": 6,
+   "served_per_minute_last_hour": 6,
+   "work_places": 24,
+   "work_used": 7
+  },
+  "congestion": {
+   "oldest_audit_seconds": null,
+   "refused_10_min": {
+    "quota": 0,
+    "saturation": 0,
+    "temporary": 2
+   },
+   "saturated_nodes": 0,
+   "saturated_since": null
+  },
+  "coverage": {
+   "declared": 0,
+   "known": 1,
+   "proven": 1
+  },
+  "genesis": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "load": {
+   "light_ratio": 0.3333333333333333,
+   "median_node_ratio": 0.3333333333333333,
+   "ratio": 0.3333333333333333,
+   "work_ratio": 0.2916666666666667
+  },
+  "measured_state": "unknown",
+  "nodes": [
+   {
+    "age_seconds": 10,
+    "node": "00000000",
+    "own": true,
+    "owner": "abababab",
+    "places": {
+     "light": [
+      4,
+      12
+     ],
+     "work": [
+      7,
+      24
+     ]
+    },
+    "proven": true,
+    "saturated": false,
+    "served_last_minute": 6
+   }
+  ],
+  "proof_source": "chain_24h",
+  "reason": "fewer_than_two_proven_nodes",
+  "schema": "PGN_NETWORK_INDEX_V1",
+  "state": "unknown",
+  "time": 10000
+ }
+}

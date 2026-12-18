@@ -54,6 +54,7 @@ MAX_NODES_PER_OWNER = 4      # one key can run a few nodes; it cannot flood the 
 MAX_HELD = 256
 PROVEN_SECONDS = 86400
 PROVEN_REFRESH = 600.0
+STALE_INDEX = 120.0          # an index older than this is served as unknown ("stale")
 _NODE = re.compile(r"[0-9a-f]{16}\Z")
 _FIELDS = frozenset({"schema", "genesis", "height", "owner", "node", "time", "places", "refused", "served_last_minute",
                      "served_last_hour", "peak_minute_24h", "saturated_since", "signature"})
@@ -81,8 +82,11 @@ class Foreign(ValueError):
 def decode(data):
     """The fields of a well formed, bounded piece. Foreign for another version, ValueError when malformed."""
     data = bytes(data)
-    if not 0 < len(data) <= MAX_BYTES:
-        raise ValueError("node_load piece size")
+    if not data:
+        raise ValueError("Empty node_load piece")
+    if len(data) > MAX_BYTES:
+        # A later version may grow the piece; the relay already bounds every piece (work_relay.MAX_PIECE).
+        raise Foreign("node_load piece beyond this version's size")
     try:
         item = json.loads(data.decode("ascii"))
     except (UnicodeError, ValueError, RecursionError) as problem:
@@ -203,7 +207,7 @@ class NodeLoadService:
         self._hold = network_index.StateHold()
         self._hashes = {}         # (owner, node) -> relay id of the piece held for it
         self._retired = []        # relay ids of replaced or expired pieces, withdrawn at the relay's next sweep
-        self._stop, self._thread = Event(), None
+        self._stop, self._thread, self._started = Event(), None, False
 
     # ------------------------------------------------------------ own announcement
     def own_fields(self):
@@ -292,7 +296,9 @@ class NodeLoadService:
         with self._lock:
             held = self._held.get(key)
             if held is not None and held["time"] >= item["time"]:
-                self._retired.append(piece_id(NODE_LOAD, bytes(data)))
+                late = piece_id(NODE_LOAD, bytes(data))
+                if late != self._hashes.get(key):  # the very piece held stays in the store
+                    self._retired.append(late)
                 return
             self._keep(key, item, bytes(data))
             same = sorted((k for k in self._held if k[0] == item["owner"]), key=lambda k: self._held[k]["time"])
@@ -306,16 +312,22 @@ class NodeLoadService:
         """The network index. Once start() runs, its own thread computes it every 15 seconds and a reader never waits
         for Core (Light Miners have 4 workers); before its first turn the index says unknown. Without the thread
         (tests), it is computed here at most every 15 seconds."""
-        if self._thread is not None:
-            index = self._index
+        if self._started:  # also after stop(): a reader never computes here once the thread has run
+            index, at = self._index, self._index_at
             if index is None:
-                index = {**network_index.compute([], self.wall()), "reason": "starting", "genesis": self.genesis,
-                         "proof_source": "unavailable", "measured_state": network_index.UNKNOWN}
+                return self._unknown("starting")
+            if self.clock() - at > STALE_INDEX:
+                # Core too slow to finish a turn: an old word is never served as the current one.
+                return self._unknown("stale")
             return index
         with self._index_lock:
             if self._index is None or self.clock() - self._index_at >= 15:
                 self._refresh()
             return self._index
+
+    def _unknown(self, reason):
+        return {**network_index.compute([], self.wall()), "reason": reason, "genesis": self.genesis,
+                "proof_source": "unavailable", "measured_state": network_index.UNKNOWN}
 
     def _refresh(self):
         self._index = self._compute()
@@ -331,6 +343,7 @@ class NodeLoadService:
             self._stop.wait(15)
 
     def start(self):
+        self._started = True
         self._stop.clear()
         self._thread = Thread(target=self._run, name="gold-network-index", daemon=True)
         self._thread.start()

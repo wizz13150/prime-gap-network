@@ -854,10 +854,14 @@ class GoldGatewayServer(_PooledTlsServer):
 
         service = NodeLoadService(gateway.genesis, signer.script, signer.sign, signer.verify, load, head=gateway._head,
                                   proven=ProvenScripts(rpc.call), audit_age=audit_age)
-        gateway.node_loads = service
-        if self.relay is not None:
-            self.relay.add_kind(NodeLoadKind(service, withdraw=self.relay.relay.withdraw_publications))
         service.start()  # the index is computed off the request path: a Light Miner never waits for Core here
+        try:
+            if self.relay is not None:
+                self.relay.add_kind(NodeLoadKind(service, withdraw=self.relay.relay.withdraw_publications))
+        except Exception:
+            service.stop()
+            raise
+        gateway.node_loads = service  # served only once its thread runs
         return service
 
     def _answer_light_peer(self, rpc, peer, identity, status, value):
