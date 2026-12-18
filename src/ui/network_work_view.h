@@ -6,6 +6,7 @@
 #include "ui/audit_status_presentation.h"
 #include "ui/audit_slot_presentation.h"
 #include "ui/compute_lease_presentation.h"
+#include "ui/gap_rosette.h"
 #include "ui/public_report_name.h"
 #include "ui/scientific_coverage_presentation.h"
 #include "ui/table_pager.h"
@@ -42,6 +43,7 @@
 #include <QFontMetrics>
 #include <QHash>
 #include <QSet>
+#include <algorithm>
 #include <functional>
 #include <utility>
 namespace pgn::ui {
@@ -58,6 +60,24 @@ inline bool workRowForLease(const QJsonObject& row,const QJsonObject& lease){
     }
     return !lease.contains("report_root")||!row.contains("report_root")||
            lease.value("report_root")==row.value("report_root");
+}
+// A ticket that gave one Gold or more, whoever mined it, carries the Gold rosette of tab 01's tables (Alex, 18 Dec 2026).
+// Its reports say whether they are a Gold ("gold"); their "block"/"height" is the block that SETTLED the report, never
+// the block the Gold found (ticket 290: found 112, settled 120). The blocks found are read only from "gold_blocks",
+// heights in chain order, when the page gives them; without them the rosette names no block rather than a wrong one.
+struct TicketGold { bool gold{};QList<qint64> blocks; };
+inline TicketGold ticketGold(const QJsonArray& reports,const QJsonObject& lease){
+    TicketGold result;
+    for(const auto& value:reports){const auto report=value.toObject();
+        if(report.value("gold").toBool()!=true||!workRowForLease(report,lease))continue;result.gold=true;
+        for(const auto& block:report.value("gold_blocks").toArray()){const auto height=block.toInteger(-1);if(height>0&&!result.blocks.contains(height))result.blocks.append(height);}}
+    std::sort(result.blocks.begin(),result.blocks.end());return result;
+}
+inline QString ticketGoldText(const TicketGold& gold){
+    if(!gold.gold)return {};
+    if(gold.blocks.isEmpty())return QStringLiteral("Gold");
+    QStringList heights;for(const auto height:gold.blocks)heights<<QString::number(height);
+    return QString::fromUtf8("Gold → block%1 %2").arg(gold.blocks.size()>1?"s":"").arg(heights.join(", "));
 }
 class NetworkWorkView final:public QWidget {
 public:
@@ -516,6 +536,7 @@ private:
             const int row=renderedRows++;if(row>=table_->rowCount())table_->insertRow(row);const auto label=lease.value("ticket_number").toString();
             QJsonObject reportRow;for(const auto& report:display.value("reports").toArray())if(workRowForLease(report.toObject(),lease)){reportRow=report.toObject();break;}
             const auto issuedCell=issuedFor(lease,reportRow,true);
+            const auto goldText=ticketGoldText(ticketGold(display.value("reports").toArray(),lease));
             const auto& issued=issuedCell.text;
             const auto deadlineText=ticketExpiryText(lease,QTimeZone::systemTimeZone(),audited);
             const QStringList cells{label.isEmpty()?QStringLiteral("Ticket"):"Ticket "+label,lease.value("start").toString()+" → "+lease.value("end").toString(),QString{},QString{},audited?"Audits passed":submitted?"Report submitted":"Assigned",issued,deadlineText};
@@ -526,7 +547,10 @@ private:
                 auto* sortable=static_cast<WorkTableItem*>(item);
                 if(col==0)sortable->setNumber(ticketNumber);
                 if(col==1)sortable->setNumber(lease.value("start").toString());
-                if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto tip="Exact request: "+lease.value("ticket_request").toString(id)+"\nOwned lower-prime interval: ["+lease.value("start").toString()+", "+lease.value("end").toString()+")";if(col==5)tip+="\n"+issuedCell.tooltip;if(item->toolTip()!=tip)item->setToolTip(tip);
+                if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto tip="Exact request: "+lease.value("ticket_request").toString(id)+"\nOwned lower-prime interval: ["+lease.value("start").toString()+", "+lease.value("end").toString()+")";if(col==5)tip+="\n"+issuedCell.tooltip;
+                if(col==0){if(!goldText.isEmpty())tip=goldText+"\n"+tip;
+                    if(item->data(Qt::AccessibleDescriptionRole).toString()!=goldText){item->setIcon(goldText.isEmpty()?QIcon{}:gapRosetteIcon(MeritTier::Gold,false));item->setData(Qt::AccessibleDescriptionRole,goldText);}}
+                if(item->toolTip()!=tip)item->setToolTip(tip);
                 if(col==4)presentAuditStatus(item,staged
                     ?stagedReportPresentation()
                     :ticketAuditPresentation(summaryStage,auditState,audited,submitted));
@@ -859,7 +883,7 @@ public:
         workspace_=new QSplitter(Qt::Vertical);workspace_->setObjectName("pgn-network-map-split");workspace_->setChildrenCollapsible(false);workspace_->setHandleWidth(6);
         if(atlas){atlas_=new TicketAtlasView(std::move(atlas));atlas_->inspect=[this](const QString& id,const QString& number){revealRequested_=true;inspect(id,number);};atlas_->dismiss=[this]{dismissSelection();};atlas_->onViewportChanged=[this]{if(onAtlasProjectionChanged)onAtlasProjectionChanged();};workspace_->addWidget(atlas_);}
         content_=new QSplitter(Qt::Horizontal);content_->setObjectName("pgn-network-evidence-split");content_->setChildrenCollapsible(false);content_->setHandleWidth(6);workspace_->addWidget(content_);box->addWidget(workspace_,1);
-        table_=new QTableWidget(0,7);table_->setObjectName("pgn-network-ticket-table");searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->setObjectName("pgn-work-search-progress");table_->setHorizontalHeaderLabels({"Ticket","Owned interval","Audit 1","Audit 2","Stage","Issued","Expires"});table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);table_->verticalHeader()->setMinimumSectionSize(22);table_->verticalHeader()->hide();table_->setWordWrap(false);table_->setItemDelegateForColumn(2,new AuditSlotDelegate(table_));table_->setItemDelegateForColumn(3,new AuditSlotDelegate(table_));table_->installEventFilter(this);table_->viewport()->installEventFilter(this);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);table_->setAlternatingRowColors(true);table_->setShowGrid(false);table_->verticalHeader()->setDefaultSectionSize(22);table_->horizontalHeader()->setFixedHeight(24);table_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+        table_=new QTableWidget(0,7);table_->setObjectName("pgn-network-ticket-table");searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->setObjectName("pgn-work-search-progress");table_->setHorizontalHeaderLabels({"Ticket","Owned interval","Audit 1","Audit 2","Stage","Issued","Expires"});table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);table_->verticalHeader()->setMinimumSectionSize(22);table_->verticalHeader()->hide();table_->setWordWrap(false);table_->setItemDelegateForColumn(0,new GapRosetteDelegate(table_));{const int badge=std::clamp(table_->verticalHeader()->defaultSectionSize()-2,10,20);table_->setIconSize({std::max(9,badge*24/28),badge});}table_->setItemDelegateForColumn(2,new AuditSlotDelegate(table_));table_->setItemDelegateForColumn(3,new AuditSlotDelegate(table_));table_->installEventFilter(this);table_->viewport()->installEventFilter(this);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);table_->setAlternatingRowColors(true);table_->setShowGrid(false);table_->verticalHeader()->setDefaultSectionSize(22);table_->horizontalHeader()->setFixedHeight(24);table_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
         // Same look as the first tab's tables (Alex, 13 Dec 2026): rounded frame, no grid, alternate rows, a short readable header.
         table_->setStyleSheet("QTableWidget#pgn-network-ticket-table{font:12px 'Segoe UI';background:#061b22;alternate-background-color:#0a2830;color:#e8fffb;border:1px solid #17434d;border-radius:8px;selection-background-color:#245f68;selection-color:#ffffff;} QTableWidget#pgn-network-ticket-table QHeaderView::section{font:600 12px 'Segoe UI';color:#cfe3e6;background:#0a2830;border:0;border-bottom:1px solid #17434d;padding:2px 6px;} QTableWidget#pgn-network-ticket-table::item{padding:0px 3px;} QTableWidget#pgn-network-ticket-table::item:selected,QTableWidget#pgn-network-ticket-table::item:selected:!active{background-color:#245f68;color:#ffffff;border-top:1px solid #5be3cc;border-bottom:1px solid #5be3cc;}");table_->setEditTriggers(QAbstractItemView::NoEditTriggers);table_->setMinimumSize(300,216);auto* tablePanel=new QWidget;tablePanel->setObjectName("pgn-network-table-panel");auto* tableBox=new QVBoxLayout(tablePanel);tableBox->setContentsMargins(0,0,0,0);tableBox->setSpacing(4);statusSlot_=new QStackedWidget;statusSlot_->setObjectName("pgn-network-status-slot");statusSlot_->setFixedSize(190,30);status_->setObjectName("pgn-network-work-status");status_->setWordWrap(false);statusSlot_->addWidget(summary_);statusSlot_->addWidget(status_);top->addWidget(statusSlot_);tableBox->addLayout(top);auto* legend=legend_=new QLabel(ticketStageLegendText());legend->setObjectName("pgn-network-state-legend");legend->setTextFormat(Qt::RichText);legend->setWordWrap(true);legend->setTextInteractionFlags(Qt::LinksAccessibleByMouse|Qt::LinksAccessibleByKeyboard);legend->setToolTip("Click a status to hide or show its tickets in the table");connect(legend,&QLabel::linkActivated,this,[this](const QString& link){toggleStage(link);});legend->setStyleSheet("font:11px 'Segoe UI';color:#a9c6ca;");legend->setMaximumHeight(34);tableBox->addWidget(legend);tableBox->addWidget(table_,1);content_->addWidget(tablePanel);
         details_=new QTreeWidget;details_->setObjectName("pgn-network-ticket-evidence");details_->setHeaderLabels({"Evidence","Value"});details_->setColumnWidth(0,175);details_->setWordWrap(true);details_->setTextElideMode(Qt::ElideNone);details_->setUniformRowHeights(false);details_->setMinimumSize(280,140);details_->setStyleSheet("QTreeWidget{font:12px 'Segoe UI';} QTreeWidget::item{padding:1px 1px;}");details_->setIndentation(12);
