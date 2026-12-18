@@ -45,8 +45,20 @@
   const earlier = window.pgnLensChannel;
   window.pgnLensChannel = packet => { if (packet?.channel && packet.status === "ready" && packet.stats) latest[packet.channel + "|" + packet.source] = packet; return earlier ? earlier(packet) : false; };
   const dist = c => !Number.isFinite(c?.sigmas) ? "—" : c.at_floor ? "beyond all " + n0(c.worlds || 0) + " replicates" : signed(c.sigmas);
+  // Views whose figures are cards in the page itself: the verdict is read off their own cards.
+  const cards = pane => [...pane.querySelectorAll(".tokens > div")].map(c => [c.querySelector("strong")?.textContent.trim() || "", c.querySelector("span")?.textContent.trim() || ""]);
+  const FROM_CARDS = {
+    "your-gaps": pane => { const all = cards(pane), z = all.find(([a, b]) => /σ$/.test(a) && /unusual/i.test(b)); if (!z) return null;
+      const zz = Number(z[0].replace("−", "-").replace(/[^-\d.]/g, "")), why = z[1].split(" · ")[1] || zone(zz), big = all.find(([, b]) => /Gap$/i.test(b)) || all[0];
+      return {tone: toneOf(zz), text: "The most unusual ticket is " + z[0].replace(" ", "\u00a0") + " from chance: " + why, sub: z[1].split(" · ")[0] + ". A single ticket picked among many always looks rare; the figure is already judged as the best of them.", facts: [all.find(([, b]) => /^Tickets$/.test(b)) || all[0], big, z].map(([x, y]) => [x, y.length > 46 ? y.split(" · ")[0] : y])}; },
+    "gap-after-gap": pane => { const first = cards(pane)[0]; if (!first || !/%$/.test(first[0])) return null;
+      const seen = parseFloat(first[0]), chance = parseFloat((first[1].match(/chance ([\d.]+) %/) || [])[1]); if (!Number.isFinite(chance)) return null;
+      return {tone: Math.abs(seen - chance) < 1 ? "chance" : seen < chance ? "below" : "above", text: "Consecutive primes remember each other: " + first[0] + " of them keep their last digit, where chance gives " + chance + " %", sub: "The shuffles of the same residues are far from this figure (see the cards below); this is the bias of consecutive primes known since Lemke Oliver and Soundararajan (2016).", facts: cards(pane).slice(0, 3).map(([x, y]) => [x, y.length > 46 ? y.split(" · ")[0].split(":")[0] : y])}; }};
+  const seenCards = {};
   setInterval(() => {
-    const id = location.hash.slice(1), spec = STAT[id], pane = document.getElementById("native-" + id);
+    const here = location.hash.slice(1), paneHere = document.getElementById("native-" + here);
+    if (FROM_CARDS[here] && paneHere && !paneHere.hidden) { const tiles = paneHere.querySelector(".tokens"), sig = tiles ? tiles.innerText.slice(0, 200) : ""; if (sig && (seenCards[here] !== sig || !paneHere.querySelector(":scope > .vb"))) { seenCards[here] = sig; banner(here, FROM_CARDS[here](paneHere)); } return; }
+    const id = here, spec = STAT[id], pane = paneHere;
     if (!spec || !pane || pane.hidden) return;
     const want = pane.querySelector(":scope > .tools select")?.value, list = Object.entries(latest).filter(([k]) => k.startsWith(spec[0] + "|")), pick = (want && latest[spec[0] + "|" + want]) || list.map(x => x[1]).at(-1);
     const sig = pick ? spec[0] + pick.source + (pick.tickets ?? pick.gaps ?? "") + Object.keys(pick.stats).join() : "";
@@ -57,7 +69,7 @@
     banner(id, {tone: calm ? "chance" : "check", text: calm ? "Nothing here leaves chance: the furthest of " + found.length + " looks, " + name + ", is " + dist(far) : name.charAt(0).toUpperCase() + name.slice(1) + " stands out: " + dist(far) + " from chance, " + zoneOf,
       sub: "Each distance is measured against shuffled replicates and corrected for the " + found.length + " look" + (found.length > 1 ? "s" : "") + " of this view. Under 2 σ is ordinary; at 5 σ, look for a mistake first.",
       facts: [[dist(far), "Furthest from chance"], [zoneOf, "After correction"], ...(Number.isFinite(read) ? [[n0(read), "Read"]] : [])]});
-  }, 400);
+  }, 120);
   const toneOf = z => !Number.isFinite(z) ? "note" : z >= 2 ? "above" : z <= -2 ? "below" : "chance";
   const ours = s => s.source === "own" ? "Your" : "Our";
   let wanted = null;   // a view may leave its verdict here while it draws

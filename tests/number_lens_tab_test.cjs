@@ -95,6 +95,7 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
       check(seen.tools.every(h => h === 30), `${key}: controls of ${[...new Set(seen.tools)]} px`);
       const layout = `${seen.left} · ${seen.font}`; layouts.set(layout, [...(layouts.get(layout) || []), key]);
       if (shots) {
+        await sleep(400);  // the verdict banner of the older views is placed a moment after their figures
         fs.mkdirSync(shots, {recursive: true});
         const {w, h} = await run("({w: innerWidth, h: Math.min(4000, document.documentElement.scrollHeight)})");
         const image = await send("Page.captureScreenshot", {format: "png", captureBeyondViewport: true, clip: {x: 0, y: 0, width: w, height: h, scale: 1}});
