@@ -193,6 +193,65 @@ class OneSearchPerAudit(shown.Bench):
         self.assertEqual(sorted(done), [False, True])
         self.once(1)
 
+    def test_a_search_known_here_is_kept(self):
+        """Fable, 18 Dec 2026: A was told to go on and searches; B asks 10 s later with a clock 15 s behind. It
+        would rank first: a door keeps the first one it knows, as it keeps the first reservation it served."""
+        second = self.right.miner(m.B)
+        late = []
+
+        def meanwhile():  # 10 s into A's search
+            if not late:
+                late.append(second.autonomous.tell_taken(second, None, (theirs,), int(ar.time.time()) - 15))
+        first = self.auditor(self.left, m.A, 20, meanwhile)
+        mine, theirs = self.takes(first, self.left)[0], self.takes(second, self.right)[0]
+        self.assertEqual(key(mine), key(theirs))
+        self.assertTrue(first.compute(mine))
+        self.assertEqual(late, [False])
+        self.once(1)
+
+    def test_the_second_of_two_crossed_searches_holds_nothing(self):
+        """Fable, 18 Dec 2026: if the first one fails, the audit is open at once, not an hour later."""
+        first, second = self.left.miner(m.A), self.right.miner(m.B)
+        mine, theirs = self.takes(first, self.left)[0], self.takes(second, self.right)[0]
+        crossed, talked = [], []
+
+        def meanwhile():  # both nodes wait: the takes cross meanwhile
+            if not crossed:
+                crossed.append(None)
+                crossed[0] = second.autonomous.tell_taken(second, None, (theirs,), int(ar.time.time()))
+            elif not talked:
+                talked.append(self.talk(self.left, self.right))
+        self.waited = meanwhile
+        crossed.append(first.autonomous.tell_taken(first, None, (mine,), int(ar.time.time())))
+        self.assertEqual(sorted(crossed), [False, True])
+        winner = m.A if crossed[1] else m.B
+        self.talk(self.left, self.right)
+        request, slot = key(mine)
+        for node in (self.left, self.right):
+            held = [(who, end > self.now) for report, slots in node.service.autonomous.held.items()
+                    if report[0] == request for who, end, began in slots.get(slot, {}).values()
+                    if began is not None]
+            self.assertEqual(sorted(held), sorted([(m.A, m.A == winner), (m.B, m.B == winner)]), node)
+
+    def test_a_node_older_than_the_search_kind_holds_the_audit(self):
+        """66007aa1 carries "taken-audit" only, and ignores the other kind without a strike (neighbour_relay:
+        STALE). The miner signs that take too as its search begins (93ef19f0): the audit is not handed out there."""
+        del self.right.relay.kinds[ar.SEARCH_TAKEN]
+        other = self.right.miner(m.B)
+        open_there = []
+
+        def meanwhile():
+            self.right.service.step()
+            open_there.extend(key(task) for task in self.takes(other, self.right))
+        worker = self.auditor(self.left, m.A, 18, meanwhile)
+        task = self.takes(worker, self.left)[0]
+        self.talk(self.left, self.right)
+        self.right.service.step()  # its neighbours are heard: it hands audits out after LISTEN_SECONDS
+        self.now += ar.TAKE_HOLD_SECONDS + 1  # the takes of its ticket are over
+        self.assertTrue(worker.compute(task))
+        self.assertTrue(open_there, "nothing was handed out there")
+        self.assertNotIn(key(task), open_there)
+
     def test_a_take_refused_at_a_new_block_is_signed_again(self):
         """The node had read a new block: it refused the head the miner signed its take on."""
         from light_work_client import WorkConnectionError

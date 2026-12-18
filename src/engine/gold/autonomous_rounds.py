@@ -182,6 +182,8 @@ class AutonomousWorker:
     def perform(self, worker, task, submit):
         if not self.tell_taken(worker, None, (task,), int(time.time())):
             return False  # two miners never compute one audit: decided before the native batch starts
+        # Signed as before too (93ef19f0): a node older than the second of a search holds it for two minutes.
+        self.tell_taken(worker, None, (task,))
         job, actor = task.job, worker.cycle.script
         compute, found = self.samples(worker, task), []
 
@@ -575,7 +577,7 @@ class AutonomousRounds:
                     continue
                 if since is not None and self._began((number, report), slot, actor) is None:
                     crossed.append((number, report, slot))
-                self._hold((number, report), slot, actor, signature, since)
+                self._hold((number, report), slot, actor, signature, since, beacon)
                 (self.takes if since is None else self.searches).setdefault((number, report), {})[beacon, slot] = \
                     encode_piece(dict(genesis=self.service.genesis, actor=actor, head=head, request=request,
                                       taken=taken, item=index, signature=signature, **_since(since)))
@@ -750,14 +752,29 @@ class AutonomousRounds:
                                    position=p.position, path=list(p.path), draw=draw, slots=slots))
             return offers
 
-    def _hold(self, report, slot, actor, signature, since=None):
+    def _hold(self, report, slot, actor, signature, since=None, beacon=None):
         """An old copy of a take changes nothing: each signature holds once. A search holds its audit until its
-        lease ends, counted from the second it began. Caller holds the lock."""
+        lease ends, counted from the second it began. Of two searches that crossed, the one that ranks first holds
+        it, as the winner of a range of self reservations (SelfReservation.rank, 04827c29: the earlier end of the
+        lease, then a digest, audit_draw_key here); the other one holds nothing more, alike on every node, so that
+        the audit is open at once if the first one fails. Caller holds the lock."""
         takes = self.held.setdefault(report, {}).setdefault(slot, {})
         left = TAKE_HOLD_SECONDS if since is None else min(SEARCH_HOLD_SECONDS,
                                                            since + SEARCH_HOLD_SECONDS - time.time())
         if len(takes) < MAX_TAKES and left > 0:
             takes.setdefault(signature, (actor, time.monotonic() + left, since))
+        if since is None:
+            return
+        now = time.monotonic()
+        searches = {signature: (began + SEARCH_HOLD_SECONDS, audit_draw_key(beacon, who, report[0], slot))
+                    for signature, (who, end, began) in takes.items() if began is not None and now < end}
+        if not searches:
+            return
+        first = takes[min(searches, key=searches.get)][0]
+        for signature in searches:
+            who, _, began = takes[signature]
+            if who != first:
+                takes[signature] = who, 0, began
 
     def _began(self, report, slot, actor):
         """The second this miner's search of that audit began, for a search still held. Caller holds the lock."""
@@ -768,23 +785,17 @@ class AutonomousRounds:
     def _free(self, subject, job, slot, actor, since=None):
         """May this miner compute this audit? Two miners never compute one audit (Alex, 17 Dec 2026), and a search
         that differs is not repeated by the same auditor: the report waits for another one. An audit another miner
-        holds is not handed out. A search that begins (since) goes on unless another one ranks first: two searches
-        that crossed are told apart the same way on every node, as two self reservations of one range are
-        (SelfReservation.rank: the earlier end of the lease, then a digest, audit_draw_key here). A take of a miner
-        that has not begun its search yields to a search. Caller holds the lock."""
+        holds is not handed out. A search (since) goes on unless another miner's search holds the audit here: the
+        first one known is kept, as a door keeps the reservation it served first (04827c29); only two that crossed
+        are ranked (_hold). A take of a miner that has not begun its search yields to a search. Caller holds the
+        lock."""
         if (slot in self.answers.get(subject, ())
                 or any(author == actor for author, _ in self.disputes.get(subject, ()))):
             return False
-        report, now = _report_key(job), time.monotonic()
-        others = {who for who, end, _ in self.held.get(report, {}).get(slot, {}).values() if who != actor and now < end}
-        if since is None:
-            return not others
-
-        def rank(who, began):
-            return began + SEARCH_HOLD_SECONDS, audit_draw_key(job.draw.beacon, who, job.draw.report.request, slot)
-        mine = rank(actor, min(since, self._began(report, slot, actor) or since))
-        return all(mine < rank(who, began) for who in others
-                   if (began := self._began(report, slot, who)) is not None)
+        now = time.monotonic()
+        others = [began for who, end, began in self.held.get(_report_key(job), {}).get(slot, {}).values()
+                  if who != actor and now < end]
+        return not (others if since is None else [began for began in others if began is not None])
 
     def _taken(self, report):
         """{slot: miner} of the audits taken and still awaited, for the ticket table (violet). A miner that stopped
@@ -1293,13 +1304,13 @@ class TakenKind:
 
     def deliver(self, data):
         rounds = self.rounds
-        item, request, report, _, slot = self._item(data)
+        item, request, report, beacon, slot = self._item(data)
         with rounds.lock:
             found = rounds._find(request, report)
             if found is None:
                 return
             rounds.offered.setdefault(found[0], set()).add((slot, item["actor"]))
-            rounds._hold((request, report), slot, item["actor"], item["signature"], item.get("since"))
+            rounds._hold((request, report), slot, item["actor"], item["signature"], item.get("since"), beacon)
             rounds.touched.add(request)
 
     def pieces(self):
