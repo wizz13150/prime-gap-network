@@ -157,6 +157,15 @@ def _digest(path):
         return hashlib.file_digest(stream,'sha256').hexdigest()
 
 
+def _same_file(path, other):
+    """The same file on disk (hard link), never two files that look alike."""
+    try:
+        a,b=path.stat(),other.stat()
+    except OSError:
+        return False
+    return a.st_ino!=0 and os.path.samestat(a,b)
+
+
 def _write(path, value, maximum=stage.MAX_MANIFEST):
     stage._plain_chain(path)
     raw=(json.dumps(value,sort_keys=True,separators=(',',':'))+'\n').encode()
@@ -179,8 +188,14 @@ def _write(path, value, maximum=stage.MAX_MANIFEST):
         temporary.unlink(missing_ok=True)
 
 
-def inventory(root, *, legacy_portable=False, missing=None):
-    """Verify every declared code file in a managed or legacy portable cohort."""
+def inventory(root, *, legacy_portable=False, missing=None, linked=None):
+    """Verify every declared code file in a managed or legacy portable cohort.
+
+    linked maps a relative path to (file, sha256) of a file its caller verified
+    under the same writer lock. A cohort file that is that very file (a hard
+    link: same volume, same file index) has that fingerprint and is not read
+    again. Every other file is hashed.
+    """
     root=stage._plain_chain(root)
     raw=stage._read_plain(root/'components.json',stage.MAX_MANIFEST)
     value=stage._json(raw)
@@ -199,7 +214,9 @@ def inventory(root, *, legacy_portable=False, missing=None):
             path=stage._plain_chain(root/relative)
             if path.exists():
                 stage.require(path.is_relative_to(root)and path.is_file()and path.stat().st_size==row['bytes']<=stage.MAX_FILE,f'Cohort file size/path differs: {identity}: {relative}')
-                stage.require(_digest(path)==row['sha256'],f'Cohort file fingerprint differs: {identity}: {relative}')
+                source,verified=(linked or {}).get(relative,(None,None))
+                if not (verified==row['sha256'] and _same_file(path,source)):
+                    stage.require(_digest(path)==row['sha256'],f'Cohort file fingerprint differs: {identity}: {relative}')
             else:
                 if missing is None:
                     raise MissingCohortFile(f'Cohort code file missing: {identity}: {relative}. Install a complete verified Horizon package.')
@@ -902,13 +919,17 @@ class CohortStore:
             total=sum(size(name,f) for name,f in ordered if name not in reusable)
             self._ensure_preparation_space(before,total+stage.MAX_MANIFEST)
             pending=cohorts/('.pending-'+uuid.uuid4().hex);pending.mkdir()
+            linked={}
             try:
                 links_enabled=bool(reusable)
                 for index,(relative,source_file)in enumerate(ordered):
                     progress.report('prepare',completed=index,total=len(ordered))
                     target=pending/relative;target.parent.mkdir(parents=True,exist_ok=True)
                     if links_enabled and relative in reusable:
-                        try:os.link(reusable[relative],target);continue
+                        try:
+                            os.link(reusable[relative],target)
+                            linked[relative]=(reusable[relative],old_files[relative.casefold()]['sha256'])
+                            continue
                         except OSError:
                             # Admit the full remaining copy before allocating
                             # it; never turn unsupported hardlinks into a
@@ -927,7 +948,8 @@ class CohortStore:
                         if is_elf or relative=='launch-horizon.sh':target.chmod(0o755)
                 progress.report('verify',completed=0,total=0,force=True)
                 _write(pending/'components.json',merged)
-                _,_,digest,_=inventory(pending)
+                # Linked files are the base files verified above under this lock.
+                _,_,digest,_=inventory(pending,linked=linked)
                 stage.require(digest==expected_digest,'Prepared inventory differs from the authenticated manifest')
                 if range_payload is not None:
                     for component in chosen:

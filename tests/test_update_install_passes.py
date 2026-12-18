@@ -16,6 +16,7 @@ import horizon_component_install as install
 import horizon_runtime_preflight as preflight
 import horizon_update_cli as cli
 import stage_component_bundle as stage
+import test_component_install as installs
 import test_update_kept_download as kept
 
 
@@ -97,6 +98,51 @@ class InstallPassTests(unittest.TestCase):
   with patch.object(preflight,'inventory',side_effect=AssertionError('hashed again')):
    with self.assertRaisesRegex(stage.StageError,'differs from authenticated preparation'):
     preflight.candidate_runtime_preflight(Path(self.base.base),expected_inventory_sha256='1'*64,verified=verified)
+
+
+class PreparationPassTests(unittest.TestCase):
+ """Preparing from an owned cohort: the base is verified under the lock, then
+ the new cohort links its unchanged files to that base. Only what is not that
+ very file is read again."""
+ setUp=installs.InstallTests.setUp
+ tearDown=installs.InstallTests.tearDown
+ second_generation=installs.InstallTests.second_generation
+
+ def hashed_in_pending(self,prepare):
+  names=[];real=install._digest
+  def digest(path):
+   if Path(path).parent.name.startswith('.pending-') or any(p.name.startswith('.pending-') for p in Path(path).parents):
+    names.append(Path(path).name)
+   return real(path)
+  with patch.object(install,'_digest',digest):result=prepare()
+  return result,names
+
+ def test_linked_files_verified_under_the_lock_are_not_read_again(self):
+  first,store,client=self.second_generation()
+  everything=[row for c in install.inventory(first)[0]['components'] for row in c['files']]
+  candidate,hashed=self.hashed_in_pending(lambda:store.prepare(client,['cpu']))
+  second=Path(candidate['cohort'])
+  linked=[name for name in (Path(r['path']).name for r in everything)
+          if any(install.os.path.samefile(p,second/p.relative_to(first)) for p in first.rglob(name))]
+  self.assertTrue(linked,'The fixture shares code with the base')
+  self.assertFalse(set(hashed)&set(linked),'A hard link to a verified base file was hashed again')
+  self.assertEqual(install.inventory(first)[2],install.inventory(second)[2])
+
+ def test_without_hard_links_every_copied_file_is_hashed(self):
+  first,store,client=self.second_generation()
+  with patch.object(install.os,'link',side_effect=OSError('Filesystem does not support hardlinks')):
+   candidate,hashed=self.hashed_in_pending(lambda:store.prepare(client,['cpu']))
+  rows=install.inventory(Path(candidate['cohort']))[1]
+  self.assertEqual(len(hashed),len(rows),'Every copied file is verified')
+
+ def test_a_copy_that_looks_like_the_verified_file_is_still_hashed(self):
+  first,store,client=self.second_generation()
+  value,files,digest,_=install.inventory(first)
+  copy=self.root/'copy-of-first';install.shutil.copytree(first,copy)
+  row=next(r for r in files.values() if r['bytes']>0)
+  target=copy/row['relative'];data=bytearray(target.read_bytes());data[-1]^=1;target.write_bytes(bytes(data))
+  linked={row['relative']:(row['file'],row['sha256'])}
+  with self.assertRaisesRegex(ValueError,'fingerprint differs'):install.inventory(copy,linked=linked)
 
 
 if __name__=='__main__':unittest.main()
