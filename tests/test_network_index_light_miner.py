@@ -63,6 +63,26 @@ class NetworkIndexOverPeerLinks(peers.PeerCase):
         # Horizon reads a 404 as "older full node" and shows Unknown, never an error (HorizonLightStatus.readNetworkIndex).
         self.assertEqual(status, 404)
 
+    def test_a_beta_134_home_that_does_not_know_the_route_is_kept(self):
+        # Beta 134 refuses the route itself (frame status 404, "unknown_route"), before any operation: the Light Miner
+        # reads it as "older full node" and keeps this home; reading it every minute never moves it to its spare.
+        import light_frames
+        node = self.node()
+        finder = self.finder(node)
+        finder.start()
+        port, _ = self.local(finder)
+        self.assertTrue(finder.found.wait(5))
+        home = finder.home(1)
+        older = light_frames.LIGHT_MINER_ROUTES - {"/v1/network-index"}
+        original, light_frames.LIGHT_MINER_ROUTES = light_frames.LIGHT_MINER_ROUTES, older
+        try:
+            answers = [base.door_base.get(port, "/v1/network-index") for _ in range(4)]
+        finally:
+            light_frames.LIGHT_MINER_ROUTES = original
+        self.assertEqual([status for status, _ in answers], [404] * 4)
+        self.assertIs(finder.home(1), home)
+        self.assertEqual(base.door_base.get(port, "/v1/status")[0], 200)
+
 
 if __name__ == "__main__":
     unittest.main()

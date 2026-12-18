@@ -104,6 +104,8 @@ public:
     std::function<void(const QJsonObject&)> onMetrics;
     // Every exchange with a node: the wait until its answer, or that it was refused or cut off.
     std::function<void(const ui::GatewayExchange&)> onExchange;
+    // Beta 136: the word of the network index, carried by /v1/status ({"state", "reason", "coverage"}).
+    std::function<void(QJsonObject)> onNetworkSummary;
 
     // The network index of the full node this Horizon reads (Beta 136, /v1/network-index): its "index" object,
     // {"unsupported": true} from an older full node that does not know the route, or {} when nothing usable came back.
@@ -706,6 +708,7 @@ private:
             const bool wasReady = ready();
             m_issue = readStatus(reply, pinned);
             if (m_issue.isEmpty() && onHead) onHead(m_height, m_tip);
+            if (m_issue.isEmpty() && onNetworkSummary && !m_networkSummary.isEmpty()) onNetworkSummary(m_networkSummary);
             if (!onMetrics) return;
             if (!ready()) {
                 if (wasReady) onMetrics({});
@@ -782,7 +785,18 @@ private:
         return identity != GatewayIdentity::Differs;
     }
 
-    struct HeadStatus { qint64 height; QString hash; bool ready; bool auditBacklog; };
+    struct HeadStatus { qint64 height; QString hash; bool ready; bool auditBacklog; QJsonObject network; };
+
+    // The network word a full node of Beta 136 adds to its status; {} from an older one or when malformed.
+    static QJsonObject networkSummary(const QJsonValue& value)
+    {
+        const auto summary = value.toObject();
+        const auto coverage = summary.value("coverage").toObject();
+        if (!QStringList{"fluid", "busy", "saturated", "unknown"}.contains(summary.value("state").toString()) ||
+            !summary.value("reason").isString() || !coverage.value("proven").isDouble() || !coverage.value("known").isDouble())
+            return {};
+        return QJsonObject{{"state", summary.value("state")}, {"reason", summary.value("reason")}, {"coverage", coverage}};
+    }
 
     std::optional<HeadStatus> parseStatus(const QByteArray& bytes) const
     {
@@ -796,7 +810,8 @@ private:
             height < 0 || !hash.match(head).hasMatch() || head == QString(64, '0') || !ready.isBool()) {
             return std::nullopt;
         }
-        return HeadStatus{height, head, ready.toBool(), status.value("gateway_audit_backlog") == true};
+        return HeadStatus{height, head, ready.toBool(), status.value("gateway_audit_backlog") == true,
+                          networkSummary(status.value("network_index"))};
     }
 
     QString readStatus(QNetworkReply& reply, bool pinned)
@@ -814,11 +829,13 @@ private:
         m_height = status->height;
         m_tip = status->hash;
         m_ready = status->ready;
+        m_networkSummary = status->network;
         return {};
     }
 
     static constexpr qint64 MaxStatusBytes = 4096;
     static constexpr qint64 MaxNetworkIndexBytes = 64 * 1024;
+    QJsonObject m_networkSummary;
     static constexpr qint64 MaxOpenStatusBytes = 64 * 1024;
     static constexpr qint64 MaxAtlasBytes = 528 * 1024;
     QNetworkAccessManager m_network;

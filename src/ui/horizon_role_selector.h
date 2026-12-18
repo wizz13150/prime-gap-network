@@ -185,17 +185,29 @@ public:
     // older full node. An empty object leaves the last one in place.
     void setNetworkIndex(const QJsonObject& index) {
         if (index.isEmpty()) return;
-        index_ = index;
+        index_ = word_ = index;
         received_.start();
+        wordReceived_.start();
         presentExchanges();
         if (details_) details_->present(index_, received_.elapsed());
+    }
+    // The word alone, from the status this Horizon reads every 20 seconds ({"state", "reason", "coverage"}).
+    void setNetworkSummary(const QJsonObject& summary) {
+        if (summary.isEmpty()) return;
+        word_ = summary;
+        wordReceived_.start();
+        presentExchanges();
+        // Cards left open follow too: asked again once a minute at most, never more often than the status comes.
+        if (details_ && details_->isVisible() && (!received_.isValid() || received_.elapsed() >= 60 * 1000) &&
+            refreshNetworkIndex)
+            refreshNetworkIndex();
     }
     // Asked when the cards open, so they show a fresh index.
     std::function<void()> refreshNetworkIndex;
 
 private:
     void presentExchanges() {
-        const auto shown = networkIndexShown(index_, received_.isValid() ? received_.elapsed() : 0);
+        const auto shown = networkIndexShown(word_, wordReceived_.isValid() ? wordReceived_.elapsed() : 0);
         const auto word = networkIndexWord(shown);
         const auto measured = gatewayExchangeText(window_.nodes(clock_.elapsed()), window_.measured());
         exchanges_->setStyleSheet(QStringLiteral("QLabel{color:%1;font-size:11px;}").arg(word.color));
@@ -251,8 +263,8 @@ private:
     QPointer<QMessageBox> confirmation_;
     HorizonGatewayLabel* exchanges_{};
     QPointer<NetworkIndexDialog> details_;
-    QJsonObject index_;
-    QElapsedTimer received_;
+    QJsonObject index_, word_;
+    QElapsedTimer received_, wordReceived_;
     GatewayExchangeWindow window_;
     QElapsedTimer clock_;
 };
