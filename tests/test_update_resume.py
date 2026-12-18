@@ -146,6 +146,29 @@ class RangeSourceTests(unittest.TestCase):
   data,server=self.read([HTTPError(URL,503,'Busy',{},None)])
   self.assertEqual(data,server.data[:1000]);self.assertEqual(len(server.ranges),2)
 
+ def planned(self,spans,reads,max_range=None):
+  server=RangeServer([])
+  source=ranges.GitHubRangeSource(URL,len(server.data));source.WINDOW_BYTES=4096
+  if max_range:source.MAX_RANGE=max_range
+  source.plan_members(spans)
+  received=b''
+  with patch('horizon_update_ranges.urlopen',server),patch('horizon_update_ranges.sleep'):
+   for start,size in reads:
+    source.seek(start);received+=source.read(size)
+  return received,server
+
+ def test_a_changed_entry_is_asked_for_at_once_and_never_beyond_its_end(self):
+  # Beta 134 on the real package: 20 requests and 33.7 MB asked for 27.3 MB of
+  # changed entries; read entry by entry, 10 requests and 27.7 MB.
+  received,server=self.planned([(1000,9000)],[(1000,30),(1030,4000),(5030,3970),(9000,10)])
+  self.assertEqual(received,server.data[1000:9010])
+  self.assertEqual(server.ranges,['bytes=1000-8999','bytes=9000-13095'])
+
+ def test_an_entry_larger_than_one_request_takes_several(self):
+  received,server=self.planned([(0,10000)],[(0,4000),(4000,4000),(8000,2000)],max_range=6000)
+  self.assertEqual(received,server.data[:10000])
+  self.assertEqual(server.ranges,['bytes=0-5999','bytes=6000-9999'])
+
 
 class MemorySource(io.BytesIO):
  """The GitHub range reader over a published package held in memory."""
