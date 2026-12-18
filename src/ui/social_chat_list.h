@@ -68,6 +68,7 @@ class SocialChatList final:public QListWidget {
         });
     }
     SocialMessageDelegate* messages_{};QPoint pressed_;
+    QString search_;bool context_{};   // the words searched for; a found message shown in its conversation
     QStyleOptionViewItem optionAt(const QModelIndex& index)const{QStyleOptionViewItem option;option.rect=visualRect(index);return option;}
     QString linkAt(const QPoint& point)const{const auto index=indexAt(point);return messages_&&index.isValid()?messages_->linkAt(optionAt(index),index,point):QString{};}
     QString replyAt(const QPoint& point)const{const auto index=indexAt(point);return messages_&&index.isValid()&&messages_->replyRect(optionAt(index),index).contains(point)?SocialMessageDelegate::row(index).replyTo:QString{};}
@@ -79,7 +80,8 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event)override{QListWidget::mouseReleaseEvent(event);
         if(event->button()!=Qt::LeftButton||(event->pos()-pressed_).manhattanLength()>4)return;
         if(const auto url=linkAt(event->pos());!url.isEmpty()){if(linkActivated)linkActivated(url);return;}
-        if(const auto id=replyAt(event->pos());!id.isEmpty())showMessage(id);}
+        if(const auto id=replyAt(event->pos());!id.isEmpty()){showMessage(id);return;}
+        if(searching()&&foundActivated)if(const auto index=indexAt(event->pos());index.isValid())foundActivated(index.data(Qt::UserRole).toString());}
     void resizeEvent(QResizeEvent* event)override{QListWidget::resizeEvent(event);placePill();settle();}
     void showEvent(QShowEvent* event)override{QListWidget::showEvent(event);settle();}
     void wheelEvent(QWheelEvent* event)override{++revision_;pending_=false;QListWidget::wheelEvent(event);remember();}
@@ -91,6 +93,19 @@ public:
         for(int r=0;r<count();++r){auto* entry=item(r);if(!entry->data(GroupedRole).toBool())continue;
             auto row=entry->data(MessageRowRole).value<social::TimelineRow>();if(row.groupStart==all)continue;
             row.groupStart=all;entry->setData(MessageRowRole,QVariant::fromValue(row));}
+    }
+    // Search, as in Discord: the messages found stand alone with the words marked; a click on one shows it in the
+    // conversation, with the messages around it, and the words stay marked. Typing again goes back to the results.
+    void setSearch(const QString& words){if(words==search_)return;search_=words;context_=false;
+        if(messages_&&messages_->setHighlight(words.trimmed().isEmpty()?QString{}:words))viewport()->update();}
+    bool searching()const{return !search_.isEmpty()&&!context_;}
+    bool inContext()const{return !search_.isEmpty()&&context_;}
+    void showInContext(bool shown){context_=shown;}
+    std::function<void(QString)> foundActivated;   // a message found by search was clicked
+    // The message reached from a result glows for a moment.
+    void flash(const QString& id){
+        for(int row=0;row<count();++row){auto* entry=item(row);if(entry->data(Qt::UserRole).toString()!=id)continue;entry->setData(JumpedRole,true);
+            QTimer::singleShot(2600,this,[this,id]{for(int r=0;r<count();++r)if(item(r)->data(Qt::UserRole).toString()==id)item(r)->setData(JumpedRole,{});});return;}
     }
     std::function<void(bool)> unseenChanged;
     std::function<void(QString)> linkActivated;   // a web address was clicked; the owner asks before opening it
@@ -118,7 +133,7 @@ public:
     void followPublished(){followNext_=true;}
     bool followingLatest()const{return desired_.bottom||followNext_;}
     void jumpToLatest(){desired_.bottom=true;followNext_=false;unseen(false);settle();}
-    void resetConversation(){++revision_;pending_=false;updating_=false;followNext_=false;desired_={};unseen(false);setProperty("pgn_chat_anchor_unavailable",false);
+    void resetConversation(){++revision_;pending_=false;updating_=false;followNext_=false;desired_={};unseen(false);context_=false;setProperty("pgn_chat_anchor_unavailable",false);
         {QSignalBlocker block(this);clear();}keys_.clear();}
     // The floating "new messages" pill, over the bottom of the conversation.
     QPushButton* newMessagesPill(){

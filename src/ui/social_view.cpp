@@ -194,6 +194,11 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             // The "new messages" pill floats over the conversation; reaching the latest message clears the NEW line.
             connect(chat->newMessagesPill(),&QPushButton::clicked,chat,[this,chat]{chat->jumpToLatest();read(0);});
             chat->linkActivated=[this](QString url){confirmLink(url);};
+            // A message found by search, clicked or chosen with Enter, is shown in its conversation (Alex, 18 Dec 2026).
+            chat->foundActivated=[this,chat](QString id){chat->showInContext(true);filter(0);chat->doItemsLayout();if(chat->showMessage(id))chat->flash(id);};
+            connect(chat,&QListWidget::itemActivated,this,[chat](QListWidgetItem* item){if(chat->searching()&&item&&chat->foundActivated)chat->foundActivated(item->data(Qt::UserRole).toString());});
+            // Enter in the search box goes back from the conversation to the results.
+            connect(p.search,&QLineEdit::returnPressed,this,[this,chat]{if(chat->inContext()){chat->showInContext(false);filter(0);}});
             chat->unseenChanged=[this](bool unseen){if(unseen||firstNewId_.isEmpty())return;firstNewId_.clear();QTimer::singleShot(0,this,[this]{renderChat();});};}
         p.more=new QPushButton(i==0?"Older messages":i==1?"Older publications":i==2?"More topics":"Load more");p.more->setObjectName(QString("pgn-social-more-%1").arg(i));pager->addWidget(p.more);browseBox->addLayout(pager);
         connect(p.more,&QPushButton::clicked,this,[this,i]{read(i,true);});
@@ -555,10 +560,14 @@ void SocialView::filter(int i){
     else if(i==0){
         // Rows are not only messages: read each row's own text. Hiding an
         // already hidden row would still schedule a full layout, so compare first.
+        // A found message shown in its conversation brings every row back; the words stay marked.
+        auto* chat=static_cast<SocialChatList*>(p.list);chat->setSearch(query);p.count->setToolTip({});const bool context=chat->inContext();int found=0;
         for(int row=0;row<p.list->count();++row){auto* item=p.list->item(row);const bool match=query.isEmpty()||item->text().contains(query,Qt::CaseInsensitive);
-            if(item->isHidden()==match)item->setHidden(!match);if(match)++visible;}
+            if(item->isHidden()==(match||context))item->setHidden(!(match||context));if(match)++found;if(match||context)++visible;}
         // A message found by search stands alone: it shows its avatar, name and time again (Alex, 18 Dec 2026).
-        static_cast<SocialChatList*>(p.list)->showHeaders(!query.isEmpty());
+        chat->showHeaders(!query.isEmpty()&&!context);
+        if(context&&p.loaded){p.dataSlot->setCurrentIndex(0);p.count->setText(QString("%1 of %2 messages match · shown in the conversation").arg(found).arg(p.entries.size()));p.count->setToolTip("Press Enter in the search box to return to the results.");
+            p.more->setEnabled(identity_.valid()&&bool(services_.read)&&!p.busy&&!p.nextCursor.isEmpty()&&p.entries.size()<LoadedLimit);return;}
     }
     else for(int row=0;row<p.entries.size();++row){const auto& e=p.entries[row];const bool match=(i!=2||e.category==forumCategories_->currentItem()->text())&&(e.title+" "+e.author+" "+e.body+" "+e.reference).contains(query,Qt::CaseInsensitive);p.list->item(row)->setHidden(!match);if(match)++visible;}
     const int total=i==3?p.miners.size():p.entries.size();

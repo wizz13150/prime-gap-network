@@ -18,7 +18,7 @@ namespace pgn::ui {
 // One conversation row. The row's data is a social::TimelineRow stored whole
 // in the item; the text layout of each body is built once per (content, width)
 // and reused for measuring, painting and hit-testing.
-enum SocialMessageItemRole { MessageRowRole=Qt::UserRole+60 };
+enum SocialMessageItemRole { MessageRowRole=Qt::UserRole+60,JumpedRole=Qt::UserRole+62 };
 namespace SocialMessageMetrics {
 constexpr int AvatarLeft=16,Avatar=38,TextLeft=68,Right=28;
 constexpr int DayBand=40,NewBand=22,GroupTop=12,NameLine=22,GroupedTop=1,Bottom=2,NoteLine=18;
@@ -32,18 +32,22 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
     mutable QCache<QPair<quint64,int>,Layout> cache_{1200};
     mutable int built_{};
     mutable bool probed_{};
+    QString highlight_;   // the searched words, marked in every body that contains them
     static QFont face(int pixels,QFont::Weight weight=QFont::Normal){QFont f("Segoe UI");f.setPixelSize(pixels);f.setWeight(weight);return f;}
     int listWidth(const QStyleOptionViewItem& option)const{
         const auto* list=qobject_cast<const QListWidget*>(parent());return list?list->viewport()->width():option.rect.width();
     }
     static int bodyWidth(int width){return qMax(160,width-SocialMessageMetrics::TextLeft-SocialMessageMetrics::Right);}
     const Layout& layout(const social::TimelineRow& row,int width)const{
-        const QPair<quint64,int> key{qHash(row.body)^(quint64(row.bbcode)<<1)^(quint64(row.mentionsMe)<<2),bodyWidth(width)};
+        // A body without the searched words keeps its layout while the search changes.
+        const bool marked=!highlight_.isEmpty()&&row.body.contains(highlight_,Qt::CaseInsensitive);
+        const QPair<quint64,int> key{qHash(row.body)^(quint64(row.bbcode)<<1)^(quint64(row.mentionsMe)<<2)^(marked?qHash(highlight_.toCaseFolded())<<3|1u<<3:0),bodyWidth(width)};
         if(const auto* found=cache_.object(key))return *found;
         auto* made=new Layout;made->body=std::make_unique<social::bbcode::Document>();
         made->body->setDefaultFont(face(SocialMessageMetrics::BodyPixels));made->body->setDocumentMargin(0);
         social::bbcode::render(*made->body,row.body,social::bbcode::MaxSource,SocialDark::bbcode());
         decorate(*made->body);
+        if(marked)mark(*made->body,highlight_);
         for(auto block=made->body->begin();block.isValid();block=block.next())if(block.layout())block.layout()->setCacheEnabled(true);
         made->body->setTextWidth(key.second);made->height=int(std::ceil(made->body->size().height()));
         ++built_;cache_.insert(key,made);return *made;
@@ -67,6 +71,11 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
             mark(match.capturedStart(),match.capturedLength(),name);
         }
     }
+    // The searched words stand out in the messages found, as in Discord's search: a warm background, text unchanged.
+    static void mark(QTextDocument& document,const QString& words){
+        QTextCharFormat found;found.setBackground(SocialDark::color(SocialDark::MentionEdge,96));found.setForeground(SocialDark::color(SocialDark::Text));
+        for(auto cursor=document.find(words);!cursor.isNull();cursor=document.find(words,cursor))cursor.mergeCharFormat(found);
+    }
     // Vertical offsets of one row, shared by sizeHint, paint and bodyOrigin.
     struct Frame { int day{},fresh{},head{},reply{},name{},body{},note{},height{}; };
     Frame frame(const social::TimelineRow& row,int width)const{
@@ -83,6 +92,8 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
     }
 public:
     explicit SocialMessageDelegate(QObject* parent):QStyledItemDelegate(parent){}
+    // The words being searched for; false when they did not change.
+    bool setHighlight(const QString& words){if(words==highlight_)return false;highlight_=words;return true;}
     // Text layouts built so far: a refresh that changes nothing builds none.
     int layoutsBuilt()const{return built_;}
     static social::TimelineRow row(const QModelIndex& index){return index.data(MessageRowRole).value<social::TimelineRow>();}
@@ -159,6 +170,8 @@ public:
         }
         const QRect content(r.left(),r.top()+f.head+(message.groupStart?M::GroupTop-4:0),r.width(),r.bottom()-(r.top()+f.head)-(message.groupStart?M::GroupTop-4:0)+1);
         if(message.mentionsMe){painter->fillRect(content,D::color(D::MentionFill));painter->fillRect(QRect(content.left(),content.top(),2,content.height()),D::color(D::MentionEdge));}
+        // A message reached from a search result glows for a moment, then reads like the others (Discord's jump).
+        else if(index.data(JumpedRole).toBool()){painter->fillRect(content,D::color(D::Accent,26));painter->fillRect(QRect(content.left(),content.top(),2,content.height()),D::color(D::Accent));}
         else if(selected)painter->fillRect(content,D::color(D::Surface));
         else if(hover)painter->fillRect(content,D::color(D::Hover));
         if(message.dayStart){

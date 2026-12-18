@@ -233,6 +233,27 @@ static void view(const QString& path){
     check(ui::SocialMessageDelegate::row(list->model()->index(62,0)).groupStart,"A message found by search must show its header");
     search->clear();settle();
     check(!ui::SocialMessageDelegate::row(list->model()->index(62,0)).groupStart,"Clearing the search must put the conversation's grouping back");
+    // Alex, 18 Dec 2026: the searched words stand out in the messages found, and a click on one shows it in the
+    // conversation with the messages around it, as Discord's jump does.
+    {search->setText("message 6");settle(80);int found=0;for(int row=0;row<list->count();++row)if(!list->item(row)->isHidden())++found;
+     check(found==4,"Search 'message 6' must find messages 6 and 60 to 62");
+     list->scrollToItem(list->item(61));settle();
+     const auto index=list->model()->index(61,0);QStyleOptionViewItem option;option.rect=list->visualRect(index);
+     const QPoint origin=delegate->bodyOrigin(option,index);const QImage shot=list->viewport()->grab().toImage();int warm=0;
+     for(int y=origin.y();y<origin.y()+18&&y<shot.height();++y)for(int x=origin.x();x<origin.x()+360&&x<shot.width();++x){const QColor c=shot.pixelColor(x,y);if(c.red()>70&&c.red()<140&&c.green()>60&&c.blue()<80&&c.red()-c.blue()>25)++warm;}
+     check(warm>150,"The searched words are not marked in a message found");
+     auto* clicked=list->item(61);click(list->viewport(),list->visualItemRect(clicked).center());settle(120);
+     int shown=0;for(int row=0;row<list->count();++row)if(!list->item(row)->isHidden())++shown;
+     check(shown==63&&search->text()=="message 6","A click on a result must show the whole conversation and keep the words searched");
+     check(list->currentItem()==clicked&&list->viewport()->rect().contains(list->visualItemRect(clicked).center()),"The clicked result is not shown in the conversation");
+     check(list->viewport()->rect().intersects(list->visualItemRect(list->item(58)))&&list->viewport()->rect().intersects(list->visualItemRect(list->item(62))),"The result must come with the messages around it");
+     check(clicked->data(ui::JumpedRole).toBool(),"The message reached from a result must glow");
+     check(!ui::SocialMessageDelegate::row(list->model()->index(62,0)).groupStart,"In the conversation the messages are grouped again");
+     QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);QApplication::sendEvent(search,&enter);settle(80);
+     shown=0;for(int row=0;row<list->count();++row)if(!list->item(row)->isHidden())++shown;check(shown==4,"Enter in the search box must go back to the results");
+     search->setText("message 62");settle(80);shown=0;for(int row=0;row<list->count();++row)if(!list->item(row)->isHidden())++shown;check(shown==1,"Typing again must search again");
+     search->clear();settle(80);shown=0;for(int row=0;row<list->count();++row)if(!list->item(row)->isHidden())++shown;check(shown==63,"Clearing the search did not restore the conversation");
+     settle(2700);check(!clicked->data(ui::JumpedRole).toBool(),"The glow must fade");}
     // Replying: a bar above the box says whom; the message sent names the original.
     auto* replyBar=social.findChild<QWidget*>("pgn-social-reply-bar");auto* target=social.findChild<QLabel*>("pgn-social-reply-target");
     check(replyBar&&target&&!replyBar->isVisible(),"The reply replyBar must exist and stay hidden until a reply starts");
