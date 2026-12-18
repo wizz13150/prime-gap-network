@@ -493,6 +493,13 @@ if(BUILD_TESTS)
   add_test(NAME gold-self-reservation COMMAND pgn-gold-self-reservation-test)
 endif()
 
+# The hourly Gold target: by tenths (f776000) for a parent median time past from hourly_tenths_from, half merits before.
+add_executable(pgn-gold-hourly-target-test EXCLUDE_FROM_ALL pgn/gold_hourly_target_test.cpp)
+target_link_libraries(pgn-gold-hourly-target-test PRIVATE core_interface riecoin_node univalue)
+if(BUILD_TESTS)
+  add_test(NAME gold-hourly-target COMMAND pgn-gold-hourly-target-test)
+endif()
+
 add_executable(pgn-native-autonomous-deposits-test EXCLUDE_FROM_ALL pgn/native_autonomous_deposits_test.cpp)
 target_link_libraries(pgn-native-autonomous-deposits-test PRIVATE core_interface riecoin_node univalue)
 if(BUILD_TESTS)
