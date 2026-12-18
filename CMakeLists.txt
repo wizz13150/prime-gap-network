@@ -804,6 +804,11 @@ target_link_libraries(pgn-verification-canvas-test PRIVATE pgn-mining-ui pgn-ver
 add_test(NAME verification-canvas COMMAND pgn-verification-canvas-test)
 set_tests_properties(verification-canvas PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 set_tests_properties(network-canvas PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+add_executable(pgn-mining-startup-canvas-test tests/mining_startup_canvas_test.cpp)
+target_include_directories(pgn-mining-startup-canvas-test PRIVATE "${PGN_RENDER_SOURCE}")
+target_link_libraries(pgn-mining-startup-canvas-test PRIVATE pgn-mining-ui pgn-wallet-runtime)
+add_test(NAME mining-startup-canvas COMMAND pgn-mining-startup-canvas-test)
+set_tests_properties(mining-startup-canvas PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 set(CMAKE_AUTORCC ON)
 add_library(pgn-mining-ui
     src/ui/diagnostic_capture_view.cpp
@@ -2535,6 +2540,14 @@ target_include_directories(pgn-mining-preparation-progress-test PRIVATE src)
 target_link_libraries(pgn-mining-preparation-progress-test PRIVATE Qt6::Widgets)
 add_test(NAME mining-preparation-progress COMMAND pgn-mining-preparation-progress-test)
 set_tests_properties(mining-preparation-progress PROPERTIES TIMEOUT 20 ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "presentation;no-gpu")
+
+# Task CH: the real startup steps animate on tab 01 (rail, text under it, canvas caption).
+add_executable(pgn-mining-startup-steps-test tests/mining_startup_steps_test.cpp src/ui/mining_ticket_progress.cpp)
+target_compile_features(pgn-mining-startup-steps-test PRIVATE cxx_std_20)
+target_include_directories(pgn-mining-startup-steps-test PRIVATE src)
+target_link_libraries(pgn-mining-startup-steps-test PRIVATE Qt6::Widgets)
+add_test(NAME mining-startup-steps COMMAND pgn-mining-startup-steps-test)
+set_tests_properties(mining-startup-steps PROPERTIES TIMEOUT 20 ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "presentation;no-gpu")
 
 add_executable(pgn-audit-partition-widgets-test tests/audit_partition_widgets_test.cpp src/ui/mining_ticket_progress.cpp)
 target_link_libraries(pgn-audit-partition-widgets-test PRIVATE pgn-mining-results)
