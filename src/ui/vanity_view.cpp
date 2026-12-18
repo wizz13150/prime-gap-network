@@ -62,6 +62,8 @@
 #include <QSet>
 #include <QFutureWatcher>
 #include <QtConcurrent/QtConcurrentRun>
+#include <QElapsedTimer>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -137,12 +139,14 @@ QLineEdit* patternInput(const char* name,const QString& placeholder,const QStrin
 }
 class VanityView final:public QWidget {
  struct Device {QCheckBox* box;QString host,mask;};
- struct Worker {QProcess* process{};QString host,id;QByteArray pending;bool finished{};quint64 hashed{};qint64 elapsed{};double rate{};};
+ // hashed and elapsed count since the device started: the page shows their average speed (keys tried / time).
+ struct Worker {QProcess* process{};QString host,id;QByteArray pending;bool finished{};quint64 hashed{};qint64 elapsed{};};
  QString root_,directory_,helper_,remote_,gpuLease_,vaultDirectory_;pgn::mining::SshObservationEndpoint sshEndpoint_;QJsonObject profile_,job_,winner_;QList<Device> devices_;QList<std::shared_ptr<Worker>> workers_;
  QLineEdit* prefix_{};QLineEdit* suffix_{};QLineEdit* address_{};QLabel* state_{};VanityDevicePicker* devicePicker_{};QPushButton* generate_{};QPushButton* cancel_{};QCheckBox* gpu_{};
  QButtonGroup* patternModes_{};QLabel* patternFeedback_{};QLabel* patternJoin_{};QTimer* patternValidation_{};quint64 patternRevision_{};bool patternReady_{};
  bool testnet_{};QPointer<pgn::wallet::CoreRuntime> runtime_;QPushButton *export_{},*import_{},*importFile_{},*importKey_{};bool keyOperation_{};
  std::shared_ptr<bool> callbacksAlive_{std::make_shared<bool>(true)};
+ std::shared_ptr<std::atomic_bool> commandsStopped_{std::make_shared<std::atomic_bool>(false)};
  VanityBatch batch_;std::uint64_t item_{},preparingToken_{};QSpinBox* count_{};QButtonGroup* countChoices_{};QLabel* batchCount_{};QTableWidget* results_{};QPushButton* older_{};QPushButton* newer_{};
  QBoxLayout *composer_{},*keyActions_{};QFrame* patternField_{};QLabel *preview_{},*stats_{},*saved_{},*empty_{};QProgressBar* chance_{};
  double lastRate_{},searchDifficulty_{1};int addressLength_{};
@@ -224,7 +228,7 @@ public:
   QTimer::singleShot(0,this,[this,accepted=callbacksAlive_]{if(*accepted){inventory();updateKeyActions();}});auto* keyClock=new QTimer(this);keyClock->setInterval(1000);connect(keyClock,&QTimer::timeout,this,[this]{updateKeyActions();});keyClock->start();
  }
  ~VanityView()override{
-  *callbacksAlive_=false;closing_=true;
+  *callbacksAlive_=false;*commandsStopped_=true;closing_=true;
   for(auto* timer:findChildren<QTimer*>())timer->stop();
   for(auto* child:findChildren<QObject*>())QObject::disconnect(child,nullptr,this,nullptr);
   for(const auto& worker:workers_)if(!worker->finished&&worker->host=="local"&&!directory_.isEmpty()){QFile cancel(directory_+"/cpu.cancel");if(cancel.open(QIODevice::WriteOnly))cancel.write("stop\n");}
@@ -352,16 +356,27 @@ private:
    return {};
   }catch(const std::exception& error){return QString::fromUtf8(error.what());}
  }
- QProcess* execute(const QString& program,const QStringList& args,const QByteArray& input,Done done,int timeout=20000){
-  auto* p=new QProcess(this);
+ // A generator or ssh command runs on a worker thread and answers on this one.
+ // Windows scans a newly installed generator when it first starts it (0.7 to 2 s
+ // measured): that start must never wait on the page. Closing the page stops it.
+ void execute(const QString& program,const QStringList& args,const QByteArray& input,Done done,int timeout=20000){
+  auto* watcher=new QFutureWatcher<QJsonObject>(this);
+  connect(watcher,&QFutureWatcherBase::finished,this,[watcher,done=std::move(done),accepted=callbacksAlive_]{const auto o=watcher->result();watcher->deleteLater();if(*accepted)done(o);});
+  watcher->setFuture(QtConcurrent::run([program,args,input,timeout,stopped=commandsStopped_]{
+   QProcess p;
 #ifdef Q_OS_WIN
-  p->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args){args->flags|=CREATE_NO_WINDOW;});
+   p.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* a){a->flags|=CREATE_NO_WINDOW;});
 #endif
-  auto timer=new QTimer(p);timer->setSingleShot(true);p->setProgram(program);p->setArguments(args);p->setProperty("pgn_done",false);
-  connect(timer,&QTimer::timeout,p,[p]{p->setProperty("pgn_timeout",true);p->kill();});
-  connect(p,&QProcess::started,p,[p,input]{if(!input.isEmpty())p->write(input+"\n");p->closeWriteChannel();});
-  auto complete=[this,p,timer,done=std::move(done)]{if(p->property("pgn_done").toBool())return;p->setProperty("pgn_done",true);timer->stop();const auto bytes=p->readAllStandardOutput();auto o=bytes.size()<=32768?QJsonDocument::fromJson(bytes.trimmed()).object():QJsonObject{};if(o.isEmpty())o={{"status","error"},{"error",p->property("pgn_timeout").toBool()?"Device operation timed out.":"Device returned no valid bounded result."}};p->deleteLater();done(o);};
-  connect(p,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[complete](int,QProcess::ExitStatus){complete();});connect(p,&QProcess::errorOccurred,this,[p,complete](auto){if(p->state()==QProcess::NotRunning)complete();});p->start();timer->start(timeout);return p;
+   bool timedOut=false;QElapsedTimer clock;clock.start();p.start(program,args);
+   if(p.waitForStarted(timeout)){
+    if(!input.isEmpty())p.write(input+"\n");p.closeWriteChannel();
+    while(!p.waitForFinished(100)&&p.state()!=QProcess::NotRunning)
+     if(*stopped||clock.elapsed()>=timeout){timedOut=!*stopped;p.kill();p.waitForFinished(1500);break;}
+   }else timedOut=p.state()!=QProcess::NotRunning;
+   const auto bytes=p.readAllStandardOutput();auto o=bytes.size()<=32768?QJsonDocument::fromJson(bytes.trimmed()).object():QJsonObject{};
+   if(o.isEmpty())o={{"status","error"},{"error",timedOut?"Device operation timed out.":"Device returned no valid bounded result."}};
+   return o;
+  }));
  }
  void local(const QStringList& a,Done done,const QByteArray& input={}){execute(helper_,a,input,std::move(done));}
  QStringList sshArgs(const QString& command)const{return pgn::mining::makeSshConnectionCommand(sshEndpoint_,command).arguments;}
@@ -566,7 +581,7 @@ private:
   const auto args=gpu?QStringList{"--worker",profile_.value(host=="local"?"local_gpu_module":"remote_gpu_module").toString(),gpuServices_.device,"0"}:QStringList{"--cpu-worker",masks,"0"};
   p->setProgram(host=="local"?helper_:sshEndpoint_.executable);p->setArguments(host=="local"?args:sshArgs(remote_+" "+args.join(' ')));
   connect(p,&QProcess::started,p,[p,job]{p->write(QJsonDocument(job).toJson(QJsonDocument::Compact)+"\n");p->closeWriteChannel();});
-  connect(p,&QProcess::readyReadStandardOutput,this,[this,w,token=item_]{if(token!=item_||w->finished)return;w->pending+=w->process->readAllStandardOutput();if(w->pending.size()>32768){cancelled_=true;state_->setText("Worker exceeded its response bound; cancelling safely.");stopWorkers();return;}while(w->pending.contains('\n')){const auto n=w->pending.indexOf('\n');const auto o=QJsonDocument::fromJson(w->pending.left(n)).object();w->pending.remove(0,n+1);if(o.value("status")=="initializing"&&winner_.isEmpty()&&!cancelled_){state_->setText("Initializing selected processor…");}else if(o.value("status")=="match"&&winner_.isEmpty()&&!cancelled_){winner_=o;state_->setText("Match found · stopping the remaining workers before exact verification…");stopWorkers();}else if(o.value("status")=="searching"&&winner_.isEmpty()&&!cancelled_){const auto n=o.value("hashed").toString().toULongLong();const auto ms=qint64(o.value("elapsed_ms").toDouble());if(ms>w->elapsed)w->rate=double(n-w->hashed)*1000./double(ms-w->elapsed);w->hashed=n;w->elapsed=ms;quint64 total{};double rate{};for(const auto& x:workers_){total+=x->hashed;if(!x->finished)rate+=x->rate;}if(rate>0)lastRate_=rate;showProgress(total,rate,ms);setProperty("pgn_vanity_rate_keys_s",rate);setProperty("pgn_vanity_candidates",QString::number(total));}else if(o.value("status")=="error")state_->setText(o.value("error").toString());}});
+  connect(p,&QProcess::readyReadStandardOutput,this,[this,w,token=item_]{if(token!=item_||w->finished)return;w->pending+=w->process->readAllStandardOutput();if(w->pending.size()>32768){cancelled_=true;state_->setText("Worker exceeded its response bound; cancelling safely.");stopWorkers();return;}while(w->pending.contains('\n')){const auto n=w->pending.indexOf('\n');const auto o=QJsonDocument::fromJson(w->pending.left(n)).object();w->pending.remove(0,n+1);if(o.value("status")=="initializing"&&winner_.isEmpty()&&!cancelled_){state_->setText("Initializing selected processor…");}else if(o.value("status")=="match"&&winner_.isEmpty()&&!cancelled_){winner_=o;state_->setText("Match found · stopping the remaining workers before exact verification…");stopWorkers();}else if(o.value("status")=="searching"&&winner_.isEmpty()&&!cancelled_){const auto n=o.value("hashed").toString().toULongLong();const auto ms=qint64(o.value("elapsed_ms").toDouble());w->hashed=n;w->elapsed=ms;quint64 total{};double rate{};for(const auto& x:workers_){total+=x->hashed;if(!x->finished&&x->elapsed>0)rate+=double(x->hashed)*1000./double(x->elapsed);}if(rate>0)lastRate_=rate;showProgress(total,rate,ms);setProperty("pgn_vanity_rate_keys_s",rate);setProperty("pgn_vanity_candidates",QString::number(total));}else if(o.value("status")=="error")state_->setText(o.value("error").toString());}});
   auto completed=[this,w]{if(w->finished)return;w->finished=true;w->process->deleteLater();for(const auto& other:workers_)if(!other->finished)return;finish();};
   connect(p,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[completed](int,QProcess::ExitStatus){completed();});connect(p,&QProcess::errorOccurred,this,[p,completed](auto){if(p->state()==QProcess::NotRunning)completed();});p->start();
  }
