@@ -4845,14 +4845,16 @@ show(location.hash.slice(1));
   function chart(id, o) {
     charts[id] = {h: 300, w: WIDE, pts: [], ...o};
     restoreZoom(id);
-    return '<section class="plate" data-plate="' + id + '"><div class="plate-head"><h3>' + esc(o.title) + '</h3>' + (o.chance ? '<label class="chance"><input type="checkbox" data-chance="' + id + '"' + (chanceOn(id) ? " checked" : "") + '> Compare with chance</label>' : "") + '<div class="tools zoom" role="group" aria-label="Zoom">' +
+    return '<section class="plate" data-plate="' + id + '"><div class="plate-head"><h3>' + esc(o.title) + '</h3>' + (o.chance ? '<label class="chance"><input type="checkbox" data-chance="' + id + '"' + (chanceOn(id) ? " checked" : "") + '> Compare with chance</label>' : "") + '</div><div class="svg-tools zoom" role="group" aria-label="Zoom the chart">' +
       '<button type="button" data-zoom="left" aria-label="Move left">←</button><button type="button" data-zoom="right" aria-label="Move right">→</button>' +
-      '<button type="button" data-zoom="out" aria-label="Zoom out">−</button><button type="button" data-zoom="in" aria-label="Zoom in">+</button><button type="button" data-zoom="all">Whole range</button></div></div>' +
+      '<button type="button" data-zoom="up" aria-label="Move up">↑</button><button type="button" data-zoom="down" aria-label="Move down">↓</button>' +
+      '<button type="button" data-zoom="out" aria-label="Zoom out">−</button><button type="button" data-zoom="in" aria-label="Zoom in">+</button><button type="button" data-zoom="all">Show all</button>' +
+      '<span class="state">Showing everything</span><span class="hint">Ctrl + wheel zooms · drag moves · Shift + drag zooms into a box · double-click shows everything</span></div>' +
       '<div class="range" data-range="' + id + '" role="group" aria-label="Choose the range shown"><span class="axis-name">' + esc(o.xl) + '</span>' + field("x0", "from") + field("x1", "to") +
       '<span class="axis-name">' + esc(o.yl) + '</span>' + field("y0", "from") + field("y1", "to") + '<button type="button" data-range-apply>Show this range</button><span class="count" aria-live="polite"></span></div>' +
       '<div class="viz-scroll medium"><svg data-chart="' + id + '" tabindex="0" viewBox="0 0 ' + charts[id].w + " " + charts[id].h + '" role="img" aria-label="' + esc(o.title) + '. Arrow keys move, plus and minus zoom, zero shows everything."></svg></div>' +
       '<div class="plate-foot">' + (o.keys ? keys(o.keys) : "") + '<p class="readout" aria-hidden="true"></p><p class="tip" hidden></p><p class="chance-note" hidden></p><div class="detail" hidden></div>' +
-      '<p class="meta hint">Ctrl + wheel zooms · drag moves · Shift + drag zooms into a box · click a point for its detail · double-click shows everything. The window is kept for your next visit.</p></div></section>';
+      '<p class="meta hint">Click a point for its detail. The window is kept for your next visit.</p></div></section>';
   }
   function frame(id) {
     const o = charts[id], z = zooms[id], d = z && z.base === o.x + "|" + o.y ? z : {x: [...o.x], y: [...o.y]};
@@ -4891,11 +4893,14 @@ show(location.hash.slice(1));
     s += '<g clip-path="url(#clip-' + id + ')">' + o.draw(X, Y, d) + (o.chance && chanceOn(id) ? o.chance.draw(X, Y, d) : "") + pinned(o, X, Y) + '</g><path class="cross" d="" fill="none" stroke="#f8f2d6" stroke-opacity=".35" stroke-dasharray="3 4" visibility="hidden"/><circle class="ring" r="7" fill="none" stroke="#f8f2d6" stroke-width="1.6" visibility="hidden"/>';
     svg.innerHTML = s;
     const whole = d.x[0] <= o.x[0] && d.x[1] >= o.x[1] && d.y[0] <= o.y[0] && d.y[1] >= o.y[1], head = svg.closest("[data-plate]");
-    for (const b of head.querySelectorAll("[data-zoom]")) b.disabled = b.dataset.zoom === "in" ? d.x[1] - d.x[0] <= (o.x[1] - o.x[0]) * (o.min || 1e-4) : b.dataset.zoom === "left" ? d.x[0] <= o.x[0] : b.dataset.zoom === "right" ? d.x[1] >= o.x[1] : whole;
+    const wholeY = d.y[0] <= o.y[0] && d.y[1] >= o.y[1];
+    for (const b of head.querySelectorAll("[data-zoom]")) b.disabled = b.dataset.zoom === "in" ? d.x[1] - d.x[0] <= (o.x[1] - o.x[0]) * (o.min || 1e-4) : b.dataset.zoom === "left" ? d.x[0] <= o.x[0] : b.dataset.zoom === "right" ? d.x[1] >= o.x[1] : b.dataset.zoom === "up" ? wholeY || d.y[1] >= o.y[1] : b.dataset.zoom === "down" ? wholeY || d.y[0] <= o.y[0] : whole;
+    const stateText = head.querySelector(".svg-tools .state");
+    if (stateText) stateText.textContent = whole ? "Showing everything" : "Zoomed ×" + Math.max((o.x[1] - o.x[0]) / (d.x[1] - d.x[0]), (o.y[1] - o.y[0]) / (d.y[1] - d.y[0])).toFixed(1);
     // The range bar always says what the window is, in the units of the axes.
     const bar = head.querySelector(".range");
     if (bar) {
-      for (const [name, v] of [["x0", d.x[0]], ["x1", d.x[1]], ["y0", d.y[0]], ["y1", d.y[1]]]) { const input = bar.elements?.[name] || bar.querySelector('[name="' + name + '"]'); if (input && input !== document.activeElement) input.value = name[0] === "x" ? (o.xlog ? unlog(v) : typed(v)) : (o.ylog ? unlog(v) : typed(v)); }
+      for (const [name, v] of [["x0", d.x[0]], ["x1", d.x[1]], ["y0", d.y[0]], ["y1", d.y[1]]]) { const input = bar.elements?.[name] || bar.querySelector('[name="' + name + '"]'); if (input && input !== document.activeElement) input.value = shown(name, v, o, d); }
       const inside = o.pts.reduce((n, p) => n + (p.x >= d.x[0] && p.x <= d.x[1] && p.y >= d.y[0] && p.y <= d.y[1] ? 1 : 0), 0);
       bar.querySelector(".count").textContent = o.pts.length ? n0(inside) + " of " + n0(o.pts.length) + " points in this window" + (whole ? "" : " · zoomed") : "";
     }
@@ -4921,6 +4926,10 @@ show(location.hash.slice(1));
     const {o, d} = frame(id), shift = (now, full, by) => { const size = now[1] - now[0], a = Math.max(full[0], Math.min(full[1] - size, now[0] + by)); return [a, a + size]; };
     zooms[id] = {base: o.x + "|" + o.y, x: shift(d.x, o.x, dx), y: o.zoomY ? shift(d.y, o.y, dy) : d.y}; touched(id); paint(id);
   }
+  function moveY(id, by) {
+    const {o, d} = frame(id), a = Math.max(o.y[0], Math.min(o.y[1] - (d.y[1] - d.y[0]), d.y[0] + by));
+    zooms[id] = {base: o.x + "|" + o.y, x: d.x, y: [a, a + d.y[1] - d.y[0]]}; touched(id); paint(id);
+  }
   // A window chosen by its numbers (the range bar, the box, a lesson): kept inside the data and never thinner than the zoom limit.
   function view(id, x, y) {
     const {o} = frame(id), fit = (want, full) => {
@@ -4935,6 +4944,16 @@ show(location.hash.slice(1));
   }
   const reset = id => { delete zooms[id]; touched(id); paint(id); };
   const number = text => { const v = Number(String(text).replace(/[,\s  ]/g, "")); return String(text).trim() && Number.isFinite(v) ? v : null; };
+  // Values the reader can read: the lower end rounded down and the upper end up, to two or three figures of the window.
+  const shown = (name, v, o, d) => {
+    const x = name[0] === "x", log = x ? o.xlog : o.ylog, up = name[1] === "1";
+    if (log) {
+      const real = 10 ** v, scale = 10 ** (Math.floor(Math.log10(Math.max(real, 1e-12))) - 1), n = (up ? Math.ceil(real / scale - 1e-9) : Math.floor(real / scale + 1e-9)) * scale;
+      return n >= 1e6 ? n.toExponential(2).replace("e+", "e") : String(Number(n.toPrecision(3)));
+    }
+    const span = (x ? d.x : d.y)[1] - (x ? d.x : d.y)[0], step = 10 ** (Math.floor(Math.log10(Math.max(span, 1e-12))) - 1);
+    return String(Number(((up ? Math.ceil(v / step - 1e-9) : Math.floor(v / step + 1e-9)) * step).toPrecision(8)));
+  };
   const unlog = v => { const x = 10 ** v; return x >= 1e6 ? x.toExponential(2).replace("e+", "e") : typed(Number(x.toPrecision(4))); };
   function apply(id) {
     const bar = document.querySelector('[data-range="' + id + '"]'), {d, o} = frame(id);
@@ -4957,7 +4976,7 @@ show(location.hash.slice(1));
     const b = ev.target.closest?.("[data-zoom]"), id = b?.closest("[data-plate]")?.dataset.plate;
     if (!id) return;
     const {d} = frame(id), size = d.x[1] - d.x[0], way = b.dataset.zoom;
-    if (way === "all") reset(id); else if (way === "in") zoom(id, 0.5); else if (way === "out") zoom(id, 2); else move(id, (way === "left" ? -0.5 : 0.5) * size);
+    if (way === "all") reset(id); else if (way === "in") zoom(id, 0.5); else if (way === "out") zoom(id, 2); else if (way === "up" || way === "down") moveY(id, (way === "up" ? 0.5 : -0.5) * (d.y[1] - d.y[0])); else move(id, (way === "left" ? -0.5 : 0.5) * size);
   });
   document.addEventListener("keydown", ev => {
     const input = ev.target.closest?.("[data-range] input");
@@ -5589,7 +5608,7 @@ show(location.hash.slice(1));
   };
   const enhance = pane => {
     // A toolbar whose picture was replaced goes with it.
-    for (const bar of pane.querySelectorAll(".svg-tools")) { const next = bar.nextElementSibling; if (!(next?.matches?.("svg[data-lens]") || next?.querySelector?.("svg[data-lens]"))) bar.remove(); }
+    for (const bar of pane.querySelectorAll(".svg-tools")) { if (bar.querySelector("[data-zoom]")) continue; const next = bar.nextElementSibling; if (!(next?.matches?.("svg[data-lens]") || next?.querySelector?.("svg[data-lens]"))) bar.remove(); }
     for (const svg of pane.querySelectorAll("svg")) {
       if (svg.dataset.lens || !zoomable(svg)) continue;
       svg.dataset.lens = "1";
@@ -5799,7 +5818,7 @@ show(location.hash.slice(1));
         {view: "range-atlas", need: grid,
           check: () => { const w = win("range-atlas"), t = best().at; if (!w) return "The chart is not on screen yet."; return w.x[0] <= t && t <= w.x[1] && w.x[1] - w.x[0] <= 40 ? true : "The window now runs from ticket " + f2(w.x[0], 1) + " to " + f2(w.x[1], 1) + ". It must contain ticket " + n0(best().ticket) + " and be at most 40 tickets wide."; },
           say: () => "Zoom onto that dot: in the range bar under the chart type ticket <b>" + n0(Math.max(1, best().ticket - 5)) + "</b> to <b>" + n0(best().ticket + 5) + "</b> and press Enter, or hold Shift and drag a box around the dot. Ctrl + wheel also zooms.",
-          after: () => "The axes keep their scale: the numbers under the chart are those of the window. “Whole range” brings everything back, and the window you leave is kept for your next visit."},
+          after: () => "The axes keep their scale: the numbers under the chart are those of the window. “Show all” brings everything back, and the window you leave is kept for your next visit."},
         {view: "range-atlas", need: grid, check: () => pinned()?.lower === best().lower ? true : "Click the highest dot.",
           say: () => "Click the highest dot. Its detail opens under the chart, and the gap is pinned: every view of the Lens now knows it.",
           after: () => "Rank #1 of " + n0(gaps().length) + " published gaps; p = <code>" + E(best().lower) + "</code>."},

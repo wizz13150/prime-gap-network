@@ -72,7 +72,7 @@
   };
   const enhance = pane => {
     // A toolbar whose picture was replaced goes with it.
-    for (const bar of pane.querySelectorAll(".svg-tools")) { const next = bar.nextElementSibling; if (!(next?.matches?.("svg[data-lens]") || next?.querySelector?.("svg[data-lens]"))) bar.remove(); }
+    for (const bar of pane.querySelectorAll(".svg-tools")) { if (bar.querySelector("[data-zoom]")) continue; const next = bar.nextElementSibling; if (!(next?.matches?.("svg[data-lens]") || next?.querySelector?.("svg[data-lens]"))) bar.remove(); }
     for (const svg of pane.querySelectorAll("svg")) {
       if (svg.dataset.lens || !zoomable(svg)) continue;
       svg.dataset.lens = "1";
