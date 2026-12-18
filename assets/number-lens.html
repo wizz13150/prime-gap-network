@@ -5526,7 +5526,7 @@ show(location.hash.slice(1));
     const whole = w >= o[2] && h >= o[3], pane = paneOf(svg), key = keyOf(pane, svg);
     if (whole) shown.delete(key); else shown.set(key, {orig: o.join(" "), win: [x, y, w, h]});
     const bar = svg.lensBar, state = bar?.querySelector(".state");
-    if (state) state.textContent = whole ? "Whole picture" : "Zoomed ×" + (o[2] / w).toFixed(1);
+    if (state) state.textContent = whole ? "Showing everything" : "Zoomed ×" + (o[2] / w).toFixed(1);
     bar?.querySelector('[data-svgz="all"]')?.toggleAttribute("disabled", whole);
     if (pane) { const saved = kept(); saved?.set("svg:" + key, whole ? null : {orig: o.join(" "), win: [x, y, w, h]}); }
   };
@@ -5548,7 +5548,7 @@ show(location.hash.slice(1));
       bar.innerHTML = '<button type="button" data-svgz="left" aria-label="Move left">←</button><button type="button" data-svgz="right" aria-label="Move right">→</button>' +
         '<button type="button" data-svgz="up" aria-label="Move up">↑</button><button type="button" data-svgz="down" aria-label="Move down">↓</button>' +
         '<button type="button" data-svgz="out" aria-label="Zoom out">−</button><button type="button" data-svgz="in" aria-label="Zoom in">+</button><button type="button" data-svgz="all" disabled>Show all</button>' +
-        '<span class="state">Whole picture</span><span class="hint">Ctrl + wheel zooms · drag moves · double-click shows everything</span>';
+        '<span class="state">Showing everything</span><span class="hint">Ctrl + wheel zooms · drag moves · double-click shows everything</span>';
       const holder = svg.closest(".viz-scroll") || svg;
       holder.before(bar);
       svg.lensBar = bar;
