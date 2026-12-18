@@ -60,6 +60,10 @@ def dispatch_work_frame(gateway, raw, expected_id, *, session_lookup=None):
     else:
         status = HTTPStatus.NOT_FOUND
         value = {"schema": "PGN_LIGHT_ERROR_V1", "error": "capability_unavailable"}
+    return work_reply(identity, status, value)
+
+
+def work_reply(identity, status, value):
     response = _encode_reply(identity, status, value)
     if len(response) > MAX_FRAME:
         return _encode_reply(identity, HTTPStatus.SERVICE_UNAVAILABLE,

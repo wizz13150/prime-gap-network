@@ -82,10 +82,9 @@ struct Assistant {
     QStringList asked;
 
     explicit Assistant(pgn::app::FirstRunFindings findings = {}, QSize size = {1380, 970}, bool probe = false,
-                       QString lightUnavailable = {}, std::optional<FirstRunAnswers> current = {})
+                       std::optional<FirstRunAnswers> current = {})
     {
         FirstRunContext context;
-        context.lightMinerUnavailable = lightUnavailable;
         if (findings.home.isEmpty()) findings.home = "C:/Users/you/AppData/Local/PGN";
         context.findings = findings;
         context.current = current;
@@ -180,23 +179,6 @@ void roles()
     need(a.light->isChecked(), "Right selects Light Miner");
     press(a.light, Qt::Key_Space);
     need(a.light->isChecked(), "a chosen card cannot be unchecked into no choice at all");
-}
-
-// Fable audit A1 (9 Dec 2026): on a chain where readStartupRole starts a Full Node anyway, the Light
-// Miner card says why and cannot be chosen, by mouse or keyboard.
-void issuerFreeChain()
-{
-    const QString why = QString::fromLatin1(pgn::app::issuerFreeLightUnavailable);
-    Assistant a({}, {1380, 970}, false, why);
-    need(!a.light->isEnabled() && a.full->isChecked(), "the Light Miner card is disabled, Full Node chosen");
-    need(a.light->toolTip() == why, "the card says why");
-    a.light->click();
-    need(a.full->isChecked() && !a.light->isChecked(), "a click does not choose it");
-    press(a.card, Qt::Key_Right);
-    need(a.full->isChecked() && !a.light->isChecked(), "the keyboard does not choose it");
-    need(a.card->answers().role == HorizonRole::FullNode, "the answer stays Full Node");
-    Assistant open;
-    need(open.light->isEnabled(), "without a reason the card stays available");
 }
 
 void navigation()
@@ -497,7 +479,7 @@ void currentChoices()
     light.publishName = true;
     light.autoMine = false;
     {
-        Assistant a({}, {1380, 970}, false, {}, light);
+        Assistant a({}, {1380, 970}, false, light);
         need(a.light->isChecked() && a.next->text() == "Continue as Light Miner", "a Light Miner opens on Light Miner");
         need(a.name->text() == "Wizz_31" && a.publish->isChecked() && !a.autoMine->isChecked(), "name, agreement and idle mining are shown");
         a.toPage(3);
@@ -506,7 +488,7 @@ void currentChoices()
              a.answers.publishName && !a.answers.autoMine, "going through it gives the same choices");
     }
     {
-        Assistant a({}, {1380, 970}, false, {}, light);
+        Assistant a({}, {1380, 970}, false, light);
         auto* close = a.find<QToolButton>("pgn-first-run-close");
         close->click();
         need(a.text("pgn-first-run-leave-text").contains("nothing is changed") && !a.text("pgn-first-run-leave-text").contains("Full Node"),
@@ -525,7 +507,7 @@ void currentChoices()
         pgn::app::FirstRunFindings found;
         found.walletFolder = "D:/Wallets";
         found.chainFolder = "D:/PGNCore/testnet";
-        Assistant a(found, {1380, 970}, false, {}, node);
+        Assistant a(found, {1380, 970}, false, node);
         need(a.full->isChecked() && a.corpus->isChecked() && a.autoMine->isChecked(), "Full Node, corpus and mining are shown");
         need(a.name->text() == "Ada" && !a.publish->isChecked(), "a name kept on this computer is not ticked for publication");
         a.toPage(1);
@@ -655,8 +637,7 @@ int main(int argc, char** argv)
     try {
         opening();
         roles();
-        issuerFreeChain();
-        navigation();
+            navigation();
         names();
         data();
         hardware();

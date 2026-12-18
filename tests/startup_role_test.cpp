@@ -123,24 +123,17 @@ void issuerFree(const QTemporaryDir& dir)
     // A fresh Horizon on the issuer-free chain starts as a Full Node, without a warning.
     auto fresh = pgn::app::readStartupRole(true, true, path);
     need(fresh.role == HorizonRole::FullNode && fresh.warning.isEmpty(), "issuer-free default is Full Node");
-    // A Light Miner choice saved earlier is not kept there, and the user is told why.
+    // The choice made today is kept, without a warning: the Light Miner finds its full node by itself.
     need(pgn::app::saveHorizonRole(path, HorizonRole::LightMiner), "save light");
-    auto saved = pgn::app::readStartupRole(true, true, path);
-    need(saved.role == HorizonRole::FullNode && !saved.warning.isEmpty(), "saved Light Miner runs as Full Node");
+    const auto chosen = pgn::app::readStartupRole(true, true, path);
+    need(chosen.role == HorizonRole::LightMiner && chosen.warning.isEmpty(), "the chosen Light Miner is kept");
+    need(pgn::app::readStartupRole(true, false, path).role == HorizonRole::LightMiner, "on an issuer chain too");
     // Chains with an issuer keep their behaviour exactly.
-    need(pgn::app::readStartupRole(true, false, path).role == HorizonRole::LightMiner, "issuer chain keeps the saved mode");
+    const auto issuer = pgn::app::readStartupRole(true, false, path);
+    need(issuer.role == HorizonRole::LightMiner && issuer.warning.isEmpty(), "issuer chain keeps the saved mode");
     QFile::remove(path);
     need(pgn::app::readStartupRole(true, false, path).role == HorizonRole::LightMiner, "issuer chain default unchanged");
     need(pgn::app::readStartupRole(false, false, path).role == HorizonRole::FullNode, "outside the Gold testnet: Full Node");
-
-    // Plan 81 (I1): with a door named for this chain, a saved Light Miner choice is kept, without a warning;
-    // a fresh installation still starts as a Full Node.
-    need(pgn::app::readStartupRole(true, true, path, true).role == HorizonRole::FullNode, "door: fresh default is Full Node");
-    need(pgn::app::saveHorizonRole(path, HorizonRole::LightMiner), "save light again");
-    const auto withDoor = pgn::app::readStartupRole(true, true, path, true);
-    need(withDoor.role == HorizonRole::LightMiner && withDoor.warning.isEmpty(), "door: the saved Light Miner is kept");
-    const auto withoutDoor = pgn::app::readStartupRole(true, true, path, false);
-    need(withoutDoor.role == HorizonRole::FullNode && !withoutDoor.warning.isEmpty(), "no door: still a Full Node, and told why");
 }
 
 } // namespace

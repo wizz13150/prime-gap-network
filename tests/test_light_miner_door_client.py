@@ -419,7 +419,6 @@ class WhoUsesTheDoor(ClientCase):
         door = self.door()
         owned = self.client(door, owned_work=True)
         self.assertFalse(owned.door_dialogue)
-        self.assertEqual(owned.other_door_clients(), [])
 
     def test_issuer_chains_never_use_the_door(self):
         old = "7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd216cd2ccdb870b"
@@ -432,10 +431,6 @@ class WhoUsesTheDoor(ClientCase):
         _, work = self.ticket(client)
         report = mock.Mock(owner=MINER, assigned_ticket=work["assigned_ticket"])
         self.assertIsNone(client._assigned_work_gateway(HEAD, report), "no issuer to look for")
-        others = client.other_door_clients()
-        self.assertEqual([(other.host, other.port) for other in others],
-                         [("127.0.0.1", int(second.origin.rsplit(":", 1)[1]))])
-        self.assertEqual(others[0]._gateways, (others[0]._preferred,), "bound to that node alone")
 
 
 class SavedFile(unittest.TestCase):

@@ -515,7 +515,7 @@ void answersApplied()
         auto settings = fresh.settings();
         const auto applied = applyFirstRun(answers, *settings, fresh.rolePath, "completed", hooks);
         need(applied.warnings.isEmpty() && applied.roleSaved && applied.nameSaved && applied.publicationAgreed, "applied without warning");
-        need(content(fresh.rolePath) == "light-miner\n", "the role file holds the choice, in the existing format");
+        need(content(fresh.rolePath) == "light-miner\n", "the role file holds the choice");
         need(adoptions == 0 && !applied.corpusWanted && !settings->contains(first_run_key::extraCorpusWanted),
              "Full Node options are not applied to a Light Miner");
         need(settings->value("public/profileName") == "Wizz_31" && settings->value("public/profileDraft") == "  Wizz_31 " &&
@@ -526,15 +526,11 @@ void answersApplied()
         need(firstRunDone(*settings) && settings->value(first_run_key::outcome) == "completed" &&
              settings->value(first_run_key::role) == "Light Miner", "the marker says completed");
 
-        // Today the issuer-free chain still forces the Full Node at start: the choice stays
-        // in the file, untouched, and takes effect the day the forcing is lifted.
-        const auto forced = readStartupRole(true, true, fresh.rolePath);
-        need(forced.role == HorizonRole::FullNode && forced.warning == QString::fromLatin1(issuerFreeLightUnavailable),
-             "forcing in place: Full Node, with the existing sentence");
-        need(content(fresh.rolePath) == "light-miner\n", "the forced start does not erase the choice");
-        const auto lifted = readStartupRole(true, false, fresh.rolePath);
-        need(lifted.role == HorizonRole::LightMiner && lifted.warning.isEmpty() && !horizonRoleUsesLocalCore(lifted.role),
-             "forcing lifted: Horizon starts as the chosen Light Miner, without a local node");
+        for (const bool issuerFree : {true, false}) {
+            const auto started = readStartupRole(true, issuerFree, fresh.rolePath);
+            need(started.role == HorizonRole::LightMiner && started.warning.isEmpty() && !horizonRoleUsesLocalCore(started.role),
+                 "Horizon starts as the chosen Light Miner, without a local node");
+        }
     }
     {
         // Full Node, extra corpus wish with its own folder, an existing node folder, name kept local.

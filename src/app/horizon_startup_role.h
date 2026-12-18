@@ -45,20 +45,12 @@ inline HorizonRoleSelection readHorizonRole(bool enabled, const QString& path,
         .arg(horizonRoleLabel(defaultWhenEnabled))};
 }
 
-// Plan 81: on an issuer-free chain a node reserves tickets only for its own miner. A Light Miner without
-// its own full node signs its reservation and hands it to a door: a full node named in the package
-// (EngineRuntime/light/gateway.json) that keeps and relays it. With no door named for this chain, such a
-// chain runs as a Full Node and a saved Light Miner choice (from an older chain) is not kept. With a door,
-// the saved choice is kept; a fresh installation still starts as a Full Node.
-inline constexpr const char* issuerFreeLightUnavailable =
-    "A Light Miner alone cannot receive tickets on this testnet yet: Horizon runs as a Full Node.";
-
-inline HorizonRoleSelection readStartupRole(bool goldOnlyTestnet, bool issuerFree, const QString& path,
-                                            bool lightDoors = false) {
-    const auto selection = readHorizonRole(goldOnlyTestnet, path,
+// On an issuer-free chain a Light Miner signs its own reservation and hands it to full nodes, which it
+// finds by itself on the peer-to-peer network (engine: light_peer_client). The saved choice is kept; a
+// fresh installation starts as a Full Node there.
+inline HorizonRoleSelection readStartupRole(bool goldOnlyTestnet, bool issuerFree, const QString& path) {
+    return readHorizonRole(goldOnlyTestnet, path,
         issuerFree || !goldOnlyTestnet ? HorizonRole::FullNode : HorizonRole::LightMiner);
-    if (!issuerFree || lightDoors || selection.role == HorizonRole::FullNode) return selection;
-    return {HorizonRole::FullNode, QString::fromLatin1(issuerFreeLightUnavailable)};
 }
 
 inline bool saveHorizonRole(const QString& path, HorizonRole role) {

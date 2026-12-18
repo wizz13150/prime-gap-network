@@ -219,6 +219,10 @@ def main():
         # emission and logging.StreamHandler flushes completed records. A final
         # flush here could itself block behind a daemon holding the log lock.
         os._exit(code if type(code) is int else 1)
+    if sys.argv[1:2] == ["--serve-light"]:
+        from light_local_gateway import main as serve_light
+        code = serve_light(sys.argv[2:])
+        os._exit(code if type(code) is int else 1)  # its connections to full nodes are daemons, as above
     wallet = sys.argv[1:2] == ["--wallet"]
     parser = argparse.ArgumentParser()
     parser.add_argument("--wallet", action="store_true")

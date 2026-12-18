@@ -134,13 +134,64 @@ inline QProcessEnvironment lightLaunchEnvironment(const QString& applicationRoot
     return environment;
 }
 
-// Plan 81 (I1): the package names a door for this chain, so a Light Miner alone has a full node to ask.
-// The same reading as the launch: a door that the Light Miner would not use does not count.
-[[nodiscard]] inline bool lightDoorPublished(const QString& applicationRoot, const QString& genesis,
-                                             const QString& installedRoot = {})
+// The key pin of a gateway this application runs on this computer, empty while its certificate is not usable.
+[[nodiscard]] inline QString localGatewayPin(const QString& directory)
 {
-    return lightLaunchEnvironment(applicationRoot, genesis, {}, false, installedRoot)
-        .contains(QStringLiteral("PGN_HORIZON_LIGHT_ORIGIN"));
+    const QDir root(directory);
+    const QFileInfo file(root.filePath("gateway-cert.pem"));
+    const QFileInfo privateKey(root.filePath("gateway-key.pem"));
+    const auto validPem = [](const QFileInfo& pem) {
+        return pem.isFile() && !pem.isSymLink() && !pem.isJunction() && pem.size() > 0 && pem.size() <= 65536;
+    };
+    if (!validPem(file) || !validPem(privateKey)) return {};
+    const auto certificates = QSslCertificate::fromPath(file.absoluteFilePath());
+    if (certificates.isEmpty()) return {};
+    const auto& certificate = certificates.first();
+    const auto now = QDateTime::currentDateTimeUtc();
+    const auto key = certificate.publicKey();
+    if (key.isNull() || certificate.effectiveDate() > now || certificate.expiryDate() < now
+        || !certificate.subjectAlternativeNames().values(QSsl::IpAddressEntry).contains("127.0.0.1")) return {};
+    return QString::fromLatin1(QCryptographicHash::hash(key.toDer(), QCryptographicHash::Sha256).toHex());
+}
+
+inline void useLocalGateway(QProcessEnvironment& environment, const QString& directory, int port, const QString& pin)
+{
+    environment.insert("PGN_HORIZON_LIGHT_ORIGIN", "https://127.0.0.1:" + QString::number(port));
+    environment.insert("PGN_HORIZON_LIGHT_PIN", pin);
+    environment.insert("PGN_HORIZON_LIGHT_CA", QFileInfo(QDir(directory).filePath("gateway-cert.pem")).absoluteFilePath());
+    environment.remove("PGN_HORIZON_LIGHT_FALLBACKS");
+}
+
+// The port of the Light Miner's own gateway on this computer, 0 while no full node has answered it.
+// The engine writes this file (light_local_gateway.py) once a full node found peer to peer has answered.
+[[nodiscard]] inline int lightGatewayPort(const QString& directory, const QString& genesis)
+{
+    const QFileInfo descriptor(QDir(directory).filePath("light.json"));
+    QFile file(descriptor.absoluteFilePath());
+    if (!descriptor.isFile() || descriptor.isSymLink() || descriptor.isJunction() || descriptor.size() > 4096
+        || genesis.isEmpty() || !file.open(QIODevice::ReadOnly)) return 0;
+    const auto saved = QJsonDocument::fromJson(file.read(4096)).object();
+    const auto port = saved.value("port").toInt();
+    if (saved.value("schema") != "PGN_HORIZON_LIGHT_LOCAL_V1" || saved.value("genesis") != genesis) return 0;
+    return port > 0 && port <= 65535 ? port : 0;
+}
+
+// Tasks 81 and 82: on an issuer-free chain a Light Miner asks full nodes it finds on the network, through its
+// own gateway on this computer. False while none has answered: the environment then names no gateway at all,
+// not even one that a package would name.
+[[nodiscard]] inline bool preferLightGateway(QProcessEnvironment& environment, const QString& directory,
+                                             const QString& genesis)
+{
+    const auto port = lightGatewayPort(directory, genesis);
+    const auto pin = port ? localGatewayPin(directory) : QString{};
+    if (pin.isEmpty()) {
+        for (const char* name : {"PGN_HORIZON_LIGHT_ORIGIN", "PGN_HORIZON_LIGHT_PIN", "PGN_HORIZON_LIGHT_CA",
+                                 "PGN_HORIZON_LIGHT_FALLBACKS"})
+            environment.remove(name);
+        return false;
+    }
+    useLocalGateway(environment, directory, port, pin);
+    return true;
 }
 
 // True when the environment now names this node's own gateway, false when that gateway is not ready.
@@ -154,20 +205,8 @@ inline QProcessEnvironment lightLaunchEnvironment(const QString& applicationRoot
         || (peerListener && config.value("public_authority").toString().isEmpty())
         || port < 1 || port > 65535 || !goldGatewayFeatureArguments(config)) return false;
 
-    const QDir root(directory);
-    const QFileInfo file(root.filePath("gateway-cert.pem"));
-    const QFileInfo privateKey(root.filePath("gateway-key.pem"));
-    const auto validPem = [](const QFileInfo& pem) {
-        return pem.isFile() && !pem.isSymLink() && !pem.isJunction() && pem.size() > 0 && pem.size() <= 65536;
-    };
-    if (!validPem(file) || !validPem(privateKey)) return false;
-    const auto certificates = QSslCertificate::fromPath(file.absoluteFilePath());
-    if (certificates.isEmpty()) return false;
-    const auto& certificate = certificates.first();
-    const auto now = QDateTime::currentDateTimeUtc();
-    const auto key = certificate.publicKey();
-    if (key.isNull() || certificate.effectiveDate() > now || certificate.expiryDate() < now
-        || !certificate.subjectAlternativeNames().values(QSsl::IpAddressEntry).contains("127.0.0.1")) return false;
+    const auto localPin = localGatewayPin(directory);
+    if (localPin.isEmpty()) return false;
 
     const QUrl origin(environment.value("PGN_HORIZON_LIGHT_ORIGIN"), QUrl::StrictMode);
     const auto pin = environment.value("PGN_HORIZON_LIGHT_PIN");
@@ -177,11 +216,8 @@ inline QProcessEnvironment lightLaunchEnvironment(const QString& applicationRoot
                                     {"fallbacks", QJsonDocument::fromJson(environment.value("PGN_HORIZON_LIGHT_FALLBACKS").toUtf8()).array()}};
         environment.insert("PGN_HORIZON_VERIFIED_WORK_BOOTSTRAP", QString::fromUtf8(QJsonDocument(bootstrap).toJson(QJsonDocument::Compact)));
     }
-    environment.insert("PGN_HORIZON_LIGHT_ORIGIN", "https://127.0.0.1:" + QString::number(port));
-    environment.insert("PGN_HORIZON_LIGHT_PIN", QString::fromLatin1(QCryptographicHash::hash(key.toDer(), QCryptographicHash::Sha256).toHex()));
-    environment.insert("PGN_HORIZON_LIGHT_CA", file.absoluteFilePath());
+    useLocalGateway(environment, directory, port, localPin);
     environment.insert("PGN_HORIZON_OWNED_WORK_DISCOVERY", "1");
-    environment.remove("PGN_HORIZON_LIGHT_FALLBACKS");
     return true;
 }
 

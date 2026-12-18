@@ -103,12 +103,14 @@ def judge_ticket(active, data):
 class RoutedTransport:
     """The relay's transport: own replies through the router, offers through the engine reader."""
 
-    def __init__(self, rpc, router, deliver):
-        self.rpc, self.router, self.deliver = rpc, router, deliver
+    def __init__(self, rpc, router, deliver, neighbours=None):
+        self.rpc, self.router, self.deliver, self.neighbours = rpc, router, deliver, neighbours
 
     def peers(self):
         ids = self.rpc.call("getpgnworkpeers", [])
-        return [peer for peer in ids if type(peer) is int and peer >= 0] if type(ids) is list else []
+        ids = [peer for peer in ids if type(peer) is int and peer >= 0] if type(ids) is list else []
+        # A Light Miner connected to this node keeps no piece: it is no neighbour of the relay.
+        return ids if self.neighbours is None else self.neighbours(ids)
 
     def send(self, peer, xid, reply, payload):
         if reply:
@@ -132,10 +134,10 @@ class NeighbourRelay:
     current_active() returns the NativeActiveWork of the accepted head, or None
     when this node has no signed Work frontier (it may raise: counted as None)."""
 
-    def __init__(self, rpc, router, current_active, *, relay_options=None):
+    def __init__(self, rpc, router, current_active, *, relay_options=None, neighbours=None):
         self.current_active = current_active
         self.inbox = queue.SimpleQueue()
-        self.transport = RoutedTransport(rpc, router, self.inbox.put)
+        self.transport = RoutedTransport(rpc, router, self.inbox.put, neighbours)
         options = dict(max_per_peer=RELAY_SLOTS_PER_PEER, max_in_flight=RELAY_SLOTS_TOTAL)
         options.update(relay_options or {})
         self.relay = WorkRelay(self.transport, self.verify, on_piece=self.on_piece, **options)

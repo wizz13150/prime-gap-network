@@ -1,5 +1,6 @@
 #include "ui/network_work_view.h"
 #include "diagnostics/gateway_identity.h"
+#include <stdexcept>
 #include <QNetworkReply>
 #include "booking/decimal_range.cpp"
 #include "ui/scientific_coverage_presentation.cpp"
@@ -103,6 +104,9 @@ bool preferOwnedGoldWork(QProcessEnvironment& env,const QString&,const QString&)
     env.insert("PGN_HORIZON_OWNED_WORK_DISCOVERY","1");
     return true;
 }
+bool preferLightGateway(QProcessEnvironment&,const QString&,const QString&){
+    throw std::runtime_error("a Full Node never reads the Light Miner gateway");
+}
 }
 namespace pgn::ui {
 void readWalletTicketPage(int* fallback,int,NetworkWorkView::Result consume){++*fallback;consume({},{});}
@@ -117,6 +121,8 @@ int main(int argc,char** argv){
     const bool issuerFreeChain=true,useLocalCore=true,goldOnlyTestnet=true;
     const auto installedGenesis=genesis;
     const QString ownedGatewayDirectory;
+    const bool peerLightMiner = false; // this screen is a Full Node's
+    const QString lightGatewayDirectory;
     const QProcessEnvironment lightEnvironment;
     /* ORIGIN */
     QJsonArray recent;
