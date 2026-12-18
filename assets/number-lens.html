@@ -4797,6 +4797,31 @@ show(location.hash.slice(1));
       (v.facts?.length ? '<div class="vb-facts">' + v.facts.map(([a, b]) => "<div><strong>" + esc(a) + "</strong><span>" + esc(b) + "</span></div>").join("") + "</div>" : "");
   }
   window.pgnVerdict = banner;
+  // The views of the Beta 130 scripts: the packets they receive carry their tests (sigmas, corrected zone); the most distant one speaks.
+  const STAT = {
+    "merit-series": ["merits", {run: "the longest run above the median", window: "the luckiest stretch", lag1: "memory from one ticket to the next", slope: "drift"}],
+    "gap-after-gap": ["consecutive", {forbidden_pairs: "forbidden pairs of gaps", forbidden_triples: "forbidden triplets of gaps", lag1: "memory from one gap to the next", same_gap: "the same gap twice in a row"}],
+    "autocorrelation": ["rhythms", {acf: "autocorrelation"}], "recurrence-plot": ["rhythms", {determinism: "recurrence lines against shuffles", determinism_phase: "recurrence lines against the same spectrum"}],
+    "ticket-map": ["shapes", {clumpiness: "groups on the map", isolation: "the most isolated ticket", groups: "the longest-lived group", loops: "the longest-lived loop"}],
+    "persistence-diagram": ["shapes", {clumpiness: "groups on the map", isolation: "the most isolated ticket", groups: "the longest-lived group", loops: "the longest-lived loop"}],
+    "gap-spacing": ["spacing", {cv: "the spread of the spacings", short: "short spacings"}]};
+  const latest = {}, shownStat = {};
+  const earlier = window.pgnLensChannel;
+  window.pgnLensChannel = packet => { if (packet?.channel && packet.status === "ready" && packet.stats) latest[packet.channel + "|" + packet.source] = packet; return earlier ? earlier(packet) : false; };
+  const dist = c => !Number.isFinite(c?.sigmas) ? "—" : c.at_floor ? "beyond all " + n0(c.worlds || 0) + " replicates" : signed(c.sigmas);
+  setInterval(() => {
+    const id = location.hash.slice(1), spec = STAT[id], pane = document.getElementById("native-" + id);
+    if (!spec || !pane || pane.hidden) return;
+    const want = pane.querySelector(":scope > .tools select")?.value, list = Object.entries(latest).filter(([k]) => k.startsWith(spec[0] + "|")), pick = (want && latest[spec[0] + "|" + want]) || list.map(x => x[1]).at(-1);
+    const sig = pick ? spec[0] + pick.source + (pick.tickets ?? pick.gaps ?? "") + Object.keys(pick.stats).join() : "";
+    if (shownStat[id] === sig && pane.querySelector(":scope > .vb")) return; shownStat[id] = sig;
+    if (!pick) { banner(id, null); return; }
+    const found = Object.entries(spec[1]).map(([k, name]) => [name, pick.stats[k]]).filter(([, c]) => Number.isFinite(c?.sigmas)); if (!found.length) { banner(id, null); return; }
+    const [name, far] = found.reduce((x, y) => Math.abs(y[1].sigmas) > Math.abs(x[1].sigmas) ? y : x), zoneOf = (far.adjusted_zone || far.zone || "ordinary"), calm = zoneOf === "ordinary", read = pick.tickets ?? pick.gaps ?? pick.count;
+    banner(id, {tone: calm ? "chance" : "check", text: calm ? "Nothing here leaves chance: the furthest of " + found.length + " looks, " + name + ", is " + dist(far) : name.charAt(0).toUpperCase() + name.slice(1) + " stands out: " + dist(far) + " from chance, " + zoneOf,
+      sub: "Each distance is measured against shuffled replicates and corrected for the " + found.length + " look" + (found.length > 1 ? "s" : "") + " of this view. Under 2 σ is ordinary; at 5 σ, look for a mistake first.",
+      facts: [[dist(far), "Furthest from chance"], [zoneOf, "After correction"], ...(Number.isFinite(read) ? [[n0(read), "Read"]] : [])]});
+  }, 400);
   const toneOf = z => !Number.isFinite(z) ? "note" : z >= 2 ? "above" : z <= -2 ? "below" : "chance";
   const ours = s => s.source === "own" ? "Your" : "Our";
   let wanted = null;   // a view may leave its verdict here while it draws
@@ -5547,8 +5572,18 @@ show(location.hash.slice(1));
     for (const b of document.querySelectorAll("#native-" + id + ' .tools [data-export="published-csv"],#native-' + id + ' .tools [data-export="own-gaps-csv"]')) if (id !== "provenance") b.dataset.export = ui.src === "own" ? "own-gaps-csv" : "published-csv";
     for (const b of document.querySelectorAll("#native-" + id + ' .tools [data-export="published-json"]')) b.hidden = ui.src === "own";
     body.innerHTML = html; body.dataset.state = missing ? "waiting" : "drawn";
-    let say = null; if (!missing) try { say = wanted || verdicts[id]?.(s) || null; } catch (error) { console.error(error); } wanted = null; banner(id, say);
+    let say = null; if (!missing) try { say = wanted || verdicts[id]?.(s) || fromLine(body); } catch (error) { console.error(error); } wanted = null; banner(id, say);
     for (const svg of body.querySelectorAll("svg[data-chart]")) paint(svg.dataset.chart);
+  }
+  // A view that says its verdict in one line gets the same banner: the line moves up, its first cards go with it.
+  function fromLine(body) {
+    const line = body.querySelector(":scope > p.live"); if (!line) return null;
+    const text = line.textContent.trim(); if (text.length < 25 || /^(Reading|Testing|Computing|Waiting|Sieving|Loading)\b/.test(text)) return null;
+    const cut = text.search(/[.:] (?=[A-Z0-9])/), at = cut >= 20 && cut < text.length - 8 ? cut + 1 : text.length;
+    const z = (text.match(/([+−-]\d+(?:\.\d)?) σ/) || [])[1], tone = z ? toneOf(Number(z.replace("−", "-"))) : /\b(leaves?|stands? out|remains?|linked beyond|failed)\b/i.test(text) && !/^No\b/.test(text) ? "check" : /\b(all \d+ tests are ordinary|no lag stands out|look independent|was coverage|every check passes)\b/i.test(text) ? "chance" : "note";
+    const tiles = body.querySelector(":scope > .tokens"), facts = tiles ? [...tiles.children].slice(0, 3).map(c => [c.querySelector("strong")?.textContent || "", c.querySelector("span")?.textContent || ""]).filter(f => f[0]) : [];
+    line.remove();
+    return {tone, text: text.slice(0, at).replace(/:$/, ""), sub: text.slice(at).trim(), facts};
   }
   let queued = false;
   function schedule() { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; draw(); }); }
