@@ -1,46 +1,126 @@
 #pragma once
+// Block explorer of the wallet's 02 NETWORK page (Beta 137, redone from scratch on the earlier view's proven logic).
+//
+//   ┌ search: height · block hash · transaction ID · address · ticket ───────── [Blocks] [Rewards] ┐
+//   │ cards: latest block · Gold blocks · coins issued · rosette pot · audit pot                    │
+//   │ Blocks:  live list of blocks │ the selected block: height, Gold gap, what it paid, tabs       │
+//   │ Rewards: every coin paid, ticket by ticket (Gold, rosettes, audits), "My miner" filter         │
+//   └────────────────────────────────────────────────────────────────────────────────────────────────┘
+// What the earlier view proved is kept: the latest request wins (generation tokens), a refresh keeps the selected
+// block and the table items, amounts stay exact, pages never skip a block, a hash falls back to a transaction only on
+// Core's missing-block answer, and the page turns vertical under 1120 px.
 #include "wallet/core_runtime.h"
 #include "wallet/currency_units.h"
 #include "wallet/exact_rpc_money.h"
 #include "wallet/explorer_projection.h"
-#include <QWidget>
-#include <QTableWidget>
-#include <QTreeWidget>
-#include <QHeaderView>
-#include <QVBoxLayout>
+#include "ui/block_rewards.h"
+#include "ui/gap_rosette.h"
+#include "ui/quadrigantium_rosette.h"
+#include "ui/render/chart_chip.h"
+#include "ui/wallet_style.h"
+#include <QApplication>
+#include <QButtonGroup>
+#include <QClipboard>
+#include <QDateTime>
+#include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
-#include <QLabel>
-#include <QLineEdit>
-#include <QPushButton>
-#include <QTabWidget>
-#include <QPointer>
+#include <QHeaderView>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QDateTime>
-#include <QApplication>
-#include <QClipboard>
-#include <QSplitter>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPainter>
+#include <QPointer>
+#include <QPushButton>
+#include <QRegularExpression>
+#include <QResizeEvent>
 #include <QScrollBar>
 #include <QSignalBlocker>
-#include <QResizeEvent>
-#include <QFrame>
-#include <QRegularExpression>
+#include <QSplitter>
+#include <QStackedWidget>
+#include <QStyledItemDelegate>
+#include <QTabWidget>
+#include <QTableWidget>
+#include <QTimer>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+#include <QWidget>
+#include <map>
 namespace pgn::ui {
 struct BlockExplorerServices {
  using Reply=std::function<void(QJsonObject,QString)>;
+ using ValueReply=std::function<void(QJsonValue,QString)>;
  std::function<void(QString,Reply)> block;
  std::function<void(int,Reply)> height,page;
  std::function<void(QString,QString,Reply)> transaction;
  std::function<void(QString,int,Reply)> blockTransactions;
  std::function<void(QString,QString,int,Reply)> transactionPage;
+ // Rewards and address search. Without them the explorer still lists and opens blocks and transactions.
+ std::function<void(int,Reply)> coinbase;                 // {height, hash, previousblockhash, coinbase_hex}
+ std::function<void(int,Reply)> tickets;                  // a getpgnworkview "tickets" page of 100 reports
+ std::function<void(QString,QJsonArray,ValueReply)> call; // read-only Core reads: getblockheader, getblock, validateaddress, decodescript
 };
 inline QString explorerAmountUnit(const QString& amount,const QString& unit){return amount=="—"||unit.isEmpty()?QString("—"):amount+" "+unit;}
 inline QString explorerAtomicAmount(QString value,const QString& unit="PGN"){bool okay{};const auto atomic=value.toLongLong(&okay);if(!okay||QString::number(atomic)!=value||atomic<0)return "—";const auto text=wallet::formatAtomicPgn(atomic,true);return explorerAmountUnit(text,unit);}
+// A hash cut in its middle, as every explorer shows it: the start and the end are what people compare.
+inline QString explorerShortHash(const QString& hash,int keep=8){return hash.size()<=2*keep+1?hash:hash.left(keep)+QStringLiteral("…")+hash.right(keep);}
+inline QString explorerAge(qint64 seconds,qint64 now=QDateTime::currentSecsSinceEpoch()){
+ const auto age=std::max<qint64>(0,now-seconds);
+ if(age<60)return QStringLiteral("just now");
+ if(age<3600)return QString("%1 min ago").arg(age/60);
+ if(age<86400)return QString("%1 h %2 min ago").arg(age/3600).arg(age%3600/60,2,10,QChar('0'));
+ return QString("%1 d %2 h ago").arg(age/86400).arg(age%86400/3600);
+}
+inline QString explorerScientific(const QString& digits){
+ if(digits.isEmpty())return QStringLiteral("—");
+ QString mantissa=digits;while(mantissa.size()>1&&mantissa.endsWith('0'))mantissa.chop(1);
+ if(mantissa.size()>7)mantissa=mantissa.left(7);
+ return mantissa.left(1)+(mantissa.size()>1?"."+mantissa.mid(1):QString())+QString("e%1").arg(digits.size()-1);
+}
+inline QIcon rewardIcon(rewards::Kind kind){
+ if(kind==rewards::Kind::Quadrigantium)return quadrigantiumRosetteIcon();
+ if(kind==rewards::Kind::Audit)return {};
+ return gapRosetteIcon(rewards::kindTier(kind),false);
+}
+
+// Silver, Bronze and Rust rosettes a block paid: one small coloured rosette and a count each.
+class RosetteCountDelegate final:public QStyledItemDelegate {
+public:
+ using QStyledItemDelegate::QStyledItemDelegate;
+ void paint(QPainter* p,const QStyleOptionViewItem& option,const QModelIndex& index)const override{
+  QStyleOptionViewItem plain(option);initStyleOption(&plain,index);plain.text.clear();plain.icon={};
+  QApplication::style()->drawControl(QStyle::CE_ItemViewItem,&plain,p);
+  const auto counts=index.data(Qt::UserRole+1).toList();
+  if(counts.size()!=3){QStyledItemDelegate::paint(p,option,index);return;}
+  p->save();p->setRenderHint(QPainter::Antialiasing);int x=option.rect.left()+8;const int y=option.rect.center().y();
+  const MeritTier tiers[]{MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};bool any=false;
+  for(int i=0;i<3;++i){const int n=counts[i].toInt();if(n<=0)continue;any=true;
+   gapRosetteIcon(tiers[i],false).paint(p,QRect(x,y-9,15,18));x+=17;
+   p->setPen(QColor("#e8fffb"));const auto text=QString::number(n);p->drawText(QRect(x,option.rect.top(),28,option.rect.height()),Qt::AlignVCenter|Qt::AlignLeft,text);
+   x+=QFontMetrics(p->font()).horizontalAdvance(text)+10;}
+  if(!any){p->setPen(QColor("#6f9296"));p->drawText(option.rect.adjusted(8,0,0,0),Qt::AlignVCenter|Qt::AlignLeft,QStringLiteral("—"));}
+  p->restore();
+ }
+};
 
 class BlockExplorerView final:public QWidget {
-    BlockExplorerServices services_;QString unit_;quint64 detailGeneration_{},pageGeneration_{};bool detailBusy_{},splitInitialized_{};QSplitter* body_{};QLabel *status_,*summary_,*chainHeight_,*goldHeight_,*minted_,*detailTitle_;QPushButton *previous_,*next_;QLineEdit* search_;QTableWidget *blocks_,*transactions_;QTreeWidget *overview_,*outputs_;QTabWidget* details_;QLabel* detailPageLabel_;QPushButton *detailPrevious_,*detailNext_;QPushButton *older_,*newer_;QJsonObject selected_,selectedTransaction_,snapshot_;int pageTop_{-1};bool followLatest_{true};
+    BlockExplorerServices services_;QString unit_;quint64 detailGeneration_{},pageGeneration_{},rewardsGeneration_{},searchGeneration_{};bool detailBusy_{},splitInitialized_{};
+    QSplitter* body_{};QStackedWidget* stack_{};QLabel *status_,*summary_,*chainHeight_,*goldHeight_,*minted_,*tipHeight_,*tipAge_,*rosettePot_,*auditPot_,*detailTitle_,*detailSubtitle_,*detailIcon_;
+    QFrame* coordinationCard_{};QPushButton *previous_,*next_,*copy_;QLineEdit* search_;QTableWidget *blocks_,*transactions_,*blockRewards_,*rewards_;QTreeWidget *overview_,*outputs_;QTabWidget* details_;
+    QLabel* detailPageLabel_;QPushButton *detailPrevious_,*detailNext_,*older_,*newer_;ChartChip *blocksMode_,*rewardsMode_,*allMiners_,*myMiner_,*queryChip_;QLabel *rewardsSummary_,*rewardsProgress_,*blockRewardsNote_;
+    QGridLayout* factsGrid_{};QVector<QPair<QLabel*,QLabel*>> facts_;
+    QJsonObject selected_,selectedTransaction_,snapshot_;int pageTop_{-1},listedTop_{-1};bool followLatest_{true};
+    // Rewards, read block after block from 1 to the tip.
+    struct RewardState { std::optional<rewards::Policy> policy;std::unique_ptr<rewards::Ledger> ledger;rewards::ReportBook book;QHash<int,qint64> targets;std::map<int,rewards::BlockRewards> blocks;
+        int tip{-1};QString genesis;bool reading{},ticketsRead{},retried{},fresh{};QString problem;int ticketOffset{}; };
+    RewardState rw_;QHash<QString,QString> addresses_;QSet<QString> addressPending_;QString mineScript_,mineAddress_,queryScript_,queryLabel_,queryTicket_;
+    rewards::Kind kindFilter_{};bool kindFiltered_{};
+    static constexpr int RewardRowsShown=2000;
+
+    // ---- Transactions (kept from the earlier view) ----
     void transactionCells(int row,const QStringList& cells){
-        for(int c=0;c<cells.size();++c){auto* item=new QTableWidgetItem(cells[c]);item->setToolTip(cells[c]);if(c!=1)item->setTextAlignment(c==0?Qt::AlignCenter:Qt::AlignRight|Qt::AlignVCenter);transactions_->setItem(row,c,item);}
+        for(int c=0;c<cells.size();++c){auto* item=new QTableWidgetItem(cells[c]);item->setToolTip(cells[c]);if(c!=1)item->setTextAlignment(c==0?Qt::AlignCenter:Qt::AlignRight|Qt::AlignVCenter);else item->setFont(QFont("Consolas"));transactions_->setItem(row,c,item);}
     }
     void transaction(int row){
         if(!selectedTransaction_.isEmpty()){transactionDetails(selectedTransaction_);return;}
@@ -51,34 +131,83 @@ class BlockExplorerView final:public QWidget {
         const auto inputs=tx.value("vin").toArray();
         for(int i=0;i<inputs.size();++i){const auto in=inputs[i].toObject();
             auto* input=new QTreeWidgetItem(outputs_,{QString("Input %1").arg(in.contains("n")?in.value("n").toInteger():i),in.contains("coinbase")?QString("Coinbase"):in.value("txid").toString()+":"+QString::number(in.value("vout").toInt())});
-            if(in.contains("txid")){input->setData(0,Qt::UserRole,in.value("txid"));input->setForeground(1,QColor("#57dfcf"));input->setToolTip(1,"Double-click to open this input transaction");}
+            if(in.contains("txid")){input->setData(0,Qt::UserRole,in.value("txid"));input->setForeground(1,QColor("#69efc5"));input->setToolTip(1,"Double-click to open this input transaction");}
         }
-        for(const auto& v:tx.value("vout").toArray()){const auto out=v.toObject(),script=out.value("scriptPubKey").toObject();auto* item=new QTreeWidgetItem(outputs_,{QString("Output %1").arg(out.value("n").toInt()),(wallet::exactAtomicField(out,"value")?explorerAmountUnit(wallet::formatAtomicPgn(*wallet::exactAtomicField(out,"value")),unit_):QString("—"))});new QTreeWidgetItem(item,{"Address",script.value("address").toString("Unspendable data output")});const auto fields=script.value("asm").toString().split(' ');if(fields.size()>1&&fields[0]=="OP_RETURN"){const auto tag=QString::fromLatin1(QByteArray::fromHex(fields[1].toLatin1()));new QTreeWidgetItem(item,{"PGN operation",tag.left(100)});}if(script.contains("hex_preview")){new QTreeWidgetItem(item,{QString("Script preview · %1 bytes total").arg(script.value("bytes").toInteger()),script.value("hex_preview").toString()+(script.value("truncated").toBool()?"…":"")});}else new QTreeWidgetItem(item,{"Script",script.value("hex").toString().left(1024)});item->setExpanded(true);}
+        for(const auto& v:tx.value("vout").toArray()){const auto out=v.toObject(),script=out.value("scriptPubKey").toObject();auto* item=new QTreeWidgetItem(outputs_,{QString("Output %1").arg(out.value("n").toInt()),(wallet::exactAtomicField(out,"value")?explorerAmountUnit(wallet::formatAtomicPgn(*wallet::exactAtomicField(out,"value")),unit_):QString("—"))});
+            const auto address=script.value("address").toString();auto* payee=new QTreeWidgetItem(item,{"Address",address.isEmpty()?QString("Unspendable data output"):address});
+            if(!address.isEmpty()){payee->setData(0,Qt::UserRole+2,address);payee->setForeground(1,QColor("#69efc5"));payee->setToolTip(1,"Double-click to see what this address received");}
+            const auto fields=script.value("asm").toString().split(' ');if(fields.size()>1&&fields[0]=="OP_RETURN"){const auto tag=QString::fromLatin1(QByteArray::fromHex(fields[1].toLatin1()));new QTreeWidgetItem(item,{"PGN operation",tag.left(100)});}
+            if(script.contains("hex_preview")){new QTreeWidgetItem(item,{QString("Script preview · %1 bytes total").arg(script.value("bytes").toInteger()),script.value("hex_preview").toString()+(script.value("truncated").toBool()?"…":"")});}else new QTreeWidgetItem(item,{"Script",script.value("hex").toString().left(1024)});item->setExpanded(true);}
+    }
+    // ---- The selected block ----
+    QLabel* fact(int index,const QString& caption,const QString& tip={}){
+        while(facts_.size()<=index){auto* card=new QFrame;card->setObjectName("pgn-explorer-detail-fact");auto* box=new QVBoxLayout(card);box->setContentsMargins(12,8,12,9);box->setSpacing(2);
+            auto* c=new QLabel;c->setStyleSheet(WalletCaptionStyle());auto* v=new QLabel("—");v->setStyleSheet(WalletFigureStyle());c->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);v->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);v->setTextInteractionFlags(Qt::TextSelectableByMouse);box->addWidget(c);box->addWidget(v);
+            const int n=int(facts_.size());factsGrid_->addWidget(card,n/3,n%3);facts_.append(qMakePair(c,v));}
+        facts_[index].first->setText(caption);facts_[index].first->parentWidget()->setToolTip(tip);facts_[index].first->parentWidget()->show();return facts_[index].second;
+    }
+    void hideFactsFrom(int index){for(int i=index;i<facts_.size();++i)facts_[i].first->parentWidget()->hide();}
+    void presentBlockFacts(const QJsonObject& block){
+        const int height=block.value("height").toInt();const bool gold=block.value("proof_type")=="prime_gap";
+        const auto found=rw_.blocks.find(height);const bool known=found!=rw_.blocks.end()&&found->second.hash==block.value("hash").toString();
+        int n=0;
+        if(gold){auto* gap=fact(n++,"GOLD GAP","The prime gap that won this block, as published in its coinbase");
+            if(known&&!found->second.awards.isEmpty()&&found->second.awards.first().gap){const auto& a=found->second.awards.first();
+                gap->setText(QString("%1 · merit %2").arg(a.gap).arg(a.merit,0,'f',3));gap->setToolTip("Lower prime "+a.lower);}else gap->setText(rw_.reading||rw_.ledger?"Reading…":"—");}
+        auto* paid=fact(n++,"PAID IN THIS BLOCK","Coins this block's coinbase pays: the Gold, the rosettes it settles and any audit pay");
+        qint64 total=0,rosettes[3]{};if(known)for(const auto& a:found->second.awards){total+=a.coin;if(a.kind==rewards::Kind::Silver)++rosettes[0];if(a.kind==rewards::Kind::Bronze)++rosettes[1];if(a.kind==rewards::Kind::Rust)++rosettes[2];}
+        if(known)paid->setText(explorerAmountUnit(wallet::formatAtomicPgn(total,true),unit_));
+        else if(const auto issued=wallet::explorerAtomicString(block.value("coinbase_output_atomic")))paid->setText(explorerAmountUnit(wallet::formatAtomicPgn(*issued,true),unit_));else paid->setText("—");
+        auto* ros=fact(n++,"ROSETTES PAID","Silver · Bronze · Rust rosettes settled by this block (claimed by the previous Gold)");ros->setTextFormat(Qt::RichText);
+        ros->setText(known?QString("<span style='color:#c0c0c0'>%1 Silver</span> · <span style='color:#cd7f32'>%2 Bronze</span> · <span style='color:#ff6474'>%3 Rust</span>").arg(rosettes[0]).arg(rosettes[1]).arg(rosettes[2]):QString(rw_.reading?"Reading…":"—"));
+        fact(n++,"TRANSACTIONS")->setText(QString::number(block.value("tx_total").toInt(block.value("nTx").toInt(block.value("tx").toArray().size()))));
+        fact(n++,"CONFIRMATIONS")->setText(QString::number(block.value("confirmations").toInteger()));
+        fact(n++,"SIZE")->setText(QLocale(QLocale::English).toString(block.value("size").toInteger())+" bytes");
+        hideFactsFrom(n);
+        fillRewardTable(blockRewards_,height,block.value("hash").toString());
+        blockRewardsNote_->setText(!gold?"This block carries no Gold, so it pays no reward.":known?(found->second.explained?QString("Every coin of this coinbase is explained."):"⚠ "+found->second.problem):rw_.policy?QString("Reading the rewards of the chain…"):QString("Rewards appear once the chain's reward policy has been read."));
+        details_->setTabText(2,known?QString("Rewards · %1").arg(found->second.awards.size()):QString("Rewards"));
     }
     void presentBlock(QJsonObject block,QString error){
-        if(!error.isEmpty()){status_->setText(error);return;}selectedTransaction_={};setProperty("pgn_explorer_selected_transaction",QJsonObject{});selected_=block;detailTitle_->setText(QString("Block %1 · %2").arg(block.value("height").toInteger()).arg(block.value("proof_type")=="prime_gap"?"Gold":"Coordination"));previous_->setEnabled(!block.value("previousblockhash").toString().isEmpty());next_->setEnabled(!block.value("nextblockhash").toString().isEmpty());setProperty("pgn_explorer_selected_block",block);overview_->clear();overview_->setHeaderLabels({"Block field","Value"});const auto field=[this](const QString& name,const QString& value){new QTreeWidgetItem(overview_,{name,value});};
-        field("Block hash",block.value("hash").toString());field("Ledger height",QString::number(block.value("height").toInteger()));field("Status",block.value("confirmations").toInteger(-1)>=0?"In the current chain":"Outside the current chain");field("Confirmations",QString::number(block.value("confirmations").toInteger()));field("Time",QDateTime::fromSecsSinceEpoch(block.value("time").toInteger()).toLocalTime().toString("yyyy-MM-dd HH:mm:ss"));field("Proof",block.value("proof_type")=="prime_gap"?"Gold / prime-gap proof":"Ticket and audit coordination");field("Previous block",block.value("previousblockhash").toString());field("Merkle root",block.value("merkleroot").toString());field("Serialized size",QString::number(block.value("size").toInteger())+" bytes");field("Weight",QString::number(block.value("weight").toInteger()));
+        if(!error.isEmpty()){status_->setText(error);return;}selectedTransaction_={};setProperty("pgn_explorer_selected_transaction",QJsonObject{});selected_=block;
+        const bool gold=block.value("proof_type")=="prime_gap";const auto height=block.value("height").toInteger();
+        detailTitle_->setText(QString("Block %1").arg(height));detailIcon_->setPixmap(gold?gapRosetteIcon(MeritTier::Gold,false).pixmap(24,28):QPixmap());detailIcon_->setVisible(gold);
+        const auto time=block.value("time").toInteger();
+        detailSubtitle_->setText(QString("%1 · %2 · %3").arg(gold?"Gold block":"Coordination block",explorerAge(time),QDateTime::fromSecsSinceEpoch(time).toLocalTime().toString("yyyy-MM-dd HH:mm:ss")));
+        previous_->setEnabled(!block.value("previousblockhash").toString().isEmpty());next_->setEnabled(!block.value("nextblockhash").toString().isEmpty());setProperty("pgn_explorer_selected_block",block);copy_->setEnabled(true);
+        overview_->clear();overview_->setHeaderLabels({"Block field","Value"});const auto field=[this](const QString& name,const QString& value){return new QTreeWidgetItem(overview_,{name,value});};
+        field("Block hash",block.value("hash").toString());field("Ledger height",QString::number(height));field("Status",block.value("confirmations").toInteger(-1)>=0?"In the current chain":"Outside the current chain");field("Confirmations",QString::number(block.value("confirmations").toInteger()));field("Time",QDateTime::fromSecsSinceEpoch(time).toLocalTime().toString("yyyy-MM-dd HH:mm:ss"));field("Proof",gold?"Gold / prime-gap proof":"Ticket and audit coordination");
+        if(auto* prev=field("Previous block",block.value("previousblockhash").toString());!block.value("previousblockhash").toString().isEmpty()){prev->setData(0,Qt::UserRole,block.value("previousblockhash"));prev->setForeground(1,QColor("#69efc5"));prev->setToolTip(1,"Double-click to open this block");}
+        field("Merkle root",block.value("merkleroot").toString());field("Serialized size",QString::number(block.value("size").toInteger())+" bytes");field("Weight",QString::number(block.value("weight").toInteger()));
         const auto txs=block.value("tx").toArray();transactions_->setRowCount(std::min(4096,int(txs.size())));std::optional<qint64> issued;
         for(int i=0;i<transactions_->rowCount();++i){const auto tx=txs[i].toObject();const auto output=wallet::explorerOutputTotal(tx);if(i==0)issued=output;const QStringList cells{QString::number(i+block.value("tx_offset").toInt()),tx.value("txid").toString(),QString::number(tx.value("size").toInteger()),output?wallet::formatAtomicPgn(*output):QString("—")};transactionCells(i,cells);}
-        if(block.contains("coinbase_output_atomic"))issued=wallet::explorerAtomicString(block.value("coinbase_output_atomic"));field("Coinbase outputs",issued?explorerAmountUnit(wallet::formatAtomicPgn(*issued),unit_):QString("—"));{const QSignalBlocker selection(blocks_);for(int row=0;row<blocks_->rowCount();++row)if(blocks_->item(row,5)&&blocks_->item(row,5)->text()==block.value("hash").toString()){blocks_->selectRow(row);break;}}status_->setText("Verified native block · "+block.value("hash").toString());updateDetailPager();if(!txs.isEmpty()&&txs.first().toObject().contains("vout"))transaction(0);else outputs_->clear();
+        if(block.contains("coinbase_output_atomic"))issued=wallet::explorerAtomicString(block.value("coinbase_output_atomic"));field("Coinbase outputs",issued?explorerAmountUnit(wallet::formatAtomicPgn(*issued),unit_):QString("—"));
+        {const QSignalBlocker selection(blocks_);bool shown=false;for(int row=0;row<blocks_->rowCount();++row)if(blocks_->item(row,5)&&blocks_->item(row,5)->text()==block.value("hash").toString()){blocks_->selectRow(row);shown=true;break;}if(!shown)blocks_->clearSelection();}
+        status_->setText("Verified native block · "+block.value("hash").toString());updateDetailPager();if(!txs.isEmpty()&&txs.first().toObject().contains("vout"))transaction(0);else outputs_->clear();
+        presentBlockFacts(block);
     }
     void presentTransaction(QJsonObject tx,QString error){
         if(!error.isEmpty()){status_->setText(error);return;}
         const bool same=selectedTransaction_.value("txid")==tx.value("txid");selected_={};selectedTransaction_=tx;setProperty("pgn_explorer_selected_block",QJsonObject{});setProperty("pgn_explorer_selected_transaction",tx);
         {const QSignalBlocker selection(blocks_);blocks_->clearSelection();}
-        detailTitle_->setText("Transaction");previous_->setEnabled(false);next_->setEnabled(false);overview_->clear();overview_->setHeaderLabels({"Transaction field","Value"});
+        detailTitle_->setText("Transaction");detailIcon_->hide();const auto hash=tx.value("blockhash").toString();const auto confirmations=tx.value("confirmations").toInteger();
+        detailSubtitle_->setText(explorerShortHash(tx.value("txid").toString(),12)+(hash.isEmpty()?QString(" · unconfirmed"):QString(" · %1 confirmations").arg(confirmations)));
+        previous_->setEnabled(false);next_->setEnabled(false);copy_->setEnabled(true);overview_->clear();overview_->setHeaderLabels({"Transaction field","Value"});
         const auto field=[this](const QString& name,const QString& value){return new QTreeWidgetItem(overview_,{name,value});};
         field("Transaction ID",tx.value("txid").toString());
-        const auto hash=tx.value("blockhash").toString();const auto confirmations=tx.value("confirmations").toInteger();
         field("Status",hash.isEmpty()?"Unconfirmed / in mempool":tx.value("in_active_chain")==false||confirmations<0?"Outside the current chain":"Confirmed in a block");
         field("Confirmations",QString::number(confirmations));
-        if(!hash.isEmpty()){auto* item=field("Block hash",hash);item->setData(0,Qt::UserRole,hash);item->setForeground(1,QColor("#57dfcf"));item->setToolTip(1,"Double-click to open this block");}
+        if(!hash.isEmpty()){auto* item=field("Block hash",hash);item->setData(0,Qt::UserRole,hash);item->setForeground(1,QColor("#69efc5"));item->setToolTip(1,"Double-click to open this block");}
         field("Serialized size",QString::number(tx.value("size").toInteger())+" bytes");
         field("Virtual size",QString::number(tx.value("vsize").toInteger())+" vbytes");field("Weight",QString::number(tx.value("weight").toInteger()));
         field("Version",QString::number(tx.value("version").toInteger()));field("Lock time",QString::number(tx.value("locktime").toInteger()));
         const auto amount=wallet::explorerOutputTotal(tx);field("Total outputs",amount?explorerAmountUnit(wallet::formatAtomicPgn(*amount),unit_):QString("—"));
         transactions_->setRowCount(1);const QStringList cells{"0",tx.value("txid").toString(),QString::number(tx.value("size").toInteger()),amount?wallet::formatAtomicPgn(*amount):QString("—")};
         transactionCells(0,cells);transactionDetails(tx);updateDetailPager();if(!same)details_->setCurrentIndex(0);
+        int n=0;fact(n++,"TOTAL OUTPUTS")->setText(amount?explorerAmountUnit(wallet::formatAtomicPgn(*amount),unit_):QString("—"));
+        fact(n++,"INPUTS · OUTPUTS")->setText(QString("%1 · %2").arg(tx.value("vin_total").toInt(tx.value("vin").toArray().size())).arg(tx.value("vout_total").toInt(tx.value("vout").toArray().size())));
+        fact(n++,"SIZE")->setText(QLocale(QLocale::English).toString(tx.value("size").toInteger())+" bytes");hideFactsFrom(n);
+        blockRewards_->setRowCount(0);details_->setTabText(2,"Rewards");blockRewardsNote_->setText("Open the block of this transaction to see the rewards it paid.");
         status_->setText("Native transaction · "+tx.value("txid").toString());
     }
     void updateDetailPager(){
@@ -99,43 +228,334 @@ class BlockExplorerView final:public QWidget {
         if(services_.transactionPage)services_.transactionPage(txid,blockHash,offset,std::move(consume));else if(offset==0)services_.transaction(txid,blockHash,std::move(consume));else{detailBusy_=false;status_->setText("This Core cannot page transaction details");}
     }
     void page(int height){followLatest_=height<0;const auto token=++pageGeneration_;const QPointer<BlockExplorerView> guard(this);status_->setText("Loading block page…");services_.page(height,[guard,token](QJsonObject value,QString error){if(guard&&guard->pageGeneration_==token)guard->presentSnapshot(value,error);});}
+
+    // ---- Rewards ----
+    bool rewardsAvailable()const{return services_.coinbase&&services_.tickets&&services_.call;}
+    QString minerText(const QString& script){
+        if(script.isEmpty())return QStringLiteral("—");
+        const auto address=addresses_.value(script);const auto shown=address.isEmpty()?explorerShortHash(script,6):explorerShortHash(address,7);
+        return script==mineScript_&&!mineScript_.isEmpty()?shown+QStringLiteral("  · You"):shown;
+    }
+    void resolveAddress(const QString& script){
+        if(script.isEmpty()||addresses_.contains(script)||addressPending_.contains(script)||!services_.call)return;
+        addressPending_.insert(script);const QPointer<BlockExplorerView> guard(this);
+        services_.call("decodescript",{script},[guard,script](QJsonValue value,QString error){if(!guard)return;guard->addressPending_.remove(script);
+            const auto address=value.toObject().value("address").toString();if(!error.isEmpty()||address.isEmpty())return;guard->addresses_.insert(script,address);guard->refreshMinerCells();});
+    }
+    void refreshMinerCells(){
+        for(auto* table:{rewards_,blockRewards_})for(int row=0;row<table->rowCount();++row)if(auto* item=table->item(row,4)){const auto script=item->data(Qt::UserRole).toString();const auto text=minerText(script);if(item->text()!=text)item->setText(text);
+            const auto address=addresses_.value(script);item->setToolTip(address.isEmpty()?"Script "+script:address+"\nScript "+script);}
+    }
+    bool awardShown(const rewards::Award& a)const{
+        if(myMiner_->isChecked()&&(mineScript_.isEmpty()||a.owner!=mineScript_))return false;
+        if(!queryScript_.isEmpty()&&a.owner!=queryScript_)return false;
+        if(!queryTicket_.isEmpty()&&a.ticketNumber!=queryTicket_)return false;
+        if(kindFiltered_){const bool rosette=a.kind==rewards::Kind::Silver||a.kind==rewards::Kind::Bronze||a.kind==rewards::Kind::Rust;
+            if(kindFilter_==rewards::Kind::Silver?!rosette:kindFilter_==rewards::Kind::Gold?(a.kind!=rewards::Kind::Gold&&a.kind!=rewards::Kind::Quadrigantium):a.kind!=kindFilter_)return false;}
+        return true;
+    }
+    void setRewardRow(QTableWidget* table,int row,const rewards::Award& a){
+        const auto meritText=std::isfinite(a.merit)?QString::number(a.merit,'f',3):QString("—");
+        const QStringList cells{QString::number(a.height),QDateTime::fromSecsSinceEpoch(a.time).toLocalTime().toString("MM-dd HH:mm"),rewards::kindName(a.kind),a.ticketNumber.isEmpty()?QString("—"):"Ticket "+a.ticketNumber,minerText(a.owner),a.gap?QString::number(a.gap):QString("—"),meritText,wallet::formatAtomicPgn(a.coin,true)};
+        for(int c=0;c<cells.size();++c){auto* item=table->item(row,c);if(!item){item=new QTableWidgetItem;table->setItem(row,c,item);}item->setText(cells[c]);
+            if(c==0||c>=5)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);if(c==7)item->setFont(QFont("Consolas"));}
+        auto* kind=table->item(row,2);kind->setIcon(rewardIcon(a.kind));kind->setForeground(a.kind==rewards::Kind::Audit?QColor("#9fc4c4"):meritColor(rewards::kindTier(a.kind)));
+        kind->setToolTip(a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium?QString("Won block %1").arg(a.height):a.kind==rewards::Kind::Audit?QString("A payment of this block that is neither its Gold nor a rosette: audit pay"):QString("Claimed by the Gold of block %1, paid by block %2").arg(a.claimedAt).arg(a.height));
+        table->item(row,0)->setData(Qt::UserRole,a.block);table->item(row,4)->setData(Qt::UserRole,a.owner);
+        if(!a.lower.isEmpty())table->item(row,5)->setToolTip("Lower prime "+a.lower);
+        if(a.ticketNumber.isEmpty()&&(a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium))table->item(row,3)->setToolTip("The report of this Gold is not settled yet: its ticket appears once both audits pass");
+        if(a.owner==mineScript_&&!mineScript_.isEmpty())table->item(row,4)->setForeground(QColor("#69efc5"));else table->item(row,4)->setData(Qt::ForegroundRole,QVariant{});
+        resolveAddress(a.owner);
+    }
+    void fillRewardTable(QTableWidget* table,int onlyHeight=-1,const QString& onlyHash={}){
+        QVector<const rewards::Award*> shown;
+        if(onlyHeight>=0){const auto found=rw_.blocks.find(onlyHeight);if(found!=rw_.blocks.end()&&found->second.hash==onlyHash)for(const auto& a:found->second.awards)shown.append(&a);}
+        else for(auto it=rw_.blocks.rbegin();it!=rw_.blocks.rend();++it)for(const auto& a:it->second.awards)if(awardShown(a))shown.append(&a);
+        table->setUpdatesEnabled(false);table->setRowCount(int(std::min<qsizetype>(shown.size(),RewardRowsShown)));for(int row=0;row<table->rowCount();++row)setRewardRow(table,row,*shown[row]);table->setUpdatesEnabled(true);
+        if(table==rewards_)presentRewardsSummary(shown);
+    }
+    void presentRewardsSummary(const QVector<const rewards::Award*>& shown){
+        qint64 gold{},rosette{},audit{};int golds{},rosettes{},audits{};
+        for(const auto* a:shown){if(a->kind==rewards::Kind::Gold||a->kind==rewards::Kind::Quadrigantium){gold+=a->coin;++golds;}else if(a->kind==rewards::Kind::Audit){audit+=a->coin;++audits;}else{rosette+=a->coin;++rosettes;}}
+        const auto money=[this](qint64 v){return explorerAmountUnit(wallet::formatAtomicPgn(v,true),unit_);};
+        QString who=myMiner_->isChecked()?QString("Your miner"):!queryLabel_.isEmpty()?queryLabel_:QString("All miners");
+        rewardsSummary_->setText(QString("<span style='color:#e8fffb;font-weight:600'>%1</span> · <b style='color:#ffd700'>%2</b> Gold (%3) · <b style='color:#c0c0c0'>%4</b> rosettes (%5) · <b>%6</b> audit pay (%7) · total <b style='color:#e8fffb'>%8</b>")
+            .arg(who.toHtmlEscaped()).arg(golds).arg(money(gold)).arg(rosettes).arg(money(rosette)).arg(audits).arg(money(audit)).arg(money(gold+rosette+audit)));
+        if(shown.size()>RewardRowsShown)rewardsSummary_->setText(rewardsSummary_->text()+QString(" · <span style='color:#6f9296'>the newest %1 of %2 rows are listed</span>").arg(RewardRowsShown).arg(shown.size()));
+        if(myMiner_->isChecked()&&mineScript_.isEmpty())rewardsSummary_->setText("Your mining address is not known yet: start mining once, or search an address above.");
+    }
+    void presentRewardsProgress(){
+        QString text;
+        if(!rewardsAvailable())text="Rewards need a full node of this chain.";
+        else if(!rw_.problem.isEmpty())text="⚠ "+rw_.problem;
+        else if(!rw_.policy)text="Reading the chain's reward policy…";
+        else if(rw_.ledger&&rw_.ledger->height()<rw_.tip)text=QString("Reading rewards · block %1 of %2").arg(rw_.ledger->height()).arg(rw_.tip);
+        else if(rw_.ledger){int unexplained=0;for(const auto& [h,b]:rw_.blocks)if(!b.explained)++unexplained;
+            text=QString("Every Gold block from 1 to %1 read · %2 · rosettes claimed by the last Gold are paid by the next one (%3 waiting)").arg(rw_.tip).arg(unexplained?QString("%1 blocks not fully explained").arg(unexplained):QString("every coin explained")).arg(rw_.ledger->pendingClaims());}
+        rewardsProgress_->setText(text);
+    }
+    void startRewards(){
+        if(!rewardsAvailable()||rw_.reading||rw_.genesis.isEmpty()||!rw_.problem.isEmpty())return;
+        if(rw_.ledger&&rw_.ledger->height()>=rw_.tip)return;  // nothing new since the last read
+        rw_.reading=true;const auto token=rewardsGeneration_;const QPointer<BlockExplorerView> guard(this);presentRewardsProgress();
+        if(!rw_.policy){
+            services_.call("getblock",{rw_.genesis,2},[guard,token](QJsonValue value,QString error){if(!guard||guard->rewardsGeneration_!=token)return;auto& rw=guard->rw_;rw.reading=false;
+                const auto hex=value.toObject().value("tx").toArray().first().toObject().value("hex").toString();
+                if(!error.isEmpty()||hex.isEmpty()){rw.problem=error.isEmpty()?QString("The genesis block carries no reward policy"):error;guard->presentRewardsProgress();return;}
+                rw.policy=rewards::policyFromGenesis(QByteArray::fromHex(hex.toLatin1()));
+                if(!rw.policy){rw.problem="This chain's reward policy is unreadable";guard->presentRewardsProgress();return;}
+                rw.ledger=std::make_unique<rewards::Ledger>(*rw.policy);guard->startRewards();});return;}
+        if(!rw_.ticketsRead){readTickets(token);return;}
+        nextRewardBlock(token);
+    }
+    void readTickets(quint64 token){
+        const QPointer<BlockExplorerView> guard(this);
+        services_.tickets(rw_.ticketOffset,[guard,token](QJsonObject page,QString error){if(!guard||guard->rewardsGeneration_!=token)return;auto& rw=guard->rw_;
+            if(!error.isEmpty()){rw.reading=false;rw.problem="Tickets unavailable: "+error;guard->presentRewardsProgress();return;}
+            rw.book.addPage(page);const int count=int(page.value("reports").toArray().size());rw.ticketOffset+=count;
+            if(count>=100){guard->readTickets(token);return;}
+            rw.ticketsRead=true;guard->nextRewardBlock(token);});
+    }
+    void nextRewardBlock(quint64 token){
+        auto& rw=rw_;const int height=rw.ledger->height()+1;
+        if(height>rw.tip){rw.reading=false;presentRewardsProgress();
+            // New blocks may settle the reports of recent Golds: their tickets are read again before the next blocks.
+            if(rw.fresh){rw.fresh=false;rw.ticketsRead=false;rw.ticketOffset=0;rewardsRead();}
+            return;}
+        const QPointer<BlockExplorerView> guard(this);
+        services_.coinbase(height,[guard,token,height](QJsonObject block,QString error){if(!guard||guard->rewardsGeneration_!=token)return;auto& rw=guard->rw_;
+            if(!error.isEmpty()){rw.reading=false;rw.problem=QString("Block %1: %2").arg(height).arg(error);guard->presentRewardsProgress();return;}
+            // A branch change under the blocks already read: read everything again.
+            if(height>1&&block.value("previousblockhash").toString()!=rw.ledger->hash()){guard->resetRewards();guard->startRewards();return;}
+            const auto hash=block.value("hash").toString();
+            guard->services_.call("getblockheader",{hash,true},[guard,token,height,block,hash](QJsonValue header,QString error){if(!guard||guard->rewardsGeneration_!=token)return;auto& rw=guard->rw_;
+                if(!error.isEmpty()){rw.reading=false;rw.problem=QString("Block %1: %2").arg(height).arg(error);guard->presentRewardsProgress();return;}
+                const auto head=header.toObject();rw.targets.insert(height,head.value("merit_target_q16").toInteger(-1));
+                rewards::BlockRewards out;
+                if(!rw.ledger->add(height,hash,head.value("time").toInteger(),QByteArray::fromHex(block.value("coinbase_hex").toString().toLatin1()),rw.targets,rw.book,&out)){
+                    // A claim names a report published after the tickets were read: read the new ones once.
+                    if(rw.retried){rw.reading=false;rw.problem=QString("Block %1 pays a rosette of an unknown report").arg(height);guard->presentRewardsProgress();return;}
+                    rw.retried=true;rw.ticketsRead=false;guard->readTickets(token);return;}
+                rw.retried=false;rw.fresh=true;rw.blocks[height]=out;
+                if(height%10==0||height==rw.tip)guard->presentRewardsProgress();
+                guard->nextRewardBlock(token);});});
+    }
+    void rewardsRead(){
+        fillRewardTable(rewards_);refreshBlockRosettes();
+        if(!selected_.isEmpty())presentBlockFacts(selected_);
+        emitGoldMerits();
+    }
+    void resetRewards(){++rewardsGeneration_;auto genesis=rw_.genesis;auto policy=rw_.policy;const int tip=rw_.tip;rw_=RewardState{};rw_.genesis=genesis;rw_.policy=policy;rw_.tip=tip;if(policy)rw_.ledger=std::make_unique<rewards::Ledger>(*policy);}
+    void refreshBlockRosettes(){
+        for(int row=0;row<blocks_->rowCount();++row){auto* item=blocks_->item(row,3);auto* height=blocks_->item(row,0);auto* hash=blocks_->item(row,5);if(!item||!height||!hash)continue;
+            const auto found=rw_.blocks.find(height->text().toInt());if(found==rw_.blocks.end()||found->second.hash!=hash->text()){item->setData(Qt::UserRole+1,QVariant{});item->setText(rw_.reading?"…":"");continue;}
+            int s{},b{},r{};for(const auto& a:found->second.awards){if(a.kind==rewards::Kind::Silver)++s;if(a.kind==rewards::Kind::Bronze)++b;if(a.kind==rewards::Kind::Rust)++r;}
+            item->setText({});item->setData(Qt::UserRole+1,QVariantList{s,b,r});item->setToolTip(QString("Rosettes paid by this block: %1 Silver, %2 Bronze, %3 Rust").arg(s).arg(b).arg(r));}
+        blocks_->viewport()->update();
+    }
+    void emitGoldMerits(){
+        if(!onGoldMerits)return;QHash<QString,double> merits;
+        for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards)if((a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium)&&!a.ticketNumber.isEmpty()&&std::isfinite(a.merit))merits[a.ticketNumber]=std::max(merits.value(a.ticketNumber,0.0),a.merit);
+        onGoldMerits(merits);
+    }
+    void setQuery(const QString& label,const QString& script,const QString& ticket){
+        queryLabel_=label;queryScript_=script;queryTicket_=ticket;queryChip_->setText(label.isEmpty()?QString():label+QStringLiteral("  ✕"));queryChip_->setVisible(!label.isEmpty());
+        if(!label.isEmpty()){const QSignalBlocker b1(allMiners_),b2(myMiner_);allMiners_->setChecked(false);myMiner_->setChecked(false);}
+        else if(!myMiner_->isChecked())allMiners_->setChecked(true);
+        fillRewardTable(rewards_);
+    }
+    void applyChrome(){
+        setStyleSheet(WalletAccountStyle()+QStringLiteral(
+            "QFrame#pgn-explorer-fact,QFrame#pgn-explorer-detail-fact{background:#061b22;border:1px solid #17434d;border-radius:8px;}"
+            "QFrame#pgn-explorer-detail{background:transparent;}"
+            "QLineEdit#pgn-explorer-search{font:13px 'Segoe UI';min-height:32px;padding:0 12px;border-radius:8px;border:1px solid #256573;background:#061b22;color:#e8fffb;}"
+            "QLineEdit#pgn-explorer-search:focus{border-color:#69efc5;}"
+            "QTreeWidget{font:13px 'Segoe UI';background:#061b22;alternate-background-color:#0a2830;color:#e8fffb;border:1px solid #17434d;border-radius:8px;}"
+            "QTreeWidget::item{padding:3px 2px;}"
+            "QTableWidget#pgn-native-network-blocks::item{padding:3px 6px;}"));
+    }
 protected:
-    void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);const auto orientation=width()<1120?Qt::Vertical:Qt::Horizontal;if(!splitInitialized_||body_->orientation()!=orientation){body_->setOrientation(orientation);body_->setSizes(orientation==Qt::Horizontal?QList<int>{width()*42/100,width()*58/100}:QList<int>{height()*42/100,height()*58/100});splitInitialized_=true;}}
+    void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);const auto orientation=width()<1120?Qt::Vertical:Qt::Horizontal;if(!splitInitialized_||body_->orientation()!=orientation){body_->setOrientation(orientation);body_->setSizes(orientation==Qt::Horizontal?QList<int>{width()*40/100,width()*60/100}:QList<int>{height()*40/100,height()*60/100});splitInitialized_=true;}}
+    void showEvent(QShowEvent* event)override{QWidget::showEvent(event);startRewards();}
 
 public:
+    // Gold merit of every ticket that gave a Gold, by ticket number (Robert's column of the tickets table).
+    std::function<void(QHash<QString,double>)> onGoldMerits;
+
     explicit BlockExplorerView(pgn::wallet::CoreRuntime* runtime,QWidget* parent=nullptr):BlockExplorerView(BlockExplorerServices{
       [runtime](QString hash,auto done){runtime->readBlockDetails(hash,std::move(done));},
       [runtime](int height,auto done){runtime->readBlockAtHeight(height,std::move(done));},
       [runtime](int height,auto done){runtime->readBlockPage(height,std::move(done));},
       [runtime](QString txid,QString blockHash,auto done){runtime->readTransactionDetails(txid,blockHash,std::move(done));},
       [runtime](QString hash,int offset,auto done){runtime->readBlockTransactions(hash,offset,std::move(done));},
-      [runtime](QString id,QString hash,int offset,auto done){runtime->readTransactionPage(id,hash,offset,std::move(done));}},parent,runtime->chainName()){}
+      [runtime](QString id,QString hash,int offset,auto done){runtime->readTransactionPage(id,hash,offset,std::move(done));},
+      [runtime=QPointer(runtime)](int height,auto done){if(runtime)runtime->readCoinbase(height,std::move(done));else done({},"Core is unavailable");},
+      [runtime=QPointer(runtime)](int offset,auto done){if(runtime)runtime->readPublicTicketView(offset,std::move(done));else done({},"Core is unavailable");},
+      // Read-only calls through the console path, which accepts any read and returns Core's own answer.
+      [runtime=QPointer(runtime)](QString method,QJsonArray params,BlockExplorerServices::ValueReply done){
+        static const QStringList reads{"getblockheader","getblock","validateaddress","decodescript"};
+        if(!runtime||!reads.contains(method)){done({},"Core read unavailable");return;}
+        runtime->consoleRequest(method,QJsonDocument(params).toJson(QJsonDocument::Compact),false,[done](QByteArray raw,QString error){
+          const auto answer=QJsonDocument::fromJson(raw).object();
+          if(error.isEmpty()&&answer.value("error").isObject())error=answer.value("error").toObject().value("message").toString("Core RPC error");
+          done(answer.value("result"),error);});}},parent,runtime->chainName()){}
     explicit BlockExplorerView(BlockExplorerServices services,QWidget* parent=nullptr,QString chain="main"):QWidget(parent),services_(std::move(services)),unit_(wallet::currencyTickerForChain(chain.toStdString())){
-        setObjectName("pgn-block-explorer");auto* box=new QVBoxLayout(this);box->setContentsMargins(18,14,18,14);auto* heading=new QLabel("BLOCK EXPLORER");heading->setStyleSheet("font-size:18px;font-weight:600;color:#e5f5f5");box->addWidget(heading);auto* bar=new QHBoxLayout;search_=new QLineEdit;search_->setObjectName("pgn-explorer-search");search_->setPlaceholderText("Block height, block hash or transaction ID");auto* find=new QPushButton("Search");find->setObjectName("pgn-explorer-find");auto* latest=new QPushButton("Latest blocks");latest->setObjectName("pgn-explorer-latest");bar->addWidget(search_,1);bar->addWidget(find);bar->addWidget(latest);box->addLayout(bar);status_=new QLabel("Waiting for the verified native chain");status_->setObjectName("pgn-explorer-status");status_->setWordWrap(true);summary_=new QLabel;summary_->setWordWrap(true);box->addWidget(status_);auto* facts=new QHBoxLayout;const auto metric=[facts](const QString& caption,const char* name){auto* panel=new QFrame;panel->setObjectName("pgn-explorer-fact");panel->setStyleSheet("QFrame#pgn-explorer-fact{background:#071e25;border:1px solid #21515c;border-radius:9px;}");auto* layout=new QVBoxLayout(panel);layout->setContentsMargins(14,8,14,9);auto* title=new QLabel(caption);title->setStyleSheet("color:#88bbc6;font-size:11px");auto* value=new QLabel("—");value->setObjectName(name);value->setStyleSheet("color:#e6f7f7;font-size:20px;font-weight:600");layout->addWidget(title);layout->addWidget(value);facts->addWidget(panel,1);return value;};goldHeight_=metric("GOLD BLOCKS","pgn-explorer-gold-height");chainHeight_=metric("COORDINATION BLOCKS","pgn-explorer-coordination-blocks");minted_=metric("COINS ISSUED","pgn-explorer-issued");box->addLayout(facts);
-        summary_->setStyleSheet("color:#88bbc6");box->addWidget(summary_);body_=new QSplitter(Qt::Horizontal);body_->setChildrenCollapsible(false);body_->setHandleWidth(10);auto* listPage=new QWidget;listPage->setMinimumWidth(460);auto* listBox=new QVBoxLayout(listPage);listBox->setContentsMargins(0,0,0,0);
-        blocks_=new QTableWidget(0,6);blocks_->setObjectName("pgn-native-network-blocks");blocks_->setHorizontalHeaderLabels({"Ledger height","Time","Proof / operation","Transactions","Confirmations","Block hash"});blocks_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);blocks_->horizontalHeader()->setStretchLastSection(true);blocks_->verticalHeader()->hide();blocks_->setSelectionBehavior(QAbstractItemView::SelectRows);blocks_->setEditTriggers(QAbstractItemView::NoEditTriggers);blocks_->setColumnHidden(5,true);blocks_->setAlternatingRowColors(true);blocks_->setSelectionMode(QAbstractItemView::SingleSelection);blocks_->verticalHeader()->setDefaultSectionSize(30);blocks_->horizontalHeader()->setSectionResizeMode(2,QHeaderView::Stretch);listBox->addWidget(blocks_,1);auto* paging=new QHBoxLayout;newer_=new QPushButton("Newer");older_=new QPushButton("Older");older_->setObjectName("pgn-explorer-older");newer_->setObjectName("pgn-explorer-newer");paging->addWidget(newer_);paging->addWidget(older_);paging->addStretch();auto* copy=new QPushButton("Copy details");paging->addWidget(copy);listBox->addLayout(paging);
-        auto* detailPage=new QWidget;auto* detailBox=new QVBoxLayout(detailPage);detailBox->setContentsMargins(0,0,0,0);auto* detailBar=new QHBoxLayout;detailTitle_=new QLabel("Select a block");detailTitle_->setObjectName("pgn-explorer-detail-title");detailTitle_->setStyleSheet("font-size:15px;font-weight:600");previous_=new QPushButton("← Previous");next_=new QPushButton("Next →");previous_->setObjectName("pgn-explorer-previous-block");next_->setObjectName("pgn-explorer-next-block");previous_->setEnabled(false);next_->setEnabled(false);detailBar->addWidget(detailTitle_,1);detailBar->addWidget(previous_);detailBar->addWidget(next_);detailBox->addLayout(detailBar);auto* details=details_=new QTabWidget;details->setObjectName("pgn-explorer-detail-tabs");overview_=new QTreeWidget;overview_->setObjectName("pgn-explorer-overview");overview_->setHeaderLabels({"Block field","Value"});overview_->setColumnWidth(0,230);details->addTab(overview_,"Overview");auto* txPage=new QWidget;auto* txBox=new QVBoxLayout(txPage);auto* pager=new QHBoxLayout;detailPageLabel_=new QLabel;detailPageLabel_->setObjectName("pgn-explorer-detail-page-label");detailPrevious_=new QPushButton("Previous page");detailPrevious_->setObjectName("pgn-explorer-detail-page-previous");detailNext_=new QPushButton("Next page");detailNext_->setObjectName("pgn-explorer-detail-page-next");detailPrevious_->setEnabled(false);detailNext_->setEnabled(false);pager->addWidget(detailPageLabel_,1);pager->addWidget(detailPrevious_);pager->addWidget(detailNext_);txBox->addLayout(pager);connect(detailPrevious_,&QPushButton::clicked,this,[this]{turnDetailPage(-1);});connect(detailNext_,&QPushButton::clicked,this,[this]{turnDetailPage(1);});transactions_=new QTableWidget(0,4);transactions_->setObjectName("pgn-explorer-transactions");transactions_->setHorizontalHeaderLabels({"Index","Transaction ID","Bytes","Output · "+(unit_.isEmpty()?QString("—"):unit_)});transactions_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Stretch);transactions_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents);transactions_->horizontalHeader()->setSectionResizeMode(2,QHeaderView::ResizeToContents);transactions_->horizontalHeader()->setSectionResizeMode(3,QHeaderView::ResizeToContents);transactions_->verticalHeader()->hide();transactions_->setEditTriggers(QAbstractItemView::NoEditTriggers);outputs_=new QTreeWidget;outputs_->setObjectName("pgn-explorer-outputs");outputs_->setHeaderLabels({"Transaction field","Value"});outputs_->setColumnWidth(0,230);txBox->addWidget(transactions_,1);txBox->addWidget(outputs_,1);details->addTab(txPage,"Transactions and "+(unit_.isEmpty()?QString("—"):unit_)+" outputs");detailBox->addWidget(details,1);body_->addWidget(listPage);body_->addWidget(detailPage);body_->setStretchFactor(0,2);body_->setStretchFactor(1,3);box->addWidget(body_,1);
-        connect(previous_,&QPushButton::clicked,this,[this]{inspectHash(selected_.value("previousblockhash").toString());});connect(next_,&QPushButton::clicked,this,[this]{inspectHash(selected_.value("nextblockhash").toString());});connect(overview_,&QTreeWidget::itemDoubleClicked,this,[this](QTreeWidgetItem* item,int){const auto hash=item->data(0,Qt::UserRole).toString();if(!hash.isEmpty())inspectHash(hash);else QApplication::clipboard()->setText(item->text(1));});connect(blocks_,&QTableWidget::cellClicked,this,[this](int row,int){if(auto* item=blocks_->item(row,5))inspectHash(item->text());});connect(transactions_,&QTableWidget::cellClicked,this,[this](int row,int){transaction(row);});connect(outputs_,&QTreeWidget::itemDoubleClicked,this,[this](QTreeWidgetItem* item,int){const auto id=item->data(0,Qt::UserRole).toString();if(!id.isEmpty())inspectTransaction(id);});connect(find,&QPushButton::clicked,this,[this]{inspect(search_->text());});connect(search_,&QLineEdit::returnPressed,this,[this]{inspect(search_->text());});connect(latest,&QPushButton::clicked,this,[this]{pageTop_=-1;page(-1);});connect(older_,&QPushButton::clicked,this,[this]{if(auto* last=blocks_->item(blocks_->rowCount()-1,0))page(std::max(0,last->text().toInt()-1));});connect(newer_,&QPushButton::clicked,this,[this]{page(pageTop_+25);});connect(copy,&QPushButton::clicked,this,[this]{const auto value=selectedTransaction_.isEmpty()?selected_:selectedTransaction_;if(!value.isEmpty())QApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Indented)));});
+        setObjectName("pgn-block-explorer");applyChrome();auto* box=new QVBoxLayout(this);box->setContentsMargins(18,14,18,12);box->setSpacing(10);
+        // Search and views.
+        auto* bar=new QHBoxLayout;bar->setSpacing(8);search_=new QLineEdit;search_->setObjectName("pgn-explorer-search");search_->setClearButtonEnabled(true);
+        search_->setPlaceholderText(services_.call?"Search a block height, block hash, transaction ID, address or ticket (#290)":"Search a block height, block hash or transaction ID");
+        auto* find=new QPushButton("Search");find->setObjectName("pgn-explorer-find");find->setProperty("pgn_primary",true);
+        auto* latest=new QPushButton("Latest");latest->setObjectName("pgn-explorer-latest");latest->setToolTip("Back to the newest blocks");
+        bar->addWidget(search_,1);bar->addWidget(find);bar->addWidget(latest);bar->addSpacing(14);
+        blocksMode_=new ChartChip("Blocks");blocksMode_->setObjectName("pgn-explorer-mode-blocks");rewardsMode_=new ChartChip("Rewards");rewardsMode_->setObjectName("pgn-explorer-mode-rewards");
+        rewardsMode_->setToolTip("Every coin the chain paid, ticket by ticket: Gold, rosettes and audit pay");
+        auto* modes=new QButtonGroup(this);modes->setExclusive(true);modes->addButton(blocksMode_);modes->addButton(rewardsMode_);blocksMode_->setChecked(true);
+        bar->addWidget(blocksMode_);bar->addWidget(rewardsMode_);box->addLayout(bar);
+        // Chain facts, on the wallet's cards.
+        auto* facts=new QHBoxLayout;facts->setSpacing(10);
+        const auto metric=[facts](const QString& caption,const char* name,const QString& tip,QLabel** secondary=nullptr,QFrame** frame=nullptr){
+            auto* panel=new QFrame;panel->setObjectName("pgn-explorer-fact");panel->setToolTip(tip);auto* layout=new QVBoxLayout(panel);layout->setContentsMargins(14,8,14,9);layout->setSpacing(1);
+            auto* title=new QLabel(caption);title->setStyleSheet(WalletCaptionStyle());auto* value=new QLabel("—");value->setObjectName(name);value->setStyleSheet("font:600 20px 'Cascadia Mono','Consolas',monospace;color:#e8fffb;");
+            for(auto* label:{title,value})label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+            layout->addWidget(title);layout->addWidget(value);if(secondary){*secondary=new QLabel;(*secondary)->setStyleSheet("font:12px 'Segoe UI';color:#9fc4c4;");layout->addWidget(*secondary);}if(secondary)(*secondary)->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+            facts->addWidget(panel,1);if(frame)*frame=panel;return value;};
+        tipHeight_=metric("LATEST BLOCK","pgn-explorer-tip-height","Height of the newest block of the verified chain",&tipAge_);
+        goldHeight_=metric("GOLD BLOCKS","pgn-explorer-gold-height","Blocks won by a Gold prime gap");
+        chainHeight_=metric("COORDINATION BLOCKS","pgn-explorer-coordination-blocks","Blocks that carry tickets and audits without a Gold",nullptr,&coordinationCard_);coordinationCard_->hide();
+        minted_=metric("COINS ISSUED","pgn-explorer-issued","Every coin the chain has created so far");
+        rosettePot_=metric("ROSETTE POT","pgn-explorer-rosette-pot","Coins waiting for the rosettes of the next Gold block");
+        auditPot_=metric("AUDIT POT","pgn-explorer-audit-pot","Coins set aside for the weekly audit pay");
+        box->addLayout(facts);
+        status_=new QLabel("Waiting for the verified native chain");status_->setObjectName("pgn-explorer-status");status_->setStyleSheet("font:12px 'Segoe UI';color:#6f9296;");status_->setWordWrap(false);status_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        summary_=new QLabel;summary_->setObjectName("pgn-explorer-summary");summary_->setStyleSheet("font:12px 'Segoe UI';color:#9fc4c4;");summary_->hide();
+        stack_=new QStackedWidget;stack_->setObjectName("pgn-explorer-pages");box->addWidget(stack_,1);
+        // Blocks: the live list, and the selected block beside it.
+        body_=new QSplitter(Qt::Horizontal);body_->setChildrenCollapsible(false);body_->setHandleWidth(12);stack_->addWidget(body_);
+        auto* listPage=new QWidget;listPage->setMinimumWidth(440);auto* listBox=new QVBoxLayout(listPage);listBox->setContentsMargins(0,0,0,0);listBox->setSpacing(6);
+        auto* listTitle=new QLabel("Latest blocks");listTitle->setStyleSheet("font:600 14px 'Segoe UI';color:#e8fffb;");listBox->addWidget(listTitle);
+        blocks_=new QTableWidget(0,6);blocks_->setObjectName("pgn-native-network-blocks");blocks_->setHorizontalHeaderLabels({"Height","Age","Block","Rosettes paid","Transactions","Block hash"});
+        blocks_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);blocks_->horizontalHeader()->setSectionResizeMode(3,QHeaderView::Stretch);blocks_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+        blocks_->verticalHeader()->hide();blocks_->setSelectionBehavior(QAbstractItemView::SelectRows);blocks_->setEditTriggers(QAbstractItemView::NoEditTriggers);blocks_->setColumnHidden(5,true);blocks_->setAlternatingRowColors(true);blocks_->setShowGrid(false);
+        blocks_->setSelectionMode(QAbstractItemView::SingleSelection);blocks_->verticalHeader()->setDefaultSectionSize(34);blocks_->setIconSize(QSize(18,21));blocks_->setItemDelegateForColumn(3,new RosetteCountDelegate(blocks_));blocks_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);blocks_->setMouseTracking(true);
+        listBox->addWidget(blocks_,1);
+        auto* paging=new QHBoxLayout;newer_=new QPushButton("← Newer");older_=new QPushButton("Older →");older_->setObjectName("pgn-explorer-older");newer_->setObjectName("pgn-explorer-newer");paging->addWidget(newer_);paging->addWidget(older_);paging->addStretch();listBox->addLayout(paging);
+        auto* detailPage=new QFrame;detailPage->setObjectName("pgn-explorer-detail");auto* detailBox=new QVBoxLayout(detailPage);detailBox->setContentsMargins(0,0,0,0);detailBox->setSpacing(8);
+        auto* detailBar=new QHBoxLayout;detailBar->setSpacing(8);detailIcon_=new QLabel;detailIcon_->hide();
+        auto* titles=new QVBoxLayout;titles->setSpacing(0);detailTitle_=new QLabel("Select a block");detailTitle_->setObjectName("pgn-explorer-detail-title");detailTitle_->setStyleSheet("font:600 22px 'Segoe UI';color:#e8fffb;");
+        detailSubtitle_=new QLabel;detailSubtitle_->setObjectName("pgn-explorer-detail-subtitle");detailSubtitle_->setStyleSheet("font:13px 'Segoe UI';color:#9fc4c4;");detailSubtitle_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);detailTitle_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);titles->addWidget(detailTitle_);titles->addWidget(detailSubtitle_);
+        previous_=new QPushButton("‹ Previous");next_=new QPushButton("Next ›");copy_=new QPushButton("Copy details");previous_->setObjectName("pgn-explorer-previous-block");next_->setObjectName("pgn-explorer-next-block");copy_->setObjectName("pgn-explorer-copy");
+        previous_->setEnabled(false);next_->setEnabled(false);copy_->setEnabled(false);copy_->setToolTip("Copy every field of this block or transaction as JSON");
+        detailBar->addWidget(detailIcon_,0,Qt::AlignTop);detailBar->addLayout(titles,1);detailBar->addWidget(previous_);detailBar->addWidget(next_);detailBar->addWidget(copy_);detailBox->addLayout(detailBar);
+        factsGrid_=new QGridLayout;factsGrid_->setHorizontalSpacing(8);factsGrid_->setVerticalSpacing(8);detailBox->addLayout(factsGrid_);
+        auto* details=details_=new QTabWidget;details->setObjectName("pgn-explorer-detail-tabs");overview_=new QTreeWidget;overview_->setObjectName("pgn-explorer-overview");overview_->setHeaderLabels({"Block field","Value"});overview_->setColumnWidth(0,190);overview_->setRootIsDecorated(false);overview_->setAlternatingRowColors(true);details->addTab(overview_,"Overview");
+        auto* txPage=new QWidget;auto* txBox=new QVBoxLayout(txPage);txBox->setContentsMargins(0,8,0,0);auto* pager=new QHBoxLayout;detailPageLabel_=new QLabel;detailPageLabel_->setObjectName("pgn-explorer-detail-page-label");detailPrevious_=new QPushButton("Previous page");detailPrevious_->setObjectName("pgn-explorer-detail-page-previous");detailNext_=new QPushButton("Next page");detailNext_->setObjectName("pgn-explorer-detail-page-next");detailPrevious_->setEnabled(false);detailNext_->setEnabled(false);pager->addWidget(detailPageLabel_,1);pager->addWidget(detailPrevious_);pager->addWidget(detailNext_);txBox->addLayout(pager);
+        connect(detailPrevious_,&QPushButton::clicked,this,[this]{turnDetailPage(-1);});connect(detailNext_,&QPushButton::clicked,this,[this]{turnDetailPage(1);});
+        transactions_=new QTableWidget(0,4);transactions_->setObjectName("pgn-explorer-transactions");transactions_->setHorizontalHeaderLabels({"Index","Transaction ID","Bytes","Output · "+(unit_.isEmpty()?QString("—"):unit_)});transactions_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Stretch);transactions_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents);transactions_->horizontalHeader()->setSectionResizeMode(2,QHeaderView::ResizeToContents);transactions_->horizontalHeader()->setSectionResizeMode(3,QHeaderView::ResizeToContents);transactions_->verticalHeader()->hide();transactions_->setEditTriggers(QAbstractItemView::NoEditTriggers);transactions_->setShowGrid(false);transactions_->setSelectionBehavior(QAbstractItemView::SelectRows);
+        outputs_=new QTreeWidget;outputs_->setObjectName("pgn-explorer-outputs");outputs_->setHeaderLabels({"Transaction field","Value"});outputs_->setColumnWidth(0,190);txBox->addWidget(transactions_,1);txBox->addWidget(outputs_,1);details->addTab(txPage,"Transactions");
+        const auto rewardTable=[this](const char* name){auto* table=new QTableWidget(0,8);table->setObjectName(name);table->setHorizontalHeaderLabels({"Block","Time","Reward","Ticket","Miner","Gap","Merit","Amount · "+(unit_.isEmpty()?QString("—"):unit_)});
+            table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);table->horizontalHeader()->setSectionResizeMode(4,QHeaderView::Stretch);{int c=0;for(const int w:{70,100,160,100,0,70,80,140}){if(w)table->setColumnWidth(c,w);++c;}}for(const int c:{0,5,6,7})table->horizontalHeaderItem(c)->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+            table->verticalHeader()->hide();table->setEditTriggers(QAbstractItemView::NoEditTriggers);table->setSelectionBehavior(QAbstractItemView::SelectRows);table->setAlternatingRowColors(true);table->setShowGrid(false);table->verticalHeader()->setDefaultSectionSize(32);table->setIconSize(QSize(16,19));table->setWordWrap(false);return table;};
+        auto* rewardsTab=new QWidget;auto* rewardsTabBox=new QVBoxLayout(rewardsTab);rewardsTabBox->setContentsMargins(0,8,0,0);blockRewardsNote_=new QLabel;blockRewardsNote_->setObjectName("pgn-explorer-block-rewards-note");blockRewardsNote_->setStyleSheet("font:12px 'Segoe UI';color:#9fc4c4;");blockRewardsNote_->setWordWrap(true);
+        blockRewards_=rewardTable("pgn-explorer-block-rewards");blockRewards_->setColumnHidden(0,true);blockRewards_->setColumnHidden(1,true);rewardsTabBox->addWidget(blockRewardsNote_);rewardsTabBox->addWidget(blockRewards_,1);details->addTab(rewardsTab,"Rewards");
+        detailBox->addWidget(details,1);body_->addWidget(listPage);body_->addWidget(detailPage);body_->setStretchFactor(0,2);body_->setStretchFactor(1,3);
+        // Rewards: every coin paid, ticket by ticket.
+        auto* rewardsPage=new QWidget;rewardsPage->setObjectName("pgn-explorer-rewards-page");auto* rewardsBox=new QVBoxLayout(rewardsPage);rewardsBox->setContentsMargins(0,0,0,0);rewardsBox->setSpacing(8);
+        auto* filters=new QHBoxLayout;filters->setSpacing(6);allMiners_=new ChartChip("All miners");allMiners_->setObjectName("pgn-explorer-rewards-all");myMiner_=new ChartChip("My miner");myMiner_->setObjectName("pgn-explorer-rewards-mine");
+        myMiner_->setToolTip("Only what the address this Horizon mines with received");allMiners_->setChecked(true);
+        filters->addWidget(allMiners_);filters->addWidget(myMiner_);
+        queryChip_=new ChartChip({},false);queryChip_->setObjectName("pgn-explorer-rewards-query");queryChip_->setToolTip("Clear this filter");queryChip_->hide();filters->addWidget(queryChip_);filters->addSpacing(16);
+        auto* kinds=new QButtonGroup(this);kinds->setExclusive(true);
+        for(const auto& [label,kind,filtered]:{std::tuple{"All rewards",rewards::Kind::Gold,false},std::tuple{"Gold",rewards::Kind::Gold,true},std::tuple{"Rosettes",rewards::Kind::Silver,true},std::tuple{"Audit pay",rewards::Kind::Audit,true}}){
+            auto* chip=new ChartChip(label);chip->setObjectName(QString("pgn-explorer-rewards-kind-%1").arg(QString(label).toLower().replace(' ','-')));kinds->addButton(chip);filters->addWidget(chip);if(!filtered)chip->setChecked(true);
+            connect(chip,&QPushButton::clicked,this,[this,kind,filtered]{kindFilter_=kind;kindFiltered_=filtered;fillRewardTable(rewards_);});}
+        filters->addStretch();rewardsBox->addLayout(filters);
+        rewardsSummary_=new QLabel;rewardsSummary_->setObjectName("pgn-explorer-rewards-summary");rewardsSummary_->setTextFormat(Qt::RichText);rewardsSummary_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);rewardsSummary_->setStyleSheet("font:13px 'Segoe UI';color:#9fc4c4;");rewardsBox->addWidget(rewardsSummary_);
+        rewards_=rewardTable("pgn-explorer-rewards");rewardsBox->addWidget(rewards_,1);
+        rewardsProgress_=new QLabel;rewardsProgress_->setObjectName("pgn-explorer-rewards-progress");rewardsProgress_->setStyleSheet("font:12px 'Segoe UI';color:#6f9296;");rewardsProgress_->setWordWrap(true);rewardsBox->addWidget(rewardsProgress_);
+        stack_->addWidget(rewardsPage);box->addWidget(status_);
+        presentRewardsProgress();
+        connect(blocksMode_,&QPushButton::clicked,this,[this]{showBlocks();});connect(rewardsMode_,&QPushButton::clicked,this,[this]{showRewards();});
+        connect(allMiners_,&QPushButton::clicked,this,[this]{allMiners_->setChecked(true);myMiner_->setChecked(false);setQuery({},{},{});});
+        connect(myMiner_,&QPushButton::clicked,this,[this](bool on){setRewardsMineOnly(on);});
+        connect(queryChip_,&QPushButton::clicked,this,[this]{setQuery({},{},{});});
+        const auto openReward=[this](QTableWidget* table,int row){if(auto* item=table->item(row,0)){const auto hash=item->data(Qt::UserRole).toString();if(!hash.isEmpty()){showBlocks();inspectHash(hash);}}};
+        connect(rewards_,&QTableWidget::cellDoubleClicked,this,[this,openReward](int row,int){openReward(rewards_,row);});
+        connect(blockRewards_,&QTableWidget::cellDoubleClicked,this,[this](int row,int column){if(column==4)if(auto* item=blockRewards_->item(row,4)){const auto script=item->data(Qt::UserRole).toString();showAddress(script,addresses_.value(script,explorerShortHash(script,6)));}});
+        connect(rewards_,&QTableWidget::cellClicked,this,[this](int row,int column){if(column==4)if(auto* item=rewards_->item(row,4)){const auto script=item->data(Qt::UserRole).toString();if(script!=queryScript_)showAddress(script,addresses_.value(script,explorerShortHash(script,6)));}});
+        connect(previous_,&QPushButton::clicked,this,[this]{inspectHash(selected_.value("previousblockhash").toString());});connect(next_,&QPushButton::clicked,this,[this]{inspectHash(selected_.value("nextblockhash").toString());});
+        connect(overview_,&QTreeWidget::itemDoubleClicked,this,[this](QTreeWidgetItem* item,int){const auto hash=item->data(0,Qt::UserRole).toString();if(!hash.isEmpty())inspectHash(hash);else QApplication::clipboard()->setText(item->text(1));});
+        connect(blocks_,&QTableWidget::cellClicked,this,[this](int row,int){if(auto* item=blocks_->item(row,5))inspectHash(item->text());});connect(transactions_,&QTableWidget::cellClicked,this,[this](int row,int){transaction(row);});
+        connect(outputs_,&QTreeWidget::itemDoubleClicked,this,[this](QTreeWidgetItem* item,int){const auto id=item->data(0,Qt::UserRole).toString();if(!id.isEmpty()){inspectTransaction(id);return;}const auto address=item->data(0,Qt::UserRole+2).toString();if(!address.isEmpty())inspect(address);});
+        connect(find,&QPushButton::clicked,this,[this]{inspect(search_->text());});connect(search_,&QLineEdit::returnPressed,this,[this]{inspect(search_->text());});connect(latest,&QPushButton::clicked,this,[this]{pageTop_=-1;showBlocks();page(-1);});
+        connect(older_,&QPushButton::clicked,this,[this]{if(auto* last=blocks_->item(blocks_->rowCount()-1,0))page(std::max(0,last->text().toInt()-1));});connect(newer_,&QPushButton::clicked,this,[this]{page(pageTop_+25);});
+        connect(copy_,&QPushButton::clicked,this,[this]{const auto value=selectedTransaction_.isEmpty()?selected_:selectedTransaction_;if(!value.isEmpty())QApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Indented)));});
     }
+    bool rewardsReading()const{return rw_.reading;}
+    void showAllRewards(){setRewardsMineOnly(false);setQuery({},{},{});}
+    void showBlocks(){blocksMode_->setChecked(true);stack_->setCurrentIndex(0);}
+    void showRewards(){rewardsMode_->setChecked(true);stack_->setCurrentIndex(1);fillRewardTable(rewards_);startRewards();}
+    void setRewardsMineOnly(bool on){
+        myMiner_->setChecked(on);allMiners_->setChecked(!on);if(on){queryLabel_.clear();queryScript_.clear();queryTicket_.clear();queryChip_->hide();}
+        fillRewardTable(rewards_);
+    }
+    // The address this Horizon mines with: "My miner" and the "You" marks follow it.
+    void setMiningIdentity(const QString& address){
+        if(address==mineAddress_)return;mineAddress_=address;mineScript_.clear();if(address.isEmpty()||!services_.call){fillRewardTable(rewards_);return;}
+        const QPointer<BlockExplorerView> guard(this);
+        services_.call("validateaddress",{address},[guard,address](QJsonValue value,QString error){if(!guard||guard->mineAddress_!=address)return;const auto info=value.toObject();
+            if(!error.isEmpty()||!info.value("isvalid").toBool())return;guard->mineScript_=info.value("scriptPubKey").toString();guard->addresses_.insert(guard->mineScript_,info.value("address").toString(address));
+            guard->fillRewardTable(guard->rewards_);guard->refreshMinerCells();});
+    }
+    void showAddress(const QString& script,const QString& label){showRewards();setQuery(label,script,{});status_->setText("Address "+addresses_.value(script,label)+" · every reward it received from a Gold block");}
     void inspectHash(const QString& hash){const auto token=++detailGeneration_;detailBusy_=true;status_->setText("Loading block details…");const QPointer<BlockExplorerView> guard(this);services_.block(hash.trimmed().toLower(),[guard,token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});}
     void inspectTransaction(const QString& txid,const QString& blockHash={},int offset=0){const auto token=++detailGeneration_;detailBusy_=true;transactionRequest(txid.trimmed().toLower(),blockHash.toLower(),token,offset);}
-    void inspect(const QString& query){const auto text=query.trimmed();bool ok=false;const auto number=text.toInt(&ok);if(ok&&number>=0){const auto token=++detailGeneration_;detailBusy_=true;status_->setText("Loading block details…");const QPointer<BlockExplorerView> guard(this);services_.height(number,[guard,token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});}else{
+    void inspect(const QString& query){const auto text=query.trimmed();bool ok=false;const auto number=text.toInt(&ok);++searchGeneration_;
+        static const QRegularExpression ticket("^(?:#|ticket\\s*)(\\d{1,9})$",QRegularExpression::CaseInsensitiveOption);
+        if(ok&&number>=0){showBlocks();const auto token=++detailGeneration_;detailBusy_=true;status_->setText("Loading block details…");const QPointer<BlockExplorerView> guard(this);services_.height(number,[guard,token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});return;}
+        if(const auto m=ticket.match(text);m.hasMatch()){++detailGeneration_;detailBusy_=false;showRewards();setQuery("Ticket "+m.captured(1),{},m.captured(1));status_->setText("Ticket "+m.captured(1)+" · every coin it was paid");return;}
         const auto hash=text.toLower();const auto token=++detailGeneration_;
-        static const QRegularExpression id("^[0-9a-f]{64}$");if(!id.match(hash).hasMatch()){detailBusy_=false;status_->setText("Enter a block height or a 64-character block / transaction ID");return;}
-        detailBusy_=true;status_->setText("Looking up block or transaction…");const QPointer<BlockExplorerView> guard(this);
+        static const QRegularExpression id("^[0-9a-f]{64}$");
+        if(!id.match(hash).hasMatch()){detailBusy_=false;
+            if(!services_.call||text.isEmpty()){status_->setText("Enter a block height or a 64-character block / transaction ID");return;}
+            // Not a number nor a hash: an address, if Core says it is one.
+            status_->setText("Looking up address…");const QPointer<BlockExplorerView> guard(this);const auto generation=searchGeneration_;
+            services_.call("validateaddress",{text},[guard,generation,text](QJsonValue value,QString error){if(!guard||guard->searchGeneration_!=generation)return;const auto info=value.toObject();
+                if(!error.isEmpty()||!info.value("isvalid").toBool()){guard->status_->setText("Not a block height, block hash, transaction ID, ticket (#290) or address of this chain");return;}
+                const auto script=info.value("scriptPubKey").toString();guard->addresses_.insert(script,info.value("address").toString(text));guard->showAddress(script,explorerShortHash(info.value("address").toString(text),7));});
+            return;}
+        showBlocks();detailBusy_=true;status_->setText("Looking up block or transaction…");const QPointer<BlockExplorerView> guard(this);
         services_.block(hash,[guard,token,hash](QJsonObject block,QString error){if(!guard||guard->detailGeneration_!=token)return;
             if(error.startsWith("Core RPC error (-5):")){guard->transactionRequest(hash,{},token);return;}
             guard->detailBusy_=false;guard->presentBlock(block,error);
         });
-    }}
+    }
     void presentSnapshot(QJsonObject value,QString error={}){
         if(!error.isEmpty()){status_->setText(error);return;}if(!followLatest_&&!value.contains("tip_height"))return;
         const auto rows=value.value("blocks").toArray();if(rows.size()>25){status_->setText("Block page exceeds its verified bound");return;}
         snapshot_=value;const auto selectedHash=selected_.value("hash").toString();const QSignalBlocker blockSignals(blocks_);const int scroll=blocks_->verticalScrollBar()->value();blocks_->setUpdatesEnabled(false);blocks_->setRowCount(rows.size());if(!rows.isEmpty())pageTop_=rows.first().toObject().value("height").toInt();int selectedRow=-1;
-        for(int i=0;i<rows.size();++i){const auto row=rows[i].toObject();const QString hash=row.value("hash").toString();const QStringList cells{QString::number(row.value("height").toInteger()),QDateTime::fromSecsSinceEpoch(row.value("time").toInteger()).toLocalTime().toString("MM-dd HH:mm:ss"),row.value("proof_type")=="prime_gap"?"Gold proof":"Coordination",QString::number(row.value("nTx").toInteger()),QString::number(row.value("confirmations").toInteger()),hash};for(int c=0;c<cells.size();++c){auto* item=blocks_->item(i,c);if(!item){item=new QTableWidgetItem;blocks_->setItem(i,c,item);}if(item->text()!=cells[c])item->setText(cells[c]);if(c==2)item->setForeground(row.value("proof_type")=="prime_gap"?QColor("#ffd35c"):QColor("#9fc8d3"));}if(hash==selectedHash)selectedRow=i;}
+        const auto now=QDateTime::currentSecsSinceEpoch();
+        for(int i=0;i<rows.size();++i){const auto row=rows[i].toObject();const QString hash=row.value("hash").toString();const bool gold=row.value("proof_type")=="prime_gap";const auto time=row.value("time").toInteger();
+            const QStringList cells{QString::number(row.value("height").toInteger()),explorerAge(time,now),gold?"Gold":"Coordination",QString{},QString::number(row.value("nTx").toInteger()),hash};
+            for(int c=0;c<cells.size();++c){auto* item=blocks_->item(i,c);if(!item){item=new QTableWidgetItem;blocks_->setItem(i,c,item);}if(c!=3&&item->text()!=cells[c])item->setText(cells[c]);}
+            auto* proof=blocks_->item(i,2);if(proof->data(Qt::UserRole).toBool()!=gold||proof->icon().isNull()==gold){proof->setData(Qt::UserRole,gold);proof->setIcon(gold?gapRosetteIcon(MeritTier::Gold,false):QIcon{});}
+            proof->setForeground(gold?QColor("#ffd700"):QColor("#9fc4c4"));proof->setToolTip(gold?"A Gold prime gap won this block":"Tickets and audits, without a Gold");
+            blocks_->item(i,0)->setFont(QFont("Consolas",10,QFont::DemiBold));blocks_->item(i,1)->setToolTip(QDateTime::fromSecsSinceEpoch(time).toLocalTime().toString("yyyy-MM-dd HH:mm:ss"));
+            blocks_->item(i,0)->setToolTip(hash);if(hash==selectedHash)selectedRow=i;}
         if(selectedRow>=0)blocks_->selectRow(selectedRow);else blocks_->clearSelection();blocks_->verticalScrollBar()->setValue(scroll);blocks_->setUpdatesEnabled(true);
-        const int bottom=rows.isEmpty()?0:rows.last().toObject().value("height").toInt();older_->setEnabled(!rows.isEmpty()&&bottom>0);newer_->setEnabled(pageTop_<value.value("height").toInt());const auto ledger=value.value("height").toInteger(-1);const bool exactLedger=wallet::explorerCount(value,"height",2147483647);const bool exactGold=exactLedger&&wallet::explorerCount(value,"gold_blocks",ledger);const auto gold=value.value("gold_blocks").toInteger();goldHeight_->setText(exactGold?QString::number(gold):"—");chainHeight_->setText(exactGold?QString::number(ledger-gold):"—");const auto heightTip=exactLedger?QString("Total chain height: %1. Gold and coordination counts exclude genesis.").arg(ledger):QString("Total chain height unavailable");goldHeight_->setToolTip(heightTip);chainHeight_->setToolTip(heightTip);minted_->setText(explorerAtomicAmount(value.value("minted_atomic").toString(),unit_));summary_->setText("Gold closes a mining epoch. Coordination records carry tickets and audits.");if(selectedTransaction_.isEmpty()&&!detailBusy_)status_->setText("Verified chain snapshot · "+value.value("observed_utc").toString());
+        refreshBlockRosettes();
+        // A block that just arrived lights up for a moment at the top of the list.
+        if(followLatest_&&!rows.isEmpty()){const int top=rows.first().toObject().value("height").toInt();
+            if(listedTop_>=0&&top>listedTop_){for(int c=0;c<5;++c)if(auto* item=blocks_->item(0,c))item->setBackground(QColor("#0d4948"));const QPointer<BlockExplorerView> guard(this);
+                QTimer::singleShot(2600,this,[guard]{if(!guard)return;for(int c=0;c<5;++c)if(auto* item=guard->blocks_->item(0,c))item->setBackground(QBrush());});}
+            listedTop_=std::max(listedTop_,top);}
+        const int bottom=rows.isEmpty()?0:rows.last().toObject().value("height").toInt();older_->setEnabled(!rows.isEmpty()&&bottom>0);newer_->setEnabled(pageTop_<value.value("height").toInt());const auto ledger=value.value("height").toInteger(-1);const bool exactLedger=wallet::explorerCount(value,"height",2147483647);const bool exactGold=exactLedger&&wallet::explorerCount(value,"gold_blocks",ledger);const auto gold=value.value("gold_blocks").toInteger();goldHeight_->setText(exactGold?QString::number(gold):"—");chainHeight_->setText(exactGold?QString::number(ledger-gold):"—");coordinationCard_->setVisible(exactGold&&ledger-gold>0);const auto heightTip=exactLedger?QString("Total chain height: %1. Gold and coordination counts exclude genesis.").arg(ledger):QString("Total chain height unavailable");goldHeight_->setToolTip(heightTip);chainHeight_->setToolTip(heightTip);minted_->setText(explorerAtomicAmount(value.value("minted_atomic").toString(),unit_));
+        rosettePot_->setText(value.contains("near_miss_pool_atomic")?explorerAtomicAmount(value.value("near_miss_pool_atomic").toString(),unit_):QString("—"));auditPot_->setText(value.contains("audit_pool_atomic")?explorerAtomicAmount(value.value("audit_pool_atomic").toString(),unit_):QString("—"));
+        tipHeight_->setText(exactLedger?QString::number(ledger):"—");
+        if(followLatest_&&!rows.isEmpty())tipAge_->setText(explorerAge(rows.first().toObject().value("time").toInteger(),now));
+        summary_->setText("Gold closes a mining epoch. Coordination records carry tickets and audits.");if(selectedTransaction_.isEmpty()&&!detailBusy_)status_->setText("Verified chain snapshot · "+value.value("observed_utc").toString());
         if(selected_.isEmpty()&&selectedTransaction_.isEmpty()&&!detailBusy_&&!rows.isEmpty())inspectHash(rows.first().toObject().value("hash").toString());
+        // Rewards follow the tip: the new blocks are read after the ones already read.
+        if(exactLedger){if(value.contains("genesis"))rw_.genesis=value.value("genesis").toString();rw_.tip=std::max<int>(rw_.tip,int(value.value("tip_height").toInteger(ledger)));if(isVisible())startRewards();}
     }
 };
 }
