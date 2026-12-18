@@ -43,6 +43,11 @@ def changed_windows_members(source, authenticated_manifest, context, selected, v
         selected_paths={item["path"] for identity in closure for item in components[identity]["files"]}
         changed={path:files[path] for path in sorted(selected_paths)
                  if verified_base.get(path)!=(files[path]["bytes"],files[path]["sha256"])}
+        plan=getattr(source,"plan_members",None)
+        if plan is not None:
+            # Each changed entry ends where the next entry of the ZIP begins.
+            offsets=sorted({info.header_offset for info in archive.infolist()}|{source.length})
+            plan([(index[path].header_offset,offsets[offsets.index(index[path].header_offset)+1]) for path in changed])
         yield archive,changed
 
 
@@ -78,6 +83,16 @@ class GitHubRangeSource:
         self.downloaded=0
         self.window_start=0
         self.window=b""
+        self.members=()
+
+    def plan_members(self,spans):
+        """Byte spans [start,end) of the entries to be read.
+
+        A read inside one asks for the rest of that entry at once (at most
+        MAX_RANGE), never for bytes of the next one: fewer requests, no bytes
+        fetched twice. Elsewhere the read window stays WINDOW_BYTES.
+        """
+        self.members=tuple(sorted(spans))
 
     def tell(self):
         return self.position
@@ -101,9 +116,15 @@ class GitHubRangeSource:
             self.position=end
             return self.window[start-self.window_start:end-self.window_start]
         last=min(self.length,max(end,start+self.WINDOW_BYTES))
+        member=next((stop for begin,stop in self.members if begin<=start<stop),None)
+        if member is not None:
+            last=max(end,min(member,start+self.MAX_RANGE))
         if (last-start>self.MAX_RANGE or self.downloaded+last-start>=self.length):
             raise RangeUnavailable("Selected download exceeds its bounded request budget")
-        data=bytearray()
+        # Bytes of the current window from start on are kept: ask only for the rest.
+        data=bytearray(self.window[start-self.window_start:]
+                       if self.window_start<=start<self.window_start+len(self.window) else b"")
+        kept=len(data)
         failure=None
         for delay in (*self.RETRY_DELAYS,None):
             try:
@@ -117,7 +138,7 @@ class GitHubRangeSource:
                         "while downloading the update. Try downloading again; files already received are kept.") from failure
                 raise RangeUnavailable("The optional GitHub range request failed") from failure
             sleep(delay)
-        self.downloaded+=len(data)
+        self.downloaded+=len(data)-kept
         self.window_start=start
         self.window=bytes(data)
         self.position=end
