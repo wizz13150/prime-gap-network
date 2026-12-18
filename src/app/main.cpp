@@ -605,6 +605,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   QSettings settings;
   const auto coreRuntime=pgn::wallet::coreRuntimeDirectory(root,testnetMode);
   launch.arguments=startupArguments;launch.roleChoiceOffered=goldOnlyTestnet;launch.developerLegacy=startup.developerLegacy;
+  launch.installedByUpdater=pgn::app::installedByUpdater(updateState.isEmpty()?QString{}:updateState+"/installation",applicationDirectory);
   launch.dataMovedOrReset=resetRun.has_value()||(migration&&migration->state!=pgn::app::HorizonMigrationOutcome::State::NothingToDo);
   launch.homeAvailable=!pgn::app::horizonHome().isEmpty();
   launch.disabledByEnvironment=qEnvironmentVariableIsSet(pgn::app::firstRunDisableVariable);
@@ -3407,45 +3408,16 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
                   "You can try again with the Updates button at the bottom of the window."),QMessageBox::Ok,&window);
   box->setObjectName("pgn-update-rollback-notice");box->setAttribute(Qt::WA_DeleteOnClose);box->setModal(false);box->show();
  });
- // After the updater: its health check is the launch that stays open. Once the update is kept, the assistant
- // of this version comes over the window. Nothing stops meanwhile, and only a changed choice is applied, by
- // the controls this window already has.
- if(updateHealthcheck&&restartInRole){
+ // After the updater: its health check is the launch that stays open. Once the update is kept, this version is
+ // noted as seen and no assistant comes (Alex, 18 Dec 2026: only a release freshly downloaded brings it).
+ // Nothing else changes: mining resumes as after any update.
+ if(updateHealthcheck&&launch.installedByUpdater){
   auto* kept=new QTimer(&window);
-  QObject::connect(kept,&QTimer::timeout,&window,[&window,&captureMiningUpdate,&stopOwned,&roleNotice,kept,restartInRole,firstRunMining,
-      firstRunContext,launch=pgn::app::firstRunAfterUpdate(launch),rolePath,toolsButton,store=updateState+"/installation",applicationDirectory,installedGenesis]{
-   const auto closing=[&window]{return window.property("pgn_closing").toBool()||window.property("pgn_update_shutdown").toBool();};
-   if(closing()){kept->stop();return;}
-   if(!window.isVisible()||window.isMinimized()||!pgn::app::updateKept(store,installedGenesis,applicationDirectory))return;
+  QObject::connect(kept,&QTimer::timeout,&window,[kept,launch=pgn::app::firstRunAfterUpdate(launch),store=updateState+"/installation",applicationDirectory,installedGenesis]{
+   if(!pgn::app::updateKept(store,installedGenesis,applicationDirectory))return;
    kept->stop();
    QSettings settings;
-   if(pgn::app::beginFirstRun(settings,launch)!=pgn::app::FirstRunDecision::Show)return;
-   auto context=firstRunContext(settings,true,false);
-   context.current->autoMine=firstRunMining->pending()||(captureMiningUpdate&&!captureMiningUpdate().isEmpty());
-   const auto current=*context.current;
-   auto* assistant=new pgn::ui::FirstRunWindow(std::move(context),&window);
-   new HorizonNativeFrameTheme(assistant);
-   assistant->card()->onDone=[&stopOwned,&roleNotice,assistant,firstRunMining,current,restartInRole,rolePath,toolsButton,closing](pgn::ui::FirstRunResult result,const pgn::app::FirstRunAnswers& answers){
-    assistant->hide();assistant->deleteLater();
-    if(closing())return;
-    QSettings settings;
-    std::optional<pgn::app::HorizonRole> newRole;
-    pgn::app::FirstRunHooks hooks;
-    hooks.changeRole=[&newRole](pgn::app::HorizonRole role){newRole=role;return true;};
-    hooks.changeMining=[&](bool on){if(on)firstRunMining->wish(settings);else if(stopOwned)stopOwned(QStringLiteral("first-run"));else firstRunMining->settle(settings);};
-    const auto applied=result==pgn::ui::FirstRunResult::Completed?pgn::app::applyFirstRun(answers,settings,rolePath,QStringLiteral("completed"),hooks,&current)
-                                                                :pgn::app::closeFirstRun(settings,rolePath,&current);
-    // The profile shows, and sends, the name that was just chosen.
-    if(applied.nameSaved||(result==pgn::ui::FirstRunResult::Completed&&answers.name.isEmpty()&&!current.name.isEmpty())){
-     if(auto* field=toolsButton->findChild<QLineEdit*>("pgn-public-profile-name"))field->setText(answers.name);
-     if(applied.publicationAgreed)if(auto* publish=toolsButton->findChild<QPushButton*>("pgn-public-profile-save"))publish->click();
-    }
-    if(roleNotice&&!applied.warnings.isEmpty()){roleNotice->setText(applied.warnings.join(QStringLiteral("\n")));roleNotice->show();}
-    pgn::diagnostics::recordEvent("first_run",{{"outcome",settings.value(pgn::app::first_run_key::outcome).toString()},{"after_update",true},
-      {"notices",QJsonArray::fromStringList(applied.warnings)}});
-    if(newRole)restartInRole(*newRole);
-   };
-   assistant->show();assistant->raise();assistant->activateWindow();
+   pgn::app::beginFirstRun(settings,launch);
   });
   kept->start(2000);
  }

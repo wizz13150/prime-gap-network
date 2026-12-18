@@ -27,6 +27,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QStorageInfo>
 #include <QStringList>
@@ -177,6 +178,7 @@ struct FirstRunLaunch {
     bool homeAvailable{true};
     bool disabledByEnvironment{};
     QString version;            // the installed release; empty in a developer build
+    bool installedByUpdater{};  // this program is a copy the updater installed (installedByUpdater below)
 };
 
 inline constexpr auto firstRunDisableVariable = "PGN_HORIZON_NO_FIRST_RUN";
@@ -202,6 +204,18 @@ inline FirstRunLaunch firstRunAfterUpdate(FirstRunLaunch launch)
     return launch;
 }
 
+// Alex, 18 Dec 2026: the assistant comes with a release freshly downloaded, never with an update from the
+// internet. The updater installs each version as <store>/cohorts/<20 hex digits> (horizon_component_install.py)
+// and nothing else lives there: a release downloaded or put in place by hand is always somewhere else.
+inline bool installedByUpdater(const QString& store, const QString& applicationDirectory)
+{
+    static const QRegularExpression name(QStringLiteral("^[0-9a-f]{20}$"));
+    const QFileInfo running(applicationDirectory);
+    return !store.isEmpty() && !applicationDirectory.isEmpty() && name.match(running.fileName()).hasMatch() &&
+           QDir::cleanPath(running.absolutePath()).compare(QDir::cleanPath(QDir(store).filePath(QStringLiteral("cohorts"))),
+                                                           Qt::CaseInsensitive) == 0;
+}
+
 // The updater selects the new version only once its health check has passed.
 inline bool updateKept(const QString& store, const QString& genesis, const QString& applicationDirectory)
 {
@@ -216,7 +230,8 @@ inline bool updateKept(const QString& store, const QString& genesis, const QStri
 enum class FirstRunDecision {
     Show,          // first ordinary launch of this version: show it now
     AlreadyDone,   // already shown for this version
-    NotThisLaunch  // special launch: show nothing, mark nothing
+    NotThisLaunch, // special launch: show nothing, mark nothing
+    Updated        // a version the updater installed: noted as seen, nothing shown
 };
 
 inline bool firstRunDone(const QSettings& settings) { return settings.value(first_run_key::done, false).toBool(); }
@@ -231,10 +246,11 @@ inline FirstRunDecision decideFirstRun(const QSettings& settings, const FirstRun
 {
     if (firstRunDone(settings) && settings.value(first_run_key::version).toString() == launch.version)
         return FirstRunDecision::AlreadyDone;
-    return firstRunLaunchIsOrdinary(launch) ? FirstRunDecision::Show : FirstRunDecision::NotThisLaunch;
+    if (!firstRunLaunchIsOrdinary(launch)) return FirstRunDecision::NotThisLaunch;
+    return launch.installedByUpdater ? FirstRunDecision::Updated : FirstRunDecision::Show;
 }
 
-// Outcomes: "shown" (displayed, not answered yet), "completed", "closed".
+// Outcomes: "shown" (displayed, not answered yet), "completed", "closed", "updated" (never shown: updater).
 // Whatever the outcome, done stays true for good.
 inline bool markFirstRun(QSettings& settings, const QString& outcome, const QString& role = {})
 {
@@ -254,6 +270,10 @@ inline FirstRunDecision beginFirstRun(QSettings& settings, const FirstRunLaunch&
     if (decision == FirstRunDecision::Show) {
         settings.setValue(first_run_key::version, launch.version);
         markFirstRun(settings, QStringLiteral("shown"));
+    } else if (decision == FirstRunDecision::Updated) {
+        settings.setValue(first_run_key::version, launch.version);
+        if (firstRunDone(settings)) settings.sync();
+        else markFirstRun(settings, QStringLiteral("updated"));
     }
     return decision;
 }

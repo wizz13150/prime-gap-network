@@ -237,14 +237,33 @@ void afterTheUpdater()
         need(file.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
              file.write(QJsonDocument(QJsonObject{{"schema", "PGN_ACTIVE_COHORT_V1"}, {"genesis_hash", chain}, {"cohort", path}}).toJson()) > 0, "selector fixture");
     };
+    // Alex, 18 Dec 2026: only a release freshly downloaded brings the assistant. A copy of the updater is one of its cohorts.
+    need(installedByUpdater(store, after) && installedByUpdater(store, before), "a cohort of the updater");
+    need(installedByUpdater(QDir::toNativeSeparators(store).toUpper(), QDir::toNativeSeparators(after)),
+         "Windows paths: separators and case do not matter");
+    QDir().mkpath(place.filePath("b71"));
+    QDir().mkpath(place.filePath("installation/cohorts/0123"));
+    need(!installedByUpdater(store, place.filePath("b71")), "a release downloaded or put in place by hand");
+    need(!installedByUpdater(store, place.filePath("installation/cohorts/0123")), "only the updater's own names");
+    need(!installedByUpdater(store, place.filePath("installation/cohorts/abcdef0123456789abcd/sub")), "not a folder inside a cohort");
+    need(!installedByUpdater({}, after), "no update store: never");
     auto launch = ordinary();
+    launch.installedByUpdater = true;
     launch.arguments.append("--update-healthcheck");
     launch.arguments.append("--start-minimized");
     need(saveHorizonRole(used.rolePath, HorizonRole::LightMiner), "role fixture");
     auto settings = used.settings();
     pgn::ui::savePublicProfileDraft(*settings, "Wizz_31");
+    {
+        // Beta 131, seen: its assistant was finished.
+        auto stored = used.settings();
+        stored->setValue(first_run_key::version, "0.1.0-beta.131");
+        markFirstRun(*stored, "completed");
+    }
     const auto untouched = everything(*settings);
-    need(used.begin(launch) != FirstRunDecision::Show && everything(*settings) == untouched, "the health check neither shows nor marks");
+    need(used.begin(launch) == FirstRunDecision::NotThisLaunch && everything(*settings) == untouched &&
+             used.value(first_run_key::version) == "0.1.0-beta.131",
+         "the health check neither shows nor marks");
 
     need(!updateKept(store, genesis, after), "no selector yet");
     select(before, genesis);
@@ -254,9 +273,25 @@ void afterTheUpdater()
     select(after, genesis);
     need(updateKept(store, genesis, after), "the update is kept");
 
-    need(used.begin(firstRunAfterUpdate(launch)) == FirstRunDecision::Show, "then the assistant comes over the open window");
-    need(used.begin(firstRunAfterUpdate(launch)) != FirstRunDecision::Show, "once: it is marked before it is shown");
-    need(used.begin(ordinary()) != FirstRunDecision::Show, "and not at the second start");
+    need(used.begin(firstRunAfterUpdate(launch)) == FirstRunDecision::Updated, "kept: no assistant over the open window");
+    need(used.value(first_run_key::version) == launch.version && used.value(first_run_key::outcome) == "completed" &&
+             everything(*settings) == untouched,
+         "only the version is noted as seen: no choice, no role, no mining changes");
+    auto updated = ordinary();
+    updated.installedByUpdater = true;
+    need(used.begin(updated) == FirstRunDecision::AlreadyDone, "nor at the next starts");
+    updated.version = QStringLiteral("0.1.0-beta.133");
+    need(used.begin(updated) == FirstRunDecision::Updated && used.value(first_run_key::version) == updated.version,
+         "a start of a version the updater installed, its health check closed before the update was kept: noted, not shown");
+    auto downloaded = ordinary();
+    downloaded.version = QStringLiteral("0.1.0-beta.134");
+    need(used.begin(downloaded) == FirstRunDecision::Show, "a release downloaded afterwards still brings it");
+    {
+        Installation fresh;
+        need(fresh.begin(updated) == FirstRunDecision::Updated && fresh.marked() && fresh.value(first_run_key::outcome) == "updated",
+             "never seen, installed by the updater: marked without showing");
+        need(fresh.begin(updated) == FirstRunDecision::AlreadyDone, "once");
+    }
 
     for (const bool mining : {true, false}) {
         auto current = currentFirstRunAnswers(*settings, HorizonRole::LightMiner, false);
