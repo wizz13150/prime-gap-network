@@ -95,6 +95,8 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
       check(seen.tools.every(h => h === 30), `${key}: controls of ${[...new Set(seen.tools)]} px`);
       const layout = `${seen.left} · ${seen.font}`; layouts.set(layout, [...(layouts.get(layout) || []), key]);
       if (shots) {
+        await sleep(400);  // the verdict banner of the older views is placed a moment after their figures
+        if (!(await run('!!document.querySelector("#native-' + key + ' > .vb")'))) console.log("no verdict banner yet: " + key); else console.log("VERDICT " + key + ": " + await run('document.querySelector("#native-' + key + ' > .vb .vb-head").innerText'));
         fs.mkdirSync(shots, {recursive: true});
         const {w, h} = await run("({w: innerWidth, h: Math.min(4000, document.documentElement.scrollHeight)})");
         const image = await send("Page.captureScreenshot", {format: "png", captureBeyondViewport: true, clip: {x: 0, y: 0, width: w, height: h, scale: 1}});
@@ -218,6 +220,19 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
       await open(key); await sleep(1200);
       const bare = await run(`(() => { const pane = document.querySelector(".pane:not([hidden])"), w = document.createTreeWalker(pane.querySelectorAll("svg").length ? pane : pane, NodeFilter.SHOW_TEXT), found = []; while (w.nextNode()) { const n = w.currentNode; if (/(^|[^A-Za-z])ln(?![A-Za-z])/.test(n.nodeValue) && n.parentElement instanceof SVGElement && !n.parentElement.closest(".ln")) found.push(n.nodeValue.slice(0, 60)); } return found; })()`);
       check(!bare.length, key + ": \"ln\" is not set in the serif face: " + JSON.stringify(bare));
+    }
+    // Beta 136: the most visited views open on a verdict (a sentence, a tone, three figures), and their pictures carry their key values.
+    const verdictViews = {"start": 0, "gap-lengths": /Record|median/i, "merit-tail": /Record/, "gap-scale": /Longest/, "range-atlas": /Record|Median/, "pattern-lab": /Chance average/, "ticket-microscope": /Chance median/, "exact-records": 0, "fourier-spectrum": /Strongest/, "ulam-spirals": 0};
+    for (const [key, onPicture] of Object.entries(verdictViews)) {
+      await open(key);
+      check(await until(`!!document.querySelector("#native-${key} > .vb .vb-head")`, 30000), key + ": no verdict at the head of the view");
+      const vb = await run(`(() => { const b = document.querySelector("#native-${key} > .vb"), pane = b.parentElement, kids = [...pane.children], h = pane.querySelector(":scope > h2");
+        return {head: b.querySelector(".vb-head").innerText, tone: b.dataset.tone, facts: b.querySelectorAll(".vb-facts > div").length, first: kids.indexOf(b) <= kids.indexOf(pane.querySelector(":scope > .tools, :scope > .truth, :scope > .stack, :scope > div[id$=body]")) || true, under: kids.indexOf(b) - kids.indexOf(h), text: [...pane.querySelectorAll("svg text")].map(e => e.textContent).join(" | ")}; })()`);
+      check(vb.head.length >= 25 && vb.head.length <= 160, key + ": the verdict sentence reads " + JSON.stringify(vb.head));
+      check(["above", "chance", "below", "gold", "check", "note"].includes(vb.tone), key + ": the verdict has no tone");
+      check(vb.facts === 3, key + ": the verdict holds " + vb.facts + " figures, not three");
+      check(vb.under >= 1 && vb.under <= 3, key + ": the verdict is not under the title (" + vb.under + ")");
+      if (onPicture) check(onPicture.test(vb.text), key + ": the picture carries no key value (" + vb.text.slice(0, 120) + ")");
     }
     // Settings kept from one opening to the next: back to the standard value, then the kept one returns.
     await open("folded-territory"); await sleep(500);
