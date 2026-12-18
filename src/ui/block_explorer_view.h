@@ -341,6 +341,8 @@ class BlockExplorerView final:public QWidget {
                 guard->nextRewardBlock(token);});});
     }
     void rewardsRead(){
+        // A Gold read before its report settled gets its ticket once the tickets read later carry it.
+        for(auto& [h,b]:rw_.blocks)for(auto& a:b.awards)if(a.ticketNumber.isEmpty()&&!a.request.isEmpty())a.ticketNumber=rw_.book.reports.value(a.request).ticketNumber;
         fillRewardTable(rewards_);refreshBlockRosettes();
         if(!selected_.isEmpty())presentBlockFacts(selected_);
         emitGoldMerits();
@@ -362,6 +364,8 @@ class BlockExplorerView final:public QWidget {
         queryLabel_=label;queryScript_=script;queryTicket_=ticket;queryChip_->setText(label.isEmpty()?QString():label+QStringLiteral("  ✕"));queryChip_->setVisible(!label.isEmpty());
         if(!label.isEmpty()){const QSignalBlocker b1(allMiners_),b2(myMiner_);allMiners_->setChecked(false);myMiner_->setChecked(false);}
         else if(!myMiner_->isChecked())allMiners_->setChecked(true);
+        // The status line spoke of the ticket or address searched: it no longer does once the filter goes.
+        if(label.isEmpty()&&(status_->text().startsWith("Ticket ")||status_->text().startsWith("Address ")))status_->setText("Rewards, newest first");
         fillRewardTable(rewards_);
     }
     void applyChrome(){
