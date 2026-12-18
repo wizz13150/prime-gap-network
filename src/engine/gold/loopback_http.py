@@ -189,8 +189,11 @@ def _log_refusal(operation, error):
         pass
 
 
-# Network index (service_load): counts each refused route by its cause. Set by the full node's engine; None elsewhere.
+# Network index (service_load): counts each refused route by its cause, and each answered one, here only (the one point
+# HTTP, Light frames and native Work share), so a refusal is never also counted as served. Set by the full node's
+# engine; None elsewhere.
 refusal_counter = None
+served_counter = None
 # CoreObservationError names that are a cause of their own; every other one is "core_observation_unavailable".
 _NAMED_REFUSALS = frozenset({"light_door_full", "issuer_work_window_unavailable"})
 
@@ -204,9 +207,18 @@ def _count_refusal(cause):
             pass  # counting never changes an answer
 
 
+def _count_served():
+    counter = served_counter
+    if counter is not None:
+        try:
+            counter()
+        except Exception:
+            pass  # counting never changes an answer
+
+
 def work_operation_result(operation, *args):
     try:
-        return HTTPStatus.OK, operation(*args)
+        result = operation(*args)
     except InvalidScope as refused:
         _log_refusal(operation, refused)
         status, error = HTTPStatus.BAD_REQUEST, "invalid_scope"
@@ -232,6 +244,9 @@ def work_operation_result(operation, *args):
             named = rejected.args[0] if len(rejected.args) == 1 and rejected.args[0] in _NAMED_REFUSALS else None
             _count_refusal(named or "core_observation_unavailable")
             status, error = HTTPStatus.SERVICE_UNAVAILABLE, "core_observation_unavailable"
+    else:
+        _count_served()
+        return HTTPStatus.OK, result
     return status, {"schema": "PGN_LIGHT_ERROR_V1", "error": error}
 
 

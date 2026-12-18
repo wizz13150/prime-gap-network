@@ -135,8 +135,9 @@ class Counters(unittest.TestCase):
             peers.stop()
 
     def test_route_refusals_are_counted_without_changing_the_answer(self):
-        counted = []
+        counted, served = [], []
         loopback_http.refusal_counter = counted.append
+        loopback_http.served_counter = lambda: served.append(1)
         try:
             def raises(error):
                 def operation():
@@ -146,8 +147,12 @@ class Counters(unittest.TestCase):
                        work_operation_result(raises(CoreObservationError("light_door_full"))),
                        work_operation_result(raises(CoreObservationError("issuer_work_window_unavailable"))),
                        work_operation_result(raises(CoreObservationError("Core is busy")))]
+            answered = work_operation_result(lambda value: {"echo": value}, 4)
         finally:
-            loopback_http.refusal_counter = None
+            loopback_http.refusal_counter = loopback_http.served_counter = None
+        # Served is counted at the one point every transport shares, and a refusal is never also counted as served.
+        self.assertEqual(served, [1])
+        self.assertEqual((int(answered[0]), answered[1]), (200, {"echo": 4}))
         self.assertEqual(counted, ["self_reservation_not_admitted", "light_door_full",
                                    "issuer_work_window_unavailable", "core_observation_unavailable"])
         self.assertEqual([(int(status), value["error"]) for status, value in answers],
@@ -215,9 +220,37 @@ class Announcement(unittest.TestCase):
     def test_another_genesis_is_stale_without_a_strike(self):
         self.assertEqual(self.mine.judge(signed(dict(self.fields, genesis="b" * 64))), STALE)
 
-    def test_places_beyond_the_protocol_are_refused(self):
-        for places in ({"light": [13, 13]}, {"light": [5, 4]}, {"work": [1, 25]}, {"pool": [0, 1]}, {"disk": [1, 2]}):
+    def test_places_beyond_this_version_are_left_out_without_a_strike(self):
+        # A later version may announce more places or another kind: never counted here, never a strike.
+        for places in ({"light": [13, 13]}, {"work": [1, 25]}, {"pool": [0, 1]}, {"disk": [1, 2]}):
+            self.assertEqual(self.mine.judge(signed(dict(self.fields, places=places))), STALE, places)
+        for places in ({"light": [5, 4]}, {"light": [0, 0]}, {"light": [1]}, {"light": "12"}, []):
             self.assertIs(self.mine.judge(signed(dict(self.fields, places=places))), False, places)
+
+    def test_a_later_version_of_the_piece_is_stale_never_a_strike(self):
+        self.assertEqual(self.mine.judge(signed(dict(self.fields, schema="PGN_NODE_LOAD_V2"))), STALE)
+        self.assertEqual(self.mine.judge(signed(dict(self.fields, disk_free=3))), STALE)
+        self.assertEqual(self.mine.judge(signed({key: value for key, value in self.fields.items()
+                                                 if key != "peak_minute_24h"})), STALE)
+        with self.assertRaises(node_load.Foreign):
+            decode(signed(dict(self.fields, schema="PGN_NODE_LOAD_V2")))
+
+    def test_a_node_that_cannot_verify_its_own_signature_publishes_nothing_and_retries_once_a_minute(self):
+        signs, clock = [], Clock(0.0)
+
+        def sign(script, message):
+            signs.append(message)
+            return "c2lnbmF0dXJl"
+        lonely = NodeLoadService(GENESIS, OWNER, sign, lambda *given: False, ServiceLoad(), wall=self.mine.wall,
+                                 clock=clock)
+        kind = NodeLoadKind(lonely)
+        for _ in range(30):  # the relay sweeps every 2 seconds
+            self.assertEqual(kind.pieces(), [])
+            clock.now += 1.9
+        self.assertEqual(len(signs), 1)
+        clock.now += 10
+        self.assertEqual(kind.pieces(), [])
+        self.assertEqual(len(signs), 2)
 
     def test_one_node_announces_once_a_minute_and_an_old_piece_expires(self):
         self.mine.receive(self.piece)
@@ -235,13 +268,49 @@ class Announcement(unittest.TestCase):
         self.assertEqual(names, {"%016x" % n for n in range(2, 6)})
 
     def test_malformed_pieces_are_refused(self):
-        for data in (b"", b"{}", b"x" * 2000, self.piece.replace(b'"time"', b' "time"')):
+        for data in (b"", b"{}", b'{"schema":2}', b"[]", b"x" * 2000, self.piece.replace(b'"time"', b' "time"')):
             self.assertIs(self.mine.judge(data), False)
 
     def test_the_kind_offers_only_the_own_latest_piece(self):
         kind = NodeLoadKind(self.mine)
         self.mine.receive(self.piece)
         self.assertEqual(kind.pieces(), [self.mine.announcement()])
+
+    def test_replaced_and_expired_pieces_leave_the_relay_store(self):
+        withdrawn = []
+        kind = NodeLoadKind(self.mine, withdraw=withdrawn.extend)
+        own = kind.pieces()[0]
+        self.mine.receive(self.piece)
+        later = signed(dict(self.fields, time=self.fields["time"] + 60))
+        self.mine.receive(later)
+        self.mine.receive(self.piece)  # an older copy arriving late is not held either
+        self.mine.clock.now += node_load.EVERY  # this node signs again: its previous piece is retired
+        self.mine.wall.now += node_load.EVERY
+        self.assertNotEqual(kind.pieces()[0], own)
+        kind.pieces()  # the previous own piece leaves at the next sweep, once the new one is out
+        ids = node_load.piece_id
+        self.assertEqual(withdrawn, [ids(node_load.NODE_LOAD, self.piece), ids(node_load.NODE_LOAD, self.piece),
+                                     ids(node_load.NODE_LOAD, own)])
+        del withdrawn[:]
+        self.mine.wall.now += node_load.FRESH + 61  # everyone silent for five minutes, this node included
+        self.mine.clock.now += 15
+        self.mine.index()
+        kind.pieces()
+        self.assertIn(ids(node_load.NODE_LOAD, later), withdrawn)
+
+    def test_withdrawn_pieces_leave_the_real_relay_store(self):
+        class Quiet:
+            def peers(self):
+                return []
+        relay = WorkRelay(Quiet(), lambda k, d: True)
+        kind = NodeLoadKind(self.mine, withdraw=relay.withdraw_publications)
+        relay.publish(node_load.NODE_LOAD, kind.pieces()[0])
+        for _ in range(2):
+            self.mine.clock.now += node_load.EVERY
+            self.mine.wall.now += node_load.EVERY
+            relay.publish(node_load.NODE_LOAD, kind.pieces()[0])
+        kind.pieces()  # the sweep after the last one withdraws its predecessor
+        self.assertEqual(len(relay._store), 1)
 
     def test_an_older_node_judges_the_new_kind_stale_never_a_strike(self):
         relay = neighbour_relay.NeighbourRelay.__new__(neighbour_relay.NeighbourRelay)
@@ -365,6 +434,19 @@ class Index(unittest.TestCase):
         self.assertEqual(at(5, 621), FLUID)
         self.assertEqual(hold.feed(compute([], 10_000), 622)["state"], UNKNOWN)  # unknown at once
 
+    def test_saturated_steps_down_through_busy_never_straight_to_fluid(self):
+        hold = StateHold()
+
+        def at(percent, now):
+            return hold.feed(compute([node("a", light=(percent, 100)), node("b", light=(percent, 100))],
+                                     10_000), now)["state"]
+        self.assertEqual(at(90, 0), SATURATED)
+        self.assertEqual(at(85, 200), SATURATED)  # 85 % is not 10 points under 90 %
+        self.assertEqual(at(65, 300), SATURATED)  # busy measured, not held yet
+        self.assertEqual(at(65, 421), BUSY)       # under 80 %, still over 60 %: busy, not fluid
+        self.assertEqual(at(55, 500), BUSY)
+        self.assertEqual(at(55, 621), FLUID)
+
     def test_the_route_is_served_to_light_miners(self):
         self.assertIn("/v1/network-index", LIGHT_MINER_ROUTES)
         self.assertEqual(GET_OPERATIONS["/v1/network-index"], "network_index")
@@ -440,6 +522,36 @@ class Index(unittest.TestCase):
         self.assertEqual(index["proof_source"], "chain_24h")
         self.assertTrue(index["nodes"][0]["own"])
         self.assertLess(len(json.dumps(index)), 8192)
+
+    def test_a_slow_core_never_holds_a_light_miner_reading_the_index(self):
+        from threading import Event
+        release, asked = Event(), Event()
+
+        class SlowChain:
+            available = True
+
+            def refresh(self, now):
+                asked.set()
+                release.wait(5)
+
+            def contains(self, script):
+                return True
+        mine = service(proven=SlowChain())
+        mine.start()
+        try:
+            self.assertTrue(asked.wait(5))
+            first = mine.index()  # answered at once while the index thread waits for Core
+            self.assertEqual((first["state"], first["reason"], first["proof_source"]), (UNKNOWN, "starting", "unavailable"))
+            release.set()
+            for _ in range(100):
+                if mine._index is not None:
+                    break
+                asked.clear()
+                asked.wait(0.05)
+            self.assertEqual(mine.index()["proof_source"], "chain_24h")
+        finally:
+            mine.stop()
+        self.assertIsNone(mine._thread)
 
 
 # ---------------------------------------------------------------------------------------------------- step 6

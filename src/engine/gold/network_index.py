@@ -106,26 +106,27 @@ class StateHold:
     """The word shown, with hysteresis (see the module text). feed(index, now) returns the index with "state" held."""
 
     def __init__(self):
-        self.shown, self.since, self.candidate = UNKNOWN, None, None
+        self.shown, self.candidate = UNKNOWN, None
 
     def feed(self, index, now):
         raw = index["state"]
         if raw == UNKNOWN or self.shown == UNKNOWN:
             # Nothing to hold: unknown is shown at once, and the first measured word too.
             if raw != self.shown:
-                self.shown, self.since, self.candidate = raw, now, None
+                self.shown, self.candidate = raw, None
             return {**index, "state": self.shown, "measured_state": raw}
         ratio = index["load"]["ratio"]
         wanted = raw
-        if _level(raw) < _level(self.shown) and index["reason"] in ("room_left", "places_at_70"):
-            # Leave busy or saturated only well under the threshold that brought them.
-            threshold = SATURATED_AT if self.shown == SATURATED else BUSY_AT
-            if ratio is not None and ratio > threshold - LEAVE_BY:
-                wanted = self.shown
+        if _level(raw) < _level(self.shown) and index["reason"] in ("room_left", "places_at_70") and ratio is not None:
+            # Leave busy or saturated only well under the threshold that brought them, one step at a time.
+            if self.shown == SATURATED and ratio > SATURATED_AT - LEAVE_BY:
+                wanted = SATURATED
+            elif ratio > BUSY_AT - LEAVE_BY:
+                wanted = BUSY
         if wanted == self.shown:
             self.candidate = None
         elif self.candidate is None or self.candidate[0] != wanted:
             self.candidate = (wanted, now)
         elif now - self.candidate[1] >= HOLD_SECONDS:
-            self.shown, self.since, self.candidate = wanted, now, None
+            self.shown, self.candidate = wanted, None
         return {**index, "state": self.shown, "measured_state": raw}

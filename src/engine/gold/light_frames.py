@@ -143,13 +143,10 @@ class LightPeers:
         with self._lock:
             return sum(1 for seen in self._peers.values() if now - seen < QUIET_SECONDS), self.places
 
-    def _tally(self, cause=None):
+    def _tally(self, cause):
+        """A refusal for the network index (service_load); answers are counted in loopback_http only."""
         load = self.load
-        if load is None:
-            return
-        if cause is None:
-            load.served()
-        else:
+        if load is not None:
             load.refused(cause)
 
     def _drop(self, key):
@@ -205,7 +202,6 @@ class LightPeers:
                 logging.getLogger(__name__).exception("Light Miner message failed")
                 status, value = 503, error("core_observation_unavailable")
             send(status, value)
-            self._tally()
         finally:
             self._slots.release()
 

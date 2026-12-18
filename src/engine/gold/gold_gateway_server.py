@@ -607,13 +607,10 @@ class _PooledTlsServer(HTTPServer):
         self.slots = BoundedSemaphore(self.pool_size)
         self.executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix=name)
 
-    def _tally(self, cause=None):
+    def _tally(self, cause):
+        """A refusal for the network index (service_load); answers are counted in loopback_http only."""
         load = self.load
-        if load is None:
-            return
-        if cause is None:
-            load.served()
-        else:
+        if load is not None:
             load.refused(cause)
 
     def process_request(self, request, address):
@@ -632,7 +629,6 @@ class _PooledTlsServer(HTTPServer):
             request.settimeout(2.0)
             request = self.tls.wrap_socket(request, server_side=True)
             self.finish_request(request, address)
-            self._tally()
         except OSError:
             pass
         finally:
@@ -730,7 +726,10 @@ class GoldGatewayServer(_PooledTlsServer):
             from relay_open_audits import add_open_audit_kinds
             add_open_audit_kinds(self.relay, self.gateway)
             # Beta 136: the network index (node_load). Counts this node's load and announces it once a minute.
-            self._add_network_index()
+            try:
+                self._add_network_index()
+            except Exception:  # the index never stops a full node: it serves without it (Horizon shows Unknown)
+                logging.getLogger(__name__).exception("Network index not started")
             # The first offer can finish before the next instruction. An unknown
             # kind is cached as stale, preventing a later reannouncement.
             if self.relay is not None:
@@ -751,6 +750,8 @@ class GoldGatewayServer(_PooledTlsServer):
                 native_work.join(timeout=3)
             if getattr(self.gateway, "open_audits", None) is not None:
                 self.gateway.open_audits.stop()
+            if getattr(self.gateway, "node_loads", None) is not None:
+                self.gateway.node_loads.stop()
             if self.relay is not None:
                 self.relay.stop()
                 self.relay = None
@@ -820,7 +821,6 @@ class GoldGatewayServer(_PooledTlsServer):
                 logging.getLogger(__name__).exception("Work offer from peer %s failed", peer)
                 response = None
             self._send_native_work(rpc, peer, identity, response if response is not None else work_rejected(identity))
-            self._tally()
         finally:
             self.slots.release()
 
@@ -839,7 +839,7 @@ class GoldGatewayServer(_PooledTlsServer):
             return None
         rpc = gateway.work_signer.rpc
         load = self.load = ServiceLoad()
-        loopback_http.refusal_counter = load.refused
+        loopback_http.refusal_counter, loopback_http.served_counter = load.refused, load.served
         lights = self._light_peers()
         if lights is not None:
             lights.load = load
@@ -856,7 +856,8 @@ class GoldGatewayServer(_PooledTlsServer):
                                   proven=ProvenScripts(rpc.call), audit_age=audit_age)
         gateway.node_loads = service
         if self.relay is not None:
-            self.relay.add_kind(NodeLoadKind(service))
+            self.relay.add_kind(NodeLoadKind(service, withdraw=self.relay.relay.withdraw_publications))
+        service.start()  # the index is computed off the request path: a Light Miner never waits for Core here
         return service
 
     def _answer_light_peer(self, rpc, peer, identity, status, value):

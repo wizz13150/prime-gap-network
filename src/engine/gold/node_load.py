@@ -14,9 +14,12 @@ The piece (canonical JSON, ASCII):
   refused             saturation / temporary / quota refusals over 10 minutes (service_load.CAUSES)
   served_last_minute, served_last_hour, peak_minute_24h, saturated_since
   signature           signmessage of the owner over "PGN node load " + sha256 of the piece without its signature
-verify: malformed, out of bounds or a bad signature is False (a strike); one (owner, node) announces at most once a
-minute, a newer piece replaces the older one, and pieces() offers only this node's own latest piece, so an expired
-announcement never circulates again.
+verify: malformed or a bad signature is False (a strike). Another version (another schema, other fields, places of
+another kind or beyond this version's limits) is STALE: never counted, never a strike, so a later Beta can grow the
+piece. One (owner, node) announces at most once a minute and a newer piece replaces the older one. pieces() offers only
+this node's own latest piece, and withdraws the replaced and expired ones from the relay's store, so an old
+announcement neither circulates again nor fills the store. A node signs at most once a minute, and publishes nothing
+its own Core cannot verify.
 
 NodeLoadService.index() is what /v1/network-index answers: network_index.compute over the fresh announcements, with
 "proven" read from the chain (ProvenScripts: getpgnleaderboard, last activity within 24 hours).
@@ -28,12 +31,13 @@ from hashlib import sha256
 import json
 import re
 from secrets import token_hex
-from threading import Lock
+import logging
+from threading import Event, Lock, Thread
 from time import monotonic, time
 
 import network_index
 from light_gateway import SCRIPT
-from work_relay import STALE
+from work_relay import STALE, piece_id
 
 NODE_LOAD = "node_load"
 PIECE_SCHEMA = "PGN_NODE_LOAD_V1"
@@ -69,8 +73,13 @@ def _count(value):
     return type(value) is int and 0 <= value <= MAX_COUNT
 
 
+class Foreign(ValueError):
+    """A well formed piece of another version (another schema, other fields, other kinds of places or other protocol
+    limits): never counted here, and never a strike for the neighbour who relayed it in good faith."""
+
+
 def decode(data):
-    """The fields of a well formed, bounded piece; ValueError otherwise (malformed or out of bounds)."""
+    """The fields of a well formed, bounded piece. Foreign for another version, ValueError when malformed."""
     data = bytes(data)
     if not 0 < len(data) <= MAX_BYTES:
         raise ValueError("node_load piece size")
@@ -78,21 +87,28 @@ def decode(data):
         item = json.loads(data.decode("ascii"))
     except (UnicodeError, ValueError, RecursionError) as problem:
         raise ValueError("Malformed node_load piece") from problem
-    if type(item) is not dict or item.keys() != _FIELDS or _canonical(item) != data:
+    if type(item) is not dict or _canonical(item) != data:
         raise ValueError("Malformed node_load piece")
-    if (item["schema"] != PIECE_SCHEMA or type(item["genesis"]) is not str or re.fullmatch(r"[0-9a-f]{64}", item["genesis"]) is None
+    if type(item.get("schema")) is not str or not item["schema"].startswith("PGN_NODE_LOAD_"):
+        raise ValueError("node_load piece without its schema")
+    if item["schema"] != PIECE_SCHEMA or item.keys() != _FIELDS:
+        raise Foreign("Another version of node_load")
+    if (type(item["genesis"]) is not str or re.fullmatch(r"[0-9a-f]{64}", item["genesis"]) is None
             or not _count(item["height"]) or type(item["owner"]) is not str or SCRIPT.fullmatch(item["owner"]) is None
             or type(item["node"]) is not str or _NODE.match(item["node"]) is None or type(item["time"]) is not int
             or type(item["signature"]) is not str or len(item["signature"]) > 200):
         raise ValueError("Malformed node_load fields")
     places = item["places"]
-    if type(places) is not dict or not places.keys() <= PLACE_LIMITS.keys():
+    if type(places) is not dict:
         raise ValueError("Malformed node_load places")
     for kind, value in places.items():
         if (type(value) is not list or len(value) != 2 or not all(type(n) is int for n in value)
-                or not 0 <= value[0] <= value[1] or not 0 < value[1] <= PLACE_LIMITS[kind]
-                or kind == "pool" and value[1] < 2):
-            raise ValueError("node_load places beyond the protocol")
+                or not 0 <= value[0] <= value[1] or value[1] <= 0):
+            raise ValueError("Malformed node_load places")
+    if any(kind not in PLACE_LIMITS or value[1] > PLACE_LIMITS[kind] or kind == "pool" and value[1] < 2
+           for kind, value in places.items()):
+        # Beyond this version's protocol: a liar, or a later version with more places. Not counted, no strike.
+        raise Foreign("node_load places beyond this version's protocol")
     refused = item["refused"]
     if type(refused) is not dict or refused.keys() != {"saturation", "temporary", "quota"} or not all(map(_count, refused.values())):
         raise ValueError("Malformed node_load refusals")
@@ -182,9 +198,12 @@ class NodeLoadService:
         self.node = token_hex(8)
         self._lock, self._sign_lock, self._index_lock = Lock(), Lock(), Lock()
         self._held = {}           # (owner, node) -> fields of the newest piece
-        self._own, self._own_at = None, -EVERY
+        self._own, self._next_sign = None, 0.0
         self._index, self._index_at = None, -EVERY
         self._hold = network_index.StateHold()
+        self._hashes = {}         # (owner, node) -> relay id of the piece held for it
+        self._retired = []        # relay ids of replaced or expired pieces, withdrawn at the relay's next sweep
+        self._stop, self._thread = Event(), None
 
     # ------------------------------------------------------------ own announcement
     def own_fields(self):
@@ -207,18 +226,49 @@ class NodeLoadService:
             return self._announcement()
 
     def _announcement(self):
-        if self._own is None or self.clock() - self._own_at >= EVERY:
+        if self.clock() >= self._next_sign:
+            # Once a minute, also after a failure (wallet locked, Core busy): never at each sweep of the relay.
+            self._next_sign = self.clock() + EVERY
             fields = self.own_fields()
             fields["signature"] = self.sign(self.owner, challenge(fields))
-            self._own, self._own_at = _canonical(fields), self.clock()
+            if self.verify_signature(self.owner, fields["signature"], challenge(fields)) is not True:
+                # Every neighbour would strike a piece its own Core cannot verify: it is never published.
+                raise ValueError("This node cannot verify its own node_load signature")
+            data = _canonical(fields)
             with self._lock:
-                self._held[(self.owner, self.node)] = fields
+                self._keep((self.owner, self.node), fields, data)
+            self._own = data
+        if self._own is None:
+            raise ValueError("No node_load announcement yet")
         return self._own
+
+    def _keep(self, key, fields, data):
+        """Hold the newest piece of one node; the replaced one leaves the relay's store. Lock held."""
+        self._held[key] = fields
+        old = self._hashes.get(key)
+        self._hashes[key] = piece_id(NODE_LOAD, data)
+        if old is not None and old != self._hashes[key]:
+            self._retired.append(old)
+
+    def _forget(self, key):
+        """Lock held."""
+        self._held.pop(key, None)
+        old = self._hashes.pop(key, None)
+        if old is not None:
+            self._retired.append(old)
+
+    def retired(self):
+        """The relay ids to withdraw from the relay's store (replaced or expired announcements)."""
+        with self._lock:
+            out, self._retired = self._retired, []
+        return out
 
     # ------------------------------------------------------------ relay kind
     def judge(self, data):
         try:
             item = decode(data)
+        except Foreign:
+            return STALE
         except ValueError:
             return False
         if item["genesis"] != self.genesis:
@@ -242,22 +292,54 @@ class NodeLoadService:
         with self._lock:
             held = self._held.get(key)
             if held is not None and held["time"] >= item["time"]:
+                self._retired.append(piece_id(NODE_LOAD, bytes(data)))
                 return
-            self._held[key] = item
+            self._keep(key, item, bytes(data))
             same = sorted((k for k in self._held if k[0] == item["owner"]), key=lambda k: self._held[k]["time"])
             for old in same[:-MAX_NODES_PER_OWNER]:
-                del self._held[old]
+                self._forget(old)
             if len(self._held) > MAX_HELD:
-                del self._held[min(self._held, key=lambda k: self._held[k]["time"])]
+                self._forget(min(self._held, key=lambda k: self._held[k]["time"]))
 
     # ------------------------------------------------------------ index
     def index(self):
-        """The network index, computed at most every 15 seconds."""
+        """The network index. Once start() runs, its own thread computes it every 15 seconds and a reader never waits
+        for Core (Light Miners have 4 workers); before its first turn the index says unknown. Without the thread
+        (tests), it is computed here at most every 15 seconds."""
+        if self._thread is not None:
+            index = self._index
+            if index is None:
+                index = {**network_index.compute([], self.wall()), "reason": "starting", "genesis": self.genesis,
+                         "proof_source": "unavailable", "measured_state": network_index.UNKNOWN}
+            return index
         with self._index_lock:
             if self._index is None or self.clock() - self._index_at >= 15:
-                self._index = self._compute()
-                self._index_at = self.clock()
+                self._refresh()
             return self._index
+
+    def _refresh(self):
+        self._index = self._compute()
+        self._index_at = self.clock()
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                with self._index_lock:
+                    self._refresh()
+            except Exception:
+                logging.getLogger(__name__).exception("Network index failed")
+            self._stop.wait(15)
+
+    def start(self):
+        self._stop.clear()
+        self._thread = Thread(target=self._run, name="gold-network-index", daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout=3.0):
+        self._stop.set()
+        thread, self._thread = self._thread, None
+        if thread is not None:
+            thread.join(timeout)
 
     def _compute(self):
         try:
@@ -274,7 +356,7 @@ class NodeLoadService:
             proven_known = self.proven.available
         with self._lock:
             for key in [key for key, item in self._held.items() if item["time"] < now - FRESH]:
-                del self._held[key]
+                self._forget(key)
             items = list(self._held.values())
         nodes = []
         for item in items:
@@ -296,8 +378,8 @@ class NodeLoadKind:
     """The relay handler of node_load (neighbour_relay.NeighbourRelay.add_kind)."""
     name = NODE_LOAD
 
-    def __init__(self, service):
-        self.service = service
+    def __init__(self, service, withdraw=lambda _hashes: None):
+        self.service, self.withdraw = service, withdraw
 
     def verify(self, data):
         return self.service.judge(data)
@@ -306,6 +388,11 @@ class NodeLoadKind:
         self.service.receive(data)
 
     def pieces(self):
+        """This node's own latest piece only; replaced and expired ones leave the relay's store here (the relay's
+        driver thread, outside its lock), so the store never fills with old announcements."""
+        retired = self.service.retired()
+        if retired:
+            self.withdraw(retired)
         try:
             return [self.service.announcement()]
         except Exception:

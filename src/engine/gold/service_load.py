@@ -1,8 +1,9 @@
 """How busy this full node is: its places in use, its refusals by cause, the exchanges it served.
 
 Network index, Beta 136 (etat-de-l-art/indice-reseau.md, step 1). One counter per engine, fed at the refusal
-points that already exist (light_frames, the gateway pool, the route refusals of loopback_http) and at the end of
-every exchange served. Counting never changes an answer: each call only adds one to a box.
+points that already exist (light_frames, the gateway pool, the route refusals of loopback_http), and for each
+operation answered, at the one point HTTP, Light frames and native Work share (loopback_http.work_operation_result):
+a refused exchange is never also counted as served. Counting never changes an answer: each call only adds one to a box.
 
 The refusal causes are classed once, here (CAUSES), and nowhere else:
   saturation  the node had no room: a place, a slot or its request pool was full. Only these count as congestion.
