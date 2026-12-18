@@ -84,12 +84,17 @@ static void labelAndCards(const QJsonObject& cases, const QString& captures) {
     check(label->toolTip().contains("This computer: Full node · answers in 0.1 s"), "the waits stay in the tooltip");
     selector->setNetworkIndex({});
     check(label->text() == "Network · Unknown", "an unusable read changes nothing");
+    QApplication::processEvents();
+    check(label->contentsRect().width() >= label->fontMetrics().horizontalAdvance(label->text()), "the word is never cut");
     if (!captures.isEmpty()) top->grab().save(QDir(captures).filePath("libelle-inconnu.png"));
     for (const auto* state : {"fluid", "busy", "saturated", "unknown"}) {
         const QString name = QString::fromLatin1(state);
         selector->setNetworkIndex(cases.value(name).toObject());
         check(label->text() == "Network · " + networkIndexStateName(name), "the label shows " + name);
         check(label->accessibleName() == label->text(), "the label is named for " + name);
+        QApplication::processEvents();
+        check(label->contentsRect().width() >= label->fontMetrics().horizontalAdvance(label->text()),
+              "the word is never cut for " + name);
         QMouseEvent release(QEvent::MouseButtonRelease, QPointF(4, 4), label->mapToGlobal(QPointF(4, 4)), Qt::LeftButton,
                             Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(label, &release);

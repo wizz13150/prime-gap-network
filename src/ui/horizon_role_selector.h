@@ -26,7 +26,16 @@ namespace pgn::ui {
 class HorizonGatewayLabel final : public QLabel {
 public:
     using QLabel::QLabel;
-    QSize minimumSizeHint() const override { return {0, QLabel::minimumSizeHint().height()}; }
+    // As wide as the widest word, in its own font: never cut, and it does not move when the word changes.
+    QSize minimumSizeHint() const override {
+        int width = 0;
+        for (const auto* state : {"fluid", "busy", "saturated", "unknown"})
+            width = qMax(width, fontMetrics().horizontalAdvance(
+                                    QStringLiteral("Network · %1").arg(networkIndexStateName(QString::fromLatin1(state)))));
+        const auto margins = contentsMargins();
+        return {width + margins.left() + margins.right() + 2, QLabel::minimumSizeHint().height()};
+    }
+    QSize sizeHint() const override { return minimumSizeHint(); }
     std::function<void()> onClick;
 
 protected:
