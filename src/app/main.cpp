@@ -1179,13 +1179,18 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(lightStatus)lightStatus->onExchange=[roleSelector](const pgn::ui::GatewayExchange& exchange){
    if(roleSelector)roleSelector->recordGatewayExchange(exchange);
   };
-  // Beta 136: the word for the whole network rides on the status this Horizon reads every 20 s (no request of its
-  // own); the four cards read /v1/network-index from the same full node when they open.
+  // Beta 136: the word for the whole network, from /v1/network-index of the same full node once a minute and when
+  // the four cards open. A full node that adds the word to the status Horizon reads every 20 s spares that read.
   if(gatewayStatus){
    gatewayStatus->onNetworkSummary=[roleSelector](QJsonObject summary){if(roleSelector)roleSelector->setNetworkSummary(summary);};
-   roleSelector->refreshNetworkIndex=[roleSelector,status=QPointer<pgn::app::HorizonLightStatus>(gatewayStatus)]{
+   const auto readIndex=[roleSelector,status=QPointer<pgn::app::HorizonLightStatus>(gatewayStatus)]{
     if(status&&roleSelector)status->readNetworkIndex([roleSelector](QJsonObject index){if(roleSelector)roleSelector->setNetworkIndex(index);});
    };
+   roleSelector->refreshNetworkIndex=readIndex;
+   const auto readWord=[roleSelector,readIndex]{if(roleSelector&&!roleSelector->networkSummaryFresh())readIndex();};
+   auto* indexTimer=new QTimer(roleSelector);indexTimer->setInterval(60000);indexTimer->setTimerType(Qt::CoarseTimer);
+   QObject::connect(indexTimer,&QTimer::timeout,roleSelector.data(),readWord);indexTimer->start();
+   QTimer::singleShot(5000,roleSelector.data(),readWord);
   }
  }
  auto* portableProfile=goldOnlyTestnet?new pgn::app::PortableSocialProfile(

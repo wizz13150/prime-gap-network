@@ -97,11 +97,6 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
                     packet["light_door"] = True
             if self.advertised_work is not None and packet["work_issuer_ready"]:
                 packet["work_identity"] = self.work_identity(head, identity_scope, signer)
-        summary = self.network_summary()
-        if summary is not None:
-            # Beta 136: the word for the whole network rides on the status Horizon and the miner already read
-            # (every 20 s, home and spare): no request of its own. The four cards ask /v1/network-index.
-            packet["network_index"] = summary
         return packet
 
     def work_mtp(self, expected_head=None):
@@ -132,18 +127,6 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
         """The Core's Work peers that are full nodes, without the Light Miners this node serves."""
         ids = rpc.call("getpgnworkpeers", [])
         return ids if self.light_peers is None or type(ids) is not list else self.light_peers.neighbours(ids)
-
-    def network_summary(self):
-        """The word of the network index and its coverage, under 128 bytes; None without the index. Never waits for
-        Core: the index is computed by its own thread (node_load.NodeLoadService.start)."""
-        service = getattr(self, "node_loads", None)
-        if service is None:
-            return None
-        try:
-            index = service.index()
-            return {"state": index["state"], "reason": index["reason"], "coverage": index["coverage"]}
-        except Exception:
-            return None  # the status never fails for the index
 
     def network_index(self):
         """GET /v1/network-index: the load of the full nodes this node hears from (node_load)."""

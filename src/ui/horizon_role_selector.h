@@ -196,12 +196,15 @@ public:
         if (summary.isEmpty()) return;
         word_ = summary;
         wordReceived_.start();
+        summaryReceived_.start();
         presentExchanges();
         // Cards left open follow too: asked again once a minute at most, never more often than the status comes.
         if (details_ && details_->isVisible() && (!received_.isValid() || received_.elapsed() >= 60 * 1000) &&
             refreshNetworkIndex)
             refreshNetworkIndex();
     }
+    // True while the status brings the word (a full node that adds it there): no need to read the whole index for it.
+    bool networkSummaryFresh() const { return summaryReceived_.isValid() && summaryReceived_.elapsed() < 90 * 1000; }
     // Asked when the cards open, so they show a fresh index.
     std::function<void()> refreshNetworkIndex;
 
@@ -264,7 +267,7 @@ private:
     HorizonGatewayLabel* exchanges_{};
     QPointer<NetworkIndexDialog> details_;
     QJsonObject index_, word_;
-    QElapsedTimer received_, wordReceived_;
+    QElapsedTimer received_, wordReceived_, summaryReceived_;
     GatewayExchangeWindow window_;
     QElapsedTimer clock_;
 };

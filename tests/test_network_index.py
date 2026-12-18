@@ -459,23 +459,6 @@ class Index(unittest.TestCase):
         self.assertEqual(at(55, 500), BUSY)
         self.assertEqual(at(55, 621), FLUID)
 
-    def test_the_word_rides_on_the_status_in_under_128_bytes(self):
-        from types import MethodType, SimpleNamespace
-        import gold_gateway_server
-        mine = service()
-        mine.receive(service(owner="0014" + "22" * 20, wall=mine.wall).announcement())
-        node = SimpleNamespace(node_loads=mine)
-        summary = MethodType(gold_gateway_server.GoldGateway.network_summary, node)()
-        self.assertEqual(set(summary), {"state", "reason", "coverage"})
-        self.assertEqual(summary["state"], mine.index()["state"])
-        self.assertLess(len(json.dumps(summary, separators=(",", ":"))), 128)  # status: 4096 bytes in Horizon
-        # An older engine, or an index that fails: the status is the same as before, never an error.
-        self.assertIsNone(MethodType(gold_gateway_server.GoldGateway.network_summary, SimpleNamespace())())
-        broken = SimpleNamespace(node_loads=SimpleNamespace(index=lambda: 1 / 0))
-        self.assertIsNone(MethodType(gold_gateway_server.GoldGateway.network_summary, broken)())
-        source = Path(gold_gateway_server.__file__).read_text(encoding="utf-8")
-        self.assertIn('packet["network_index"] = summary', source)
-
     def test_the_route_is_served_to_light_miners(self):
         self.assertIn("/v1/network-index", LIGHT_MINER_ROUTES)
         self.assertEqual(GET_OPERATIONS["/v1/network-index"], "network_index")

@@ -82,6 +82,7 @@ static void summaryFromStatus(const QJsonObject& cases) {
     check(label->text() == "Network · Busy", "the status carries the word");
     check(label->toolTip().contains("From 3 proven full nodes of 3 known."), "with its coverage");
     check(asked == 0, "no read of the whole index while the cards are closed");
+    check(selector->networkSummaryFresh(), "the status brings the word: the minute read of the index is spared");
     selector->setNetworkSummary({});
     check(label->text() == "Network · Busy", "a status without the word (older full node) keeps the last one");
 }
@@ -102,6 +103,7 @@ static void labelAndCards(const QJsonObject& cases, const QString& captures) {
     check(label->toolTip().contains("This computer: Full node · answers in 0.1 s"), "the waits stay in the tooltip");
     selector->setNetworkIndex({});
     check(label->text() == "Network · Unknown", "an unusable read changes nothing");
+    check(!selector->networkSummaryFresh(), "a status without the word (Beta 136 engine): the index is read each minute");
     QApplication::processEvents();
     check(label->contentsRect().width() >= label->fontMetrics().horizontalAdvance(label->text()), "the word is never cut");
     if (!captures.isEmpty()) top->grab().save(QDir(captures).filePath("libelle-inconnu.png"));
