@@ -179,3 +179,4 @@ svg[data-lens]:focus-visible{outline:2px solid #63dfb3;outline-offset:2px}
 .start-lessons{margin:0 0 14px}.start-lessons p{margin:0 0 8px;font-size:13px;color:#a7c8d1}
 .lesson.compact{padding:8px 14px}.lesson.compact>header{margin:0;align-items:center}
 .rec-pair{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.ln{font-family:Cambria,Georgia,"Times New Roman",serif;font-size:1.05em;letter-spacing:.02em}

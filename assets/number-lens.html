@@ -348,6 +348,7 @@ svg[data-lens]:focus-visible{outline:2px solid #63dfb3;outline-offset:2px}
 .start-lessons{margin:0 0 14px}.start-lessons p{margin:0 0 8px;font-size:13px;color:#a7c8d1}
 .lesson.compact{padding:8px 14px}.lesson.compact>header{margin:0;align-items:center}
 .rec-pair{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.ln{font-family:Cambria,Georgia,"Times New Roman",serif;font-size:1.05em;letter-spacing:.02em}
 </style><style>.pgn-boot main.shell{visibility:hidden}</style><script>// The browser paints its first markup (title band and the old top tabs)
 // long before the scripts at the end turn it into the hosted layout with its rail (W4, Alex 9 Dec). Inside
 // Horizon the shell stays hidden on the dark background until the whole page is parsed; a browser shows it at once.
@@ -3113,6 +3114,54 @@ show(location.hash.slice(1));
     }
   }
 
+  let now = null;
+  const walkOffsets = side => {
+    const half = (side - 1) / 2, cells = new Map(); let x = 0, y = 0, n = 0, len = 1, dx = 1, dy = 0;
+    cells.set("0,0", 0);
+    while (n < side * side - 1) {
+      for (let leg = 0; leg < 2 && n < side * side - 1; leg++) {
+        for (let k = 0; k < len && n < side * side - 1; k++) { x += dx; y += dy; n++; if (Math.abs(x) <= half && Math.abs(y) <= half) cells.set(x + "," + y, n); }
+        [dx, dy] = [-dy, dx];
+      }
+      len++;
+    }
+    return cells;
+  };
+  // Turn and mirror the walk until it agrees with the first rows of the sieve.
+  const orient = (cells, rows, start) => {
+    const turns = [(x, y) => [x, y], (x, y) => [-y, x], (x, y) => [-x, -y], (x, y) => [y, -x]];
+    const byOffset = new Map([...cells].map(([k, n]) => [n, k.split(",").map(Number)]));
+    for (const mirror of [false, true]) for (const turn of turns) {
+      const at = n => { const [x, y] = byOffset.get(n) || [NaN, NaN]; const [a, b] = turn(mirror ? -x : x, y); return [a, b]; };
+      if (rows.slice(0, 40).every(r => { const [a, b] = at(r[0] - start); return a === r[1] && b === r[2]; })) return at;
+    }
+    return null;
+  };
+  body.addEventListener("pointermove", ev => {
+    const svg = ev.target.closest?.("svg"), s = now;
+    if (!svg || !s || !svg.closest("#spirals-body")) return;
+    const m = svg.getScreenCTM(); if (!m) return;
+    const point = svg.createSVGPoint(); point.x = ev.clientX; point.y = ev.clientY;
+    const {x, y} = point.matrixTransform(m.inverse()), half = (s.side - 1) / 2;
+    let text = "";
+    if (s.ulam) {
+      const ux = Math.round(x), uy = Math.round(-y);
+      if (Math.abs(ux) <= half && Math.abs(uy) <= half) {
+        if (!s.place) {
+          const cells = walkOffsets(s.side), at = orient(cells, s.rows, s.start);
+          s.place = new Map();
+          if (at) for (let off = 0; off < s.side * s.side; off++) { const [a, b] = at(off); s.place.set(a + "," + b, off); }
+        }
+        const off = s.place.get(ux + "," + uy);
+        if (off !== undefined) { const n = s.start + off; text = "Number " + fmt.format(n) + "\n" + (s.lit.has(n) ? "prime, followed by a large gap" : s.set.has(n) ? (s.random ? "odd number kept at random" : "prime") : (s.random ? "not kept by this replicate" : "not prime")) + "\nplace (" + ux + ", " + uy + ") from the centre"; }
+      }
+    } else {
+      let best = null, d2 = 1.6;
+      for (const r of s.rows) { const d = (r[3] - x) ** 2 + (-r[4] - y) ** 2; if (d < d2) { d2 = d; best = r; } }
+      if (best) text = "Number " + fmt.format(best[0]) + "\n" + (s.lit.has(best[0]) ? "prime, followed by a large gap" : s.random ? "odd number kept at random" : "prime");
+    }
+    window.pgnLensTip?.(text, ev);
+  });
   function picture(p) {
     const ulam = pick.layout.value === "ulam", random = pick.show.value === "random";
     const rows = list(random ? p.random : p.primes), half = (p.side - 1) / 2;
@@ -3146,6 +3195,7 @@ show(location.hash.slice(1));
         if (pts.length >= 2 && xs.length) svg += '<path d="M' + pts[0][0] + " " + pts[0][1] + "L" + pts[1][0] + " " + pts[1][1] + '" stroke="' + colors.line + '" stroke-width="0.6" stroke-opacity=".75"/>';
       }
     svg += "</svg>";
+    now = {ulam, random, side: p.side, start: Number(p.start), rows: rows.filter(r => Array.isArray(r) && r.length === 5), set: new Set(rows.filter(Array.isArray).map(r => r[0])), lit: gaps};
     const keys = [[random ? colors.model : colors.data, random ? "Random odd numbers kept with chance 2 / ln n (one replicate of the " + count(p.worlds) + ")" : "Primes"]];
     if (gaps.size) keys.push([colors.gap, "Primes followed by a gap of " + p.min_gap + " or more"]);
     if (ulam && pick.lines.checked && !random) keys.push([colors.line, "The five richest diagonals"]);
@@ -4042,9 +4092,11 @@ show(location.hash.slice(1));
     '<button type="button" data-key="all">' + svg("M3 3h5v5H3zM10 3h5v5h-5zM3 10h5v5H3zM10 10h5v5h-5z") + "All tools<small>" + routes.size + "</small></button>";
   shell.classList.add("railed");
   const familyOf = id => catalogue.views[id]?.[0] || null;
+  let viaLessons = false;
   function paint() {
     const id = current?.view[0];
-    const active = id === "start" ? "start" : id === "tools" ? (catalogueFamily || "all") : current?.group === "lessons" ? "lessons" : familyOf(id);
+    if (current?.group !== "lessons") viaLessons = false;
+    const active = id === "start" ? "start" : id === "tools" ? (catalogueFamily || "all") : current?.group === "lessons" && viaLessons ? "lessons" : familyOf(id);
     for (const b of list.querySelectorAll("button")) b.setAttribute("aria-current", String(b.dataset.key === active));
     const family = catalogue.families.find(f => f[0] === familyOf(id));
     crumb.innerHTML = id === "start" || id === "tools" || !current || !family ? "" : [...routes.keys()].filter(k => familyOf(k) === family[0]).map(k =>
@@ -4060,10 +4112,10 @@ show(location.hash.slice(1));
     if (!b) return;
     const key = b.dataset.key;
     if (key === "start") go("start");
-    else if (key === "lessons") byId("tab-lessons")?.click();
-    else openFamily(key);
+    else if (key === "lessons") { viaLessons = true; byId("tab-lessons")?.click(); }
+    else { viaLessons = false; openFamily(key); }
   });
-  crumb.addEventListener("click", ev => { const b = ev.target.closest("button[data-view]"); if (b) go(b.dataset.view); });
+  crumb.addEventListener("click", ev => { const b = ev.target.closest("button[data-view]"); if (b) { viaLessons = false; go(b.dataset.view); } });
   // Every route change rewrites the status line: follow it.
   new MutationObserver(paint).observe(status, {childList: true, characterData: true, subtree: true});
   // The old top tabs led to All tools without a family.
@@ -5516,7 +5568,7 @@ show(location.hash.slice(1));
   const plain = /^native-(spot-real|surprise-board|start|tools)$/;
   const zoomable = svg => {
     const v = svg.dataset.lensBox ? JSON.parse(svg.dataset.lensBox) : viewBoxOf(svg);   // a picture already zoomed keeps its first size
-    return v.length === 4 && v.every(Number.isFinite) && v[2] >= 240 && v[3] >= 120 && !plain.test(svg.closest(".pane")?.id || "") && !svg.closest("button,.tokens,.keys,summary") && !svg.hasAttribute("data-chart") && !svg.classList.contains("no-zoom") && svg.id !== "live-plot";
+    return v.length === 4 && v.every(Number.isFinite) && (v[2] >= 240 && v[3] >= 120 || svg.clientWidth >= 300 && svg.clientHeight >= 200) && !plain.test(svg.closest(".pane")?.id || "") && !svg.closest("button,.tokens,.keys,summary") && !svg.hasAttribute("data-chart") && !svg.classList.contains("no-zoom") && svg.id !== "live-plot";
   };
   const keyOf = (pane, svg) => pane.id + "#" + [...pane.querySelectorAll("svg")].filter(zoomable).indexOf(svg);
   const setWindow = (svg, win) => {
@@ -5671,9 +5723,24 @@ show(location.hash.slice(1));
   };
   document.addEventListener("click", ev => { const b = ev.target.closest?.("[data-reset-pane]"); if (b) resetPane(paneOf(b)); });
 
+  // ---- "ln" is set in a serif face: in the sans-serif of the page a small l and a capital I look the same.
+  const lnFix = root => {
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {acceptNode: n => /(^|[^A-Za-z])ln(?![A-Za-z])/.test(n.nodeValue) && !n.parentElement?.closest("script,style,textarea,option,.ln") ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT});
+    const nodes = []; while (walk.nextNode()) nodes.push(walk.currentNode);
+    for (const node of nodes) {
+      const svg = node.parentElement instanceof SVGElement, parts = node.nodeValue.split(/(?<![A-Za-z])(ln)(?![A-Za-z])/), frag = document.createDocumentFragment();
+      parts.forEach((piece, i) => {
+        if (i % 2 === 0) { if (piece) frag.append(piece); return; }
+        const span = svg ? document.createElementNS("http://www.w3.org/2000/svg", "tspan") : document.createElement("span");
+        span.setAttribute("class", "ln"); span.textContent = piece; frag.append(span);
+      });
+      // A flex or grid parent would turn every piece into a box of its own: the text stays one item.
+      if (/flex|grid/.test(getComputedStyle(node.parentElement).display) && !svg) { const one = document.createElement("span"); one.append(frag); node.replaceWith(one); } else node.replaceWith(frag);
+    }
+  };
   // ---- Follow the panes.
   const touch = queued(pane => {
-    enhance(pane); foot(pane);
+    enhance(pane); foot(pane); try { lnFix(pane); } catch (e) { console.warn("lens ln", e); }
     const id = kept()?.name("x");
     if (pane.hidden || !id || pane.dataset.lensRestored === id) return;
     // Options of some lists arrive with the data: ask again on the next changes, ten times at most.

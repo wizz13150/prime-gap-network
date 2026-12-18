@@ -165,6 +165,11 @@ html = once(html, /    crumb\.innerHTML = id === "start"[\s\S]*?"<\/span>";\n/, 
       '<button type="button" data-view="' + k + '"' + (k === id ? ' aria-current="page"' : "") + ">" + esc(routes.get(k).view[1]) + "</button>").join("");
 `);
 html = once(html, /  crumb\.addEventListener\("click", .*\n/, `  crumb.addEventListener("click", ev => { const b = ev.target.closest("button[data-view]"); if (b) go(b.dataset.view); });\n`);
+// The rail lights "Lessons" only when the view was opened from that shortcut; a view reached from anywhere else lights its own family.
+html = once(html, 'current?.group === "lessons" ? "lessons" : familyOf(id);', 'current?.group === "lessons" && viaLessons ? "lessons" : familyOf(id);');
+html = once(html, "  const familyOf = id => catalogue.views[id]?.[0] || null;\n  function paint() {\n    const id = current?.view[0];\n", "  const familyOf = id => catalogue.views[id]?.[0] || null;\n  let viaLessons = false;\n  function paint() {\n    const id = current?.view[0];\n    if (current?.group !== \"lessons\") viaLessons = false;\n");
+html = once(html, 'else if (key === "lessons") byId("tab-lessons")?.click();\n    else openFamily(key);', 'else if (key === "lessons") { viaLessons = true; byId("tab-lessons")?.click(); }\n    else { viaLessons = false; openFamily(key); }');
+html = once(html, 'if (b) go(b.dataset.view); });\n  // Every route change', 'if (b) { viaLessons = false; go(b.dataset.view); } });\n  // Every route change');
 html = html.replace(/ \(study of 9 Dec 2026, section 3\.3\): Start here, the tool families with their counts, Lessons and/, " (study of 9 Dec 2026, section 3.3): Start here, the tool families with their counts and");
 
 // ---- Habillage, puis les vues neuves, en dernier : elles enveloppent tous les canaux.

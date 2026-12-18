@@ -59,5 +59,58 @@ module.exports = (html, once) => {
     window.pgnLensTip?.("Hundredth " + (i + 1) + " (count " + ex[i] + ") against hundredth " + (j + 1) + " (count " + ex[j] + ")\\n|difference| " + diff.toFixed(3) + (i === j ? " · the diagonal itself" : diff <= eps ? " ≤ " + eps.toFixed(3) + ": they recur" : " > " + eps.toFixed(3) + ": they do not recur"), ev);
   });
   function recurrence(p) {`, "recurrence: survol");
+
+  // Spirals: the number under the pointer. The cells are numbered by walking the spiral and turning it to match the rows the sieve sent.
+  html = once(html, "function picture(p) {\n    const ulam = pick.layout.value", `let now = null;
+  const walkOffsets = side => {
+    const half = (side - 1) / 2, cells = new Map(); let x = 0, y = 0, n = 0, len = 1, dx = 1, dy = 0;
+    cells.set("0,0", 0);
+    while (n < side * side - 1) {
+      for (let leg = 0; leg < 2 && n < side * side - 1; leg++) {
+        for (let k = 0; k < len && n < side * side - 1; k++) { x += dx; y += dy; n++; if (Math.abs(x) <= half && Math.abs(y) <= half) cells.set(x + "," + y, n); }
+        [dx, dy] = [-dy, dx];
+      }
+      len++;
+    }
+    return cells;
+  };
+  // Turn and mirror the walk until it agrees with the first rows of the sieve.
+  const orient = (cells, rows, start) => {
+    const turns = [(x, y) => [x, y], (x, y) => [-y, x], (x, y) => [-x, -y], (x, y) => [y, -x]];
+    const byOffset = new Map([...cells].map(([k, n]) => [n, k.split(",").map(Number)]));
+    for (const mirror of [false, true]) for (const turn of turns) {
+      const at = n => { const [x, y] = byOffset.get(n) || [NaN, NaN]; const [a, b] = turn(mirror ? -x : x, y); return [a, b]; };
+      if (rows.slice(0, 40).every(r => { const [a, b] = at(r[0] - start); return a === r[1] && b === r[2]; })) return at;
+    }
+    return null;
+  };
+  body.addEventListener("pointermove", ev => {
+    const svg = ev.target.closest?.("svg"), s = now;
+    if (!svg || !s || !svg.closest("#spirals-body")) return;
+    const m = svg.getScreenCTM(); if (!m) return;
+    const point = svg.createSVGPoint(); point.x = ev.clientX; point.y = ev.clientY;
+    const {x, y} = point.matrixTransform(m.inverse()), half = (s.side - 1) / 2;
+    let text = "";
+    if (s.ulam) {
+      const ux = Math.round(x), uy = Math.round(-y);
+      if (Math.abs(ux) <= half && Math.abs(uy) <= half) {
+        if (!s.place) {
+          const cells = walkOffsets(s.side), at = orient(cells, s.rows, s.start);
+          s.place = new Map();
+          if (at) for (let off = 0; off < s.side * s.side; off++) { const [a, b] = at(off); s.place.set(a + "," + b, off); }
+        }
+        const off = s.place.get(ux + "," + uy);
+        if (off !== undefined) { const n = s.start + off; text = "Number " + fmt.format(n) + "\\n" + (s.lit.has(n) ? "prime, followed by a large gap" : s.set.has(n) ? (s.random ? "odd number kept at random" : "prime") : (s.random ? "not kept by this replicate" : "not prime")) + "\\nplace (" + ux + ", " + uy + ") from the centre"; }
+      }
+    } else {
+      let best = null, d2 = 1.6;
+      for (const r of s.rows) { const d = (r[3] - x) ** 2 + (-r[4] - y) ** 2; if (d < d2) { d2 = d; best = r; } }
+      if (best) text = "Number " + fmt.format(best[0]) + "\\n" + (s.lit.has(best[0]) ? "prime, followed by a large gap" : s.random ? "odd number kept at random" : "prime");
+    }
+    window.pgnLensTip?.(text, ev);
+  });
+  function picture(p) {
+    const ulam = pick.layout.value`, "spirals: survol");
+  html = once(html, '    svg += "</svg>";\n    const keys = [[random ? colors.model', '    svg += "</svg>";\n    now = {ulam, random, side: p.side, start: Number(p.start), rows: rows.filter(r => Array.isArray(r) && r.length === 5), set: new Set(rows.filter(Array.isArray).map(r => r[0])), lit: gaps};\n    const keys = [[random ? colors.model', "spirals: donnees du survol");
   return html;
 };

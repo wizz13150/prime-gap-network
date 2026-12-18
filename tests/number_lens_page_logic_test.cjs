@@ -30,6 +30,13 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   try { vm.runInContext(page(file), context, {filename: file}); } catch (error) { check(false, `${file} does not load: ${error.message}`); }
 }
 
+// Every script of the page parses: a broken block silently empties the view it draws.
+{
+  const html = fs.readFileSync(path.join(__dirname, "..", "assets", "number-lens.html"), "utf8");
+  let n = 0;
+  for (const m of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) { n++; try { new Function(m[1]); } catch (error) { check(false, "script block " + n + " does not parse: " + error.message); } }
+  check(n >= 20, "only " + n + " script blocks");
+}
 // Rows of published gaps: [height, kind, request, lower prime, gap]; three of them Gold.
 const rows = []; let seed = 7;
 const random = () => (seed = seed * 48271 % 2147483647) / 2147483647;
