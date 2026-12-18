@@ -22,6 +22,9 @@
 #include <QScrollBar>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QKeyEvent>
+#include <QSettings>
+#include <QSplitter>
 #include <iostream>
 #include <stdexcept>
 using namespace pgn;
@@ -251,6 +254,15 @@ static void view(const QString& path){
     QAbstractButton* go=nullptr;for(auto* button:box->buttons())if(button->text().contains("Open"))go=button;
     check(go&&box->defaultButton()!=go,"Opening must be a deliberate choice, not the default button");go->click();settle();
     check(opened==QUrl("https://example.org/a?b=1"),"Agreeing did not open the link");
+    // Alex, 18 Dec 2026: the members column opens a little wider than the old 204 px, at a fixed width that never
+    // follows the longest name; it can be widened by hand, and that width is kept.
+    {auto* split=social.findChild<QSplitter*>("pgn-social-members-split");auto* pane=social.findChild<QWidget*>("pgn-social-members-pane");
+     check(split&&pane&&pane->width()==240,QString("The members column must open at 240 px, not %1").arg(pane?pane->width():-1));
+     social.resize(1100,900);settle();check(pane->width()==240,"The members column must keep its width when the window narrows");social.resize(1366,900);settle();
+     split->setSizes({split->width()-split->handleWidth()-320,320});emit split->splitterMoved(split->width()-320,1);settle();
+     check(pane->width()==320&&QSettings().value("social/membersWidth").toInt()==320,"A width set by hand must be kept");
+     ui::SocialView again(path+".again",services);again.resize(1366,900);again.show();settle(80);
+     check(again.findChild<QWidget*>("pgn-social-members-pane")->width()==320,"A new view must open the members column at the width set by hand");}
 }
 // The chain speaks in the channel: cards from two readings of the leaderboard.
 static void cards(){
@@ -393,8 +405,9 @@ int main(int argc,char** argv){
     try{
         if(!test::prepareOffscreen())return 2;
         QApplication app(argc,argv);app.setFont(QFont("Segoe UI",10));
+        QCoreApplication::setOrganizationName("PGN-test-social-timeline");QSettings().clear();   // the members width starts unset
         QTemporaryDir temp;check(temp.isValid(),"No temporary directory");
         rows();cards();members();widget();pointer();view(temp.path()+"/drafts.json");channels(temp.path()+"/channels/drafts.json");
-        std::cout<<"social timeline: "<<checks<<" checks passed\n";return 0;
+        QSettings().clear();std::cout<<"social timeline: "<<checks<<" checks passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<"FAILED: "<<e.what()<<"\n";return 1;}
 }
