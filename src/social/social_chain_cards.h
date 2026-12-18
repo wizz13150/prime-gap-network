@@ -30,6 +30,16 @@ class ChainCards {
         held_.append({card,window,count});if(held_.size()>Limit)held_.remove(0,held_.size()-Limit);return true;
     }
     void publish(){cards_.clear();for(const auto& item:held_)cards_.append(item.card);}
+    // One record, one card (Alex, 18 Dec 2026: "c'est la même annonce"): a merit that beats several periods at once is
+    // shown once, under the widest period it beats (all time, then month, week, day, hour).
+    static int breadth(Window window){switch(window){case Window::AllTime:return 0;case Window::Month:return 1;case Window::Week:return 2;case Window::Day:return 3;default:return 4;}}
+    bool addRecord(const ChainCard& card,Window window,const QString& minerId,quint64 value){
+        for(auto& old:held_)if(old.card.kind==ChainCard::Kind::MeritRecord&&old.card.minerId==minerId&&old.count==qint64(value)){
+            if(breadth(window)>=breadth(old.window))return false; // already told under a wider period
+            const auto id=old.card.id;old.card=card;old.card.id=id;old.window=window;return true;
+        }
+        return add(card,window,qint64(value));
+    }
 public:
     const QVector<ChainCard>& cards()const{return cards_;}
     void clear(){held_.clear();cards_.clear();}
@@ -74,7 +84,7 @@ public:
             card.title=QString::fromUtf8("Merit record \u00b7 ")+periodWords(after.window);
             card.text="reached merit "+meritText(merit(*champion))+(champion->largestRecordedGap.value?QString::fromUtf8(" \u00b7 gap %1").arg(*champion->largestRecordedGap.value):QString{})
                 +QString::fromUtf8(" \u00b7 was %1").arg(meritText(bestBefore));
-            changed|=add(card,after.window,0);
+            changed|=addRecord(card,after.window,champion->id,merit(*champion));
         }
         if(changed)publish();
         return changed;

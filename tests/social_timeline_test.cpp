@@ -268,6 +268,11 @@ static void cards(){
     check(chain.observe(&b,c,now)&&chain.cards().size()==2,"A merit above the best of the period must make a record card");
     {const auto card=chain.cards()[1];check(card.kind==ChainCard::Kind::MeritRecord&&card.minerName=="Bo"&&card.title.contains("today")&&card.text.contains("31.42")&&card.text.contains("30.00")&&card.text.contains("1200"),
         "The record card does not give the merit, the gap and what was beaten");}
+    // Alex, 18 Dec 2026: the same record beating today and all time is one card, under "all time".
+    {auto allRecord=allB;allRecord.miners[1].largestGapMerit=RecordedGapMerit{3142,false};
+    check(chain.observe(&allB,allRecord,now)&&chain.cards().size()==2&&chain.cards()[1].title.contains("all time")
+        &&chain.cards()[1].text.contains("31.42")&&chain.cards()[1].text.contains("was 30.00"),"One record beating two periods must make one card, under the widest");
+    check(!chain.observe(&b,c,now)&&chain.cards().size()==2&&chain.cards()[1].title.contains("all time"),"A narrower period must not bring the record back as a second card");}
     const auto nextDay=reading(Window::Day,200,{miner('2',"Bo",5,1100,9000)});
     check(!chain.observe(&c,nextDay,now)&&chain.cards().size()==2,"Readings of two different days must not be compared");
     auto taken=c;taken.miners[1].acceptedGold.value="0";
