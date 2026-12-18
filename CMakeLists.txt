@@ -2186,6 +2186,11 @@ target_include_directories(pgn-vanity-import-count-test PRIVATE src)
 target_compile_features(pgn-vanity-import-count-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-vanity-import-count-test PRIVATE Qt6::Core)
 add_test(NAME vanity-import-count COMMAND pgn-vanity-import-count-test)
+add_executable(pgn-vanity-estimate-test tests/vanity_estimate_test.cpp)
+target_include_directories(pgn-vanity-estimate-test PRIVATE src)
+target_compile_features(pgn-vanity-estimate-test PRIVATE cxx_std_20)
+target_link_libraries(pgn-vanity-estimate-test PRIVATE Qt6::Core)
+add_test(NAME vanity-estimate COMMAND pgn-vanity-estimate-test)
 
 # Real certificate-gated record eligibility, including 95-bit data and UI delivery.
 add_executable(pgn-record-star-integration-test tests/record_star_integration_test.cpp)
