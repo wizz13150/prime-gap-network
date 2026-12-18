@@ -128,6 +128,13 @@ class GoldGateway(PlannedWorkGateway, LightWalletGateway):
         ids = rpc.call("getpgnworkpeers", [])
         return ids if self.light_peers is None or type(ids) is not list else self.light_peers.neighbours(ids)
 
+    def network_index(self):
+        """GET /v1/network-index: the load of the full nodes this node hears from (node_load)."""
+        service = getattr(self, "node_loads", None)
+        if service is None:
+            raise CoreObservationError("network_index_unavailable")
+        return {"schema": "PGN_LIGHT_NETWORK_INDEX_V1", "genesis": self.genesis, "index": service.index()}
+
     def work_peers(self):
         head = self._head()
         peers = self.native_work_peers
@@ -593,13 +600,25 @@ def _public_dns_authority(authority):
 class _PooledTlsServer(HTTPServer):
     """A TLS listener with a bounded pool: a request beyond its slots is closed at once, never queued."""
     request_queue_size = 128
+    load = None  # service_load.ServiceLoad of a full node's engine (network index); None elsewhere
 
     def _pool(self, workers, name):
-        self.slots = BoundedSemaphore(workers * 2)
+        self.pool_size = workers * 2
+        self.slots = BoundedSemaphore(self.pool_size)
         self.executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix=name)
+
+    def _tally(self, cause=None):
+        load = self.load
+        if load is None:
+            return
+        if cause is None:
+            load.served()
+        else:
+            load.refused(cause)
 
     def process_request(self, request, address):
         if not self.slots.acquire(blocking=False):
+            self._tally("gateway_pool_full")
             self.shutdown_request(request)
             return
         try:
@@ -613,6 +632,7 @@ class _PooledTlsServer(HTTPServer):
             request.settimeout(2.0)
             request = self.tls.wrap_socket(request, server_side=True)
             self.finish_request(request, address)
+            self._tally()
         except OSError:
             pass
         finally:
@@ -709,6 +729,8 @@ class GoldGatewayServer(_PooledTlsServer):
             # Phase 6: the open audit dialogue (opening, answers, receipt) travels the same relay.
             from relay_open_audits import add_open_audit_kinds
             add_open_audit_kinds(self.relay, self.gateway)
+            # Beta 136: the network index (node_load). Counts this node's load and announces it once a minute.
+            self._add_network_index()
             # The first offer can finish before the next instruction. An unknown
             # kind is cached as stale, preventing a later reannouncement.
             if self.relay is not None:
@@ -777,6 +799,8 @@ class GoldGatewayServer(_PooledTlsServer):
                              partial(self._release_light_peer, rpc))
                 continue
             if not self.slots.acquire(blocking=False):
+                # The same pool as the TLS requests: one cause, whichever door the request came through.
+                self._tally("gateway_pool_full")
                 self._send_native_work(rpc, peer, identity, work_overloaded(identity))
                 continue
             try:
@@ -796,11 +820,44 @@ class GoldGatewayServer(_PooledTlsServer):
                 logging.getLogger(__name__).exception("Work offer from peer %s failed", peer)
                 response = None
             self._send_native_work(rpc, peer, identity, response if response is not None else work_rejected(identity))
+            self._tally()
         finally:
             self.slots.release()
 
     def _light_peers(self):
         return getattr(self.gateway, "light_peers", None)  # only a full node of the application has them
+
+    def _add_network_index(self):
+        """Count this node's load (service_load) and, on a chain with a self signer, announce it (node_load)."""
+        import loopback_http
+        from node_load import NodeLoadKind, NodeLoadService, ProvenScripts, work_inbound
+        from service_load import ServiceLoad, semaphore_in_use
+        gateway = self.gateway
+        signer = (None if gateway.ticket_assignments is None
+                  else gateway.ticket_assignments.self_signer(gateway.genesis))
+        if signer is None:
+            return None
+        rpc = gateway.work_signer.rpc
+        load = self.load = ServiceLoad()
+        loopback_http.refusal_counter = load.refused
+        lights = self._light_peers()
+        if lights is not None:
+            lights.load = load
+            load.place("light", lights.in_use)
+        load.place("work", lambda: work_inbound(rpc.call))
+        load.place("pool", lambda: semaphore_in_use(self.slots, self.pool_size))
+
+        def audit_age():
+            queue = gateway.network_metrics()["metrics"]["audit_queue"]
+            age = queue.get("oldest_compute_pending_age_seconds")
+            return age if type(age) is int and age >= 0 else None
+
+        service = NodeLoadService(gateway.genesis, signer.script, signer.sign, signer.verify, load, head=gateway._head,
+                                  proven=ProvenScripts(rpc.call), audit_age=audit_age)
+        gateway.node_loads = service
+        if self.relay is not None:
+            self.relay.add_kind(NodeLoadKind(service))
+        return service
 
     def _answer_light_peer(self, rpc, peer, identity, status, value):
         self._send_native_work(rpc, peer, identity, work_reply(identity, status, value))

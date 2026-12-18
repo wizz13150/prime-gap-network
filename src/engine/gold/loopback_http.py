@@ -53,7 +53,7 @@ POST_OPERATIONS = {"/v1/reconcile": "reconcile", "/v1/prepare": "prepare", "/v1/
                    "/v1/self-reservation": "self_reservation"}
 GET_OPERATIONS = {"/v1/status": "status", "/v1/ticket-atlas": "ticket_atlas",
                   "/v1/network-metrics": "network_metrics", "/v1/audit-backlog": "audit_backlog",
-                  "/v1/work-peers": "work_peers"}
+                  "/v1/work-peers": "work_peers", "/v1/network-index": "network_index"}
 ROUTES = {**dict.fromkeys(GET_OPERATIONS, "GET"), **dict.fromkeys(POST_OPERATIONS, "POST")}
 # When the application owns the work, its local miner takes and answers audits through
 # these gateway methods instead (gold_gateway_server.owned_compact_audit_take/_reply).
@@ -77,7 +77,8 @@ LIGHT_MINER_ROUTES = frozenset({
     "/v1/compact-audit-offer", "/v1/compact-audit-take", "/v1/compact-audit-reply",
     "/v1/open-audit-work", "/v1/open-audit-open", "/v1/open-audit-answer",
     "/v1/wallet-coin", "/v1/wallet-submit", "/v1/wallet-activity", "/v1/wallet-fee",
-    "/v1/work-view", "/v1/audit-activity", "/v1/ticket-atlas-scope", "/v1/network-history", "/v1/social"})
+    "/v1/work-view", "/v1/audit-activity", "/v1/ticket-atlas-scope", "/v1/network-history", "/v1/social",
+    "/v1/network-index"})
 assert LIGHT_MINER_ROUTES <= ROUTES.keys() and LIGHT_DOOR_OPERATIONS <= LIGHT_MINER_ROUTES
 # No request of this protocol nests deeper than a few levels. The parser's own limit depends on the
 # Python version (3.14 reads thousands of levels), so the bound is stated here.
@@ -188,6 +189,21 @@ def _log_refusal(operation, error):
         pass
 
 
+# Network index (service_load): counts each refused route by its cause. Set by the full node's engine; None elsewhere.
+refusal_counter = None
+# CoreObservationError names that are a cause of their own; every other one is "core_observation_unavailable".
+_NAMED_REFUSALS = frozenset({"light_door_full", "issuer_work_window_unavailable"})
+
+
+def _count_refusal(cause):
+    counter = refusal_counter
+    if counter is not None:
+        try:
+            counter(cause)
+        except Exception:
+            pass  # counting never changes an answer
+
+
 def work_operation_result(operation, *args):
     try:
         return HTTPStatus.OK, operation(*args)
@@ -206,12 +222,15 @@ def work_operation_result(operation, *args):
         # Same answer as any Core refusal (503, try later): only the name changes, so the miner stops counting
         # this verdict as a refused connection (RF, Robert 10 Dec: "20 refused in 10 min").
         _log_refusal(operation, rejected)
+        _count_refusal("self_reservation_not_admitted")
         status, error = HTTPStatus.SERVICE_UNAVAILABLE, "self_reservation_not_admitted"
     except CoreObservationError as rejected:
         if rejected.args == ("work_route_retired",):
             return HTTPStatus.GONE, {"schema": "PGN_LIGHT_ERROR_V1", "error": "work_route_retired", **rejected.retired_work_route}
         else:
             _log_refusal(operation, rejected)
+            named = rejected.args[0] if len(rejected.args) == 1 and rejected.args[0] in _NAMED_REFUSALS else None
+            _count_refusal(named or "core_observation_unavailable")
             status, error = HTTPStatus.SERVICE_UNAVAILABLE, "core_observation_unavailable"
     return status, {"schema": "PGN_LIGHT_ERROR_V1", "error": error}
 
