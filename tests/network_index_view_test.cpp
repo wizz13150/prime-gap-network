@@ -68,6 +68,25 @@ static QWidget* topBar(HorizonRoleSelector*& selector) {
     return top;
 }
 
+// The word comes with the status Horizon reads every 20 s; the cards keep the last full index until they ask again.
+static void summaryFromStatus(const QJsonObject& cases) {
+    HorizonRoleSelector* selector = nullptr;
+    QWidget host;
+    auto* top = topBar(selector);
+    top->setParent(&host);
+    int asked = 0;
+    selector->refreshNetworkIndex = [&asked] { ++asked; };
+    auto* label = selector->findChild<QLabel*>("pgn-startup-gateway-exchanges");
+    const auto busy = cases.value("busy").toObject();
+    selector->setNetworkSummary({{"state", "busy"}, {"reason", "places_at_70"}, {"coverage", busy.value("coverage")}});
+    check(label->text() == "Network · Busy", "the status carries the word");
+    check(label->toolTip().contains("From 3 proven full nodes of 3 known."), "with its coverage");
+    check(asked == 0, "no read of the whole index while the cards are closed");
+    check(selector->networkSummaryFresh(), "the status brings the word: the minute read of the index is spared");
+    selector->setNetworkSummary({});
+    check(label->text() == "Network · Busy", "a status without the word (older full node) keeps the last one");
+}
+
 static void labelAndCards(const QJsonObject& cases, const QString& captures) {
     HorizonRoleSelector* selector = nullptr;
     QWidget host;
@@ -84,6 +103,7 @@ static void labelAndCards(const QJsonObject& cases, const QString& captures) {
     check(label->toolTip().contains("This computer: Full node · answers in 0.1 s"), "the waits stay in the tooltip");
     selector->setNetworkIndex({});
     check(label->text() == "Network · Unknown", "an unusable read changes nothing");
+    check(!selector->networkSummaryFresh(), "a status without the word (Beta 136 engine): the index is read each minute");
     QApplication::processEvents();
     check(label->contentsRect().width() >= label->fontMetrics().horizontalAdvance(label->text()), "the word is never cut");
     if (!captures.isEmpty()) top->grab().save(QDir(captures).filePath("libelle-inconnu.png"));
@@ -132,6 +152,7 @@ int main(int argc, char** argv) {
     if (!captures.isEmpty()) QDir().mkpath(captures);
     words(cases);
     labelAndCards(cases, captures);
+    summaryFromStatus(cases);
     std::cout << (failures ? "FAILED " : "PASS ") << failures << '\n';
     return failures != 0;
 }

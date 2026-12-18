@@ -155,15 +155,16 @@ inline QList<NetworkIndexCard> networkIndexCards(const QJsonObject& index)
         QStringLiteral("proven in the chain over 24 h"),
         QStringLiteral("%1 inbound Work places").arg(number(capacity, "work_places")),
         QStringLiteral("of which %1 for Light Miners").arg(number(capacity, "light_places")),
-        QStringLiteral("served: %1 exchanges / min").arg(number(capacity, "served_last_minute")),
-        QStringLiteral("busiest minute in 24 h: %1").arg(number(capacity, "peak_minute_24h")),
+        QStringLiteral("served by them: %1 exchanges / min").arg(number(capacity, "served_last_minute")),
+        QStringLiteral("last hour: %1 / min on average").arg(number(capacity, "served_per_minute_last_hour")),
+        QStringLiteral("their busiest minutes in 24 h, added: %1").arg(number(capacity, "peak_minute_24h")),
     };
     if (coverage.value("declared").toInt() > 0)
         capacityCard.lines.append(QStringLiteral("+ %1 declared only, not counted").arg(coverage.value("declared").toInt()));
     loadCard.lines = {
         QStringLiteral("places taken, the fuller kind"),
         QStringLiteral("Light Miner places %1 / %2").arg(number(capacity, "light_used")).arg(number(capacity, "light_places")),
-        QStringLiteral("Work places %1 / %2").arg(number(capacity, "work_used")).arg(number(capacity, "work_places")),
+        QStringLiteral("all Work places %1 / %2 (Light included)").arg(number(capacity, "work_used")).arg(number(capacity, "work_places")),
         QStringLiteral("median per node %1").arg(networkIndexPercent(load.value("median_node_ratio"))),
         QStringLiteral("≈ %1 Light Miners (each keeps 2 nodes)").arg(number(capacity, "light_miners_estimate")),
     };
