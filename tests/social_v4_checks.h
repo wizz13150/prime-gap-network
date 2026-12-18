@@ -114,12 +114,15 @@ inline void run(QApplication& app,const QString& path){
     const auto initial=reads.last();initial.done(response(initial.request),{});
     auto* channelList=control<QListWidget>(network,"pgn-social-chat-channels");auto* chatBody=control<QPlainTextEdit>(network,"pgn-social-draft-body-0");
     expect(channelList->count()==2&&control<QLabel>(network,"pgn-social-global-channel")->text()=="# general","Authenticated channel data not displayed");
-    chatBody->setPlainText("Unassigned network draft");channelList->setCurrentRow(1);QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);QApplication::sendEvent(channelList,&enter);
+    // The room chosen by the service owns what is typed there; each room gets its own draft back, never another's
+    // (Astra 16, 12 Dec 2026, "chat drafts keep their room"; this check still expected an empty general).
+    chatBody->setPlainText("First general draft");channelList->setCurrentRow(1);QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);QApplication::sendEvent(channelList,&enter);
     expect(reads.last().request.channel=="mining"&&chatBody->toPlainText().isEmpty(),"Channel request/draft scope not isolated");initial.done(response(initial.request),{});
     expect(control<QListWidget>(network,"pgn-social-list-0")->count()==0,"Late channel response accepted");
     reads.last().done(response(reads.last().request),{});chatBody->setPlainText("[b]Mining draft[/b]");
-    channelList->setCurrentRow(0);QApplication::sendEvent(channelList,&enter);reads.last().done(response(reads.last().request),{});expect(chatBody->toPlainText().isEmpty(),"Channel draft leaked into general");
+    channelList->setCurrentRow(0);QApplication::sendEvent(channelList,&enter);reads.last().done(response(reads.last().request),{});expect(chatBody->toPlainText()=="First general draft","Channel draft leaked into general, or general lost its own draft");
     chatBody->setPlainText("[i]General draft[/i]");channelList->setCurrentRow(1);QApplication::sendEvent(channelList,&enter);reads.last().done(response(reads.last().request),{});expect(chatBody->toPlainText()=="[b]Mining draft[/b]","Channel BBCode draft not recovered");
+    channelList->setCurrentRow(0);QApplication::sendEvent(channelList,&enter);reads.last().done(response(reads.last().request),{});expect(chatBody->toPlainText()=="[i]General draft[/i]","General did not keep its latest draft");
     auto* participantList=control<QListWidget>(network,"pgn-social-chat-members");expect(participantList->horizontalScrollBarPolicy()==Qt::ScrollBarAlwaysOff,"Participants have horizontal chrome");
     auto* toggle=control<QPushButton>(network,"pgn-social-toggle-members");toggle->click();expect(!participantList->isVisible(),"Participants cannot collapse");toggle->click();expect(participantList->isVisible(),"Participants cannot reopen");
     // Only the two operator-authorized sections may be navigated. Legacy draft
