@@ -84,9 +84,9 @@ function redraw(view=atlas&&visualViewport()){
  // identities. Bin clicks inspect their exact ticket candidates; only the wheel changes zoom.
  const binned=atlas.details_truncated&&atlas.bins?.length>0,marks=new Map();
  const middle=({start,end})=>(BigInt(start)+BigInt(end))/2n,place=n=>unit(n,view)*width;
- const mark=(x,stage,data)=>{
-  const key=stage+x.toFixed(2);
-  if(!marks.has(key))marks.set(key,{x,stage,data:{...data,'data-stage':stage}});
+ const mark=(x,stage,data,shade)=>{
+  const key=stage+(shade??'')+x.toFixed(2);
+  if(!marks.has(key))marks.set(key,{x,stage,shade,data:{...data,'data-stage':stage}});
  };
  const amount=(bin,state)=>BigInt(bin.stages?.[state]?.positions??0);
  // Linear bins hold whole tickets: a bin that misses one is drawn faint.
@@ -100,7 +100,7 @@ function redraw(view=atlas&&visualViewport()){
  for(const item of markers){
   if(detailed.has(item))continue;
   const n=middle(item),bin=binned&&atlas.bins.find(bin=>BigInt(bin.start)<=n&&n<BigInt(bin.end));
-  mark(place(bin?middle(bin):n),item.stage,identity(item));
+  mark(place(bin?middle(bin):n),item.stage,identity(item),item.shade);
  }
  // One size for every mark, narrow enough that two neighbours never merge and a
  // missing ticket stays visible; crowded marks keep their height.
@@ -110,17 +110,17 @@ function redraw(view=atlas&&visualViewport()){
   for(let i=1;i<line.length;i++)gap=Math.min(gap,line[i]-line[i-1]);
  }
  const radius=clamp(gap*.42,1,3.2);
- const draw=(x,stage,data,attributes)=>{
-  const node=make('ellipse',{cx:x,cy:y(stage),rx:radius,ry:Math.max(radius,2.6),fill:stageColor(stage),...attributes,...data},movingLayer);
+ const draw=(x,stage,data,attributes,shade)=>{
+  const node=make('ellipse',{cx:x,cy:y(stage),rx:radius,ry:Math.max(radius,2.6),fill:stageColor(shade??stage),...attributes,...data},movingLayer);
   node.style.cursor='pointer';
  };
- for(const {x,stage,data} of marks.values())draw(x,stage,data,{});
+ for(const {x,stage,shade,data} of marks.values())draw(x,stage,data,{},shade);
  const chosen=atlas.selected_ticket,selected=markers.find(item=>item.request===atlas.selected)??
   (chosen?.start&&chosen.end&&chosen.request===atlas.selected?chosen:null);
  if(selected){
   const n=middle(selected),bin=atlas.bins?.find(bin=>BigInt(bin.start)<=n&&n<BigInt(bin.end));
   const stage=selected.stage??states.find(state=>bin&&amount(bin,state)>0n);
-  if(stage)draw(place(n),stage,{...identity(selected),'data-stage':stage},{rx:4.1,ry:4.1,stroke:'#f4fff9','stroke-width':1.4});
+  if(stage)draw(place(n),stage,{...identity(selected),'data-stage':stage},{rx:4.1,ry:4.1,stroke:'#f4fff9','stroke-width':1.4},selected.shade);
  }
  reprojectPan();
  rail.dataset.detailCount=String(atlas.details?.length??0);rail.dataset.totalVisible=String(atlas.visible_assignments??0);

@@ -39,6 +39,8 @@ inline QJsonArray ticketStagePalette(){
     QJsonArray palette;
     for(const auto* state:pgn::wallet::AtlasStates){const auto status=ticketStagePresentation(state);
         palette.append(QJsonObject{{"stage",state},{"color",status.color.name()},{"title",status.text}});}
+    // The blue of committed audits, worn by their tickets inside the assigned lane.
+    palette.append(QJsonObject{{"stage","audits_committed"},{"color",auditStatusPresentation("committed").color.name()},{"title","Audits committed"}});
     return palette;
 }
 inline QString ticketAtlasNumberLabel(const pgn::wallet::AtlasInteger& coordinate,
@@ -65,7 +67,8 @@ private:
     int embeddedPanSequence_{};
     // The stage each ticket of the current table page shows, by request. The
     // rail draws these tickets with that stage, whatever its other sources say.
-    QJsonArray tableStages_;QString tableStagesGenesis_;QHash<QString,QString> tableStageOf_;
+    QJsonArray tableStages_;QString tableStagesGenesis_;QHash<QString,QString> tableStageOf_;QSet<QString> tableCommitted_;
+    QColor tint(const QString& request,size_t s)const{return tableStagesApply()&&tableCommitted_.contains(request)?auditStatusPresentation("committed").color:color(s);}
     bool tableStagesApply()const{return !tableStages_.isEmpty()&&tableStagesGenesis_==snapshot_.value("genesis").toString();}
     static size_t stageIndex(const QString& stage){size_t s{};while(s<5&&stage!=pgn::wallet::AtlasStates[s])++s;return s;}
     QString stageOf(const QJsonObject& item)const{
@@ -262,27 +265,27 @@ protected:
             QSet<QString> drawn;
             if(!snapshot_.value("details_truncated").toBool())for(const auto& entry:snapshot_.value("details").toArray()){
                 const auto item=entry.toObject();const Int a=pgn::wallet::atlasInteger(item.value("start")),b=pgn::wallet::atlasInteger(item.value("end"));if(a>=finish||b<=begin)continue;
-                const size_t s=stageIndex(stageOf(item));if(s==5)continue;drawn.insert(item.value("request").toString());
+                const size_t s=stageIndex(stageOf(item));if(s==5)continue;drawn.insert(item.value("request").toString());const auto fill=tint(item.value("request").toString(),s);
                 const double x1=pixel(std::max(a,begin)),x2=pixel(std::min(b,finish));
                 if(lane[s]<0)continue;
                 if(x2-x1<14||row<26){
-                    const QPointF center((x1+x2)/2,area.top()+(lane[s]+.5)*row);p.setPen(QPen(item.value("request")==selected_?QColor("#ffffff"):color(s),item.value("request")==selected_?2:1));p.setBrush(color(s));const qreal side=std::clamp(x2-x1-1,2.,8.);p.drawRoundedRect(QRectF(center.x()-side/2,center.y()-4,side,8),std::min(2.,side/2),2);
+                    const QPointF center((x1+x2)/2,area.top()+(lane[s]+.5)*row);p.setPen(QPen(item.value("request")==selected_?QColor("#ffffff"):fill,item.value("request")==selected_?2:1));p.setBrush(fill);const qreal side=std::clamp(x2-x1-1,2.,8.);p.drawRoundedRect(QRectF(center.x()-side/2,center.y()-4,side,8),std::min(2.,side/2),2);
                     hits_.append({QRectF(center.x()-6,area.top()+lane[s]*row,12,row-2),item});continue;
                 }
                 const qreal h=std::min(qreal(28),row-8);const QRectF box(x1,area.top()+(lane[s]+.5)*row-h/2,x2-x1,h);
                 const auto publicName=item.value("public_attribution").toObject().value("name").toString();const auto checked=canonicalPublicName(publicName);
                 const auto owner=checked&&!checked->isEmpty()?*checked:QString("Unnamed miner");
                 const auto label=box.width()<54?QString{}:"#"+item.value("ticket_number").toString()+(box.width()>150?" · "+owner:QString{});
-                drawRangeTile(p,box,color(s),label,{},std::nullopt,item.value("request")==selected_);hits_.append({box,item});
+                drawRangeTile(p,box,fill,label,{},std::nullopt,item.value("request")==selected_);hits_.append({box,item});
             }
             // Table tickets the native details do not list still show, in the table's stage.
             if(tableStagesApply())for(const auto& entry:tableStages_){
                 const auto item=entry.toObject();if(drawn.contains(item.value("request").toString()))continue;
                 const Int a=pgn::wallet::atlasInteger(item.value("start")),b=pgn::wallet::atlasInteger(item.value("end"));if(b<=a||a>=finish||b<=begin)continue;
-                const size_t s=stageIndex(item.value("stage").toString());if(s==5||lane[s]<0)continue;
+                const size_t s=stageIndex(item.value("stage").toString());if(s==5||lane[s]<0)continue;const auto fill=tint(item.value("request").toString(),s);
                 const double x1=pixel(std::max(a,begin)),x2=pixel(std::min(b,finish));
                 const QPointF center((x1+x2)/2,area.top()+(lane[s]+.5)*row);const bool chosen=item.value("request")==selected_;
-                p.setPen(QPen(chosen?QColor("#ffffff"):color(s),chosen?2:1));p.setBrush(color(s));const qreal side=std::clamp(x2-x1-1,2.,8.);
+                p.setPen(QPen(chosen?QColor("#ffffff"):fill,chosen?2:1));p.setBrush(fill);const qreal side=std::clamp(x2-x1-1,2.,8.);
                 p.drawRoundedRect(QRectF(center.x()-side/2,center.y()-4,side,8),std::min(2.,side/2),2);
                 hits_.append({QRectF(center.x()-6,area.top()+lane[s]*row,12,row-2),item});
             }
@@ -387,13 +390,15 @@ public:
     void setTableStages(const QJsonArray& rows,const QString& genesis){
         if(rows==tableStages_&&genesis==tableStagesGenesis_)return;
         tableStages_=rows;tableStagesGenesis_=genesis;tableStageOf_.clear();
-        for(const auto& entry:rows){const auto row=entry.toObject();tableStageOf_.insert(row.value("request").toString(),row.value("stage").toString());}
+        tableCommitted_.clear();
+        for(const auto& entry:rows){const auto row=entry.toObject();tableStageOf_.insert(row.value("request").toString(),row.value("stage").toString());
+            if(row.value("shade")=="audits_committed")tableCommitted_.insert(row.value("request").toString());}
         setProperty("pgn_ticket_atlas_table_stages",rows);update();
         if(embedded_&&onViewportChanged)onViewportChanged();
     }
     // The colour the rail gives this ticket; invalid when the rail does not draw it.
     QColor ticketColor(const QString& request)const{
-        if(tableStagesApply()){const auto found=tableStageOf_.constFind(request);if(found!=tableStageOf_.cend()){const auto s=stageIndex(*found);return s<5?color(s):QColor{};}}
+        if(tableStagesApply()){const auto found=tableStageOf_.constFind(request);if(found!=tableStageOf_.cend()){const auto s=stageIndex(*found);return s<5?tint(request,s):QColor{};}}
         for(const auto& entry:snapshot_.value("details").toArray())if(entry.toObject().value("request")==request){const auto s=stageIndex(entry.toObject().value("stage").toString());return s<5?color(s):QColor{};}
         return {};
     }

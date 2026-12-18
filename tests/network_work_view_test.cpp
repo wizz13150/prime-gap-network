@@ -638,12 +638,13 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
    const bool blue=QString(cases[n].stage)=="audits_assigned"&&committed;
    need(tableColor==(blue?pgn::ui::auditStatusPresentation("committed").color:pgn::ui::ticketStagePresentation(cases[n].stage).color),"table shows the expected stage colour");
    need(railStage.value(request(n))==cases[n].stage,"embedded bar receives the table's stage");
-   // The atlas lane keeps the stage colour (violet) even when the table dot is blue: same stage, finer dot.
-   const QColor laneColor=pgn::ui::ticketStagePresentation(cases[n].stage).color;
-   need(QColor(palette.value(railStage.value(request(n))))==laneColor,"embedded bar colour differs from the table colour");
+   // Same lane, and the same colour as the table: a committed ticket is blue on the rail too (Alex, 18 Dec 2026).
+   const QColor laneColor=tableColor;
+   QString shade;for(const auto& entry:projected.value("ticket_stages").toArray())if(entry.toObject().value("request")==request(n))shade=entry.toObject().value("shade").toString();
+   need(QColor(palette.value(shade.isEmpty()?railStage.value(request(n)):shade))==laneColor,"embedded bar colour differs from the table colour");
    need(bar->ticketColor(request(n))==laneColor,"drawn bar colour differs from the table colour");
    if(!cases[n].audit.isEmpty())
-    need(QColor(palette.value(reportStages.value(request(n)).toString()))==laneColor,"live sample stage differs from the table");
+    need(QColor(palette.value(reportStages.value(request(n)).toString()))==pgn::ui::ticketStagePresentation(cases[n].stage).color,"live sample stage differs from the table");
   }
  }
  // A ticket without a Gold (chains that audit every ticket, 093328ec on): its report and audit carry their own audit

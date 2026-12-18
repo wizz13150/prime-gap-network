@@ -502,7 +502,9 @@ private:
             bool knownStage=false;for(const auto* stage:pgn::wallet::AtlasStates)knownStage|=railStage==QLatin1String(stage);
             if(knownStage&&lease.value("start").isString()&&lease.value("end").isString())
                 railStages.append(QJsonObject{{"request",lease.value("request")},{"ticket_number",ticketNumber},
-                    {"start",lease.value("start")},{"end",lease.value("end")},{"stage",railStage}});
+                    {"start",lease.value("start")},{"end",lease.value("end")},{"stage",railStage},
+                    // Committed audits stay in their lane but in the blue of the Stage cell (Alex, 18 Dec 2026).
+                    {"shade",ticketLegendKey(summaryStage,auditState,audited,submitted,staged)=="audits_committed"?QStringLiteral("audits_committed"):QString{}}});
             if((filter==1&&submitted)||(filter==2&&!submitted)||(filter==3&&!audited))continue;
             // A ticket asked for by its number always shows.
             if(number.isEmpty()&&hiddenStages_.contains(ticketLegendKey(summaryStage,auditState,audited,submitted,staged)))continue;

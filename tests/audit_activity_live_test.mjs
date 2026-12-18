@@ -75,4 +75,10 @@ assert.equal(railStages.get(id(7)), 'audits_passed');
 assert.equal(railStages.get(id(3)), 'pending_audits');
 const offAnchor = new Map(auditRailMarkers({ ...tableAtlas, bestblockhash: id(999) }, live).map(row => [row.request, row.stage]));
 for (const row of tableAtlas.ticket_stages) assert.equal(offAnchor.get(row.request), row.stage);
+// A committed ticket keeps the assigned lane and carries the table's blue (Alex, 18 Dec 2026).
+const shaded = auditRailMarkers({ ...tableAtlas, ticket_stages: tableAtlas.ticket_stages.map(row => row.stage === 'audits_assigned' ? { ...row, shade: 'audits_committed' } : row) }, live);
+const blue = shaded.find(row => row.shade === 'audits_committed');
+assert.ok(blue && blue.stage === 'audits_assigned');
+assert.equal(shaded.filter(row => row.shade).length, tableAtlas.ticket_stages.filter(row => row.stage === 'audits_assigned').length);
+assert.ok(shaded.every(row => !row.shade || row.stage === 'audits_assigned'));
 console.log('PASS audit activity live markers and table stages');
