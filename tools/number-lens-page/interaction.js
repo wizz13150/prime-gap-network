@@ -51,7 +51,7 @@
   const plain = /^native-(spot-real|surprise-board|start|tools)$/;
   const zoomable = svg => {
     const v = svg.dataset.lensBox ? JSON.parse(svg.dataset.lensBox) : viewBoxOf(svg);   // a picture already zoomed keeps its first size
-    return v.length === 4 && v.every(Number.isFinite) && v[2] >= 240 && v[3] >= 120 && !plain.test(svg.closest(".pane")?.id || "") && !svg.closest("button,.tokens,.keys,summary") && !svg.hasAttribute("data-chart") && !svg.classList.contains("no-zoom") && svg.id !== "live-plot";
+    return v.length === 4 && v.every(Number.isFinite) && (v[2] >= 240 && v[3] >= 120 || svg.clientWidth >= 300 && svg.clientHeight >= 200) && !plain.test(svg.closest(".pane")?.id || "") && !svg.closest("button,.tokens,.keys,summary") && !svg.hasAttribute("data-chart") && !svg.classList.contains("no-zoom") && svg.id !== "live-plot";
   };
   const keyOf = (pane, svg) => pane.id + "#" + [...pane.querySelectorAll("svg")].filter(zoomable).indexOf(svg);
   const setWindow = (svg, win) => {
@@ -206,9 +206,24 @@
   };
   document.addEventListener("click", ev => { const b = ev.target.closest?.("[data-reset-pane]"); if (b) resetPane(paneOf(b)); });
 
+  // ---- "ln" is set in a serif face: in the sans-serif of the page a small l and a capital I look the same.
+  const lnFix = root => {
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {acceptNode: n => /(^|[^A-Za-z])ln(?![A-Za-z])/.test(n.nodeValue) && !n.parentElement?.closest("script,style,textarea,option,.ln") ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT});
+    const nodes = []; while (walk.nextNode()) nodes.push(walk.currentNode);
+    for (const node of nodes) {
+      const svg = node.parentElement instanceof SVGElement, parts = node.nodeValue.split(/(?<![A-Za-z])(ln)(?![A-Za-z])/), frag = document.createDocumentFragment();
+      parts.forEach((piece, i) => {
+        if (i % 2 === 0) { if (piece) frag.append(piece); return; }
+        const span = svg ? document.createElementNS("http://www.w3.org/2000/svg", "tspan") : document.createElement("span");
+        span.setAttribute("class", "ln"); span.textContent = piece; frag.append(span);
+      });
+      // A flex or grid parent would turn every piece into a box of its own: the text stays one item.
+      if (/flex|grid/.test(getComputedStyle(node.parentElement).display) && !svg) { const one = document.createElement("span"); one.append(frag); node.replaceWith(one); } else node.replaceWith(frag);
+    }
+  };
   // ---- Follow the panes.
   const touch = queued(pane => {
-    enhance(pane); foot(pane);
+    enhance(pane); foot(pane); try { lnFix(pane); } catch (e) { console.warn("lens ln", e); }
     const id = kept()?.name("x");
     if (pane.hidden || !id || pane.dataset.lensRestored === id) return;
     // Options of some lists arrive with the data: ask again on the next changes, ten times at most.

@@ -204,6 +204,21 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
       check(tipped && tipped.shown && tipped.text && tipped.text === tipped.mark, `${picture}: the value of a mark is not read on hover (${JSON.stringify(tipped)})`);
       await run(`document.getElementById("lens-tip").hidden = true`);
     }
+    // Ulam spiral: zoom, and the number under the pointer, prime or not.
+    await open("ulam-spirals");
+    check(await until('!!document.querySelector("#spirals-body svg[data-lens]")', 40000), "ulam-spirals: the spiral has no zoom");
+    const spiral = await run(`(() => { const svg = document.querySelector("#spirals-body svg"), r = svg.getBoundingClientRect(), tip = document.getElementById("lens-tip");
+      const read = (fx, fy) => { svg.dispatchEvent(new PointerEvent("pointermove", {bubbles: true, clientX: r.left + r.width * fx, clientY: r.top + r.height * fy})); return tip.hidden ? "" : tip.textContent; };
+      return {centre: read(.5, .5), next: read(.5 + 1 / 202, .5)}; })()`);
+    check(/^Number 1\b/.test(spiral.centre) && /not prime/.test(spiral.centre), "ulam-spirals: the centre reads " + JSON.stringify(spiral.centre));
+    check(/^Number 2\b/.test(spiral.next) && /prime/.test(spiral.next) && !/not prime/.test(spiral.next), "ulam-spirals: the next cell reads " + JSON.stringify(spiral.next));
+    await run('document.getElementById("lens-tip").hidden = true');
+    // "ln" is set in a serif face wherever it is written.
+    for (const key of ["gap-scale", "spot-real", "your-gaps"]) {
+      await open(key); await sleep(1200);
+      const bare = await run(`(() => { const pane = document.querySelector(".pane:not([hidden])"), w = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT), found = []; while (w.nextNode()) { const n = w.currentNode; if (/(^|[^A-Za-z])ln(?![A-Za-z])/.test(n.nodeValue) && !n.parentElement.closest(".ln,script,style,option")) found.push(n.nodeValue.slice(0, 60)); } return found; })()`);
+      check(!bare.length, key + ": \"ln\" is not set in the serif face: " + JSON.stringify(bare));
+    }
     // Settings kept from one opening to the next: back to the standard value, then the kept one returns.
     await open("folded-territory"); await sleep(500);
     const picked = await run(`(() => { const s = document.getElementById("fold-by"), other = [...s.options].find(o => o.value !== s.value); s.value = other.value; s.dispatchEvent(new Event("change", {bubbles: true})); return other.value; })()`);
