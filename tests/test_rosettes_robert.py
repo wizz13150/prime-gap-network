@@ -22,7 +22,7 @@ sys.path[:0] = [str(SOURCE / "src/engine/gold"), str(SOURCE / "src/engine/runtim
 
 import compact_gold_rosettes as store
 from compact_gold_rosettes import CompactGoldRosettes, claim_position, gold_position
-from gold_audit_proof import ROSETTE_TAG, rosette_batch, rosette_claim
+from gold_audit_proof import ROSETTE_TAG, publication_receipt_budget, rosette_batch, rosette_claim
 from gold_publication import AUDITED_GOLD_BLOCK, SCIENCE_BLOCK, pushed_payload
 from horizon_core_rpc import CoreRpcError
 from horizon_gold_proof import compact, push
@@ -480,6 +480,75 @@ class SeveralGoldsInOneRange(Net):
         self.assertEqual(sorted(found, key=lambda c: c.key[1:]), sorted(found, key=lambda c: c.lower))
         for membership in (True, False):
             self.assertEqual(gold_position(gold_proof(7, 487, membership=membership)), (found[4].key[0], found[4].lower))
+
+
+class ManyNearMisses(Net):
+    """Alex, 18 Dec 2026: a ticket with 10, 120 or 130 near misses, and 2, 3 or 5 Golds in one range.
+
+    The claims have the real size (about 4 000 bytes; 3 829 to 4 255 in the lab bench of 17 Dec) and each Gold the
+    room of a further Gold, publication_receipt_budget: about a hundred fit in one block. The rest waits at the
+    nodes for the next Gold. None is lost, and none is paid twice: the Chain fixture refuses that, like Core."""
+    FILLER = b"\x42" * 3_500
+
+    def room(self):
+        return publication_receipt_budget(gold_proof(1, 500), "")
+
+    def per_block(self, found):
+        size = len(found[0].entry)
+        self.assertTrue(all(len(c.entry) == size for c in found) and 3_800 < size < 4_300, size)
+        return (self.room() - 80) // size  # for_block keeps 80 bytes for the batch header
+
+    def until_empty(self, winner):
+        blocks = []
+        for _ in range(5):
+            carried = self.gold(winner, room=self.room())
+            if not carried:
+                return blocks
+            blocks.append(carried)
+            self.travel()
+        self.fail("the near misses never ran out")
+
+    def test_a_ticket_without_gold_with_10_120_or_130_near_misses(self):
+        a, b = self.line(2)
+        for number, count in enumerate((10, 120, 130), start=1):
+            with self.subTest(near_misses=count):
+                found = self.find("A", number, *range(count), filler=self.FILLER)
+                per = self.per_block(found)
+                self.assertLess(per, 120)
+                self.chain.block(audits=[request_of(number)])  # the ticket is audited, no Gold
+                self.sync()
+                a.stage(*found)
+                self.travel()
+                # Another miner's Golds carry them, as many as fit in each block, the oldest first.
+                blocks = self.until_empty(b)
+                full, rest = divmod(count, per)
+                self.assertEqual([len(carried) for carried in blocks], [per] * full + [rest] * (rest > 0))
+                self.assertEqual(Counter(c.entry for carried in blocks for c in carried), Counter(same(found)))
+
+    def test_two_three_or_five_golds_in_a_range_with_130_near_misses(self):
+        a, b = self.line(2)
+        for number, golds in ((1, 2), (2, 3), (3, 5)):
+            with self.subTest(golds=golds):
+                places = [(i + 1) * 1000 // (golds + 1) for i in range(golds)]
+                found = self.find("A", number, *[p for p in range(0, 1000, 7) if p not in places][:130],
+                                  filler=self.FILLER)
+                per = self.per_block(found)
+                # First Gold: its own range is audited only by this block, so it carries nothing of it.
+                self.assertEqual(self.gold(a, room=self.room(), audits=[request_of(number)]), [])
+                a.stage(*found)
+                self.travel()
+                carried = {}
+                for place in places[1:]:
+                    block = self.gold(a, room=self.room(), gold=(request_of(number), gold_proof(number, place)))
+                    self.assertLessEqual(len(block), per)
+                    self.assertTrue(all(c.lower <= START + number * WIDTH + place * (WIDTH // 1000) for c in block))
+                    carried[place] = block
+                    self.travel()
+                # After the last Gold of the range, the next Gold of any miner carries the rest.
+                after = self.until_empty(b)
+                self.assertTrue(after and all(len(block) <= per for block in after))
+                paid = [c for block in (*carried.values(), *after) for c in block]
+                self.assertEqual(Counter(c.entry for c in paid), Counter(same(found)))
 
 
 class InvalidRelay(Net):
