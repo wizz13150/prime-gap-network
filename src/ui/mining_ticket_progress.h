@@ -1,6 +1,7 @@
 #pragma once
 #include "ui/gap_flow_model.h"
 #include "ui/mining_cycle_progress.h"
+#include "ui/mining_startup_steps.h"
 #include "ui/resource_flow_activity.h"
 #include <QElapsedTimer>
 #include <QPointer>
@@ -76,6 +77,9 @@ private:
   }
  };
  MotionClock railBeat_,flowBeat_;
+ // Task CH: the real startup steps, observed between the request and the first GPU speed.
+ StartupEpisode startup_;qint64 canvasPulseAt_{-1};
+ StartupView observeStartup();
  QRectF bar()const;
  void ensureOverlay();
 };

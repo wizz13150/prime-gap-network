@@ -424,13 +424,34 @@ private:
 };
 MiningTicketProgress::MiningTicketProgress(QWidget* parent):QWidget(parent){
  setObjectName("pgn-ticket-progress-rail");setFixedHeight(PrimaryWorkHeight);setMouseTracking(true);clock_.start();timer_.setInterval(33);
- connect(&timer_,&QTimer::timeout,this,[this]{if(!isVisible())return;const bool wasMoving=flow_.moving();flow_.expire(clock_.elapsed());pollAuditVerdicts();pollLandings();if(results_)flow_.setVisibleBest(results_->property("pgn_visible_best").toJsonObject(),clock_.elapsed());setProperty("pgn_ticket_collection_size",flow_.collected().size());setProperty("pgn_ticket_collection_departing",flow_.departing().size());
+ connect(&timer_,&QTimer::timeout,this,[this]{if(!isVisible())return;const bool wasMoving=flow_.moving();
+  const bool startupWasShown=property("pgn_mining_startup").toJsonObject().value("visible").toBool();
+  const auto startup=observeStartup();
+  // The launching GPU card breathes with the rail: a light repaint of the canvas, ten times a second, only during the startup.
+  if(startup.visible&&canvas_&&clock_.elapsed()-canvasPulseAt_>=100){canvasPulseAt_=clock_.elapsed();canvas_->update();}
+ flow_.expire(clock_.elapsed());pollAuditVerdicts();pollLandings();if(results_)flow_.setVisibleBest(results_->property("pgn_visible_best").toJsonObject(),clock_.elapsed());setProperty("pgn_ticket_collection_size",flow_.collected().size());setProperty("pgn_ticket_collection_departing",flow_.departing().size());
   const bool resourceChanged=resourceActivity_.expire(clock_.elapsed());
-  if(resourceChanged||resourceActivity_.moving()||wasMoving!=flow_.moving()||flow_.moving()||workMarksActive(clock_.elapsed())||!flow_.events().isEmpty()||!flow_.collected().isEmpty()||!flow_.departing().isEmpty()||frame_.value("phase")=="Starting"||frame_.value("phase")=="Stopping"){
+  if(resourceChanged||resourceActivity_.moving()||wasMoving!=flow_.moving()||flow_.moving()||workMarksActive(clock_.elapsed())||!flow_.events().isEmpty()||!flow_.collected().isEmpty()||!flow_.departing().isEmpty()||frame_.value("phase")=="Starting"||frame_.value("phase")=="Stopping"||startup.visible||startupWasShown!=startup.visible){
    update();ensureOverlay();if(overlay_){overlay_->synchronize();overlay_->update();}
   }});timer_.start();
 }
 MiningTicketProgress::~MiningTicketProgress(){delete overlay_.data();}
+StartupView MiningTicketProgress::observeStartup(){
+ const bool desired=canvas_&&canvas_->property("pgn_network_desired_on").toBool();
+ const auto gateway=window()?window()->property("pgn_gold_gateway_state").toString():QString{};
+ const auto process=canvas_?canvas_->property("pgn_worker_process_state").toJsonObject():QJsonObject{};
+ const auto view=startup_.observe(startupFacts(frame_,desired,gateway,process),clock_.elapsed());
+ QJsonArray steps;
+ for(const auto& step:view.steps)steps.append(QJsonObject{{"key",step.key},{"label",step.label},
+  {"state",step.state==StartupStepState::Done?"done":step.state==StartupStepState::Active?"active":"pending"}});
+ setProperty("pgn_mining_startup",QJsonObject{{"visible",view.visible},{"active",view.active>=0?view.steps[view.active].key:QString{}},
+  {"steps",steps},{"step_elapsed_s",view.visible?int(startup_.stepElapsedMs(clock_.elapsed())/1000):0}});
+ if(canvas_){
+  const QString step=view.visible?view.steps[view.active].label:QString{};
+  if(canvas_->property("pgn_mining_startup_step").toString()!=step){canvas_->setProperty("pgn_mining_startup_step",step);canvas_->update();}
+ }
+ return view;
+}
 QRectF MiningTicketProgress::bar()const{return {16,28,double(std::max(1,width()-32)),50};}
 void MiningTicketProgress::ensureOverlay(){if(!overlay_&&canvas_&&parentWidget())overlay_=new GapFlowOverlay(this);}
 void MiningTicketProgress::bindSourceCanvas(QWidget* canvas){canvas_=canvas;if(canvas_)canvas_->setProperty("pgn_card_geometry_enabled",true);ensureOverlay();}
@@ -575,7 +596,10 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
   else if(phase=="Report ready")displayPhase="Audit computed";
   else if(phase=="Paused")displayPhase="Audit paused";
  }
- const auto accent=transition?QColor("#ffbd69"):QColor("#69efc5");
+ const auto startup=observeStartup();
+ const auto accent=transition||startup.visible?QColor("#ffbd69"):QColor("#69efc5");
+ // Breath of the active startup step: presentation only, it measures nothing.
+ const double startupPulse=.5+.5*std::sin(clock_.elapsed()/1000.*2*3.14159265/1.4);
  const double total=frame_.value("positions_total").toString().toDouble(),done=frame_.value("positions").toString().toDouble();
  const auto legacyBound=legacyAuditScope_==legacyAuditScope(frame_)&&!legacyAuditScope_.isEmpty()&&
       !legacyAuditSnapshot_.isEmpty();
@@ -584,9 +608,10 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
  const auto fraction=total>0?std::optional<double>(std::clamp(done/total,0.,1.)):std::nullopt;
  const auto trackFraction=cycle.known?cycle.markerFraction:fraction;
  if(cycle.known&&(active||phase=="Auditing"))displayPhase=cycle.phase;
+ if(startup.visible)displayPhase=startup.caption()+QString(" · %1 s").arg(startup_.stepElapsedMs(clock_.elapsed())/1000);
  const auto field=bar();
  // The spindle breathes only while work moves, and holds its shape when it stops.
- const double seconds=railBeat_.advance(clock_.elapsed(),flow_.moving());setProperty("pgn_ticket_rail_beat",seconds);
+ const double seconds=railBeat_.advance(clock_.elapsed(),flow_.moving()||startup.visible);setProperty("pgn_ticket_rail_beat",seconds);
  double pressure=0.;
  for(const auto& event:flow_.events()){
   const auto age=clock_.elapsed()-event.born;
@@ -620,7 +645,34 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
  block(trackBox,QColor("#0d262c"));
  QFont sliceFont("Consolas");sliceFont.setPixelSize(10);const QFontMetrics sliceMetrics(sliceFont);
  QJsonArray trackSlices;
- if(cycle.known){
+ if(startup.visible){
+  // Task CH: the track shows the real startup steps. A finished step is filled and ticked, the running
+  // one is crossed by a moving light (motion, never a measured fraction), the next ones stay dashed.
+  const QColor doneColor("#69efc5"),liveColor("#ffbd69"),idleColor("#658a96");
+  const int count=startup.steps.size();
+  QJsonArray startupSlices;
+  for(int i=0;i<count;++i){
+   const auto& step=startup.steps[i];
+   const double left=std::lerp(field.left(),field.right(),double(i)/count),right=std::lerp(field.left(),field.right(),double(i+1)/count);
+   const QRectF area(left,trackBox.top(),std::max(0.,right-left-2),trackHeight);
+   QColor color=idleColor;
+   if(step.state==StartupStepState::Done){color=doneColor;block(area,faded(doneColor,250));}
+   else if(step.state==StartupStepState::Active){
+    color=liveColor;block(area,faded(liveColor,45),QPen(faded(liveColor,int(90+120*startupPulse)),.8));
+    const double sweep=std::fmod(clock_.elapsed()/1600.,1.),tail=std::max(12.,area.width()*.28);
+    const double head=area.left()+(area.width()+tail)*sweep;
+    QLinearGradient glow(head-tail,0,head,0);glow.setColorAt(0,faded(liveColor,0));glow.setColorAt(1,faded(liveColor,230));
+    painter.save();painter.setClipRect(area);block(QRectF(head-tail,area.top(),tail,trackHeight),glow);painter.restore();
+   }else block(area,faded(idleColor,20),QPen(faded(idleColor,100),.8,Qt::DashLine));
+   const QString name=(step.state==StartupStepState::Done?QStringLiteral("\u2713 "):QString{})+step.label;
+   painter.setFont(sliceFont);
+   painter.setPen(step.state==StartupStepState::Active?faded(liveColor,int(150+105*startupPulse)):color);
+   painter.drawText(QRectF(left,trackBox.bottom()+1,area.width(),11),Qt::AlignCenter,sliceMetrics.elidedText(name,Qt::ElideRight,int(area.width())));
+   startupSlices.append(QJsonObject{{"key",step.key},{"color",color.name()},{"x",left},{"width",area.width()}});
+  }
+  trackSlices=startupSlices;
+  setProperty("pgn_ticket_cycle_fraction",QVariant{});setProperty("pgn_ticket_audit_colors",QVariant{});
+ }else if(cycle.known){
   double offset=0;QJsonArray auditColors;int auditNumber=0;
   const auto verdicts=frame_.value("source_stale").toBool()?QJsonArray{}:auditVerdicts_;
   const auto workPhase=frame_.value("phase");
@@ -664,7 +716,7 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
   setProperty("pgn_ticket_cycle_fraction",QVariant{});setProperty("pgn_ticket_audit_colors",QVariant{});
  }
  QJsonValue cursorX;
- if(trackFraction&&!cycle.preparing){
+ if(trackFraction&&!cycle.preparing&&!startup.visible){
   const QPointF measured(std::lerp(trackStart.x(),trackEnd.x(),*trackFraction),trackY);
   if(!cycle.known){
    block(trackBox,faded(accent,45));
@@ -746,7 +798,8 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
   QFont pillFont("Segoe UI");pillFont.setPixelSize(11);
   QFont durationFont("Consolas");durationFont.setPixelSize(10);
   const QFontMetrics heroMetrics(heroFont),pillMetrics(pillFont),durationMetrics(durationFont);
-  const QString percent=fraction?QString("%1%").arg(100* *fraction,0,'f',2):QString{};
+  // A saved ticket's percentage is not this startup's progress: it comes back with the first GPU speed.
+  const QString percent=fraction&&!startup.visible?QString("%1%").arg(100* *fraction,0,'f',2):QString{};
   const int percentWidth=percent.isEmpty()?0:heroMetrics.horizontalAdvance(percent)+2;
   const int pillWidth=pillMetrics.horizontalAdvance(displayPhase)+18;
   int durationWidth=0;
@@ -776,7 +829,8 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
   }
   if(showPill){
    const QRectF pill(rightEdge-pillWidth,rowY+1,pillWidth,18);
-   painter.setPen(QPen(stateColor,.8));painter.setBrush(faded(stateColor,36));painter.drawRoundedRect(pill,9,9);
+   painter.setPen(QPen(startup.visible?faded(stateColor,int(110+145*startupPulse)):stateColor,startup.visible?1.2:.8));
+   painter.setBrush(faded(stateColor,startup.visible?int(24+30*startupPulse):36));painter.drawRoundedRect(pill,9,9);
    painter.setFont(pillFont);painter.setPen(stateColor);painter.drawText(pill,Qt::AlignCenter,displayPhase);
    heroLayout.insert("pill",displayPhase);heroLayout.insert("pill_rect",box(pill));
    rightEdge-=pillWidth+gap;

@@ -4256,6 +4256,50 @@ private:
         }
     }
 
+    // Task CH (Alex, 18 Dec 2026): while a real startup step runs (the ticket rail publishes it in
+    // pgn_mining_startup_step), the GPU card being launched breathes in amber, a light runs along its top
+    // edge and a tab names the step. Presentation only: no meter, rate or zero is touched.
+    void drawStartupHalo(QPainter& painter, const QRectF& pod, const QString& deviceKind,
+                         const QString& stableDeviceId)
+    {
+        const QString step = property("pgn_mining_startup_step").toString();
+        if (step.isEmpty() || deviceKind == QLatin1String("CPU")) return;
+        const QString managed = property("pgn_managed_source_device").toString();
+        if (!managed.isEmpty() && managed.compare(stableDeviceId, Qt::CaseInsensitive) != 0) return;
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const double pulse = 0.5 + 0.5 * std::sin(double(now % 1400) / 1400.0 * 2.0 * 3.14159265358979323846);
+        const QColor amber(QStringLiteral("#ffbd69"));
+        painter.save();
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(Alpha(amber, qRound(70 + 150 * pulse)), 2.4));
+        painter.drawRoundedRect(pod.adjusted(-2, -2, 2, 2), 19, 19);
+        const qreal left = pod.left() + 18, right = pod.right() - 18;
+        if (right - left > 40) {
+            const qreal tail = std::min<qreal>(90, (right - left) * 0.3);
+            const qreal head = left + (right - left + tail) * (double(now % 1600) / 1600.0);
+            QLinearGradient glow(head - tail, 0, head, 0);
+            glow.setColorAt(0, Alpha(amber, 0));
+            glow.setColorAt(1, Alpha(amber, 240));
+            painter.setClipRect(QRectF(left, pod.top() - 2, right - left, 7));
+            painter.setPen(QPen(QBrush(glow), 3, Qt::SolidLine, Qt::RoundCap));
+            painter.drawLine(QPointF(head - tail, pod.top() + 1.5), QPointF(head, pod.top() + 1.5));
+            painter.setClipping(false);
+        }
+        const QString caption = QStringLiteral("STARTING · ") + step;
+        painter.setFont(Font(7, QFont::DemiBold, true));
+        const qreal width = std::min<qreal>(pod.width() - 80, painter.fontMetrics().horizontalAdvance(caption) + 18);
+        if (width > 40) {
+            const QRectF badge(pod.center().x() - width / 2, pod.bottom() - 8, width, 15);
+            painter.setBrush(QColor(3, 20, 26, 245));
+            painter.setPen(QPen(Alpha(amber, qRound(110 + 130 * pulse)), 1));
+            painter.drawRoundedRect(badge, 7, 7);
+            painter.setPen(Alpha(amber, qRound(170 + 85 * pulse)));
+            painter.drawText(badge, Qt::AlignCenter,
+                             painter.fontMetrics().elidedText(caption, Qt::ElideRight, int(width - 10)));
+        }
+        painter.restore();
+    }
+
     void drawCompactLanePod(QPainter& painter,
                             const QRectF& pod,
                             const FrontierTelemetrySnapshot& lane,
@@ -4282,6 +4326,7 @@ private:
             painter.setPen(QPen(Alpha(color, pulseAlpha), 5.0));
             painter.drawRoundedRect(pod.adjusted(-2, -2, 2, 2), 19, 19);
         }
+        drawStartupHalo(painter, pod, deviceKind, stableDeviceId);
 
         const QRectF expandButton(pod.right() - 27, pod.top() + 7, 17, 17);
         painter.setBrush(QColor(4, 24, 31, 235));
@@ -4547,6 +4592,7 @@ private:
             painter.setPen(QPen(Alpha(color, pulseAlpha), 5.0));
             painter.drawRoundedRect(pod.adjusted(-2, -2, 2, 2), 19, 19);
         }
+        drawStartupHalo(painter, pod, deviceKind, stableDeviceId);
         painter.setPen(QPen(Alpha(color, active ? 235 : 105), active ? 3 : 1,
                             Qt::SolidLine, Qt::RoundCap));
         painter.drawLine(QPointF(pod.left() + 18, pod.top() + 1.5),
@@ -6653,7 +6699,15 @@ private:
 
         QString label = QStringLiteral("SEARCHING THE VOID BETWEEN p AND q");
         QColor labelColor = idle;
-        if (visual.exactLocked && event) {
+        // Task CH: before the first GPU speed nothing is searched yet. The caption names the real
+        // startup step in amber, with dots that count the wait instead of a frozen "searching".
+        const QString startupStep = property("pgn_mining_startup_step").toString();
+        if (!startupStep.isEmpty() && !visual.exactLocked && !visual.transferVisible) {
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            const double pulse = 0.5 + 0.5 * std::sin(double(now % 1400) / 1400.0 * 2.0 * 3.14159265358979323846);
+            label = QStringLiteral("STARTING · %1 %2").arg(startupStep, QString(int((now / 400) % 4), QChar(0x00B7)).leftJustified(3, QChar(' ')));
+            labelColor = Alpha(QColor(QStringLiteral("#ffbd69")), qRound(150 + 105 * pulse));
+        } else if (visual.exactLocked && event) {
             label = QStringLiteral("EXACT Δ %1 · MERIT %2")
                         .arg(QString::number(event->gap, 'f', 0),
                              QString::number(event->merit, 'f', 6));
