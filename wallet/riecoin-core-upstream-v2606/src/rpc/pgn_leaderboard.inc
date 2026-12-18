@@ -6,16 +6,6 @@ std::span<const uint8_t> ReadLeaderboardField(pgn::core::detail::Reader& reader,
  const auto field=reader.data.subspan(reader.position,bytes);reader.position+=bytes;
  return field;
 }
-std::pair<Integer,Integer> ReadLeaderboardGap(std::span<const uint8_t> scientific, const EncodingLimits& limits)
-{
- pgn::core::detail::Reader reader{scientific,limits};
- constexpr std::string_view current{"PGN certified gap V2"};
- if(scientific.size()>current.size()&&std::ranges::equal(scientific.first(current.size()),current))reader.domain(current);
- else reader.domain("PGN certified gap V1");
- auto lower=reader.integer(),gap=reader.integer();
- if(lower<3||gap<=0||gap>(Integer{1}<<32))throw std::invalid_argument("Invalid accepted Gold gap");
- return {std::move(lower),std::move(gap)};
-}
 struct LeaderboardWinner {
  uint256 request;
  Digest report_root;
@@ -50,14 +40,14 @@ LeaderboardWinner ReadLeaderboardWinner(const CTransaction& coinbase, const Enco
   if(!membership)reader.little(8);
   const auto proof=ReadLeaderboardField(reader,reader.count());
   if(reader.position!=payload.size())break;
-  return {request,report_root,ReadLeaderboardGap(proof,limits)};
+  return {request,report_root,ReadCertifiedGap(proof,limits)};
  }
  throw std::invalid_argument("Accepted Gold block is missing its winning gap");
 }
 void ObserveLeaderboardGoldRecords(const ChainstateManager& manager,const VerifiedNativeRequestBlock& block,const CBlockIndex& anchor,
     const CCoinsView& history_view,const NativeRequestHistoryArchive& archive,const NativeBlockScienceBudget& budget,
-    const NativeAuditLedger& ledger,const LeaderboardBindings& bindings,LeaderboardGoldTotals& totals,
-    std::map<int32_t,ChainSciencePolicy>& policies)
+    const NativeAuditLedger& ledger,const RosetteReports& reports,const LeaderboardBindings& bindings,
+    LeaderboardGoldTotals& totals,std::map<int32_t,ChainSciencePolicy>& policies)
 {
  const EncodingLimits limits{0,budget.maximum_payload_bytes,32,0};
  const auto* parent=anchor.GetAncestor(block.Height()-1);
@@ -69,7 +59,7 @@ void ObserveLeaderboardGoldRecords(const ChainstateManager& manager,const Verifi
  const auto owner=[&](const uint256& request)->const NativeReportAudit&{
   const auto report=ledger.find(request);
   if(report==ledger.end()||report->second.report.height>=block.Height())
-   throw std::runtime_error("Accepted rosette report attribution unavailable");
+   throw std::runtime_error("Accepted Gold report attribution unavailable");
   return report->second;
  };
  const auto tally=[&](const CScript& script,int32_t identity_height,
@@ -106,7 +96,10 @@ void ObserveLeaderboardGoldRecords(const ChainstateManager& manager,const Verifi
  const auto claims=ReadGoldRosetteOutputs(coinbase,rosette_budget);
  if(!claims)throw std::runtime_error("Accepted Gold rosette records unavailable");
  for(const auto& claim:*claims){
-  const auto& report=owner(claim.request);
+  const auto* found=RosetteReport(reports,claim);
+  if(!found||found->report.height>=block.Height())
+   throw std::runtime_error("Accepted rosette report attribution unavailable");
+  const auto& report=*found;
   const auto gold_height=report.report.height;
   const bool early=report.jobs.front()&&std::ranges::all_of(report.jobs,[&](const auto& job){
     return job&&job->passed_height==gold_height&&job->issued==report.jobs.front()->issued;
@@ -127,7 +120,7 @@ void ObserveLeaderboardGoldRecords(const ChainstateManager& manager,const Verifi
    cached=policies.emplace(policy_height,*resolved.policy).first;
   }
   const auto& policy=cached->second.Definition().evidence;
-  const auto gap=ReadLeaderboardGap(claim.evidence.scientific_bytes,limits);
+  const auto gap=ReadCertifiedGap(claim.evidence.scientific_bytes,limits);
   size_t tier=2;
   for(;tier<=4;++tier){
    const auto target=policy.target_numerator-Integer{tier-1}*policy.target_denominator;
@@ -181,6 +174,7 @@ std::shared_ptr<const NativeLeaderboardSnapshot> ReadLeaderboardSnapshot(Chainst
  if(gold&&increment)for(const auto& row:previous->rows)if(row.rosettes.largest_gap)
   gold_totals.emplace(row.operator_id,LeaderboardGoldRecords{row.rosettes,row.signing_scripts,row.last_activity_height});
  std::map<int32_t,ChainSciencePolicy> science_policies;
+ const auto rosette_reports=RosetteReportsAt(*ledger,anchor->nHeight);
  const int32_t first=increment?previous->height+1:1;
  // Copy at most sixteen authenticated immutable coinbases while locked;
  // release cs_main before decoding enrollment JSON or allocating projection
@@ -217,7 +211,7 @@ std::shared_ptr<const NativeLeaderboardSnapshot> ReadLeaderboardSnapshot(Chainst
    if(gold&&(!window.utc_start||window.Contains(LeaderboardEventTime(*anchor,block.Height())))){
     try{
      ObserveLeaderboardGoldRecords(manager,block,*anchor,*history_view,*archive,*science_budget,*ledger,
-                                  bindings,gold_totals,science_policies);
+                                  rosette_reports,bindings,gold_totals,science_policies);
     }catch(const std::exception& error){throw JSONRPCError(RPC_MISC_ERROR,error.what());}
    }
   }

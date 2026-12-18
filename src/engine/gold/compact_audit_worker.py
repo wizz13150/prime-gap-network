@@ -246,6 +246,8 @@ class CompactAuditHandoff:
         self._rosettes_early = OrderedDict()  # Golds already queued at their audit, before their settlement
         self._rosette_after = ""
         self._rosette_scan = self._pending_rosettes()
+        self._tickets_taken = False  # the chain takes the rosettes of a ticket without a Gold (ticket_rosettes_from)
+        self._ticket_scan = self._tickets_without_gold()
         self._rosette_lock = Lock()
         self._round_reached = False
         self._served_local_slots = deque(maxlen=2 * MAX_PENDING_REPORTS)
@@ -533,8 +535,10 @@ class CompactAuditHandoff:
     def _rosette_key(path, report):
         return report.request + path.suffix.removeprefix(".settled")
 
-    @staticmethod
-    def _late_ack(path, state):
+    def _late_ack(self, path, state):
+        """Where an archive that stays notes its offer done. None: its proof file alone tells what is left to offer."""
+        if not path.suffix.startswith(_LATE_ARCHIVES + ((".settled",) if self._tickets_taken else ())):
+            return None
         # Two archives can share a request, but have different blinding factors.
         return path.with_suffix(".rosettes-done-" + sha256(canonical_bytes(state)).hexdigest())
 
@@ -555,8 +559,9 @@ class CompactAuditHandoff:
             self._rosettes_due.setdefault(self._rosette_key(path, report), [path, state, report, 0])
 
     def _late_rosettes(self, path, state, report):
-        """A reissued or superseded report can settle on a returning branch."""
-        if self.rosette_builder is None or not path.suffix.startswith(_LATE_ARCHIVES):
+        """A reissued or superseded report can settle on a returning branch, and a ticket without a Gold settles
+        before the chain takes its rosettes."""
+        if self.rosette_builder is None or self._late_ack(path, state) is None:
             return
         with self._files:
             if self._late_ack(path, state).exists() or path.is_symlink() or read_state(path) != state:
@@ -596,6 +601,28 @@ class CompactAuditHandoff:
                 reader.take(64)
         raise ValueError("Empty retained rosette batch")
 
+    def _tickets_without_gold(self):
+        """One pass over the settled tickets without a Gold, from the height the chain takes their rosettes. Before it
+        their proofs were dropped at the refusal: the sealed reports are kept, so the proofs are built again."""
+        rules, root = rules_for(self.client.genesis), self.cycle.outbox.root
+        if not rules.ticket_rosettes_from:
+            return
+        while not rules.ticket_rosettes_active((self.client.status().get("head_height") or 0) + 1):
+            yield
+        self._tickets_taken = True
+        if not (root / "compact-audits").is_dir():
+            return
+        for page in self._archive_pages(root / "compact-audits", ""):
+            for path in (root / "compact-audits" / name for _, name in page):
+                if path.suffix.startswith(".settled"):
+                    try:
+                        archived = self._archived_report(root, path, rosettes=True)
+                        if archived is not None and self._won_no_gold(archived[1]):
+                            self._late_rosettes(*archived)
+                    except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
+                        self._attention("Retained rosette needs attention", error)
+                    yield
+
     def _won_no_gold(self, state):
         """True only when the sealed report itself shows that this ticket never had a Gold to claim."""
         if state.get("gold_membership_root") is not None:
@@ -612,9 +639,10 @@ class CompactAuditHandoff:
         """Offer one ticket's rosettes. A node that answers "invalid scope" is reachable: retrying the same batch
         for ever only held back the rosettes of every later Gold (LB, 16 Dec 2026).
 
-        The chain takes only the rosettes of a ticket whose Gold won a block, and judges each of them with the
-        Gold target of the block after that Gold, which can differ from the ticket's. One claim refused refuses
-        its whole batch, so the batch is halved to let the others through."""
+        The chain takes the rosettes of a ticket whose Gold won a block and, from ticket_rosettes_from on, those of
+        a ticket audited without a Gold (_tickets_without_gold). It judges each rosette with the Gold target of the
+        block its audit opened on, which can differ from the ticket's. One claim refused refuses its whole batch, so
+        the batch is halved to let the others through."""
         def accepted(part):
             try:
                 self.client.stage_rosette_claims(head, part)
@@ -624,7 +652,8 @@ class CompactAuditHandoff:
                     raise  # an outage: the whole batch stays retained
                 return False
 
-        if accepted(script) or (rules_for(self.client.genesis).open_audits and self._won_no_gold(state)):
+        if accepted(script) or (rules_for(self.client.genesis).open_audits and not self._tickets_taken
+                                and self._won_no_gold(state)):
             return
         pending, kept = [self._rosette_entries(script)], False
         while pending:
@@ -670,7 +699,7 @@ class CompactAuditHandoff:
         prepared = self._rosette_path(path)
         if prepared.is_symlink():
             raise ValueError("Unexpected rosette proof link")
-        ack = self._late_ack(path, state) if path.suffix.startswith(_LATE_ARCHIVES) else None
+        ack = self._late_ack(path, state)
         if ack is not None and ack.exists():
             prepared.unlink(missing_ok=True)
             return
@@ -776,6 +805,11 @@ class CompactAuditHandoff:
                     self._resume_rosette()
                 except OSError as error:
                     self._rosette_scan = self._pending_rosettes()
+                    self._attention("Rosette scan will retry", error)
+                try:
+                    next(self._ticket_scan, None)
+                except (OSError, WorkConnectionError) as error:
+                    self._ticket_scan = self._tickets_without_gold()
                     self._attention("Rosette scan will retry", error)
             self._offer_next_rosette(cancelled)
         finally:
@@ -1549,8 +1583,9 @@ class CompactAuditHandoff:
         held = {}
         for path, state, report in self._active():
             # A Gold deposited for the audits without its miner has no opening of its own, but its node must still
-            # say when a block carries its audit: without that its rosettes never left (17 Dec 2026).
-            followed = state.get("deposit") and state.get("gold_membership_root") is not None
+            # say when a block carries its audit: without that its rosettes never left (17 Dec 2026). So does a
+            # ticket without a Gold once the chain takes its rosettes too.
+            followed = state.get("deposit") and (self._tickets_taken or state.get("gold_membership_root") is not None)
             if ((state.get("early_proof") is not None or followed) and report.assigned_ticket is not None
                     and (self._open_marks.get(report.request) != "settled" or path.is_file())):
                 held[report.request] = (path, state, report)

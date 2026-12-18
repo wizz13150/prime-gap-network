@@ -8,6 +8,7 @@
 #include <pgn/gold_chain_rules.h>
 #include <pgn/native_gold_self_reservation.h>
 #include <pgn/native_gold_open_audit.h>
+#include <pgn/native_early_gold_accepted_history.h>
 #include <common/signmessage.h>
 #include <key.h>
 #include <script/sign.h>
@@ -1023,6 +1024,88 @@ static void UniqueTickets()
     Need(!CheckEarlyGoldAuditFacts(crossing, chain, Receipts{ticket(70, 3, 5)}, true), "Never twice after the height");
 }
 
+// Robert, 17 Dec 2026: the rosettes of a ticket audited without a Gold are paid by any Gold, from a given height.
+static void TicketRosettes()
+{
+    const auto today = GoldChainRulesFor(*uint256::FromHex("551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd"));
+    Need(today.ticket_rosettes_from == TicketRosettesFrom551f12d3, "551f12d3 takes the delivered height");
+    for (const auto& entry : GoldChainRuleTable)
+        Need(&entry == &GoldChainRuleTable.back() || !entry.rules.ticket_rosettes_from, "Every other chain keeps its rosettes");
+    Need(TicketRosettesFrom551f12d3 != 0 || !TicketRosettesActive(today, std::numeric_limits<int32_t>::max()),
+         "Height 0: never active");
+    auto on = today;
+    on.ticket_rosettes_from = 700;
+    Need(!TicketRosettesActive(on, 699) && TicketRosettesActive(on, 700) && TicketRosettesActive(on, 701),
+         "Active from its carrier height on, never before");
+    on.ticket_unique_from = 0;
+    Need(!TicketRosettesActive(on, 700), "Never without one settled ticket per range");
+
+    // A claim names the range its gap starts in, and the range its settled ticket.
+    const auto chain = *uint256::FromHex("551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd");
+    const RangePoolDefinition domain{Integer{1000}, Integer{1000}, Integer{50}, 1, 1};
+    FactView view{CoinsViewEmpty::Get()};
+    const auto fact = [&](uint64_t range) { return FactClaim{Work(50, range), Work(51, range)}; };
+    for (const uint64_t range : {0, 7, 49}) view.facts.emplace(EarlyTicketRangeKey(chain, range), fact(range));
+    const auto found = [&](const Integer& lower, std::string_view version = "PGN certified gap V2") {
+        pgn::core::detail::Writer out{{}, EncodingLimits{0, 4096, 32, 0}};
+        out.domain(version);
+        out.integer(lower);
+        out.integer(Integer{40});
+        GoldRosetteClaimProof claim;
+        claim.evidence.scientific_bytes = out.data;
+        return TicketRosetteFact(view, chain, claim, domain);
+    };
+    Need(found(1000) == fact(0) && found(1999) == fact(0) && found(8500) == fact(7) &&
+         found(8500, "PGN certified gap V1") == fact(7) && found(50999) == fact(49), "The ticket of the gap's range");
+    Need(!found(2000) && !found(999) && !found(51000) && !found(8500, "PGN certified gap V3") &&
+         !TicketRosetteFact(view, chain, GoldRosetteClaimProof{}, domain), "No ticket, no range or no gap: nothing");
+
+    // A ticket and, later, another miner's Gold on one range: one request, and each claim is in its own report.
+    const auto report_of = [&](uint8_t ticket, const std::optional<Digest>& membership) {
+        const EncodingLimits limits{100, 4096, 32, 100};
+        NativeReportAudit audit;
+        audit.range = {{}, Integer{8000}, Integer{1000}, 100};
+        audit.range.ticket_id.fill(ticket);
+        audit.compact_gold_proof = true;
+        audit.report.commitment.request = uint256::ONE;
+        std::vector<SegmentResult> segments;
+        for (uint32_t i = 0; i < 100; ++i) segments.push_back({i, {}});
+        segments[25].records.push_back({Integer{8255}, Integer{40}, 1});
+        auto root = commitRange(audit.range, segments, limits, AuditSha).root;
+        GoldRosetteClaimProof claim;
+        claim.request = uint256::ONE;
+        claim.evidence.segment_bytes = encodeSegment(audit.range, segments[25], limits);
+        claim.evidence.inclusion = proveSegment(audit.range, segments, 25, limits, AuditSha);
+        if (membership) {
+            claim.opened_roots = std::pair{root, *membership};
+            root = CombinedGoldScientificRoot(root, *membership);
+        }
+        audit.details_root = root;
+        return std::pair{claim, audit};
+    };
+    Digest membership;
+    membership.fill(9);
+    const auto [ticket_claim, ticket] = report_of(1, {});
+    const auto [gold_claim, gold] = report_of(2, membership);
+    NativeAuditLedger ledger;
+    ledger.audit_chain = chain;
+    ledger.emplace(uint256{2}, ticket);
+    const auto closed = RosetteReportsAt(ledger, 1);
+    Need(closed.empty(), "Before the height a ticket's rosette has no report");
+    const RosetteReports alone{{uint256::ONE, &ticket}}, both{{uint256::ONE, &ticket}, {uint256::ONE, &gold}};
+    Need(RosetteReport(alone, ticket_claim) == &ticket && !RosetteReport(closed, ticket_claim), "Found by its request");
+    Need(RosetteReport(both, ticket_claim) == &ticket && RosetteReport(both, gold_claim) == &gold,
+         "The proof of a claim says which of two reports holds it");
+    auto changed = ticket_claim;
+    changed.evidence.segment_bytes.back() ^= 1;
+    auto roots = gold_claim;
+    roots.opened_roots->second[0] ^= 1;
+    Need(!RosetteReport(both, changed) && !RosetteReport(both, roots), "A changed proof is in neither");
+    ledger.emplace(uint256::ONE, gold);
+    Need(RosetteReport(RosetteReportsAt(ledger, 1), gold_claim) == &ledger.at(uint256::ONE),
+         "A Gold's rosettes keep their report, whatever the height");
+}
+
 int main()
 {
     ECC_Context ecc;
@@ -1038,6 +1121,7 @@ int main()
         OwnerCache();
         ReportAudits();
         UniqueTickets();
+        TicketRosettes();
         ReceiptGate();
         AutonomousReceipts();
     } catch (const std::exception& error) {

@@ -4,6 +4,7 @@
 #include <pgn/native_compact_gold_early_projection.h>
 #include <consensus/merkle.h>
 #include <pgn/gold_rosette_claim_wire.h>
+#include <pgn/gold_rosette_report.h>
 
 namespace pgn::core {
 inline bool AppendAcceptedEarlyGoldAudits(const ChainstateManager& manager, const CCoinsView& coins,
@@ -74,21 +75,46 @@ inline auto AcceptedEarlyGoldAuditReader(const ChainstateManager& manager, const
     };
 }
 
+// The audit of a ticket without a Gold is not recorded under its request: the range of the claimed gap finds it, as one
+// ticket is settled per range.
+inline std::optional<FactClaim> TicketRosetteFact(const CCoinsView& view,const uint256& chain,
+    const GoldRosetteClaimProof& claim,const RangePoolDefinition& domain)
+{
+    const auto& proof=claim.evidence.scientific_bytes;
+    try {
+        const auto lower=ReadCertifiedGap(proof,{0,proof.size(),32,0}).first;
+        if (domain.width<=0 || lower<domain.origin) return {};
+        const auto range=compact_gold_audit::GoldPhysicalRange(domain,lower-(lower-domain.origin)%domain.width);
+        if (!range) return {};
+        return view.GetPgnFact(compact_gold_audit::EarlyTicketRangeKey(chain,*range));
+    } catch (const std::invalid_argument&) {
+        return {};
+    }
+}
+
 inline bool AppendRosetteAuditSources(const CCoinsView& view,const CBlockIndex& tip,
     const NativeRequestHistoryArchive& history,const std::vector<GoldRosetteClaimProof>& claims,
-    NativeAuditLedger& ledger)
+    const RangePoolDefinition& domain,NativeAuditLedger& ledger)
 {
     const auto* manager=history.BlockSource();
-    std::set<int32_t> carriers;
-    std::map<uint256,FactClaim> sources;
+    const bool tickets=TicketRosettesActive(GoldChainRulesFor(ledger.audit_chain),tip.nHeight+1);
+    std::map<uint256,uint256> sources; // The root of a report and the block that carries its audit.
     for (const auto& claim : claims) {
-        if (ledger.contains(claim.request)) continue;
-        const auto fact=view.GetPgnFact(compact_gold_audit::EarlyGoldAuditRequestKey(ledger.audit_chain,claim.request));
-        if (!fact || !manager) return false;
-        const auto* carrier=BranchIndex(tip,manager->m_blockman.LookupBlockIndex(fact->block));
+        const bool held=ledger.contains(claim.request);
+        const auto gold=held ? std::nullopt :
+            view.GetPgnFact(compact_gold_audit::EarlyGoldAuditRequestKey(ledger.audit_chain,claim.request));
+        const auto ticket=tickets ? TicketRosetteFact(view,ledger.audit_chain,claim,domain) : std::nullopt;
+        if (!held && !gold && !ticket) return false;
+        if (gold) sources.emplace(gold->work,gold->block);
+        if (ticket) sources.emplace(ticket->work,ticket->block);
+    }
+    for (const auto& [key,audit] : ledger) sources.erase(audit.report.commitment.root);
+    if (!sources.empty() && !manager) return false;
+    std::set<int32_t> carriers;
+    for (const auto& [root,block] : sources) {
+        const auto* carrier=BranchIndex(tip,manager->m_blockman.LookupBlockIndex(block));
         if (!carrier) return false;
         carriers.insert(carrier->nHeight);
-        sources.emplace(claim.request,*fact);
     }
     for (const int32_t height : carriers) {
         NativeAuditLedger projected;
@@ -96,16 +122,13 @@ inline bool AppendRosetteAuditSources(const CCoinsView& view,const CBlockIndex& 
         projected.audit_operator_rules=ledger.audit_operator_rules;
         projected.participants=ledger.participants;
         if (!AppendAcceptedEarlyGoldAudits(*manager,view,history,tip,height,height,projected)) return false;
-        for (const auto& claim : claims) {
-            const auto wanted=sources.find(claim.request);
-            if (wanted==sources.end()) continue;
-            if (auto node=projected.extract(claim.request); !node.empty()) {
-                const auto& audit=node.mapped().report;
-                if(audit.block!=wanted->second.block || audit.commitment.root!=wanted->second.work) return false;
-                ledger.insert(std::move(node));
-            }
+        for (auto& [key,audit] : projected) {
+            const auto wanted=sources.find(audit.report.commitment.root);
+            if (wanted==sources.end() || wanted->second!=audit.report.block) continue;
+            sources.erase(wanted);
+            ledger.emplace(key,std::move(audit));
         }
     }
-    return std::ranges::all_of(claims,[&](const auto& claim){return ledger.contains(claim.request);});
+    return sources.empty();
 }
 } // namespace pgn::core

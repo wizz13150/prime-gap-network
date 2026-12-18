@@ -1,6 +1,6 @@
 """Work reports and compact audit offers carried by the neighbour relay (plan 81, section 16).
 
-Two kinds of piece, registered with NeighbourRelay.add_kind:
+Three kinds of piece, registered with NeighbourRelay.add_kind:
   report  a signed compact Gold report: the exact payload a miner gives the
           planned-report route (PlannedGoldSettlement.stage_report). Its owner
           signs it on one parent, so a report is current while that parent is
@@ -9,6 +9,10 @@ Two kinds of piece, registered with NeighbourRelay.add_kind:
           the compact-audit-offer route takes (CompactAuditRelay.offer). The
           signature covers the job and its seed block, not the head, so the same
           offer keeps the same piece id from one block to the next.
+  rosette one near miss (Silver, Bronze or Rust) of an audited range, with its
+          proof: the claim its finder staged (CompactGoldRosettes.stage). Every
+          node keeps it until a Gold block pays it, so the next Gold of any
+          miner carries the near misses of all of them (Robert, 17 Dec 2026).
 
 verify runs the checks of the gateway path on the piece, without storing it:
   report  stage_report: exact fields and signatures, the planned work at the
@@ -19,6 +23,10 @@ verify runs the checks of the gateway path on the piece, without storing it:
   audit   CompactAuditRelay.offer: exact job, canonical report and seed
           (_inclusion), owner and centile profile, replacement roster, and the
           owner's signature (CompactAuditRelay._verify).
+  rosette the claim is exact, and this node's own Core verifies it at its head
+          (getpgnrosetteclaims). Nothing in it is signed, so a refusal is judged
+          forged only once the audit it names is buried: before, this node may
+          lack the block that carries the audit, or be on another branch.
 Verdicts: True valid; False malformed, foreign chain or bad signature (strike);
 None cannot judge now (unknown head or block, no inclusion yet); STALE out of
 time (older head, ticket hour or audit window over), refused without a strike.
@@ -27,14 +35,19 @@ deliver hands the piece to the gateway route itself (planned_report,
 compact_audit_offer): the store accepts it only through the full gateway path.
 """
 
+from collections import OrderedDict, deque
 from contextlib import closing
+from hashlib import sha256
 import json
 import sqlite3
 from threading import Lock
-from time import time
+from time import monotonic, time
 
+from compact_gold_rosettes import claim_position, claim_wire_key
 from gold_audit_proof import GoldReport
 from gold_chain_rules import rules_for
+from horizon_gold_proof import canonical_hex
+from relay_open_audits import SETTLE_DEPTH
 from self_reservations import SelfReservation
 from light_gateway import (ActorOrRoundNotAssigned, CoreObservationError, DECIMAL, HeadChanged, InvalidScope, SCRIPT,
                            TicketPlanInactive, _hash, _validate_signature)
@@ -43,10 +56,16 @@ from work_relay import MAX_PIECE, STALE
 
 REPORT = "report"
 AUDIT = "audit"
+ROSETTE = "rosette"
 MAX_REPORT_BYTES = MAX_PIECE   # the relay's own piece limit, well under the Core's 64 KB frame
 MAX_AUDIT_BYTES = MAX_PIECE
 HELD_REPORTS = 1024            # reports remembered for announcement, newest kept
 HELD_AUDITS = 512              # open audit offers announced per sweep, newest first
+ROSETTE_DOMAIN = b"PGN/RELAY-ROSETTE/1\0"
+MAX_ROSETTE_BYTES = MAX_PIECE  # measured on chain 551f12d3: 4 KB each
+HELD_ROSETTES = 1024           # unpaid near misses announced per sweep, oldest first (a block carries about 100)
+ROSETTE_CHECKS = 600           # neighbours' near misses this node's Core verifies per minute at most
+ROSETTE_REANNOUNCE = 60.0      # seconds between two announcements of the same waiting near misses
 REPORT_SCOPE = frozenset({"anchor", "actor_script", "round", "head_hash"})
 REPORT_ROOTS = frozenset({"count_root", "scientific_root", "signature"})
 
@@ -91,6 +110,20 @@ def decode_audit(data):
     """(genesis, job, signature) of an audit piece; ValueError when malformed."""
     item = _decode(data, {"genesis", "job", "signature"}, MAX_AUDIT_BYTES)
     return item["genesis"], item["job"], item["signature"]
+
+
+def encode_rosette(genesis, entry):
+    return ROSETTE_DOMAIN + canonical_hex(genesis, 32) + entry
+
+
+def decode_rosette(data):
+    """(genesis, claim) of a rosette piece; ValueError unless it holds exactly one canonical claim."""
+    raw = bytes(data)
+    start = len(ROSETTE_DOMAIN) + 32
+    if not start < len(raw) <= MAX_ROSETTE_BYTES or not raw.startswith(ROSETTE_DOMAIN):
+        raise ValueError("Malformed rosette piece")
+    claim_position(raw[start:])
+    return raw[len(ROSETTE_DOMAIN):start].hex(), raw[start:]
 
 
 def early_pledges(gateway):
@@ -437,8 +470,123 @@ class AuditKind:
         return pieces
 
 
+class RosetteKind:
+    """Audited near misses waiting for a Gold block (the rosette-claims route), one claim per piece.
+
+    The store is CompactGoldRosettes, on disk: what a node received survives its restart and is announced
+    again. The sender keeps its own copy until a block pays the claim, so a lost piece loses nothing."""
+
+    name = ROSETTE
+
+    def __init__(self, gateway, *, reannounce=None, clock=monotonic):
+        self.gateway, self.reannounce, self.clock = gateway, reannounce, clock
+        self._verified = OrderedDict()  # piece digest -> Core's row, between verify and deliver
+        self._refused = OrderedDict()   # piece digest -> head at which Core refused it, or saw it paid
+        self._checks = deque()
+        self._pieces = None, []
+        self._announced = None, None    # head and time of the last announcement
+
+    @property
+    def queue(self):
+        return self.gateway.gold_settlement.rosettes
+
+    def _may_check(self):
+        now = self.clock()
+        while self._checks and self._checks[0] <= now - 60.0:
+            self._checks.popleft()
+        if len(self._checks) >= ROSETTE_CHECKS:
+            return False
+        self._checks.append(now)
+        return True
+
+    @staticmethod
+    def _keep(memory, key, value):
+        memory[key] = value
+        while len(memory) > 4096:
+            memory.popitem(last=False)
+
+    def _forged(self, head, request):
+        """Core refused this claim although the audit it names is buried here: no branch makes it valid."""
+        rows = self.gateway._call("getpgnauditstate", [0, 1, None, [request], head["head_hash"]])
+        if type(rows) is not list or len(rows) != 1 or type(rows[0]) is not dict or rows[0].get("audited") is not True:
+            return False
+        jobs = rows[0].get("jobs")
+        heights = [job.get("passed_height") for job in jobs if type(job) is dict] if type(jobs) is list else []
+        return (len(heights) == 2 and all(type(height) is int for height in heights)
+                and head["head_height"] - max(heights) >= SETTLE_DEPTH)
+
+    def verify(self, data):
+        g, queue = self.gateway, self.queue
+        try:
+            genesis, entry = decode_rosette(data)
+        except ValueError:
+            return False
+        if genesis != g.genesis:
+            return False
+        held = queue.held(entry)
+        if held is not None:
+            return True if held else STALE  # one proof per near miss: a second encoding is never relayed
+        head = g._head()
+        if not head["ready"] or not queue.room():
+            return None
+        digest, tip = sha256(data).digest(), head["head_hash"]
+        if self._refused.get(digest) == tip or not self._may_check():
+            return None
+        try:
+            row = queue.check(tip, entry)
+        except InvalidScope:
+            if g._head()["head_hash"] != tip:
+                return None
+            if self._forged(head, claim_wire_key(entry)[0][::-1].hex()):
+                return False
+            self._keep(self._refused, digest, tip)
+            return None
+        if row[3]:
+            # Paid by a block here: nothing to keep. Not refused for good, a reorganisation may unpay it.
+            self._keep(self._refused, digest, tip)
+            return None
+        self._keep(self._verified, digest, row)
+        return True
+
+    def deliver(self, data):
+        row = self._verified.pop(sha256(data).digest(), None)
+        if row is None:
+            _, entry = decode_rosette(data)
+            if self.queue.held(entry):
+                return False
+            row = self.queue.check(self.gateway._ready_head(None, "relayed rosette claim")["head_hash"], entry)
+        return self.queue.receive(row)
+
+    def pieces(self):
+        g, queue = self.gateway, self.queue
+        head = g._head()
+        if not head["ready"]:
+            return []
+        tip = head["head_hash"]
+        try:
+            queue.sweep(tip)
+        except (CoreObservationError, OSError, RuntimeError, ValueError, sqlite3.Error):
+            pass  # looked at again at the next turn; the waiting claims are announced all the same
+        revision = queue.revision
+        if self._pieces[0] != revision:
+            try:
+                pieces = [encode_rosette(g.genesis, entry) for entry in queue.waiting(HELD_ROSETTES)]
+            except sqlite3.Error:
+                return self._pieces[1]
+            # A claim over the relay's limit still rides in this node's own Gold.
+            self._pieces = revision, [piece for piece in pieces if len(piece) <= MAX_ROSETTE_BYTES]
+        held, now = self._pieces[1], self.clock()
+        if held and self.reannounce is not None and self._announced[0] != tip and (
+                self._announced[1] is None or now - self._announced[1] >= ROSETTE_REANNOUNCE):
+            # A neighbour that lacked the audit's block dropped the claim: it may judge it now. Those that
+            # have it skip the announcement, so the bytes still travel once.
+            self._announced = tip, now
+            self.reannounce((ROSETTE,))
+        return held
+
+
 def register_report_kinds(relay, gateway):
-    """Carry reports and audit offers on this engine's relay, when its gateway serves them."""
+    """Carry reports, audit offers and near misses on this engine's relay, when its gateway serves them."""
     kinds = []
     if getattr(gateway, "archive_free_gold", False) and getattr(gateway, "gold_settlement", None) is not None:
         reports = relay.add_kind(ReportKind(gateway))
@@ -446,4 +594,6 @@ def register_report_kinds(relay, gateway):
         kinds.append(reports)
     if getattr(gateway, "compact_audits", None) is not None:
         kinds.append(relay.add_kind(AuditKind(gateway)))
+    if getattr(getattr(gateway, "gold_settlement", None), "rosettes", None) is not None:
+        kinds.append(relay.add_kind(RosetteKind(gateway, reannounce=relay.reannounce)))
     return kinds
