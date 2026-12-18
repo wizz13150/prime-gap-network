@@ -190,6 +190,11 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);try{
  exchange(400000,coreRpcResponseLimit("getpgnauditactivity"),false,false);
  exchange(400000,coreRpcResponseLimit("getbalances"),true,true);
  exchange(600000,coreRpcResponseLimit("getpgnauditactivity"),true,true);
+ // One coinbase of the real chain (block 34: 868,971 hex digits) read over HTTP for the published gaps.
+ exchange(868971,coreRpcResponseLimit("getrawtransaction",CoreBlockTransactionResponseBytes),false,false);
+ exchange(868971,coreRpcResponseLimit("getrawtransaction"),true,true);
+ exchange(2*2000000,coreRpcResponseLimit("getrawtransaction",CoreBlockTransactionResponseBytes),false,false);
+ exchange(2*2000000+2000,coreRpcResponseLimit("getrawtransaction",CoreBlockTransactionResponseBytes),true,true);
  slowInspection(false);
  slowInspection(true);
  std::cout<<"PASS real HTTP: large native response preserved, excess data stopped before server completion, callback once\n";

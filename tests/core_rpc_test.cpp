@@ -21,5 +21,24 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);using namespace p
   if(!value.error.isEmpty()||value.value.toString().size()!=400000)return 7;
  }
  if(decodeCoreRpcResponse(large,"unique","getbalances").error.isEmpty())return 8;
+ // The published-gap reader asks for one block at a time. The coinbase of one block of the
+ // real chain is up to 435,000 bytes (870,000 hex digits), far over the 256 KiB default; a
+ // block holds at most 2,000,000 weight units, so a transaction is at most 4,000,000 hex digits.
+ {
+  const auto head=QByteArray("{\"jsonrpc\":\"2.0\",\"id\":\"unique\",\"result\":");
+  const auto coinbase=head+"\""+QByteArray(868971,'a')+"\"}";
+  const auto ids=head+"{\"tx\":[\""+QByteArray(300000,'b')+"\"]}}";
+  const auto ceiling=head+"\""+QByteArray(2*2000000,'c')+"\"}";
+  const auto beyond=head+"\""+QByteArray(2*2000000+2000,'d')+"\"}";
+  if(CoreBlockTransactionResponseBytes!=2*2000000+1024)return 11;
+  if(!decodeCoreRpcResponse(coinbase,"unique","getrawtransaction",CoreBlockTransactionResponseBytes).error.isEmpty())return 12;
+  if(!decodeCoreRpcResponse(ceiling,"unique","getrawtransaction",CoreBlockTransactionResponseBytes).error.isEmpty())return 13;
+  if(!decodeCoreRpcResponse(ids,"unique","getblock",CoreBlockIdListResponseBytes).error.isEmpty())return 14;
+  // Every other read keeps its own bound: only a read that asks for the block bound gets it.
+  if(decodeCoreRpcResponse(coinbase,"unique","getrawtransaction").error.isEmpty())return 15;
+  if(decodeCoreRpcResponse(ids,"unique","getblock").error.isEmpty())return 16;
+  // A response past the block bound is still refused.
+  if(decodeCoreRpcResponse(beyond,"unique","getrawtransaction",CoreBlockTransactionResponseBytes).error.isEmpty())return 17;
+ }
  std::cout<<"PASS exact request identity, valid genuine Core response forms, bounded/error/malformed/foreign rejection and PID-birth-generation lifecycle isolation\n";
 }

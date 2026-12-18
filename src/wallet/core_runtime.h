@@ -163,8 +163,8 @@ private:
  bool persistOwned();
  struct NativeStorageRead;
  void continueNativeBlockStorage(const std::shared_ptr<NativeStorageRead>&);
- void rpc(const QString&,const QJsonArray&,std::function<void(QJsonValue,QString)>,bool wallet=false,int timeoutMs=3000,const QString& walletName={},CoreRpcChannel channel=CoreRpcChannel::General);
- void rpcWire(const QString&,const QByteArray&,std::function<void(CoreRpcResult,QByteArray)>,bool wallet,int timeoutMs,const QString& walletName,CoreRpcChannel channel=CoreRpcChannel::General);
+ void rpc(const QString&,const QJsonArray&,std::function<void(QJsonValue,QString)>,bool wallet=false,int timeoutMs=3000,const QString& walletName={},CoreRpcChannel channel=CoreRpcChannel::General,qsizetype responseLimit=0);
+ void rpcWire(const QString&,const QByteArray&,std::function<void(CoreRpcResult,QByteArray)>,bool wallet,int timeoutMs,const QString& walletName,CoreRpcChannel channel=CoreRpcChannel::General,qsizetype responseLimit=0);
  void auditRpc(const QString&,const QJsonArray&,std::function<void(QJsonValue,QString)>);
  void inspectRpc(const QString&,const QJsonArray&,std::function<void(CoreRpcResult)>,int timeoutMs=CoreInspectionTimeoutMs);
  void inspectFailed(const QString& operation,const CoreRpcResult&);

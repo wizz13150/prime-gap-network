@@ -85,6 +85,8 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
       if (!seen) { check(false, `${key}: no view`); continue; }
       check(!errors.length, `${key}: script error ${errors[0]}`);
       check(!stale.test(seen.text), `${key}: "${seen.text.match(stale)?.[0]}" is on the page`);
+      // A read of the chain that Core refused for its size (a coinbase past 256 KiB) is never left as the answer of a view.
+      check(!/gaps are unavailable|exceeds \d+ byte bound/i.test(seen.text), `${key}: the published gaps are unavailable (${seen.text.match(/(The published gaps are unavailable[^\n]*)/i)?.[1]})`);
       if (!miner) check(!foreign.some(mark => seen.text.includes(mark)), `${key}: reads another chain (${foreign.find(mark => seen.text.includes(mark))})`);
       check(!seen.frames && !seen.images, `${key}: a frozen picture or document is shown`);
       check(seen.first && /\.$/.test(seen.lead) && seen.lead.length <= 130, `${key}: the sentence under the title is missing or too long: ${seen.lead}`);

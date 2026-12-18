@@ -14,13 +14,28 @@ struct CoreEpoch {
  bool matches(const CoreEpoch& other)const{return pid>0&&!birth.isEmpty()&&pid==other.pid&&birth==other.birth&&generation==other.generation;}
 };
 struct CoreRpcResult {QJsonValue value;QString error;bool applicationError{};std::optional<int> applicationCode;};
-inline qsizetype coreRpcResponseLimit(const QString& method){
+// One block is the unit of the raw chain reads (the published-gap reader asks for one block
+// at a time, 16 per batch), and Core refuses any block above MAX_BLOCK_WEIGHT weight units
+// (consensus/consensus.h of the Core this node is built from). A transaction cannot be
+// split across calls, so the bound for reading one is that of a block, not a larger guess:
+// it does not grow with the chain. The coinbase of a Gold block carries the winning proof
+// and the near-miss claims; the largest on the real chain (block 34) is 434,000 bytes.
+inline constexpr qsizetype CoreMaxBlockWeight=2000000;
+// getrawtransaction of one transaction as hex: a serialised transaction is at most
+// MAX_BLOCK_WEIGHT bytes (one weight unit per witness byte, four per other byte).
+inline constexpr qsizetype CoreBlockTransactionResponseBytes=2*CoreMaxBlockWeight+1024;
+// getblock with verbosity 1: the header fields plus one 64-digit id per transaction, and a
+// valid transaction weighs at least 240 units (MIN_TRANSACTION_WEIGHT).
+inline constexpr qsizetype CoreBlockIdListResponseBytes=(CoreMaxBlockWeight/240)*70+4096;
+// A read passes `explicitLimit` only when its response is one block's worth of data.
+inline qsizetype coreRpcResponseLimit(const QString& method,qsizetype explicitLimit=0){
+ if(explicitLimit>0)return explicitLimit;
  // These native payloads have a512KiB server budget. The JSON-RPC envelope
  // adds its own result/id/error fields outside that payload.
  return method=="getpgnauditactivity"||method=="getpgnworkview"||method=="getpgnticketatlas"?524288+1024:262144;
 }
-inline CoreRpcResult decodeCoreRpcResponse(const QByteArray& bytes,const QString& expectedId,const QString& method={}){
- if(bytes.size()>coreRpcResponseLimit(method)||expectedId.isEmpty())return {{},"Core RPC response exceeds bound or request identity is missing"};
+inline CoreRpcResult decodeCoreRpcResponse(const QByteArray& bytes,const QString& expectedId,const QString& method={},qsizetype explicitLimit=0){
+ if(bytes.size()>coreRpcResponseLimit(method,explicitLimit)||expectedId.isEmpty())return {{},"Core RPC response exceeds bound or request identity is missing"};
  QJsonParseError parse;const auto document=QJsonDocument::fromJson(bytes,&parse);
  if(parse.error!=QJsonParseError::NoError||!document.isObject())return {{},"Core RPC returned invalid JSON"};
  const auto object=document.object();

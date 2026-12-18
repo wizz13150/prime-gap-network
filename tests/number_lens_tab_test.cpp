@@ -3,6 +3,7 @@
 // This program only hosts the tab, off the screen; tests/number_lens_tab_test.cjs opens every view in it and judges
 // what is on the page. Usage: pgn-number-lens-tab-test <chain.qz> <profile folder> [miner folder]
 #include "ui/number_lens_view.h"
+#include "wallet/core_rpc.h"
 #include "wallet/disclosed_reports.h"
 #include "wallet/public_work_snapshot.h"
 
@@ -67,8 +68,17 @@ int main(int argc, char** argv) {
     sources.blocks.hashAt = [blocks](int height, std::function<void(QString, QString)> reply) {
         reply(blocks.at(height - 1).toObject().value("hash").toString(), {});
     };
-    sources.blocks.blockAt = [blocks](int height, std::function<void(pgn::science::ChainBlock, QString)> reply) {
+    // The recorded blocks come back through the same bound as the real read of a coinbase from Core
+    // (CoreRuntime::readCoinbase): a response past it is refused with Core's own message. The
+    // environment variable PGN_TEST_CORE_BOUND replaces it, to replay the earlier 256 KiB bound.
+    const qsizetype bound = qEnvironmentVariableIsSet("PGN_TEST_CORE_BOUND")
+                                ? qEnvironmentVariable("PGN_TEST_CORE_BOUND").toLongLong()
+                                : pgn::wallet::coreRpcResponseLimit("getrawtransaction", pgn::wallet::CoreBlockTransactionResponseBytes);
+    sources.blocks.blockAt = [blocks, bound](int height, std::function<void(pgn::science::ChainBlock, QString)> reply) {
         const auto row = blocks.at(height - 1).toObject();
+        constexpr qsizetype envelope = 100;  // {"result":"...","error":null,"id":"<uuid>"}
+        if (row.value("coinbase").toString().size() + envelope > bound)
+            return reply({}, QStringLiteral("Core RPC response exceeds %1 byte bound").arg(bound));
         reply({height, row.value("hash").toString(), row.value("previous").toString(), row.value("coinbase").toString()}, {});
     };
 

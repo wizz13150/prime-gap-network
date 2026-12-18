@@ -136,6 +136,11 @@ void checkRealBlocks(const QVector<Fixture>& blocks)
         require(merit > 20 && merit < 40, where + "implausible Gold merit");
     }
     require(nearMissBlocks >= 2 && nearMissBlocks < blocks.size(), "fixtures need blocks with and without near misses");
+    // A coinbase of the real chain can be 435,000 bytes: past the 256 KiB bound that once refused it as hex.
+    // It stays readable: a block is the unit of the read, and its size is limited by the block weight, not by the chain.
+    qsizetype largest = 0;
+    for (const auto& block : blocks) largest = std::max(largest, block.coinbase.size() * 2);
+    require(largest > 262144, "the fixtures hold no coinbase over 256 KiB of hex");
 }
 
 // Real scripts of a block with near misses, to build malformed variants.

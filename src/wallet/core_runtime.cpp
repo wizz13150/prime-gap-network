@@ -776,8 +776,8 @@ void CoreRuntime::begin(bool allowNew,bool automatic){
     prepareManagedCoreProfile(root,runtime,chain,allowNew,coreOwnerPresence);
   }));
 }
-void CoreRuntime::rpc(const QString& method,const QJsonArray& params,std::function<void(QJsonValue,QString)> consume,bool wallet,int timeoutMs,const QString& walletName,CoreRpcChannel channel){
- rpcWire(method,QJsonDocument(params).toJson(QJsonDocument::Compact),[consume=std::move(consume)](CoreRpcResult result,QByteArray){consume(result.value,result.error);},wallet,timeoutMs,walletName,channel);
+void CoreRuntime::rpc(const QString& method,const QJsonArray& params,std::function<void(QJsonValue,QString)> consume,bool wallet,int timeoutMs,const QString& walletName,CoreRpcChannel channel,qsizetype responseLimit){
+ rpcWire(method,QJsonDocument(params).toJson(QJsonDocument::Compact),[consume=std::move(consume)](CoreRpcResult result,QByteArray){consume(result.value,result.error);},wallet,timeoutMs,walletName,channel,responseLimit);
 }
 void CoreRuntime::auditRpc(const QString& method,const QJsonArray& params,std::function<void(QJsonValue,QString)> consume){
  rpc(method,params,std::move(consume),false,3000,{},CoreRpcChannel::Audit);
@@ -809,7 +809,7 @@ void CoreRuntime::consoleRequest(const QString& method,const QByteArray& params,
   consume(raw,result.error);
  },displayedWallet,30000,name.isNull()?QString(""):name);
 }
-void CoreRuntime::rpcWire(const QString& method,const QByteArray& params,std::function<void(CoreRpcResult,QByteArray)> consume,bool wallet,int timeoutMs,const QString& walletName,CoreRpcChannel channel){
+void CoreRuntime::rpcWire(const QString& method,const QByteArray& params,std::function<void(CoreRpcResult,QByteArray)> consume,bool wallet,int timeoutMs,const QString& walletName,CoreRpcChannel channel,qsizetype responseLimit){
  static const QStringList observedMethods{"getblockchaininfo","getblockhash","getconnectioncount","getpeerinfo",
     "getwalletinfo","listwallets","getpgnstate","getpgnleaderboard","getpgnworkview","stop","addnode"};
  QElapsedTimer elapsed;elapsed.start();
@@ -854,9 +854,9 @@ void CoreRuntime::rpcWire(const QString& method,const QByteArray& params,std::fu
  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
  const QString requestId=QUuid::createUuid().toString(QUuid::WithoutBraces);
  auto* reply=network_.post(request,consoleRpcEnvelope(requestId,method,params),timeoutMs,channel);
- readBoundedCoreRpcReply(reply,this,coreRpcResponseLimit(method),[reply,requestId,method,trace,consume=std::move(consume)](QByteArray bytes,bool oversized){
+ readBoundedCoreRpcReply(reply,this,coreRpcResponseLimit(method,responseLimit),[reply,requestId,method,responseLimit,trace,consume=std::move(consume)](QByteArray bytes,bool oversized){
   const auto error=reply->error();const auto http=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();const auto detail=reply->errorString().left(160);reply->deleteLater();
-  if(oversized){trace("response_limit",int(error),http,{});consume({{},QString("Core RPC response exceeds %1 byte bound").arg(coreRpcResponseLimit(method))},{});return;}
+  if(oversized){trace("response_limit",int(error),http,{});consume({{},QString("Core RPC response exceeds %1 byte bound").arg(coreRpcResponseLimit(method,responseLimit))},{});return;}
   if(reply->property("pgn_core_rpc_audit_timeout").toBool()){
    trace("transport_error",int(QNetworkReply::TimeoutError),http,{});
    consume({{},QString::fromLatin1(CoreAuditTimeoutMessage)},{});return;
@@ -865,7 +865,7 @@ void CoreRuntime::rpcWire(const QString& method,const QByteArray& params,std::fu
    trace("total_timeout",int(error),http,{});
    consume({{},"Core RPC inspection exceeded its total response time"},{});return;
   }
-  const auto decoded=decodeCoreRpcResponse(bytes,requestId,method);
+  const auto decoded=decodeCoreRpcResponse(bytes,requestId,method,responseLimit);
   if(error!=QNetworkReply::NoError&&!verifiedRpcHttpError(decoded,http)){trace("transport_error",int(error),http,{});consume({{},QString("Core RPC read failed (%1): %2").arg(int(error)).arg(detail)},{});return;}
   trace(decoded.error.isEmpty()?"ok":"rpc_error",int(error),http,decoded.applicationCode,decoded.value);
   consume(decoded,decoded.error.isEmpty()?bytes:QByteArray{});
@@ -1403,13 +1403,15 @@ void CoreRuntime::readCoinbase(int height,std::function<void(QJsonObject,QString
    const auto block=value.toObject();const auto transactions=block.value("tx").toArray();
    if(!error.isEmpty()||!owner.matches(epoch())||block.value("hash")!=hash||block.value("height").toInt(-1)!=height||transactions.isEmpty()){
     consume({},error.isEmpty()?QString("Core block changed during the read"):error);return;}
+   // One block is the unit of the read; its coinbase cannot be split, so both reads use the
+   // block bound of core_rpc.h (the default 256 KiB refused the largest coinbases of the chain).
    // The block hash lets Core find the coinbase without a transaction index.
    rpc("getrawtransaction",{transactions.first().toString(),false,hash},[this,owner,block,consume](QJsonValue raw,QString error){
     if(!error.isEmpty()||!owner.matches(epoch())||!raw.isString()){consume({},error.isEmpty()?QString("Core coinbase unavailable"):error);return;}
     consume({{"height",block.value("height")},{"hash",block.value("hash")},{"previousblockhash",block.value("previousblockhash")},
              {"coinbase_hex",raw}},{});
-   });
-  });
+   },false,3000,{},CoreRpcChannel::General,CoreBlockTransactionResponseBytes);
+  },false,3000,{},CoreRpcChannel::General,CoreBlockIdListResponseBytes);
  });
 }
 void CoreRuntime::readAuditDetails(const QString& request,std::function<void(QJsonObject,QString)> consume){
