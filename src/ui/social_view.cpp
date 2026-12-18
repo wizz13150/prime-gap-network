@@ -68,6 +68,21 @@ namespace {
 const char* names[]={"Chat","Publications","Forum","Miners"};
 const char* nouns[]={"messages","publications","topics","miners"};
 constexpr int LoadedLimit=500;
+// The members column opens a little wider than its former 204 px, at the same width whatever the names are, and
+// stays adjustable; the width set by hand is kept (Alex, 18 Dec 2026: "pas dynamique au pseudo le plus long").
+constexpr int MembersDefaultWidth=240,MembersMinimumWidth=170,MembersMaximumWidth=460;
+// QSplitter shares its first width in proportion to the sizes it was given: set the column's exact width once the
+// splitter has its own, then leave it to the user's hand (the conversation takes every later change of window width).
+class MembersWidth final:public QObject {
+    QSplitter* split_;int wanted_;bool placed_{};
+public:
+    MembersWidth(QSplitter* split,int wanted):QObject(split),split_(split),wanted_(wanted){split->installEventFilter(this);}
+    bool eventFilter(QObject*,QEvent* event)override{
+        if(!placed_&&event->type()==QEvent::Resize&&split_->width()>wanted_+split_->handleWidth()){
+            placed_=true;split_->setSizes({split_->width()-split_->handleWidth()-wanted_,wanted_});}
+        return false;
+    }
+};
 constexpr qint64 FirstVisitNewWindowMs=24LL*3600*1000;  // a channel seen for the first time: the last day is new
 constexpr int DocumentTargetProperty=QTextFormat::UserProperty+31,DocumentAuthorProperty=QTextFormat::UserProperty+32;
 QLabel* text(const QString& value,QWidget* parent=nullptr){
@@ -179,6 +194,11 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             // The "new messages" pill floats over the conversation; reaching the latest message clears the NEW line.
             connect(chat->newMessagesPill(),&QPushButton::clicked,chat,[this,chat]{chat->jumpToLatest();read(0);});
             chat->linkActivated=[this](QString url){confirmLink(url);};
+            // A message found by search, clicked or chosen with Enter, is shown in its conversation (Alex, 18 Dec 2026).
+            chat->foundActivated=[this,chat](QString id){chat->showInContext(true);filter(0);chat->doItemsLayout();if(chat->showMessage(id))chat->flash(id);};
+            connect(chat,&QListWidget::itemActivated,this,[chat](QListWidgetItem* item){if(chat->searching()&&item&&chat->foundActivated)chat->foundActivated(item->data(Qt::UserRole).toString());});
+            // Enter in the search box goes back from the conversation to the results.
+            connect(p.search,&QLineEdit::returnPressed,this,[this,chat]{if(chat->inContext()){chat->showInContext(false);filter(0);}});
             chat->unseenChanged=[this](bool unseen){if(unseen||firstNewId_.isEmpty())return;firstNewId_.clear();QTimer::singleShot(0,this,[this]{renderChat();});};}
         p.more=new QPushButton(i==0?"Older messages":i==1?"Older publications":i==2?"More topics":"Load more");p.more->setObjectName(QString("pgn-social-more-%1").arg(i));pager->addWidget(p.more);browseBox->addLayout(pager);
         connect(p.more,&QPushButton::clicked,this,[this,i]{read(i,true);});
@@ -191,15 +211,16 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             auto* access=new QPushButton("Roles && members");access->setObjectName("pgn-social-open-access");railBox->addWidget(access);connect(access,&QPushButton::clicked,this,[this]{openAccess();});columns->addWidget(rail);
             channels_->setContextMenuPolicy(Qt::CustomContextMenu);connect(channels_,&QListWidget::customContextMenuRequested,this,[this](QPoint pos){auto* item=channels_->itemAt(pos);if(!item)item=channels_->currentItem();if(!item)return;const QString id=item->data(Qt::UserRole).toString();auto* menu=SocialMenu(this);menu->setProperty("socialSurface",true);auto* copy=menu->addAction("Copy channel ID");connect(copy,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});auto* permissions=menu->addAction("Channel permissions…");connect(permissions,&QAction::triggered,this,[this,id]{openAccess({},id);});connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(channels_->viewport()->mapToGlobal(pos));});
             auto* conversation=new QWidget;conversation->setObjectName("pgn-social-conversation");auto* cb=vertical(conversation,14);cb->setSpacing(12);cb->addWidget(browse,1);cb->addWidget(makeComposer(i));
-            auto* side=new QFrame;side->setObjectName("pgn-social-members-pane");side->setMinimumWidth(170);side->setMaximumWidth(460);membersPane_=side;auto* mb=vertical(side,14);memberCount_=text("Participants unavailable");memberCount_->setProperty("caption",true);mb->addWidget(memberCount_);
+            auto* side=new QFrame;side->setObjectName("pgn-social-members-pane");side->setMinimumWidth(MembersMinimumWidth);side->setMaximumWidth(MembersMaximumWidth);membersPane_=side;auto* mb=vertical(side,14);memberCount_=text("Participants unavailable");memberCount_->setProperty("caption",true);mb->addWidget(memberCount_);
             members_=new QListWidget;members_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);members_->setTextElideMode(Qt::ElideRight);members_->setObjectName("pgn-social-chat-members");members_->setItemDelegate(new SocialMemberDelegate(members_));members_->setAccessibleName("Authenticated channel participants and reported presence");mb->addWidget(members_,1);
             connect(members_,&QListWidget::itemActivated,this,[this]{if(members_->currentItem())openAccess(members_->currentItem()->data(Qt::UserRole).toString());});
             members_->setContextMenuPolicy(Qt::CustomContextMenu);connect(members_,&QListWidget::customContextMenuRequested,this,[this](QPoint pos){auto* item=members_->itemAt(pos);if(!item)item=members_->currentItem();if(!item||item->data(Qt::UserRole).toString().isEmpty())return;const auto id=item->data(Qt::UserRole).toString();auto* menu=SocialMenu(this);menu->setProperty("socialSurface",true);if(id!=identity_.subject){const auto name=item->text().section('\n',0,0);auto* mention=menu->addAction("Mention");connect(mention,&QAction::triggered,this,[this,name]{auto* editor=pages_[0].draft;if(!editor->isEnabled())return;editor->insertPlainText("@"+name+" ");editor->setFocus(Qt::OtherFocusReason);});}auto* copy=menu->addAction("Copy full identity");connect(copy,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});auto* manage=menu->addAction("Roles & member actions…");connect(manage,&QAction::triggered,this,[this,id]{openAccess(id);});connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(members_->viewport()->mapToGlobal(pos.x()<0?QPoint(20,20):pos));});
             // The members column can be widened to read full names, like the other split panes (Alex, 18 Dec 2026);
-            // its width is kept from one run to the next.
+            // it opens at a fixed width, never fitted to the longest name, and a width set by hand is kept.
             auto* split=new QSplitter(Qt::Horizontal);split->setObjectName("pgn-social-members-split");split->setChildrenCollapsible(false);split->setHandleWidth(6);
             split->addWidget(conversation);split->addWidget(side);split->setStretchFactor(0,1);split->setStretchFactor(1,0);
-            const int sideWidth=std::clamp(QSettings().value("social/membersWidth",204).toInt(),170,460);split->setSizes({1000,sideWidth});
+            const int sideWidth=std::clamp(QSettings().value("social/membersWidth",MembersDefaultWidth).toInt(),MembersMinimumWidth,MembersMaximumWidth);
+            split->setSizes({1000,sideWidth});new MembersWidth(split,sideWidth);
             connect(split,&QSplitter::splitterMoved,this,[side]{QSettings().setValue("social/membersWidth",side->width());});
             columns->addWidget(split,1);layout->addLayout(columns,1);
         }
@@ -368,7 +389,8 @@ void SocialView::draftChanged(int i){
 }
 bool SocialView::saveDrafts(){
     autosave_.stop();QString error=!identity_.valid()?"Select identity and network before saving.":loadFailed_?loadError_:store_.save(identity_,drafts_);
-    for(int i=0;i<3;++i){pages_[i].saved->setText(error.isEmpty()?"Saved locally · "+QDateTime::currentDateTimeUtc().toString("HH:mm"):"Draft not saved");pages_[i].saved->setToolTip(safeTip(error));}
+    // The hour of the local save reads on the same clock as the messages above it (it showed UTC without saying so).
+    for(int i=0;i<3;++i){pages_[i].saved->setText(error.isEmpty()?"Saved locally · "+QDateTime::currentDateTime().toString("HH:mm"):"Draft not saved");pages_[i].saved->setToolTip(safeTip(error));}
     if(error.isEmpty()){dirty_=false;pending_.remove(store_.path(identity_));}
     else if(dirty_&&identity_.valid()&&(pending_.contains(store_.path(identity_))||pending_.size()<64))pending_.insert(store_.path(identity_),drafts_);
     return error.isEmpty();
@@ -539,10 +561,14 @@ void SocialView::filter(int i){
     else if(i==0){
         // Rows are not only messages: read each row's own text. Hiding an
         // already hidden row would still schedule a full layout, so compare first.
+        // A found message shown in its conversation brings every row back; the words stay marked.
+        auto* chat=static_cast<SocialChatList*>(p.list);chat->setSearch(query);p.count->setToolTip({});const bool context=chat->inContext();int found=0;
         for(int row=0;row<p.list->count();++row){auto* item=p.list->item(row);const bool match=query.isEmpty()||item->text().contains(query,Qt::CaseInsensitive);
-            if(item->isHidden()==match)item->setHidden(!match);if(match)++visible;}
+            if(item->isHidden()==(match||context))item->setHidden(!(match||context));if(match)++found;if(match||context)++visible;}
         // A message found by search stands alone: it shows its avatar, name and time again (Alex, 18 Dec 2026).
-        static_cast<SocialChatList*>(p.list)->showHeaders(!query.isEmpty());
+        chat->showHeaders(!query.isEmpty()&&!context);
+        if(context&&p.loaded){p.dataSlot->setCurrentIndex(0);p.count->setText(QString("%1 of %2 messages match · shown in the conversation").arg(found).arg(p.entries.size()));p.count->setToolTip("Press Enter in the search box to return to the results.");
+            p.more->setEnabled(identity_.valid()&&bool(services_.read)&&!p.busy&&!p.nextCursor.isEmpty()&&p.entries.size()<LoadedLimit);return;}
     }
     else for(int row=0;row<p.entries.size();++row){const auto& e=p.entries[row];const bool match=(i!=2||e.category==forumCategories_->currentItem()->text())&&(e.title+" "+e.author+" "+e.body+" "+e.reference).contains(query,Qt::CaseInsensitive);p.list->item(row)->setHidden(!match);if(match)++visible;}
     const int total=i==3?p.miners.size():p.entries.size();

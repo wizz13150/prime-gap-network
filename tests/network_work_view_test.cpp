@@ -38,6 +38,23 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   leases[0]=timed;page.insert("leases",leases);refresh->click();app.processEvents();}
  need(table->item(1,5)->text()=="Ledger record 2","historical issue height is labelled");
  need(table->item(1,6)->text()=="—","absent hour is never invented");
+ {// A ticket that gave one Gold or more, whatever its miner, carries tab 01's Gold rosette. Its tooltip names the blocks
+  // found and never the block that settled the report (Alex, 18 Dec 2026: ticket 290 found 112, 173 and 176, settled 120).
+  const auto rowOf=[&](const QString& number){for(int r=0;r<table->rowCount();++r)if(table->item(r,0)&&table->item(r,0)->text()=="Ticket "+number)return r;return -1;};
+  const auto original=reports[2].toObject();auto gold=original;gold.insert("gold",true);gold.insert("miner_script","0014"+QString(40,'e'));
+  reports[2]=gold;page.insert("reports",reports);refresh->click();app.processEvents();
+  int r3=rowOf("3"),r4=rowOf("4");need(r3>=0&&r4>=0,"tickets 3 and 4 are shown");
+  need(dynamic_cast<pgn::ui::GapRosetteDelegate*>(table->itemDelegateForColumn(0))&&table->iconSize()==QSize(17,20),"the ticket column uses tab 01's rosette delegate and badge size");
+  need(table->item(r3,0)->text()=="Ticket 3"&&!table->item(r3,0)->icon().isNull()&&table->item(r3,0)->data(Qt::AccessibleDescriptionRole).toString()=="Gold","a Gold ticket of another miner carries the rosette");
+  need(table->item(r3,0)->toolTip().startsWith("Gold\nExact request: ")&&!table->item(r3,0)->toolTip().contains("block 120"),"without the blocks found, the rosette names no block, never the settling one");
+  need(table->item(r4,0)->icon().isNull()&&table->item(r4,0)->data(Qt::AccessibleDescriptionRole).toString().isEmpty()&&table->item(r4,0)->toolTip().startsWith("Exact request: "),"an ordinary ticket has no rosette");
+  gold.insert("gold_blocks",QJsonArray{176,112,173,112});reports[2]=gold;page.insert("reports",reports);refresh->click();app.processEvents();r3=rowOf("3");
+  need(table->item(r3,0)->toolTip().startsWith(QString::fromUtf8("Gold → blocks 112, 173, 176\nExact request: ")),"several Golds list their blocks once, in chain order");
+  gold.insert("gold_blocks",QJsonArray{112});reports[2]=gold;page.insert("reports",reports);refresh->click();app.processEvents();r3=rowOf("3");
+  need(table->item(r3,0)->toolTip().startsWith(QString::fromUtf8("Gold → block 112\nExact request: "))&&table->item(r3,0)->data(Qt::AccessibleDescriptionRole).toString()==QString::fromUtf8("Gold → block 112"),"one Gold names its block");
+  gold.insert("gold",false);reports[2]=gold;page.insert("reports",reports);refresh->click();app.processEvents();r3=rowOf("3");
+  need(table->item(r3,0)->icon().isNull()&&table->item(r3,0)->data(Qt::AccessibleDescriptionRole).toString().isEmpty()&&!table->item(r3,0)->toolTip().startsWith("Gold"),"a report that is no Gold loses the rosette");
+  reports[2]=original;page.insert("reports",reports);refresh->click();app.processEvents();}
  {// A settled ticket whose issuer gave no time shows the record it was issued by, never "Unavailable".
   const auto originalLease=leases[1].toObject(),originalReport=reports[1].toObject();
   auto settled=originalLease;settled.remove("issued");settled.insert("settlement_height",140);

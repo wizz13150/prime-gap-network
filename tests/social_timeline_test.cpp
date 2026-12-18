@@ -22,6 +22,9 @@
 #include <QScrollBar>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QKeyEvent>
+#include <QSettings>
+#include <QSplitter>
 #include <iostream>
 #include <stdexcept>
 using namespace pgn;
@@ -162,6 +165,10 @@ static void pointer(){
     check(on.x()>origin.x()+10,"A web address in a message is not a link, or the whole line is one");
     check(delegate->linkAt(option,index,on)=="https://example.org/page?x=1","The link must be the address itself, without the comma that follows it");
     check(delegate->linkAt(option,index,origin+QPoint(2,8)).isEmpty(),"Plain words must not be a link");
+    // Discord: the time beside a name, or in the margin of a grouped message, gives the full date under the pointer.
+    {const QRect stampOne=delegate->stampRect(option,index);check(stampOne.isValid()&&option.rect.contains(stampOne)&&stampOne.left()>origin.x()+20,"The time beside the name has no place for its full date");
+     const auto full=ui::SocialMessageDelegate::fullStamp(QDateTime(QDate(2026,12,18),QTime(22,7),QTimeZone::systemTimeZone()));
+     check(full=="Friday 18 December 2026 at 22:07",QString("The full date reads '%1'").arg(full));}
     click(chat.viewport(),origin+QPoint(2,8));check(opened.isEmpty(),"A click on plain words opened a link");
     click(chat.viewport(),on);check(opened=="https://example.org/page?x=1","A click on a link did not ask to open it");
     chat.scrollToBottom();settle();
@@ -230,6 +237,27 @@ static void view(const QString& path){
     check(ui::SocialMessageDelegate::row(list->model()->index(62,0)).groupStart,"A message found by search must show its header");
     search->clear();settle();
     check(!ui::SocialMessageDelegate::row(list->model()->index(62,0)).groupStart,"Clearing the search must put the conversation's grouping back");
+    // Alex, 18 Dec 2026: the searched words stand out in the messages found, and a click on one shows it in the
+    // conversation with the messages around it, as Discord's jump does.
+    {search->setText("message 6");settle(80);int found=0;for(int row=0;row<list->count();++row)if(!list->item(row)->isHidden())++found;
+     check(found==4,"Search 'message 6' must find messages 6 and 60 to 62");
+     list->scrollToItem(list->item(61));settle();
+     const auto index=list->model()->index(61,0);QStyleOptionViewItem option;option.rect=list->visualRect(index);
+     const QPoint origin=delegate->bodyOrigin(option,index);const QImage shot=list->viewport()->grab().toImage();int warm=0;
+     for(int y=origin.y();y<origin.y()+18&&y<shot.height();++y)for(int x=origin.x();x<origin.x()+360&&x<shot.width();++x){const QColor c=shot.pixelColor(x,y);if(c.red()>70&&c.red()<140&&c.green()>60&&c.blue()<80&&c.red()-c.blue()>25)++warm;}
+     check(warm>150,"The searched words are not marked in a message found");
+     auto* clicked=list->item(61);click(list->viewport(),list->visualItemRect(clicked).center());settle(120);
+     int shown=0;for(int row=0;row<list->count();++row)if(!list->item(row)->isHidden())++shown;
+     check(shown==63&&search->text()=="message 6","A click on a result must show the whole conversation and keep the words searched");
+     check(list->currentItem()==clicked&&list->viewport()->rect().contains(list->visualItemRect(clicked).center()),"The clicked result is not shown in the conversation");
+     check(list->viewport()->rect().intersects(list->visualItemRect(list->item(58)))&&list->viewport()->rect().intersects(list->visualItemRect(list->item(62))),"The result must come with the messages around it");
+     check(clicked->data(ui::JumpedRole).toBool(),"The message reached from a result must glow");
+     check(!ui::SocialMessageDelegate::row(list->model()->index(62,0)).groupStart,"In the conversation the messages are grouped again");
+     QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);QApplication::sendEvent(search,&enter);settle(80);
+     shown=0;for(int row=0;row<list->count();++row)if(!list->item(row)->isHidden())++shown;check(shown==4,"Enter in the search box must go back to the results");
+     search->setText("message 62");settle(80);shown=0;for(int row=0;row<list->count();++row)if(!list->item(row)->isHidden())++shown;check(shown==1,"Typing again must search again");
+     search->clear();settle(80);shown=0;for(int row=0;row<list->count();++row)if(!list->item(row)->isHidden())++shown;check(shown==63,"Clearing the search did not restore the conversation");
+     settle(2700);check(!clicked->data(ui::JumpedRole).toBool(),"The glow must fade");}
     // Replying: a bar above the box says whom; the message sent names the original.
     auto* replyBar=social.findChild<QWidget*>("pgn-social-reply-bar");auto* target=social.findChild<QLabel*>("pgn-social-reply-target");
     check(replyBar&&target&&!replyBar->isVisible(),"The reply replyBar must exist and stay hidden until a reply starts");
@@ -251,6 +279,15 @@ static void view(const QString& path){
     QAbstractButton* go=nullptr;for(auto* button:box->buttons())if(button->text().contains("Open"))go=button;
     check(go&&box->defaultButton()!=go,"Opening must be a deliberate choice, not the default button");go->click();settle();
     check(opened==QUrl("https://example.org/a?b=1"),"Agreeing did not open the link");
+    // Alex, 18 Dec 2026: the members column opens a little wider than the old 204 px, at a fixed width that never
+    // follows the longest name; it can be widened by hand, and that width is kept.
+    {auto* split=social.findChild<QSplitter*>("pgn-social-members-split");auto* pane=social.findChild<QWidget*>("pgn-social-members-pane");
+     check(split&&pane&&pane->width()==240,QString("The members column must open at 240 px, not %1").arg(pane?pane->width():-1));
+     social.resize(1100,900);settle();check(pane->width()==240,"The members column must keep its width when the window narrows");social.resize(1366,900);settle();
+     split->setSizes({split->width()-split->handleWidth()-320,320});emit split->splitterMoved(split->width()-320,1);settle();
+     check(pane->width()==320&&QSettings().value("social/membersWidth").toInt()==320,"A width set by hand must be kept");
+     ui::SocialView again(path+".again",services);again.resize(1366,900);again.show();settle(80);
+     check(again.findChild<QWidget*>("pgn-social-members-pane")->width()==320,"A new view must open the members column at the width set by hand");}
 }
 // The chain speaks in the channel: cards from two readings of the leaderboard.
 static void cards(){
@@ -393,8 +430,9 @@ int main(int argc,char** argv){
     try{
         if(!test::prepareOffscreen())return 2;
         QApplication app(argc,argv);app.setFont(QFont("Segoe UI",10));
+        QCoreApplication::setOrganizationName("PGN-test-social-timeline");QSettings().clear();   // the members width starts unset
         QTemporaryDir temp;check(temp.isValid(),"No temporary directory");
         rows();cards();members();widget();pointer();view(temp.path()+"/drafts.json");channels(temp.path()+"/channels/drafts.json");
-        std::cout<<"social timeline: "<<checks<<" checks passed\n";return 0;
+        QSettings().clear();std::cout<<"social timeline: "<<checks<<" checks passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<"FAILED: "<<e.what()<<"\n";return 1;}
 }
