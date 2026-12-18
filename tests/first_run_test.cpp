@@ -719,6 +719,49 @@ void dataFound()
 
 }  // namespace
 
+// WIZZ, 18 Dec 2026: a private update by script replaced the files where Horizon already ran, and the assistant
+// of the new version held its start for nine minutes. Alex: it comes with a release freshly downloaded only.
+void updatedInPlace()
+{
+    Installation used;
+    QTemporaryDir place;
+    const auto b71 = place.filePath("b71"), downloaded = place.filePath("PGN-Horizon-135");
+    auto launch = ordinary();
+    launch.applicationDirectory = b71;
+    need(used.begin(launch) == FirstRunDecision::Show, "the first start from a folder: shown");
+    need(used.value(first_run_key::directory).toString() == QDir::cleanPath(b71), "the folder is remembered");
+    {
+        auto settings = used.settings();
+        markFirstRun(*settings, "completed", "Full Node");
+    }
+    const auto choices = everything(*used.settings());
+    launch.version = QStringLiteral("0.1.0-beta.134");
+    need(used.begin(launch) == FirstRunDecision::Updated, "new files in the same folder: an update, nothing shown");
+    need(used.value(first_run_key::version) == launch.version && used.value(first_run_key::outcome) == "completed" &&
+             everything(*used.settings()) == choices,
+         "only the version is noted: no choice, no role, no mining changes");
+    auto windows = launch;
+    windows.applicationDirectory = QDir::toNativeSeparators(b71).toUpper() + "/";
+    windows.version = QStringLiteral("0.1.0-beta.135");
+    need(used.begin(windows) == FirstRunDecision::Updated, "Windows paths: separators, case and a last slash do not matter");
+    auto fresh = launch;
+    fresh.applicationDirectory = downloaded;
+    fresh.version = QStringLiteral("0.1.0-beta.136");
+    need(used.begin(fresh) == FirstRunDecision::Show, "a release unpacked in a new folder still brings it");
+    auto hidden = ordinary({"--start-minimized"});
+    hidden.applicationDirectory = place.filePath("elsewhere");
+    hidden.version = QStringLiteral("0.1.0-beta.137");
+    need(used.begin(hidden) == FirstRunDecision::NotThisLaunch &&
+             used.value(first_run_key::directory).toString() == QDir::cleanPath(downloaded),
+         "a special launch remembers no folder");
+    {
+        Installation first;
+        auto again = ordinary();
+        again.applicationDirectory = b71;
+        need(first.begin(again) == FirstRunDecision::Show, "never seen on this computer: shown, whatever the folder");
+    }
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -731,6 +774,7 @@ int main(int argc, char** argv)
         everyNewVersion();
         currentChoicesKept();
         afterTheUpdater();
+        updatedInPlace();
         specialLaunches();
         answersApplied();
         closedBeforeTheEnd();

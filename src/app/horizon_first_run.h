@@ -42,6 +42,7 @@ inline constexpr auto outcome = "onboarding/first_run_outcome";
 inline constexpr auto utc = "onboarding/first_run_utc";
 inline constexpr auto role = "onboarding/first_run_role";
 inline constexpr auto version = "onboarding/first_run_version";
+inline constexpr auto directory = "onboarding/first_run_directory";
 inline constexpr auto miningAtClose = "onboarding/mining_at_close";
 inline constexpr auto autoMine = "onboarding/auto_mine";
 inline constexpr auto autoMinePending = "onboarding/auto_mine_pending";
@@ -179,6 +180,7 @@ struct FirstRunLaunch {
     bool disabledByEnvironment{};
     QString version;            // the installed release; empty in a developer build
     bool installedByUpdater{};  // this program is a copy the updater installed (installedByUpdater below)
+    QString applicationDirectory;  // the folder of this program
 };
 
 inline constexpr auto firstRunDisableVariable = "PGN_HORIZON_NO_FIRST_RUN";
@@ -227,11 +229,20 @@ inline bool updateKept(const QString& store, const QString& genesis, const QStri
            !running.isEmpty() && QFileInfo(selected.value("cohort").toString()).canonicalFilePath() == running;
 }
 
+// Alex, 18 Dec 2026: a release freshly downloaded lands in a folder Horizon never ran from. Files replaced in the
+// folder it already ran from (a private update by script, as on WIZZ the same day) are an update: no assistant.
+inline bool sameProgramFolder(const QSettings& settings, const FirstRunLaunch& launch)
+{
+    const auto seen = settings.value(first_run_key::directory).toString();
+    return !seen.isEmpty() && !launch.applicationDirectory.isEmpty() &&
+           QDir::cleanPath(seen).compare(QDir::cleanPath(launch.applicationDirectory), Qt::CaseInsensitive) == 0;
+}
+
 enum class FirstRunDecision {
     Show,          // first ordinary launch of this version: show it now
     AlreadyDone,   // already shown for this version
     NotThisLaunch, // special launch: show nothing, mark nothing
-    Updated        // a version the updater installed: noted as seen, nothing shown
+    Updated        // a version the updater installed or put in the same folder: noted as seen, nothing shown
 };
 
 inline bool firstRunDone(const QSettings& settings) { return settings.value(first_run_key::done, false).toBool(); }
@@ -247,7 +258,8 @@ inline FirstRunDecision decideFirstRun(const QSettings& settings, const FirstRun
     if (firstRunDone(settings) && settings.value(first_run_key::version).toString() == launch.version)
         return FirstRunDecision::AlreadyDone;
     if (!firstRunLaunchIsOrdinary(launch)) return FirstRunDecision::NotThisLaunch;
-    return launch.installedByUpdater ? FirstRunDecision::Updated : FirstRunDecision::Show;
+    const bool updated = launch.installedByUpdater || (firstRunDone(settings) && sameProgramFolder(settings, launch));
+    return updated ? FirstRunDecision::Updated : FirstRunDecision::Show;
 }
 
 // Outcomes: "shown" (displayed, not answered yet), "completed", "closed", "updated" (never shown: updater).
@@ -267,6 +279,8 @@ inline bool markFirstRun(QSettings& settings, const QString& outcome, const QStr
 inline FirstRunDecision beginFirstRun(QSettings& settings, const FirstRunLaunch& launch)
 {
     const auto decision = decideFirstRun(settings, launch);
+    if (decision != FirstRunDecision::NotThisLaunch && !launch.applicationDirectory.isEmpty())
+        settings.setValue(first_run_key::directory, QDir::cleanPath(launch.applicationDirectory));
     if (decision == FirstRunDecision::Show) {
         settings.setValue(first_run_key::version, launch.version);
         markFirstRun(settings, QStringLiteral("shown"));

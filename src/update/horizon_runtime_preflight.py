@@ -11,9 +11,10 @@ from horizon_component_install import inventory
 import stage_component_bundle as stage
 
 
-def candidate_runtime_preflight(cohort,*,expected_inventory_sha256=None):
+def candidate_runtime_preflight(cohort,*,expected_inventory_sha256=None,verified=None):
+    """verified: the inventory(cohort) its caller has just made under its lock."""
     cohort=Path(cohort)
-    value,files,digest,_=inventory(cohort)
+    value,files,digest,_=verified if verified is not None else inventory(cohort)
     if expected_inventory_sha256 is not None:
         stage.require(digest==expected_inventory_sha256,'Candidate runtime differs from authenticated preparation')
     suffix='.exe' if value.get('platform','windows-x86_64')=='windows-x86_64' else ''

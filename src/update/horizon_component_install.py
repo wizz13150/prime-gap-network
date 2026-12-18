@@ -6,7 +6,7 @@ The application lifecycle adapter must drain its exact owned jobs and verify
 the candidate's startup before publishing the selector.
 """
 from pathlib import Path
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -252,12 +252,15 @@ class CohortStore:
         # in this owned store. Permit exactly that verified selected code root,
         # never a wallet/data root or arbitrary nested directory. Download and
         # staging caches retain the stricter, non-overlap rule.
-        # Preparation verifies the files under its locked snapshot before using
-        # them. Here only the owned selector is needed for the overlap check.
+        # Preparation and installation verify the files under their locked
+        # snapshots before using them. Here only the owned selector is needed
+        # for the overlap check.
         if before_preparation:
             _,selected=self._read_selection()
         else:
             selected=Path(self.current()['cohort'])
+        # The selected base and its files, verified by activate() under its lock.
+        self._base_verified_under_lock=None
         for name in context['protected_roots']:
             protected=stage._plain_chain(name)
             if protected.is_relative_to(self.root):
@@ -355,11 +358,16 @@ class CohortStore:
         """The saved preparation, if it is exactly this authenticated release."""
         with locked_cache(self.root,wait_seconds=writer_wait):
             if not reference.is_file():return None
-            before,snapshot=self._current_with_inventory()
+            before,selected=self._read_selection()
             self.require_resolved_transaction(before)
             base=stage._plain_chain(base_cohort)
-            if snapshot is None or base!=Path(before['cohort']):return None
-            old,_,_,_=snapshot
+            if base!=selected:return None
+            # The selected manifest binds the preparation. activate() verifies
+            # every file of this base under its lock before anything is stopped.
+            try:raw=stage._read_plain(selected/'components.json',stage.MAX_MANIFEST)
+            except FileNotFoundError:return None
+            stage.require(stage.sha(raw)==before['inventory_sha256'],'Selected cohort changed')
+            old=stage._json(raw)
             stage.require(old['network']==self.context['network']and
                 old.get('platform','windows-x86_64')==self.context['platform'],'Running base network or platform differs')
             versions={item['id']:item['version']for item in old['components']}
@@ -584,15 +592,29 @@ class CohortStore:
         return value,stage._plain_chain(value['cohort'])
 
     def verified_running_base(self, base):
-        """Bind the exact selected base and the file identities from one scan."""
+        """Bind the exact selected base and the file identities from one scan.
+
+        During activate() that scan is the one it made under the same lock.
+        """
         value,selected=self._read_selection()
         stage.require(selected==base,'Running code is not the selected cohort')
+        if self._base_verified_under_lock is not None and self._base_verified_under_lock[0]==value:
+            return value,self._base_verified_under_lock[1]
         _,files,digest,_=self.source_inventory(selected)
         stage.require(digest==value['inventory_sha256'],'Selected cohort changed')
         return value,files
 
     def current(self):
         return self._current_with_inventory()[0]
+
+    def selector(self):
+        """The selected cohort as recorded, for a result. Verifies no file."""
+        return self._read_selection()[0]
+
+    @contextmanager
+    def _base_verification_scope(self):
+        try:yield
+        finally:self._base_verified_under_lock=None
 
     def _current_with_inventory(self):
         value,selected=self._read_selection()
@@ -954,21 +976,26 @@ class CohortStore:
                 expected_current=current,base_cohort=current['cohort'],sequence=current['sequence'],
                 selected=changed,rollback=True)
 
-    def activate(self,candidate,drain_owned,start_and_verify,restore_previous,*,writer_wait=0):
+    def activate(self,candidate,drain_owned,start_and_verify,restore_previous,*,writer_wait=0,before_drain=None):
         """Publish only after exact owned shutdown and verified candidate startup.
 
         The lifecycle callbacks own exact process identities. restore_previous
         stops a failed candidate and restarts the prior UI; it is mandatory,
         including after a startup exception or selector publication failure.
+        before_drain(path,inventory) runs on the verified candidate before
+        anything is stopped: the native loader preflight.
         """
-        with locked_cache(self.root,wait_seconds=writer_wait):
+        with locked_cache(self.root,wait_seconds=writer_wait),self._base_verification_scope():
             self.commit_warning=''
-            before=self.current();self.require_resolved_transaction(before)
+            before,snapshot=self._current_with_inventory();self.require_resolved_transaction(before)
+            if snapshot is not None:self._base_verified_under_lock=(before,snapshot[1])
             stage.require(before==candidate['expected_current'],'Installation changed since preparation')
             stage.require(candidate.get('base_cohort',before['cohort'])==before['cohort'],'Prepared portable base requires owned installation verification')
             path=stage._plain_chain(candidate['cohort']);stage.require(path.parent==self.root/'cohorts','Candidate is outside installation store')
-            _,_,digest,_=inventory(path);stage.require(digest==candidate['inventory_sha256'],'Prepared candidate changed')
+            verified=inventory(path);digest=verified[2]
+            stage.require(digest==candidate['inventory_sha256'],'Prepared candidate changed')
             stage.require(candidate['sequence']>=before['sequence'],'Installation sequence would roll back')
+            if before_drain is not None:before_drain(path,verified)
             # Retrying the same candidate can repeat every other field,
             # including the previous selector. Bind the native backup and
             # every recovery receipt to this particular shutdown attempt.
