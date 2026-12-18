@@ -234,6 +234,20 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
       check(vb.under >= 1 && vb.under <= 3, key + ": the verdict is not under the title (" + vb.under + ")");
       if (onPicture) check(onPicture.test(vb.text), key + ": the picture carries no key value (" + vb.text.slice(0, 120) + ")");
     }
+    // Range atlas: the listed tickets are selected (each holds a Gold gap) and only some revealed tickets do, so the chance band must
+    // be the one of a listed ticket. Against the band of a whole random ticket, 25 of the 48 tickets fell "below chance": a model error.
+    await open("range-atlas"); await sleep(800);
+    const atlas = await run(`(() => { const b = document.querySelector("#native-range-atlas > .vb"); return {tone: b.dataset.tone, head: b.querySelector(".vb-head").innerText, sub: b.querySelector(".vb-sub").innerText, note: [...document.querySelectorAll("#native-range-atlas .plate p, #native-range-atlas .meta")].map(e => e.innerText).join(" ")}; })()`);
+    check(atlas.tone === "chance" && !/less than chance|Most tickets/.test(atlas.head), "range-atlas: the verdict says " + JSON.stringify(atlas.head) + " against the band of a whole random ticket (selection error)");
+    check(/listed because it holds a Gold gap/.test(atlas.sub) && /only 48 of the 165 revealed tickets/.test(atlas.sub) && /searched/.test(atlas.sub), "range-atlas: the model of a listed ticket is not explained: " + atlas.sub);
+    check(/2 of 48 listed tickets rise above the 90 % chance band and 5 fall below it/.test(atlas.sub), "range-atlas: the counts of tickets outside the band changed: " + atlas.sub);
+    await open("ticket-microscope"); await sleep(800);
+    check(/listed because it holds a Gold gap/.test(await run(`document.querySelector("#native-ticket-microscope > .vb .vb-sub").innerText`)), "ticket-microscope: the band of a whole random ticket is used for a listed ticket");
+    // Gap lengths: one single distance, the one corrected for the looks, explained in a tooltip; the uncorrected one is not shown.
+    await open("gap-lengths"); await sleep(900);
+    const lens = await run(`(() => { const b = document.querySelector("#native-gap-lengths > .vb"), all = document.querySelector("#native-gap-lengths").innerText; return {head: b.querySelector(".vb-head").innerText, tip: b.querySelector(".vb-head").title, sig: (all.match(/[+−-]\\d+\\.\\d\\s*σ/g) || []), tipped: [...document.querySelectorAll("#native-gap-lengths .tokens strong")].filter(e => /σ/.test(e.textContent)).every(e => e.title.length > 50)}; })()`);
+    check(/corrected for these two looks/.test(lens.tip) && lens.tipped, "gap-lengths: the correction is not explained in a tooltip");
+    check(lens.sig.length >= 2 && !lens.sig.some(s => /2\.6/.test(s)), "gap-lengths: the uncorrected distance (+2.6 σ) is still shown: " + lens.sig.join(" | "));
     // Settings kept from one opening to the next: back to the standard value, then the kept one returns.
     await open("folded-territory"); await sleep(500);
     const picked = await run(`(() => { const s = document.getElementById("fold-by"), other = [...s.options].find(o => o.value !== s.value); s.value = other.value; s.dispatchEvent(new Event("change", {bubbles: true})); return other.value; })()`);

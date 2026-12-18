@@ -29,7 +29,7 @@
     if (!v) { box?.remove(); return; }
     if (!box) { box = document.createElement("section"); box.className = "vb"; box.setAttribute("role", "status"); (pane.querySelector(":scope > .lead") || pane.querySelector("h2")).after(box); }
     box.dataset.tone = v.tone;
-    box.innerHTML = '<span class="vb-mark" aria-hidden="true">' + MARK[v.tone] + '</span><div class="vb-text"><p class="vb-kind">' + WHY[v.tone] + '</p><p class="vb-head">' + esc(v.text).replace(/ σ/g, "\u00a0σ") + "</p>" + (v.sub ? '<p class="vb-sub">' + esc(v.sub) + "</p>" : "") + "</div>" +
+    box.innerHTML = '<span class="vb-mark" aria-hidden="true">' + MARK[v.tone] + '</span><div class="vb-text"><p class="vb-kind">' + WHY[v.tone] + '</p><p class="vb-head"' + (v.tip ? ' title="' + esc(v.tip) + '"' : "") + ">" + esc(v.text).replace(/ σ/g, "\u00a0σ") + "</p>" + (v.sub ? '<p class="vb-sub">' + esc(v.sub) + "</p>" : "") + "</div>" +
       (v.facts?.length ? '<div class="vb-facts">' + v.facts.map(([a, b]) => "<div><strong>" + esc(a) + "</strong><span>" + esc(b) + "</span></div>").join("") + "</div>" : "");
   }
   window.pgnVerdict = banner;
@@ -291,7 +291,7 @@
     if (o.record) {
       let top = null; const by = o.recordBy || "y"; for (const p of o.pts) if (p.gap && p.x >= d.x[0] && p.x <= d.x[1] && p.y >= d.y[0] && p.y <= d.y[1] && (!top || p[by] > top[by])) top = p;
       if (top) {
-        const x = X(top.x), y = Y(top.y), left = x > L + (right - L) * .62, tx = left ? x - 16 : x + 16, ty = Math.max(TOP + 16, y - 14);
+        const x = X(top.x), y = Y(top.y), left = x > L + (right - L) * .62, tx = left ? x - 16 : x + 16, ty = Math.max(o.badge ? TOP + 50 : TOP + 16, y - 14);
         s += '<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="10" fill="none" stroke="#fff6c9" stroke-width="2.4"/><path d="M' + x.toFixed(1) + " " + y.toFixed(1) + "L" + tx.toFixed(1) + " " + (ty + 4).toFixed(1) + '" stroke="#fff6c9" stroke-width="1.2"/>' + tag(tx + (left ? -4 : 4), ty, o.record(top), "#fff6c9", left ? "end" : "start");
       }
     }
@@ -450,16 +450,41 @@
   // follows P(M ≤ m) = exp(−N e^−m): median ln N + 0.3665, and 90 % of tickets between ln N − 1.0972 and ln N + 2.9702.
   const bestMerit = N => ({low: Math.log(N) - 1.0972, mid: Math.log(N) + 0.3665, high: Math.log(N) + 2.9702});
   const primesIn = (t, g) => Number(g.w) / lnBig(String(g.o + BigInt(Math.max(0, Math.floor(t) - 1)) * g.w + g.w / 2n));
+  // The tickets listed on the chain are not a random sample of tickets: a ticket is listed because it holds a Gold gap, that is
+  // a gap at least as long as the shortest published Gold (Lg), and only some of the revealed tickets do. With a = the mean number
+  // of Gold-length gaps per revealed ticket, read off the share of revealed tickets that hold one (p = 1 − e^−a), the best merit of a
+  // listed ticket follows P(M ≤ m | M ≥ T) = (F(m) − F(T)) / (1 − F(T)) with F(m) = exp(−λ e^−m), λ e^−T = a and T = (Lg − 1) / ln x
+  // (continuity correction: gaps are even). A whole ticket would hold N e^−T Gold-length gaps (about 6 here), so the model searches
+  // "as if" a share λ / N of each ticket, which is what the real rate of Gold gaps implies. Nothing is fitted to the merits tested.
+  let modelKey = "", modelValue = null;
+  const chainModel = s => {
+    const key = s && s.source + ":" + s.gaps.length + ":" + live.rows.length + ":" + live.status; if (key === modelKey) return modelValue;
+    modelKey = key; modelValue = null;
+    if (!s || s.source === "own" || !grid() || live.status !== "ready") return null;
+    let Lg = Infinity, near = 0; for (const g of s.gaps) if (g.gold) Lg = Math.min(Lg, g.gap);
+    if (!isFinite(Lg)) return null;
+    for (const g of s.gaps) if (!g.gold && g.gap >= Lg) near++;
+    const listed = new Set(s.gaps.filter(g => g.ticket !== null).map(g => g.ticket)).size, revealed = live.rows.length;
+    if (near || listed < 10 || revealed <= listed) return null;
+    return modelValue = {Lg, listed, revealed, a: -Math.log1p(-listed / revealed)};
+  };
+  const condBand = (m, t) => {
+    const g = grid(), L = lnBig(String(g.o + BigInt(Math.max(0, Math.floor(t) - 1)) * g.w + g.w / 2n)), T = (m.Lg - 1) / L, lam = m.a * Math.exp(T), N = Number(g.w) / L, rest = -Math.expm1(-m.a);
+    const q = p => Math.log(lam) - Math.log(-Math.log1p(-(1 - p) * rest));
+    return {T, lam, N, share: lam / N, low: q(.05), mid: q(.5), high: q(.95), tail: x => -Math.expm1(-lam * Math.exp(-x)) / rest};
+  };
   const bandPath = (X, Y, a, b, low, high, mid) => '<path d="M' + X(a).toFixed(1) + " " + Y(high(a)).toFixed(1) + "L" + X(b).toFixed(1) + " " + Y(high(b)).toFixed(1) + "L" + X(b).toFixed(1) + " " + Y(low(b)).toFixed(1) + "L" + X(a).toFixed(1) + " " + Y(low(a)).toFixed(1) +
     'Z" fill="' + C.pink + '" fill-opacity=".14"/>' + '<path d="M' + X(a).toFixed(1) + " " + Y(mid(a)).toFixed(1) + "L" + X(b).toFixed(1) + " " + Y(mid(b)).toFixed(1) + '" stroke="' + C.pink + '" stroke-width="1.6" stroke-dasharray="6 4" fill="none"/>';
-  const atlasChance = list => {
+  const atlasChance = (list, s) => {
     const best = new Map();
     for (const g of list) if (!best.has(g.ticket) || g.merit > best.get(g.ticket)) best.set(g.ticket, g.merit);
-    const at = x => bestMerit(primesIn(Math.max(1, x), grid()));
+    const model = chainModel(s), at = x => model ? condBand(model, Math.max(1, x)) : bestMerit(primesIn(Math.max(1, x), grid()));
     return {
       draw: (X, Y, d) => grid() ? bandPath(X, Y, d.x[0], d.x[1], x => at(x).low, x => at(x).high, x => at(x).mid) : "",
       note: d => {
         if (!grid()) return "";
+        if (model) { const inside = [...best].filter(([t]) => t >= d.x[0] && t <= d.x[1]), above = inside.filter(([t, m]) => m > at(t).high).length, below = inside.filter(([t, m]) => m < at(t).low).length, mid = at((d.x[0] + d.x[1]) / 2);
+          return "Chance for a listed ticket: a ticket is listed because it holds a Gold gap (length " + n0(model.Lg) + " or more), and only " + n0(model.listed) + " of the " + n0(model.revealed) + " revealed tickets do, as if about " + (100 * mid.share).toFixed(1) + " % of a ticket were searched. For such a ticket the best merit has median " + f2(mid.mid) + ", and 90 % of listed tickets lie between " + f2(mid.low) + " and " + f2(mid.high) + " (pink band). In this window " + n0(above) + " of " + n0(inside.length) + " tickets lie above the band and " + n0(below) + " below it."; }
         const inside = [...best].filter(([t]) => t >= d.x[0] && t <= d.x[1]), above = inside.filter(([t, m]) => m > at(t).high).length, below = inside.filter(([t, m]) => m < at(t).low).length, mid = at((d.x[0] + d.x[1]) / 2);
         return "Chance (Cramér model): the best merit of a random ticket of about " + sciN(primesIn((d.x[0] + d.x[1]) / 2, grid())) + " primes has median " + f2(mid.mid) + ", and 90 % of tickets lie between " + f2(mid.low) + " and " + f2(mid.high) + " (pink band). In this window " + n0(above) + " of " + n0(inside.length) +
           " tickets lie above the band and " + n0(below) + " below it. Only tickets that published a gap are drawn, so some excess above is expected.";
@@ -471,17 +496,19 @@
   const views = {}, verdicts = {};
   const value = (id, standard) => byId(id)?.value || standard;
 
-  function atlasStat(list) {
+  function atlasStat(list, s) {
     const bestBy = new Map(); for (const g of list) if (!bestBy.has(g.ticket) || g.merit > bestBy.get(g.ticket)) bestBy.set(g.ticket, g.merit);
-    let above = 0, below = 0; for (const [tk, m] of bestBy) { const b = bestMerit(primesIn(Math.max(1, tk), grid())); if (m > b.high) above++; else if (m < b.low) below++; }
+    const model = chainModel(s); if (!model) return null;
+    let above = 0, below = 0; for (const [tk, m] of bestBy) { const b = condBand(model, Math.max(1, tk)); if (m > b.high) above++; else if (m < b.low) below++; }
     const n = bestBy.size, sd = Math.sqrt(Math.max(n, 1) * .0475), zUp = n ? (above - .05 * n) / sd : 0, zDown = n ? (below - .05 * n) / sd : 0, z = zDown >= 2 && zDown > zUp ? -zDown : zUp, merits = [...bestBy.values()].sort((a, b) => a - b);
-    return {n, above, below, z, median: merits.length ? merits[Math.floor(merits.length / 2)] : 0};
+    return {n, above, below, z, model, share: condBand(model, 1).share, median: merits.length ? merits[Math.floor(merits.length / 2)] : 0};
   }
   views["range-atlas"] = {needs: "gaps", draw(s) {
     const list = shownGaps(s).filter(g => g.ticket !== null), rows = live.rows.length ? tickets() : [];
     const reach = Math.max(1, ...list.map(g => g.ticket), ...rows.map(r => r.t)), reachAtlas = atlas ? Number((atlas.last - grid().o) / grid().w) : 0, close = reachAtlas > 0 && reachAtlas <= 20 * reach, last = Math.max(reach, close ? reachAtlas : 1) + 1;
-    const low = floor(s), top = best(s), pts = list.map(g => ({x: g.at, y: g.merit, t: describe(g), gap: g})), st = grid() ? atlasStat(list) : null;
-    if (st && st.n >= 10) { const tone = toneOf(st.z), down = tone === "below"; wanted = {tone, text: tone === "chance" ? ours(s) + " best gaps sit where chance puts them" : tone === "above" ? "More tickets than chance reach above its band: " + ours(s).toLowerCase() + " best gaps run long" : "Most tickets reach less than chance predicts: " + n0(st.below) + " of " + n0(st.n) + " fall below its band", sub: n0(st.above) + " of " + n0(st.n) + " tickets rise above the 90 % chance band and " + n0(st.below) + " fall below it (about " + n0(Math.round(.05 * st.n)) + " each way expected)." + (down ? " The model assumes a ticket is searched whole; a ticket searched in part reaches less." : " Only tickets that published a gap are drawn, so a small excess above is expected."), facts: [[f2(top.merit), "Record merit"], [n0(down ? st.below : st.above) + " of " + n0(st.n), down ? "Tickets below the band" : "Tickets above the band"], [signed(st.z), "Distance from chance"]]}; }
+    const low = floor(s), top = best(s), pts = list.map(g => ({x: g.at, y: g.merit, t: describe(g), gap: g})), st = grid() ? atlasStat(list, s) : null;
+    if (st && st.n >= 10) { const tone = toneOf(st.z), m = st.model, expect = n0(Math.round(.05 * st.n)), why = "A ticket is listed because it holds a Gold gap (length " + n0(m.Lg) + " or more) and only " + n0(m.listed) + " of the " + n0(m.revealed) + " revealed tickets do: as if about " + (100 * st.share).toFixed(1) + " % of a ticket were searched. " + n0(st.above) + " of " + n0(st.n) + " listed tickets rise above the 90 % chance band and " + n0(st.below) + " fall below it (about " + expect + " each way expected).";
+      wanted = {tone, text: tone === "chance" ? ours(s) + " best gaps sit where chance puts them" : tone === "above" ? "More tickets than chance reach above its band: " + ours(s).toLowerCase() + " best gaps run long" : "More tickets than chance fall below its band: " + n0(st.below) + " of " + n0(st.n), sub: why, facts: [[f2(top.merit), "Record merit"], [n0(st.above) + " · " + n0(st.below), "Tickets above · below the band"], [signed(st.z), "Distance from chance"]]}; }
     const stages = [["assigned", "#a0b4d2", "Assigned"], ["pending_audits", "#e7bc6a", "Pending audits"], ["audits_assigned", "#8acaec", "Audits assigned"], ["audits_passed", "#2f7a64", "Audits passed"], ["audit_failed", C.bad, "Audit failed"]];
     const yLow = Math.floor(low * 2) / 2 - 1.5, cells = close ? atlas.bins.flatMap(b => b.values.map((v, i) => v.positions > 0n ? [Number((b.a - grid().o) * 1000n / grid().w) / 1000 + 1, Number((b.b - grid().o) * 1000n / grid().w) / 1000 + 1, stages[i][1]] : null).filter(Boolean)) :
       rows.map(r => [r.t, r.t + 1, "#2f7a64"]);
@@ -491,8 +518,8 @@
         Array.from({length: Math.floor(b) - Math.ceil(a) + 1}, (_, i) => Math.ceil(a) + i).filter((v, i, l) => l.length < 16 || i % 3 === 0).map(v => '<text class="axis" x="' + X(v).toFixed(1) + '" y="54" text-anchor="middle">2' + sup(v) + "</text>").join("") + "</svg>" +
         meta("Explored so far: tickets 1 to " + n0(last - 1) + ", " + (100 * last * w / (Number(m.range_limit) - Number(m.range_origin))).toExponential(1) + " % of the domain.") + "</section>"; })() : "";
     return tokens([[n0(s.byTicket.size), "Tickets with published gaps"], [n0(s.gaps.length), "Published gaps"], [f2(top.merit), "Highest merit · gap " + n0(top.gap)], [n0(rows.length), "Revealed reports"]]) +
-      chart("range-atlas", {title: "Gaps by place and merit", h: 360, record: p => "Record · gap " + n0(p.gap.gap) + " · merit " + f2(p.gap.merit), lines: st && st.n >= 10 ? [{y: st.median, text: "Median best merit " + f2(st.median), color: C.data}] : [], badge: () => st && st.n >= 10 ? {text: toneOf(st.z) === "below" ? n0(st.below) + " of " + n0(st.n) + " below the chance band" : n0(st.above) + " of " + n0(st.n) + " above the chance band", color: TC[toneOf(st.z)]} : null, x: [1, last], y: [yLow, Math.ceil(top.merit) + 0.5], xl: "Ticket on the number line", yl: "Merit", xWhole: true, min: 0.002, pts,
-        chance: atlasChance(list), keys: [[C.data, s.source === "own" ? "Your gap" : "Near miss"], [C.gold, "Gold gap"], ...stages.filter(([k], i) => k === "audits_passed" || close && atlas.bins.some(b => b.values[i].positions > 0n)).map(x => [x[1], x[2]])],
+      chart("range-atlas", {title: "Gaps by place and merit", h: 360, record: p => "Record · gap " + n0(p.gap.gap) + " · merit " + f2(p.gap.merit), lines: st && st.n >= 10 ? [{y: st.median, text: "Median best merit " + f2(st.median), color: C.data}] : [], badge: () => st && st.n >= 10 ? {text: n0(st.above) + " above · " + n0(st.below) + " below the chance band (of " + n0(st.n) + ")", color: TC[toneOf(st.z)]} : null, x: [1, last], y: [yLow, Math.ceil(top.merit) + 0.5], xl: "Ticket on the number line", yl: "Merit", xWhole: true, min: 0.002, pts,
+        chance: atlasChance(list, s), keys: [[C.data, s.source === "own" ? "Your gap" : "Near miss"], [C.gold, "Gold gap"], ...stages.filter(([k], i) => k === "audits_passed" || close && atlas.bins.some(b => b.values[i].positions > 0n)).map(x => [x[1], x[2]])],
         draw: (X, Y) => cells.map(([a, b, c]) => '<rect x="' + X(a).toFixed(2) + '" y="' + (Y(yLow) - 24) + '" width="' + Math.max(0.5, X(b) - X(a) - 0.6).toFixed(2) + '" height="18" fill="' + c + '"/>').join("") +
           dots(pts.filter(p => !p.gap.gold), X, Y, 2.6, C.data, 0.75) + dots(pts.filter(p => p.gap.gold), X, Y, 4, C.gold)}) + cut(s) + domain;
   }};
@@ -528,13 +555,13 @@
     if (ui.ticket && all.includes(ui.ticket)) { select.value = String(ui.ticket); ui.ticket = 0; }
     const t = Number(select.value), gaps = [...s.byTicket.get(t)].sort((a, b) => b.merit - a.merit), start = g.o + BigInt(t - 1) * g.w, row = live.rows.find(r => r.a <= start && start < r.b), width = Number(g.w);
     const pts = gaps.map(x => ({x: Number(x.p - start), y: x.merit, t: describe(x) + " · position " + n0(Number(x.p - start)), gap: x})), low = Math.min(...gaps.map(x => x.merit)), top = gaps[0].merit;
-    const N = primesIn(t, g), cb = bestMerit(N), pv = -Math.expm1(-N * Math.exp(-top)), tone = top > cb.high ? "above" : top < cb.low ? "below" : "chance";
-    wanted = {tone, text: "Ticket " + n0(t) + ": its best gap (merit " + f2(top) + ") is " + (tone === "above" ? "above" : tone === "below" ? "below" : "inside") + " the chance band, median " + f2(cb.mid), sub: "A random ticket of about " + sciN(N) + " primes has a best merit between " + f2(cb.low) + " and " + f2(cb.high) + " nine times in ten.", facts: [[f2(top), "Best merit of this ticket"], [f2(cb.mid), "Chance median"], [pv < .5 ? "1 in " + n0(Math.round(1 / pv)) : pct(pv), "Chance of a best gap this good"]]};
+    const N = primesIn(t, g), model = chainModel(s), cb = model ? condBand(model, t) : bestMerit(N), pv = model ? cb.tail(top) : -Math.expm1(-N * Math.exp(-top)), tone = top > cb.high ? "above" : top < cb.low ? "below" : "chance";
+    wanted = {tone, text: "Ticket " + n0(t) + ": its best gap (merit " + f2(top) + ") is " + (tone === "above" ? "above" : tone === "below" ? "below" : "inside") + " the chance band, median " + f2(cb.mid), sub: model ? "A ticket is listed because it holds a Gold gap, and only " + n0(model.listed) + " of " + n0(model.revealed) + " revealed tickets do, as if about " + (100 * cb.share).toFixed(1) + " % of its " + sciN(N) + " primes were searched. Such a ticket has a best merit between " + f2(cb.low) + " and " + f2(cb.high) + " nine times in ten." : "A random ticket of about " + sciN(N) + " primes has a best merit between " + f2(cb.low) + " and " + f2(cb.high) + " nine times in ten.", facts: [[f2(top), "Best merit of this ticket"], [f2(cb.mid), "Chance median"], [pv < .5 ? "1 in " + n0(Math.round(1 / pv)) : pct(pv), model ? "Chance of a best gap this good among listed tickets" : "Chance of a best gap this good"]]};
     const near = [...gaps].sort((a, b) => a.p < b.p ? -1 : 1), apart = near.slice(1).map((x, i) => Number(x.p - near[i].q));
     return tokens([[n0(gaps.length), "Published gaps"], [f2(top), "Best merit · gap " + n0(gaps[0].gap)], [apart.length ? n0(Math.min(...apart)) : "—", "Shortest distance between two"], [row ? n0(row.registered) : "—", "Block of registration"]]) +
       chart("micro-" + t, {title: "Ticket " + n0(t) + " · " + n0(width) + " positions", h: 300, record: p => "Best · gap " + n0(p.gap.gap) + " · merit " + f2(p.gap.merit), lines: [{y: cb.mid, text: "Chance median " + f2(cb.mid), color: C.pink}, {y: cb.high, text: "Chance 90 % ceiling " + f2(cb.high), color: C.warm}], x: [0, width], y: [Math.floor(low - 1.5), Math.ceil(top) + 0.5], xl: "Position inside the ticket", yl: "Merit", min: 1e-8, pts,
-        chance: {draw: (X, Y, d) => { const b = bestMerit(primesIn(t, g)); return bandPath(X, Y, d.x[0], d.x[1], () => b.low, () => b.high, () => b.mid); },
-          note: () => { const b = bestMerit(primesIn(t, g)); return "Chance (Cramér model): the best merit among the " + sciN(primesIn(t, g)) + " primes of a ticket has median " + f2(b.mid) + "; 90 % of tickets lie between " + f2(b.low) + " and " + f2(b.high) + " (pink band). This ticket's best merit is " + f2(top) + "."; }}, keys: [[C.data, "Near miss"], [C.gold, "Gold gap"]],
+        chance: {draw: (X, Y, d) => { const b = cb; return bandPath(X, Y, d.x[0], d.x[1], () => b.low, () => b.high, () => b.mid); },
+          note: () => { const b = cb; return (model ? "Chance for a listed ticket (it holds a Gold gap; about " + (100 * b.share).toFixed(1) + " % of its " + sciN(primesIn(t, g)) + " primes searched): the best merit has median " + f2(b.mid) + "; 90 % of listed tickets lie between " : "Chance (Cramér model): the best merit among the " + sciN(primesIn(t, g)) + " primes of a ticket has median " + f2(b.mid) + "; 90 % of tickets lie between ") + f2(b.low) + " and " + f2(b.high) + " (pink band). This ticket's best merit is " + f2(top) + "."; }}, keys: [[C.data, "Near miss"], [C.gold, "Gold gap"]],
         xf: v => v >= 1e12 ? (v / 1e12).toFixed(0) + " T" : v >= 1e9 ? (v / 1e9).toFixed(1) + " G" : n0(Math.round(v)), draw: (X, Y, d) => pts.map(p => '<path d="M' + X(p.x).toFixed(1) + " " + Y(d.y[0]).toFixed(1) + "V" + Y(p.y).toFixed(1) + '" stroke="' + (p.gap.gold ? C.gold : C.data) + '" stroke-width="' + Math.max(1.4, X(p.x + p.gap.gap) - X(p.x)).toFixed(1) + '"/>').join("") + dots(pts.filter(p => !p.gap.gold), X, Y, 3, C.data) + dots(pts.filter(p => p.gap.gold), X, Y, 4.5, C.gold)}) +
       '<section class="aside"><dl class="pairs"><dt>Interval [start, end)</dt><dd>' + code(start) + " → " + code(start + g.w) + "</dd>" + (row ? "<dt>Audits</dt><dd>" + esc(row.audits.join(" / ")) + (row.settled === null ? "" : " · settled in block " + n0(row.settled)) + "</dd>" + (row.root ? "<dt>Report root</dt><dd>" + code(row.root) + "</dd>" : "") : "") + "</dl></section>" +
       table(GapHeads, gaps.map((x, i) => gapRow(x, i + 1)), "Gaps of this ticket");
