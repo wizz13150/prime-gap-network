@@ -2,12 +2,14 @@
 #include "ui/rational_formats.h"
 #include "ui/render/chart_bubble.h"
 #include "ui/render/graph_border_ticks.h"
+#include "ui/time_axis_ticks.h"
 #include "wallet/network_metrics_snapshot.h"
 #include <QDateTime>
 #include <QTimeZone>
 #include <QEvent>
 #include <QFontMetricsF>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QLocale>
 #include <QMouseEvent>
 #include <QPainter>
@@ -550,39 +552,45 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
         }
     }
 
-    // One time axis for both bands.
+    // One time axis for both bands. Alex, 18 Dec 2026 (« Les graduations de la difficulté sont superposées »):
+    // every label is measured and the step is the first round one that keeps 8 px between labels
+    // (src/ui/time_axis_ticks.h, the c5725755 "shown only when they fit, measured" rule).
     const auto date = [this](double value) { return chartDate(value, utc_); };
-    const bool crossesDay = date(time.minTimeMs).date() != date(time.maxTimeMs).date();
-    const QString format = span >= 2. * 86400000. ? "dd MMM" : crossesDay ? "dd MMM HH:mm" : span < 3600000. ? "HH:mm:ss" : "HH:mm";
-    const double labelWidth = metrics.horizontalAdvance(date(time.maxTimeMs).toString(format)) + 8.;
-    const double stepMs = FrontierNiceTimeStepMs(.7 * span / std::max(2., std::floor(bands.width() / (labelWidth + 8.))));
-    std::vector<double> roundedTimes;
-    {
-        // The same UTC instants in both zones: switching to local time only rewrites the labels (Alex, 13 Dec 2026).
+    const double labelBoundLeft = area.card.left() + 2., labelBoundRight = area.card.right() - 2.;
+    auto axisTicks = fitTimeAxisTicks(time.minTimeMs, time.maxTimeMs, bands.left(), bands.width(),
+                                      labelBoundLeft, labelBoundRight, metrics, date);
+    if (axisTicks.size() < 2) {
+        // A view shorter than its first round step: the former border marks, labels measured the same way.
+        const bool crossesDay = date(time.minTimeMs).date() != date(time.maxTimeMs).date();
+        const QString format = span >= 2. * 86400000. ? "dd MMM" : crossesDay ? "dd MMM HH:mm" : span < 3600000. ? "HH:mm:ss" : "HH:mm";
+        const double labelWidth = metrics.horizontalAdvance(date(time.maxTimeMs).toString(format)) + 8.;
+        const double stepMs = FrontierNiceTimeStepMs(span / std::max(2., std::floor(bands.width() / (labelWidth + 8.))));
+        std::vector<double> roundedTimes;
         const double first = std::ceil(time.minTimeMs / stepMs - 1.e-9) * stepMs;
         for (double stamp = first; stamp <= time.maxTimeMs; stamp += stepMs) roundedTimes.push_back(stamp);
+        axisTicks.clear();
+        QString previous;
+        for (const double stamp : FrontierBorderTicks(time.minTimeMs, time.maxTimeMs, std::move(roundedTimes), bands.width(), labelWidth)) {
+            const auto label = date(stamp).toString(format);
+            if (label == previous) continue;
+            previous = label;
+            axisTicks.push_back({stamp, label, 0., 0.});
+        }
+        placeTimeAxisLabels(axisTicks, time.minTimeMs, time.maxTimeMs, bands.left(), bands.width(), labelBoundLeft, labelBoundRight, metrics);
     }
-    // Alex, 10 Dec 2026: every round time inside the view gets its mark, the first and last ones too (12:20 after a
-    // 12:10 start, 17:40 before a 17:46 end). The ends of the data are not written: the frame shows them.
-    std::vector<double> ticks;
-    for (const double stamp : roundedTimes) if (stamp >= time.minTimeMs && stamp <= time.maxTimeMs) ticks.push_back(stamp);
-    if (ticks.size() < 2) ticks = FrontierBorderTicks(time.minTimeMs, time.maxTimeMs, std::move(roundedTimes), bands.width(), labelWidth);
     QVariantList displayedTicks;
-    QString previousLabel;
+    QJsonArray labelBoxes;
     painter.setFont(text);
-    for (const auto stamp : ticks) {
-        const double x = mapX(stamp);
+    for (const auto& tick : axisTicks) {
+        const double x = mapX(tick.stamp);
         painter.setPen(gridColor());
         painter.drawLine(QPointF(x, area.rate.top()), QPointF(x, area.merit.bottom() + RailPx - 4.));
-        const auto label = date(stamp).toString(format);
-        if (label != previousLabel) {
-            const double labelLeft = std::clamp(x - labelWidth / 2., area.card.left() + 2., area.card.right() - labelWidth - 2.);
-            painter.setPen(textColor());
-            painter.drawText(QRectF(labelLeft, area.merit.bottom() + RailPx + 2., labelWidth, 18.), Qt::AlignHCenter | Qt::AlignVCenter, label);
-            displayedTicks.append(stamp);
-            previousLabel = label;
-        }
+        painter.setPen(textColor());
+        painter.drawText(QRectF(tick.left, area.merit.bottom() + RailPx + 2., tick.width, 18.), Qt::AlignHCenter | Qt::AlignVCenter, tick.label);
+        displayedTicks.append(tick.stamp);
+        labelBoxes.append(QJsonObject{{"label", tick.label}, {"left", tick.left}, {"width", tick.width}});
     }
+    setProperty("pgn_network_chart_time_labels", labelBoxes);
 
     paintBand(painter, area.merit, time, merit, meritData, meritColor(), true,
               [this](std::size_t index) { return meritTime(index); }, false);
