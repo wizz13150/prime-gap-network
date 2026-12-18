@@ -177,6 +177,7 @@ html = html.replace(/\.truth\[data-kind=(frozen|lesson)\]\{[^}]*\}\n/g, "").repl
 html = once(html, "</style><style>.pgn-boot", "</style><style>\n" + here("style.css") + "</style><style>.pgn-boot");
 html = once(html, "// In Horizon the page is 6 MB: the browser paints", "// The browser paints");
 html = require("./explore.cjs")(html, once);
+html = require("./visuel.cjs")(html, once);
 const last = html.lastIndexOf("</script>") + "</script>".length;
 html = html.slice(0, last) + "<script>" + here("vues.js") + "</script><script>" + here("arrange.js") + "</script><script>" + here("interaction.js") + "</script><script>" + here("lessons.js") + "</script>" + html.slice(last);
 html = html.replace(/#route-context[^{]*\{[^}]*\}\n?/g, "");

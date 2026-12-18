@@ -180,3 +180,14 @@ svg[data-lens]:focus-visible{outline:2px solid #63dfb3;outline-offset:2px}
 .lesson.compact{padding:8px 14px}.lesson.compact>header{margin:0;align-items:center}
 .rec-pair{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .ln{font-family:Cambria,Georgia,"Times New Roman",serif;font-size:1.05em;letter-spacing:.02em}
+/* The verdict at the head of a view: a tone, one sentence, three cards (same cards as .tokens). */
+.vb{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:14px;margin:4px 0 12px;padding:14px 16px;border:1px solid #27525b;border-left:5px solid var(--vb,#63dfb3);border-radius:8px;background:linear-gradient(90deg,color-mix(in srgb,var(--vb,#63dfb3) 14%,#061b22),#061b22 62%)}
+.vb[data-tone=above],.vb[data-tone=gold]{--vb:#ffd479}.vb[data-tone=chance]{--vb:#69efc5}.vb[data-tone=below]{--vb:#7fb8ff}.vb[data-tone=check]{--vb:#ffad4a}.vb[data-tone=note]{--vb:#a7c8d1}
+.vb-mark{display:grid;place-items:center;width:44px;height:44px;border-radius:50%;border:2px solid var(--vb);color:var(--vb);font:700 22px/1 "Segoe UI",system-ui,sans-serif}
+.vb-text{min-width:0}.vb-kind{margin:0 0 2px;font:600 11px/1.2 "Segoe UI",system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:var(--vb)}
+.vb-head{margin:0;font:600 20px/1.3 "Segoe UI",system-ui,sans-serif;color:#f1fffc}.vb-sub{margin:4px 0 0;font-size:13px;color:#a7c8d1}
+.vb-facts{display:flex;gap:8px}.vb-facts div{border:1px solid #17434d;border-radius:6px;background:#061b22;padding:7px 12px;min-width:104px}
+.vb-facts strong{display:block;font:600 18px/1.3 "Segoe UI",system-ui,sans-serif;color:var(--vb);font-variant-numeric:tabular-nums}.vb-facts span{display:block;font-size:12px;color:#93b8c4}
+@media(max-width:1100px){.vb{grid-template-columns:auto minmax(0,1fr)}.vb-facts{grid-column:1 / -1;flex-wrap:wrap}}
+tr.gold-row td:first-child{box-shadow:inset 4px 0 0 #ffd479}tr.gold-row td{background:rgba(255,212,121,.07)}tr.mine-row td:first-child{box-shadow:inset 4px 0 0 #5ff0ff}tr.mine-row td{background:rgba(95,240,255,.09)}
+.stack-charts{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
