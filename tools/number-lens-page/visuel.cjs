@@ -3,6 +3,16 @@
 module.exports = (html, once) => {
   // ---- Gap length histogram
   html = once(html, `  function counters(p) {
+    const items = [[count(p.gaps), "Gaps compared (above their ticket's level)"]`, `  const LOOKS = "Looking at two things (multiples of 6, mean length above the ticket's level) makes one of them look unusual by luck more often than one alone would. The distance shown is corrected for these two looks: the chance that the best of the two reaches this far by luck, written in standard deviations (σ). The uncorrected distance of the mean length alone is larger and is not shown.";
+  const adjusted = c => num(c?.adjusted_sigmas) ? (c.adjusted_sigmas >= 0 ? "+" : "−") + Math.abs(c.adjusted_sigmas).toFixed(1) + " σ" + (c.at_floor ? " or more" : "") : null;
+  const lengthsVerdict = p => {
+    const e = p.excess || {}, six = p.six || {}, a = adjusted(e); if (!a) return null;
+    const z = e.adjusted_sigmas, zn = e.adjusted_zone, tone = zn === "ordinary" || zn === undefined && Math.abs(z) < 2 ? "chance" : zn === "worth a look" ? "check" : z > 0 ? "above" : "below", mine = p.source === "own" ? "Your" : "Our";
+    return {tone, tip: LOOKS, text: tone === "chance" ? mine + " largest gaps are as long as chance predicts (" + a + ")" : tone === "check" ? mine + " largest gaps may be " + (z > 0 ? "longer" : "shorter") + " than chance predicts: worth a look (" + a + ")" : mine + " largest gaps are " + (z > 0 ? "longer" : "shorter") + " than chance predicts (" + a + ")",
+      sub: "Mean length above the ticket's level: " + fixed(e.observed, 1) + " measured, " + fixed(e.granville, 1) + " expected once the small primes are sieved (Granville), " + fixed(e.cramer, 1) + " for chance alone (Cramér). The distance is corrected for the two looks of this view.",
+      facts: [[a, "Mean length against Granville, corrected"], [pct(six.observed), "Multiples of 6 · Granville " + pct(six.granville)], [count(p.gaps), "Gaps compared"]]};
+  };
+  function counters(p) {
     const items = [[count(p.gaps), "Gaps compared (above their ticket's level)"]`, `  const lengthsVerdict = p => {
     const e = p.excess || {}, six = p.six || {}; if (!num(e.sigmas)) return null;
     const z = e.sigmas, tone = Math.abs(z) < 2 ? "chance" : z > 0 ? "above" : "below", mine = p.source === "own" ? "Your" : "Our";
@@ -12,10 +22,14 @@ module.exports = (html, once) => {
   };
   function counters(p) {
     const items = [[count(p.gaps), "Gaps compared (above their ticket's level)"]`, "lengths: verdict");
+  html = once(html, `[sigma(six), zone(six) || "against Granville"],`, `[adjusted(six) || "—", (zone(six) || "against Granville") + " · corrected"],`, "lengths: six card");
+  html = once(html, `[sigma(excess), zone(excess) || "against Granville"],`, `[adjusted(excess) || "—", (zone(excess) || "against Granville") + " · corrected"],`, "lengths: excess card");
+  html = once(html, `"Sigmas are measured against " + count(p.worlds) + " worlds drawn from Granville; the verdict beside them is corrected for the two looks.</p></div>";`, `"Distances are measured against " + count(p.worlds) + " replicates drawn from Granville and already corrected for the two looks; hover a distance for the reason.</p></div>";`, "lengths: note");
   html = once(html, `const pane = byId("native-gap-lengths"), body = byId("lengths-body"), banner = byId("lengths-banner");`, `const pane = byId("native-gap-lengths"), body = byId("lengths-body"), banner = byId("lengths-banner");
   if (body) new MutationObserver(() => { if (!body.firstChild) window.pgnVerdict?.("gap-lengths", null); }).observe(body, {childList: true});`, "lengths: reset");
   html = once(html, `body.innerHTML = counters(p) + verdicts(p) + histogram(p) + residues(p) + notes(p);`, `body.innerHTML = counters(p) + verdicts(p) + histogram(p) + residues(p) + notes(p);
-      window.pgnVerdict?.("gap-lengths", lengthsVerdict(p));`, "lengths: verdict call");
+      window.pgnVerdict?.("gap-lengths", lengthsVerdict(p));
+      for (const strong of body.querySelectorAll(".tokens strong")) if (/σ/.test(strong.textContent)) strong.title = LOOKS;`, "lengths: verdict call");
   html = once(html, `const W = 980, H = 400, L = 66, R = 70, T = 58, B = 54;`, `const W = 980, H = 540, L = 66, R = 70, T = 58, B = 54;`, "lengths: taller");
   html = once(html, `const W = 980, H = 300, L = 66, R = 30, T = 30, B = 54;
     const top = Math.max(0.05, ...rows.flatMap(r => [r.observed, r.granville, r.cramer].filter(num))) * 1.12;`, `const W = 980, H = 400, L = 66, R = 30, T = 30, B = 54;
@@ -33,7 +47,7 @@ module.exports = (html, once) => {
         svg += '<circle cx="' + cx.toFixed(1) + '" cy="' + (cy - 4).toFixed(1) + '" r="10" fill="none" stroke="#fff6c9" stroke-width="2.4"/><path d="M' + cx.toFixed(1) + " " + (cy - 14).toFixed(1) + "L" + (cx + (left ? -34 : 34)).toFixed(1) + " " + (cy - 70).toFixed(1) + '" stroke="#fff6c9" stroke-width="1.2"/><text x="' + (cx + (left ? -38 : 38)).toFixed(1) + '" y="' + (cy - 74).toFixed(1) + '" text-anchor="' + (left ? "end" : "start") + '" fill="#fff6c9" ' + halo + ">Record · gap " + fmt.format(rec.gap) + " · merit " + (rec.merit || rec.gap / rec.ln).toFixed(2) + "</text>";
       }
       const ex = p.excess || {};
-      if (num(ex.sigmas)) { const t = sigma(ex) + " from Granville", w = t.length * 7.4 + 14; svg += '<rect x="' + (W - R - w).toFixed(1) + '" y="' + (T + 8) + '" width="' + w.toFixed(1) + '" height="24" rx="12" fill="#0b2a30" stroke="' + (Math.abs(ex.sigmas) < 2 ? colors.data : "#ffd479") + '"/><text x="' + (W - R - 7).toFixed(1) + '" y="' + (T + 25) + '" text-anchor="end" fill="' + (Math.abs(ex.sigmas) < 2 ? colors.data : "#ffd479") + '" ' + halo + ">" + t + "</text>"; }
+      if (adjusted(ex)) { const t = adjusted(ex) + " from Granville, corrected", w = t.length * 7.4 + 14, calm = ex.adjusted_zone === "ordinary"; svg += '<rect x="' + (W - R - w).toFixed(1) + '" y="' + (T + 8) + '" width="' + w.toFixed(1) + '" height="24" rx="12" fill="#0b2a30" stroke="' + (calm ? colors.data : "#ffd479") + '"/><text x="' + (W - R - 7).toFixed(1) + '" y="' + (T + 25) + '" text-anchor="end" fill="' + (calm ? colors.data : "#ffd479") + '" ' + halo + ">" + t + "</text>"; }
     }`, "lengths: notes");
 
   // ---- Fourier spectrum
