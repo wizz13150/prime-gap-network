@@ -64,6 +64,10 @@ TICKET_HOUR_ENDS = "_ticket_hour_ends"
 # such request every 5 s, and a ticket never waits more than 20 s after the request for the answer.
 AUDIT_LOOKUP_INTERVAL_SECONDS = 5.0
 AUDIT_LOOKUP_WAIT_SECONDS = 20.0
+# A node keeps a miner's ticket until its report is staged: asked during the search, the next ticket is the one
+# being searched. The loop waits this long at most for the report it has just handed over to be staged, then asks
+# again (18 Dec 2026, bench lot131i: replaying that ticket behind a relay look stopped the GPU up to 14 s).
+STAGED_WAIT_SECONDS = 5.0
 
 
 
@@ -188,6 +192,8 @@ class LightTicketCycle:
         # One deadline per computing thread: concurrent computations never overwrite each other's.
         self._hour_ends = local()
         self._taken_in_a_row = 0
+        # ticket -> Event set once the node has staged its report (see stream_planned, STAGED_WAIT_SECONDS)
+        self._staging, self._staging_lock = {}, Lock()
 
     @property
     def ticket_hour_ends(self):
@@ -236,6 +242,22 @@ class LightTicketCycle:
     def _announce(self, phase, work, root=None):
         if self.observe is not None:
             self.observe(phase, work, root)
+
+    def _expect_staging(self, ticket):
+        with self._staging_lock:
+            staged = self._staging.get(ticket)
+            if staged is None:
+                staged = self._staging[ticket] = Event()
+            return staged
+
+    def _report_staged(self, ticket, staged=None):
+        """The node holds this report: the next ticket can be drawn. Also called once its publication ends."""
+        with self._staging_lock:
+            event = self._staging.get(ticket) if staged is None else staged
+            if staged is not None and self._staging.get(ticket) is staged:
+                del self._staging[ticket]
+        if event is not None:
+            event.set()
 
     def assigned_work(self, request_id):
         head = self._ready_head()
@@ -334,6 +356,7 @@ class LightTicketCycle:
             receipt = stage()
         if receipt["request_id"] != request or receipt["ticket"] != ticket:
             raise WorkConnectionError("Planned report receipt differs from the local computation")
+        self._report_staged(ticket)
         if announce:
             self._announce("staged", work, root)
         return {"request_id": request, "report_root": root, "report_id": receipt["report_id"]}
@@ -601,7 +624,14 @@ class LightTicketCycle:
                     tell(REPORT_PUBLISHED_LATE)
                     return
 
-        def publish(previous, number, work, root, set_aside, hour_ends, issued):
+        def publish(previous, number, work, root, set_aside, hour_ends, issued, staged):
+            try:
+                return hand_over(previous, number, work, root, set_aside, hour_ends, issued)
+            finally:
+                # Published, set aside, filed or stopped: the loop no longer waits for this report to be staged.
+                self._report_staged(work["ticket"], staged)
+
+        def hand_over(previous, number, work, root, set_aside, hour_ends, issued):
             if previous is not None and not previous.result():
                 return False
             delay = 0.5
@@ -739,6 +769,18 @@ class LightTicketCycle:
                     observation = {"initial_status": status} if status is not None else {}
                     head, planned = observe(number, **observation)
                 return head, planned, status
+
+            def after_staging(staged, head, planned, status):
+                """The next ticket once the report just handed over is staged, or the same one after the wait.
+
+                A report the node does not stage within STAGED_WAIT_SECONDS changes nothing: the loop goes on
+                as before (it replays the ticket and serves audits meanwhile), so a refused report never holds it.
+                """
+                deadline = monotonic() + STAGED_WAIT_SECONDS
+                while not staged.wait(0.02):
+                    if stopping() or audit_cancelled.is_set() or monotonic() >= deadline:
+                        return head, planned, status
+                return refresh_assignment(*observe(round_index), round_index)
 
             def expired_lease(planned):
                 proof = planned.get("assigned_ticket")
@@ -893,8 +935,9 @@ class LightTicketCycle:
                 self._taken_in_a_row = 0
                 previous = pending[-1] if pending else None
                 set_aside = Event()
+                staged = self._expect_staging(work["ticket"])
                 future = publisher.submit(publish, previous, round_index, work, root, set_aside,
-                                          assignment.get(TICKET_HOUR_ENDS), assignment_head)
+                                          assignment.get(TICKET_HOUR_ENDS), assignment_head, staged)
                 asides[future] = set_aside
                 pending.append(future)
                 round_index += 1
@@ -923,6 +966,12 @@ class LightTicketCycle:
                         assignment_head, assignment = following.result()
                         assignment_head, assignment, status = refresh_assignment(
                             assignment_head, assignment, round_index)
+                    if follow_gold_plan and assignment.get("ticket") == work["ticket"]:
+                        # Asked before the report left, the node named the ticket just searched again: it keeps
+                        # it until the report is staged (one live ticket per miner). Ask again once it is staged,
+                        # instead of replaying that ticket behind a fresh relay look (18 Dec 2026, up to 14 s).
+                        assignment_head, assignment, status = after_staging(
+                            staged, assignment_head, assignment, status)
                     if status is not None and observe_plan is not None:
                         observe_plan(status)
                 except WorkPlanChanged:
@@ -1814,6 +1863,8 @@ class LightTicketCycle:
             self._retain_gold_followups(work, sealed, target_terms, owned.scientific_root,
                                        owned.scientific_root, None, None, replaces)
         staged, signature = self._stage_owned_compact_report(anchor, parent, owned, path, state, audit_handoff)
+        # The next ticket need not wait for this Gold's quote and proof: the node draws it once the report is staged.
+        self._report_staged(work["ticket"])
         if announce:
             self._announce("staged", work, root)
         return self._submit_first_gold(parent, owned, signature, sealed, prepared, staged, builder,
