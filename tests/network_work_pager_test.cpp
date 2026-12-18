@@ -498,14 +498,13 @@ void ownHistory()
     identity(view,genesis,address);
     auto* filter=view.findChild<QComboBox*>("pgn-network-ticket-filter");
     auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");
-    auto* hint=view.findChild<QLabel*>("pgn-weekly-audit-pay");
     const int own=filter->findText("My tickets");
     need(own>=0,"an owner can find settled tickets beyond the first network page");
     calls.clear();filter->setCurrentIndex(own);Screen::settle();
     need(calls==QList<int>{0,100,200,300},"four bounded serial page reads");
     need(table->rowCount()==2&&table->item(0,0)->data(Qt::UserRole)==Ledger::id(109)&&
          table->item(1,0)->data(Qt::UserRole)==Ledger::id(238),"my settled rows across pages");
-    need(hint&&hint->isVisibleTo(&view)&&hint->text().contains("Monday 00:00 UTC"),"weekly audit cutoff");
+    need(!view.findChild<QLabel*>("pgn-weekly-audit-pay"),"no weekly audit cutoff line (Alex, 18 Dec)");
     table->selectRow(0);Screen::settle();
     const auto evidence=view.property("pgn_selected_ticket_evidence").toJsonObject();
     need(evidence.value("reports").toArray().size()==1&&

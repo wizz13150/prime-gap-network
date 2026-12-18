@@ -86,7 +86,6 @@ private:
     QSplitter *content_{},*workspace_{};
     static constexpr int PageRows=100;
     TablePager* pager_{};QLabel* pageTotal_{};
-    QLabel* auditPay_{};
     QString ownScript_,ownGenesis_;
     bool mine_{};
     quint64 scopeGeneration_{};
@@ -546,7 +545,6 @@ private:
         table_->setUpdatesEnabled(true);
         searchProgress_->setActive(exactLookup&&!exactReady&&renderedRows==0);
         presentPages();
-        auditPay_->setVisible(snapshot_.value("genesis")=="61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c"||snapshot_.value("genesis")=="1b003fb550073a25d2f0ad9d7d4c372097be09f91073b7486c51d917d7b2c4f3"||snapshot_.value("genesis")=="551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd");
         if(exactSummary)summary_->setText(QString("Loading details for Ticket %1…").arg(number));
         else if(exactLookup&&!exactReady)summary_->setText(QString("Looking up Ticket %1…").arg(number));
         else if(exactReady&&!exactError_.isEmpty())summary_->setText(exactError_);
@@ -862,10 +860,6 @@ public:
         table_=new QTableWidget(0,7);table_->setObjectName("pgn-network-ticket-table");searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->setObjectName("pgn-work-search-progress");table_->setHorizontalHeaderLabels({"Ticket","Owned interval","Audit 1","Audit 2","Stage","Issued","Expires"});table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);table_->verticalHeader()->setMinimumSectionSize(22);table_->verticalHeader()->hide();table_->setWordWrap(false);table_->setItemDelegateForColumn(2,new AuditSlotDelegate(table_));table_->setItemDelegateForColumn(3,new AuditSlotDelegate(table_));table_->installEventFilter(this);table_->viewport()->installEventFilter(this);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);table_->setAlternatingRowColors(true);table_->setShowGrid(false);table_->verticalHeader()->setDefaultSectionSize(22);table_->horizontalHeader()->setFixedHeight(24);table_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
         // Same look as the first tab's tables (Alex, 13 Dec 2026): rounded frame, no grid, alternate rows, a short readable header.
         table_->setStyleSheet("QTableWidget#pgn-network-ticket-table{font:12px 'Segoe UI';background:#061b22;alternate-background-color:#0a2830;color:#e8fffb;border:1px solid #17434d;border-radius:8px;selection-background-color:#245f68;selection-color:#ffffff;} QTableWidget#pgn-network-ticket-table QHeaderView::section{font:600 12px 'Segoe UI';color:#cfe3e6;background:#0a2830;border:0;border-bottom:1px solid #17434d;padding:2px 6px;} QTableWidget#pgn-network-ticket-table::item{padding:0px 3px;} QTableWidget#pgn-network-ticket-table::item:selected,QTableWidget#pgn-network-ticket-table::item:selected:!active{background-color:#245f68;color:#ffffff;border-top:1px solid #5be3cc;border-bottom:1px solid #5be3cc;}");table_->setEditTriggers(QAbstractItemView::NoEditTriggers);table_->setMinimumSize(300,216);auto* tablePanel=new QWidget;tablePanel->setObjectName("pgn-network-table-panel");auto* tableBox=new QVBoxLayout(tablePanel);tableBox->setContentsMargins(0,0,0,0);tableBox->setSpacing(4);statusSlot_=new QStackedWidget;statusSlot_->setObjectName("pgn-network-status-slot");statusSlot_->setFixedSize(190,30);status_->setObjectName("pgn-network-work-status");status_->setWordWrap(false);statusSlot_->addWidget(summary_);statusSlot_->addWidget(status_);top->addWidget(statusSlot_);tableBox->addLayout(top);auto* legend=legend_=new QLabel(ticketStageLegendText());legend->setObjectName("pgn-network-state-legend");legend->setTextFormat(Qt::RichText);legend->setWordWrap(true);legend->setTextInteractionFlags(Qt::LinksAccessibleByMouse|Qt::LinksAccessibleByKeyboard);legend->setToolTip("Click a status to hide or show its tickets in the table");connect(legend,&QLabel::linkActivated,this,[this](const QString& link){toggleStage(link);});legend->setStyleSheet("font:11px 'Segoe UI';color:#a9c6ca;");legend->setMaximumHeight(34);tableBox->addWidget(legend);tableBox->addWidget(table_,1);content_->addWidget(tablePanel);
-        auditPay_=new QLabel("Audit pay · Weekly cutoff Monday 00:00 UTC. Eligible shares are paid in later blocks.");
-        auditPay_->setObjectName("pgn-weekly-audit-pay");
-        auditPay_->setToolTip("12.5 tPGN per Gold goes into the shared audit pool. An audit pass alone does not confirm payment.");
-        auditPay_->setWordWrap(true);auditPay_->hide();tableBox->insertWidget(2,auditPay_);
         details_=new QTreeWidget;details_->setObjectName("pgn-network-ticket-evidence");details_->setHeaderLabels({"Evidence","Value"});details_->setColumnWidth(0,175);details_->setWordWrap(true);details_->setTextElideMode(Qt::ElideNone);details_->setUniformRowHeights(false);details_->setMinimumSize(280,140);details_->setStyleSheet("QTreeWidget{font:12px 'Segoe UI';} QTreeWidget::item{padding:1px 1px;}");details_->setIndentation(12);
         // The eye goes first to what a beginner needs (Alex, 13 Dec 2026): the ticket, its stage, the audits and who ran
         // them stand out; long proofs and hashes stay readable but quiet.
