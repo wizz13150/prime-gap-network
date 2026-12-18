@@ -82,7 +82,7 @@
       bar.className = "svg-tools zoom"; bar.setAttribute("role", "group"); bar.setAttribute("aria-label", "Zoom the picture");
       bar.innerHTML = '<button type="button" data-svgz="left" aria-label="Move left">←</button><button type="button" data-svgz="right" aria-label="Move right">→</button>' +
         '<button type="button" data-svgz="up" aria-label="Move up">↑</button><button type="button" data-svgz="down" aria-label="Move down">↓</button>' +
-        '<button type="button" data-svgz="out" aria-label="Zoom out">−</button><button type="button" data-svgz="in" aria-label="Zoom in">+</button><button type="button" data-svgz="all" disabled>Whole picture</button>' +
+        '<button type="button" data-svgz="out" aria-label="Zoom out">−</button><button type="button" data-svgz="in" aria-label="Zoom in">+</button><button type="button" data-svgz="all" disabled>Show all</button>' +
         '<span class="state">Whole picture</span><span class="hint">Ctrl + wheel zooms · drag moves · double-click shows everything</span>';
       const holder = svg.closest(".viz-scroll") || svg;
       holder.before(bar);

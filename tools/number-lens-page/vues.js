@@ -157,7 +157,7 @@
     return [d.x[0] + (x - L) / (o.w - L - RIGHT) * (d.x[1] - d.x[0]), d.y[0] + (o.h - BOTTOM - y) / (o.h - TOP - BOTTOM) * (d.y[1] - d.y[0])];
   };
   const typed = v => Number(v.toPrecision(8)).toString();
-  const sci = x => x < 1e6 ? n0(Math.round(x)) : x.toExponential(2).replace("e+", " × 10^");
+  const sci = x => x < 1e6 ? n0(Math.round(x)) : x.toExponential(2).replace(/e\+(\d+)/, (m, e) => " × 10" + sup(e));
   // Everything the page knows about one gap, from the exact primes that bound it.
   function detail(g) {
     const s = store[g.own ? "own" : "chain"], rank = s.gaps.reduce((n, x) => n + (x.merit > g.merit ? 1 : 0), 1);
@@ -187,7 +187,7 @@
     // The range bar always says what the window is, in the units of the axes.
     const bar = head.querySelector(".range");
     if (bar) {
-      for (const [name, v] of [["x0", d.x[0]], ["x1", d.x[1]], ["y0", d.y[0]], ["y1", d.y[1]]]) { const input = bar.elements?.[name] || bar.querySelector('[name="' + name + '"]'); if (input && input !== document.activeElement) input.value = typed(v); }
+      for (const [name, v] of [["x0", d.x[0]], ["x1", d.x[1]], ["y0", d.y[0]], ["y1", d.y[1]]]) { const input = bar.elements?.[name] || bar.querySelector('[name="' + name + '"]'); if (input && input !== document.activeElement) input.value = name[0] === "x" ? (o.xlog ? unlog(v) : typed(v)) : (o.ylog ? unlog(v) : typed(v)); }
       const inside = o.pts.reduce((n, p) => n + (p.x >= d.x[0] && p.x <= d.x[1] && p.y >= d.y[0] && p.y <= d.y[1] ? 1 : 0), 0);
       bar.querySelector(".count").textContent = o.pts.length ? n0(inside) + " of " + n0(o.pts.length) + " points in this window" + (whole ? "" : " · zoomed") : "";
     }
@@ -227,10 +227,11 @@
   }
   const reset = id => { delete zooms[id]; touched(id); paint(id); };
   const number = text => { const v = Number(String(text).replace(/[,\s  ]/g, "")); return String(text).trim() && Number.isFinite(v) ? v : null; };
+  const unlog = v => { const x = 10 ** v; return x >= 1e6 ? x.toExponential(2).replace("e+", "e") : typed(Number(x.toPrecision(4))); };
   function apply(id) {
-    const bar = document.querySelector('[data-range="' + id + '"]'), {d} = frame(id);
+    const bar = document.querySelector('[data-range="' + id + '"]'), {d, o} = frame(id);
     if (!bar) return;
-    const read = (name, was) => number(bar.querySelector('[name="' + name + '"]').value) ?? was;
+    const read = (name, was) => { const v = number(bar.querySelector('[name="' + name + '"]').value); return v === null ? was : (name[0] === "x" ? o.xlog : o.ylog) ? Math.log10(Math.max(v, 1e-9)) : v; };
     view(id, [read("x0", d.x[0]), read("x1", d.x[1])], [read("y0", d.y[0]), read("y1", d.y[1])]);
   }
   // For the lessons: what the window is, and a way to set it.
@@ -348,7 +349,7 @@
           " tickets lie above the band and " + n0(below) + " below it. Only tickets that published a gap are drawn, so some excess above is expected.";
       }};
   };
-  const sciN = x => x < 1e6 ? n0(Math.round(x)) : x.toExponential(2).replace("e+", " × 10^");
+  const sciN = sci;
 
   // ---- Views. Each one returns its HTML; "needs" names what it cannot do without.
   const views = {};
@@ -490,7 +491,7 @@
     const xs = Array.from({length: 291}, (_, i) => 1 + i / 10), lines = curves.map(c => [c, xs.filter(x => x >= 2.2 || ["average", "cramer"].includes(c[0])).map(x => [x, Yv(c[3](at(x * Math.LN10)))])]);
     const place = Number(value("scale-at", "0")) || here;
     return '<div class="tools" id="model-picks" role="group" aria-label="Curves on the chart">' + curves.map(c => '<label><input type="checkbox" data-curve="' + c[0] + '"' + (off.has(c[0]) ? "" : " checked") + '><i style="--swatch:' + c[2] + '"></i>' + esc(c[1]) + "</label>").join("") + "</div>" +
-      chart("scale-" + (log ? "log" : "linear"), {title: "Gap length against the size of its prime", h: 420, x: [0, 30], y: [0, log ? Math.log10(6000) : 5000], xl: "Size of the prime x", yl: "Gap length", zoomY: true, min: .001, xf: v => Number.isInteger(v) ? "10" + sup(v) : (10 ** (v - Math.floor(v))).toFixed(2) + " × 10" + sup(Math.floor(v)), yf: v => log ? n0(Math.round(10 ** v)) : n0(Math.round(v)), pts: [...chain, ...first],
+      chart("scale-" + (log ? "log" : "linear"), {title: "Gap length against the size of its prime", h: 420, x: [0, 30], y: [0, log ? Math.log10(6000) : 5000], xl: "Size of the prime x", yl: "Gap length", xlog: true, ylog: log, zoomY: true, min: .001, xf: v => Number.isInteger(v) ? "10" + sup(v) : (10 ** (v - Math.floor(v))).toFixed(2) + " × 10" + sup(Math.floor(v)), yf: v => log ? n0(Math.round(10 ** v)) : n0(Math.round(v)), pts: [...chain, ...first],
         keys: [[C.data, "Exact sieve to 2,000,000: first gap of each length"], [C.gold, s.source === "own" ? "Your gaps" : "Gaps published on the chain"]],
         draw: (X, Y) => lines.filter(([c]) => !off.has(c[0])).map(([c, l]) => path(l, X, Y, c[2], 'stroke-dasharray="' + (c[0] === "average" ? "none" : "7 4") + '"')).join("") + dots(first, X, Y, 2.8, C.data) + dots(chain, X, Y, 2.8, C.gold, .8)}) + (s.gaps.length ? "" : status(s)) +
       '<section class="plate"><div class="plate-head"><h3>The models at x = ' + (Number.isInteger(place) ? "10" + sup(place) : (10 ** (place % 1)).toFixed(2) + " × 10" + sup(Math.floor(place))) + "</h3></div>" + table(["Curve", "Meaning", "Gap length"], curves.map(c => '<tr><th scope="row">' + esc(c[1]) + "</th><td>" + {average: "Mean distance between primes", cramer: "Scale of the largest gaps", "kw-max": "Descriptive trend", "kw-first": "Fitted trend", firoozbakht: "Conjectured ceiling", nicholson: "Conjectured ceiling", farhadian: "Conjectured ceiling"}[c[0]] + "</td><td>" + c[3](at(place * Math.LN10)).toFixed(1) + "</td></tr>"), "Model values") +
@@ -503,7 +504,7 @@
     if (mode === "prefix") {
       const pairs = data.firstPairs, pts = pairs.map(p => ({x: p.d, y: Math.log10(p.p), t: "Gap " + p.d + " · first at " + n0(p.p) + " → " + n0(p.q), go: () => { firstPick = p.d; draw(); }})), max = Math.max(...pairs.map(p => p.d)), chosen = pairs.find(p => p.d === firstPick) || pairs.at(-1);
       return tokens([[n0(pairs.length), "Gap lengths found below 2,000,000"], [n0(max), "Longest gap below 2,000,000"], [n0(chosen.d), "Chosen length"], [n0(chosen.p), "Its first prime, proved"]]) +
-        chart("first-sieve", {title: "First prime of each gap length", h: 320, x: [0, max + 4], y: [0, 6.5], xl: "Gap length", yl: "First prime", xWhole: true, yWhole: true, min: .05, yf: v => "10" + sup(v), pts, keys: [[C.data, "Proved by the exhaustive sieve"], [C.gold, "Chosen length"]], draw: (X, Y) => dots(pts, X, Y, 3.4, C.data) + dots([{x: chosen.d, y: Math.log10(chosen.p)}], X, Y, 6, C.gold)});
+        chart("first-sieve", {title: "First prime of each gap length", h: 320, x: [0, max + 4], y: [0, 6.5],  ylog: true, xl: "Gap length", yl: "First prime", xWhole: true, yWhole: true, min: .05, yf: v => "10" + sup(v), pts, keys: [[C.data, "Proved by the exhaustive sieve"], [C.gold, "Chosen length"]], draw: (X, Y) => dots(pts, X, Y, 3.4, C.data) + dots([{x: chosen.d, y: Math.log10(chosen.p)}], X, Y, 6, C.gold)});
     }
     if (!s.gaps.length) return status(s);
     const by = new Map(); for (const g of s.gaps) { const e = by.get(g.gap); if (!e) by.set(g.gap, {n: 1, g, first: g.height}); else { e.n++; e.first = Math.min(e.first, g.height); if (g.p < e.g.p) e.g = g; } }
@@ -565,7 +566,7 @@
     const pts = merits.slice(0, 4000).map((m, i) => ({x: m, y: lg(i + 1), t: plural(i + 1, "gap") + " with a merit of " + f2(m) + " or more · expected " + law(m).toFixed(1), gap: by.get(m)})), xs = Array.from({length: 80}, (_, i) => e.low + (end - e.low) * i / 79);
     const band = xs.map(x => [x, lg(law(x) + 2 * Math.sqrt(law(x)))]).concat(xs.map(x => [x, lg(Math.max(.3, law(x) - 2 * Math.sqrt(law(x))))]).reverse()), gold = s.source === "chain" && sample(s).golds.length;
     return verdict((gold ? "Near misses" : "Merits") + " average " + e.seen.toFixed(3) + " above the floor; random primes give " + e.want.toFixed(3) + ". Distance: " + signed(e.z) + ", " + zone(e.z) + ".") + tokens([[n0(n), "Published gaps"], [f2(gold ? low : e.low), gold ? "Lowest merit published" : "Merit above which your reports are complete"], [f2(top), "Highest merit"], gold ? [n0(gold) + " for " + law(e.high).toFixed(1), "Gold gaps, found and expected"] : [law(Math.floor(top)).toFixed(1), "Expected at merit " + Math.floor(top) + " or more"]]) +
-      chart("merit-tail", {title: "Gaps at or above each merit", h: 340, x: [Math.floor(low * 2) / 2, end], y: [-.5, lg(n) + .2], xl: "Merit", yl: "Number of gaps", yf: v => Number.isInteger(v) ? n0(10 ** v) : "", min: .05, pts, keys: [[C.data, "This chain"], [C.pink, "Exponential law (Cramér)"], ["#5aa9e6", "± 2 σ"]], draw: (X, Y) => '<path d="' + band.map(([x, y], i) => (i ? "L" : "M") + X(x).toFixed(1) + " " + Y(y).toFixed(1)).join("") + 'Z" fill="#5aa9e6" fill-opacity=".18"/>' + (gold ? '<path d="M' + X(e.high).toFixed(1) + " 0V" + Y(-.5).toFixed(1) + '" stroke="' + C.gold + '" stroke-dasharray="4 4"/><text class="axis" x="' + (X(e.high) + 6).toFixed(1) + '" y="30">Gold from here</text>' : "") + path(xs.map(x => [x, lg(law(x))]), X, Y, C.pink, 'stroke-dasharray="7 4"') + path(pts.flatMap((p, i) => i ? [[p.x, pts[i - 1].y], [p.x, p.y]] : [[p.x, -.5], [p.x, p.y]]), X, Y, C.data)}) +
+      chart("merit-tail", {title: "Gaps at or above each merit", h: 340, x: [Math.floor(low * 2) / 2, end], y: [-.5, lg(n) + .2], xl: "Merit", yl: "Number of gaps", ylog: true, yf: v => Number.isInteger(v) ? n0(10 ** v) : "", min: .05, pts, keys: [[C.data, "This chain"], [C.pink, "Exponential law (Cramér)"], ["#5aa9e6", "± 2 σ"]], draw: (X, Y) => '<path d="' + band.map(([x, y], i) => (i ? "L" : "M") + X(x).toFixed(1) + " " + Y(y).toFixed(1)).join("") + 'Z" fill="#5aa9e6" fill-opacity=".18"/>' + (gold ? '<path d="M' + X(e.high).toFixed(1) + " 0V" + Y(-.5).toFixed(1) + '" stroke="' + C.gold + '" stroke-dasharray="4 4"/><text class="axis" x="' + (X(e.high) + 6).toFixed(1) + '" y="30">Gold from here</text>' : "") + path(xs.map(x => [x, lg(law(x))]), X, Y, C.pink, 'stroke-dasharray="7 4"') + path(pts.flatMap((p, i) => i ? [[p.x, pts[i - 1].y], [p.x, p.y]] : [[p.x, -.5], [p.x, p.y]]), X, Y, C.data)}) +
       (gold ? meta("A ticket publishes its list because it won a block: the list holds more Gold gaps than chance gives, so the law is measured on the near misses alone.") : "");
   }};
 

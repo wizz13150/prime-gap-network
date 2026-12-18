@@ -160,11 +160,12 @@
     if (!st.lesson) {
       card.hidden = !inLessons;
       if (!inLessons) return;
-      const p = progress(), sig = "hub" + JSON.stringify(p.done) + (ready() === true);
+      const p = progress(), open = p.hubOpen === true, sig = "hub" + JSON.stringify(p.done) + (ready() === true) + open;
       if (sig === lastSignature) return;
       lastSignature = sig;
-      card.innerHTML = '<header><b>Guided lessons</b><span class="steps">' + lessons.length + ' short lessons on the real data of this chain</span></header>' +
-        '<ul class="lesson-list">' + lessons.map(l => '<li><div><b>' + E(l.title) + '</b><span class="tag">' + E(l.family) + ' · ' + l.minutes + ' min</span><p>' + E(l.intro) + '</p></div><button type="button" data-lesson="start" data-id="' + l.id + '">' + (p.done[l.id] ? "Do it again ✓" : "Start") + '</button></li>').join("") + '</ul>';
+      const finished = lessons.filter(l => p.done[l.id]).length;
+      card.classList.toggle("compact", !open);
+      card.innerHTML = '<header><b>Guided lessons</b><span class="steps">' + lessons.length + ' short lessons on the real data of this chain' + (finished ? " · " + finished + " done" : "") + '</span><button type="button" data-lesson="' + (open ? "hub-close" : "hub-open") + '">' + (open ? "Hide the list" : "Show the lessons") + '</button></header>' + (open ? '<ul class="lesson-list">' : '<ul hidden>') + lessons.map(l => '<li><div><b>' + E(l.title) + '</b><span class="tag">' + E(l.family) + ' · ' + l.minutes + ' min</span><p>' + E(l.intro) + '</p></div><button type="button" data-lesson="start" data-id="' + l.id + '">' + (p.done[l.id] ? "Do it again ✓" : "Start") + '</button></li>').join("") + '</ul>';
       return;
     }
     card.hidden = false;
@@ -216,12 +217,13 @@
     const what = b.dataset.lesson;
     if (what === "start") begin(b.dataset.id);
     else if (what === "quit") leave();
+    else if (what === "hub-open" || what === "hub-close") { save({hubOpen: what === "hub-open"}); lastSignature = ""; render(); }
     else if (what === "next") advance();
     else if (what === "goto") open();
     else if (what === "show") { st.revealed = true; if (step().ask) st.answered = true; lastSignature = ""; render(); }
     else if (what === "choose") answer(b.dataset.value);
   });
-  document.addEventListener("click", ev => { if (ev.target.closest?.("[data-open-lessons]")) document.getElementById("tab-lessons")?.click(); });
+  document.addEventListener("click", ev => { if (ev.target.closest?.("[data-open-lessons]")) { save({hubOpen: true}); lastSignature = ""; document.getElementById("tab-lessons")?.click(); } });
   card.addEventListener("submit", ev => { ev.preventDefault(); answer(new FormData(ev.target).get("a") || ""); });
   // What the reader does is watched: a move, a click, a setting, a new packet.
   const watch = () => { try { render(); } catch (e) { console.warn("lesson", e); } };
