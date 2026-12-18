@@ -19,7 +19,6 @@
 #include "wallet/chain_bootstrap_import.h"
 #include "ui/network_metrics_view.h"
 #include "ui/wallet_style.h"
-#include "ui/difficulty_history_view.h"
 #include "wallet/difficulty_history_feed.h"
 #include "ui/render/horizon_coin_navigation.h"
 #include <memory>
@@ -297,22 +296,17 @@ public:
   auto* workspace=new QTabWidget;workspace->setObjectName("pgn-wallet-subtabs");auto* walletPage=new QWidget;auto* walletPageBox=new QVBoxLayout(walletPage);walletPageBox->setContentsMargins(0,0,0,0);auto* walletScroll=new QScrollArea;walletScroll->setObjectName("pgn-wallet-content-scroll");walletScroll->setWidgetResizable(true);walletScroll->setFrameShape(QFrame::NoFrame);auto* walletContent=new QWidget;viewport_=new QVBoxLayout(walletContent);viewport_->setContentsMargins(0,0,0,0);walletScroll->setWidget(walletContent);auto* walletPages=new QStackedWidget(walletPage);walletPages->setObjectName("pgn-wallet-pages");walletPageBox->addWidget(walletPages);walletPages->addWidget(walletScroll);auto* managementScroll=new QScrollArea;managementScroll->setObjectName("pgn-wallet-management-scroll");managementScroll->setWidgetResizable(true);managementScroll->setFrameShape(QFrame::NoFrame);managementScroll->setAlignment(Qt::AlignTop);auto* managementContent=new QWidget;auto* managementBox=new QVBoxLayout(managementContent);managementBox->setContentsMargins(20,8,20,16);managementBox->setSpacing(10);auto* backToOverview=new QPushButton("← Back to overview");backToOverview->setObjectName("pgn-wallet-overview");managementBox->addWidget(backToOverview,0,Qt::AlignLeft);managementScroll->setWidget(managementContent);walletPages->addWidget(managementScroll);walletPages->setCurrentIndex(0);connect(manageWallets,&QPushButton::clicked,this,[walletPages]{walletPages->setCurrentIndex(1);});connect(backToOverview,&QPushButton::clicked,this,[walletPages]{walletPages->setCurrentIndex(0);});workspace->addTab(walletPage,"Wallet");
   runtime_=new pgn::wallet::CoreRuntime(root,this,testnet,pgn::wallet::coreRuntimeDirectory(root,testnet));metrics_=new NetworkMetricsHub([this](int span,auto consume){runtime_->readNetworkMetrics(span,std::move(consume));},this);metrics_->setFinestSpan(3600);networkExplorer_=new BlockExplorerView(runtime_);
   networkPages_=new QTabWidget;networkPages_->setObjectName("pgn-wallet-network-tabs");networkPages_->setStyleSheet(WalletTabStyle());networkPages_->addTab(networkExplorer_,"Blocks");networkPages_->addTab(new WalletPeersView([runtime=QPointer(runtime_)](auto done){if(runtime)runtime->readPeerSnapshot(std::move(done));else done({},"Core is unavailable");}),"Peers");networkPages_->addTab(new WalletConsoleView([runtime=QPointer(runtime_)](QString method,QByteArray params,bool wallet,auto done){if(runtime)runtime->consoleRequest(method,params,wallet,std::move(done));else done({},"Core is unavailable");}),"Console");if(!testnet)networkPages_->addTab(new AuditExplorerView(runtime_),"Audit reports");
-  // Difficulty of every block, read from this node's own headers and kept beside the wallet runtime.
-  // Added last: other code opens the earlier pages by position.
+  // Difficulty of every block, read from this node's own headers and kept beside the wallet runtime:
+  // the difficulty band under the wallet's network chart draws them (the Difficulty sub-tab is gone, Beta 137).
   difficultyStore_=std::make_unique<pgn::wallet::DifficultyHistoryStore>(runtime_->runtimeDirectory()+"/difficulty-history.sqlite");
-  difficultyView_=createDifficultyHistoryView(difficultyStore_->file());
-  networkPages_->addTab(difficultyView_,"Difficulty");
   difficultyFeed_=new pgn::wallet::DifficultyHistoryFeed(difficultyStore_.get(),{
     [runtime=QPointer(runtime_)](int height,auto done){if(runtime)runtime->readBlockHash(height,std::move(done));else done({},"Core is unavailable");},
     [runtime=QPointer(runtime_)](const pgn::wallet::ChainObservation& anchor,const QString& hash,auto done){
      if(runtime)runtime->readDifficultyHeader(anchor,hash,std::move(done));else done({},"Core is unavailable",{});
     }},this);
-  difficultyFeed_->onPublished=[this,view=QPointer(difficultyView_)](const pgn::wallet::DifficultySummary& summary){
-   if(view)presentDifficultyHistory(view,summary);
-   // The same blocks feed the upper band of the wallet's network chart.
+  difficultyFeed_->onPublished=[this](const pgn::wallet::DifficultySummary& summary){
    metrics_->observeDifficultyArchive(difficultyStore_->file(),summary);
   };
-  difficultyFeed_->onError=[view=QPointer(difficultyView_)](const QString& error){if(view)presentDifficultyHistoryError(view,error);};
   workspace->addTab(networkPages_,"Explorer");
    management_=new WalletManagementPanel(runtime_->walletManager(),managementContent,pgn::wallet::installedCoreGenesis(root,testnet));managementBox->addWidget(management_);managementBox->addStretch();
    management_->onComponents=[this,root,testnet]{
@@ -590,7 +584,6 @@ private:
  NetworkMetricsHub* metrics_{};
  std::unique_ptr<pgn::wallet::DifficultyHistoryStore> difficultyStore_;
  pgn::wallet::DifficultyHistoryFeed* difficultyFeed_{};
- QWidget* difficultyView_{};
  std::optional<pgn::wallet::CoreEpoch> storageOwner_;
  QElapsedTimer storageProbe_;
  bool storageBusy_{},storageUnsupported_{};
