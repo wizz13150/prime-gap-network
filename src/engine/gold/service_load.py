@@ -109,14 +109,16 @@ class ServiceLoad:
                     for key, value in row.refused.items():
                         refused[key] += value
             hot = [m for m, row in zip(range(now - 9, now + 1), last) if row is not None and row.refused[SATURATION]]
-            saturated_since = hot[0] * 60 if len(hot) >= SATURATED_MINUTES else None
+            # How long the node has been refusing for lack of room, in seconds of this clock (the clock is monotonic:
+            # node_load turns it into a Unix time).
+            saturated_for = int(self.clock() - hot[0] * 60) if len(hot) >= SATURATED_MINUTES else None
             previous = rows.get(now - 1)
             hour = sum(row.served for m, row in rows.items() if now - 60 <= m < now)
             peak = max((row.served for m, row in rows.items() if m < now and not row.refused[SATURATION]), default=0)
             causes = {cause: sum(seen.values()) for cause, seen in self._causes.items()
                       if any(m > now - 10 for m in seen)}
         return {"refused": refused, "causes": causes, "served_last_minute": 0 if previous is None else previous.served,
-                "served_last_hour": hour, "peak_minute_24h": peak, "saturated_since": saturated_since}
+                "served_last_hour": hour, "peak_minute_24h": peak, "saturated_for": saturated_for}
 
 
 def semaphore_in_use(semaphore, size):

@@ -69,7 +69,7 @@ class Counters(unittest.TestCase):
             clock.now += 60
         snapshot = load.snapshot()
         self.assertEqual(snapshot["refused"][SATURATION], 0)
-        self.assertIsNone(snapshot["saturated_since"])
+        self.assertIsNone(snapshot["saturated_for"])
 
     def test_the_causes_sent_by_the_code_are_all_in_the_table(self):
         # A refusal point that names a new cause must class it here first (risk R3 of the design).
@@ -107,14 +107,14 @@ class Counters(unittest.TestCase):
         clock = Clock(6000.0)
         load = ServiceLoad(clock=clock)
         load.refused("work_queue_full")
-        self.assertIsNone(load.snapshot()["saturated_since"])
+        self.assertIsNone(load.snapshot()["saturated_for"])
         clock.now += 60
         load.refused("work_queue_full")
         clock.now += 120
         load.refused("work_queue_full")
-        self.assertEqual(load.snapshot()["saturated_since"], 6000)
+        self.assertEqual(load.snapshot()["saturated_for"], 180)
         clock.now += 10 * 60
-        self.assertIsNone(load.snapshot()["saturated_since"])
+        self.assertIsNone(load.snapshot()["saturated_for"])
 
     def test_light_places_full_is_counted_by_the_real_refusal_path(self):
         clock = Clock(100.0)
@@ -195,6 +195,18 @@ class Announcement(unittest.TestCase):
         self.assertEqual(decode(self.piece)["places"], {"light": [3, 12], "work": [5, 24]})
         self.assertIs(self.mine.judge(self.piece), True)
         self.assertIs(self.mine.judge(self.mine.announcement()), True)  # its own, when the relay publishes it
+
+    def test_a_saturated_node_announces_a_unix_time_its_neighbours_accept(self):
+        # The counters run on the monotonic clock (hours since boot); the announcement carries a Unix time.
+        monotonic = Clock(5_000.0)
+        load = ServiceLoad(clock=monotonic)
+        for _ in range(3):
+            load.refused("light_places_full")
+            monotonic.now += 60
+        busy = service(load, owner="0014" + "66" * 20, wall=self.mine.wall)
+        fields = json.loads(busy.announcement())
+        self.assertEqual(fields["saturated_since"], int(self.mine.wall.now) - 200)  # from the start of its first minute (4980)
+        self.assertIs(self.mine.judge(busy.announcement()), True)
 
     def test_a_bad_signature_is_a_strike(self):
         forged = dict(self.fields, signature=FakeSigner().sign(OWNER, challenge(self.fields)))
@@ -402,6 +414,43 @@ class Index(unittest.TestCase):
         self.assertEqual(index["proof_source"], "chain_24h")
         self.assertTrue(index["nodes"][0]["own"])
         self.assertLess(len(json.dumps(index)), 8192)
+
+
+# ---------------------------------------------------------------------------------------------------- step 6
+# One truth for both sides: these indexes are made here by network_index.compute, and the Horizon test
+# (tests/network_index_view_test.cpp) draws the same file. PGN_WRITE_INDEX_CASES=1 writes it again.
+CASES_FILE = SOURCE / "tests/fixtures/network_index_cases.json"
+
+
+def shared_cases():
+    def nodes(lights, works, *, saturated=0, served=6):
+        return [dict(node("%02d" % n + "ab" * 20, light=light, work=work, own=n == 0, served=served + n),
+                     node="%016x" % (n + 1), saturated_since=9_400 if n < saturated else None,
+                     refused={"saturation": 4 if n < saturated else 0, "temporary": 2, "quota": 0})
+                for n, (light, work) in enumerate(zip(lights, works))]
+    cases = {
+        "fluid": compute(nodes([(3, 12), (5, 12), (2, 12)], [(6, 24), (9, 24), (4, 24)]) +
+                         [node("ff" + "cd" * 20, light=(12, 12), proven=False)], 10_000, oldest_audit_seconds=240),
+        "busy": compute(nodes([(9, 12), (10, 12), (8, 12)], [(15, 24), (18, 24), (14, 24)]), 10_000, oldest_audit_seconds=600),
+        "saturated": compute(nodes([(12, 12), (11, 12), (12, 12)], [(22, 24), (20, 24), (23, 24)], saturated=2), 10_000,
+                             oldest_audit_seconds=900),
+        "unknown": compute(nodes([(4, 12)], [(7, 24)]), 10_000),
+    }
+    for name, index in cases.items():
+        index.update(genesis=GENESIS, proof_source="chain_24h", measured_state=index["state"])
+    return cases
+
+
+class SharedCases(unittest.TestCase):
+    def test_the_file_horizon_draws_is_what_the_full_node_computes(self):
+        cases = shared_cases()
+        self.assertEqual({name: index["state"] for name, index in cases.items()},
+                         {name: name for name in cases})
+        text = json.dumps(cases, sort_keys=True, indent=1) + "\n"
+        if __import__("os").environ.get("PGN_WRITE_INDEX_CASES") == "1":
+            CASES_FILE.parent.mkdir(exist_ok=True)
+            CASES_FILE.write_text(text, encoding="ascii", newline="\n")
+        self.assertEqual(CASES_FILE.read_text(encoding="ascii"), text)
 
 
 if __name__ == "__main__":

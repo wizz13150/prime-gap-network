@@ -130,7 +130,7 @@ class ProvenScripts:
     def refresh(self, now):
         if self.clock() < self._next:
             return
-        self._next = self.clock() + PROVEN_REFRESH
+        self._next = self.clock() + 60  # Core busy or an older Core: asked again in a minute
         scripts, operators, truncated, offset = set(), set(), False, 0
         while True:
             page = self.call("getpgnleaderboard", [offset, 100])
@@ -149,6 +149,7 @@ class ProvenScripts:
                 break
         self._scripts, self._operators, self._truncated = frozenset(scripts), frozenset(operators), truncated
         self.available = True
+        self._next = self.clock() + PROVEN_REFRESH
 
     def contains(self, script):
         if script in self._scripts:
@@ -178,7 +179,7 @@ class NodeLoadService:
         self.load, self.head, self.proven, self.audit_age = load, head, proven, audit_age
         self.wall, self.clock = wall, clock
         self.node = token_hex(8)
-        self._lock, self._sign_lock = Lock(), Lock()
+        self._lock, self._sign_lock, self._index_lock = Lock(), Lock(), Lock()
         self._held = {}           # (owner, node) -> fields of the newest piece
         self._own, self._own_at = None, -EVERY
         self._index, self._index_at = None, -EVERY
@@ -196,7 +197,8 @@ class NodeLoadService:
         return {"schema": PIECE_SCHEMA, "genesis": self.genesis, "height": height if type(height) is int else 0,
                 "owner": self.owner, "node": self.node, "time": now, "places": places, "refused": refused,
                 "served_last_minute": snapshot["served_last_minute"], "served_last_hour": snapshot["served_last_hour"],
-                "peak_minute_24h": snapshot["peak_minute_24h"], "saturated_since": snapshot["saturated_since"]}
+                "peak_minute_24h": snapshot["peak_minute_24h"],
+                "saturated_since": None if snapshot["saturated_for"] is None else now - min(snapshot["saturated_for"], 600)}
 
     def announcement(self):
         """This node's latest signed piece, made again once a minute."""
@@ -250,8 +252,13 @@ class NodeLoadService:
     # ------------------------------------------------------------ index
     def index(self):
         """The network index, computed at most every 15 seconds."""
-        if self._index is not None and self.clock() - self._index_at < 15:
+        with self._index_lock:
+            if self._index is None or self.clock() - self._index_at >= 15:
+                self._index = self._compute()
+                self._index_at = self.clock()
             return self._index
+
+    def _compute(self):
         try:
             self.announcement()
         except Exception:
@@ -281,9 +288,7 @@ class NodeLoadService:
             audit_age = None
         computed = network_index.compute(nodes, now, oldest_audit_seconds=audit_age)
         computed = self._hold.feed(computed, self.clock())
-        self._index = {**computed, "genesis": self.genesis, "proof_source": "chain_24h" if proven_known else "unavailable"}
-        self._index_at = self.clock()
-        return self._index
+        return {**computed, "genesis": self.genesis, "proof_source": "chain_24h" if proven_known else "unavailable"}
 
 
 class NodeLoadKind:
