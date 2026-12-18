@@ -41,7 +41,7 @@ module.exports = (html, once) => {
     const p = data[part.source.value] || data.own;`, `  const fourierVerdict = p => {
     const s = p.stats || {}, c = s.spectrum; if (!c || !num(c.sigmas)) return null;
     const calm = (c.adjusted_zone || c.zone) === "ordinary", every = "every " + period(p.peak) + " hundredths";
-    return {tone: calm ? "chance" : "above", text: calm ? "No hidden rhythm: the strongest period (" + every + ") is no stronger than shuffles give (" + verdict(c, p.spectrum_worlds) + ")" : "A rhythm stands out: " + every + ", " + verdict(c, p.spectrum_worlds) + " from shuffles",
+    return {tone: calm ? "chance" : (c.adjusted_zone || c.zone) === "worth a look" ? "check" : "above", text: calm ? "No hidden rhythm: the strongest period (" + every + ") is no stronger than shuffles give (" + verdict(c, p.spectrum_worlds) + ")" : ((c.adjusted_zone || c.zone) === "worth a look" ? "One period is worth a look: " : "A rhythm stands out: ") + every + ", " + verdict(c, p.spectrum_worlds) + " from shuffles",
       sub: "Shuffled copies of every ticket set the ceiling; the verdict is corrected for the " + (p.wheel ? "four" : "three") + " looks of this family." + (zone(c) ? " After correction: " + zone(c) + "." : ""),
       facts: [[period(p.peak), "Strongest period, in hundredths"], [verdict(c, p.spectrum_worlds), "Against shuffles"], [count(p.tickets), "Tickets read"]]};
   };
