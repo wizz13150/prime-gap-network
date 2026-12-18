@@ -233,6 +233,60 @@ class OneSearchPerAudit(shown.Bench):
                     if began is not None]
             self.assertEqual(sorted(held), sorted([(m.A, m.A == winner), (m.B, m.B == winner)]), node)
 
+    def test_a_search_two_minutes_behind_is_ranked_alike_on_every_node(self):
+        """Fable, 18 Dec 2026: B's clock is 120 s behind (its door accepts it, SKEW), the relay takes 2 s. Its
+        search reaches A's node older than SKEW: a door keeps the first one it knows, a relayed one is ranked."""
+        first, second = self.left.miner(m.A), self.right.miner(m.B)
+        mine, theirs = self.takes(first, self.left)[0], self.takes(second, self.right)[0]
+        self.assertEqual(key(mine), key(theirs))
+        crossed, talked = [], []
+
+        def meanwhile():
+            if not crossed:
+                crossed.append(None)
+                crossed[0] = second.autonomous.tell_taken(second, None, (theirs,), int(ar.time.time()) - ar.SKEW)
+            elif not talked:
+                self.now += 2
+                talked.append(self.talk(self.left, self.right))
+        self.waited = meanwhile
+        crossed.append(first.autonomous.tell_taken(first, None, (mine,), int(ar.time.time())))
+        self.assertEqual(crossed, [True, False], "B began first: B alone goes on")
+
+    def test_the_second_of_two_crossed_searches_is_not_announced(self):
+        """Fable, 18 Dec 2026: a node that starts after the takes of the tickets are over hears the first one only."""
+        first, second = self.left.miner(m.A), self.right.miner(m.B)
+        mine, theirs = self.takes(first, self.left)[0], self.takes(second, self.right)[0]
+        crossed, talked = [], []
+
+        def meanwhile():
+            if not crossed:
+                crossed.append(None)
+                crossed[0] = second.autonomous.tell_taken(second, None, (theirs,), int(ar.time.time()))
+            elif not talked:
+                talked.append(self.talk(self.left, self.right))
+        self.waited = meanwhile
+        crossed.append(first.autonomous.tell_taken(first, None, (mine,), int(ar.time.time())))
+        self.assertEqual(sorted(crossed), [False, True])
+        winner = m.A if crossed[1] else m.B
+        self.talk(self.left, self.right)
+        self.now += ar.TAKE_HOLD_SECONDS + 1
+        announced = [(node, kind._item(piece)[0]["actor"]) for node in (self.left, self.right)
+                     for kind in [node.relay.kinds[ar.SEARCH_TAKEN]] for piece in kind.pieces()]
+        self.assertEqual([actor for _, actor in announced], [winner])  # by the node that told it to go on
+
+    def test_the_takes_of_eight_successive_miners_are_kept(self):
+        """762d54a6 kept the takes of eight successive miners (MAX_TAKES); the next ones hold nothing. A miner that
+        searches an audit now signs three: for what it keeps, as its search begins and the old kind (93ef19f0)."""
+        worker = self.auditor(self.left, m.A, 18)
+        task = self.takes(worker, self.left)[0]
+        self.assertTrue(worker.compute(task))
+        request, slot = key(task)
+        signed = [sum(len(slots.get(slot, {})) for report, slots in node.service.autonomous.held.items()
+                      if report[0] == request) for node in (self.left, self.right)]
+        self.assertEqual(signed[0], 3)  # its node; a neighbour hears the last one of each kind
+        self.assertLessEqual(signed[1], 3)
+        self.assertGreaterEqual(ar.MAX_TAKES, 8 * 3)
+
     def test_a_node_older_than_the_search_kind_holds_the_audit(self):
         """66007aa1 carries "taken-audit" only, and ignores the other kind without a strike (neighbour_relay:
         STALE). The miner signs that take too as its search begins (93ef19f0): the audit is not handed out there."""
