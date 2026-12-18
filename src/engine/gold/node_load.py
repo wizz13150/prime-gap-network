@@ -148,6 +148,7 @@ class ProvenScripts:
             if not rows or offset >= int(page.get("total", 0)) or offset >= 1000:
                 break
         self._scripts, self._operators, self._truncated = frozenset(scripts), frozenset(operators), truncated
+        self._owners.clear()  # an operator admitted since the last read is looked up again
         self.available = True
         self._next = self.clock() + PROVEN_REFRESH
 

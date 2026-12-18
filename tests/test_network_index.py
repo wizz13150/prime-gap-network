@@ -373,6 +373,32 @@ class Index(unittest.TestCase):
                                                                    "ask": lambda self, route, *a: route})())
         self.assertEqual(remote.network_index(), "/v1/network-index")
 
+    def test_a_script_beyond_the_listed_aliases_is_found_by_its_operator(self):
+        asked = []
+
+        def call(method, params):
+            asked.append(method)
+            if method == "getpgnleaderboard":
+                return {"total": 1, "rows": [{"operator_id": "07", "last_activity_height": 5, "signing_scripts": ["aa"],
+                                              "signing_scripts_more": True}]}
+            if method == "getblockhash":
+                return "h"
+            if method == "getblockheader":
+                return {"time": 1_000_000}
+            if method == "decodescript":
+                return {"address": "pgn1" + params[0]}
+            if method == "getpgnparticipants":
+                return {"participants": [{"operator_id": "07" if params[2] == "pgn1bb" else "08"}]}
+            raise AssertionError(method)
+        proven = ProvenScripts(call, clock=Clock(0.0))
+        proven.refresh(1_000_100)
+        self.assertTrue(proven.contains("aa"))
+        self.assertTrue(proven.contains("bb"))      # an alias the row did not list
+        self.assertFalse(proven.contains("cc"))     # another operator
+        self.assertEqual(asked.count("getpgnleaderboard"), 1)
+        proven.refresh(1_000_200)                   # within 10 minutes: no new read
+        self.assertEqual(asked.count("getpgnleaderboard"), 1)
+
     def test_the_new_route_is_bounded_like_the_other_reads(self):
         # test_full_node_unchanged leaves this route out of the Beta 130 trace: it is checked here instead.
         from types import SimpleNamespace
