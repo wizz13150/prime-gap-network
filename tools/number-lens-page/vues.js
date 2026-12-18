@@ -1,0 +1,785 @@
+"use strict";
+// Views drawn from the gaps published in the blocks of the current chain (channel "published", science/published_gaps.h),
+// the revealed reports (window.pgnLive) and the ticket atlas. Every number below comes from one of these packets or is
+// recomputed here from them; a view without its data says which source is missing.
+(() => {
+  const C = {data: "#69efc5", gold: "#ffd479", warm: "#ffad4a", blue: "#7fb8ff", pink: "#ff8fc7", bad: "#ff7b8a", line: "#6c8e8d", grid: "#17343a", plate: "#081b20", quiet: "#163236"};
+  const live = window.pgnLive, big = /^(0|[1-9]\d{0,159})$/;
+  const store = {chain: {source: "chain", status: "waiting", gaps: []}, own: {source: "own", status: "waiting", gaps: []}};
+  const ui = {src: "chain", chosen: false};
+  let atlas = null;
+  window.pgnScience = {store, ui, ticketRows: () => tickets(), excess: s => excess(s), zone: z => zone(z)};
+  const num = v => typeof v === "number" && Number.isFinite(v);
+  const n0 = v => fmt.format(v), f2 = v => v.toFixed(2), pct = v => (100 * v).toFixed(1) + " %";
+  const plural = (n, one, many = one + "s") => n0(n) + " " + (n === 1 ? one : many);
+  const signed = s => (s > 0 ? "+" : s < 0 ? "−" : "") + Math.abs(s).toFixed(1) + " σ";
+  const zone = s => Math.abs(s) < 2 ? "ordinary" : Math.abs(s) < 3 ? "worth a look" : Math.abs(s) < 5 ? "rare" : "check twice";
+  const lnBig = p => { const s = String(p), k = Math.min(15, s.length); return Math.log(Number(s.slice(0, k))) + (s.length - k) * Math.LN10; };
+  const sum = list => list.reduce((s, v) => s + v, 0), mean = list => list.length ? sum(list) / list.length : 0;
+  const tokens = items => '<div class="tokens">' + items.map(([v, l]) => "<div><strong>" + esc(v) + "</strong><span>" + esc(l) + "</span></div>").join("") + "</div>";
+  const meta = text => '<p class="meta">' + text + "</p>";
+  const verdict = text => '<p class="live">' + esc(text) + "</p>";
+  const code = p => "<code>" + p + "</code>";
+  const keys = list => '<div class="keys">' + list.map(([c, t]) => '<span><i style="--swatch:' + c + '"></i>' + esc(t) + "</span>").join("") + "</div>";
+  // A fixed seed: the same data give the same shuffled worlds on every computer.
+  const random = seed => () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  const shuffle = (list, rnd) => { const a = [...list]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  const correlation = (x, y) => { const mx = mean(x), my = mean(y); let a = 0, b = 0, c = 0; for (let i = 0; i < x.length; i++) { a += (x[i] - mx) * (y[i] - my); b += (x[i] - mx) ** 2; c += (y[i] - my) ** 2; } return b && c ? a / Math.sqrt(b * c) : 0; };
+  const lnFact = n => { let s = 0; for (let i = 2; i <= n; i++) s += Math.log(i); return s; };
+  const poisson = (k, m) => m > 0 ? Math.exp(k * Math.log(m) - m - lnFact(k)) : k ? 0 : 1;
+
+  // ---- Packets.
+  function accept(packet) {
+    const s = store[packet.source];
+    if (!s || typeof packet.status !== "string") return false;
+    if (packet.status !== "ready") {
+      if (packet.status === "loading" && s.status === "ready") s.loading = true;
+      else { s.status = packet.status; s.error = typeof packet.error === "string" ? packet.error.slice(0, 300) : ""; s.gaps = []; s.meta = null; }
+      return true;
+    }
+    const {generation, page, pages, rows} = packet;
+    if (!Number.isInteger(generation) || !Number.isInteger(page) || !Number.isInteger(pages) || pages < 1 || pages > 2000 || page < 0 || page >= pages || !Array.isArray(rows)) return false;
+    if (s.pending?.generation !== generation) s.pending = {generation, pages, got: new Map()};
+    s.pending.got.set(page, packet);
+    if (s.pending.got.size !== s.pending.pages) return true;
+    const gaps = [];
+    for (let i = 0; i < pages; i++) for (const row of s.pending.got.get(i).rows) {
+      const [height, kind, request, lower, gap] = row;
+      if (!Number.isInteger(height) || typeof lower !== "string" || !big.test(lower) || !Number.isSafeInteger(gap) || gap < 1) continue;
+      const p = BigInt(lower), ln = lnBig(lower);
+      gaps.push({height, gold: kind === "gold", own: kind === "own", request: String(request), lower, p, q: p + BigInt(gap), gap, ln, merit: gap / ln});
+    }
+    Object.assign(s, {status: "ready", loading: false, error: "", gaps, meta: s.pending.got.get(0).meta || {}, pending: null});
+    place(s);
+    return true;
+  }
+  const grid = () => {
+    const m = live.meta;
+    return live.status === "ready" && m && big.test(m.range_origin || "") && /^[1-9]\d*$/.test(m.ticket_width || "") ? {o: BigInt(m.range_origin), w: BigInt(m.ticket_width)} : null;
+  };
+  // Ticket number and place inside the ticket, from the exact grid of the chain.
+  function place(s) {
+    const g = grid();
+    for (const gap of s.gaps) {
+      gap.ticket = g && gap.p >= g.o ? Number((gap.p - g.o) / g.w) + 1 : null;
+      gap.at = gap.ticket === null ? null : gap.ticket + Number((gap.p - g.o) % g.w * 1000000n / g.w) / 1000000;
+    }
+    s.byTicket = new Map(); s.sample = null;
+    for (const gap of s.gaps) if (gap.ticket !== null) { if (!s.byTicket.has(gap.ticket)) s.byTicket.set(gap.ticket, []); s.byTicket.get(gap.ticket).push(gap); }
+  }
+  // One row per ticket with a revealed report, joined to its published gaps.
+  function tickets() {
+    const g = grid();
+    if (!g) return [];
+    const s = store.chain;
+    return live.rows.map(row => {
+      const t = Number((row.a - g.o) / g.w) + 1, gaps = s.byTicket?.get(t) || [];
+      return {t, row, gaps, gold: gaps.find(x => x.gold) || null, near: gaps.filter(x => !x.gold)};
+    });
+  }
+  // Tickets whose full list of near misses is on chain: the only ones whose gap count is complete above the floor.
+  const complete = s => s.source === "own" ? [...s.byTicket.entries()] : [...s.byTicket.entries()].filter(([, gaps]) => gaps.some(g => !g.gold));
+  // What can be compared with chance. On the chain, a ticket enters the list because it won a block, so its Gold gaps are too
+  // many by construction; its near misses are complete between the floor and the lowest Gold merit. A report of this
+  // computer keeps its 100 largest gaps: it is complete above the smallest of them.
+  function sample(s) {
+    if (s.sample) return s.sample;
+    const own = s.source === "own", near = own ? s.gaps : s.gaps.filter(g => !g.gold), golds = s.gaps.filter(g => g.gold);
+    const low = own ? Math.max(0, ...[...s.byTicket.values()].map(l => l.length >= 100 ? Math.min(...l.map(g => g.merit)) : 0)) || Math.min(...s.gaps.map(g => g.merit)) : near.reduce((m, g) => Math.min(m, g.merit), Infinity);
+    const high = own ? Infinity : golds.reduce((m, g) => Math.min(m, g.merit), Infinity), gaps = near.filter(g => g.merit >= low && g.merit < high), half = gaps.length ? 1 / mean(gaps.map(g => g.ln)) : 0;
+    const by = new Map(complete(s).map(([t]) => [t, []])); for (const g of gaps) by.get(g.ticket)?.push(g);
+    return s.sample = {gaps, low: low - half, high: high - half, golds, by: [...by.entries()].sort((a, b) => a[0] - b[0])};
+  }
+  // Mean excess over the floor, against the exponential law of random primes cut at the Gold threshold.
+  function excess(s) {
+    const {gaps, low, high} = sample(s), c = high - low, cutLaw = Number.isFinite(c), m = mean(gaps.map(g => g.merit)) - low, want = cutLaw ? 1 - c / Math.expm1(c) : 1, sd = cutLaw ? Math.sqrt(1 - c * c * Math.exp(c) / Math.expm1(c) ** 2) : 1;
+    return {n: gaps.length, seen: m, want, z: (m - want) / sd * Math.sqrt(gaps.length), total: gaps.length / (cutLaw ? -Math.expm1(-c) : 1), low, high};
+  }
+  const floor = s => s.gaps.reduce((m, g) => Math.min(m, g.merit), Infinity);
+  const best = s => s.gaps.reduce((b, g) => !b || g.merit > b.merit ? g : b, null);
+
+  // ---- One chart for every view: the same axes, zoom, pan, tooltip and pin.
+  const charts = {}, zooms = {};
+  const L = 62, RIGHT = 18, TOP = 16, BOTTOM = 42, WIDE = 980;
+  const sup = n => String(n).replace(/[-0-9]/g, c => "⁻⁰¹²³⁴⁵⁶⁷⁸⁹"["-0123456789".indexOf(c)]);
+  function steps(a, b, count, whole) {
+    const raw = (b - a) / count, power = 10 ** Math.floor(Math.log10(raw)), unit = [1, 2, 5, 10].find(m => m * power >= raw) * power;
+    const step = whole ? Math.max(1, Math.round(unit)) : unit, out = [];
+    for (let v = Math.ceil(a / step - 1e-9) * step; v <= b + step * 1e-9; v += step) out.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+    return out;
+  }
+  const label = (v, f) => f ? f(v) : Math.abs(v) >= 1000 || Number.isInteger(v) ? n0(Math.round(v * 1000) / 1000) : String(Number(v.toPrecision(4)));
+  // Settings kept from one opening to the next, per chain; they never leave this computer.
+  const chainId = () => (live.meta && live.meta.genesis) || window.pgnChainId || store.chain.meta?.genesis || "";
+  const kept = {
+    name: key => { const c = chainId(); return /^[0-9a-f]{64}$/.test(c) ? "pgn-lens-ui:" + c + ":" + key : ""; },
+    get(key) { try { const n = kept.name(key); return n ? JSON.parse(localStorage.getItem(n)) : null; } catch { return null; } },
+    set(key, value) { try { const n = kept.name(key); if (n) { if (value === null || value === undefined) localStorage.removeItem(n); else localStorage.setItem(n, JSON.stringify(value)); } } catch { /* the view still works for this opening */ } },
+  };
+  window.pgnLensKept = kept;
+  const finite2 = r => Array.isArray(r) && r.length === 2 && num(r[0]) && num(r[1]) && r[1] > r[0];
+  const keeping = {};
+  const touched = id => { clearTimeout(keeping[id]); keeping[id] = setTimeout(() => { const z = zooms[id]; kept.set("zoom:" + id, z ? {x: z.x, y: z.y} : null); }, 250); };
+  // The window of the last opening comes back when it still lies inside the data.
+  function restoreZoom(id) {
+    const o = charts[id], base = o.x + "|" + o.y;
+    if (zooms[id]?.base === base) return;
+    const s = kept.get("zoom:" + id);
+    if (!finite2(s?.x) || !finite2(s?.y)) return;
+    const fit = (want, full) => { const size = Math.min(full[1] - full[0], want[1] - want[0]), a = Math.max(full[0], Math.min(full[1] - size, want[0])); return [a, a + size]; };
+    const x = fit(s.x, o.x), y = fit(s.y, o.y);
+    if (x[1] - x[0] < (o.x[1] - o.x[0]) * 0.999 || y[1] - y[0] < (o.y[1] - o.y[0]) * 0.999) zooms[id] = {base, x, y};
+  }
+  // A chart may carry its chance model: o.chance = {draw(X, Y, d), note()}; the box stays ticked until the reader unticks it.
+  const chanceOn = id => kept.get("chance:" + id) !== false;
+  document.addEventListener("change", ev => { const b = ev.target.closest?.("[data-chance]"); if (b) { kept.set("chance:" + b.dataset.chance, b.checked); paint(b.dataset.chance); } });
+  const field = (name, text) => '<label>' + text + '<input name="' + name + '" inputmode="decimal" autocomplete="off" spellcheck="false"></label>';
+  function chart(id, o) {
+    charts[id] = {h: 300, w: WIDE, pts: [], ...o};
+    restoreZoom(id);
+    return '<section class="plate" data-plate="' + id + '"><div class="plate-head"><h3>' + esc(o.title) + '</h3>' + (o.chance ? '<label class="chance"><input type="checkbox" data-chance="' + id + '"' + (chanceOn(id) ? " checked" : "") + '> Compare with chance</label>' : "") + '<div class="tools zoom" role="group" aria-label="Zoom">' +
+      '<button type="button" data-zoom="left" aria-label="Move left">←</button><button type="button" data-zoom="right" aria-label="Move right">→</button>' +
+      '<button type="button" data-zoom="out" aria-label="Zoom out">−</button><button type="button" data-zoom="in" aria-label="Zoom in">+</button><button type="button" data-zoom="all">Whole range</button></div></div>' +
+      '<div class="range" data-range="' + id + '" role="group" aria-label="Choose the range shown"><span class="axis-name">' + esc(o.xl) + '</span>' + field("x0", "from") + field("x1", "to") +
+      '<span class="axis-name">' + esc(o.yl) + '</span>' + field("y0", "from") + field("y1", "to") + '<button type="button" data-range-apply>Show this range</button><span class="count" aria-live="polite"></span></div>' +
+      '<div class="viz-scroll medium"><svg data-chart="' + id + '" tabindex="0" viewBox="0 0 ' + charts[id].w + " " + charts[id].h + '" role="img" aria-label="' + esc(o.title) + '. Arrow keys move, plus and minus zoom, zero shows everything."></svg></div>' +
+      '<div class="plate-foot">' + (o.keys ? keys(o.keys) : "") + '<p class="readout" aria-hidden="true"></p><p class="tip" hidden></p><p class="chance-note" hidden></p><div class="detail" hidden></div>' +
+      '<p class="meta hint">Ctrl + wheel zooms · drag moves · Shift + drag zooms into a box · click a point for its detail · double-click shows everything. The window is kept for your next visit.</p></div></section>';
+  }
+  function frame(id) {
+    const o = charts[id], z = zooms[id], d = z && z.base === o.x + "|" + o.y ? z : {x: [...o.x], y: [...o.y]};
+    const X = v => L + (v - d.x[0]) / (d.x[1] - d.x[0]) * (o.w - L - RIGHT), Y = v => o.h - BOTTOM - (v - d.y[0]) / (d.y[1] - d.y[0]) * (o.h - TOP - BOTTOM);
+    return {o, d, X, Y};
+  }
+  // From a place in the picture back to the numbers of the axes.
+  const toData = (id, [x, y]) => {
+    const {o, d} = frame(id);
+    return [d.x[0] + (x - L) / (o.w - L - RIGHT) * (d.x[1] - d.x[0]), d.y[0] + (o.h - BOTTOM - y) / (o.h - TOP - BOTTOM) * (d.y[1] - d.y[0])];
+  };
+  const typed = v => Number(v.toPrecision(8)).toString();
+  const sci = x => x < 1e6 ? n0(Math.round(x)) : x.toExponential(2).replace("e+", " × 10^");
+  // Everything the page knows about one gap, from the exact primes that bound it.
+  function detail(g) {
+    const s = store[g.own ? "own" : "chain"], rank = s.gaps.reduce((n, x) => n + (x.merit > g.merit ? 1 : 0), 1);
+    const row = (k, v) => "<dt>" + k + "</dt><dd>" + v + "</dd>";
+    return '<h4>Gap ' + n0(g.gap) + ' · merit ' + f2(g.merit) + '</h4><dl class="pairs">' +
+      row("Lower prime p", code(g.lower)) + row("Next prime q", code(String(g.q))) + row("Gap q − p", n0(g.gap)) +
+      row("Merit gap / ln p", f2(g.merit) + " (ln p = " + f2(g.ln) + ", " + g.lower.length + " digits)") + row("Gap / (ln p)²", (g.gap / g.ln ** 2).toFixed(4)) +
+      row("Rank by merit", "#" + n0(rank) + " of " + n0(s.gaps.length) + " published gaps") +
+      row("Under chance", "a given prime starts a gap this long with probability e<sup>−merit</sup> ≈ 1 in " + sci(Math.exp(g.merit)) + " (Cramér model)") +
+      (g.ticket ? row("Ticket", n0(g.ticket) + (g.at ? " · place " + (g.at % 1).toFixed(4) + " of its width" : "")) : "") +
+      (g.own ? "" : row("Block", n0(g.height) + (g.gold ? " · Gold gap" : " · near miss"))) + row("Published as", esc(g.request)) + '</dl>' +
+      '<p class="tools"><button type="button" data-go="gap-section-live">Open the anatomy of this gap</button><button type="button" data-copy="' + g.lower + '">Copy p</button></p>';
+  }
+  function paint(id) {
+    const svg = document.querySelector('svg[data-chart="' + id + '"]');
+    if (!svg) return;
+    const {o, d, X, Y} = frame(id), bottom = o.h - BOTTOM;
+    let s = '<defs><clipPath id="clip-' + id + '"><rect x="' + L + '" y="' + TOP + '" width="' + (o.w - L - RIGHT) + '" height="' + (bottom - TOP) + '"/></clipPath></defs><rect width="' + o.w + '" height="' + o.h + '" rx="6" fill="' + C.plate + '"/>';
+    for (const v of steps(d.y[0], d.y[1], 5, o.yWhole)) s += '<path d="M' + L + " " + Y(v).toFixed(1) + "H" + (o.w - RIGHT) + '" stroke="' + C.grid + '"/><text class="axis" x="' + (L - 8) + '" y="' + (Y(v) + 4).toFixed(1) + '" text-anchor="end">' + esc(label(v, o.yf)) + "</text>";
+    for (const v of steps(d.x[0], d.x[1], Math.max(3, Math.round(o.w / 120)), o.xWhole)) s += '<path d="M' + X(v).toFixed(1) + " " + bottom + 'v5" stroke="' + C.line + '"/><text class="axis" x="' + X(v).toFixed(1) + '" y="' + (bottom + 18) + '" text-anchor="middle">' + esc(label(v, o.xf)) + "</text>";
+    s += '<path d="M' + L + " " + TOP + "V" + bottom + "H" + (o.w - RIGHT) + '" fill="none" stroke="' + C.line + '"/>';
+    s += '<text class="axis strong" x="' + (o.w - RIGHT) + '" y="' + (o.h - 6) + '" text-anchor="end">' + esc(o.xl) + '</text><text class="axis strong" x="' + L + '" y="' + (o.h - 6) + '">↑ ' + esc(o.yl) + "</text>";
+    s += '<g clip-path="url(#clip-' + id + ')">' + o.draw(X, Y, d) + (o.chance && chanceOn(id) ? o.chance.draw(X, Y, d) : "") + pinned(o, X, Y) + '</g><path class="cross" d="" fill="none" stroke="#f8f2d6" stroke-opacity=".35" stroke-dasharray="3 4" visibility="hidden"/><circle class="ring" r="7" fill="none" stroke="#f8f2d6" stroke-width="1.6" visibility="hidden"/>';
+    svg.innerHTML = s;
+    const whole = d.x[0] <= o.x[0] && d.x[1] >= o.x[1] && d.y[0] <= o.y[0] && d.y[1] >= o.y[1], head = svg.closest("[data-plate]");
+    for (const b of head.querySelectorAll("[data-zoom]")) b.disabled = b.dataset.zoom === "in" ? d.x[1] - d.x[0] <= (o.x[1] - o.x[0]) * (o.min || 1e-4) : b.dataset.zoom === "left" ? d.x[0] <= o.x[0] : b.dataset.zoom === "right" ? d.x[1] >= o.x[1] : whole;
+    // The range bar always says what the window is, in the units of the axes.
+    const bar = head.querySelector(".range");
+    if (bar) {
+      for (const [name, v] of [["x0", d.x[0]], ["x1", d.x[1]], ["y0", d.y[0]], ["y1", d.y[1]]]) { const input = bar.elements?.[name] || bar.querySelector('[name="' + name + '"]'); if (input && input !== document.activeElement) input.value = typed(v); }
+      const inside = o.pts.reduce((n, p) => n + (p.x >= d.x[0] && p.x <= d.x[1] && p.y >= d.y[0] && p.y <= d.y[1] ? 1 : 0), 0);
+      bar.querySelector(".count").textContent = o.pts.length ? n0(inside) + " of " + n0(o.pts.length) + " points in this window" + (whole ? "" : " · zoomed") : "";
+    }
+    const note = head.querySelector(".chance-note");
+    if (note) { const text = o.chance && chanceOn(id) ? o.chance.note(d) : ""; note.hidden = !text; note.textContent = text; }
+    const pin = window.pgnLensPin, pt = pin && o.pts.find(p => p.gap?.lower === pin.lower), box = head.querySelector(".detail");
+    if (box) { box.hidden = !pt; box.innerHTML = pt ? detail(pt.gap) : ""; }
+  }
+  const pinned = (o, X, Y) => { const pin = window.pgnLensPin, pt = pin && o.pts.find(p => p.gap?.lower === pin.lower); return pt ? '<circle cx="' + X(pt.x).toFixed(1) + '" cy="' + Y(pt.y).toFixed(1) + '" r="8" fill="none" stroke="#ffd700" stroke-width="2.5"/>' : ""; };
+  // Zoom around a place; the vertical axis follows only when the chart asks for it.
+  function zoom(id, factor, cx, cy) {
+    const {o, d} = frame(id), next = {base: o.x + "|" + o.y, x: [...d.x], y: [...d.y]};
+    const axis = (now, full, c) => {
+      let size = Math.min(full[1] - full[0], Math.max((full[1] - full[0]) * (o.min || 1e-4), (now[1] - now[0]) * factor)), a = c - (c - now[0]) * size / (now[1] - now[0]);
+      a = Math.max(full[0], Math.min(full[1] - size, a));
+      return [a, a + size];
+    };
+    next.x = axis(d.x, o.x, cx ?? (d.x[0] + d.x[1]) / 2);
+    if (o.zoomY) next.y = axis(d.y, o.y, cy ?? (d.y[0] + d.y[1]) / 2);
+    zooms[id] = next; touched(id); paint(id);
+  }
+  function move(id, dx, dy = 0) {
+    const {o, d} = frame(id), shift = (now, full, by) => { const size = now[1] - now[0], a = Math.max(full[0], Math.min(full[1] - size, now[0] + by)); return [a, a + size]; };
+    zooms[id] = {base: o.x + "|" + o.y, x: shift(d.x, o.x, dx), y: o.zoomY ? shift(d.y, o.y, dy) : d.y}; touched(id); paint(id);
+  }
+  // A window chosen by its numbers (the range bar, the box, a lesson): kept inside the data and never thinner than the zoom limit.
+  function view(id, x, y) {
+    const {o} = frame(id), fit = (want, full) => {
+      const span = full[1] - full[0];
+      if (!finite2(want)) return [...full];
+      const size = Math.min(span, Math.max(span * (o.min || 1e-4), want[1] - want[0])), a = Math.max(full[0], Math.min(full[1] - size, want[0]));
+      return [a, a + size];
+    };
+    const wx = fit(x, o.x), wy = fit(y, o.y);
+    if (wx[0] <= o.x[0] && wx[1] >= o.x[1] && wy[0] <= o.y[0] && wy[1] >= o.y[1]) delete zooms[id]; else zooms[id] = {base: o.x + "|" + o.y, x: wx, y: wy};
+    touched(id); paint(id);
+  }
+  const reset = id => { delete zooms[id]; touched(id); paint(id); };
+  const number = text => { const v = Number(String(text).replace(/[,\s  ]/g, "")); return String(text).trim() && Number.isFinite(v) ? v : null; };
+  function apply(id) {
+    const bar = document.querySelector('[data-range="' + id + '"]'), {d} = frame(id);
+    if (!bar) return;
+    const read = (name, was) => number(bar.querySelector('[name="' + name + '"]').value) ?? was;
+    view(id, [read("x0", d.x[0]), read("x1", d.x[1])], [read("y0", d.y[0]), read("y1", d.y[1])]);
+  }
+  // For the lessons: what the window is, and a way to set it.
+  window.pgnLensChart = {
+    window: id => { if (!charts[id] || !document.querySelector('svg[data-chart="' + id + '"]')) return null; const {o, d} = frame(id); return {x: [...d.x], y: [...d.y], full: {x: [...o.x], y: [...o.y]}, zoomed: d.x[0] > o.x[0] || d.x[1] < o.x[1] || d.y[0] > o.y[0] || d.y[1] < o.y[1]}; },
+    show: (id, x, y) => { if (charts[id]) view(id, x, y); },
+    reset: id => { if (charts[id]) reset(id); },
+    ids: () => Object.keys(charts).filter(id => document.querySelector('svg[data-chart="' + id + '"]')),
+  };
+  document.addEventListener("click", ev => {
+    const go = ev.target.closest?.("[data-go]"), copy = ev.target.closest?.("[data-copy]"), ok = ev.target.closest?.("[data-range-apply]");
+    if (go) { location.hash = "#" + go.dataset.go; return; }
+    if (copy) { navigator.clipboard?.writeText(copy.dataset.copy).then(() => { copy.textContent = "Copied"; }, () => {}); return; }
+    if (ok) { apply(ok.closest("[data-range]").dataset.range); return; }
+    const b = ev.target.closest?.("[data-zoom]"), id = b?.closest("[data-plate]")?.dataset.plate;
+    if (!id) return;
+    const {d} = frame(id), size = d.x[1] - d.x[0], way = b.dataset.zoom;
+    if (way === "all") reset(id); else if (way === "in") zoom(id, 0.5); else if (way === "out") zoom(id, 2); else move(id, (way === "left" ? -0.5 : 0.5) * size);
+  });
+  document.addEventListener("keydown", ev => {
+    const input = ev.target.closest?.("[data-range] input");
+    if (input && ev.key === "Enter") { ev.preventDefault(); apply(input.closest("[data-range]").dataset.range); return; }
+    const svg = ev.target.closest?.("svg[data-chart]");
+    if (!svg || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+    const id = svg.dataset.chart, {d} = frame(id), size = d.x[1] - d.x[0];
+    if (ev.key === "ArrowLeft") move(id, -size / 4); else if (ev.key === "ArrowRight") move(id, size / 4);
+    else if (ev.key === "+" || ev.key === "=") zoom(id, 0.5); else if (ev.key === "-") zoom(id, 2); else if (ev.key === "0" || ev.key === "Home") reset(id); else return;
+    ev.preventDefault();
+    document.querySelector('svg[data-chart="' + id + '"]')?.focus();
+  });
+  document.addEventListener("dblclick", ev => { const svg = ev.target.closest?.("svg[data-chart]"); if (svg) reset(svg.dataset.chart); });
+  const locate = (svg, ev) => { const r = svg.getBoundingClientRect(), k = charts[svg.dataset.chart].w / r.width; return [(ev.clientX - r.left) * k, (ev.clientY - r.top) * k]; };
+  document.addEventListener("wheel", ev => {
+    const svg = ev.target.closest?.("svg[data-chart]");
+    if (!svg || !(ev.ctrlKey || ev.shiftKey)) return;
+    ev.preventDefault();
+    const {o, d} = frame(svg.dataset.chart), [x, y] = locate(svg, ev);
+    zoom(svg.dataset.chart, (ev.deltaY || ev.deltaX) > 0 ? 1.4 : 1 / 1.4, d.x[0] + (x - L) / (o.w - L - RIGHT) * (d.x[1] - d.x[0]), d.y[0] + (o.h - BOTTOM - y) / (o.h - TOP - BOTTOM) * (d.y[1] - d.y[0]));
+  }, {passive: false});
+  let drag = null;
+  document.addEventListener("pointerdown", ev => { const svg = ev.target.closest?.("svg[data-chart]"); if (svg && ev.button === 0) drag = {id: svg.dataset.chart, at: locate(svg, ev), from: locate(svg, ev), moved: false, box: ev.shiftKey}; });
+  document.addEventListener("pointerup", ev => {
+    const was = drag; drag = null;
+    if (was?.box && was.moved) {
+      const svg = document.querySelector('svg[data-chart="' + was.id + '"]');
+      svg?.querySelector(".box")?.remove();
+      if (svg) { const [x1, y1] = toData(was.id, was.from), [x2, y2] = toData(was.id, locate(svg, ev)); view(was.id, [Math.min(x1, x2), Math.max(x1, x2)], [Math.min(y1, y2), Math.max(y1, y2)]); }
+      return;
+    }
+    const svg = ev.target.closest?.("svg[data-chart]");
+    if (!was || was.moved || !svg) return;
+    const hit = nearest(svg, ev);
+    if (hit?.gap) window.pgnPinGap(hit.gap); else if (hit?.go) hit.go();
+  });
+  function nearest(svg, ev) {
+    const {o, X, Y} = frame(svg.dataset.chart), [x, y] = locate(svg, ev);
+    let found = null, far = 14 ** 2;
+    for (const p of o.pts) { const e = (X(p.x) - x) ** 2 + (Y(p.y) - y) ** 2; if (e < far) { far = e; found = p; } }
+    return found;
+  }
+  document.addEventListener("pointermove", ev => {
+    const svg = ev.target.closest?.("svg[data-chart]");
+    if (drag) {
+      const at = document.querySelector('svg[data-chart="' + drag.id + '"]');
+      if (!at) { drag = null; return; }
+      const [x, y] = locate(at, ev), {o, d} = frame(drag.id);
+      if (!drag.moved && Math.hypot(x - drag.at[0], y - drag.at[1]) < 5) return;
+      drag.moved = true;
+      if (drag.box) {
+        let r = at.querySelector(".box");
+        if (!r) { r = document.createElementNS("http://www.w3.org/2000/svg", "rect"); r.setAttribute("class", "box"); r.setAttribute("fill", "#ffd479"); r.setAttribute("fill-opacity", ".12"); r.setAttribute("stroke", "#ffd479"); at.appendChild(r); }
+        r.setAttribute("x", Math.min(drag.from[0], x)); r.setAttribute("y", Math.min(drag.from[1], y)); r.setAttribute("width", Math.abs(x - drag.from[0])); r.setAttribute("height", Math.abs(y - drag.from[1]));
+        return;
+      }
+      move(drag.id, (drag.at[0] - x) / (o.w - L - RIGHT) * (d.x[1] - d.x[0]), (y - drag.at[1]) / (o.h - TOP - BOTTOM) * (d.y[1] - d.y[0]));
+      drag.at = [x, y];
+      return;
+    }
+    if (!svg) return;
+    const id = svg.dataset.chart, hit = nearest(svg, ev), ring = svg.querySelector(".ring"), cross = svg.querySelector(".cross"), plate = svg.closest("[data-plate]"), tip = plate.querySelector(".tip"), readout = plate.querySelector(".readout"), {o, X, Y} = frame(id);
+    tip.hidden = !hit;
+    ring?.setAttribute("visibility", hit ? "visible" : "hidden");
+    if (hit) { ring?.setAttribute("cx", X(hit.x)); ring?.setAttribute("cy", Y(hit.y)); tip.textContent = hit.t; }
+    // The exact place under the cursor, in the units of the axes.
+    const [px, py] = locate(svg, ev), inside = px >= L && px <= o.w - RIGHT && py >= TOP && py <= o.h - BOTTOM;
+    if (cross) { cross.setAttribute("visibility", inside ? "visible" : "hidden"); if (inside) cross.setAttribute("d", "M" + px.toFixed(1) + " " + TOP + "V" + (o.h - BOTTOM) + "M" + L + " " + py.toFixed(1) + "H" + (o.w - RIGHT)); }
+    if (readout) { const [vx, vy] = toData(id, [px, py]); readout.textContent = inside ? o.xl + " " + label(vx, o.xf) + " · " + o.yl + " " + label(vy, o.yf) : ""; }
+  });
+  const dots = (list, X, Y, r, color, opacity = 1) => '<path d="' + list.map(p => "M" + (X(p.x) - r).toFixed(1) + " " + Y(p.y).toFixed(1) + "a" + r + " " + r + " 0 1 0 " + 2 * r + " 0a" + r + " " + r + " 0 1 0 " + -2 * r + " 0").join("") + '" fill="' + color + '" fill-opacity="' + opacity + '"/>';
+  const path = (list, X, Y, color, extra = "") => '<path d="' + list.map(([x, y], i) => (i ? "L" : "M") + X(x).toFixed(1) + " " + Y(y).toFixed(1)).join("") + '" fill="none" stroke="' + color + '" stroke-width="2" ' + extra + "/>";
+  const describe = g => "Gap " + n0(g.gap) + " · merit " + f2(g.merit) + (g.ticket ? " · ticket " + n0(g.ticket) : "") + (g.own ? "" : " · block " + n0(g.height) + (g.gold ? " · Gold" : " · near miss"));
+  // At most 20,000 dots, the largest merits first: a longer history stays readable and quick.
+  const Most = 20000, shownGaps = s => s.gaps.length > Most ? [...s.gaps].sort((a, b) => b.merit - a.merit).slice(0, Most) : s.gaps;
+  const cut = s => s.gaps.length > Most ? meta("The " + n0(Most) + " highest merits of " + n0(s.gaps.length) + " gaps are drawn; the figures use all of them.") : "";
+  const gapRow = (g, rank) => '<tr data-lower="' + g.lower + '" tabindex="0"' + (window.pgnLensPin?.lower === g.lower ? ' class="pin-row"' : "") + "><td>" + rank + "</td><td>" + code(g.lower) + "</td><td>" + code(g.q) + "</td><td>" + n0(g.gap) + "</td><td>" + f2(g.merit) + "</td><td>" + (g.ticket ? n0(g.ticket) : "—") + "</td><td>" + (g.own ? "—" : n0(g.height)) + "</td><td>" + (g.own ? "Yours" : g.gold ? "Gold" : "Near miss") + "</td></tr>";
+  const table = (heads, rows, name) => '<div class="table-scroll" tabindex="0" aria-label="' + esc(name) + '"><table><thead><tr>' + heads.map(h => '<th scope="col">' + h + "</th>").join("") + "</tr></thead><tbody>" + rows.join("") + "</tbody></table></div>";
+  const GapHeads = ["#", "Lower prime p", "Next prime q", "Gap", "Merit", "Ticket", "Block", "Published as"];
+
+  // Chance model of one ticket (Cramér): its N primes each start a gap of merit ≥ m with probability e^-m, so the best merit M
+  // follows P(M ≤ m) = exp(−N e^−m): median ln N + 0.3665, and 90 % of tickets between ln N − 1.0972 and ln N + 2.9702.
+  const bestMerit = N => ({low: Math.log(N) - 1.0972, mid: Math.log(N) + 0.3665, high: Math.log(N) + 2.9702});
+  const primesIn = (t, g) => Number(g.w) / lnBig(String(g.o + BigInt(Math.max(0, Math.floor(t) - 1)) * g.w + g.w / 2n));
+  const bandPath = (X, Y, a, b, low, high, mid) => '<path d="M' + X(a).toFixed(1) + " " + Y(high(a)).toFixed(1) + "L" + X(b).toFixed(1) + " " + Y(high(b)).toFixed(1) + "L" + X(b).toFixed(1) + " " + Y(low(b)).toFixed(1) + "L" + X(a).toFixed(1) + " " + Y(low(a)).toFixed(1) +
+    'Z" fill="' + C.pink + '" fill-opacity=".14"/>' + '<path d="M' + X(a).toFixed(1) + " " + Y(mid(a)).toFixed(1) + "L" + X(b).toFixed(1) + " " + Y(mid(b)).toFixed(1) + '" stroke="' + C.pink + '" stroke-width="1.6" stroke-dasharray="6 4" fill="none"/>';
+  const atlasChance = list => {
+    const best = new Map();
+    for (const g of list) if (!best.has(g.ticket) || g.merit > best.get(g.ticket)) best.set(g.ticket, g.merit);
+    const at = x => bestMerit(primesIn(Math.max(1, x), grid()));
+    return {
+      draw: (X, Y, d) => grid() ? bandPath(X, Y, d.x[0], d.x[1], x => at(x).low, x => at(x).high, x => at(x).mid) : "",
+      note: d => {
+        if (!grid()) return "";
+        const inside = [...best].filter(([t]) => t >= d.x[0] && t <= d.x[1]), above = inside.filter(([t, m]) => m > at(t).high).length, below = inside.filter(([t, m]) => m < at(t).low).length, mid = at((d.x[0] + d.x[1]) / 2);
+        return "Chance (Cramér model): the best merit of a random ticket of about " + sciN(primesIn((d.x[0] + d.x[1]) / 2, grid())) + " primes has median " + f2(mid.mid) + ", and 90 % of tickets lie between " + f2(mid.low) + " and " + f2(mid.high) + " (pink band). In this window " + n0(above) + " of " + n0(inside.length) +
+          " tickets lie above the band and " + n0(below) + " below it. Only tickets that published a gap are drawn, so some excess above is expected.";
+      }};
+  };
+  const sciN = x => x < 1e6 ? n0(Math.round(x)) : x.toExponential(2).replace("e+", " × 10^");
+
+  // ---- Views. Each one returns its HTML; "needs" names what it cannot do without.
+  const views = {};
+  const value = (id, standard) => byId(id)?.value || standard;
+
+  views["range-atlas"] = {needs: "gaps", draw(s) {
+    const list = shownGaps(s).filter(g => g.ticket !== null), rows = live.rows.length ? tickets() : [];
+    const reach = Math.max(1, ...list.map(g => g.ticket), ...rows.map(r => r.t)), reachAtlas = atlas ? Number((atlas.last - grid().o) / grid().w) : 0, close = reachAtlas > 0 && reachAtlas <= 20 * reach, last = Math.max(reach, close ? reachAtlas : 1) + 1;
+    const low = floor(s), top = best(s), pts = list.map(g => ({x: g.at, y: g.merit, t: describe(g), gap: g}));
+    const stages = [["assigned", "#a0b4d2", "Assigned"], ["pending_audits", "#e7bc6a", "Pending audits"], ["audits_assigned", "#8acaec", "Audits assigned"], ["audits_passed", "#2f7a64", "Audits passed"], ["audit_failed", C.bad, "Audit failed"]];
+    const yLow = Math.floor(low * 2) / 2 - 1.5, cells = close ? atlas.bins.flatMap(b => b.values.map((v, i) => v.positions > 0n ? [Number((b.a - grid().o) * 1000n / grid().w) / 1000 + 1, Number((b.b - grid().o) * 1000n / grid().w) / 1000 + 1, stages[i][1]] : null).filter(Boolean)) :
+      rows.map(r => [r.t, r.t + 1, "#2f7a64"]);
+    const m = live.meta, domain = big.test(m?.range_limit || "") ? (() => {
+      const a = Math.log2(Number(m.range_origin)), b = Math.log2(Number(m.range_limit)), w = Number(grid().w), here = Math.log2(Number(m.range_origin) + last * w), X = v => 20 + (v - a) / (b - a) * 940;
+      return '<section class="plate"><h3>Where this range sits in the whole domain of the chain</h3><svg viewBox="0 0 980 62" role="img" aria-label="Domain of the chain in bits"><rect x="20" y="16" width="940" height="14" rx="3" fill="' + C.quiet + '"/><rect x="20" y="10" width="' + Math.max(3, X(here) - 20).toFixed(2) + '" height="26" fill="' + C.data + '"/>' +
+        Array.from({length: Math.floor(b) - Math.ceil(a) + 1}, (_, i) => Math.ceil(a) + i).filter((v, i, l) => l.length < 16 || i % 3 === 0).map(v => '<text class="axis" x="' + X(v).toFixed(1) + '" y="54" text-anchor="middle">2' + sup(v) + "</text>").join("") + "</svg>" +
+        meta("Explored so far: tickets 1 to " + n0(last - 1) + ", " + (100 * last * w / (Number(m.range_limit) - Number(m.range_origin))).toExponential(1) + " % of the domain.") + "</section>"; })() : "";
+    return tokens([[n0(s.byTicket.size), "Tickets with published gaps"], [n0(s.gaps.length), "Published gaps"], [f2(top.merit), "Highest merit · gap " + n0(top.gap)], [n0(rows.length), "Revealed reports"]]) +
+      chart("range-atlas", {title: "Gaps by place and merit", h: 360, x: [1, last], y: [yLow, Math.ceil(top.merit) + 0.5], xl: "Ticket on the number line", yl: "Merit", xWhole: true, min: 0.002, pts,
+        chance: atlasChance(list), keys: [[C.data, s.source === "own" ? "Your gap" : "Near miss"], [C.gold, "Gold gap"], ...stages.filter(([k], i) => k === "audits_passed" || close && atlas.bins.some(b => b.values[i].positions > 0n)).map(x => [x[1], x[2]])],
+        draw: (X, Y) => cells.map(([a, b, c]) => '<rect x="' + X(a).toFixed(2) + '" y="' + (Y(yLow) - 24) + '" width="' + Math.max(0.5, X(b) - X(a) - 0.6).toFixed(2) + '" height="18" fill="' + c + '"/>').join("") +
+          dots(pts.filter(p => !p.gap.gold), X, Y, 2.6, C.data, 0.75) + dots(pts.filter(p => p.gap.gold), X, Y, 4, C.gold)}) + cut(s) + domain;
+  }};
+
+  const folded = {
+    revealed: ["Revealed report", r => r ? 1 : 0], gaps: ["Published gaps", r => r ? r.gaps.length : 0], merit: ["Best merit", r => r ? Math.max(0, ...r.gaps.map(g => g.merit)) : 0],
+    block: ["Block of registration", r => r ? r.row.registered : 0], delay: ["Blocks until audits settled", r => r && r.row.settled !== null ? r.row.settled - r.row.registered : 0]};
+  views["folded-territory"] = {needs: "tickets", draw() {
+    const rows = tickets(), by = new Map(rows.map(r => [r.t, r])), last = Math.max(...by.keys()), cols = Number(value("fold-cols", "32")), [name, of] = folded[value("fold-by", "merit")];
+    const shown = Math.min(last, 4096), first = last - shown + 1, values = Array.from({length: shown}, (_, i) => of(by.get(first + i))), most = Math.max(...values), known = values.filter(v => v > 0), least = known.length ? Math.min(...known) : 0;
+    const size = Math.min(26, Math.floor(900 / cols)), high = Math.ceil(shown / cols) * size + 8;
+    const cells = values.map((v, i) => { const t = first + i, r = by.get(t), k = most > least ? (v - least) / (most - least) : 1;
+      return '<rect data-ticket="' + (r ? t : "") + '" x="' + (46 + (i % cols) * size) + '" y="' + (4 + Math.floor(i / cols) * size) + '" width="' + (size - 2) + '" height="' + (size - 2) + '" rx="2" fill="' + (v > 0 ? C.data : C.quiet) + '" fill-opacity="' + (v > 0 ? (0.25 + 0.75 * k).toFixed(2) : r ? 1 : 0.35) + '"><title>Ticket ' + n0(t) + (r ? " · " + name.toLowerCase() + " " + (Number.isInteger(v) ? n0(v) : f2(v)) : " · no revealed report") + "</title></rect>"; }).join("");
+    const labels = Array.from({length: Math.ceil(shown / cols)}, (_, i) => i).filter(i => i % Math.max(1, Math.round(16 / size)) === 0).map(i => '<text class="axis" x="40" y="' + (4 + i * size + size * 0.65) + '" text-anchor="end">' + n0(first + i * cols) + "</text>").join("");
+    return tokens([[n0(rows.length), "Revealed tickets"], [n0(last), "Last ticket reached"], [pct(rows.length / last), "Of the tickets up to there"], [most ? (Number.isInteger(most) ? n0(most) : f2(most)) : "—", "Highest value · " + name.toLowerCase()]]) +
+      '<section class="plate"><div class="plate-head"><h3>' + esc(name) + " · " + cols + ' tickets per row</h3></div><div class="viz-scroll"><svg viewBox="0 0 ' + Math.max(400, 54 + cols * size) + " " + high + '" style="max-width:' + Math.max(400, 54 + cols * size) + 'px" role="img" aria-label="Tickets folded into rows">' + labels + cells + "</svg></div>" +
+      keys([[C.data, "Brighter: higher value"], [C.quiet, "Dark: none, or not revealed"]]) + "</section>" + meta("Choose a square to open its ticket in the microscope." + (last > shown ? " The last 4,096 tickets are drawn." : ""));
+  }};
+
+  views["disclosure-span-v2"] = {needs: "tickets", draw() {
+    const rows = tickets(), tip = live.meta.height, last = Math.max(...rows.map(r => r.t)) + 1;
+    const reg = rows.map(r => ({x: r.t + .5, y: r.row.registered, t: "Ticket " + n0(r.t) + " · registered in block " + n0(r.row.registered)})), done = rows.filter(r => r.row.settled !== null).map(r => ({x: r.t + .5, y: r.row.settled, t: "Ticket " + n0(r.t) + " · audits settled in block " + n0(r.row.settled)}));
+    const gold = rows.filter(r => r.gold).map(r => ({x: r.t + .5, y: r.gold.height, t: "Ticket " + n0(r.t) + " · won block " + n0(r.gold.height) + " · merit " + f2(r.gold.merit), gap: r.gold}));
+    return tokens([[n0(rows.length), "Tickets"], [n0(tip), "Blocks"], [n0(gold.length), "Tickets that won a block"], [(rows.length / Math.max(1, tip)).toFixed(1), "Tickets per block"]]) +
+      chart("over-time", {title: "Ticket and block", h: 380, x: [1, last], y: [0, tip + 1], xl: "Ticket on the number line", yl: "Block", xWhole: true, yWhole: true, min: 0.01, pts: [...gold, ...reg, ...done], keys: [[C.data, "Registered"], [C.warm, "Audits settled"], [C.gold, "Won a block"]],
+        draw: (X, Y) => '<path d="' + rows.filter(r => r.row.settled !== null).map(r => "M" + X(r.t + .5).toFixed(1) + " " + Y(r.row.registered).toFixed(1) + "V" + Y(r.row.settled).toFixed(1)).join("") + '" stroke="' + C.line + '" stroke-opacity=".55"/>' + dots(done, X, Y, 2.4, C.warm) + dots(reg, X, Y, 2.6, C.data) + dots(gold, X, Y, 4.2, C.gold)});
+  }};
+
+  views["ticket-microscope"] = {needs: "gaps", draw(s) {
+    const select = byId("micro-ticket"), all = [...s.byTicket.keys()].sort((a, b) => a - b), g = grid();
+    if (!all.length || !g) return waitingGrid();
+    if (select.dataset.for !== s.source + all.length) { const keep = Number(select.value) || ui.ticket; select.innerHTML = all.map(t => '<option value="' + t + '">Ticket ' + n0(t) + " · " + plural(s.byTicket.get(t).length, "gap") + "</option>").join(""); select.dataset.for = s.source + all.length; select.value = String(all.includes(keep) ? keep : best(s).ticket ?? all[0]); }
+    if (ui.ticket && all.includes(ui.ticket)) { select.value = String(ui.ticket); ui.ticket = 0; }
+    const t = Number(select.value), gaps = [...s.byTicket.get(t)].sort((a, b) => b.merit - a.merit), start = g.o + BigInt(t - 1) * g.w, row = live.rows.find(r => r.a <= start && start < r.b), width = Number(g.w);
+    const pts = gaps.map(x => ({x: Number(x.p - start), y: x.merit, t: describe(x) + " · position " + n0(Number(x.p - start)), gap: x})), low = Math.min(...gaps.map(x => x.merit)), top = gaps[0].merit;
+    const near = [...gaps].sort((a, b) => a.p < b.p ? -1 : 1), apart = near.slice(1).map((x, i) => Number(x.p - near[i].q));
+    return tokens([[n0(gaps.length), "Published gaps"], [f2(top), "Best merit · gap " + n0(gaps[0].gap)], [apart.length ? n0(Math.min(...apart)) : "—", "Shortest distance between two"], [row ? n0(row.registered) : "—", "Block of registration"]]) +
+      chart("micro-" + t, {title: "Ticket " + n0(t) + " · " + n0(width) + " positions", h: 300, x: [0, width], y: [Math.floor(low - 1.5), Math.ceil(top) + 0.5], xl: "Position inside the ticket", yl: "Merit", min: 1e-8, pts,
+        chance: {draw: (X, Y, d) => { const b = bestMerit(primesIn(t, g)); return bandPath(X, Y, d.x[0], d.x[1], () => b.low, () => b.high, () => b.mid); },
+          note: () => { const b = bestMerit(primesIn(t, g)); return "Chance (Cramér model): the best merit among the " + sciN(primesIn(t, g)) + " primes of a ticket has median " + f2(b.mid) + "; 90 % of tickets lie between " + f2(b.low) + " and " + f2(b.high) + " (pink band). This ticket's best merit is " + f2(top) + "."; }}, keys: [[C.data, "Near miss"], [C.gold, "Gold gap"]],
+        xf: v => v >= 1e12 ? (v / 1e12).toFixed(0) + " T" : v >= 1e9 ? (v / 1e9).toFixed(1) + " G" : n0(Math.round(v)), draw: (X, Y, d) => pts.map(p => '<path d="M' + X(p.x).toFixed(1) + " " + Y(d.y[0]).toFixed(1) + "V" + Y(p.y).toFixed(1) + '" stroke="' + (p.gap.gold ? C.gold : C.data) + '" stroke-width="' + Math.max(1.4, X(p.x + p.gap.gap) - X(p.x)).toFixed(1) + '"/>').join("") + dots(pts.filter(p => !p.gap.gold), X, Y, 3, C.data) + dots(pts.filter(p => p.gap.gold), X, Y, 4.5, C.gold)}) +
+      '<section class="aside"><dl class="pairs"><dt>Interval [start, end)</dt><dd>' + code(start) + " → " + code(start + g.w) + "</dd>" + (row ? "<dt>Audits</dt><dd>" + esc(row.audits.join(" / ")) + (row.settled === null ? "" : " · settled in block " + n0(row.settled)) + "</dd>" + (row.root ? "<dt>Report root</dt><dd>" + code(row.root) + "</dd>" : "") : "") + "</dl></section>" +
+      table(GapHeads, gaps.map((x, i) => gapRow(x, i + 1)), "Gaps of this ticket");
+  }};
+
+  views["fixture-records"] = {needs: "gaps", draw(s) {
+    const by = value("history-by", "merit"), of = g => by === "merit" ? g.merit : g.gap, show = v => by === "merit" ? f2(v) : n0(v);
+    const list = s.source === "own" ? [...s.gaps].sort((a, b) => a.p < b.p ? -1 : 1) : s.gaps, at = s.source === "own" ? (g, i) => i + 1 : g => g.height, records = [];
+    list.forEach((g, i) => { if (!records.length || of(g) > of(records.at(-1).g)) records.push({g, x: at(g, i)}); });
+    const end = s.source === "own" ? list.length : s.meta.height || Math.max(...s.gaps.map(g => g.height)), low = Math.min(...list.map(of)), top = of(records.at(-1).g);
+    const pts = list.slice(0, Most).map((g, i) => ({x: at(g, i), y: of(g), t: describe(g), gap: g})), line = records.flatMap((r, i) => [[r.x, i ? of(records[i - 1].g) : low], [r.x, of(r.g)]]).concat([[end + .5, top]]);
+    return tokens([[show(top), by === "merit" ? "Record merit" : "Longest gap"], [n0(records.length), "Times the record was broken"], [s.source === "own" ? "—" : n0(records.at(-1).g.height), "Block of the last record"], [n0(list.length), "Gaps published"]]) +
+      chart("history-" + by, {title: by === "merit" ? "Record merit, block after block" : "Longest gap, block after block", h: 320, x: [0, end + 1], y: [low - (top - low) * .06, top + (top - low) * .08], xl: s.source === "own" ? "Your gaps, along the number line" : "Block", yl: by === "merit" ? "Merit" : "Gap length", xWhole: true, min: .01, pts,
+        keys: [[C.gold, "Record"], [C.data, "Published gap"]], draw: (X, Y) => dots(pts, X, Y, 2.2, C.data, .45) + path(line, X, Y, C.gold) + dots(records.map(r => ({x: r.x, y: of(r.g)})), X, Y, 4.5, C.gold)}) + cut(s) +
+      table(GapHeads, [...records].reverse().map((r, i) => gapRow(r.g, records.length - i)), "Successive records");
+  }};
+
+  // Deterministic Miller–Rabin below 3,317,044,064,679,887,385,961,981 with the first 13 primes as bases (Sorenson and Webster).
+  const Bases = [2n, 3n, 5n, 7n, 11n, 13n, 17n, 19n, 23n, 29n, 31n, 37n, 41n], Exact = 3317044064679887385961981n;
+  const small = (() => { const out = []; for (let i = 2; i < 2000; i++) if (out.every(p => i % p)) out.push(i); return out; })();
+  const power = (b, e, m) => { let r = 1n; b %= m; for (; e > 0n; e >>= 1n) { if (e & 1n) r = r * b % m; b = b * b % m; } return r; };
+  function witness(n) {  // null: prime (proved below Exact); otherwise the base that proves n composite
+    let d = n - 1n, s = 0; while (!(d & 1n)) { d >>= 1n; s++; }
+    for (const a of Bases) { if (a % n === 0n) continue; let x = power(a, d, n); if (x === 1n || x === n - 1n) continue; let i = 1; for (; i < s; i++) { x = x * x % n; if (x === n - 1n) break; } if (i === s) return a; }
+    return null;
+  }
+  const isPrime = n => { for (const p of small) if (n % BigInt(p) === 0n) return n === BigInt(p); return witness(n) === null; };
+  const proofs = new Map();
+  function prove(g) {
+    if (proofs.has(g.lower)) return proofs.get(g.lower);
+    const state = {done: false, factors: new Array(g.gap + 1).fill(0), started: performance.now()}; proofs.set(g.lower, state);
+    for (const p of small) { const r = Number((BigInt(p) - g.p % BigInt(p)) % BigInt(p)); for (let i = r; i <= g.gap; i += p) if (!state.factors[i]) state.factors[i] = p; }
+    const left = [0, g.gap, ...state.factors.flatMap((f, i) => f || i === 0 || i === g.gap ? [] : [i])]; state.tested = left.length; state.bad = [];
+    const step = () => { const until = performance.now() + 12; while (left.length && performance.now() < until) { const i = left.shift(), prime = !state.factors[i] && witness(g.p + BigInt(i)) === null; if (!prime) state.factors[i] ||= -1; if (prime !== (i === 0 || i === g.gap)) state.bad.push(i); }
+      if (left.length) setTimeout(step); else { state.done = true; state.ms = performance.now() - state.started; schedule(); } };
+    setTimeout(step); return state;
+  }
+  views["gap-section"] = {needs: "gaps", draw(s) {
+    const select = byId("proof-gap"), top = [...s.gaps].sort((a, b) => b.merit - a.merit).slice(0, 100), pin = window.pgnLensPin && s.gaps.find(g => g.lower === window.pgnLensPin.lower);
+    if (pin && !top.includes(pin)) top.unshift(pin);
+    const keep = select.value; select.innerHTML = top.map(g => '<option value="' + g.lower + '">Merit ' + f2(g.merit) + " · gap " + n0(g.gap) + (g.ticket ? " · ticket " + n0(g.ticket) : "") + "</option>").join("");
+    select.value = top.some(g => g.lower === keep) ? keep : (pin || top[0]).lower;
+    const g = top.find(x => x.lower === select.value), r = prove(g), inside = r.factors.slice(1, -1), count = f => inside.filter(f).length;
+    const bands = [["2", C.quiet, f => f === 2], ["3", "#1f5a50", f => f === 3], ["5 or 7", "#2f7a64", f => f === 5 || f === 7], ["11 to 1,999", C.data, f => f > 7], ["No factor below 2,000: full test", C.pink, f => f <= 0]];
+    const cols = 70, size = 13, cells = r.factors.map((f, i) => { const end = i === 0 || i === g.gap, color = end ? C.gold : bands.find(b => b[2](f))[1]; return '<rect x="' + (4 + i % cols * size) + '" y="' + (4 + Math.floor(i / cols) * size) + '" width="11" height="11" rx="1.5" fill="' + color + '"><title>p + ' + n0(i) + (end ? " · prime" : f > 0 ? " · divisible by " + f : r.done ? " · composite, proved by the full test" : " · being tested") + "</title></rect>"; }).join("");
+    const known = g.q < Exact, ok = r.done && !r.bad.length;
+    return verdict(!r.done ? "Testing every integer of this gap on this computer…" : ok ? "Proved on this computer: p and q are " + (known ? "prime" : "probable primes") + " and the " + n0(g.gap - 1) + " integers between them are all composite." : "This gap fails: " + r.bad.map(i => "p + " + i).slice(0, 5).join(", ") + ".") +
+      tokens([[n0(g.gap - 1), "Integers between the two primes"], [n0(count(f => f > 0)), "Ruled out by a factor below 2,000"], [n0(count(f => f <= 0)), "Ruled out by the full test"], [r.done ? Math.max(1, Math.round(r.ms)) + " ms" : "…", "Time on this computer"]]) +
+      '<section class="plate"><h3>Every integer from p to q</h3><div class="viz-scroll medium"><svg viewBox="0 0 ' + (cols * size + 8) + " " + (Math.ceil(r.factors.length / cols) * size + 8) + '" role="img" aria-label="Integers of the gap by smallest factor">' + cells + "</svg></div>" + keys([[C.gold, "Prime endpoint"], ...bands.map(b => [b[1], (b[0].startsWith("No") ? "" : "Divisible by ") + b[0]])]) + "</section>" +
+      '<section class="aside"><dl class="pairs"><dt>Lower prime p</dt><dd>' + code(g.lower) + "</dd><dt>Next prime q</dt><dd>" + code(g.q) + "</dd><dt>Gap · merit</dt><dd>" + n0(g.gap) + " · " + g.merit.toFixed(4) + "</dd><dt>Test</dt><dd>" + (known ? "Miller–Rabin with the first 13 primes, a proof below 3.3 × 10²⁴" : "Miller–Rabin with the first 13 primes, a strong probable-prime test at this size") + "</dd></dl></section>";
+  }};
+
+  const order = {key: "merit", down: true, page: 0};
+  views["exact-records"] = {needs: "gaps", draw(s) {
+    const text = value("records-find", "").replace(/[\s,]/g, ""), kind = value("records-kind", "all"), of = {lower: g => g.p, gap: g => g.gap, merit: g => g.merit, ticket: g => g.ticket ?? 0, height: g => g.height}[order.key];
+    // Ranges chosen by the reader: a merit floor, a stretch of blocks, a stretch of tickets.
+    const bound = id => { const x = value(id, ""); return x === "" || !Number.isFinite(Number(x)) ? null : Number(x); };
+    const floorMerit = bound("records-merit"), [fromBlock, toBlock, fromTicket, toTicket] = ["records-block-a", "records-block-b", "records-ticket-a", "records-ticket-b"].map(bound);
+    const within = (x, a, b) => (a === null || (num(x) && x >= a)) && (b === null || (num(x) && x <= b));
+    const list = s.gaps.filter(g => (floorMerit === null || g.merit >= floorMerit) && within(g.height, fromBlock, toBlock) && within(g.ticket, fromTicket, toTicket) && (kind === "all" || (kind === "gold") === g.gold) && (!text || g.lower.includes(text) || String(g.q).includes(text) || String(g.ticket) === text || String(g.gap) === text)).sort((a, b) => (of(a) < of(b) ? -1 : of(a) > of(b) ? 1 : 0) * (order.down ? -1 : 1));
+    const size = 25, pages = Math.max(1, Math.ceil(list.length / size)); order.page = Math.min(order.page, pages - 1);
+    const heads = [["", "#"], ["lower", "Lower prime p"], ["", "Next prime q"], ["gap", "Gap"], ["merit", "Merit"], ["ticket", "Ticket"], ["height", "Block"], ["", "Published as"]].map(([k, t]) => k ? '<button type="button" class="sort" data-sort="' + k + '">' + t + (order.key === k ? order.down ? " ↓" : " ↑" : "") + "</button>" : t);
+    const top = best(s), long = s.gaps.reduce((a, g) => g.gap > a.gap ? g : a, s.gaps[0]);
+    return tokens([[n0(s.gaps.length), "Published gaps"], [n0(s.gaps.filter(g => g.gold).length), "Gold gaps"], [f2(top.merit), "Highest merit · gap " + n0(top.gap)], [n0(long.gap), "Longest gap · merit " + f2(long.merit)]]) +
+      (list.length ? table(heads, list.slice(order.page * size, (order.page + 1) * size).map((g, i) => gapRow(g, n0(order.page * size + i + 1))), "Published gaps") : verdict("No published gap matches this search.")) +
+      '<div class="tools pager"><button type="button" data-page="-1"' + (order.page ? "" : " disabled") + ">Previous</button><span>Page " + n0(order.page + 1) + " of " + n0(pages) + " · " + plural(list.length, "gap") + '</span><button type="button" data-page="1"' + (order.page + 1 < pages ? "" : " disabled") + ">Next</button></div>";
+  }};
+
+  // Six published curves, recomputed. li(x) stands for the count of primes; Kourbatov–Wolf trends as in arXiv:2002.02115.
+  const li = lx => { let s = 0.5772156649015329 + Math.log(lx), t = 1; for (let k = 1; k < 600; k++) { t *= lx / k; s += t / k; if (k > lx && t / k < s * 1e-16) break; } return s; };
+  const at = lx => { const n = li(lx), lnN = Math.log(n); return {a: Math.exp(lx) / n, lnN, lx}; };
+  const curves = [["average", "Average gap ln x", "#9fb4b7", v => v.lx], ["cramer", "Cramér (ln x)²", "#ffb762", v => v.lx ** 2], ["kw-max", "Kourbatov–Wolf, maximal gaps", "#72ccef", v => v.a * (2 * v.lnN - v.lx)], ["kw-first", "Kourbatov–Wolf, first occurrences", "#a9de82", v => v.a * (2 * v.lnN - v.lx + 3 - 1.58 * Math.log(v.lx))],
+    ["firoozbakht", "Firoozbakht", "#e6a1ec", v => Math.exp(v.lx) * Math.expm1(v.lx / Math.exp(v.lnN))], ["nicholson", "Nicholson", "#9d9dee", v => v.a * Math.log(v.lnN * Math.exp(v.lnN))], ["farhadian", "Farhadian", "#f3a489", v => v.a * (v.lx + Math.log(v.lnN) - Math.log(v.lx))]];
+  const off = new Set();
+  window.pgnScaleCurves = x => Object.fromEntries(curves.map(c => [c[0], c[3](at(Math.log(x)))]));
+  views["gap-scale"] = {needs: "", draw(s) {
+    const log = value("scale-axis", "log") === "log", Yv = v => log ? Math.log10(Math.max(1, v)) : v, first = data.firstPairs.filter(p => p.p > 2).map(p => ({x: Math.log10(p.p), y: Yv(p.d), t: "Exact sieve · gap " + p.d + " first at " + n0(p.p)}));
+    const chain = shownGaps(s).map(g => ({x: g.ln / Math.LN10, y: Yv(g.gap), t: describe(g), gap: g})), here = s.gaps.length ? best(s).ln / Math.LN10 : 20;
+    const xs = Array.from({length: 291}, (_, i) => 1 + i / 10), lines = curves.map(c => [c, xs.filter(x => x >= 2.2 || ["average", "cramer"].includes(c[0])).map(x => [x, Yv(c[3](at(x * Math.LN10)))])]);
+    const place = Number(value("scale-at", "0")) || here;
+    return '<div class="tools" id="model-picks" role="group" aria-label="Curves on the chart">' + curves.map(c => '<label><input type="checkbox" data-curve="' + c[0] + '"' + (off.has(c[0]) ? "" : " checked") + '><i style="--swatch:' + c[2] + '"></i>' + esc(c[1]) + "</label>").join("") + "</div>" +
+      chart("scale-" + (log ? "log" : "linear"), {title: "Gap length against the size of its prime", h: 420, x: [0, 30], y: [0, log ? Math.log10(6000) : 5000], xl: "Size of the prime x", yl: "Gap length", zoomY: true, min: .001, xf: v => Number.isInteger(v) ? "10" + sup(v) : (10 ** (v - Math.floor(v))).toFixed(2) + " × 10" + sup(Math.floor(v)), yf: v => log ? n0(Math.round(10 ** v)) : n0(Math.round(v)), pts: [...chain, ...first],
+        keys: [[C.data, "Exact sieve to 2,000,000: first gap of each length"], [C.gold, s.source === "own" ? "Your gaps" : "Gaps published on the chain"]],
+        draw: (X, Y) => lines.filter(([c]) => !off.has(c[0])).map(([c, l]) => path(l, X, Y, c[2], 'stroke-dasharray="' + (c[0] === "average" ? "none" : "7 4") + '"')).join("") + dots(first, X, Y, 2.8, C.data) + dots(chain, X, Y, 2.8, C.gold, .8)}) + (s.gaps.length ? "" : status(s)) +
+      '<section class="plate"><div class="plate-head"><h3>The models at x = ' + (Number.isInteger(place) ? "10" + sup(place) : (10 ** (place % 1)).toFixed(2) + " × 10" + sup(Math.floor(place))) + "</h3></div>" + table(["Curve", "Meaning", "Gap length"], curves.map(c => '<tr><th scope="row">' + esc(c[1]) + "</th><td>" + {average: "Mean distance between primes", cramer: "Scale of the largest gaps", "kw-max": "Descriptive trend", "kw-first": "Fitted trend", firoozbakht: "Conjectured ceiling", nicholson: "Conjectured ceiling", farhadian: "Conjectured ceiling"}[c[0]] + "</td><td>" + c[3](at(place * Math.LN10)).toFixed(1) + "</td></tr>"), "Model values") +
+      meta('Sources: <a target="_blank" rel="noopener noreferrer" href="https://doi.org/10.4064/aa-2-1-23-46">Cramér</a> · <a target="_blank" rel="noopener noreferrer" href="https://arxiv.org/html/2002.02115">Kourbatov–Wolf</a> · <a target="_blank" rel="noopener noreferrer" href="https://www.mdpi.com/2227-7390/7/8/691">Visser, formulas 11–13</a>. None of these curves is a proved bound.') + "</section>";
+  }};
+
+  let firstPick = 0;
+  views["first-known"] = {needs: "", draw(s) {
+    const mode = value("first-mode", "prefix");
+    if (mode === "prefix") {
+      const pairs = data.firstPairs, pts = pairs.map(p => ({x: p.d, y: Math.log10(p.p), t: "Gap " + p.d + " · first at " + n0(p.p) + " → " + n0(p.q), go: () => { firstPick = p.d; draw(); }})), max = Math.max(...pairs.map(p => p.d)), chosen = pairs.find(p => p.d === firstPick) || pairs.at(-1);
+      return tokens([[n0(pairs.length), "Gap lengths found below 2,000,000"], [n0(max), "Longest gap below 2,000,000"], [n0(chosen.d), "Chosen length"], [n0(chosen.p), "Its first prime, proved"]]) +
+        chart("first-sieve", {title: "First prime of each gap length", h: 320, x: [0, max + 4], y: [0, 6.5], xl: "Gap length", yl: "First prime", xWhole: true, yWhole: true, min: .05, yf: v => "10" + sup(v), pts, keys: [[C.data, "Proved by the exhaustive sieve"], [C.gold, "Chosen length"]], draw: (X, Y) => dots(pts, X, Y, 3.4, C.data) + dots([{x: chosen.d, y: Math.log10(chosen.p)}], X, Y, 6, C.gold)});
+    }
+    if (!s.gaps.length) return status(s);
+    const by = new Map(); for (const g of s.gaps) { const e = by.get(g.gap); if (!e) by.set(g.gap, {n: 1, g, first: g.height}); else { e.n++; e.first = Math.min(e.first, g.height); if (g.p < e.g.p) e.g = g; } }
+    const list = [...by.entries()].sort((a, b) => a[0] - b[0]), most = Math.max(...list.map(e => e[1].n)), pts = list.map(([d, e]) => ({x: d, y: e.n, t: "Gap " + n0(d) + " · found " + plural(e.n, "time") + " · smallest prime " + e.g.lower, gap: e.g})), lo = list[0][0], hi = list.at(-1)[0];
+    const even = Array.from({length: (hi - lo) / 2 + 1}, (_, i) => lo + 2 * i), missing = even.filter(d => !by.has(d));
+    return tokens([[n0(list.length), "Different lengths found"], [n0(lo) + " – " + n0(hi), "Shortest and longest"], [n0(missing.length), "Even lengths between them not seen yet"], [missing.length ? n0(missing[0]) : "—", "Smallest one missing"]]) +
+      chart("first-chain", {title: "Gap lengths found on the chain", h: 320, x: [lo - 4, hi + 4], y: [0, most + 1], xl: "Gap length", yl: "Times found", xWhole: true, yWhole: true, min: .02, pts, keys: [[C.data, "Length divisible by 6"], [C.blue, "Other length"]], draw: (X, Y, d) => list.map(([g, e]) => '<rect x="' + (X(g) - Math.max(.8, (X(2) - X(0)) * .4)).toFixed(1) + '" y="' + Y(e.n).toFixed(1) + '" width="' + Math.max(1.6, (X(2) - X(0)) * .8).toFixed(1) + '" height="' + (Y(0) - Y(e.n)).toFixed(1) + '" fill="' + (g % 6 ? C.blue : C.data) + '"/>').join("")}) +
+      table(["Gap", "Times found", "Smallest lower prime on this chain", "First block"], list.slice(-25).reverse().map(([d, e]) => '<tr data-lower="' + e.g.lower + '" tabindex="0"><td>' + n0(d) + "</td><td>" + n0(e.n) + "</td><td>" + code(e.g.lower) + "</td><td>" + (e.g.own ? "—" : n0(e.first)) + "</td></tr>"), "Longest lengths found");
+  }};
+
+  const seriesOf = (s, what) => what === "registered" || what === "delay" ? tickets().filter(r => what !== "delay" || r.row.settled !== null).map(r => [r.t, what === "delay" ? r.row.settled - r.row.registered : r.row.registered]).sort((a, b) => a[0] - b[0]) :
+    complete(s).map(([t, gaps]) => [t, what === "count" ? (s.source === "own" ? gaps.length : gaps.filter(g => !g.gold).length) : Math.max(...gaps.map(g => g.merit))]).sort((a, b) => a[0] - b[0]);
+  const seriesName = {merit: "Best merit of each ticket", count: "Near misses of each ticket", delay: "Blocks until the audits settled", registered: "Block of registration"};
+  views["fold"] = {needs: "gaps", draw(s) {
+    const what = value("lag-series", "merit"), full = seriesOf(s, what), list = full.slice(-2000), v = list.map(x => x[1]);
+    if (v.length < 12) return short(v.length, 12, "tickets whose near misses are published");
+    const lags = Array.from({length: Math.min(24, Math.floor(v.length / 3))}, (_, i) => i + 1), pick = Math.min(Number(value("lag-k", "8")) || 8, lags.length), corr = list => lags.map(k => correlation(list.slice(0, -k), list.slice(k)));
+    const observed = corr(v), rnd = random(130), worlds = v.length > 600 ? 199 : 499, runs = Array.from({length: worlds}, () => corr(shuffle(v, rnd)));
+    const band = lags.map((_, i) => { const l = runs.map(r => r[i]).sort((a, b) => a - b); return [l[Math.floor(worlds * .025)], l[Math.floor(worlds * .975)], mean(l), Math.sqrt(mean(l.map(x => (x - mean(l)) ** 2)))]; }), z = observed.map((r, i) => (r - band[i][2]) / band[i][3]), far = Math.max(...z.map(Math.abs)), beats = runs.filter(r => Math.max(...r.map((x, i) => Math.abs((x - band[i][2]) / band[i][3]))) >= far).length, pv = (beats + 1) / (worlds + 1), strong = z.findIndex(x => Math.abs(x) === far);
+    const lo = Math.min(...v), hi = Math.max(...v), size = Math.min(24, Math.floor(880 / pick)), drawn = list.slice(-Math.floor(24 * pick));
+    return verdict(pv < .05 ? "Lag " + lags[strong] + " stands out even after looking at " + lags.length + " lags: only " + pct(pv) + " of shuffled orders go as far." : "No lag stands out: " + pct(pv) + " of shuffled orders hold a lag at least as strong, after looking at " + lags.length + ".") +
+      tokens([[n0(v.length), "Tickets in the series"], [observed[pick - 1].toFixed(2), "Correlation at lag " + pick], [signed(z[pick - 1]), "Against shuffled orders"], [n0(worlds), "Shuffled orders"]]) +
+      '<section class="plate"><h3>' + esc(seriesName[what]) + " · folded at lag " + pick + '</h3><div class="viz-scroll"><svg viewBox="0 0 ' + (pick * size + 8) + " " + (Math.ceil(drawn.length / pick) * size + 8) + '" style="max-width:' + (pick * size + 8) + 'px" role="img" aria-label="Series folded at the lag">' + drawn.map(([t, x], i) => '<rect x="' + (4 + i % pick * size) + '" y="' + (4 + Math.floor(i / pick) * size) + '" width="' + (size - 2) + '" height="' + (size - 2) + '" rx="2" fill="' + C.data + '" fill-opacity="' + (.12 + .88 * (hi > lo ? (x - lo) / (hi - lo) : 1)).toFixed(2) + '"><title>Ticket ' + n0(t) + " · " + (Number.isInteger(x) ? n0(x) : f2(x)) + "</title></rect>").join("") + "</svg></div></section>" +
+      chart("lags-" + what, {title: "Correlation at each lag", h: 260, x: [.5, lags.length + .5], y: [Math.min(-.5, ...observed) - .05, Math.max(.5, ...observed) + .05], xl: "Lag, in tickets of the series", yl: "Correlation", xWhole: true, min: .2, pts: lags.map((k, i) => ({x: k, y: observed[i], t: "Lag " + k + " · correlation " + observed[i].toFixed(3) + " · " + signed(z[i])})), keys: [[C.data, "This chain"], ["#5aa9e6", "95 % of shuffled orders"]],
+        draw: (X, Y) => lags.map((k, i) => '<rect x="' + X(k - .32).toFixed(1) + '" y="' + Y(band[i][1]).toFixed(1) + '" width="' + (X(.64) - X(0)).toFixed(1) + '" height="' + (Y(band[i][0]) - Y(band[i][1])).toFixed(1) + '" fill="#5aa9e6" fill-opacity=".25"/><rect x="' + X(k - .16).toFixed(1) + '" y="' + Math.min(Y(0), Y(observed[i])).toFixed(1) + '" width="' + (X(.32) - X(0)).toFixed(1) + '" height="' + Math.abs(Y(0) - Y(observed[i])).toFixed(1) + '" fill="' + (k === pick ? C.gold : C.data) + '"/>').join("") + '<path d="M' + X(0) + " " + Y(0) + "H" + X(99) + '" stroke="' + C.line + '"/>'});
+  }};
+
+  views["gap-heatmap"] = {needs: "gaps", draw(s) {
+    const list = s.gaps.filter(g => g.ticket !== null), cols = Number(value("heat-cols", "10")), all = list.map(g => g.gap).sort((a, b) => a - b), last = Math.max(...list.map(g => g.ticket));
+    if (list.length < 40) return short(list.length, 40, "published gaps");
+    const cuts = [.0, .25, .5, .7, .85, .95].map(q => all[Math.floor(q * (all.length - 1))]).filter((v, i, l) => !i || v > l[i - 1]), rowOf = g => { let i = cuts.length - 1; while (i && g.gap < cuts[i]) i--; return i; }, colOf = g => Math.min(cols - 1, Math.floor((g.ticket - 1) / last * cols));
+    const a = list.map(rowOf), b = list.map(colOf), count = (x, y) => { const m = Array.from({length: cuts.length}, () => new Array(cols).fill(0)); x.forEach((r, i) => m[r][y[i]]++); return m; }, m = count(a, b), rows = m.map(sum), totals = m[0].map((_, j) => sum(m.map(r => r[j]))), e = (i, j) => rows[i] * totals[j] / list.length;
+    const chi = t => sum(t.flatMap((r, i) => r.map((v, j) => e(i, j) ? (v - e(i, j)) ** 2 / e(i, j) : 0))), seen = chi(m), rnd = random(131), worlds = list.length > 5000 ? 99 : 299, worse = Array.from({length: worlds}, () => chi(count(shuffle(a, rnd), b))).filter(v => v >= seen).length, pv = (worse + 1) / (worlds + 1), top = Math.max(...m.flat());
+    return verdict(pv < .05 ? "Length and place are linked beyond chance: only " + pct(pv) + " of shuffled worlds are as uneven." : "Length and place look independent: " + pct(pv) + " of shuffled worlds are at least as uneven.") + tokens([[n0(list.length), "Published gaps"], [cuts.length + " × " + cols, "Lengths × stretches"], [seen.toFixed(1), "Chi-squared"], [n0(worlds), "Shuffled worlds"]]) +
+      '<div class="table-scroll heat"><table><thead><tr><th scope="col">Gap length</th>' + totals.map((_, j) => '<th scope="col">' + n0(Math.floor(j * last / cols) + 1) + "–" + n0(Math.floor((j + 1) * last / cols)) + "</th>").join("") + '<th scope="col">All</th></tr></thead><tbody>' + m.map((r, i) => [i, r]).reverse().map(([i, r]) => '<tr><th scope="row">' + n0(cuts[i]) + (i + 1 < cuts.length ? " – " + n0(cuts[i + 1] - 2) : " – " + n0(all.at(-1))) + "</th>" + r.map((v, j) => { const x = e(i, j), z = x ? (v - x) / Math.sqrt(x * (1 - rows[i] / list.length) * (1 - totals[j] / list.length) || 1) : 0; return '<td title="' + n0(v) + " gaps · " + x.toFixed(1) + " expected · " + signed(z) + '" style="background:rgba(105,239,197,' + (v ? .1 + .6 * v / top : 0).toFixed(3) + ")" + (Math.abs(z) > 3 ? ";outline:2px solid #f5c542;outline-offset:-2px" : "") + '">' + (v || "") + "</td>"; }).join("") + "<td>" + n0(rows[i]) + "</td></tr>").join("") + '<tr><th scope="row">All</th>' + totals.map(v => "<td>" + n0(v) + "</td>").join("") + "<td>" + n0(list.length) + "</td></tr></tbody></table></div>" + meta("Columns are stretches of tickets on the number line.");
+  }};
+
+  views["pattern-lab"] = {needs: "gaps", draw(s) {
+    const done = sample(s).by, bins = Number(value("pattern-bins", "16")), last = Math.max(...done.map(d => d[0]));
+    if (done.length < 10) return short(done.length, 10, "tickets whose near misses are published");
+    const count = new Array(bins).fill(0), work = new Array(bins).fill(0); for (const [t, gaps] of done) { const i = Math.min(bins - 1, Math.floor((t - 1) / last * bins)); count[i] += gaps.length; work[i]++; }
+    const total = sum(count), flat = total / bins, rate = total / done.length, chart2 = (id, title, yl, vals, expected, spread) => { const top = Math.max(...vals, ...vals.map((_, i) => expected(i) + 2 * spread(i))) * 1.1; return chart(id + bins, {title, w: 560, h: 270, x: [0, bins], y: [0, top], xl: "Stretch of the number line", yl, xWhole: true, min: .2, xf: v => v < bins ? "ticket " + n0(Math.floor(v * last / bins) + 1) : "", pts: vals.map((v, i) => ({x: i + .5, y: v, t: n0(count[i]) + " gaps · " + plural(work[i], "ticket") + " published"})), keys: [[C.data, "This chain"], ["#5aa9e6", "Expected by chance, ± 2 σ"]],
+      draw: (X, Y) => vals.map((v, i) => { const out = work[i] && Math.abs(v - expected(i)) > 2 * spread(i); return '<rect x="' + X(i + .12).toFixed(1) + '" y="' + Y(v).toFixed(1) + '" width="' + (X(.76) - X(0)).toFixed(1) + '" height="' + (Y(0) - Y(v)).toFixed(1) + '" fill="' + (out ? C.warm : C.data) + '"/>' + (spread(i) ? '<rect x="' + X(i + .04).toFixed(1) + '" y="' + Y(expected(i) + 2 * spread(i)).toFixed(1) + '" width="' + (X(.92) - X(0)).toFixed(1) + '" height="' + (Y(Math.max(0, expected(i) - 2 * spread(i))) - Y(expected(i) + 2 * spread(i))).toFixed(1) + '" fill="#5aa9e6" fill-opacity=".22" stroke="#5aa9e6" stroke-opacity=".6" stroke-dasharray="3 3"/>' : ""); }).join("")}); };
+    const rawOut = count.filter(v => Math.abs(v - flat) > 2 * Math.sqrt(flat)).length, per = count.map((c, i) => work[i] ? c / work[i] : 0), outs = per.filter((v, i) => work[i] && Math.abs(v - rate) > 2 * Math.sqrt(rate / work[i])).length, searched = work.filter(Boolean).length;
+    return verdict("Raw counts: " + n0(rawOut) + " of " + bins + " stretches leave the band. Per ticket searched: " + n0(outs) + " of " + searched + (outs <= Math.max(1, Math.ceil(.1 * searched)) ? ". The raw pattern was coverage." : ". Part of the pattern remains: look at those tickets.")) +
+      '<div class="pair">' + chart2("raw", "Raw count of gaps", "Gaps", count, () => flat, () => Math.sqrt(flat)) + chart2("rate", "Gaps per ticket searched", "Gaps per ticket", per, () => rate, i => work[i] ? Math.sqrt(rate / work[i]) : 0) + "</div>" + tokens([[n0(done.length), "Tickets with all their near misses published"], [n0(total), "Their gaps"], [rate.toFixed(1), "Gaps per ticket"], [n0(bins - searched), "Stretches without such a ticket"]]);
+  }};
+
+  views["two-orders-v2"] = {needs: "tickets", draw() {
+    const rows = tickets().sort((a, b) => a.t - b.t), n = rows.length, inChain = rows.map((r, i) => [r.row.registered, i]).sort((a, b) => a[0] - b[0] || a[1] - b[1]), rank = new Array(n); inChain.forEach(([, i], k) => { rank[i] = k; });
+    const pts = rows.map((r, i) => ({x: i + 1, y: rank[i] + 1, t: "Ticket " + n0(r.t) + " · " + n0(i + 1) + " on the number line, " + n0(rank[i] + 1) + " in the chain · block " + n0(r.row.registered), go: () => openTicket(r.t)})), d2 = sum(rank.map((r, i) => (r - i) ** 2)), rho = n > 1 ? 1 - 6 * d2 / (n * (n * n - 1)) : 1, shift = rank.map((r, i) => Math.abs(r - i));
+    return tokens([[n0(n), "Tickets"], [rho.toFixed(3), "Rank correlation"], [n0(Math.round(mean(shift))), "Mean distance between the two ranks"], [n0(shift.filter(v => v <= 5).length), "Tickets within five ranks"]]) +
+      chart("orders", {title: "Two ranks of each ticket", h: 400, x: [0, n + 1], y: [0, n + 1], xl: "Rank on the number line", yl: "Rank in the chain", xWhole: true, yWhole: true, zoomY: true, min: .03, pts, keys: [[C.data, "Ticket"], [C.line, "Same rank in both orders"]], draw: (X, Y) => path([[0, 0], [n + 1, n + 1]], X, Y, C.line, 'stroke-dasharray="5 5"') + dots(pts, X, Y, 3, C.data, .85)});
+  }};
+
+  views["merit-tail"] = {needs: "gaps", draw(s) {
+    const merits = s.gaps.map(g => g.merit).sort((a, b) => b - a), n = merits.length, top = merits[0], e = excess(s); if (e.n < 20) return short(e.n, 20, "near misses");
+    const law = m => e.total * Math.exp(-(m - e.low)), low = merits.at(-1), end = Math.max(top, e.low + Math.log(e.total)) + 1, lg = v => Math.log10(Math.max(.3, v)), by = new Map(s.gaps.map(g => [g.merit, g]));
+    const pts = merits.slice(0, 4000).map((m, i) => ({x: m, y: lg(i + 1), t: plural(i + 1, "gap") + " with a merit of " + f2(m) + " or more · expected " + law(m).toFixed(1), gap: by.get(m)})), xs = Array.from({length: 80}, (_, i) => e.low + (end - e.low) * i / 79);
+    const band = xs.map(x => [x, lg(law(x) + 2 * Math.sqrt(law(x)))]).concat(xs.map(x => [x, lg(Math.max(.3, law(x) - 2 * Math.sqrt(law(x))))]).reverse()), gold = s.source === "chain" && sample(s).golds.length;
+    return verdict((gold ? "Near misses" : "Merits") + " average " + e.seen.toFixed(3) + " above the floor; random primes give " + e.want.toFixed(3) + ". Distance: " + signed(e.z) + ", " + zone(e.z) + ".") + tokens([[n0(n), "Published gaps"], [f2(gold ? low : e.low), gold ? "Lowest merit published" : "Merit above which your reports are complete"], [f2(top), "Highest merit"], gold ? [n0(gold) + " for " + law(e.high).toFixed(1), "Gold gaps, found and expected"] : [law(Math.floor(top)).toFixed(1), "Expected at merit " + Math.floor(top) + " or more"]]) +
+      chart("merit-tail", {title: "Gaps at or above each merit", h: 340, x: [Math.floor(low * 2) / 2, end], y: [-.5, lg(n) + .2], xl: "Merit", yl: "Number of gaps", yf: v => Number.isInteger(v) ? n0(10 ** v) : "", min: .05, pts, keys: [[C.data, "This chain"], [C.pink, "Exponential law (Cramér)"], ["#5aa9e6", "± 2 σ"]], draw: (X, Y) => '<path d="' + band.map(([x, y], i) => (i ? "L" : "M") + X(x).toFixed(1) + " " + Y(y).toFixed(1)).join("") + 'Z" fill="#5aa9e6" fill-opacity=".18"/>' + (gold ? '<path d="M' + X(e.high).toFixed(1) + " 0V" + Y(-.5).toFixed(1) + '" stroke="' + C.gold + '" stroke-dasharray="4 4"/><text class="axis" x="' + (X(e.high) + 6).toFixed(1) + '" y="30">Gold from here</text>' : "") + path(xs.map(x => [x, lg(law(x))]), X, Y, C.pink, 'stroke-dasharray="7 4"') + path(pts.flatMap((p, i) => i ? [[p.x, pts[i - 1].y], [p.x, p.y]] : [[p.x, -.5], [p.x, p.y]]), X, Y, C.data)}) +
+      (gold ? meta("A ticket publishes its list because it won a block: the list holds more Gold gaps than chance gives, so the law is measured on the near misses alone.") : "");
+  }};
+
+  // Retained-list ceiling: what each report of this computer declares against what its list keeps.
+  let declared = null;
+  views["cap"] = {needs: "", draw() {
+    if (!declared) return verdict("Reading your reports…");
+    if (declared.status !== "ready") return verdict("No report to show: " + declared.error);
+    const rows = declared.rows.filter(r => Array.isArray(r) && big.test(r[1]) && big.test(r[3]) && Number.isSafeInteger(r[4]))
+      .map(r => ({start: r[1], at: BigInt(r[1]), declared: Number(r[3]), kept: r[4]})).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
+    if (!rows.length) return verdict("No report of this computer on this chain.");
+    const total = sum(rows.map(r => r.declared)), kept = sum(rows.map(r => r.kept)), n = rows.length, top = Math.max(...rows.map(r => r.declared)), full = rows.filter(r => r.kept >= 100).length;
+    const points = key => rows.map((r, i) => ({x: i + 1, y: r[key], t: "Report " + n0(i + 1) + " of " + n0(n) + " · " + n0(r.declared) + " gaps declared, " + n0(r.kept) + " kept"}));
+    const high = points("declared"), low = points("kept");
+    return verdict(n0(kept) + " of " + n0(total) + " declared gaps are kept in the lists: " + pct(total ? kept / total : 0) + ".") +
+      tokens([[n0(n), "Reports read"], [n0(total), "Gaps declared"], [n0(kept), "Gaps kept"], [n0(full), "Lists at the ceiling of 100"]]) +
+      chart("ceiling", {title: "Declared and kept, report by report", h: 320, x: [0, n + 1], y: [0, Math.max(top, 100) * 1.08], xl: "Reports, ordered along the number line", yl: "Gaps", xWhole: true, yWhole: true, min: .03, pts: high.concat(low),
+        keys: [[C.data, "Declared by the report"], [C.gold, "Kept in its list"], [C.pink, "Ceiling: 100"]], draw: (X, Y) => path([[0, 100], [n + 1, 100]], X, Y, C.pink, 'stroke-dasharray="6 4"') + dots(high, X, Y, 3, C.data, .9) + dots(low, X, Y, 3, C.gold, .9)}) +
+      table(["Report starts at", "Declared", "Kept", "Share kept"], rows.map(r => "<tr><td>" + code(r.start) + "</td><td>" + n0(r.declared) + "</td><td>" + n0(r.kept) + "</td><td>" + pct(r.declared ? r.kept / r.declared : 0) + "</td></tr>"), "Declared and kept gaps of each report") +
+      meta("Reports of this computer on the current chain (genesis " + esc(String(declared.genesis).slice(0, 8)) + "…). Declared: the sum of the 100 counts of the report, one per hundredth of its ticket. Kept: the exact pairs of its list." + (declared.more ? " The first 512 reports are shown." : "") + (declared.skipped ? " " + n0(declared.skipped) + " unreadable files are left out." : ""));
+  }};
+
+  views["cap-v2"] = {needs: "gaps", draw(s) {
+    const counts = sample(s).by.map(([t, g]) => [g.length, t]), v = counts.map(c => c[0]); if (v.length < 8) return short(v.length, 8, "tickets whose near misses are published");
+    const m = mean(v), spread = mean(v.map(x => (x - m) ** 2)) * v.length / (v.length - 1), ratio = spread / m, z = (ratio - 1) * Math.sqrt((v.length - 1) / 2), top = Math.max(...v), hist = Array.from({length: top + 2}, (_, k) => counts.filter(c => c[0] === k)), expected = hist.map((_, k) => v.length * poisson(k, m)), high = Math.max(...hist.map(h => h.length), ...expected) * 1.15;
+    return verdict("Spread over mean: " + ratio.toFixed(2) + "; a Poisson law gives 1. Distance: " + signed(z) + ", " + zone(z) + ".") + tokens([[n0(v.length), "Tickets with their near misses published"], [m.toFixed(1), "On average per ticket"], [n0(top), "Most in one ticket"], [n0(s.byTicket.size - v.length), "Tickets still waiting for theirs"]]) +
+      chart("per-ticket", {title: s.source === "own" ? "Tickets by number of large gaps" : "Tickets by number of near misses", h: 300, x: [-.5, top + 1.5], y: [0, high], xl: s.source === "own" ? "Large gaps of one ticket" : "Near misses of one ticket", yl: "Tickets", xWhole: true, yWhole: true, min: .1, pts: hist.map((h, k) => ({x: k, y: h.length, t: plural(h.length, "ticket") + " with " + plural(k, "gap") + " · expected " + expected[k].toFixed(1) + (h.length ? " · " + h.slice(0, 6).map(c => "ticket " + c[1]).join(", ") : "")})), keys: [[C.data, "This chain"], [C.pink, "Poisson law of the same mean"]],
+        draw: (X, Y) => hist.map((h, k) => '<rect x="' + X(k - .4).toFixed(1) + '" y="' + Y(h.length).toFixed(1) + '" width="' + (X(.8) - X(0)).toFixed(1) + '" height="' + (Y(0) - Y(h.length)).toFixed(1) + '" fill="' + C.data + '"/>').join("") + path(expected.map((e, k) => [k, e]), X, Y, C.pink)});
+  }};
+
+  views["delays-v2"] = {needs: "tickets", draw() {
+    const rows = tickets().sort((a, b) => a.row.registered - b.row.registered || a.t - b.t).slice(-2000), tip = live.meta.height, n = rows.length, waiting = rows.filter(r => r.row.settled === null).length, open = Array.from({length: tip + 1}, (_, h) => rows.filter(r => r.row.registered <= h && (r.row.settled === null || r.row.settled > h)).length), most = Math.max(...open);
+    const pts = rows.map((r, i) => ({x: r.row.settled ?? tip, y: i + .5, t: "Ticket " + n0(r.t) + " · registered in block " + n0(r.row.registered) + (r.row.settled === null ? " · still under audit" : " · settled in block " + n0(r.row.settled)), go: () => openTicket(r.t)}));
+    return tokens([[n0(n), "Tickets"], [n0(Math.max(0, ...rows.map(r => r.row.settled === null ? 0 : r.row.settled - r.row.registered))), "Longest audit, in blocks"], [n0(most), "Most tickets under audit at once"], [n0((live.meta.waiting || 0) + waiting), "Under audit now"]]) +
+      chart("timeline", {title: "From registration to settled audits", h: Math.min(560, Math.max(260, 70 + n * 3)), x: [0, tip + 1], y: [0, n], xl: "Block", yl: "Tickets, by order of registration", xWhole: true, yWhole: true, min: .05, pts, keys: [[C.data, "Under audit"], [C.warm, "Audits settled"]], draw: (X, Y) => '<path d="' + rows.map((r, i) => "M" + X(r.row.registered).toFixed(1) + " " + Y(i + .5).toFixed(1) + "H" + Math.max(X(r.row.registered) + 1.5, X(r.row.settled ?? tip)).toFixed(1)).join("") + '" stroke="' + C.data + '" stroke-opacity=".7" stroke-width="' + Math.max(1.2, Math.min(8, (Y(0) - Y(1)) * .6)).toFixed(1) + '"/>' + dots(pts.filter((_, i) => rows[i].row.settled !== null), X, Y, 2.2, C.warm)}) +
+      (!most ? meta("Every audit settled in the block that registered its ticket.") : chart("waiting", {title: "Tickets under audit at each block", h: 190, x: [0, tip + 1], y: [0, most + 1], xl: "Block", yl: "Tickets", xWhole: true, yWhole: true, min: .05, pts: open.map((v, h) => ({x: h + .5, y: v, t: "Block " + n0(h) + " · " + plural(v, "ticket") + " under audit"})), draw: (X, Y) => open.map((v, h) => '<rect x="' + X(h).toFixed(1) + '" y="' + Y(v).toFixed(1) + '" width="' + Math.max(.6, X(1) - X(0) - 1).toFixed(1) + '" height="' + (Y(0) - Y(v)).toFixed(1) + '" fill="' + C.blue + '"/>').join("")}));
+  }};
+
+  const mod = (g, q) => [Number(g.p % BigInt(q)), g.gap % q, Number(g.q % BigInt(q))], gcd = (a, b) => b ? gcd(b, a % b) : a;
+  views["residue-flows"] = {needs: "gaps", draw(s) {
+    const q = Number(value("flow-q", "30")), flows = new Map(), cols = [new Map(), new Map(), new Map()]; for (const g of s.gaps) { const r = mod(g, q); flows.set(r.join(), (flows.get(r.join()) || 0) + 1); r.forEach((v, i) => cols[i].set(v, (cols[i].get(v) || 0) + 1)); }
+    const n = s.gaps.length, H = 460, pad = 5, X = [150, 490, 830], pos = cols.map(c => { const k = [...c.keys()].sort((a, b) => a - b), scale = (H - 40 - pad * (k.length - 1)) / n; let y = 30; return new Map(k.map(v => { const h = c.get(v) * scale, at = {y, h, scale, a: y, b: y}; y += h + pad; return [v, at]; })); }), ribbon = (x1, y1, h1, x2, y2, h2, c, t) => '<path d="M' + x1 + " " + y1.toFixed(1) + "C" + (x1 + x2) / 2 + " " + y1.toFixed(1) + " " + (x1 + x2) / 2 + " " + y2.toFixed(1) + " " + x2 + " " + y2.toFixed(1) + "v" + h2.toFixed(1) + "C" + (x1 + x2) / 2 + " " + (y2 + h2).toFixed(1) + " " + (x1 + x2) / 2 + " " + (y1 + h1).toFixed(1) + " " + x1 + " " + (y1 + h1).toFixed(1) + 'Z" fill="' + c + '" fill-opacity=".28"><title>' + t + "</title></path>";
+    let body = ""; const tint = v => "hsl(" + Math.round(150 + 190 * v / q) + " 70% 66%)";
+    for (const [key, c] of [...flows].sort((a, b) => a[0].localeCompare(b[0], "en", {numeric: true}))) { const r = key.split(",").map(Number), [a, b, d] = r.map((v, i) => pos[i].get(v)), t = r[0] + " + " + r[1] + " → " + r[2] + " mod " + q + " · " + plural(c, "gap"); body += ribbon(X[0] + 14, a.a, c * a.scale, X[1], b.a, c * b.scale, tint(r[0]), t) + ribbon(X[1] + 14, b.b, c * b.scale, X[2], d.a, c * d.scale, tint(r[0]), t); a.a += c * a.scale; b.a += c * b.scale; b.b += c * b.scale; d.a += c * d.scale; }
+    body += pos.map((c, i) => [...c].map(([v, p]) => '<rect x="' + X[i] + '" y="' + p.y.toFixed(1) + '" width="14" height="' + Math.max(1, p.h).toFixed(1) + '" rx="2" fill="' + (i === 1 ? C.gold : C.data) + '"><title>' + v + " mod " + q + " · " + plural(cols[i].get(v), "gap") + "</title></rect>" + (p.h > 9 ? '<text class="axis" x="' + (i === 2 ? X[i] + 22 : X[i] - 8) + '" y="' + (p.y + p.h / 2 + 4).toFixed(1) + '" text-anchor="' + (i === 2 ? "start" : "end") + '">' + v + "</text>" : "")).join("")).join("");
+    const top = [...flows].sort((a, b) => b[1] - a[1])[0], r = top[0].split(","), allowed = Array.from({length: q}, (_, i) => i).filter(i => gcd(i, q) === 1).length;
+    return tokens([[n0(n), "Published gaps"], [n0(allowed), "Classes a prime can take mod " + q], [n0(flows.size), "Different paths taken"], [r[0] + " + " + r[1] + " → " + r[2], "Most common path · " + plural(top[1], "gap")]]) + '<section class="plate"><h3>Paths modulo ' + q + '</h3><div class="viz-scroll medium"><svg viewBox="0 0 980 ' + H + '" role="img" aria-label="Residue flows"><rect width="980" height="' + H + '" rx="6" fill="' + C.plate + '"/><text class="axis strong" x="' + X[0] + '" y="18" text-anchor="middle">p</text><text class="axis strong" x="' + X[1] + '" y="18" text-anchor="middle">gap</text><text class="axis strong" x="' + X[2] + '" y="18" text-anchor="middle">q</text>' + body + "</svg></div></section>";
+  }};
+
+  views["residue-ring"] = {needs: "gaps", draw(s) {
+    const q = Number(value("wheel-q", "30")), side = value("wheel-side", "start"), allowed = Array.from({length: q}, (_, i) => i).filter(i => gcd(i, q) === 1), count = new Map(allowed.map(v => [v, 0])); for (const g of s.gaps) { const r = mod(g, q)[side === "start" ? 0 : 2]; if (count.has(r)) count.set(r, count.get(r) + 1); }
+    const n = s.gaps.length, e = n / allowed.length, chi = sum([...count.values()].map(v => (v - e) ** 2 / e)), k = allowed.length - 1, z = (chi - k) / Math.sqrt(2 * k), top = Math.max(...count.values(), e * 1.3), size = 520, c = size / 2, R = v => 60 + 160 * v / top, xy = (r, a) => (c + r * Math.sin(a)).toFixed(1) + " " + (c - r * Math.cos(a)).toFixed(1);
+    if (e < 5) return short(n, 5 * allowed.length, "published gaps for modulus " + q);
+    const spokes = allowed.map(v => { const a = 2 * Math.PI * v / q, w = Math.PI / q * .8, m = count.get(v), out = Math.abs(m - e) / Math.sqrt(e) > 3; return '<path d="M' + xy(60, a - w) + "L" + xy(R(m), a - w) + "A" + R(m).toFixed(1) + " " + R(m).toFixed(1) + " 0 0 1 " + xy(R(m), a + w) + "L" + xy(60, a + w) + 'Z" fill="' + (out ? C.warm : C.data) + '" fill-opacity=".8"><title>' + v + " mod " + q + " · " + plural(m, "gap") + " · " + signed((m - e) / Math.sqrt(e)) + "</title></path>" + (q <= 60 ? '<text class="axis" x="' + xy(246, a).split(" ")[0] + '" y="' + (Number(xy(246, a).split(" ")[1]) + 4) + '" text-anchor="middle">' + v + "</text>" : ""); }).join("");
+    return verdict("Chi-squared " + chi.toFixed(1) + " for " + k + " degrees of freedom: " + signed(z) + " from an even spread, " + zone(z) + ".") + tokens([[n0(n), "Published gaps"], [n0(allowed.length), "Allowed residues mod " + q], [e.toFixed(1), "Expected in each"], [Math.min(...count.values()) + " – " + Math.max(...count.values()), "Fewest and most"]]) +
+      '<section class="plate"><h3>' + (side === "start" ? "Residue of the first prime" : "Residue of the next prime") + " modulo " + q + '</h3><svg viewBox="0 0 ' + size + " " + size + '" class="round" role="img" aria-label="Residue wheel">' + spokes + '<circle cx="' + c + '" cy="' + c + '" r="' + R(e).toFixed(1) + '" fill="none" stroke="#5aa9e6" stroke-width="2" stroke-dasharray="6 5"/></svg>' + keys([[C.data, "Gaps in this class"], [C.warm, "More than 3 σ away"], ["#5aa9e6", "Even spread"]]) + "</section>";
+  }};
+
+  // Six laws of random primes, each against the published gaps. The verdict is corrected for the six looks.
+  function tests(s) {
+    const out = [], add = (name, need, n, unit, run, goes) => out.push({name, need, n, unit, goes, ...(n >= need ? run() : {})}), g = s.gaps, done = sample(s).by, law = excess(s);
+    const place = g.filter(x => x.at !== null).map(x => x.at % 1).sort((a, b) => a - b), pairs = seriesOf(s, "merit").map(x => x[1]);
+    const share = (k, n, p) => ({seen: pct(k / n), expected: pct(p), z: (k - n * p) / Math.sqrt(n * p * (1 - p))});
+    add("Merits fall as fast as for random primes", 50, law.n, "gaps", () => ({seen: "mean excess " + law.seen.toFixed(3), expected: law.want.toFixed(3), z: law.z}), "merit-tail");
+    add("Half of the gaps are multiples of 6", 50, g.length, "gaps", () => share(g.filter(x => x.gap % 6 === 0).length, g.length, .5), "first-known");
+    add("First primes split evenly between 1 and 2 mod 3", 50, g.length, "gaps", () => share(g.filter(x => x.p % 3n === 1n).length, g.length, .5), "residue-ring");
+    add("Gaps fall evenly inside their tickets", 50, place.length, "gaps", () => { const d = Math.max(...place.map((v, i) => Math.max((i + 1) / place.length - v, v - i / place.length))), l = d * Math.sqrt(place.length), p = Math.min(1, 2 * sum([1, 2, 3, 4, 5].map(k => (k % 2 ? 1 : -1) * Math.exp(-2 * k * k * l * l)))); return {seen: "largest deviation " + pct(d), expected: "below " + pct(1.36 / Math.sqrt(place.length)), z: normal(p)}; }, "ticket-microscope");
+    add("Tickets hold a Poisson number of gaps", 20, done.length, "tickets", () => { const v = done.map(d => d[1].length), a = mean(v), r = sum(v.map(x => (x - a) ** 2)) / (v.length - 1) / a; return {seen: "spread / mean " + r.toFixed(2), expected: "1", z: (r - 1) * Math.sqrt((v.length - 1) / 2)}; }, "cap-v2");
+    add("A ticket does not remember the one before it", 20, pairs.length, "tickets", () => { const r = correlation(pairs.slice(0, -1), pairs.slice(1)); return {seen: "correlation " + r.toFixed(2), expected: "0", z: r * Math.sqrt(pairs.length - 1)}; }, "fold");
+    const ran = out.filter(t => num(t.z)).length; for (const t of out) if (num(t.z)) t.fixed = Math.sign(t.z) * normal(Math.min(1, tail(Math.abs(t.z)) * ran));
+    return out;
+  }
+  const tail = z => { const t = 1 / (1 + .5 * z / Math.SQRT2), x = z / Math.SQRT2; return Math.min(1, t * Math.exp(-x * x - 1.26551223 + t * (1.00002368 + t * (.37409196 + t * (.09678418 + t * (-.18628806 + t * (.27886807 + t * (-1.13520398 + t * (1.48851587 + t * (-.82215223 + t * .17087277)))))))))); };
+  const normal = p => { let a = 0, b = 40; for (let i = 0; i < 60; i++) { const c = (a + b) / 2; if (tail(c) > p) a = c; else b = c; } return a; };
+  views["field-test"] = {needs: "gaps", draw(s) {
+    const list = tests(s), ran = list.filter(t => num(t.z)), loud = ran.filter(t => zone(t.fixed) !== "ordinary"), W1 = 980;
+    const ruler = '<svg viewBox="0 0 ' + W1 + " " + (34 + ran.length * 30) + '" role="img" aria-label="Distance of each test from chance"><rect width="' + W1 + '" height="' + (34 + ran.length * 30) + '" rx="6" fill="' + C.plate + '"/>' + (() => { const X = z => 660 + Math.max(-6, Math.min(6, z)) * 48; return '<rect x="' + X(-2) + '" y="22" width="' + (X(2) - X(-2)) + '" height="' + ran.length * 30 + '" fill="#5aa9e6" fill-opacity=".18"/>' + [-5, -3, -2, 0, 2, 3, 5].map(v => '<text class="axis" x="' + X(v) + '" y="15" text-anchor="middle">' + v + " σ</text>").join("") + ran.map((t, i) => '<text class="axis strong" x="16" y="' + (42 + i * 30) + '">' + esc(t.name) + '</text><path d="M' + X(0) + " " + (37 + i * 30) + "H" + X(t.z).toFixed(1) + '" stroke="' + C.line + '" stroke-width="3"/><circle cx="' + X(t.z).toFixed(1) + '" cy="' + (37 + i * 30) + '" r="6" fill="' + (zone(t.fixed) === "ordinary" ? C.data : C.warm) + '"/>').join(""); })() + "</svg>";
+    return verdict(!ran.length ? "Not enough published gaps for a first test yet." : loud.length ? n0(loud.length) + " of " + ran.length + (loud.length === 1 ? " tests leaves" : " tests leave") + " the ordinary zone after the correction: " + loud.map(t => t.name.toLowerCase()).join("; ") + "." : "All " + ran.length + " tests are ordinary after the correction for " + ran.length + " looks.") + (ran.length ? '<section class="plate"><h3>Distance from chance</h3>' + ruler + "</section>" : "") +
+      table(["Law", "Rests on", "Measured", "Expected", "Distance", "Verdict after " + ran.length + " looks"], list.map(t => '<tr><td><a href="#' + t.goes + '">' + esc(t.name) + "</a></td><td>" + plural(t.n, t.unit.slice(0, -1), t.unit) + "</td>" + (num(t.z) ? "<td>" + esc(t.seen) + "</td><td>" + esc(t.expected) + "</td><td>" + signed(t.z) + "</td><td>" + zone(t.fixed) + "</td>" : '<td colspan="4">Needs ' + n0(t.need) + " " + t.unit + "</td>") + "</tr>"), "Tests of the published gaps");
+  }};
+
+  // Exact checks, a few milliseconds at a time.
+  const checks = {key: "", n: 0, bad: []};
+  function checkPrimes(s) {
+    const key = s.source + s.gaps.length + (s.gaps[0]?.lower || ""); if (checks.key === key) return; Object.assign(checks, {key, n: 0, bad: []});
+    const step = () => { if (checks.key !== key) return; const until = performance.now() + 10; while (checks.n < s.gaps.length && performance.now() < until) { const g = s.gaps[checks.n++]; if (!isPrime(g.p) || !isPrime(g.q)) checks.bad.push(g); } const id = current?.view[0]; if (checks.n === s.gaps.length || performance.now() - (checks.drawn || 0) > 400) { checks.drawn = performance.now(); if (id === "method" || id === "production") draw(); } if (checks.n < s.gaps.length) setTimeout(step, 4); };
+    setTimeout(step);
+  }
+  views["method"] = {needs: "gaps", draw(s) {
+    checkPrimes(s); const g = s.gaps, seen = new Set(), twice = g.filter(x => seen.has(x.lower) || !seen.add(x.lower)), sorted = [...g].sort((a, b) => a.p < b.p ? -1 : 1), over = sorted.filter((x, i) => i && x.p < sorted[i - 1].q), row = t => live.rows.find(r => r.a <= t.p && t.p < r.b), placed = s.source === "chain" && live.status === "ready";
+    const list = [["Both ends are odd and the gap is even", g.length, g.filter(x => x.p % 2n === 0n || x.gap % 2)], ["No end is divisible by 3, 5, 7, 11 or 13", g.length, g.filter(x => [3n, 5n, 7n, 11n, 13n].some(d => x.p % d === 0n || x.q % d === 0n))], ["Both ends are prime", checks.n, checks.bad], ["No gap is published twice", g.length, twice], ["No two gaps overlap", g.length, over], ];
+    const early = placed ? g.filter(x => !row(x)) : [];
+    const bad = sum(list.map(l => l[2].length)), busy = checks.n < g.length;
+    return verdict(bad ? plural(bad, "check") + " failed: see the lines below." : busy ? "Testing the primes on this computer: " + n0(checks.n) + " of " + n0(g.length) + " gaps done." : "Every check passes on the " + n0(g.length) + " gaps.") + table(["Check", "Gaps tested", "Passed", "Failed"], list.map(([t, n, f]) => "<tr><td>" + t + "</td><td>" + n0(n) + "</td><td>" + n0(n - f.length) + "</td><td>" + (f.length ? n0(f.length) + " · " + f.slice(0, 2).map(x => code(x.lower)).join(", ") : "0") + "</td></tr>"), "Exact checks") + (early.length ? meta(plural(early.length, "gap") + (early.length === 1 ? " comes" : " come") + " from a ticket whose report is not revealed yet: " + [...new Set(early.map(x => x.ticket))].slice(0, 8).map(t => "ticket " + n0(t)).join(", ") + ".") : "") + meta("The interior of any gap is tested integer by integer in <a href=\"#gap-section\">Exact proof of a gap</a>.");
+  }};
+
+  views["production"] = {needs: "tickets", draw(s) {
+    const rows = tickets(), listed = live.meta.waiting + rows.length, passed = rows.filter(r => r.row.passed).length, withGaps = rows.filter(r => r.gaps.length).length, ready = s.source === "chain" && s.status === "ready" && s.gaps.length; if (ready) checkPrimes(s);
+    const bars = (title, list) => { const top = Math.max(...list.map(l => l[1]), 1); return '<section class="plate"><h3>' + title + '</h3><svg viewBox="0 0 980 ' + list.length * 34 + '" role="img" aria-label="' + title + '">' + list.map(([t, v], i) => '<text class="axis strong" x="4" y="' + (22 + i * 34) + '">' + esc(t) + '</text><rect x="420" y="' + (6 + i * 34) + '" width="' + Math.max(2, 470 * v / top).toFixed(1) + '" height="22" rx="3" fill="' + C.data + '" fill-opacity="' + (1 - i * .12) + '"/><text class="axis strong" x="' + (430 + 470 * v / top).toFixed(1) + '" y="' + (22 + i * 34) + '">' + n0(v) + "</text>").join("") + "</svg></section>"; };
+    return bars("Tickets", [["Reports listed on the chain", Math.max(listed, rows.length)], ["Reports revealed", rows.length], ["Two independent audits passed", passed], ["Report root published", rows.filter(r => r.row.root).length], ["At least one gap published", withGaps], ["All near misses published", complete(store.chain).length]].filter(([t]) => ready || !/gap|near/.test(t))) +
+      (ready ? bars("Published gaps", [["Published in the blocks", s.gaps.length], ["Both ends proved prime on this computer", checks.n - checks.bad.length], ["Won a block (Gold)", s.gaps.filter(g => g.gold).length]]) : status(store.chain)) + meta("Continue with <a href=\"#method\">Exact checks</a> or the <a href=\"#provenance\">Block ledger</a>.");
+  }};
+
+  const ledger = {page: 0};
+  views["provenance"] = {needs: "gaps", chain: true, draw(s) {
+    const tip = s.meta.height, by = new Map(); for (const g of s.gaps) { const e = by.get(g.height) || {near: 0, best: 0}; if (g.gold) e.gold = g; else { e.near++; e.best = Math.max(e.best, g.merit); } by.set(g.height, e); }
+    const size = 25, pages = Math.max(1, Math.ceil(tip / size)); ledger.page = Math.min(ledger.page, pages - 1); const heights = Array.from({length: size}, (_, i) => tip - ledger.page * size - i).filter(h => h > 0), bad = new Set(s.meta.unreadable || []), pts = [...by].map(([h, e]) => ({x: h + .5, y: e.near + (e.gold ? 1 : 0), t: "Block " + n0(h) + (e.gold ? " · Gold gap " + n0(e.gold.gap) + ", merit " + f2(e.gold.merit) : "") + " · " + plural(e.near, "near miss", "near misses"), gap: e.gold})), top = Math.max(1, ...pts.map(p => p.y));
+    return tokens([[n0(tip), "Blocks read"], [n0(s.meta.gold_blocks ?? 0), "Blocks with a Gold gap"], [n0(s.gaps.filter(g => !g.gold).length), "Near misses"], [n0(bad.size), "Unreadable blocks"]]) +
+      chart("ledger", {title: "Gaps published in each block", h: 240, x: [1, tip + 1], y: [0, top * 1.08], xl: "Block", yl: "Gaps", xWhole: true, yWhole: true, min: .02, pts, keys: [[C.gold, "Gold gap"], [C.data, "Near misses"]], draw: (X, Y) => [...by].map(([h, e]) => { const w = Math.max(.8, X(1) - X(0) - 1).toFixed(1), g = e.gold ? 1 : 0; return (e.near ? '<rect x="' + X(h).toFixed(1) + '" y="' + Y(g + e.near).toFixed(1) + '" width="' + w + '" height="' + (Y(g) - Y(g + e.near)).toFixed(1) + '" fill="' + C.data + '"/>' : "") + (g ? '<rect x="' + X(h).toFixed(1) + '" y="' + Math.min(Y(1), Y(0) - 3).toFixed(1) + '" width="' + w + '" height="' + Math.max(3, Y(0) - Y(1)).toFixed(1) + '" fill="' + C.gold + '"/>' : ""); }).join("")}) +
+      table(["Block", "Gold gap", "Merit", "Ticket", "Lower prime p", "Near misses", "Best near miss"], heights.map(h => { const e = by.get(h), g = e?.gold; return "<tr" + (g ? ' data-lower="' + g.lower + '" tabindex="0"' : "") + "><td>" + n0(h) + "</td>" + (bad.has(h) ? '<td colspan="6">Unreadable science data</td>' : "<td>" + (g ? n0(g.gap) : "—") + "</td><td>" + (g ? f2(g.merit) : "—") + "</td><td>" + (g?.ticket ? n0(g.ticket) : "—") + "</td><td>" + (g ? code(g.lower) : "—") + "</td><td>" + n0(e?.near || 0) + "</td><td>" + (e?.near ? f2(e.best) : "—") + "</td>") + "</tr>"; }), "Blocks") +
+      '<div class="tools pager"><button type="button" data-ledger="-1"' + (ledger.page ? "" : " disabled") + ">Newer</button><span>Page " + n0(ledger.page + 1) + " of " + n0(pages) + '</span><button type="button" data-ledger="1"' + (ledger.page + 1 < pages ? "" : " disabled") + ">Older</button></div>" +
+      '<section class="aside"><dl class="pairs"><dt>Genesis</dt><dd>' + code(esc(s.meta.genesis || "—")) + "</dd><dt>Tip read</dt><dd>" + code(esc(s.meta.tip || "—")) + "</dd>" + (grid() ? "<dt>Ticket grid</dt><dd>" + code(grid().o) + " + " + n0(grid().w) + " per ticket</dd>" : "") + "</dl></section>";
+  }};
+
+  views["data-access"] = {needs: "", draw() {
+    const c = store.chain, o = store.own, row = (name, what, state, count, button) => "<tr><td>" + name + "</td><td>" + what + "</td><td>" + esc(state) + "</td><td>" + esc(count) + "</td><td>" + (button && lensHost ? '<button type="button" data-ask="' + button + '">Read again</button>' : "") + "</td></tr>";
+    const word = s => s.status === "ready" ? "Read" : s.status === "unavailable" ? "Unavailable: " + s.error : "Reading…", role = window.pgnLensRole === "full_node" ? "your full node" : "the network gateway";
+    return table(["Source", "What it gives", "State", "Read so far", ""], [row("Revealed reports", "Tickets, audits and report roots, from " + role, word(live), live.status === "ready" ? plural(live.rows.length, "report") + " · block " + n0(live.meta.height) : "—", "refresh-disclosures"), row("Ticket registry", "State of every ticket of the chain, from " + role, atlas ? "Read" : "Reading…", atlas ? plural(atlas.visible, "ticket") + " · block " + n0(atlas.height) : "—", "refresh-atlas"), row("Blocks of the chain", "The gaps published in each block", word(c), c.status === "ready" ? plural(c.gaps.length, "gap") + " · " + plural(c.meta.height, "block") : "—", "refresh-extremes"), row("Your reports", "The gaps kept by the miner of this computer", word(o), o.status === "ready" ? plural(o.gaps.length, "gap") + " · " + plural(new Set(o.gaps.map(g => g.request)).size, "report") : "—", "refresh-own"), row("Exact sieve", "Consecutive primes computed on this computer", "Always available", n0(data.firstPairs.length) + " first gaps to 2,000,000", "")], "Sources of the Number Lens") + meta("The full node can also keep a corpus of every revealed report: build it in <a href=\"#source-export\">Source + Export</a>.");
+  }};
+
+  // ---- Messages when a source is missing: what is missing, and what fills it.
+  const status = s => verdict(s.status === "unavailable" ? (s.source === "own" ? "No report of yours to show: " : "The published gaps are unavailable: ") + (s.error || "no answer.") : s.status === "ready" ? s.source === "own" ? "Your reports hold no gap yet." : "No gap is published on the chain yet (block " + n0(s.meta?.height || 0) + ")." : s.source === "own" ? "Reading your reports…" : "Reading the gaps published in the blocks…");
+  const waitingGrid = () => verdict(live.status === "unavailable" ? "The ticket grid is unavailable: " + live.error : "Reading the ticket grid of the chain…");
+  const short = (n, need, what) => verdict("This view needs " + n0(need) + " " + what + "; the chain has " + n0(n) + " so far.");
+
+  // The same views on the reports of this computer: nothing there is published, and the words say so.
+  const own = [["Tickets with all their near misses published", "Your tickets"], ["Tickets with their near misses published", "Your tickets"], ["Tickets with published gaps", "Your tickets with gaps"], ["Tickets still waiting for theirs", "Tickets without a large gap"],
+    ["Smallest lower prime on this chain", "Smallest lower prime in your reports"], ["Gaps published on the chain", "Your gaps"], ["Gaps published", "Your gaps"], ["Published gap", "Your gap"], ["Published as", "From"], ["This chain", "Your reports"], ["the chain has", "your reports have"], ["near misses are published", "large gaps are kept"], ["published gap", "gap"], ["Near misses", "Large gaps"], ["Near miss", "Your gap"]];
+  function draw() {
+    const id = current?.view[0], view = views[id];
+    band(); startGap();
+    if (!view) return;
+    const body = byId(id + "-body"), s = view.chain ? store.chain : store[ui.src];
+    for (const pick of document.querySelectorAll(".src-pick")) pick.value = ui.src;
+    const missing = view.needs === "tickets" ? (live.status === "ready" ? live.rows.length ? "" : verdict("No revealed report yet on the chain (block " + n0(live.meta.height) + ").") : waitingGrid()) : view.needs === "gaps" ? (s.status !== "ready" || !s.gaps.length ? status(s) : !grid() ? waitingGrid() : "") : "";
+    let html; try { html = missing || view.draw(s); } catch (error) { console.error(error); html = verdict("This view could not be drawn: " + error.message); }
+    if (view.needs === "gaps" && s.source === "own") for (const [from, to] of own) html = html.replaceAll(from, to);
+    for (const b of document.querySelectorAll("#native-" + id + ' .tools [data-export="published-csv"],#native-' + id + ' .tools [data-export="own-gaps-csv"]')) if (id !== "provenance") b.dataset.export = ui.src === "own" ? "own-gaps-csv" : "published-csv";
+    for (const b of document.querySelectorAll("#native-" + id + ' .tools [data-export="published-json"]')) b.hidden = ui.src === "own";
+    body.innerHTML = html; body.dataset.state = missing ? "waiting" : "drawn";
+    for (const svg of body.querySelectorAll("svg[data-chart]")) paint(svg.dataset.chart);
+  }
+  let queued = false;
+  function schedule() { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; draw(); }); }
+
+  // The figures above every view.
+  function band() {
+    const c = store.chain, top = c.gaps.length ? best(c) : null, set = (id, text) => { const e = byId(id); if (e && e.textContent !== text) e.textContent = text; };
+    set("band-block", live.status === "ready" ? n0(live.meta.height) : live.status === "unavailable" ? "Not connected" : "…");
+    set("band-tickets", live.status === "ready" ? n0(live.rows.length) : "—"); set("band-gaps", c.status === "ready" ? n0(c.gaps.length) : c.status === "unavailable" ? "Full node only" : "…"); set("band-merit", top ? f2(top.merit) : "—");
+    const o = store.own, say = (x, where, wait) => x.status === "ready" ? plural(x.gaps.length, "gap") + " in " + plural(x.byTicket.size, "ticket") + where : x.status === "unavailable" ? x.error || "Not available here." : wait;
+    set("card-gaps", say(c, ", with both primes, merit and block.", "Reading the blocks of the chain…")); set("card-own", say(o, " of this computer.", "Reading your reports…"));
+    for (const b of document.querySelectorAll('#native-source-export [data-export^="published-"],#native-source-export [data-export="own-gaps-csv"]')) b.disabled = !(b.dataset.export === "own-gaps-csv" ? o : c).gaps.length;
+  }
+  function startGap() {
+    const host = byId("start-gap"); if (!host || byId("native-start").hidden) return;
+    const s = store.chain.gaps.length ? store.chain : store.own, g = s.gaps.length ? best(s) : null, e = data.firstPairs.at(-1);
+    const x = g || {lower: String(e.p), q: e.q, gap: e.d, merit: e.d / Math.log(e.p), ln: Math.log(e.p)}, before = x.ln, X = v => 60 + v / x.gap * 320;
+    host.innerHTML = '<svg viewBox="0 0 440 96" role="img" aria-label="The best gap, to scale"><rect width="440" height="96" rx="6" fill="' + C.plate + '"/><path d="M14 52H426" stroke="' + C.line + '"/><rect x="60" y="38" width="320" height="28" fill="' + C.gold + '" fill-opacity=".18" stroke="' + C.gold + '"/><rect x="60" y="72" width="' + Math.max(2, X(before) - 60).toFixed(1) + '" height="5" fill="' + C.data + '"/><text class="axis" x="' + (X(before) + 6).toFixed(1) + '" y="80">an average gap: ' + Math.round(before) + '</text><circle cx="60" cy="52" r="5" fill="' + C.data + '"/><circle cx="380" cy="52" r="5" fill="' + C.data + '"/><text class="axis strong" x="220" y="27" text-anchor="middle">' + n0(x.gap) + " · merit " + f2(x.merit) + "</text></svg><p>" + (g ? s === store.own ? "Your best gap: " : "The best gap of the chain: " : "A gap of the exact sieve: ") + n0(x.gap - 1) + " composite numbers in a row after the prime " + code(x.lower) + ". Merit is the length divided by the average gap there.</p>";
+    const t = byId("start-tests"); if (!t) return; const list = s.gaps.length && grid() ? tests(s).filter(v => num(v.z)) : [], far = list.reduce((a, b) => !a || Math.abs(b.z) > Math.abs(a.z) ? b : a, null);
+    t.innerHTML = far ? tokens([[n0(list.length), "Laws tested on these gaps"], [n0(list.filter(v => zone(v.fixed) === "ordinary").length), "Ordinary"], [signed(far.z), "Furthest from chance"]]) + "<p>Under 2 σ is ordinary. At 5 σ, look for a mistake first.</p>" : "<p>Six laws are tested as soon as 50 gaps are published. Under 2 σ is ordinary. At 5 σ, look for a mistake first.</p>";
+  }
+  // What each tool holds right now, for the All tools page.
+  const seen = new Map();
+  window.pgnToolReading = key => {
+    const s = store[ui.src], gaps = s.status === "ready" ? plural(s.gaps.length, "gap") : "", reports = live.status === "ready" ? plural(live.rows.length, "revealed report") : "";
+    if (key === "cap") return declared?.status === "ready" ? plural(declared.rows.length, "report") + " of this computer" : "Your reports";
+    if (views[key]) return views[key].needs === "tickets" ? reports || "Waiting for the chain" : key === "data-access" ? "5 sources" : gaps || (key === "gap-scale" || key === "first-known" ? "Exact sieve to 2,000,000" : s.status === "unavailable" ? "Needs a full node or your reports" : "Waiting for the chain");
+    if (["barcode", "fingerprint-live", "disclosure-span", "two-orders", "delays", "matrix-live"].includes(key)) return reports || "Waiting for the chain";
+    if (key === "provenance-live") return plural(seen.size, "data set") + " received"; if (key === "source-export") return [reports, gaps].filter(Boolean).join(" · ") || "Exact sieve to 2,000,000";
+    if (key === "findings-notebook") return "Kept on this computer"; if (key === "surprise-board") return "Verdicts of this session"; if (routes.get(key)?.view[3] === "exact") return "Exact sieve on this computer";
+    const p = seen.get("extremes|chain") || seen.get("extremes|own"); return Number.isSafeInteger(p?.tickets) && p.tickets > 0 ? plural(p.tickets, "ticket") + " with large gaps" : "Waiting for large gaps";
+  };
+  function openTicket(t) { if (!store[ui.src].byTicket?.has(t)) return; ui.ticket = t; go("ticket-microscope", true); }
+
+  // ---- Wiring.
+  const previous = window.pgnLensChannel;
+  window.pgnLensChannel = packet => {
+    if (packet?.channel === "declared") {
+      if (packet.status === "ready" && !Array.isArray(packet.rows)) return false;
+      declared = packet; schedule(); return true;
+    }
+    if (packet && typeof packet.channel === "string" && packet.status !== "loading") seen.set(packet.channel + "|" + (packet.source || packet.view || ""), {status: packet.status, tickets: packet.tickets});
+    if (packet?.channel === "published") {
+      const ok = accept(packet);
+      if (!ui.chosen) ui.src = store.chain.status === "unavailable" && store.own.gaps.length ? "own" : "chain";
+      previous(packet); schedule(); return ok;
+    }
+    const result = previous(packet);
+    if (packet?.channel === "disclosures" && packet.status !== "loading") { place(store.chain); place(store.own); schedule(); }
+    return result;
+  };
+  window.pgnAtlasRead = view => { atlas = view; schedule(); };
+  if (window.pgnAtlasLast) window.pgnAtlasRead(window.pgnAtlasLast);  // the registry may arrive before this script
+  window.pgnScienceShow = id => { if (views[id] || id === "start") { if (store.chain.status === "waiting" || store.own.status === "waiting") lensSend("refresh-extremes"); draw(); } else band(); };
+  document.addEventListener("pgn-pin", schedule);
+  document.addEventListener("change", ev => {
+    const e = ev.target;
+    if (e.matches?.(".src-pick")) { ui.src = e.value; ui.chosen = true; order.page = 0; draw(); }
+    else if (e.matches?.("[data-curve]")) { if (e.checked) off.delete(e.dataset.curve); else off.add(e.dataset.curve); draw(); }
+    else if (e.closest?.(".real-tools")) { order.page = 0; draw(); }
+  });
+  byId("records-find")?.addEventListener("input", () => { order.page = 0; draw(); });
+  document.addEventListener("click", ev => {
+    const e = ev.target, sort = e.closest?.("[data-sort]"), page = e.closest?.("[data-page]"), book = e.closest?.("[data-ledger]"), ask = e.closest?.("[data-ask]"), cell = e.closest?.("[data-ticket]"), step = e.closest?.("[data-step]"), row = e.closest?.(".real tr[data-lower]");
+    if (sort) { order.down = order.key === sort.dataset.sort ? !order.down : true; order.key = sort.dataset.sort; order.page = 0; draw(); }
+    else if (page) { order.page += Number(page.dataset.page); draw(); }
+    else if (book) { ledger.page += Number(book.dataset.ledger); draw(); }
+    else if (ask) lensSend(ask.dataset.ask, {force: true});
+    else if (cell?.dataset.ticket) openTicket(Number(cell.dataset.ticket));
+    else if (step) { const select = byId("micro-ticket"), i = select.selectedIndex + Number(step.dataset.step); if (i >= 0 && i < select.options.length) { select.selectedIndex = i; draw(); } }
+    else if (row) pinRow(row);
+  });
+  const pinRow = row => { const g = store[ui.src].gaps.find(x => x.lower === row.dataset.lower); if (g) window.pgnPinGap(g); };
+  document.addEventListener("keydown", ev => { if (ev.key === "Enter") { const row = ev.target.closest?.(".real tr[data-lower]"); if (row) pinRow(row); } });
+  window.pgnScienceShow(current?.view[0]);
+})();

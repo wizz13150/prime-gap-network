@@ -157,6 +157,87 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     await run(`document.querySelector('#native-range-atlas [data-zoom="in"]')?.click()`); const closer = await axis();
     await run(`document.querySelector('#native-range-atlas [data-zoom="all"]')?.click()`);
     check(whole && closer !== whole && await axis() === whole, "range-atlas: the zoom does not work");
+    // ---- Manipulation : plage choisie, valeur exacte, detail au clic, reglages gardes, lecons guidees.
+    // The tools below read the numbers of the chain through the page itself, never from a copy written here.
+    const key = suffix => `pgn-lens-ui:${genesis}:${suffix}`;
+    await open("range-atlas"); await sleep(600);
+    await run(`document.querySelector('#native-range-atlas [data-zoom="all"]')?.click()`);
+    const view = () => run(`window.pgnLensChart.window("range-atlas")`);
+    const first = await view();
+    check(first && !first.zoomed, "range-atlas: the window is not the whole range at the start");
+    check(await run(`!!document.querySelector('#native-range-atlas [data-range="range-atlas"] input[name="x0"]')`), "range-atlas: no range bar");
+    // The range bar: exact numbers in, exact window out, and the count of points says what is left.
+    const wide = first.x[1] - first.x[0], from = first.x[0] + wide * 0.25, to = first.x[0] + wide * 0.5;
+    await run(`(() => { const bar = document.querySelector('#native-range-atlas [data-range]'); bar.querySelector('[name=x0]').value = ${from}; bar.querySelector('[name=x1]').value = ${to}; bar.querySelector('[data-range-apply]').click(); })()`);
+    const chosen = await view();
+    check(chosen.zoomed && Math.abs(chosen.x[0] - from) < wide * 1e-3 && Math.abs(chosen.x[1] - to) < wide * 1e-3, `range-atlas: the range bar gave ${chosen.x} for ${from} to ${to}`);
+    check(/ of [\d,]+ points in this window · zoomed/.test(await run(`document.querySelector('#native-range-atlas .range .count').textContent`)), "range-atlas: the range bar does not count the points in view");
+    check(await until(`!!localStorage.getItem(${JSON.stringify(key("zoom:range-atlas"))})`, 3000), "range-atlas: the window is not kept for the next opening");
+    // The exact place under the pointer.
+    const at = await run(`(() => { const svg = document.querySelector('#native-range-atlas svg[data-chart]'), r = svg.getBoundingClientRect(); return {x: r.left + r.width * 0.5, y: r.top + r.height * 0.5}; })()`);
+    await run(`document.querySelector('#native-range-atlas svg[data-chart]').dispatchEvent(new PointerEvent("pointermove", {bubbles: true, clientX: ${at.x}, clientY: ${at.y}}))`);
+    check(/Ticket on the number line [\d,.]+ · Merit/.test(await run(`document.querySelector('#native-range-atlas .readout').textContent`)), "range-atlas: the cursor does not read the exact place");
+    // A box zoom with Shift, then the whole range again; Escape keys and double-click as well.
+    await run(`document.querySelector('#native-range-atlas [data-zoom="all"]').click()`);
+    await run(`(() => { const svg = document.querySelector('#native-range-atlas svg[data-chart]'), r = svg.getBoundingClientRect(), p = (fx, fy) => ({bubbles: true, button: 0, shiftKey: true, clientX: r.left + r.width * fx, clientY: r.top + r.height * fy});
+      svg.dispatchEvent(new PointerEvent("pointerdown", p(0.3, 0.3))); document.dispatchEvent(new PointerEvent("pointermove", p(0.5, 0.5))); document.dispatchEvent(new PointerEvent("pointermove", p(0.6, 0.6))); svg.dispatchEvent(new PointerEvent("pointerup", p(0.6, 0.6))); })()`);
+    const boxed = await view();
+    check(boxed.zoomed && boxed.x[1] - boxed.x[0] < first.x[1] - first.x[0], "range-atlas: Shift + drag does not zoom into a box");
+    await run(`document.querySelector('#native-range-atlas svg[data-chart]').dispatchEvent(new MouseEvent("dblclick", {bubbles: true}))`);
+    check(!(await view()).zoomed, "range-atlas: double-click does not show the whole range");
+    // A click on the highest dot opens its detail, with the rank among the published gaps.
+    const top = await run(`(() => { const best = window.pgnScience.store.chain.gaps.reduce((b, g) => !b || g.merit > b.merit ? g : b, null); return {lower: best.lower, merit: best.merit}; })()`);
+    await run(`window.pgnPinGap(window.pgnScience.store.chain.gaps.find(g => g.lower === ${JSON.stringify(top.lower)}))`);
+    check(await until(`/Rank by merit\\s*#1 of/.test(document.querySelector('#native-range-atlas .detail')?.innerText || "")`, 5000), "range-atlas: the detail of the pinned gap is not shown under the chart");
+    await run(`window.pgnPinGap(null)`);
+    // The pictures that are not drawn by the common chart: zoom, exact value on hover, back to the whole picture.
+    for (const picture of ["fourier-spectrum", "gap-lengths", "merit-series"]) {
+      await open(picture);
+      if (!await until(`!!document.querySelector("#native-${picture} svg[data-lens]")`, 30000)) { check(false, `${picture}: the picture has no zoom`); continue; }
+      const box = () => run(`document.querySelector("#native-${picture} svg[data-lens]").getAttribute("viewBox")`), whole = await box();
+      await run(`document.querySelector('#native-${picture} [data-svgz="in"]').click()`);
+      check(await box() !== whole, `${picture}: the zoom of the picture does not work`);
+      await run(`document.querySelector('#native-${picture} [data-svgz="all"]').click()`);
+      check(await box() === whole, `${picture}: the whole picture does not come back`);
+      const tipped = await run(`(() => { const mark = [...document.querySelectorAll("#native-${picture} svg[data-lens] *")].find(e => e.dataset.tip || [...e.children].some(c => c.tagName.toLowerCase() === "title")); if (!mark) return null; const r = mark.getBoundingClientRect();
+        mark.dispatchEvent(new PointerEvent("pointermove", {bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2})); const tip = document.getElementById("lens-tip"); return {shown: !tip.hidden, text: tip.textContent, mark: mark.dataset.tip}; })()`);
+      check(tipped && tipped.shown && tipped.text && tipped.text === tipped.mark, `${picture}: the value of a mark is not read on hover (${JSON.stringify(tipped)})`);
+      await run(`document.getElementById("lens-tip").hidden = true`);
+    }
+    // Settings kept from one opening to the next: back to the standard value, then the kept one returns.
+    await open("folded-territory"); await sleep(500);
+    const picked = await run(`(() => { const s = document.getElementById("fold-by"), other = [...s.options].find(o => o.value !== s.value); s.value = other.value; s.dispatchEvent(new Event("change", {bubbles: true})); return other.value; })()`);
+    check(await run(`localStorage.getItem(${JSON.stringify(key("ctl:fold-by"))})`) === JSON.stringify(picked), "fold: the choice of the setting is not kept");
+    await run(`(() => { const s = document.getElementById("fold-by"), pane = document.getElementById("native-folded-territory"); s.value = [...s.options].find(o => o.defaultSelected)?.value || s.options[0].value; delete pane.dataset.lensRestored; delete pane.dataset.lensTries; pane.hidden = true; pane.hidden = false; })()`);
+    check(await until(`document.getElementById("fold-by").value === ${JSON.stringify(picked)}`, 5000), "fold: the kept setting does not come back at the next opening");
+    await run(`document.querySelector('#native-folded-territory [data-reset-pane]').click()`);
+    check(await run(`localStorage.getItem(${JSON.stringify(key("ctl:fold-by"))})`) === null, "fold: “Back to the standard view” does not forget the setting");
+    // A range chosen in the table of records: from the highest merit upwards, one gap is left; emptied, all come back.
+    await open("exact-records"); await sleep(500);
+    const floorOf = value => run(`(() => { const i = document.getElementById("records-merit"); i.value = ${JSON.stringify(String(value))}; i.dispatchEvent(new Event("change", {bubbles: true})); })()`);
+    await floorOf(top.merit - 1e-9);
+    check(await until(`/ · 1 gap\\b/.test(document.getElementById("native-exact-records").innerText)`, 5000), "exact-records: a floor of merit does not narrow the table to the best gap");
+    await floorOf("");
+    check(await until(`!/ · 1 gap\\b/.test(document.getElementById("native-exact-records").innerText)`, 5000), "exact-records: the table does not come back when the floor is emptied");
+    // Guided lessons: each one is computable on this chain, the right answer is accepted, a wrong one is not.
+    await run(`window.pgnPinGap(window.pgnScience.store.chain.gaps.find(g => g.lower === ${JSON.stringify(top.lower)}))`);
+    const lessons = await run(`window.pgnLessons.check()`);
+    check(lessons.length >= 6 && new Set(lessons.map(l => l.id)).size === lessons.length, `lessons: ${lessons.length} lessons`);
+    for (const l of lessons) for (const s of l.steps) check(!s.error && (s.need === true || s.view === "residue-maps") && s.say, `lesson ${l.id} step ${s.k}: ${s.error || s.need}`);
+    await open("range-atlas");
+    await run(`window.pgnLessons.start("dot-to-gap")`); await sleep(500);
+    check(await run(`location.hash`) === "#range-atlas", "lesson: the first step does not open its view");
+    await run(`window.pgnLessons.answerNow("0.5")`);
+    check(!await run(`window.pgnLessons.state().answered`) && /Not quite/.test(await run(`document.getElementById("lesson-card").innerText`)), "lesson: a wrong answer is accepted");
+    await run(`window.pgnLessons.answerNow(${JSON.stringify(top.merit.toFixed(2))})`);
+    check(await run(`window.pgnLessons.state().answered`), "lesson: the right answer is refused");
+    await run(`document.querySelector('#lesson-card [data-lesson="next"]').click()`);
+    const w = await run(`(() => { const t = window.pgnScience.store.chain.gaps.find(g => g.lower === ${JSON.stringify(top.lower)}).ticket; window.pgnLensChart.show("range-atlas", [t - 5, t + 5], window.pgnLensChart.window("range-atlas").full.y); return t; })()`);
+    check(await until(`window.pgnLessons.state().done`, 5000), `lesson: zooming onto ticket ${w} does not finish the step`);
+    await run(`window.pgnLensChart.reset("range-atlas"); document.querySelector('#lesson-card [data-lesson="quit"]').click()`);
+    // Coverage atlas belongs to the Lessons group: leaving the lesson there shows the list of lessons, anywhere else the card goes.
+    check(await run(`(() => { const c = document.getElementById("lesson-card"); return c.hidden || /Guided lessons/.test(c.innerText) && !/Step \\d+ of/.test(c.innerText); })()`), "lesson: the card stays on a step after leaving the lesson");
+    await run(`window.pgnLensChart.reset("range-atlas"); window.pgnPinGap(null)`);
     socket.close();
   } finally {
     child.kill();
