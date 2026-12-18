@@ -35,9 +35,10 @@ class SocialChatList final:public QListWidget {
         }
         else item->setText(name+QString::fromUtf8(" · ")+row.time.toUTC().toString("yyyy-MM-dd HH:mm 'UTC'")+"\n"+row.body);
         item->setData(Qt::UserRole,row.id);item->setData(AuthorRole,name);item->setData(AuthorIdRole,row.authorId);item->setData(BodyRole,row.body);
-        item->setData(MessageRowRole,QVariant::fromValue(row));
+        item->setData(MessageRowRole,QVariant::fromValue(row));item->setData(GroupedRole,!row.groupStart);
         item->setToolTip({});
     }
+    static constexpr int GroupedRole=Qt::UserRole+61;   // the row follows its author's previous message in the conversation
     Bookmark desired_;bool updating_{},applying_{},pending_{},followNext_{},unseen_{};quint64 revision_{};
     Bookmark capture()const{
         Bookmark result;result.bottom=verticalScrollBar()->maximum()-verticalScrollBar()->value()<=2;
@@ -84,6 +85,13 @@ protected:
     void wheelEvent(QWheelEvent* event)override{++revision_;pending_=false;QListWidget::wheelEvent(event);remember();}
     void keyPressEvent(QKeyEvent* event)override{++revision_;pending_=false;QListWidget::keyPressEvent(event);remember();}
 public:
+    // While searching, a found message is read alone: show its header (avatar, name, time) even when it was grouped
+    // under its author's previous message. Clearing the search puts the conversation's grouping back.
+    void showHeaders(bool all){
+        for(int r=0;r<count();++r){auto* entry=item(r);if(!entry->data(GroupedRole).toBool())continue;
+            auto row=entry->data(MessageRowRole).value<social::TimelineRow>();if(row.groupStart==all)continue;
+            row.groupStart=all;entry->setData(MessageRowRole,QVariant::fromValue(row));}
+    }
     std::function<void(bool)> unseenChanged;
     std::function<void(QString)> linkActivated;   // a web address was clicked; the owner asks before opening it
     // The delegate that draws messages also answers "what is under this point".

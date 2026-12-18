@@ -224,6 +224,12 @@ static void view(const QString& path){
     int visible=0;for(int row=0;row<list->count();++row)if(!list->item(row)->isHidden())++visible;
     check(visible==1&&!list->item(61)->isHidden(),"Search does not filter the conversation rows");
     search->clear();settle();visible=0;for(int row=0;row<list->count();++row)if(!list->item(row)->isHidden())++visible;check(visible==63,"Clearing the search did not restore the conversation");
+    // Alex, 18 Dec 2026: a found message stands alone, so it shows its avatar and name even when grouped in the conversation.
+    check(!ui::SocialMessageDelegate::row(list->model()->index(62,0)).groupStart,"Message 62 follows its author's message 61 and must be grouped");
+    search->setText("message 62");settle();
+    check(ui::SocialMessageDelegate::row(list->model()->index(62,0)).groupStart,"A message found by search must show its header");
+    search->clear();settle();
+    check(!ui::SocialMessageDelegate::row(list->model()->index(62,0)).groupStart,"Clearing the search must put the conversation's grouping back");
     // Replying: a bar above the box says whom; the message sent names the original.
     auto* replyBar=social.findChild<QWidget*>("pgn-social-reply-bar");auto* target=social.findChild<QLabel*>("pgn-social-reply-target");
     check(replyBar&&target&&!replyBar->isVisible(),"The reply replyBar must exist and stay hidden until a reply starts");

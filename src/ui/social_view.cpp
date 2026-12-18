@@ -60,6 +60,8 @@
 #include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QMessageBox>
+#include <QSettings>
+#include <QSplitter>
 #include <algorithm>
 namespace pgn::ui {
 namespace {
@@ -188,12 +190,18 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             connect(channels_,&QListWidget::itemActivated,this,[this]{selectChannel();});connect(channels_,&QListWidget::itemClicked,this,[this]{selectChannel();});
             auto* access=new QPushButton("Roles && members");access->setObjectName("pgn-social-open-access");railBox->addWidget(access);connect(access,&QPushButton::clicked,this,[this]{openAccess();});columns->addWidget(rail);
             channels_->setContextMenuPolicy(Qt::CustomContextMenu);connect(channels_,&QListWidget::customContextMenuRequested,this,[this](QPoint pos){auto* item=channels_->itemAt(pos);if(!item)item=channels_->currentItem();if(!item)return;const QString id=item->data(Qt::UserRole).toString();auto* menu=SocialMenu(this);menu->setProperty("socialSurface",true);auto* copy=menu->addAction("Copy channel ID");connect(copy,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});auto* permissions=menu->addAction("Channel permissions…");connect(permissions,&QAction::triggered,this,[this,id]{openAccess({},id);});connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(channels_->viewport()->mapToGlobal(pos));});
-            auto* conversation=new QWidget;conversation->setObjectName("pgn-social-conversation");auto* cb=vertical(conversation,14);cb->setSpacing(12);cb->addWidget(browse,1);cb->addWidget(makeComposer(i));columns->addWidget(conversation,1);
-            auto* side=new QFrame;side->setObjectName("pgn-social-members-pane");side->setFixedWidth(204);membersPane_=side;auto* mb=vertical(side,14);memberCount_=text("Participants unavailable");memberCount_->setProperty("caption",true);mb->addWidget(memberCount_);
+            auto* conversation=new QWidget;conversation->setObjectName("pgn-social-conversation");auto* cb=vertical(conversation,14);cb->setSpacing(12);cb->addWidget(browse,1);cb->addWidget(makeComposer(i));
+            auto* side=new QFrame;side->setObjectName("pgn-social-members-pane");side->setMinimumWidth(170);side->setMaximumWidth(460);membersPane_=side;auto* mb=vertical(side,14);memberCount_=text("Participants unavailable");memberCount_->setProperty("caption",true);mb->addWidget(memberCount_);
             members_=new QListWidget;members_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);members_->setTextElideMode(Qt::ElideRight);members_->setObjectName("pgn-social-chat-members");members_->setItemDelegate(new SocialMemberDelegate(members_));members_->setAccessibleName("Authenticated channel participants and reported presence");mb->addWidget(members_,1);
             connect(members_,&QListWidget::itemActivated,this,[this]{if(members_->currentItem())openAccess(members_->currentItem()->data(Qt::UserRole).toString());});
             members_->setContextMenuPolicy(Qt::CustomContextMenu);connect(members_,&QListWidget::customContextMenuRequested,this,[this](QPoint pos){auto* item=members_->itemAt(pos);if(!item)item=members_->currentItem();if(!item||item->data(Qt::UserRole).toString().isEmpty())return;const auto id=item->data(Qt::UserRole).toString();auto* menu=SocialMenu(this);menu->setProperty("socialSurface",true);if(id!=identity_.subject){const auto name=item->text().section('\n',0,0);auto* mention=menu->addAction("Mention");connect(mention,&QAction::triggered,this,[this,name]{auto* editor=pages_[0].draft;if(!editor->isEnabled())return;editor->insertPlainText("@"+name+" ");editor->setFocus(Qt::OtherFocusReason);});}auto* copy=menu->addAction("Copy full identity");connect(copy,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});auto* manage=menu->addAction("Roles & member actions…");connect(manage,&QAction::triggered,this,[this,id]{openAccess(id);});connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(members_->viewport()->mapToGlobal(pos.x()<0?QPoint(20,20):pos));});
-            columns->addWidget(side);layout->addLayout(columns,1);
+            // The members column can be widened to read full names, like the other split panes (Alex, 18 Dec 2026);
+            // its width is kept from one run to the next.
+            auto* split=new QSplitter(Qt::Horizontal);split->setObjectName("pgn-social-members-split");split->setChildrenCollapsible(false);split->setHandleWidth(6);
+            split->addWidget(conversation);split->addWidget(side);split->setStretchFactor(0,1);split->setStretchFactor(1,0);
+            const int sideWidth=std::clamp(QSettings().value("social/membersWidth",204).toInt(),170,460);split->setSizes({1000,sideWidth});
+            connect(split,&QSplitter::splitterMoved,this,[side]{QSettings().setValue("social/membersWidth",side->width());});
+            columns->addWidget(split,1);layout->addLayout(columns,1);
         }
         else if(i==3){layout->setContentsMargins(24,20,24,20);layout->addWidget(browse,1);
             // This page carries its own rules: a parent stylesheet cannot override them.
@@ -533,6 +541,8 @@ void SocialView::filter(int i){
         // already hidden row would still schedule a full layout, so compare first.
         for(int row=0;row<p.list->count();++row){auto* item=p.list->item(row);const bool match=query.isEmpty()||item->text().contains(query,Qt::CaseInsensitive);
             if(item->isHidden()==match)item->setHidden(!match);if(match)++visible;}
+        // A message found by search stands alone: it shows its avatar, name and time again (Alex, 18 Dec 2026).
+        static_cast<SocialChatList*>(p.list)->showHeaders(!query.isEmpty());
     }
     else for(int row=0;row<p.entries.size();++row){const auto& e=p.entries[row];const bool match=(i!=2||e.category==forumCategories_->currentItem()->text())&&(e.title+" "+e.author+" "+e.body+" "+e.reference).contains(query,Qt::CaseInsensitive);p.list->item(row)->setHidden(!match);if(match)++visible;}
     const int total=i==3?p.miners.size():p.entries.size();
