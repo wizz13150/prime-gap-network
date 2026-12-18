@@ -41,6 +41,11 @@ public:
     // Discoveries fold into their range report; confirmation is shown by the
     // report itself. A disconnected Core must not strand old-ticket particles.
     static constexpr qint64 reportHandoffDuration=4200;
+    // The engine hands its finds over in packets (aaf77b4: index every five
+    // seconds; b7781a0a: display snapshot every second). A packet holds the
+    // finds made since the previous one, so its points leave one by one over
+    // an interval of the same length: the engine's real rate, never a group.
+    static constexpr qint64 shortestDelivery=250,longestDelivery=5000;
     void observe(const QJsonObject& frame,const QString& producer,qint64 now){
         const auto ticket=frame.value("ticket_id").toString();
         const bool newTicket=!ticket.isEmpty()&&ticket!=ticket_;
@@ -66,6 +71,9 @@ public:
                    &&(audit_||!reportReady_);
         const double rate=frame.value("speed_rate").toDouble();
         moving_=searching_&&std::isfinite(rate)&&rate>0;
+        // The first packet holds what was found since the work started moving,
+        // one stream frame (a second) before this observation at the latest.
+        if(!moving_)delivering_=false;else if(!delivering_){delivering_=true;lastDelivery_=now-1000;}
         activity_=moving_?std::clamp(std::log1p(rate/1e6)/std::log1p(1e6),.1,1.):0.;
         producer_=producer;lastObservation_=now;
         if(audit_||reportReady_){expire(now);return;}
@@ -79,6 +87,7 @@ public:
         for(auto i=std::min<qsizetype>(512,recent.size());i>0;--i)rows.append(recent.at(i-1));
         for(const auto& ranking:{frame.value("record_pairs").toArray(),scope.value("best").toArray()})
             for(const auto& row:ranking){if(rows.size()>=512)break;rows.append(row);}
+        QVector<GapFlowEvent> fresh;
         for(const auto& value:rows){
             const auto row=value.toObject();const auto lower=row.value("lower_prime").toString();
             const int gap=row.value("gap").toInt();bool valid=false;
@@ -91,18 +100,27 @@ public:
             seen_.insert(key);order_.enqueue(key);
             while(order_.size()>2048)seen_.remove(order_.dequeue());
             if(!initialized_||!moving_)continue;
-            const auto tier=meritTier(merit,threshold);
-            if(events_.size()>=maximumEvents){
-                auto ordinary=std::find_if(events_.begin(),events_.end(),[](const auto& event){return event.tier==MeritTier::Ordinary;});
-                events_.erase(ordinary==events_.end()?events_.begin():ordinary);++coalesced_;
-            }
             const double seed=double(qHash(key)&0xffff)/65535.;
-            // A second packet can arrive before the first burst has launched.
-            // Keep the 240 ms bound without letting a later find overtake it.
-            const qint64 spacing=tier==MeritTier::Ordinary?24:0;
-            const qint64 born=events_.isEmpty()?now:std::clamp(events_.constLast().born+spacing,now,now+240);
-            events_.append({key,pair,producer,gap,merit,seed,tier,born});
-            ++received_;
+            fresh.append({key,pair,producer,gap,merit,seed,meritTier(merit,threshold),now});
+        }
+        if(!fresh.isEmpty()){
+            const qint64 window=std::clamp(now-lastDelivery_,shortestDelivery,longestDelivery);
+            lastDelivery_=now;
+            double step=double(window)/fresh.size();
+            // A packet that arrives before the previous one has left follows
+            // it: a later find never overtakes an earlier one.
+            double at=events_.isEmpty()?double(now):std::max(double(now),events_.constLast().born+std::min(step,double(shortestDelivery)));
+            // A faster engine must not build an endless queue.
+            if(at+step*(fresh.size()-1)>now+longestDelivery)step=std::max(0.,(now+longestDelivery-at)/fresh.size());
+            for(auto& event:fresh){
+                if(events_.size()>=maximumEvents){
+                    auto ordinary=std::find_if(events_.begin(),events_.end(),[](const auto& flying){return flying.tier==MeritTier::Ordinary;});
+                    events_.erase(ordinary==events_.end()?events_.begin():ordinary);++coalesced_;
+                }
+                event.born=qint64(std::llround(at));at+=step;
+                events_.append(event);
+                ++received_;
+            }
         }
         initialized_=true;expire(now);
     }
@@ -164,7 +182,7 @@ public:
     qint64 reportConfirmed(const GapFlowEvent& event)const{return confirmedReports_.value(event.ticket(),-1);}
 private:
     QVector<GapFlowEvent> events_;QSet<QString> seen_,eligible_;QQueue<QString> order_;
-    QString producer_;double activity_{};qint64 lastObservation_{};bool initialized_{},searching_{},moving_{},audit_{},reportReady_{};quint64 received_{},coalesced_{};
+    QString producer_;double activity_{};qint64 lastObservation_{},lastDelivery_{};bool delivering_{},initialized_{},searching_{},moving_{},audit_{},reportReady_{};quint64 received_{},coalesced_{};
     QString ticket_;QJsonObject bestSnapshot_;QVector<CollectedGap> collected_,departing_;
     QHash<QString,qint64> confirmedReports_;QQueue<QString> confirmationOrder_;
 };
