@@ -37,7 +37,7 @@
         {view: "range-atlas", need: grid,
           check: () => { const w = win("range-atlas"), t = best().at; if (!w) return "The chart is not on screen yet."; return w.x[0] <= t && t <= w.x[1] && w.x[1] - w.x[0] <= 40 ? true : "The window now runs from ticket " + f2(w.x[0], 1) + " to " + f2(w.x[1], 1) + ". It must contain ticket " + n0(best().ticket) + " and be at most 40 tickets wide."; },
           say: () => "Zoom onto that dot: in the range bar under the chart type ticket <b>" + n0(Math.max(1, best().ticket - 5)) + "</b> to <b>" + n0(best().ticket + 5) + "</b> and press Enter, or hold Shift and drag a box around the dot. Ctrl + wheel also zooms.",
-          after: () => "The axes keep their scale: the numbers under the chart are those of the window. “Whole range” brings everything back, and the window you leave is kept for your next visit."},
+          after: () => "The axes keep their scale: the numbers under the chart are those of the window. “Show all” brings everything back, and the window you leave is kept for your next visit."},
         {view: "range-atlas", need: grid, check: () => pinned()?.lower === best().lower ? true : "Click the highest dot.",
           say: () => "Click the highest dot. Its detail opens under the chart, and the gap is pinned: every view of the Lens now knows it.",
           after: () => "Rank #1 of " + n0(gaps().length) + " published gaps; p = <code>" + E(best().lower) + "</code>."},

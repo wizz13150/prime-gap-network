@@ -72,7 +72,7 @@
   };
   const enhance = pane => {
     // A toolbar whose picture was replaced goes with it.
-    for (const bar of pane.querySelectorAll(".svg-tools")) { const next = bar.nextElementSibling; if (!(next?.matches?.("svg[data-lens]") || next?.querySelector?.("svg[data-lens]"))) bar.remove(); }
+    for (const bar of pane.querySelectorAll(".svg-tools")) { if (bar.querySelector("[data-zoom]")) continue; const next = bar.nextElementSibling; if (!(next?.matches?.("svg[data-lens]") || next?.querySelector?.("svg[data-lens]"))) bar.remove(); }
     for (const svg of pane.querySelectorAll("svg")) {
       if (svg.dataset.lens || !zoomable(svg)) continue;
       svg.dataset.lens = "1";
@@ -206,9 +206,9 @@
   };
   document.addEventListener("click", ev => { const b = ev.target.closest?.("[data-reset-pane]"); if (b) resetPane(paneOf(b)); });
 
-  // ---- "ln" is set in a serif face: in the sans-serif of the page a small l and a capital I look the same.
+  // ---- "ln" in the labels of the figures is set in a serif face (a small l and a capital I look the same in the sans-serif of the page). Text of cards and sentences is left alone: a box of its own would cut the line.
   const lnFix = root => {
-    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {acceptNode: n => /(^|[^A-Za-z])ln(?![A-Za-z])/.test(n.nodeValue) && !n.parentElement?.closest("script,style,textarea,option,.ln") ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT});
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {acceptNode: n => /(^|[^A-Za-z])ln(?![A-Za-z])/.test(n.nodeValue) && n.parentElement instanceof SVGElement && !n.parentElement.closest(".ln") ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT});
     const nodes = []; while (walk.nextNode()) nodes.push(walk.currentNode);
     for (const node of nodes) {
       const svg = node.parentElement instanceof SVGElement, parts = node.nodeValue.split(/(?<![A-Za-z])(ln)(?![A-Za-z])/), frag = document.createDocumentFragment();

@@ -213,10 +213,10 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     check(/^Number 1\b/.test(spiral.centre) && /not prime/.test(spiral.centre), "ulam-spirals: the centre reads " + JSON.stringify(spiral.centre));
     check(/^Number 2\b/.test(spiral.next) && /prime/.test(spiral.next) && !/not prime/.test(spiral.next), "ulam-spirals: the next cell reads " + JSON.stringify(spiral.next));
     await run('document.getElementById("lens-tip").hidden = true');
-    // "ln" is set in a serif face wherever it is written.
+    // "ln" in the labels of the figures is set in a serif face; sentences and cards keep plain text.
     for (const key of ["gap-scale", "spot-real", "your-gaps"]) {
       await open(key); await sleep(1200);
-      const bare = await run(`(() => { const pane = document.querySelector(".pane:not([hidden])"), w = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT), found = []; while (w.nextNode()) { const n = w.currentNode; if (/(^|[^A-Za-z])ln(?![A-Za-z])/.test(n.nodeValue) && !n.parentElement.closest(".ln,script,style,option")) found.push(n.nodeValue.slice(0, 60)); } return found; })()`);
+      const bare = await run(`(() => { const pane = document.querySelector(".pane:not([hidden])"), w = document.createTreeWalker(pane.querySelectorAll("svg").length ? pane : pane, NodeFilter.SHOW_TEXT), found = []; while (w.nextNode()) { const n = w.currentNode; if (/(^|[^A-Za-z])ln(?![A-Za-z])/.test(n.nodeValue) && n.parentElement instanceof SVGElement && !n.parentElement.closest(".ln")) found.push(n.nodeValue.slice(0, 60)); } return found; })()`);
       check(!bare.length, key + ": \"ln\" is not set in the serif face: " + JSON.stringify(bare));
     }
     // Settings kept from one opening to the next: back to the standard value, then the kept one returns.
