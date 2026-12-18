@@ -165,6 +165,10 @@ static void pointer(){
     check(on.x()>origin.x()+10,"A web address in a message is not a link, or the whole line is one");
     check(delegate->linkAt(option,index,on)=="https://example.org/page?x=1","The link must be the address itself, without the comma that follows it");
     check(delegate->linkAt(option,index,origin+QPoint(2,8)).isEmpty(),"Plain words must not be a link");
+    // Discord: the time beside a name, or in the margin of a grouped message, gives the full date under the pointer.
+    {const QRect stampOne=delegate->stampRect(option,index);check(stampOne.isValid()&&option.rect.contains(stampOne)&&stampOne.left()>origin.x()+20,"The time beside the name has no place for its full date");
+     const auto full=ui::SocialMessageDelegate::fullStamp(QDateTime(QDate(2026,12,18),QTime(22,7),QTimeZone::systemTimeZone()));
+     check(full=="Friday 18 December 2026 at 22:07",QString("The full date reads '%1'").arg(full));}
     click(chat.viewport(),origin+QPoint(2,8));check(opened.isEmpty(),"A click on plain words opened a link");
     click(chat.viewport(),on);check(opened=="https://example.org/page?x=1","A click on a link did not ask to open it");
     chat.scrollToBottom();settle();

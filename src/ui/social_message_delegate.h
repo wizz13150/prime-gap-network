@@ -4,6 +4,9 @@
 #include "ui/social_dark.h"
 #include "ui/social_presentation.h"
 #include <QAbstractTextDocumentLayout>
+#include <QAbstractItemView>
+#include <QHelpEvent>
+#include <QToolTip>
 #include <QCache>
 #include <QListWidget>
 #include <QPainter>
@@ -108,6 +111,25 @@ public:
     QString linkAt(const QStyleOptionViewItem& option,const QModelIndex& index,const QPoint& point)const{
         const auto message=row(index);if(message.kind==social::TimelineRow::Kind::Card)return {};
         return layout(message,option.rect.width()).body->documentLayout()->anchorAt(point-bodyOrigin(option,index));
+    }
+    // The full date of a message, as Discord shows it under the pointer: "Friday 18 December 2026 at 22:07".
+    static QString fullStamp(const QDateTime& time){return time.toTimeZone(QTimeZone::systemTimeZone()).toString("dddd d MMMM yyyy 'at' HH:mm");}
+    // Where the time of a message is drawn: beside the name, or in the margin of a grouped message.
+    QRect stampRect(const QStyleOptionViewItem& option,const QModelIndex& index)const{
+        namespace M=SocialMessageMetrics;const auto message=row(index);if(message.kind==social::TimelineRow::Kind::Card)return {};
+        const auto f=frame(message,option.rect.width());const auto& r=option.rect;
+        if(!message.groupStart)return {r.left(),r.top()+f.body+1,M::TextLeft-8,18};
+        const QFontMetrics name(face(15,QFont::DemiBold)),small(face(11));
+        const auto shown=name.elidedText(SocialDisplayName(message.authorId,message.author),Qt::ElideRight,qMax(80,r.width()-M::TextLeft-220));
+        const int left=r.left()+M::TextLeft+name.horizontalAdvance(shown)+2+8;
+        return {left,r.top()+f.name-1,small.horizontalAdvance(social::timelineStamp(message.time,QDateTime::currentDateTime(),QTimeZone::systemTimeZone()))+4,M::NameLine};
+    }
+    bool helpEvent(QHelpEvent* event,QAbstractItemView* view,const QStyleOptionViewItem& option,const QModelIndex& index)override{
+        if(event&&view&&event->type()==QEvent::ToolTip&&index.isValid()){
+            const auto message=row(index);
+            if(message.kind!=social::TimelineRow::Kind::Card&&stampRect(option,index).contains(event->pos())){QToolTip::showText(event->globalPos(),fullStamp(message.time),view->viewport());return true;}
+        }
+        return QStyledItemDelegate::helpEvent(event,view,option,index);
     }
     // Where a chain card is drawn inside its row.
     QRect cardRect(const QStyleOptionViewItem& option,const QModelIndex& index)const{

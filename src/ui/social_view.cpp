@@ -389,7 +389,8 @@ void SocialView::draftChanged(int i){
 }
 bool SocialView::saveDrafts(){
     autosave_.stop();QString error=!identity_.valid()?"Select identity and network before saving.":loadFailed_?loadError_:store_.save(identity_,drafts_);
-    for(int i=0;i<3;++i){pages_[i].saved->setText(error.isEmpty()?"Saved locally · "+QDateTime::currentDateTimeUtc().toString("HH:mm"):"Draft not saved");pages_[i].saved->setToolTip(safeTip(error));}
+    // The hour of the local save reads on the same clock as the messages above it (it showed UTC without saying so).
+    for(int i=0;i<3;++i){pages_[i].saved->setText(error.isEmpty()?"Saved locally · "+QDateTime::currentDateTime().toString("HH:mm"):"Draft not saved");pages_[i].saved->setToolTip(safeTip(error));}
     if(error.isEmpty()){dirty_=false;pending_.remove(store_.path(identity_));}
     else if(dirty_&&identity_.valid()&&(pending_.contains(store_.path(identity_))||pending_.size()<64))pending_.insert(store_.path(identity_),drafts_);
     return error.isEmpty();
