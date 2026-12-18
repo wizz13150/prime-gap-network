@@ -361,6 +361,24 @@ class Index(unittest.TestCase):
                                                                    "ask": lambda self, route, *a: route})())
         self.assertEqual(remote.network_index(), "/v1/network-index")
 
+    def test_the_new_route_is_bounded_like_the_other_reads(self):
+        # test_full_node_unchanged leaves this route out of the Beta 130 trace: it is checked here instead.
+        from types import SimpleNamespace
+
+        def probe(path):
+            handler = object.__new__(loopback_http._Handler)
+            handler.requestline, handler.client_address = f"GET {path} HTTP/1.1", ("127.0.0.1", 1)
+            values = {"Host": ["here"], "Content-Length": ["5"]}
+            handler.headers = SimpleNamespace(defects=(), get_all=lambda name, default=None: values.get(name, default))
+            handler.server = SimpleNamespace(gateway=SimpleNamespace(archive_free_gold=True, genesis=GENESIS),
+                                             expected_host="here", server_port=1)
+            seen = []
+            handler._read_body = lambda _lengths, limit: seen.append(limit)
+            handler._error = lambda *given: seen.append([str(item) for item in given])
+            handler._route()
+            return seen
+        self.assertEqual(probe("/v1/network-index"), probe("/v1/network-metrics"))
+
     def test_the_service_serves_its_own_node_and_the_proven_others(self):
         wall = Clock(1_700_000_000.0)
 
