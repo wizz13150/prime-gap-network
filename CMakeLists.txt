@@ -2583,4 +2583,11 @@ add_test(NAME public-work-merge-unissued COMMAND pgn-public-work-merge-unissued-
 
 add_test(NAME network-metrics-view COMMAND pgn-network-metrics-view-test)
 set_tests_properties(network-metrics-view PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+# Alex, 18 Dec 2026: the time labels of the network chart never overlap (measured, round steps, 8 px).
+add_executable(pgn-network-chart-time-labels-test tests/network_chart_time_labels_test.cpp src/ui/network_series_chart.cpp)
+target_include_directories(pgn-network-chart-time-labels-test PRIVATE src)
+target_compile_features(pgn-network-chart-time-labels-test PRIVATE cxx_std_20)
+target_link_libraries(pgn-network-chart-time-labels-test PRIVATE Qt6::Widgets)
+add_test(NAME network-chart-time-labels COMMAND pgn-network-chart-time-labels-test)
+set_tests_properties(network-chart-time-labels PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "presentation;no-gpu")
 add_test(NAME network-metrics-snapshot COMMAND pgn-network-metrics-snapshot-test)
