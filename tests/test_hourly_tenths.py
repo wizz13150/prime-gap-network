@@ -1,0 +1,29 @@
+"""The hourly target by tenths again (Alex, 18 Dec 2026): Core and engine name the same activation time for 551f12d3,
+a parent median time past of 18 Dec 2026 20:00 UTC; every other chain keeps 0."""
+import re
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src" / "engine" / "gold"))
+import gold_chain_rules as rules  # noqa: E402
+
+CORE = ROOT / "wallet" / "riecoin-core-upstream-v2606" / "src" / "pgn" / "gold_chain_rules.h"
+
+
+class OneTime(unittest.TestCase):
+    def test_core_and_engine_have_the_same_time(self):
+        source = CORE.read_text(encoding="utf-8")
+        time, = re.findall(r"HourlyTenthsFrom551f12d3\{(\d+)\}", source)
+        self.assertEqual(int(time), 1797624000)
+        self.assertEqual(int(time), rules.HOURLY_TENTHS_FROM_551F12D3)
+        self.assertEqual(source.count("rules.hourly_tenths_from = HourlyTenthsFrom551f12d3"), 1)
+        self.assertEqual(rules.COLOUR_RULES.hourly_tenths_from, rules.HOURLY_TENTHS_FROM_551F12D3)
+        self.assertEqual(rules.RULE_TABLE[-1][0][:8], "551f12d3")
+        for genesis, row in rules.RULE_TABLE[:-1]:
+            self.assertEqual(row.hourly_tenths_from, 0, genesis)
+
+
+if __name__ == "__main__":
+    unittest.main()

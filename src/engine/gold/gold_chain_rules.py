@@ -84,6 +84,11 @@ class GoldChainRules:
     # of reports that won a Gold. > 0: from this carrier height it also carries those of the tickets audited without one.
     ticket_rosettes_from: int = 0
 
+    # Core hourly_tenths_from (Alex, 18 Dec 2026). 0: the hourly target falls to the half merit below (5ac85df7).
+    # > 0: for a parent whose median time past is at least this, M = max(27.5, 24 + ln(30 x H) / ln 3) rounded to
+    # 0.1 as in f776000, H the audited rate in T positions/s. The engine never computes it: it reads it from Core.
+    hourly_tenths_from: int = 0
+
     def ticket_rosettes_active(self, carrier_height):
         """Core TicketRosettesActive."""
         return (type(carrier_height) is int and 0 < self.ticket_rosettes_from <= carrier_height
@@ -159,9 +164,12 @@ CLAIM_ANCHOR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=CLAIM_ANC
                              prior_anchor_from=PRIOR_ANCHOR_FROM_1B003FB5, prior_anchor_reach=PRIOR_ANCHOR_REACH)
 # Core TicketRosettesFrom551f12d3: the same height. 0: not delivered yet, nothing changes. The delivery sets both.
 TICKET_ROSETTES_FROM_551F12D3 = 0
+# Core HourlyTenthsFrom551f12d3: the same parent median time past, 18 Dec 2026 20:00 UTC (21:00 in Paris).
+HOURLY_TENTHS_FROM_551F12D3 = 1797624000
 # Core ColourGoldRules (Alex, 17 Dec 2026): the audits of a finished ticket at once, from block 1.
 COLOUR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=1, prior_anchor_from=1,
-                       prior_anchor_reach=PRIOR_ANCHOR_REACH, ticket_rosettes_from=TICKET_ROSETTES_FROM_551F12D3)
+                       prior_anchor_reach=PRIOR_ANCHOR_REACH, ticket_rosettes_from=TICKET_ROSETTES_FROM_551F12D3,
+                       hourly_tenths_from=HOURLY_TENTHS_FROM_551F12D3)
 
 # Same order and values as GoldChainRuleTable in Core.
 RULE_TABLE = (

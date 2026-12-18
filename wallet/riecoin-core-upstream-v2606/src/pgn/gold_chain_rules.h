@@ -125,6 +125,12 @@ struct GoldChainRules {
     //    and a gap is never paid twice. A Core update sets it: every node must run that Core before the height, an
     //    older one refuses the block.
     int32_t ticket_rosettes_from{0};
+    // How the hourly target (hourly_target_from) rounds (Alex, 18 Dec 2026: "ca doit pas faire des bonds de 0,5").
+    // 0: down to the half merit (5ac85df7: 27.93 gives 27.5).
+    // > 0: from this median time past of the parent on, to the nearest tenth as in f776000: M = max(27.5,
+    //    24 + ln(30 x H) / ln 3), H the audited search rate in T positions/s (gold_hourly_target.h). A Core update
+    //    sets it: every node must run that Core before the time, an older one refuses a target that is no half merit.
+    int64_t hourly_tenths_from{0};
 
     constexpr bool SelfReservation() const
     {
@@ -170,6 +176,13 @@ constexpr bool HourlyGoldTargetActive(const GoldChainRules& rules, int64_t paren
     return rules.hourly_target_from > 0 && parent_median_time >= rules.hourly_target_from;
 }
 
+// True when the hourly target of a block on top of `parent_median_time` is rounded to the nearest tenth.
+constexpr bool HourlyTenthsActive(const GoldChainRules& rules, int64_t parent_median_time)
+{
+    return HourlyGoldTargetActive(rules, parent_median_time) && rules.hourly_tenths_from > 0 &&
+           parent_median_time >= rules.hourly_tenths_from;
+}
+
 // True when an open audit may take a report of the batch of the block at claim_height, not only its Gold.
 constexpr bool ReportAuditsActive(const GoldChainRules& rules, int32_t claim_height)
 {
@@ -197,12 +210,17 @@ inline constexpr GoldChainRules ClaimAnchorGoldRules{[] {
 // 0: not delivered yet, the chain keeps its rules bit for bit. The delivery sets the height here and in
 // src/engine/gold/gold_chain_rules.py (TICKET_ROSETTES_FROM_551F12D3), far enough ahead for every node to update first.
 inline constexpr int32_t TicketRosettesFrom551f12d3{0};
+// The hourly target by tenths again (Alex, 18 Dec 2026) for every block whose parent's median time past is at least
+// 18 Dec 2026 20:00 UTC (21:00 in Paris): the testers have an hour to update Beta 134. Also in
+// src/engine/gold/gold_chain_rules.py (HOURLY_TENTHS_FROM_551F12D3).
+inline constexpr int64_t HourlyTenthsFrom551f12d3{1797624000};
 inline constexpr GoldChainRules ColourGoldRules{[] {
     auto rules = AutonomousAuditGoldRules;
     rules.claim_anchor_from = 1;
     rules.prior_anchor_from = 1;
     rules.prior_anchor_reach = PriorAnchorReach;
     rules.ticket_rosettes_from = TicketRosettesFrom551f12d3;
+    rules.hourly_tenths_from = HourlyTenthsFrom551f12d3;
     return rules;
 }()};
 

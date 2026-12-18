@@ -4,6 +4,11 @@
 //   - the hour is the hour of the PARENT block. Every block on top of one parent has the same target,
 //     whenever it is found: a Gold found across an hour boundary keeps the target of its work;
 //   - the target moves by half merits (27.5, 28, 28.5...): every target is exact in the header's Q16.
+// That second change was a regression (Alex, 18 Dec 2026: "on fait que retablir la difficulte qu'il y avait"):
+// 27.93 gave 27.5, so the target never left 27.5 on 551f12d3. From GoldChainRules.hourly_tenths_from on, the
+// target is again rounded to the nearest tenth as in f776000 and in the C = 1 rule of 14 Nov 2026 (9a5a9d87,
+// discussion::QuoteHourlyTarget): M = max(27.5, 24 + ln(30 x H) / ln 3, to 0.1), H the audited rate in T/s
+// (with T audited tickets every ten minutes, 30 x H = 12.5 x T). The half merits judge the blocks before it.
 #pragma once
 #include <chain.h>
 #include <pgn/hourly_gold_target.h>
@@ -14,6 +19,7 @@
 #include <span>
 #include <vector>
 namespace pgn::core::hourly_gold {
+#define PGN_HOURLY_TENTHS 1 // Quote takes by_tenths (hourly_tenths_from).
 
 /** One ticket of 250 T gives 12.5 gaps of merit 24, and three times fewer for each merit more. */
 inline constexpr discussion::HourlyCalibration Model{24, 25, 2};
@@ -94,7 +100,7 @@ inline std::optional<discussion::HourlyTargetQuote> QuoteTenths(unsigned tenths,
  *  without known work, takes the minimum: the chain never stops. */
 template <typename Tickets>
 std::optional<discussion::HourlyTargetQuote> Quote(const CBlockIndex& parent, uint32_t minimum_q16, uint32_t maximum_q16,
-    Tickets&& tickets)
+    Tickets&& tickets, bool by_tenths)
 {
     const auto time = parent.GetBlockTime();
     const auto hour = time - time % Hour, end = hour - Lead, start = end - 6 * Ten;
@@ -109,6 +115,8 @@ std::optional<discussion::HourlyTargetQuote> Quote(const CBlockIndex& parent, ui
     }
     const auto minimum = MinimumTenths(minimum_q16);
     const auto target = block->nHeight > 0 ? Target(hour, batches, minimum) : std::nullopt;
+    // By tenths: f776000's quote, the exact fraction (27.6 = 138/5) and the header rounded up in Q16.
+    if (by_tenths) return discussion::QuoteHourlyTarget(target.value_or(minimum), maximum_q16);
     return QuoteTenths(target.value_or(minimum), minimum_q16, maximum_q16);
 }
 } // namespace pgn::core::hourly_gold

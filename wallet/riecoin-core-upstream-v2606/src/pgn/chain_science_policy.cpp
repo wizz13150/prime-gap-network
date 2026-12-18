@@ -52,10 +52,12 @@ ChainSciencePolicyCheck ReadChainSciencePolicy(const CCoinsView& view,const CBlo
                 ChainRangePolicyVerdict::MissingHistory:ChainRangePolicyVerdict::InvalidParent,{}};
             definition->evidence.target_numerator=quote.quote->target.proof_numerator;
             definition->evidence.target_denominator=quote.quote->target.proof_denominator;
-        }else if(HourlyGoldTargetActive(GoldChainRulesFor(payload.genesis->Chain()),parent.GetMedianTimePast())){
+        }else if(const auto gold_rules=GoldChainRulesFor(payload.genesis->Chain());
+                 HourlyGoldTargetActive(gold_rules,parent.GetMedianTimePast())){
             // Six Golds an hour: the target of every block on top of this parent (gold_hourly_target.h).
             const auto quote=hourly_gold::Quote(parent,target->minimum_q16,target->maximum_q16,[&](const CBlockIndex& block){
-                return hourly_gold::AuditedTickets(view,tip,block,payload.genesis->Chain(),archive);});
+                return hourly_gold::AuditedTickets(view,tip,block,payload.genesis->Chain(),archive);},
+                HourlyTenthsActive(gold_rules,parent.GetMedianTimePast()));
             if(!quote)return {ChainRangePolicyVerdict::MissingHistory,{}};
             definition->evidence.target_numerator=quote->proof_numerator;
             definition->evidence.target_denominator=quote->proof_denominator;
