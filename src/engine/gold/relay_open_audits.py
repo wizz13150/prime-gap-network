@@ -148,10 +148,10 @@ def open_audit_route(gateway, action, payload):
         result = service.autonomous.receive(actor, head["head_hash"], payload["request"],
                                             payload["answers"]["autonomous"])
     elif (getattr(service, "autonomous", None) is not None and type(payload["answers"]) is dict
-          and payload["answers"].keys() == {"taken"}):
+          and payload["answers"].keys() in ({"taken"}, {"taken", "since"})):
         service._require_served(actor)
         result = service.autonomous.note_taken(actor, head["head_hash"], payload["signature"], payload["request"],
-                                               payload["answers"]["taken"])
+                                               payload["answers"]["taken"], payload["answers"].get("since"))
     else:
         result = service.miner_answers(actor, payload["request"], payload["answers"])
     return {"schema": ROUTE_SCHEMA, **head, **result}
@@ -274,7 +274,9 @@ class OpenAuditService:
         # Audits set aside by a reorganisation, per beacon: restored with their answers if that branch comes back
         # (A, then B, then A again: answers signed again at A would be the same bytes, never relayed twice).
         self.aside = {}          # subject -> {beacon: (opening, piece bytes, answers)}
-        self.stats = dict.fromkeys(("opened", "answered", "qualified", "settled", "dissent", "errors", "rebased"), 0)
+        # audit_twice, held_idle: two miners computed one audit, a search held an audit an hour for nothing
+        self.stats = dict.fromkeys(("opened", "answered", "qualified", "settled", "dissent", "errors", "rebased",
+                                    "audit_twice", "held_idle"), 0)
         self._draws = (None, {})
         self._display_members = {}  # read-only projection of local, verified, still-unsettled reports
         self._display_places = {}  # subject -> (verified opening, height), bounded by held openings
@@ -2260,10 +2262,12 @@ def add_open_audit_kinds(relay, gateway, **options):
             relay.add_kind(kind)
         names = (OPENING, ANSWER, RECEIPT)
         if service.autonomous is not None:
-            from autonomous_rounds import DepositAnswerKind, PriorAnswerKind, TakenKind
+            from autonomous_rounds import DepositAnswerKind, PriorAnswerKind, SearchTakenKind, TakenKind
             names += tuple(relay.add_kind(kind(service.autonomous)).name
-                           for kind in (DepositAnswerKind, PriorAnswerKind, TakenKind))
+                           for kind in (DepositAnswerKind, PriorAnswerKind, TakenKind, SearchTakenKind))
             service.autonomous.announce = relay.publish_soon
+            if getattr(relay, "relay", None) is not None:
+                service.autonomous.neighbours = lambda: relay.relay.snapshot()["peers"]
         if callable(getattr(relay, "reannounce", None)):
             service.on_new_head = lambda: relay.reannounce(names)
     service.start()

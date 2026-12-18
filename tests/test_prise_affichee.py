@@ -109,6 +109,42 @@ class TakeShown(shown.Bench):
         node.service.step()
         self.assertEqual(sum(map(len, node.service.autonomous.answers.values())), answered)
 
+    def holds_as(self, node, change):
+        import json
+        import sqlite3
+        with sqlite3.connect(node.service.autonomous.store) as db:
+            for request, state in db.execute("SELECT request,state FROM prior_audits").fetchall():
+                state = json.loads(state)
+                change(state)
+                db.execute("UPDATE prior_audits SET state=? WHERE request=?", (json.dumps(state), request))
+        db.close()
+
+    def one_answered(self):
+        node = self.node(1)
+        node.service.step()
+        worker = node.miner(m.A)
+        tasks = worker.open_audit_round(node.head()["head_hash"])
+        self.assertTrue(worker.compute(tasks[0]), self.events)
+        node.service.step()
+        return node
+
+    def test_takes_saved_by_762d54a6_are_read(self):
+        """Three fields per take then: [slot, miner, end]. The whole report used to be dropped, its answers too."""
+        node = self.one_answered()
+        self.holds_as(node, lambda state: state.update(holds=[hold[:3] for hold in state["holds"]]))
+        node.restart()
+        node.service.step()
+        self.assertEqual(sum(map(len, node.service.autonomous.answers.values())), 1)
+        self.assertEqual(self.names(node), [m.A] * 2)
+
+    def test_takes_saved_here_are_read_by_66007aa1(self):
+        """Its loop: `for slot, actor, end, signature in saved`, nothing else of a take."""
+        node, read = self.one_answered(), []
+        self.holds_as(node, lambda state: read.extend(
+            (slot, actor, end, signature) for slot, actor, end, signature in state["holds"]))
+        self.assertTrue(read)
+        self.assertTrue(all(type(signature) is str for *_, signature in read))
+
 
 class SilentCore(shown.Bench):
     """One getblockhash without an answer used to erase both answers of a report: audited again for nothing."""
