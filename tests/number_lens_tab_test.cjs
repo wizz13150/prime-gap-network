@@ -234,6 +234,14 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
       check(vb.under >= 1 && vb.under <= 3, key + ": the verdict is not under the title (" + vb.under + ")");
       if (onPicture) check(onPicture.test(vb.text), key + ": the picture carries no key value (" + vb.text.slice(0, 120) + ")");
     }
+    // Beta 137: the other analytic views open on a verdict too (the pages of tools, export and sources do not).
+    for (const key of ["barcode", "fingerprint-live", "disclosure-span", "extremes-live", "fixture-records", "two-orders", "delays", "delays-v2", "matrix-live", "three-gaps", "gap-section-live", "gap-scale-live", "residue-ring-live", "exact-records-live", "residue-maps", "jumping-champions", "surprise-board", "folded-territory", "residue-flows", "disclosure-span-v2"]) {
+      await open(key);
+      check(await until(`!!document.querySelector("#native-${key} > .vb .vb-head")`, 30000), key + ": no verdict at the head of the view");
+      const head = await run(`document.querySelector("#native-${key} > .vb .vb-head")?.innerText || ""`);
+      check(head.length >= 25 && head.length <= 170 && !/undefined|NaN|\[object/.test(head), key + ": the verdict sentence reads " + JSON.stringify(head));
+      check(await run(`(() => { const b = document.querySelector("#native-${key} > .vb"); return b.querySelector(".vb-head").getBoundingClientRect().width >= 300 && b.getBoundingClientRect().height < 330 && !!b.querySelector(".vb-mark"); })()`), key + ": the verdict is squeezed by its figures (the sentence is under 300 px wide)");
+    }
     // Range atlas: the listed tickets are selected (each holds a Gold gap) and only some revealed tickets do, so the chance band must
     // be the one of a listed ticket. Against the band of a whole random ticket, 25 of the 48 tickets fell "below chance": a model error.
     await open("range-atlas"); await sleep(800);
