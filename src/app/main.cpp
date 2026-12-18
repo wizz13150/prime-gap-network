@@ -603,6 +603,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   const auto coreRuntime=pgn::wallet::coreRuntimeDirectory(root,testnetMode);
   launch.arguments=startupArguments;launch.roleChoiceOffered=goldOnlyTestnet;launch.developerLegacy=startup.developerLegacy;
   launch.installedByUpdater=pgn::app::installedByUpdater(updateState.isEmpty()?QString{}:updateState+"/installation",applicationDirectory);
+  launch.applicationDirectory=applicationDirectory;
   launch.dataMovedOrReset=resetRun.has_value()||(migration&&migration->state!=pgn::app::HorizonMigrationOutcome::State::NothingToDo);
   launch.homeAvailable=!pgn::app::horizonHome().isEmpty();
   launch.disabledByEnvironment=qEnvironmentVariableIsSet(pgn::app::firstRunDisableVariable);
