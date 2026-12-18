@@ -77,19 +77,19 @@ Tests : `tests/test_rosettes_robert.py`, `tests/test_ticket_rosettes.py`, `tests
 Pour tout annuler, du plus récent au plus ancien :
 
 ```
-git revert --no-edit bedef8a4 848c676b 280f266b 285c06ac 0927b409
+git revert --no-edit 0e160d4f bedef8a4 848c676b 280f266b 285c06ac 0927b409
 ```
 
 N'annulez pas les commits de fusion `788aaa5a`, `6cd329d7` et `6574d92d` : ils apportent le lot correctif, pas les
 rosettes. La branche est fusionnée avec le lot `66007aa1` par `6574d92d`.
 
-Essai refait le 18 décembre sur une copie de `1024c30c` : aucun conflit, et le code obtenu est identique à celui du lot
+Essai refait le 18 décembre sur une copie de `0e160d4f` : aucun conflit, et le code obtenu est identique à celui du lot
 `66007aa1`. Seule cette note reste ; `git revert` de son propre commit la retire aussi.
 
 Deux retours partiels passent aussi sans conflit. Ils n'ont été ni compilés ni testés :
 
 - `git revert --no-edit 848c676b 280f266b 285c06ac` retire le point 4 et garde les points 1 à 3 ;
-- `git revert --no-edit bedef8a4 0927b409` retire les points 1 à 3 et garde le point 4.
+- `git revert --no-edit 0e160d4f bedef8a4 0927b409` retire les points 1 à 3 et garde le point 4.
 
 ## Attention : le moment compte
 
