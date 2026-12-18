@@ -274,7 +274,9 @@ class OpenAuditService:
         # Audits set aside by a reorganisation, per beacon: restored with their answers if that branch comes back
         # (A, then B, then A again: answers signed again at A would be the same bytes, never relayed twice).
         self.aside = {}          # subject -> {beacon: (opening, piece bytes, answers)}
-        self.stats = dict.fromkeys(("opened", "answered", "qualified", "settled", "dissent", "errors", "rebased"), 0)
+        # audit_twice, held_idle: two miners computed one audit, a search held an audit an hour for nothing
+        self.stats = dict.fromkeys(("opened", "answered", "qualified", "settled", "dissent", "errors", "rebased",
+                                    "audit_twice", "held_idle"), 0)
         self._draws = (None, {})
         self._display_members = {}  # read-only projection of local, verified, still-unsettled reports
         self._display_places = {}  # subject -> (verified opening, height), bounded by held openings

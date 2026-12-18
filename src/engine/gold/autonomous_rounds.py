@@ -85,10 +85,13 @@ MAX_TAKES = 3 * 8  # per audit: eight successive miners (762d54a6), three takes 
 MAX_OFFERED = 256  # per report: the miners it was handed to, a bound only
 
 
-def _search_rank(beacon, actor, request, slot, began):
+def _search_rank(report, actor, slot, began):
     """Of two searches of one audit, the one that ranks first holds it, as the winner of a range of self
-    reservations (SelfReservation.rank, 04827c29): the earlier end of the lease, then a digest."""
-    return began + SEARCH_HOLD_SECONDS, audit_draw_key(beacon, actor, request, slot)
+    reservations (SelfReservation.rank, 04827c29): the earlier end of the lease, then a digest. The digest names the
+    report, the miner and the audit, never the draw: two nodes may draw a report not yet in a block on two anchors
+    (_drawn_on), and they rank alike."""
+    request, report_id = report
+    return began + SEARCH_HOLD_SECONDS, audit_draw_key(report_id, actor, request, slot)
 
 
 def _answer_wire(job, answer, points=None):
@@ -419,6 +422,7 @@ class AutonomousRounds:
                         if request in prior and prior[request][0].draw.beacon != job.draw.beacon:
                             self.held.pop(_report_key(job), None)
                     self.prior = prior
+                    self._count_idle()
                     self._forget()
         self._save()
         # A temporarily unavailable preview never consumes the answers.
@@ -547,6 +551,18 @@ class AutonomousRounds:
             self.jobs[key], self.anchors[key] = (job, new), height
         self.adopted.add((request, beacon))
 
+    def _count_idle(self):
+        """A search held to the end of its lease while its audit got no answer: the audit waited an hour for nothing
+        (bench counter). Counted once: it then ends at 0. Caller holds the lock."""
+        now = time.monotonic()
+        for subject, job in [*((prior_key(request), job) for request, (job, *_) in self.prior.items()),
+                             *((subject, job) for subject, (job, _) in self.jobs.items())]:
+            for slot, takes in self.held.get(_report_key(job), {}).items():
+                for signature, (who, end, began) in takes.items():
+                    if began is not None and 0 < end <= now:
+                        takes[signature] = who, 0, began
+                        self.service.stats["held_idle"] += slot not in self.answers.get(subject, ())
+
     def _forget(self):
         """Keep nothing of a report that is settled or out of its hour. Caller holds the lock."""
         current = {(job.draw.report.request, job.draw.report.identity[::-1].hex())
@@ -583,7 +599,7 @@ class AutonomousRounds:
                     continue
                 if since is not None and self._began((number, report), slot, actor) is None:
                     crossed.append((number, report, slot))
-                self._hold((number, report), slot, actor, signature, since, beacon)
+                self._hold((number, report), slot, actor, signature, since)
                 (self.takes if since is None else self.searches).setdefault((number, report), {})[beacon, slot] = \
                     encode_piece(dict(genesis=self.service.genesis, actor=actor, head=head, request=request,
                                       taken=taken, item=index, signature=signature, **_since(since)))
@@ -758,20 +774,23 @@ class AutonomousRounds:
                                    position=p.position, path=list(p.path), draw=draw, slots=slots))
             return offers
 
-    def _hold(self, report, slot, actor, signature, since=None, beacon=None):
-        """An old copy of a take changes nothing: each signature holds once. A search holds its audit until its
-        lease ends, counted from the second it began. Of two searches that crossed, the one that ranks first holds
-        it (_search_rank); the other one holds nothing more, alike on every node, so that the audit is open at once
-        if the first one fails. Caller holds the lock."""
-        takes = self.held.setdefault(report, {}).setdefault(slot, {})
+    def _hold(self, report, slot, actor, signature, since=None):
+        """An old copy of a take changes nothing: each signature holds once, while its place keeps it. A full place
+        keeps only the takes still in force (MAX_TAKES): a hard report sees one search after another. A search holds
+        its audit until its lease ends, counted from the second it began. Of two searches that crossed, the one that
+        ranks first holds it (_search_rank); the other one holds nothing more, alike on every node, so that the
+        audit is open at once if the first one fails. Caller holds the lock."""
+        takes, now = self.held.setdefault(report, {}).setdefault(slot, {}), time.monotonic()
         left = TAKE_HOLD_SECONDS if since is None else min(SEARCH_HOLD_SECONDS,
                                                            since + SEARCH_HOLD_SECONDS - time.time())
+        if len(takes) >= MAX_TAKES and signature not in takes:
+            for over in [held for held, (_, end, _) in takes.items() if end <= now]:
+                del takes[over]
         if len(takes) < MAX_TAKES and left > 0:
-            takes.setdefault(signature, (actor, time.monotonic() + left, since))
+            takes.setdefault(signature, (actor, now + left, since))
         if since is None:
             return
-        now = time.monotonic()
-        searches = {signature: _search_rank(beacon, who, report[0], slot, began)
+        searches = {signature: _search_rank(report, who, slot, began)
                     for signature, (who, end, began) in takes.items() if began is not None and now < end}
         if not searches:
             return
@@ -781,18 +800,20 @@ class AutonomousRounds:
             if who != first:
                 takes[signature] = who, 0, began
 
-    def _outranked(self, report, beacon, slot, actor, since):
+    def _outranked(self, report, slot, actor, since):
         """Does a search of another miner held here rank before this one (_hold)? A door keeps the first one it
         knows (_free); a search relayed from another door is ranked, alike on every node. Caller holds the lock."""
-        now, mine = time.monotonic(), _search_rank(beacon, actor, report[0], slot, since)
-        return any(_search_rank(beacon, who, report[0], slot, began) < mine
+        now, mine = time.monotonic(), _search_rank(report, actor, slot, since)
+        return any(_search_rank(report, who, slot, began) < mine
                    for who, end, began in self.held.get(report, {}).get(slot, {}).values()
                    if who != actor and began is not None and now < end)
 
-    def _holders(self, report, slot):
-        """The miners whose take or search still holds this audit here. Caller holds the lock."""
+    def _holders(self, report, slot, searching=False):
+        """The miners whose take or search (searching: search) still holds this audit here. Caller holds the
+        lock."""
         now = time.monotonic()
-        return {who for who, end, _ in self.held.get(report, {}).get(slot, {}).values() if now < end}
+        return {who for who, end, began in self.held.get(report, {}).get(slot, {}).values()
+                if now < end and (began is not None or not searching)}
 
     def _began(self, report, slot, actor):
         """The second this miner's search of that audit began, for a search still held. Caller holds the lock."""
@@ -873,25 +894,43 @@ class AutonomousRounds:
             else:
                 # Computed before the report's block and sent when the miner's ticket ended (Alex, 17 Dec 2026):
                 # the report was placed meanwhile. Same draw, kept under its place, as the relay does.
-                subject, job = next(((s, j) for s, (j, _) in self.jobs.items()
-                                     if j.prior and j.draw.report.request == subject), (None, None))
+                subject, job, draw = next(((s, j, d) for s, (j, d) in self.jobs.items()
+                                           if j.draw.report.request == subject), (None, None, None))
                 if job is None:
                     raise InvalidScope("Unknown autonomous report at this head")
-        unplaced = job.prior and type(item) is dict and item.get("block") is None
+        # Its hour was over before its block: Core drew it on that block, and the answer names the anchor before.
+        # It is kept on that draw as the relay keeps it (_keep_on), never lost (Fable, 18 Dec 2026).
+        elsewhere = subject != asked and not job.prior
         try:
+            if elsewhere:
+                beacon = item["beacon"]
+                _id(beacon)
+                height = self._anchor_verdict(job, beacon)
+                if type(height) is not int:
+                    raise InvalidScope("Unknown autonomous report at this head")
+                job, _ = self._drawn_on(job, draw, beacon, height)
+            unplaced = job.prior and type(item) is dict and item.get("block") is None
             answer, points = self._judge(_unplaced(job) if unplaced else job, actor, item)
         except (KeyError, ValueError, TypeError) as error:
             raise InvalidScope("Invalid autonomous answer") from error
         if self.service._head() != tip:
             raise CoreObservationError("Changed audit head")
         with self.lock:
-            current = (self.prior.get(subject[len(PRIOR):], (None,))[0] if subject.startswith(PRIOR)
-                       else self.jobs.get(subject, (None,))[0])
-            if self.head != tip or current != job:
+            if self.head != tip:
                 raise CoreObservationError("Changed audit subject")
-            if points is None and self._second_of_one_author(job, subject, actor, answer.slot):
-                raise InvalidScope("Two distinct authors required before activation")
-            self._keep(subject, actor, answer, points, item)
+            if elsewhere:
+                r = job.draw.report
+                subject = self._keep_on(r.request, r.identity[::-1].hex(), actor, job, height, answer, points, item)
+                if subject is None:
+                    raise CoreObservationError("Changed audit subject")
+            else:
+                current = (self.prior.get(subject[len(PRIOR):], (None,))[0] if subject.startswith(PRIOR)
+                           else self.jobs.get(subject, (None,))[0])
+                if current != job:
+                    raise CoreObservationError("Changed audit subject")
+                if points is None and self._second_of_one_author(job, subject, actor, answer.slot):
+                    raise InvalidScope("Two distinct authors required before activation")
+                self._keep(subject, actor, answer, points, item)
         self._save()
         if self.announce is not None:
             self.announce()
@@ -912,7 +951,27 @@ class AutonomousRounds:
         return not (job.draw.universal or job.draw.solo) and any(
             a.actor == actor and i != slot for i, a in self.answers.get(subject, {}).items())
 
+    def _keep_on(self, request, report, actor, job, height, answer, points, wire):
+        """An answer to this report drawn on that block (job, at height): kept with this node's answers when it is
+        the same draw, else beside them, and the draw that has the answers is chosen (_choose). The subject, None
+        when the report is gone. Caller holds the lock."""
+        found = self._find(request, report)
+        if found is None:
+            return None
+        if found[1].draw.beacon == job.draw.beacon:
+            if points is not None or not self._second_of_one_author(found[1], found[0], actor, answer.slot):
+                self._keep(found[0], actor, answer, points, wire)
+        elif points is None:
+            known = self.rivals.get((request, report), {}).get(job.draw.beacon, (0, {}))[1]
+            self.rivals.setdefault((request, report), {})[job.draw.beacon] = height, {answer.slot: answer, **known}
+            self._choose(request, report)
+        self.touched.add(request)
+        return found[0]
+
     def _keep(self, subject, actor, answer, points, item):
+        known = self.answers.get(subject, {}).get(answer.slot)
+        if known is not None and known.actor != actor:
+            self.service.stats["audit_twice"] += 1  # two miners computed one audit (bench counter)
         if points is None:
             self.answers.setdefault(subject, {}).setdefault(answer.slot, answer)
             return
@@ -1213,19 +1272,8 @@ class PriorAnswerKind:
         request, report = item["request"], item["report"]
         answer, points = _answer(_unplaced(job), item["actor"], item["answer"])
         with rounds.lock:
-            known, found = self._known(item, job), rounds._find(request, report)
-            if found is None:
-                return
-            if found[1].draw.beacon == job.draw.beacon:
-                if points is None and rounds._second_of_one_author(found[1], found[0], item["actor"], answer.slot):
-                    return
-                rounds._keep(found[0], item["actor"], answer, points, item["answer"])
-            elif points is None:
-                rounds.rivals.setdefault((request, report), {})[job.draw.beacon] = height, {answer.slot: answer, **known}
-                rounds._choose(request, report)
-            rounds.touched.add(request)
-            subject = found[0]
-        if not subject.startswith(PRIOR):
+            subject = rounds._keep_on(request, report, item["actor"], job, height, answer, points, item["answer"])
+        if subject is not None and not subject.startswith(PRIOR):
             rounds._qualify(subject)
 
     def pieces(self):
@@ -1277,7 +1325,7 @@ class TakenKind:
     handed that audit for TAKE_HOLD_SECONDS, once."""
     name = TAKEN
     fields = frozenset({"genesis", "actor", "head", "request", "taken", "item", "signature"})
-    held = "takes"
+    held, searching = "takes", False
 
     def __init__(self, rounds):
         self.rounds = rounds
@@ -1310,7 +1358,7 @@ class TakenKind:
             if (request, beacon) in rounds.refused:
                 return STALE
             if (since is not None and found is not None and since < now - SKEW
-                    and rounds._outranked((request, report), found[1].draw.beacon, slot, item["actor"], since)):
+                    and rounds._outranked((request, report), slot, item["actor"], since)):
                 return STALE  # an old search never displaces one that ranks first here (audit B2, second form)
         if found is None:
             return None
@@ -1328,8 +1376,7 @@ class TakenKind:
             if found is None:
                 return
             rounds.offered.setdefault(found[0], set()).add((slot, item["actor"]))
-            rounds._hold((request, report), slot, item["actor"], item["signature"], item.get("since"),
-                         found[1].draw.beacon)
+            rounds._hold((request, report), slot, item["actor"], item["signature"], item.get("since"))
             rounds.touched.add(request)
 
     def pieces(self):
@@ -1337,16 +1384,16 @@ class TakenKind:
         with rounds.lock:
             current = {(job.draw.report.request, job.draw.beacon) for job, *_ in (*rounds.prior.values(),
                                                                                   *rounds.jobs.values())}
-            # A take is announced while its miner holds the audit here: one that is over, or the second of two
-            # searches that crossed (_hold), would hold it again on a node that starts.
+            # A take is announced while its miner holds the audit here, a search while it is held: one that is
+            # over, or the second of two searches that crossed (_hold), would hold it again on a node that starts.
             return [piece for report, held in getattr(rounds, self.held).items()
                     for (beacon, slot), piece in held.items()
                     if (report[0], beacon) in current
-                    and self._item(piece)[0]["actor"] in rounds._holders(report, slot)]
+                    and self._item(piece)[0]["actor"] in rounds._holders(report, slot, self.searching)]
 
 
 class SearchTakenKind(TakenKind):
     """A take signed as its search began (SEARCH_TAKEN): the same piece with the second it began."""
     name = SEARCH_TAKEN
     fields = TakenKind.fields | {"since"}
-    held = "searches"
+    held, searching = "searches", True

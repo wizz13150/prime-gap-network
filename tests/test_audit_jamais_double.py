@@ -4,9 +4,12 @@ The machine that only audits is handed three audits, keeps one, and had signed f
 third 124 s later, when its two minutes were over, and a miner took it too. A take is now signed for what is kept,
 again as each search begins, and a miner leaves the audit its node knows another one is computing."""
 from collections import Counter
+from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+import sqlite3
 import sys
 import unittest
 
@@ -253,7 +256,8 @@ class OneSearchPerAudit(shown.Bench):
         self.assertEqual(crossed, [True, False], "B began first: B alone goes on")
 
     def test_the_second_of_two_crossed_searches_is_not_announced(self):
-        """Fable, 18 Dec 2026: a node that starts after the takes of the tickets are over hears the first one only."""
+        """Fable, 18 Dec 2026: a node that starts hears the first one only, also while the take of the other
+        one's ticket is still in force."""
         first, second = self.left.miner(m.A), self.right.miner(m.B)
         mine, theirs = self.takes(first, self.left)[0], self.takes(second, self.right)[0]
         crossed, talked = [], []
@@ -269,23 +273,119 @@ class OneSearchPerAudit(shown.Bench):
         self.assertEqual(sorted(crossed), [False, True])
         winner = m.A if crossed[1] else m.B
         self.talk(self.left, self.right)
-        self.now += ar.TAKE_HOLD_SECONDS + 1
         announced = [(node, kind._item(piece)[0]["actor"]) for node in (self.left, self.right)
                      for kind in [node.relay.kinds[ar.SEARCH_TAKEN]] for piece in kind.pieces()]
         self.assertEqual([actor for _, actor in announced], [winner])  # by the node that told it to go on
 
-    def test_the_takes_of_eight_successive_miners_are_kept(self):
-        """762d54a6 kept the takes of eight successive miners (MAX_TAKES); the next ones hold nothing. A miner that
-        searches an audit now signs three: for what it keeps, as its search begins and the old kind (93ef19f0)."""
+    def test_a_place_full_of_takes_that_are_over_holds_a_new_search(self):
+        """Fable, 18 Dec 2026: each signature holds once, so the takes that are over stayed in their place. On a hard
+        report, one search after another filled it (MAX_TAKES): A was told to go on, its search held nothing, and B
+        was handed the audit 130 s later."""
+        first, second = self.left.miner(m.A), self.right.miner(m.B)
+        mine = self.takes(first, self.left)[0]
+        self.talk(self.left, self.right)
+        request, slot = key(mine)
+        for node in (self.left, self.right):  # the searches of the miners before them, over
+            for report, slots in node.service.autonomous.held.items():
+                if report[0] == request:
+                    takes = slots.setdefault(slot, {})
+                    for n in range(ar.MAX_TAKES - len(takes)):
+                        takes["over %d" % n] = m.OWNER, 0, int(ar.time.time()) - ar.SEARCH_HOLD_SECONDS
+        self.assertTrue(first.autonomous.tell_taken(first, None, (mine,), int(ar.time.time())))
+        self.talk(self.left, self.right)
+        self.now += ar.TAKE_HOLD_SECONDS + 10
+        handed = {key(task) for task in self.takes(second, self.right)}
+        self.assertTrue(handed, "nothing was handed out there")
+        self.assertNotIn(key(mine), handed)
+
+    def test_two_searches_of_one_second_rank_alike_on_two_anchors(self):
+        """Fable, 18 Dec 2026: a report not yet in a block may be drawn on two anchors by two nodes (_drawn_on).
+        Two searches begun in the same second are told apart by a digest: had it named the draw, each node would
+        keep its own miner (both compute) or the other one (neither does, for an hour)."""
+        rounds = self.right.service.autonomous
+        first, second = self.left.miner(m.A), self.right.miner(m.B)
+        tasks = self.takes(first, self.left)
+
+        def flips(beacon, task):  # the digests of the two anchors order A and B the other way on that audit
+            request, slot = key(task)
+            return len({ar.audit_draw_key(drawn, m.A, request, slot) < ar.audit_draw_key(drawn, m.B, request, slot)
+                        for drawn in (task.job.draw.beacon, beacon)}) == 2
+        anchors = [(97, self.blocks[97])] + [(96, m.vectors.beacon(n)) for n in range(70, 90)]
+        height, beacon, mine = next((h, b, task) for h, b in anchors for task in tasks if flips(b, task))
+        self.blocks[height] = beacon
+        with rounds.lock:  # the right node draws that report on a block before
+            job, draw, _ = rounds.prior[key(mine)[0]]
+            rounds.prior[key(mine)[0]] = (*rounds._drawn_on(job, draw, beacon, height), height)
+        theirs = {key(task): task for task in self.takes(second, self.right)}
+        self.assertEqual(theirs[key(mine)].job.draw.beacon, beacon)
+        crossed, talked = [], []
+
+        def meanwhile():  # both nodes wait: the takes cross meanwhile
+            if not crossed:
+                crossed.append(None)
+                crossed[0] = second.autonomous.tell_taken(second, None, (theirs[key(mine)],), int(ar.time.time()))
+            elif not talked:
+                talked.append(self.talk(self.left, self.right))
+        self.waited = meanwhile
+        crossed.append(first.autonomous.tell_taken(first, None, (mine,), int(ar.time.time())))
+        self.assertEqual(sorted(crossed), [False, True])
+
+    def test_an_audit_two_miners_computed_is_counted(self):
+        """For the bench (Fable, 18 Dec 2026): a node that holds two miners' answers to one audit counts it."""
         worker = self.auditor(self.left, m.A, 18)
         task = self.takes(worker, self.left)[0]
         self.assertTrue(worker.compute(task))
-        request, slot = key(task)
-        signed = [sum(len(slots.get(slot, {})) for report, slots in node.service.autonomous.held.items()
-                      if report[0] == request) for node in (self.left, self.right)]
-        self.assertEqual(signed[0], 3)  # its node; a neighbour hears the last one of each kind
-        self.assertLessEqual(signed[1], 3)
-        self.assertGreaterEqual(ar.MAX_TAKES, 8 * 3)
+        rounds, (request, slot) = self.left.service.autonomous, key(task)
+        subject = ar.prior_key(request)
+        with rounds.lock:
+            answer = rounds.answers[subject][slot]
+            rounds._keep(subject, m.A, answer, None, {})  # its own, heard again from a neighbour
+            self.assertEqual(rounds.service.stats["audit_twice"], 0)
+            rounds._keep(subject, m.B, replace(answer, actor=m.B), None, {})
+        self.assertEqual(self.left.service.stats["audit_twice"], 1)
+
+    def test_a_search_held_an_hour_without_an_answer_is_counted(self):
+        """For the bench (Fable, 18 Dec 2026): a search that held its audit to the end of its lease, and the audit
+        got no answer meanwhile. A search that was answered is not counted."""
+        stopped = self.left.miner(m.A)
+        task = self.takes(stopped, self.left)[0]
+        self.assertTrue(stopped.autonomous.tell_taken(stopped, None, (task,), int(ar.time.time())))
+        self.talk(self.left, self.right)
+        self.right.service.step()  # its neighbours are heard: it hands audits out
+        self.now += ar.TAKE_HOLD_SECONDS + 1  # the takes of its ticket are over
+        other = self.auditor(self.right, m.B, 18)
+        self.assertTrue(other.compute(self.takes(other, self.right)[0]))
+        self.now += ar.SEARCH_HOLD_SECONDS
+        for _ in range(2):
+            for node in (self.left, self.right):
+                node.service.step()
+        self.assertEqual([node.service.stats["held_idle"] for node in (self.left, self.right)], [1, 1])
+
+    def test_an_answer_to_a_report_out_of_its_hour_then_placed_is_kept(self):
+        """Fable, 18 Dec 2026: A searches a report not yet in a block; its hour ends, then a block that was mined
+        before holds it. Core draws it on that block; A's answer, drawn on the anchor before, is never lost."""
+        moved = []
+
+        def meanwhile():
+            if not moved:
+                moved.append(key(task)[0])
+                for node in (self.left, self.right):
+                    with closing(sqlite3.connect(node.database)) as db, db:
+                        db.execute("UPDATE compact_gold_deposits SET deadline=0")
+                    node.service.step()
+                self.assertNotIn(moved[0], self.left.service.autonomous.prior, "still in its hour")
+                self.blocks[m.HEIGHT] = m.BLOCK
+                for node in (self.left, self.right):
+                    node.height = m.HEIGHT
+                    node.service.step()
+        worker = self.auditor(self.left, m.A, 18, meanwhile)
+        task = self.takes(worker, self.left)[0]
+        self.assertTrue(worker.compute(task), self.events)
+        self.assertTrue(moved)
+        rounds, (request, slot) = self.left.service.autonomous, key(task)
+        kept = [answers.get(slot) for subject, (job, _) in rounds.jobs.items() if job.draw.report.request == request
+                for answers in [rounds.answers.get(subject, {})]]
+        self.assertEqual([answer.actor for answer in kept], [m.A], "kept under its place, on the draw it names")
 
     def test_a_node_older_than_the_search_kind_holds_the_audit(self):
         """66007aa1 carries "taken-audit" only, and ignores the other kind without a strike (neighbour_relay:
