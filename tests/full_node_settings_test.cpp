@@ -180,7 +180,8 @@ static void roleSwitch() {
     check(requests == 1, "confirming restarts in the other mode");
 }
 
-// Beside the switch: how the full node answered, measured here. Never an invented capacity.
+// Beside the switch: the word for the whole network (Beta 136, Alex 18 Dec 2026), from the full node's index. The waits
+// this Horizon measured stay in the tooltip. Never an invented capacity (tests/network_index_view_test.cpp draws the rest).
 static void fullNodeAnswers() {
     QWidget window;
     QLabel notice;
@@ -189,16 +190,20 @@ static void fullNodeAnswers() {
     auto* label = selector.findChild<QLabel*>("pgn-startup-gateway-exchanges");
     check(label && !selector.findChild<QLabel*>("pgn-startup-coordination-capacity"), "the coordination estimate is gone");
     if (!label) return;
-    check(label->text() == "Full node · Not measured yet", "nothing is shown before an exchange");
+    check(label->text() == "Network · Unknown", "nothing is known before the first index");
     check(!label->text().contains("Coordination"), "no coordination capacity");
     selector.recordGatewayExchange({"node.example", 0.31, false});
-    check(label->text() == "Full node · answers in 0.3 s · 0 refused in 10 min", "a measured answer is shown");
+    check(label->text() == "Network · Unknown", "a measured wait does not make up a network word");
+    check(label->toolTip().contains("Full node · answers in 0.3 s · 0 refused in 10 min"), "the measured answer is in the tooltip");
     check(label->toolTip().contains("node.example"), "the tooltip names the node");
     selector.recordGatewayExchange({"node.example", 3.0, true});
-    check(label->text() == "Full node · answers in 0.3 s · 1 refused in 10 min", "a refusal is counted");
+    check(label->toolTip().contains("Full node · answers in 0.3 s · 1 refused in 10 min"), "a refusal is counted");
+    selector.setNetworkIndex(QJsonObject{{"schema", "PGN_NETWORK_INDEX_V1"}, {"state", "busy"}, {"reason", "places_at_70"},
+                                         {"coverage", QJsonObject{{"proven", 2}, {"declared", 0}, {"known", 2}}}});
+    check(label->text() == "Network · Busy", "the full node's word is shown");
+    check(label->toolTip().contains("From 2 proven full nodes of 2 known."), "the coverage is named");
     auto* hint = selector.findChild<QToolButton*>("pgn-startup-gateway-exchanges-hint");
-    check(hint && !hint->toolTip().contains("more full nodes") && !hint->toolTip().contains("can help"),
-          "the help no longer promises that another full node helps");
+    check(hint && hint->toolTip().contains("seen in the chain over 24 hours"), "the help says which nodes are added up");
 }
 
 int main(int argc, char** argv) {

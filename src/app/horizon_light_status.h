@@ -105,6 +105,41 @@ public:
     // Every exchange with a node: the wait until its answer, or that it was refused or cut off.
     std::function<void(const ui::GatewayExchange&)> onExchange;
 
+    // The network index of the full node this Horizon reads (Beta 136, /v1/network-index): its "index" object,
+    // {"unsupported": true} from an older full node that does not know the route, or {} when nothing usable came back.
+    void readNetworkIndex(std::function<void(QJsonObject)> consume)
+    {
+        if (m_request.url().isEmpty()) {
+            consume({});
+            return;
+        }
+        auto request = m_request;
+        auto url = request.url();
+        url.setPath(QStringLiteral("/v1/network-index"));
+        request.setUrl(url);
+        read(request, MaxNetworkIndexBytes, [this, consume = std::move(consume)](QNetworkReply& reply, bool pinned) {
+            const auto status = reply.attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (pinned && status == 404) {
+                consume(QJsonObject{{"unsupported", true}});
+                return;
+            }
+            if (!pinned || !validResponse(reply, MaxNetworkIndexBytes)) {
+                consume({});
+                return;
+            }
+            const auto result = QJsonDocument::fromJson(reply.readAll()).object();
+            const auto index = result.value("index").toObject();
+            const auto state = index.value("state").toString();
+            if (result.value("schema") != QStringLiteral("PGN_LIGHT_NETWORK_INDEX_V1") || result.value("genesis") != m_genesis ||
+                index.value("schema") != QStringLiteral("PGN_NETWORK_INDEX_V1") ||
+                !QStringList{"fluid", "busy", "saturated", "unknown"}.contains(state)) {
+                consume({});
+                return;
+            }
+            consume(index);
+        });
+    }
+
     void readAuditBacklog(qint64 height, const QString& head, std::function<void(QJsonObject)> consume)
     {
         if (m_request.url().isEmpty()) {
@@ -783,6 +818,7 @@ private:
     }
 
     static constexpr qint64 MaxStatusBytes = 4096;
+    static constexpr qint64 MaxNetworkIndexBytes = 64 * 1024;
     static constexpr qint64 MaxOpenStatusBytes = 64 * 1024;
     static constexpr qint64 MaxAtlasBytes = 528 * 1024;
     QNetworkAccessManager m_network;

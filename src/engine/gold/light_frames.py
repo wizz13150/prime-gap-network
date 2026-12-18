@@ -113,8 +113,9 @@ class _Held:
 class LightPeers:
     """The Light Miners connected to this full node, and the answers it gives them."""
 
-    def __init__(self, gateway, *, clock=monotonic, places=MAX_LIGHT_PEERS):
+    def __init__(self, gateway, *, clock=monotonic, places=MAX_LIGHT_PEERS, load=None):
         self.gateway, self.clock, self.places = gateway, clock, places
+        self.load = load   # service_load.ServiceLoad: refusals by cause and exchanges served (network index)
         self._peers = {}   # Core peer id -> last message
         self._calls = {}   # (peer, call) -> _Held
         self._bytes = 0
@@ -135,6 +136,18 @@ class LightPeers:
         self._peers.pop(peer, None)
         for key in [key for key in self._calls if key[0] == peer]:
             self._drop(key)
+
+    def in_use(self):
+        """(Light Miners holding a place now, places): what the network index announces."""
+        now = self.clock()
+        with self._lock:
+            return sum(1 for seen in self._peers.values() if now - seen < QUIET_SECONDS), self.places
+
+    def _tally(self, cause):
+        """A refusal for the network index (service_load); answers are counted in loopback_http only."""
+        load = self.load
+        if load is not None:
+            load.refused(cause)
 
     def _drop(self, key):
         held = self._calls.pop(key, None)
@@ -164,12 +177,14 @@ class LightPeers:
         release(peer) ends the connection of a Light Miner that has no place here."""
         admitted, leaving = self._admit(peer)
         if not admitted:
+            self._tally("light_places_full")
             send(503, error("light_places_full"))
         for other in leaving:
             release(other)
         if not admitted:
             return
         if not self._slots.acquire(blocking=False):
+            self._tally("work_queue_full")
             send(503, error("work_queue_full"))
             return
         try:
@@ -282,6 +297,7 @@ class LightPeers:
             size = sum(map(len, parts))
             with self._lock:
                 if self._bytes + size > HELD_BYTES:
+                    self._tally("work_queue_full")
                     status, parts = 503, pack(error("work_queue_full"))
                 else:
                     held = self._keep(key, None, 0)
