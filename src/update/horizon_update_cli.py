@@ -99,10 +99,12 @@ def _native_lifecycle(context):
 def _activate(store,candidate,request,lifecycle_factory,writer_wait):
     """Drain, start and verify the candidate, then commit; or restore the previous one."""
     native_install=lifecycle_factory is None
+    before_drain=None
     if native_install:
         from horizon_runtime_preflight import candidate_runtime_preflight
-        candidate_runtime_preflight(Path(candidate['cohort']),
-            expected_inventory_sha256=candidate['inventory_sha256'])
+        # Run on the files activate() has just verified, before any shutdown.
+        def before_drain(path,verified):
+            candidate_runtime_preflight(path,expected_inventory_sha256=candidate['inventory_sha256'],verified=verified)
         lifecycle_factory=_native_lifecycle(store.context)
     # The factory writes its lifecycle journal. Construct it only after
     # activate() owns the store lock and has preserved/refused old recovery.
@@ -120,7 +122,7 @@ def _activate(store,candidate,request,lifecycle_factory,writer_wait):
     def restore(*args):
         if lifecycle is not None:return lifecycle.restore_previous(*args)
     try:
-        committed=store.activate(candidate,drain,start,restore,writer_wait=writer_wait)
+        committed=store.activate(candidate,drain,start,restore,writer_wait=writer_wait,before_drain=before_drain)
         if committed:
             try:progress.report('committed',completed=1,total=1,force=True)
             except OSError:
@@ -181,7 +183,7 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
         committed=_activate(store,candidate,request,lifecycle_factory,90)
         return dict(schema='PGN_UPDATE_ROLLBACK_RESULT_V1',rollback_performed=committed,
             installation_performed=committed,installation_committed=committed,
-            process_control_performed=True,current=store.current(),warning=store.commit_warning)
+            process_control_performed=True,current=store.selector(),warning=store.commit_warning)
     selected=request['selected']
     stage.require(type(selected)is list and 1<=len(selected)<=4 and all(type(x)is str and x in stage.IDS for x in selected)and len(set(selected))==len(selected),'Choose one to four unique component IDs')
     stage.require(type(request['cache'])is str and Path(request['cache']).is_absolute(),'Absolute owned update-cache path required')
@@ -216,7 +218,7 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
     stage.require(all(type(request[k])is str and Path(request[k]).is_absolute()for k in ('base_cohort','installation_store')),'Absolute code/store paths required')
     store_path=Path(request['installation_store'])
     store=(CohortStore(store_path,context,context_sha,running_base=Path(request['base_cohort']),
-                       before_preparation=action=='prepare_install' and context['platform']=='windows-x86_64')
+                       before_preparation=action in ('prepare_install','install') and context['platform']=='windows-x86_64')
            if store_path.exists() and (action!='prepare_install' or os.path.lexists(store_path/'current.json'))
            else CohortStore.initialize(store_path,Path(request['base_cohort']),context,context_sha,
                                        running_base=Path(request['base_cohort'])))
@@ -253,7 +255,7 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
                 client.cache_cleanup_warning='Update installed; temporary downloads could not be cleaned.'
         return dict(schema='PGN_UPDATE_INSTALL_RESULT_V1',publisher_authenticated=True,
             installation_performed=committed,installation_committed=committed,
-            selected=candidate['selected'],current=store.current(),process_control_performed=True,
+            selected=candidate['selected'],current=store.selector(),process_control_performed=True,
             warning=' '.join(filter(None,[store.commit_warning,client.cache_cleanup_warning])))
     return dict(schema='PGN_UPDATE_INSTALL_PREPARATION_V1',publisher_authenticated=True,
         candidate=candidate,installation_performed=False,process_control_performed=False,
