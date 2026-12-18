@@ -62,6 +62,8 @@
 #include <QSet>
 #include <QFutureWatcher>
 #include <QtConcurrent/QtConcurrentRun>
+#include <QElapsedTimer>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -143,6 +145,7 @@ class VanityView final:public QWidget {
  QButtonGroup* patternModes_{};QLabel* patternFeedback_{};QLabel* patternJoin_{};QTimer* patternValidation_{};quint64 patternRevision_{};bool patternReady_{};
  bool testnet_{};QPointer<pgn::wallet::CoreRuntime> runtime_;QPushButton *export_{},*import_{},*importFile_{},*importKey_{};bool keyOperation_{};
  std::shared_ptr<bool> callbacksAlive_{std::make_shared<bool>(true)};
+ std::shared_ptr<std::atomic_bool> commandsStopped_{std::make_shared<std::atomic_bool>(false)};
  VanityBatch batch_;std::uint64_t item_{},preparingToken_{};QSpinBox* count_{};QButtonGroup* countChoices_{};QLabel* batchCount_{};QTableWidget* results_{};QPushButton* older_{};QPushButton* newer_{};
  QBoxLayout *composer_{},*keyActions_{};QFrame* patternField_{};QLabel *preview_{},*stats_{},*saved_{},*empty_{};QProgressBar* chance_{};
  double lastRate_{},searchDifficulty_{1};int addressLength_{};
@@ -224,7 +227,7 @@ public:
   QTimer::singleShot(0,this,[this,accepted=callbacksAlive_]{if(*accepted){inventory();updateKeyActions();}});auto* keyClock=new QTimer(this);keyClock->setInterval(1000);connect(keyClock,&QTimer::timeout,this,[this]{updateKeyActions();});keyClock->start();
  }
  ~VanityView()override{
-  *callbacksAlive_=false;closing_=true;
+  *callbacksAlive_=false;*commandsStopped_=true;closing_=true;
   for(auto* timer:findChildren<QTimer*>())timer->stop();
   for(auto* child:findChildren<QObject*>())QObject::disconnect(child,nullptr,this,nullptr);
   for(const auto& worker:workers_)if(!worker->finished&&worker->host=="local"&&!directory_.isEmpty()){QFile cancel(directory_+"/cpu.cancel");if(cancel.open(QIODevice::WriteOnly))cancel.write("stop\n");}
@@ -352,16 +355,27 @@ private:
    return {};
   }catch(const std::exception& error){return QString::fromUtf8(error.what());}
  }
- QProcess* execute(const QString& program,const QStringList& args,const QByteArray& input,Done done,int timeout=20000){
-  auto* p=new QProcess(this);
+ // A generator or ssh command runs on a worker thread and answers on this one.
+ // Windows scans a newly installed generator when it first starts it (0.7 to 2 s
+ // measured): that start must never wait on the page. Closing the page stops it.
+ void execute(const QString& program,const QStringList& args,const QByteArray& input,Done done,int timeout=20000){
+  auto* watcher=new QFutureWatcher<QJsonObject>(this);
+  connect(watcher,&QFutureWatcherBase::finished,this,[watcher,done=std::move(done),accepted=callbacksAlive_]{const auto o=watcher->result();watcher->deleteLater();if(*accepted)done(o);});
+  watcher->setFuture(QtConcurrent::run([program,args,input,timeout,stopped=commandsStopped_]{
+   QProcess p;
 #ifdef Q_OS_WIN
-  p->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args){args->flags|=CREATE_NO_WINDOW;});
+   p.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* a){a->flags|=CREATE_NO_WINDOW;});
 #endif
-  auto timer=new QTimer(p);timer->setSingleShot(true);p->setProgram(program);p->setArguments(args);p->setProperty("pgn_done",false);
-  connect(timer,&QTimer::timeout,p,[p]{p->setProperty("pgn_timeout",true);p->kill();});
-  connect(p,&QProcess::started,p,[p,input]{if(!input.isEmpty())p->write(input+"\n");p->closeWriteChannel();});
-  auto complete=[this,p,timer,done=std::move(done)]{if(p->property("pgn_done").toBool())return;p->setProperty("pgn_done",true);timer->stop();const auto bytes=p->readAllStandardOutput();auto o=bytes.size()<=32768?QJsonDocument::fromJson(bytes.trimmed()).object():QJsonObject{};if(o.isEmpty())o={{"status","error"},{"error",p->property("pgn_timeout").toBool()?"Device operation timed out.":"Device returned no valid bounded result."}};p->deleteLater();done(o);};
-  connect(p,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[complete](int,QProcess::ExitStatus){complete();});connect(p,&QProcess::errorOccurred,this,[p,complete](auto){if(p->state()==QProcess::NotRunning)complete();});p->start();timer->start(timeout);return p;
+   bool timedOut=false;QElapsedTimer clock;clock.start();p.start(program,args);
+   if(p.waitForStarted(timeout)){
+    if(!input.isEmpty())p.write(input+"\n");p.closeWriteChannel();
+    while(!p.waitForFinished(100)&&p.state()!=QProcess::NotRunning)
+     if(*stopped||clock.elapsed()>=timeout){timedOut=!*stopped;p.kill();p.waitForFinished(1500);break;}
+   }else timedOut=p.state()!=QProcess::NotRunning;
+   const auto bytes=p.readAllStandardOutput();auto o=bytes.size()<=32768?QJsonDocument::fromJson(bytes.trimmed()).object():QJsonObject{};
+   if(o.isEmpty())o={{"status","error"},{"error",timedOut?"Device operation timed out.":"Device returned no valid bounded result."}};
+   return o;
+  }));
  }
  void local(const QStringList& a,Done done,const QByteArray& input={}){execute(helper_,a,input,std::move(done));}
  QStringList sshArgs(const QString& command)const{return pgn::mining::makeSshConnectionCommand(sshEndpoint_,command).arguments;}
