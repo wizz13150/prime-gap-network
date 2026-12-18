@@ -9,6 +9,7 @@
 #include "wallet/core_link_state.h"
 #include "wallet/peer_bootstrap.h"
 #include "wallet/core_recovery_policy.h"
+#include "wallet/stranded_fork_guard.h"
 #include <QObject>
 #include <QPointer>
 #include <QJsonArray>
@@ -185,6 +186,15 @@ private:
  QString linkDetail_;
  bool checking_{},connected_{},launching_{},stopping_{},allowNew_{},orphanedStart_{};
  bool managedUpgradePending_{},restartAfterManagedUpgrade_{};
+ // Gold 551f12d3 return to the network after Core 1.0.28 forks (19 Dec 2026).
+ // One -reindex-chainstate start per Core executable after an exact startup
+ // recheck refusal; marker in runtimeDirectory_, never in wallet-core.json.
+ bool reindexChainstateNextLaunch_{};
+ static constexpr auto RecheckRebuildMarker="core-recheck-rebuild.json";
+ bool recheckRebuildAlreadyTried()const;
+ bool rememberRecheckRebuild();
+ void repairJournal(const QString&);
+ std::unique_ptr<StrandedForkGuard> forkGuard_;quint64 forkGuardGeneration_{};
  QElapsedTimer managedUpgradeRetry_;
  CoreEpoch ticketDomainOwner_;
  QJsonObject ticketDomain_;

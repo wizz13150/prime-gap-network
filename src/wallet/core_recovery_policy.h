@@ -116,6 +116,14 @@ public:
  CoreDatabaseFailure databaseFailure()const{
   return usable_&&!disk_&&!memory_&&!otherFatal_&&databaseCorruption_&&shutdown_?databaseFailure_:CoreDatabaseFailure::None;
  }
+ // Core 1.0.29+ startup recheck refused a stored block under the current
+ // rules and the headless node stopped (diagnostics of 18 Dec 2026 22:50:33):
+ // "[error] Native recheck at height N: ...", "Corrupted block database
+ // detected.", then "Shutdown done", in this run and in that order, with no
+ // LevelDB, disk, memory or other fatal witness.
+ bool nativeRecheckRejected()const{
+  return usable_&&nativeRecheck_&&corruptedBlockDatabase_&&recheckShutdown_&&!disk_&&!memory_&&!otherFatal_&&!databaseCorruption_;
+ }
  bool usable()const{return usable_;}
 private:
  void line(std::string_view text){
@@ -151,10 +159,15 @@ private:
   if(text=="Block index and chainstate loaded"){
    databaseCorruption_=false;
    databaseFailure_=CoreDatabaseFailure::None;
+   nativeRecheck_=corruptedBlockDatabase_=recheckShutdown_=false;
   }
+  if(stamped&&error&&prefix("Native recheck at height ")){nativeRecheck_=true;corruptedBlockDatabase_=recheckShutdown_=false;}
+  if(stamped&&!error&&nativeRecheck_&&text=="Corrupted block database detected."){corruptedBlockDatabase_=true;recheckShutdown_=false;}
   if(text=="Shutdown done"&&(disk_||databaseCorruption_))shutdown_=true;
+  if(stamped&&corruptedBlockDatabase_&&text=="Shutdown done")recheckShutdown_=true;
  }
  bool usable_{true},disk_{},otherFatal_{},shutdown_{},databaseCorruption_{},memory_{};
+ bool nativeRecheck_{},corruptedBlockDatabase_{},recheckShutdown_{};
  CoreDatabaseFailure databaseFailure_{CoreDatabaseFailure::None};
  std::string pending_;
 };
