@@ -1,0 +1,132 @@
+// The network index beside the mode switch, and its four cards (Beta 136). The indexes drawn here are the ones the full
+// node computes: tests/fixtures/network_index_cases.json is written and checked by tests/test_network_index.py from
+// src/engine/gold/network_index.py, so both sides say the same word for the same numbers.
+// Usage: pgn-network-index-view-test <cases.json> [captures folder]
+#include "ui/horizon_role_selector.h"
+#include "ui/network_index_view.h"
+#include "ui/render/horizon_primary_navigation.h"
+#include <QApplication>
+#include <QDir>
+#include <QFile>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QJsonDocument>
+#include <QLabel>
+#include <QMouseEvent>
+#include <iostream>
+
+static int failures = 0;
+static void check(bool okay, const QString& label) {
+    if (okay) return;
+    ++failures;
+    std::cerr << "FAIL " << label.toStdString() << '\n';
+}
+
+using namespace pgn::ui;
+
+static void words(const QJsonObject& cases) {
+    const QMap<QString, QString> expected{{"fluid", "Network · Fluid"}, {"busy", "Network · Busy"},
+                                          {"saturated", "Network · Saturated"}, {"unknown", "Network · Unknown"}};
+    for (auto it = expected.cbegin(); it != expected.cend(); ++it) {
+        const auto index = cases.value(it.key()).toObject();
+        check(index.value("state") == it.key(), "the shared case is " + it.key());
+        const auto word = networkIndexWord(index);
+        check(word.label == it.value(), "the word for " + it.key());
+        check(word.color == networkIndexColor(it.key()), "the colour for " + it.key());
+        const auto cards = networkIndexCards(index);
+        check(cards.size() == 4, "four cards for " + it.key());
+        check(cards.at(2).value == networkIndexStateName(it.key()), "the congestion card says the word for " + it.key());
+        for (const auto& card : cards) check(!card.accessibleName().isEmpty(), "every card is named for " + it.key());
+    }
+    const auto fluid = networkIndexCards(cases.value("fluid").toObject());
+    check(fluid.at(0).value == "3 full nodes", "only the 3 proven nodes are counted");
+    check(fluid.at(0).lines.join(' ').contains("+ 1 declared only, not counted"), "the unproven node is shown apart");
+    check(fluid.at(1).value == "28 %", "the load is the fuller kind of places (Light Miner places 10 / 36)");
+    check(fluid.at(2).lines.join(' ').contains("temporary refusals: 6 (not congestion)"), "temporary refusals are not congestion");
+    const auto saturated = networkIndexCards(cases.value("saturated").toObject());
+    check(saturated.at(2).lines.first() == "2 nodes refusing for lack of room", "the refusing nodes are counted");
+    check(networkIndexWord({}).label == "Network · Unknown", "nothing read yet is unknown");
+    check(networkIndexWord(QJsonObject{{"unsupported", true}}).tooltip.contains("older version"), "an older full node is named");
+    const auto stale = networkIndexShown(cases.value("fluid").toObject(), 5 * 60 * 1000 + 1);
+    check(stale.value("state") == "unknown" && stale.value("reason") == "stale", "an index older than 5 minutes is unknown");
+    check(networkIndexShown(cases.value("fluid").toObject(), 4 * 60 * 1000).value("state") == "fluid", "a recent index is shown");
+}
+
+static QWidget* topBar(HorizonRoleSelector*& selector) {
+    auto* top = new QFrame;
+    top->setObjectName("horizonCoinNavigation");
+    top->setStyleSheet(HorizonPrimaryNavigationStyle());
+    auto* box = new QHBoxLayout(top);
+    box->setContentsMargins(14, 5, 14, 5);
+    box->addStretch(1);
+    auto* notice = new QLabel(top);
+    notice->hide();
+    selector = new HorizonRoleSelector({pgn::app::HorizonRole::LightMiner, {}}, [](pgn::app::HorizonRole) { return true; },
+                                       notice, top);
+    box->addWidget(selector);
+    top->setFixedSize(560, 43);
+    return top;
+}
+
+static void labelAndCards(const QJsonObject& cases, const QString& captures) {
+    HorizonRoleSelector* selector = nullptr;
+    QWidget host;
+    auto* top = topBar(selector);
+    top->setParent(&host);
+    host.resize(top->size());
+    host.show();
+    auto* label = selector->findChild<QLabel*>("pgn-startup-gateway-exchanges");
+    check(label && label->text() == "Network · Unknown", "the label starts unknown");
+    int asked = 0;
+    selector->refreshNetworkIndex = [&asked] { ++asked; };
+    selector->recordGatewayExchange({"home.example", 0.12, false});
+    check(label->text() == "Network · Unknown", "the waits measured here no longer replace the word");
+    check(label->toolTip().contains("This computer: Full node · answers in 0.1 s"), "the waits stay in the tooltip");
+    selector->setNetworkIndex({});
+    check(label->text() == "Network · Unknown", "an unusable read changes nothing");
+    if (!captures.isEmpty()) top->grab().save(QDir(captures).filePath("libelle-inconnu.png"));
+    for (const auto* state : {"fluid", "busy", "saturated", "unknown"}) {
+        const QString name = QString::fromLatin1(state);
+        selector->setNetworkIndex(cases.value(name).toObject());
+        check(label->text() == "Network · " + networkIndexStateName(name), "the label shows " + name);
+        check(label->accessibleName() == label->text(), "the label is named for " + name);
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(4, 4), label->mapToGlobal(QPointF(4, 4)), Qt::LeftButton,
+                            Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(label, &release);
+        QApplication::processEvents();
+        auto* dialog = host.window()->findChild<QDialog*>("pgn-network-index-details");
+        check(dialog && dialog->isVisible(), "a click opens the cards for " + name);
+        if (!dialog) continue;
+        auto* congestion = dialog->findChild<QLabel*>("pgn-network-index-value-2");
+        check(congestion && congestion->text() == networkIndexStateName(name), "the cards follow the index for " + name);
+        if (!captures.isEmpty()) {
+            top->grab().save(QDir(captures).filePath(QStringLiteral("libelle-%1.png").arg(name)));
+            dialog->grab().save(QDir(captures).filePath(QStringLiteral("cartes-%1.png").arg(name)));
+        }
+        dialog->close();
+        QApplication::processEvents();
+    }
+    check(asked == 4, "every opening asks for a fresh index");
+    selector->setNetworkIndex(QJsonObject{{"unsupported", true}});
+    check(label->text() == "Network · Unknown", "an older full node gives unknown, never an error");
+}
+
+int main(int argc, char** argv) {
+    QApplication application(argc, argv);
+    if (argc < 2) {
+        std::cerr << "usage: pgn-network-index-view-test <cases.json> [captures]\n";
+        return 2;
+    }
+    QFile file(QString::fromLocal8Bit(argv[1]));
+    if (!file.open(QIODevice::ReadOnly)) {
+        std::cerr << "cannot read " << argv[1] << '\n';
+        return 2;
+    }
+    const auto cases = QJsonDocument::fromJson(file.readAll()).object();
+    const auto captures = argc > 2 ? QString::fromLocal8Bit(argv[2]) : QString{};
+    if (!captures.isEmpty()) QDir().mkpath(captures);
+    words(cases);
+    labelAndCards(cases, captures);
+    std::cout << (failures ? "FAILED " : "PASS ") << failures << '\n';
+    return failures != 0;
+}

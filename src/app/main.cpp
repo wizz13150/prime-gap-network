@@ -1179,6 +1179,16 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(lightStatus)lightStatus->onExchange=[roleSelector](const pgn::ui::GatewayExchange& exchange){
    if(roleSelector)roleSelector->recordGatewayExchange(exchange);
   };
+  // Beta 136: the word for the whole network, read from the same full node once a minute and when the cards open.
+  if(gatewayStatus){
+   const auto readIndex=[roleSelector,status=QPointer<pgn::app::HorizonLightStatus>(gatewayStatus)]{
+    if(status&&roleSelector)status->readNetworkIndex([roleSelector](QJsonObject index){if(roleSelector)roleSelector->setNetworkIndex(index);});
+   };
+   roleSelector->refreshNetworkIndex=readIndex;
+   auto* indexTimer=new QTimer(roleSelector);indexTimer->setInterval(60000);indexTimer->setTimerType(Qt::CoarseTimer);
+   QObject::connect(indexTimer,&QTimer::timeout,roleSelector.data(),readIndex);indexTimer->start();
+   QTimer::singleShot(5000,roleSelector.data(),readIndex);
+  }
  }
  auto* portableProfile=goldOnlyTestnet?new pgn::app::PortableSocialProfile(
      installedGenesis,applicationDirectory,pgn::app::mutableDataRoot(root),&window):nullptr;

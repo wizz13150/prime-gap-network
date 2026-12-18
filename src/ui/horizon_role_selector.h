@@ -2,12 +2,15 @@
 
 #include "app/horizon_startup_role.h"
 #include "ui/gateway_exchange_window.h"
+#include "ui/network_index_view.h"
 #include <QCheckBox>
 #include <QElapsedTimer>
 #include <QHBoxLayout>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
 #include <QPushButton>
@@ -18,13 +21,28 @@
 #include <functional>
 
 namespace pgn::ui {
-// Shows how the full node answered: measured by this Horizon, never a capacity.
+// The word for the whole network (Beta 136, Alex 18 Dec 2026: it replaces the full node's own waits here, for every
+// miner, Light Miners included). A click opens the four cards; the waits this Horizon measured stay in the tooltip.
 class HorizonGatewayLabel final : public QLabel {
 public:
     using QLabel::QLabel;
     QSize minimumSizeHint() const override { return {0, QLabel::minimumSizeHint().height()}; }
+    std::function<void()> onClick;
 
 protected:
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton && rect().contains(event->position().toPoint()) && onClick) onClick();
+        QLabel::mouseReleaseEvent(event);
+    }
+    void keyPressEvent(QKeyEvent* event) override {
+        if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter || event->key() == Qt::Key_Space) && onClick) {
+            onClick();
+            event->accept();
+            return;
+        }
+        QLabel::keyPressEvent(event);
+    }
+
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setPen(palette().color(foregroundRole()));
@@ -104,6 +122,9 @@ public:
         row->setSpacing(4);
         exchanges_ = new HorizonGatewayLabel(this);
         exchanges_->setObjectName("pgn-startup-gateway-exchanges");
+        exchanges_->setCursor(Qt::PointingHandCursor);
+        exchanges_->setFocusPolicy(Qt::StrongFocus);
+        exchanges_->onClick = [this] { openNetworkIndex(); };
         row->addWidget(exchanges_, 0, Qt::AlignVCenter);
         clock_.start();
         // Exchanges older than 10 minutes leave the label even when no new one arrives.
@@ -151,22 +172,49 @@ public:
         if (window_.record(exchange, clock_.elapsed())) presentExchanges();
     }
 
+    // The full node's /v1/network-index ("index" of PGN_LIGHT_NETWORK_INDEX_V1), or {"unsupported": true} from an
+    // older full node. An empty object leaves the last one in place.
+    void setNetworkIndex(const QJsonObject& index) {
+        if (index.isEmpty()) return;
+        index_ = index;
+        received_.start();
+        presentExchanges();
+        if (details_) details_->present(index_, received_.elapsed());
+    }
+    // Asked when the cards open, so they show a fresh index.
+    std::function<void()> refreshNetworkIndex;
+
 private:
     void presentExchanges() {
-        const auto text = gatewayExchangeText(window_.nodes(clock_.elapsed()), window_.measured());
-        exchanges_->setStyleSheet(QStringLiteral("QLabel{color:%1;font-size:11px;}")
-                                      .arg(text.refusals ? QStringLiteral("#e8bf72") : QStringLiteral("#81aeb7")));
-        exchanges_->setText(text.label);
-        exchanges_->setAccessibleName(text.label);
-        exchanges_->setToolTip(text.tooltip);
+        const auto shown = networkIndexShown(index_, received_.isValid() ? received_.elapsed() : 0);
+        const auto word = networkIndexWord(shown);
+        const auto measured = gatewayExchangeText(window_.nodes(clock_.elapsed()), window_.measured());
+        exchanges_->setStyleSheet(QStringLiteral("QLabel{color:%1;font-size:11px;}").arg(word.color));
+        exchanges_->setText(word.label);
+        exchanges_->setAccessibleName(word.label);
+        exchanges_->setAccessibleDescription(word.tooltip);
+        exchanges_->setToolTip(word.tooltip + QStringLiteral("\n\nThis computer: ") + measured.label + u'\n' + measured.tooltip);
+    }
+
+    void openNetworkIndex() {
+        if (!details_) {
+            details_ = new NetworkIndexDialog(window());
+            details_->setAttribute(Qt::WA_DeleteOnClose);
+        }
+        details_->present(index_, received_.isValid() ? received_.elapsed() : -1);
+        details_->show();
+        details_->raise();
+        details_->activateWindow();
+        if (refreshNetworkIndex) refreshNetworkIndex();
     }
 
     void addExchangeHint(QHBoxLayout* row) {
-        const auto summary = QStringLiteral("How quickly the full node answers this miner.");
+        const auto summary = QStringLiteral("How the whole network is doing: Fluid, Busy, Saturated or Unknown.");
         const auto detail = QStringLiteral(
-            "Horizon times each exchange with a full node and keeps the last 10 minutes. "
-            "A slow answer can come from the internet connection or from a busy full node; "
-            "this measure cannot tell which.");
+            "Every full node counts its places in use and its refusals, and signs them for the others once a minute. "
+            "Only full nodes seen in the chain over 24 hours are added up; with fewer than two, the word is Unknown. "
+            "The waits in the tooltip are this computer's own: a slow answer can come from the internet connection "
+            "or from a busy full node.");
         auto* hint = new QToolButton(this);
         hint->setObjectName("pgn-startup-gateway-exchanges-hint");
         hint->setText("?");
@@ -192,7 +240,10 @@ private:
 
     const app::HorizonRole active_;
     QPointer<QMessageBox> confirmation_;
-    QLabel* exchanges_{};
+    HorizonGatewayLabel* exchanges_{};
+    QPointer<NetworkIndexDialog> details_;
+    QJsonObject index_;
+    QElapsedTimer received_;
     GatewayExchangeWindow window_;
     QElapsedTimer clock_;
 };
