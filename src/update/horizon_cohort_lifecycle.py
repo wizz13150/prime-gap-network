@@ -81,7 +81,7 @@ class NativeCohortLifecycle:
         if self.had_core:
             profile=stage._json(stage._read_plain(self.core_runtime/'wallet-core.json',32768))
             program=Path(profile.get('executable',''))
-            if program.is_absolute() and not program.is_relative_to(self.base):
+            if program.is_absolute() and not program.is_relative_to(self.base) and program!=self.fixed_core():
                 self.external_core=dict(executable=str(program),executable_sha256=profile.get('executable_sha256'))
         self.owner_path=self.core_runtime/'wallet-owned.json'
         owner=self.owner_path
@@ -144,6 +144,12 @@ class NativeCohortLifecycle:
             raise DrainDeadlineError('Horizon is still closing. Retry recovery after it stops.')
         return True
 
+    def fixed_core(self):
+        # The UI runs Core from one fixed verified copy beside its profile (src/wallet/stable_core_program.h,
+        # 19 Dec 2026: Windows Firewall asks once per installation, not after every update). That copy is managed,
+        # never external: the new UI refreshes it and its pin, and a rollback restores the profile bytes.
+        return self.core_runtime/'program'/self.core_relative
+
     def rebind_profiles(self, candidate, *, expected_inventory_sha256=None):
         # The old paths came from the verified running base. For managed
         # activation, bind the new Core path to the authenticated inventory
@@ -169,6 +175,10 @@ class NativeCohortLifecycle:
                 stage.require(value.get('genesis_hash')==self.store.context['genesis_hash'],'Core profile genesis differs')
                 program=stage._plain_chain(value['executable'])
                 with program.open('rb')as stream:old_sha=hashlib.file_digest(stream,'sha256').hexdigest()
+                if program==self.fixed_core():
+                    # Left as it is; the candidate UI moves it to its own Core at start. Kept for rollback.
+                    self.profiles[path]=raw
+                    continue
                 pinned=self.external_core
                 if pinned is not None:
                     stage.require(pinned==dict(executable=str(program),executable_sha256=old_sha),
@@ -291,7 +301,7 @@ class NativeCohortLifecycle:
                 stage.require(hashlib.file_digest(stream,'sha256').hexdigest()==self.external_core['executable_sha256'],
                               'Configured external Core bytes changed')
             return
-        if program==cohort/self.core_relative:
+        if program==cohort/self.core_relative or program==self.fixed_core():
             return
         # A first launch can legitimately create a profile when none existed
         # at drain. Keep the newly selected data directory, wallet and ports.

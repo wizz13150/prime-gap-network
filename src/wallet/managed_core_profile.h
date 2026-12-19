@@ -59,6 +59,19 @@ inline QJsonObject replacement(const QJsonObject& original,const QJsonObject& bu
 }
 // Caller owns wallet-owned.lock. Runs outside the GUI thread. It never stops
 // a process, creates a wallet, changes network settings or moves user data.
+// True when prepareManagedCoreProfile may move the program binding in this pass: a new launch is allowed, no
+// setup, launch or relocation is pending, and the previous owner is confirmed stopped (or there is none).
+inline bool mayReplaceCoreProgram(const QString& runtime,bool allowChange,const CoreOwnerProbe& probe){
+    using namespace managed_core_detail;
+    if(!allowChange)return false;
+    for(const auto* name:{"/wallet-pending-setup.json","/wallet-launch-intent.json","/wallet-core-rebind.json"})
+        if(QFileInfo::exists(runtime+name))return false;
+    bool okay{};const auto owner=read(runtime+"/wallet-owned.json",8192,&okay);
+    if(!okay)return false;
+    if(owner.isEmpty())return true;
+    bool profileOkay{};const auto profile=read(runtime+"/wallet-core.json",32768,&profileOkay);
+    return profileOkay&&!profile.isEmpty()&&probe(CoreProfile::fromJson(object(profile)),object(owner))==CoreOwnerPresence::Absent;
+}
 // programRoot: where the Core program is taken from (stable_core_program.h); root stays the product root that
 // the wallet location is validated against. Empty: the program comes from root, as before 19 Dec 2026.
 inline CoreProfilePreparation prepareManagedCoreProfile(const QString& root,const QString& runtime,

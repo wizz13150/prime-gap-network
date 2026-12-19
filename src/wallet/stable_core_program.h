@@ -15,7 +15,10 @@ namespace pgn::wallet {
 // The copy is replaced only when the bundle changes, and it is used only after readCoreBundle has checked every
 // fingerprint of the copy itself. On any failure the cohort bundle is used as before: one more firewall
 // question, never a Core that cannot start. Called with the profile's wallet-owned.lock held, off the GUI thread.
-inline QString stableCoreProgramRoot(const QString& bundleRoot,const QString& runtime,const QString& chain){
+// mayReplace: the caller rebinds the profile in this same pass (new launch allowed, nothing pending, previous
+// owner stopped). Without it the copy is never rewritten: bytes changed under a pinned fingerprint would stop the
+// Core (Fable audit, 19 Dec). It is then used only when it already holds this very bundle.
+inline QString stableCoreProgramRoot(const QString& bundleRoot,const QString& runtime,const QString& chain,bool mayReplace=true){
 #ifndef Q_OS_WIN
     Q_UNUSED(runtime);Q_UNUSED(chain);
     return bundleRoot;
@@ -30,6 +33,7 @@ inline QString stableCoreProgramRoot(const QString& bundleRoot,const QString& ru
     if(wanted.isEmpty())return bundleRoot;
     const auto stable=QDir(runtime).filePath("program");
     if(manifest(stable)==wanted&&readCoreBundle(stable,chain).error.isEmpty())return stable;
+    if(!mayReplace)return bundleRoot;
     // Build the new copy beside the old one, check it whole, then swap the folders.
     const auto fresh=QDir(runtime).filePath("program.new"),old=QDir(runtime).filePath("program.old");
     QDir(fresh).removeRecursively();QDir(old).removeRecursively();

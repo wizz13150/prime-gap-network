@@ -834,7 +834,8 @@ void CoreRuntime::begin(bool allowNew,bool automatic){
   verifier_.setFuture(QtConcurrent::run([root,runtime,chain,allowNew,automatic,pinned,fixture]{
    if(fixture)return fixture();
    return automatic?prepareRecoveryProfile(root,runtime,chain,pinned):
-    prepareManagedCoreProfile(root,runtime,chain,allowNew,coreOwnerPresence,stableCoreProgramRoot(root,runtime,chain));
+    prepareManagedCoreProfile(root,runtime,chain,allowNew,coreOwnerPresence,
+      stableCoreProgramRoot(root,runtime,chain,mayReplaceCoreProgram(runtime,allowNew,coreOwnerPresence)));
   }));
 }
 void CoreRuntime::rpc(const QString& method,const QJsonArray& params,std::function<void(QJsonValue,QString)> consume,bool wallet,int timeoutMs,const QString& walletName,CoreRpcChannel channel,qsizetype responseLimit){
