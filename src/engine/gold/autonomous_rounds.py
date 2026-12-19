@@ -891,8 +891,12 @@ class AutonomousRounds:
             time.sleep(HEAD_WAIT_SECONDS)
         asked = subject
         with self.lock:
-            if type(subject) is not str or self.head != tip:
+            if type(subject) is not str:
                 raise InvalidScope("Unknown autonomous report at this head")
+            if self.head != tip:
+                # Not caught up with that block yet (the indexer took more than HEAD_WAIT under 25 miners, WIZZ
+                # bench 19 Dec 2026): "try again", like the changed-head case below, never "unknown report".
+                raise CoreObservationError("Audit head not read yet")
             if subject not in self.jobs and subject in self.prior:
                 job, subject = self.prior[subject][0], prior_key(subject)
             elif subject in self.jobs:
