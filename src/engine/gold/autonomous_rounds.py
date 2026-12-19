@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import json
 import sqlite3
 from threading import Lock, RLock
+import threading
 import time
 
 from autonomous_audits import AuditJob, Placed, reservation
@@ -59,6 +60,10 @@ SEARCH_HOLD_SECONDS = AUDIT_LEASE_SECONDS
 # announce it as they connect, and again 15 s later (EXCHANGE_LIFETIME) if this node was not listening yet.
 LISTEN_SECONDS = 30
 HEAD_WAIT_STEPS, HEAD_WAIT_SECONDS = 6, 0.5  # an answer on a block not read yet waits up to 3 s for it
+# Two searches of one audit that crossed between two doors: both doors rank them alike (_search_rank), and the miner
+# whose search ranks second stops (Alex 19 Dec 2026: no audit computed twice). It asks its door this often while it
+# computes, as the second miner of a ticket does (light_ticket_cycle TAKEN_CHECK_SECONDS).
+SEARCH_CHECK_SECONDS = 3.0
 
 
 def prior_key(request):
@@ -184,24 +189,62 @@ class AutonomousWorker:
             return reply.get("accepted") is not False
         return True  # an older node
 
+    def still_first(self, worker, task, since):
+        """False only when this miner's door says another miner's search of this audit ranks first (a door that
+        does not know says nothing: the search goes on)."""
+        taken = [[task.job.draw.report.request, task.job.draw.report.identity[::-1].hex(), task.job.draw.beacon,
+                  task.slot]]
+        try:
+            reply = worker._open_audit_exchange(worker.cycle._ready_head(), "answer",
+                                                dict(request=taken[0][0], answers={"taken": taken, "since": since}))
+        except Exception:
+            return True
+        return not (isinstance(reply, dict) and reply.get("outranked") is True)
+
     def samples(self, worker, task):
         """The function that gives (count, trace) for each centile of this slot."""
         return self.compute
 
     def perform(self, worker, task, submit):
-        if not self.tell_taken(worker, None, (task,), int(time.time())):
+        since = int(time.time())
+        if not self.tell_taken(worker, None, (task,), since):
             return False  # two miners never compute one audit: decided before the native batch starts
         # Signed as before too (93ef19f0): a node older than the second of a search holds it for two minutes.
         self.tell_taken(worker, None, (task,))
-        job, actor = task.job, worker.cycle.script
-        compute, found = self.samples(worker, task), []
+        job, actor, found = task.job, worker.cycle.script, []
+        outranked, over = threading.Event(), threading.Event()
 
-        def searched(start, end, index):
-            sample = compute(start, end, index)
-            found.append(centile_point(self.curve, job.draw.report, index, sample))
-            return sample
+        def watch():
+            # A search that crossed another one between two doors is known within seconds (urgent relay): the one
+            # that ranks second stops its native batch, whatever the time it already spent (as a ticket does,
+            # light_ticket_cycle). Bench 19 Dec 2026: two searches 1.2 s apart, the takes known 3 s later.
+            while not over.wait(SEARCH_CHECK_SECONDS):
+                if not self.still_first(worker, task, since):
+                    outranked.set()
+                    return
 
-        answer = job.answer(self.curve, actor, task.slot, lambda _, msg: worker.cycle.sign(msg), compute=searched)
+        threading.Thread(target=watch, daemon=True, name="audit-search-watch").start()
+        _watching.event = outranked  # the native engine stops on it (desktop_light_worker.run_jobs)
+        try:
+            compute = self.samples(worker, task)
+
+            def searched(start, end, index):
+                if outranked.is_set():
+                    raise _SearchOutranked()
+                sample = compute(start, end, index)
+                found.append(centile_point(self.curve, job.draw.report, index, sample))
+                return sample
+
+            answer = job.answer(self.curve, actor, task.slot, lambda _, msg: worker.cycle.sign(msg),
+                                compute=searched)
+        except Exception:
+            if not outranked.is_set():
+                raise
+            worker.status("Another miner began this audit first. Moving to other work.")
+            return False
+        finally:
+            over.set()
+            _watching.event = None
         worker.cycle.note_completed_computation()
         points = b"".join(found)
         if points == job.committed(task.slot):
@@ -231,6 +274,19 @@ class AutonomousWorker:
             return send()
         submit(send)
         return True
+
+
+_watching = threading.local()
+
+
+def audit_outranked():
+    """While this thread computes an autonomous audit: the event set once another miner's search of it ranks
+    first. The native engine stops on it as on a taken ticket (desktop_light_worker.run_jobs). None otherwise."""
+    return getattr(_watching, "event", None)
+
+
+class _SearchOutranked(Exception):
+    """Another miner's search of this audit ranks first: this one stops (SEARCH_CHECK_SECONDS)."""
 
 
 class AutonomousRounds:
@@ -590,9 +646,18 @@ class AutonomousRounds:
             _check_since(since)
         except (TypeError, ValueError) as error:
             raise InvalidScope("Expected the audits this miner took") from error
-        if since is not None and not -SKEW <= since - time.time() <= SKEW:
-            # As a door of self reservations (04827c29): never a search dated by a clock that is not this one's.
-            raise InvalidScope("A search that does not begin now")
+        if since is not None:
+            keys = [((number, report), slot) for number, report, _, slot in taken]
+            with self.lock:
+                again = any(self._began(key, slot, actor) == since for key, slot in keys)
+                outranked = any(self._outranked(key, slot, actor, since) for key, slot in keys)
+                if again or outranked or not -SKEW <= since - time.time() <= SKEW:
+                    if not again and not outranked:
+                        # As a door of self reservations (04827c29): never a search dated by another clock.
+                        raise InvalidScope("A search that does not begin now")
+                    # Asked again while the miner computes (SEARCH_CHECK_SECONDS), or a search another one held here
+                    # ranks before: nothing is held or announced again, the second one stops.
+                    return dict(request=request, accepted=not outranked, outranked=outranked)
         accepted, crossed = True, []
         with self.lock:
             for index, (number, report, beacon, slot) in enumerate(taken):
