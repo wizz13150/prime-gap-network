@@ -262,11 +262,11 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  // Audit slots remain compact and selected evidence retains the exact quantity.
  const auto selectedBefore=view.property("pgn_selected_ticket_evidence");
  auto* detailBefore=tree->topLevelItem(0);const int readsBefore=pageReads,detailsBefore=detailReads;
- need(table->columnCount()==7&&table->horizontalHeaderItem(2)->text()=="Audit 1"&&table->horizontalHeaderItem(3)->text()=="Audit 2","distinct adjacent audit columns");
+ need(table->columnCount()==8&&table->horizontalHeaderItem(1)->text()=="Range start"&&table->horizontalHeaderItem(7)->text()=="Gold merit"&&table->horizontalHeaderItem(2)->text()=="Audit 1"&&table->horizontalHeaderItem(3)->text()=="Audit 2","distinct adjacent audit columns");
  for(int width:{640,900,1400,1920,640,1920}){
   view.resize(width,800);for(int n=0;n<6;++n)app.processEvents();
   need(table->rowHeight(99)==std::max(22,table->fontMetrics().lineSpacing()+6),"audit indicators retain compact rows");
-  for(int col:{0,1,2,3,4,5,6})need(table->columnWidth(col)>=table->sizeHintForIndex(table->model()->index(99,col)).width(),"themed delegate fits complete cell");
+  for(int col:{0,1,2,3,4,5,6,7})need(table->columnWidth(col)>=table->sizeHintForIndex(table->model()->index(99,col)).width(),"themed delegate fits complete cell");
   need(table->currentRow()==99&&table->selectionModel()->isRowSelected(99,QModelIndex()),"resize retains row selection");
   need(tree->topLevelItem(0)==detailBefore&&view.property("pgn_selected_ticket_evidence")==selectedBefore,"resize preserves exact evidence without rebuilding");
  }
@@ -283,7 +283,12 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  auto* broadTable=broad.findChild<QTableWidget*>("pgn-network-ticket-table");const auto broadCount=pgn::ui::positionFormats(last);QString broadText;
  for(QTreeWidgetItemIterator item(broad.findChild<QTreeWidget*>());*item;++item)if((*item)->text(0)=="Positions")broadText=(*item)->text(1);
  need(broadText==broadCount.inlineText(),"exact95bit quantity remains in evidence");
- need(broadTable->item(0,1)->text()=="0 → "+last,"audit columns leave exact95bit interval unchanged");
+ need(broadTable->item(0,1)->text()=="0"&&broadTable->item(0,1)->toolTip().contains("[0, "+last+")"),"the range start is shown and the exact95bit interval stays in the tooltip");
+ // Robert (13 Dec 2026): range starts in scientific notation, and the best Gold merit of each range.
+ need(pgn::ui::ticketRangeStartText("150184500000000000000")=="1.501845e20"&&pgn::ui::ticketRangeStartText("100000000000000000000")=="1e20"&&pgn::ui::ticketRangeStartText("123456789012345")=="~1.23456789e14"&&pgn::ui::ticketRangeStartText("12345")=="12345","range starts in scientific notation");
+ {const auto number=broadLease.value("ticket_number").toString();need(!number.isEmpty(),"broad lease has a ticket number");
+  need(broadTable->item(0,7)&&broadTable->item(0,7)->text().isEmpty(),"a range without a Gold keeps an empty merit cell");
+  broad.setGoldMerits({{number,28.0254}});app.processEvents();need(broadTable->item(0,7)->text()=="28.025","the Gold merit of the range is shown");}
  auto* mockAnimation=new QWidget;mockAnimation->setMinimumHeight(220);view.setAuditAnimation(mockAnimation);view.resize(1280,900);app.processEvents();auto* split=view.findChild<QSplitter*>("pgn-network-map-split");split->setSizes({450,200});app.processEvents();const int changedHeight=mockAnimation->height();const auto chosen=view.property("pgn_selected_ticket_evidence");const int beforeResetReads=pageReads;view.atlasCommand(QJsonObject{{"action","reset_layout"}});app.processEvents();need(changedHeight!=mockAnimation->height()&&mockAnimation->height()==290,"Reset view restores exact default animation height");need(view.property("pgn_selected_ticket_evidence")==chosen&&pageReads==beforeResetReads,"Reset view preserves selected evidence and does no RPC");
 
  {
