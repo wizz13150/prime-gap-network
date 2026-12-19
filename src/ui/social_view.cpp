@@ -898,8 +898,12 @@ void SocialView::setOwnMiningAddress(const QString& address){
 
 bool SocialView::revealLeaderboardOperator(const QString& id){
     auto& page=pages_[3];
-    const auto owner=std::find_if(page.miners.cbegin(),page.miners.cend(),
-                                  [&](const auto& miner){return matchesLeaderboardOwner(miner,id);});
+    auto owner=std::find_if(page.miners.cbegin(),page.miners.cend(),
+                            [&](const auto& miner){return matchesLeaderboardOwner(miner,id);});
+    // ME on a node that does not mine (ALEX, 19 Dec 2026): its own operator has no row, but the rows of the same
+    // identity mined elsewhere (same Social profile or mining address) are "me" too; the best placed is shown.
+    if(owner==page.miners.cend())owner=std::find_if(page.miners.cbegin(),page.miners.cend(),
+                                                    [&](const auto& miner){return ownLeaderboardRow(miner);});
     if(owner==page.miners.cend())return false;
     for(int row=0;row<page.ranking->rowCount();++row){
         auto* item=page.ranking->item(row,0);
@@ -926,8 +930,12 @@ void SocialView::jumpToOwnLeaderboardRow(){
     leaderboardOwnerReader_([weak,generation](QString id,QString error){
         if(!weak||weak->leaderboardJumpGeneration_!=generation)return;
         if(!error.isEmpty()||!QRegularExpression("^([0-9a-f]{64}|0014[0-9a-f]{40})$").match(id).hasMatch()){
-            weak->pageState(3,"ready",error.isEmpty()?QString("Your mining profile has no verified operator."):error);
-            return;
+            // A node that never mined has no operator of its own: the rows of its identity mined elsewhere still count.
+            if(weak->ownMiningScript_.isEmpty()&&weak->identity_.subject.isEmpty()){
+                weak->pageState(3,"ready",error.isEmpty()?QString("Your mining profile has no verified operator."):error);
+                return;
+            }
+            id.clear();
         }
         if(weak->revealLeaderboardOperator(id))return;
         auto& page=weak->pages_[3];
@@ -946,7 +954,7 @@ void SocialView::scanLeaderboardForOwner(const QString& id,social::ReadRequest r
         if(error.isEmpty())error=social::validate(snapshot,request);
         if(!error.isEmpty()){weak->pageState(3,"error",error);return;}
         const bool found=std::any_of(snapshot.miners.cbegin(),snapshot.miners.cend(),
-                                     [&](const auto& miner){return matchesLeaderboardOwner(miner,id);});
+                                     [&](const auto& miner){return matchesLeaderboardOwner(miner,id)||weak->ownLeaderboardRow(miner);});
         if(found){
             const auto offset=request.cursor.isEmpty()?0:request.cursor.section(':',1,1).toLongLong();
             weak->resolveLeaderboardNames(std::move(snapshot),[weak,id,generation,offset](social::Snapshot named,QString nameError){
@@ -961,7 +969,7 @@ void SocialView::scanLeaderboardForOwner(const QString& id,social::ReadRequest r
         }else if(!snapshot.nextCursor.isEmpty()){
             auto next=request;next.cursor=snapshot.nextCursor;
             QTimer::singleShot(0,weak,[weak,id,next,generation]{if(weak)weak->scanLeaderboardForOwner(id,next,generation);});
-        }else weak->pageState(3,"ready","Your miner has no verified activity in the total ranking.");
+        }else weak->pageState(3,"ready","Nothing mined yet with this identity: no row in the total ranking.");
     });
 }
 void SocialView::refreshPublicNames(){
