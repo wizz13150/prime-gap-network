@@ -37,11 +37,15 @@ from ticket_intent import planned_report_intent
 
 HANDOFF_HEAD_FRESH_SECONDS = 1.0
 # Two miners can draw the same ticket while their reservations travel. The one whose reservation is the later
-# stops at once (TicketTaken). Asked when the calculation starts, then every 2 s during its first 30 s: an honest
-# rival is known by then, and one that shows up later never costs minutes of work. Full nodes only: their own
-# store knows who came first; a Light Miner's door may not, so it goes on.
+# stops at once (TicketTaken): the safety net of Alex's rule (16 Dec 2026) that no ticket is ever computed twice.
+# Asked when the calculation starts, every 2 s during its first 30 s, then every 10 s until it ends (bench
+# 19 Dec 2026: a rival's reservation took over 2 min to reach a node under load, and both miners computed the
+# ticket to the end). The order is the one every node uses (hour E, then digest), so stopping late is never a
+# mistake. A full node asks its own store; a Light Miner asks the door that kept its ticket, which must show
+# the earlier reservation itself (e0b89e7f), never a bare "taken".
 TAKEN_CHECK_SECONDS = 2.0
 TAKEN_WATCH_SECONDS = 30.0
+TAKEN_LATE_CHECK_SECONDS = 10.0
 # After two stops in a row the next ticket is computed whatever happens: nobody can keep a miner from mining
 # by signing reservations a few seconds earlier than its own.
 TAKEN_IN_A_ROW = 2
@@ -245,22 +249,17 @@ class LightTicketCycle:
             yield
             return
         taken, over, started = Event(), Event(), monotonic()
-        resumed = saved.parent.exists()  # work on this ticket already exists, as after a restart
-
-        def early():
-            return (monotonic() - started < TAKEN_WATCH_SECONDS
-                    and (not resumed or 0 <= time() - piece.issued < TAKEN_WATCH_SECONDS))
 
         def watch():
-            while early() and not over.is_set():
+            while not over.is_set():
                 try:
-                    # The answer can be slow: what it says only counts if the calculation is still young.
-                    if self.client.ticket_taken(piece) and early():
+                    if self.client.ticket_taken(piece) and not over.is_set():
                         taken.set()
                         return
                 except (AttributeError, KeyError, OSError, TypeError, ValueError, WorkConnectionError):
                     pass
-                over.wait(TAKEN_CHECK_SECONDS)
+                over.wait(TAKEN_CHECK_SECONDS if monotonic() - started < TAKEN_WATCH_SECONDS
+                          else TAKEN_LATE_CHECK_SECONDS)
 
         Thread(target=watch, daemon=True, name="ticket-watch").start()
         self._hour_ends.taken = taken
@@ -1062,10 +1061,16 @@ class LightTicketCycle:
                             if (prepare_during_search is not None and follow_gold_plan and audit_handoff
                                 and following and len(pending) + 1 < MAX_PENDING_REPORTS)
                             else nullcontext())
-                piece = (SelfReservation.from_lease(self.client.genesis, assignment["request_id"],
-                                                    int(assignment["range"]), self.script,
-                                                    assignment["assigned_ticket"])
-                         if local_rounds else None)
+                piece = None
+                if follow_gold_plan and rules_for(self.client.genesis).self_reservation:
+                    # Every miner of an issuer-free chain watches its ticket, the Light Miner too (bench 19 Dec).
+                    try:
+                        piece = SelfReservation.from_lease(self.client.genesis, assignment["request_id"],
+                                                           int(assignment["range"]), self.script,
+                                                           assignment["assigned_ticket"])
+                    except (KeyError, TypeError, ValueError):
+                        if local_rounds:
+                            raise
                 saved = self._planned_report_path(assignment["ticket"])
                 with prefetch, self._watch_ticket(None if saved.is_file() else piece, saved):
                     if local_rounds:

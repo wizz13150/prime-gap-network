@@ -290,6 +290,32 @@ class WorkRelayTests(unittest.TestCase):
         sim.run_until(lambda: sim.relays[2].has(ids[0]))
         self.assertEqual(sim.relays[1].reannounce({"other"}), 0, "only the kinds asked")
 
+    def test_a_reservation_overtakes_a_flood_of_audits(self):
+        """Bench 19 Dec 2026: reservations waited behind thousands of audit pieces (median 16 s, up to 224 s) and
+        other miners drew the same tickets. Like blocks before transactions (BIP 152), they now jump the queue."""
+        sim = Sim(range(1, 6), line(5), max_per_peer=2, max_in_flight=16)
+        flood = sim.publish(1, 3000, prefix=b"a")
+        for _ in range(3):
+            sim.tick()
+        reservation = sim.relays[1].publish("reservation", signed(b"r-ticket-297"))
+        far = lambda: all(sim.relays[n].has(reservation) for n in range(2, 6))
+        sim.run_until(far, limit=20000)
+        self.assertTrue(far())
+        behind = sum(1 for h in flood if sim.relays[5].has(h))
+        self.assertLess(behind, 1500, "the reservation waited for the audits")
+        sim.run_until(lambda: sim.have_all(range(1, 6), flood), limit=200000)
+        self.assert_no_resend(sim)
+
+    def test_an_older_node_ignores_the_urgent_list(self):
+        """The "u" list is optional: a frame without it is read as before, a bad one is refused."""
+        sim = Sim([1, 2], line(2))
+        relay = sim.relays[2]
+        state = relay._peer(1)
+        h = "ab" * 32
+        self.assertIn('"ack"', relay._on_inv(state, {"v": 1, "t": "inv", "h": h, "s": [10]}, 0.0))
+        with self.assertRaises(ValueError):
+            relay._on_inv(state, {"v": 1, "t": "inv", "h": "cd" * 32, "s": [10], "u": [3]}, 0.0)
+
     def test_ring_of_five_reaches_everyone_once(self):
         sim = Sim(range(1, 6), ring(5))
         ids = sim.publish(1, 20)

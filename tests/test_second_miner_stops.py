@@ -259,11 +259,12 @@ class MinerMovesOn(unittest.TestCase):
         self.assertLess(monotonic() - before, 1.2, "the first ticket was computed to its end")
         self.assertEqual(self.notes.count(TICKET_TAKEN), 1)
 
-    def test_a_light_miner_is_left_alone(self):
-        self.taken.add(20)
-        self.keep = True
-        self.mine(door=True, search=0.1)
-        self.assertEqual((self.started, self.published, self.asked), ([20], [20], []))
+    def test_a_light_miner_stops_too(self):
+        """Bench 19 Dec 2026: Light Miners were left alone (fb14fa66) and 109 tickets were computed twice."""
+        self.on_start = lambda number: self.taken.add(20) if number == 20 else None
+        self.mine(door=True, search=0.5)
+        self.assertEqual((self.started, self.published), ([20, 21], [21]))
+        self.assertIn(20, self.asked)
 
     def test_the_first_miner_finishes_its_ticket(self):
         self.mine(rounds=2, search=0.1)
@@ -291,29 +292,31 @@ class MinerMovesOn(unittest.TestCase):
         self.assertEqual(len(self.started), TAKEN_IN_A_ROW + 1)
         self.assertEqual(self.published, self.started[-1:])
 
-    def test_a_rival_that_shows_up_late_costs_nothing(self):
+    def test_a_rival_that_shows_up_late_still_stops_the_second(self):
+        """Bench 19 Dec 2026: a rival's reservation reached a node 2 min late and both computed to the end. The
+        order (hour E, then digest) is the same everywhere, so a late stop is never a mistake."""
         self.enterContext(mock.patch.object(cycle_module, "TAKEN_WATCH_SECONDS", 0.05))
+        self.enterContext(mock.patch.object(cycle_module, "TAKEN_LATE_CHECK_SECONDS", 0.05))
         Thread(target=lambda: (sleep(0.15), self.taken.add(20)), daemon=True).start()
-        self.mine(search=0.3)
-        self.assertEqual((self.started, self.published), ([20], [20]))
+        self.mine(search=0.8)
+        self.assertEqual((self.started, self.published), ([20, 21], [21]))
 
-    def test_a_slow_answer_that_comes_too_late_is_ignored(self):
+    def test_a_slow_answer_still_stops_the_second(self):
         self.enterContext(mock.patch.object(cycle_module, "TAKEN_WATCH_SECONDS", 0.05))
+        self.enterContext(mock.patch.object(cycle_module, "TAKEN_LATE_CHECK_SECONDS", 0.05))
         self.slow = 0.15
         self.taken.add(20)
-        self.number, self.keep = 20, True
-        self.mine(search=0.3)
-        self.assertEqual((self.started, self.published), ([20], [20]))
+        self.mine(search=0.8)
+        self.assertEqual((self.started[-1:], self.published), ([21], [21]))  # 20 is stopped, at its start or during it
 
-    def test_a_ticket_resumed_after_a_restart_is_finished(self):
-        """Its reservation is older than the watch and minutes of work exist: it is never dropped."""
+    def test_a_ticket_resumed_after_a_restart_is_watched_too(self):
+        """Its work exists, but another miner reserved the range first: the second never computes it to the end."""
         self.issued -= 55
         ticket = self.assignment(20)["ticket"]
         (self.home / "tickets" / ticket).mkdir(parents=True)
         self.taken.add(20)
-        self.keep = True
-        self.mine(search=0.1)
-        self.assertEqual((self.started, self.published, self.asked), ([20], [20], []))
+        self.mine(search=0.5)
+        self.assertEqual((self.started[-1:], self.published), ([21], [21]))  # 20 is stopped, at its start or during it
 
     def test_a_ticket_prepared_early_is_checked_when_it_starts(self):
         """Reserved 55 s ago, not started yet: a rival known by now costs nothing to honour."""
