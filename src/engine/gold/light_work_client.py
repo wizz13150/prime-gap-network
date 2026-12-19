@@ -318,6 +318,7 @@ class LightReservations:
         self.anchor = self.piece = self.gold = None
         self.done = []       # range numbers as text, oldest first
         self.done_until = {}  # signed E, never the saving or restart time
+        self.left = []       # among done: given up to another miner, no report will ever exist
         self.requests = {}   # request id -> range, for the last few tickets
         self._lock = Lock()
         if self.path is not None and self.path.is_file():
@@ -354,6 +355,8 @@ class LightReservations:
             return
         self.piece, self.anchor = piece, saved.get("anchor") if piece is not None else None
         self.done, self.requests, self.gold = done[-DOOR_DONE_RANGES:], requests, gold
+        left = saved.get("left")
+        self.left = [n for n in self.done if n in left] if type(left) is list else []
         deadlines = saved.get("done_until")
         if type(deadlines) is dict:
             self.done_until = {n: deadlines[n] for n in self.done if type(deadlines.get(n)) is int}
@@ -366,6 +369,8 @@ class LightReservations:
                         requests=self.requests, gold=self.gold)
         if self.done_until:
             document["done_until"] = self.done_until
+        if self.left:
+            document["left"] = self.left
         self.path.parent.mkdir(parents=True, exist_ok=True)
         atomic_bytes(self.path, json.dumps(document, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n")
 
@@ -383,9 +388,10 @@ class LightReservations:
         with self._lock:
             number = str(piece.range)
             if (rules_for(self.genesis).report_audits_from and number in self.done
-                    and self.done_until.get(number, 0) <= piece.issued):
+                    and (number in self.left or self.done_until.get(number, 0) <= piece.issued)):
                 self.done.remove(number)
                 self.done_until.pop(number, None)
+                self.left = [n for n in self.left if n != number]
             self.piece, self.anchor = piece, anchor
             self.requests[piece.request] = str(piece.range)
             while len(self.requests) > 16:
@@ -444,6 +450,7 @@ class LightReservations:
     def _spend(self, number):
         if number not in self.done:
             self.done = (self.done + [number])[-DOOR_DONE_RANGES:]
+        self.left = [n for n in self.left if n != number and n in self.done]
         if self.piece is not None and str(self.piece.range) == number:
             if rules_for(self.genesis).report_audits_from:
                 self.done_until[number] = self.piece.deadline
@@ -454,6 +461,13 @@ class LightReservations:
         """This range is finished for this miner: its report is staged, or its range was closed by a Gold."""
         with self._lock:
             self._spend(str(number))
+            self._save()
+
+    def leave(self, number):
+        """Another miner holds this range: never asked for again, but no report of ours will come either."""
+        with self._lock:
+            self._spend(str(number))
+            self.left.append(str(number))
             self._save()
 
     def reported(self, request, proof=None):
@@ -1801,7 +1815,9 @@ class LightWorkClient:
             # That receipt cannot change the hour or block a different signed request.
             if existing is not None and piece.request != existing.request:
                 return existing, gateway
-            if number in done:
+            # A ticket given up to another miner, at a node that does not know that miner yet: it is still
+            # ours there, with its hour. Go on with it rather than wait for a report that will never come.
+            if number in done and number not in tickets.left:
                 raise WorkServiceUnavailable("The full node has not received this miner's last report yet")
             if existing is not None and piece.rank() >= existing.rank():
                 return existing, gateway
@@ -1828,6 +1844,12 @@ class LightWorkClient:
         result, gateway = self._door_exchange(gateway, "/v1/self-reservation", payload, head_hash, "reservation")
         kept, refusal = result.get("kept"), result.get("refusal")
         if kept is True and result.get("range") == str(piece.range) and result.get("deadline") == piece.deadline:
+            # The node that holds this ticket is the one that can say it was lost: one door per ticket, a later
+            # deposit elsewhere never moves the watch of this one (Fable audit of ac5c291e, D3).
+            doors = self.__dict__.setdefault("_ticket_doors", {})
+            doors[piece.digest()] = gateway
+            while len(doors) > 32:
+                doors.pop(next(iter(doors)))
             return piece
         if kept is not False or type(refusal) is not str:
             raise WorkConnectionError("Unexpected reservation receipt").at(gateway, "/v1/self-reservation", 200)
@@ -1835,18 +1857,16 @@ class LightWorkClient:
             self._door_clock(result, now)
         if not fresh:
             # A node that has no room or learned about the signature late can still serve it.
-            # Never start a second calculation after learning of a competing holder. A sealed
-            # report already exists on retries and still has to reach publication before E.
-            # compute_planned verifies its full contract and root before reuse. A calculation already
-            # started goes on too, as in Beta 114: "taken" does not say who came first.
+            # Never start a second calculation after learning of a competing holder. Work that already
+            # exists goes on: a sealed report still has to reach publication before E, and a calculation
+            # resumed after a restart is finished ("taken" does not say who came first). A ticket the miner
+            # itself gave up (leave_ticket) never comes here again.
             if refusal in ("taken", "held") and rules_for(self.genesis).report_audits_from:
-                if tickets.path is not None and (
-                        tickets.path.parent / "tickets" / piece.ticket_hex() / "network-report.json").is_file():
+                folder = None if tickets.path is None else tickets.path.parent / "tickets" / piece.ticket_hex()
+                if folder is not None and (folder / "network-report.json").is_file():
                     return piece
                 if refusal == "taken":
-                    started = tickets.path is not None and (
-                        tickets.path.parent / "tickets" / piece.ticket_hex()).is_dir()
-                    return piece if started else None
+                    return piece if folder is not None and folder.is_dir() else None
                 # Another generation of the same ticket may have reached this node first.
                 # Prefer the earlier signed hour. A held reply alone cannot mint a new one.
                 return self._door_offer(tickets, head_hash, tickets.anchor, piece.owner, None, now,
@@ -1867,7 +1887,9 @@ class LightWorkClient:
                 saved = piece
                 piece = self._door_deposit(tickets, saved, None, head_hash, now, fresh=False)
                 if piece is None:
-                    tickets.spend(saved.range)
+                    started = tickets.path is not None and (
+                        tickets.path.parent / "tickets" / saved.ticket_hex()).is_dir()
+                    (tickets.spend if started else tickets.leave)(saved.range)
                 elif piece != saved:
                     tickets.keep(piece, anchor)
             if piece is None:
@@ -1882,13 +1904,41 @@ class LightWorkClient:
         return dict(quote, ticket_hour_left=max(0, piece.deadline - int(time())))
 
     def ticket_taken(self, piece):
-        """True when this miner's own full node knows an earlier reservation of another miner on the range of
-        this ticket. Read only. A node that cannot answer raises: the calculation goes on."""
-        if self._owned_work is None:
+        """Who reserved this ticket first, when it is another miner: True from this miner's own full node (its
+        store checked the signatures), the rival's owner from a Light Miner's door, else False. Every doubt
+        (unreachable node, older node, moved head) raises or is False: a door must show the earlier reservation,
+        "taken" alone can come from one that only arrived there first."""
+        if self._owned_work is not None:
+            reply = self._exchange_at(self._owned_work, "POST", "/v1/owned-ticket-state",
+                                      "PGN_LIGHT_TICKET_STATE_V1", {"reservation": piece.wire()})
+            return reply.get("taken") is True
+        door = self.__dict__.get("_ticket_doors", {}).get(piece.digest())
+        if not self.door_dialogue or door is None or door not in self._gateways:
             return False
-        reply = self._exchange_at(self._owned_work, "POST", "/v1/owned-ticket-state",
-                                  "PGN_LIGHT_TICKET_STATE_V1", {"reservation": piece.wire()})
-        return reply.get("taken") is True
+        head = self._exchange_at(door, "GET", "/v1/status", "PGN_LIGHT_STATUS_V1", None)
+        if not head["ready"]:
+            return False
+        # The same deposit as a retry: the door that kept it answers at once, and shows the earlier holder it
+        # verified (Core signature check) when another miner reserved the range first.
+        result, _ = self._door_exchange(door, "/v1/self-reservation",
+                                        dict(head_hash=head["head_hash"], reservation=piece.wire()),
+                                        head["head_hash"], "reservation")
+        if result.get("kept") is not False or "holder" not in result:
+            return False
+        holder, now = SelfReservation.from_wire(result["holder"]), int(time())
+        # A holder whose hour is over, or signed too far ahead, is no rival: a replayed old piece never stops anyone.
+        if not (holder.genesis == piece.genesis and holder.range == piece.range and holder.request == piece.request
+                and holder.owner != piece.owner and holder.rank() < piece.rank()
+                and now < holder.deadline <= now + HOUR + SKEW):
+            return False
+        return holder.owner
+
+    def leave_ticket(self, piece):
+        """A Light Miner that stopped on a ticket another miner reserved first never takes it up again."""
+        with self._door_lock:
+            tickets = self._door_tickets
+            if tickets is not None and tickets.owner == piece.owner:
+                tickets.leave(piece.range)
 
     def _wire_round(self, round_index):
         """The round sent to the node. On an issuer-free chain a node keeps one live reservation per owner and

@@ -15,9 +15,10 @@ from time import monotonic, sleep
 from traceback import extract_tb
 
 from autonomous_native import autonomous_auditor, autonomous_reports
+from autonomous_rounds import audit_outranked
 from compact_audit_worker import CompactAuditHandoff
 from gold_plan_signer import GoldPlanSigner
-from light_ticket_cycle import LightTicketCycle, TicketHourOver, TicketTaken, WorkerInterrupted
+from light_ticket_cycle import DrainComplete, LightTicketCycle, TicketHourOver, TicketTaken, WorkerInterrupted
 from light_owned_progress import OwnedTicketProgress
 from horizon_gold_proof import proof_builder_for
 from horizon_gold_candidates import retain_gold_candidates
@@ -398,9 +399,10 @@ def main():
                         engine_pipe.stdin.write(command_line.encode("utf-8"))
                         engine_pipe.stdin.flush()
                         try:
+                            # An audit stops too once another miner's search of it ranks first (19 Dec 2026).
                             wait_for_engine_result(result, engine_pipe, command, stopping,
                                                    hour_ends=hour_ends if ticket else None,
-                                                   taken=taken if ticket else None)
+                                                   taken=taken if ticket else audit_outranked())
                         except (TicketHourOver, TicketTaken):
                             engine_pipe = None
                             raise
@@ -576,8 +578,11 @@ def main():
                                                     prepare_during_search=progress.prepare_before_search_finishes,
                                                     **options)
                         else:
-                            cycle.stream_planned(settings["anchor"], settings["round"], compute, stopping.is_set,
-                                                 **options)
+                            try:
+                                cycle.stream_planned(settings["anchor"], settings["round"], compute, stopping.is_set,
+                                                     **options)
+                            except DrainComplete:
+                                pass  # stopped after the ticket in hand: a normal end (Fable audit 5, C)
                     finally:
                         if releases is not None:
                             stopping.set()

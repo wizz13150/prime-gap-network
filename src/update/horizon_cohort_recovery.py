@@ -57,8 +57,11 @@ class NativeRecovery:
         path=self.core_runtime/'wallet-core.json'
         had_core=self.frame.get('had_core')
         stage.require(had_core is None or type(had_core)is bool,'Invalid recorded Core profile state')
+        # The UI's fixed Core copy (stable_core_program.h) is managed like the bundled path, never external.
+        fixed=self.core_runtime/'program'/self.lifecycle_class.core_relative
+        managed=(previous/self.lifecycle_class.core_relative,fixed)
         if pinned is None:
-            if not original or Path(original['executable'])==previous/self.lifecycle_class.core_relative:
+            if not original or Path(original['executable']) in managed:
                 # A legacy journal with no original process cannot identify
                 # an external image. Only the original bundled path is known.
                 raw=self.profiles.get(path)
@@ -75,7 +78,7 @@ class NativeRecovery:
                                       'Newly created Core profile differs from failed candidate')
                         return None
                     stage.require(profile.get('genesis_hash')==self.store.context['genesis_hash'] and
-                                  Path(profile.get('executable',''))==previous/self.lifecycle_class.core_relative,
+                                  Path(profile.get('executable','')) in managed,
                                   'Missing original external Core identity')
                 else:
                     stage.require(had_core is not True,'Original Core profile disappeared')

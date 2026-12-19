@@ -474,6 +474,11 @@ class SelfReservationService:
             if store.rules.report_audits_from:
                 self._check_tip(head)
             return {**result, "kept": True, "ticket_hour_left": max(0, piece.deadline - now)}
+        holder = store.live(now).get(piece.range) if store.lost(piece, now) else None
+        if holder is not None:
+            # The earlier reservation itself (e0b89e7f): "taken" alone says the range is occupied, not who came
+            # first. The Light Miner checks the order itself and stops only if it lost (bench 19 Dec 2026).
+            result["holder"] = holder.wire()
         return {**result, "kept": False, "refusal": verdict}
 
     def reserve(self, now=None, *, worker=0):

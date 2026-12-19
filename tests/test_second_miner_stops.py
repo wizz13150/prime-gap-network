@@ -19,7 +19,7 @@ import desktop_light_worker as worker
 import light_ticket_cycle as cycle_module
 import test_expired_self_reports as expiry
 import test_settled_draw as settled
-from light_ticket_cycle import LightTicketCycle, TAKEN_IN_A_ROW, TICKET_TAKEN, TicketTaken
+from light_ticket_cycle import LightTicketCycle, TICKET_TAKEN, TicketTaken
 from light_work_client import WorkHeadChanged, WorkServiceUnavailable
 from loopback_http import LIGHT_MINER_ROUTES, LOCAL_OPERATIONS, ROUTES
 from native_work_transport import WORK_ROUTES
@@ -201,6 +201,7 @@ class MinerMovesOn(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name)
         self.taken, self.asked, self.started, self.published, self.notes = set(), [], [], [], []
+        self.owners, self.left = {}, []  # range -> rival owner a door shows; ranges the miner gave up
         self.issued = int(time())
         self.number, self.failure, self.slow, self.keep = 20, None, 0, False
         self.enterContext(mock.patch.object(cycle_module, "TAKEN_CHECK_SECONDS", 0.02))
@@ -227,10 +228,11 @@ class MinerMovesOn(unittest.TestCase):
             if self.failure is not None:
                 raise self.failure
             sleep(self.slow)
-            return piece.range in self.taken
+            return piece.range in self.taken and self.owners.get(piece.range, True)
 
         client = SimpleNamespace(door_dialogue=door, genesis=expiry.CHAIN, status=lambda: status,
-                                 observe_planned_work=observe, ticket_taken=ticket_taken)
+                                 observe_planned_work=observe, ticket_taken=ticket_taken,
+                                 leave_ticket=lambda piece: self.left.append(piece.range))
         miner = LightTicketCycle(client, actor="offline", actor_script=OTHER, sign=lambda _: "", state=self.home,
                                  verify=lambda *_: True, on_publication_wait=self.notes.append)
 
@@ -259,11 +261,13 @@ class MinerMovesOn(unittest.TestCase):
         self.assertLess(monotonic() - before, 1.2, "the first ticket was computed to its end")
         self.assertEqual(self.notes.count(TICKET_TAKEN), 1)
 
-    def test_a_light_miner_is_left_alone(self):
-        self.taken.add(20)
-        self.keep = True
-        self.mine(door=True, search=0.1)
-        self.assertEqual((self.started, self.published, self.asked), ([20], [20], []))
+    def test_a_light_miner_stops_too(self):
+        """Bench 19 Dec 2026: Light Miners were left alone (fb14fa66) and 109 tickets were computed twice."""
+        self.on_start = lambda number: self.taken.add(20) if number == 20 else None
+        self.mine(door=True, search=0.5)
+        self.assertEqual((self.started, self.published), ([20, 21], [21]))
+        self.assertIn(20, self.asked)
+        self.assertEqual(self.left, [20], "the ticket it stopped is given up for good, never drawn again")
 
     def test_the_first_miner_finishes_its_ticket(self):
         self.mine(rounds=2, search=0.1)
@@ -281,39 +285,53 @@ class MinerMovesOn(unittest.TestCase):
                 self.mine(search=0.1)
                 self.assertEqual(self.published, [20])
 
-    def test_never_more_than_two_stops_in_a_row(self):
-        """Somebody signs an earlier reservation on every ticket this miner draws: it still mines."""
+    def test_one_rival_cannot_stop_a_miner_twice_in_an_hour(self):
+        """Somebody signs an earlier reservation on every ticket this miner draws: one owner holds one live range
+        per hour, so its second stop is not believed and the miner still mines."""
         def steal(number):
-            if len(self.started) <= TAKEN_IN_A_ROW + 1:
-                self.taken.add(number)
+            self.taken.add(number)
+            self.owners[number] = "rival"
         self.on_start = steal
-        self.mine(search=0.2)
-        self.assertEqual(len(self.started), TAKEN_IN_A_ROW + 1)
-        self.assertEqual(self.published, self.started[-1:])
+        self.mine(door=True, search=0.2)
+        self.assertEqual((self.started, self.published), ([20, 21], [21]))
 
-    def test_a_rival_that_shows_up_late_costs_nothing(self):
+    def test_three_honest_rivals_stop_the_miner_three_times(self):
+        """Fable audit of ac5c291e: "after two stops, compute the third whatever happens" made duplicates itself.
+        Three different miners that reserved first are three real stops: no ticket is computed twice."""
+        def steal(number):
+            if number < 23:
+                self.taken.add(number)
+                self.owners[number] = f"rival-{number}"
+        self.on_start = steal
+        self.mine(door=True, search=0.2)
+        self.assertEqual((self.started, self.published), ([20, 21, 22, 23], [23]))
+        self.assertEqual(self.left, [20, 21, 22])
+
+    def test_a_rival_that_shows_up_late_still_stops_the_second(self):
+        """Bench 19 Dec 2026: a rival's reservation reached a node 2 min late and both computed to the end. The
+        order (hour E, then digest) is the same everywhere, so a late stop is never a mistake."""
         self.enterContext(mock.patch.object(cycle_module, "TAKEN_WATCH_SECONDS", 0.05))
+        self.enterContext(mock.patch.object(cycle_module, "TAKEN_LATE_CHECK_SECONDS", 0.05))
         Thread(target=lambda: (sleep(0.15), self.taken.add(20)), daemon=True).start()
-        self.mine(search=0.3)
-        self.assertEqual((self.started, self.published), ([20], [20]))
+        self.mine(search=0.8)
+        self.assertEqual((self.started, self.published), ([20, 21], [21]))
 
-    def test_a_slow_answer_that_comes_too_late_is_ignored(self):
+    def test_a_slow_answer_still_stops_the_second(self):
         self.enterContext(mock.patch.object(cycle_module, "TAKEN_WATCH_SECONDS", 0.05))
+        self.enterContext(mock.patch.object(cycle_module, "TAKEN_LATE_CHECK_SECONDS", 0.05))
         self.slow = 0.15
         self.taken.add(20)
-        self.number, self.keep = 20, True
-        self.mine(search=0.3)
-        self.assertEqual((self.started, self.published), ([20], [20]))
+        self.mine(search=0.8)
+        self.assertEqual((self.started[-1:], self.published), ([21], [21]))  # 20 is stopped, at its start or during it
 
-    def test_a_ticket_resumed_after_a_restart_is_finished(self):
-        """Its reservation is older than the watch and minutes of work exist: it is never dropped."""
+    def test_a_ticket_resumed_after_a_restart_is_watched_too(self):
+        """Its work exists, but another miner reserved the range first: the second never computes it to the end."""
         self.issued -= 55
         ticket = self.assignment(20)["ticket"]
         (self.home / "tickets" / ticket).mkdir(parents=True)
         self.taken.add(20)
-        self.keep = True
-        self.mine(search=0.1)
-        self.assertEqual((self.started, self.published, self.asked), ([20], [20], []))
+        self.mine(search=0.5)
+        self.assertEqual((self.started[-1:], self.published), ([21], [21]))  # 20 is stopped, at its start or during it
 
     def test_a_ticket_prepared_early_is_checked_when_it_starts(self):
         """Reserved 55 s ago, not started yet: a rival known by now costs nothing to honour."""

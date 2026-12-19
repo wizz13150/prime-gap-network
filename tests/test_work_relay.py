@@ -290,6 +290,91 @@ class WorkRelayTests(unittest.TestCase):
         sim.run_until(lambda: sim.relays[2].has(ids[0]))
         self.assertEqual(sim.relays[1].reannounce({"other"}), 0, "only the kinds asked")
 
+    def test_a_reservation_overtakes_a_flood_of_audits(self):
+        """Bench 19 Dec 2026: reservations waited behind thousands of audit pieces (median 16 s, up to 224 s) and
+        other miners drew the same tickets. Like blocks before transactions (BIP 152), they now jump the queue."""
+        sim = Sim(range(1, 6), line(5), max_per_peer=2, max_in_flight=16)
+        flood = sim.publish(1, 3000, prefix=b"a")
+        for _ in range(3):
+            sim.tick()
+        reservation = sim.relays[1].publish("reservation", signed(b"r-ticket-297"))
+        far = lambda: all(sim.relays[n].has(reservation) for n in range(2, 6))
+        sim.run_until(far, limit=20000)
+        self.assertTrue(far())
+        behind = sum(1 for h in flood if sim.relays[5].has(h))
+        self.assertLess(behind, 1500, "the reservation waited for the audits")
+        sim.run_until(lambda: sim.have_all(range(1, 6), flood), limit=200000)
+        self.assert_no_resend(sim)
+
+    def test_a_full_queue_never_drops_the_reservation(self):
+        """Fable audit of ac5c291e (D4): the reservation put first was the one a full queue dropped."""
+        sim = Sim([1, 2], line(2), max_queue=8)
+        relay = sim.relays[1]
+        state = relay._peer(2)
+        sim.publish(1, 8, prefix=b"q")
+        reservation = bytes.fromhex(relay.publish("reservation", signed(b"r-full")))
+        self.assertIn(reservation, state.invq)
+        self.assertEqual(next(iter(state.invq)), reservation)
+        self.assertLessEqual(len(state.invq), 8)
+
+    def test_an_urgent_hash_asked_again_stays_first(self):
+        """Fable audit of ac5c291e (D5): a reservation whose request expired is asked again first, elsewhere too."""
+        sim = Sim([1, 2], line(2))
+        relay = sim.relays[2]
+        state = relay._peer(1)
+        others = ["%02x" % i * 32 for i in range(1, 4)]
+        relay._on_inv(state, {"v": 1, "t": "inv", "h": "".join(others), "s": [10, 10, 10]}, 0.0)
+        urgent = "ef" * 32
+        relay._on_inv(state, {"v": 1, "t": "inv", "h": urgent, "s": [10], "u": [0]}, 0.0)
+        key = next(iter(state.wanted))
+        del state.wanted[key]
+        relay._want(state, key, 10)
+        self.assertEqual(next(iter(state.wanted)), key)
+
+    def test_a_reservation_whose_answer_is_lost_comes_from_another_neighbour_within_seconds(self):
+        """WIZZ bench, 19 Dec 2026: one reservation reached node B 70 s after A. A lost exchange cost the 15 s of its
+        lifetime, then the silent backoff. As Bitcoin Core asks a stalled block of another peer after 2 s, an urgent
+        piece not delivered within URGENT_STALL is asked of another neighbour that announced it."""
+        sim = Sim([1, 2, 3], [(1, 2), (1, 3), (2, 3)])
+        lost = []
+
+        def drop(src, dst, frame):
+            if (src, dst) == (1, 2) and frame.get("t") == "data" and not lost:
+                lost.append(frame)
+                return True
+            return False
+        sim.net.drop = drop
+        start = sim.clock.t
+        reservation = sim.relays[1].publish("reservation", signed(b"r-lost-answer"))
+        sim.run_until(lambda: sim.relays[2].has(reservation), limit=20000)
+        self.assertEqual(len(lost), 1, "the first answer to node 2 was lost")
+        self.assertLess(sim.arrivals[2][reservation] - start, 3.0)
+        self.assertGreaterEqual(sim.relays[2].stats["stalled"], 1)
+
+    def test_a_backed_off_neighbour_still_gets_an_urgent_piece(self):
+        """A neighbour backed off for unanswered offers (up to SILENT_BACKOFF_MAX) still gets a reservation at once,
+        one frame at a time. Once it answers, it is no longer backed off: the rest follows."""
+        sim = Sim([1, 2], line(2))
+        state = sim.relays[1]._peer(2)
+        state.silent, state.quiet_until = 6, sim.clock.t + 600.0
+        start = sim.clock.t
+        audit = sim.publish(1, 1, prefix=b"o")[0]
+        reservation = sim.relays[1].publish("reservation", signed(b"r-backed-off"))
+        sim.run_until(lambda: sim.relays[2].has(reservation), limit=2000)
+        self.assertLess(sim.arrivals[2][reservation] - start, 2.0)
+        sim.run_until(lambda: sim.relays[2].has(audit), limit=2000)
+        self.assertEqual((state.silent, state.quiet_until), (0, 0.0))
+
+    def test_an_older_node_ignores_the_urgent_list(self):
+        """The "u" list is optional: a frame without it is read as before, a bad one is refused."""
+        sim = Sim([1, 2], line(2))
+        relay = sim.relays[2]
+        state = relay._peer(1)
+        h = "ab" * 32
+        self.assertIn('"ack"', relay._on_inv(state, {"v": 1, "t": "inv", "h": h, "s": [10]}, 0.0))
+        with self.assertRaises(ValueError):
+            relay._on_inv(state, {"v": 1, "t": "inv", "h": "cd" * 32, "s": [10], "u": [3]}, 0.0)
+
     def test_ring_of_five_reaches_everyone_once(self):
         sim = Sim(range(1, 6), ring(5))
         ids = sim.publish(1, 20)
