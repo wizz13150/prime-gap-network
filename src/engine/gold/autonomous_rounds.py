@@ -237,9 +237,9 @@ class AutonomousWorker:
 
             answer = job.answer(self.curve, actor, task.slot, lambda _, msg: worker.cycle.sign(msg),
                                 compute=searched)
-        except Exception:
-            if not outranked.is_set():
-                raise
+        except Exception as error:
+            if not outranked.is_set() or type(error).__name__ == "WorkerInterrupted":
+                raise  # a stop asked for stays a stop
             worker.status("Another miner began this audit first. Moving to other work.")
             return False
         finally:

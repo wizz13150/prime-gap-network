@@ -109,7 +109,9 @@ def is_relay_frame(payload):
 # The inv frame names them in an optional "u" list (indexes): an older node ignores it and keeps its order.
 # An audit take is the same signal for an audit ("this miner computes it"): late, a second miner takes the same
 # audit (same bench, 6 of the last 7 benches: audits computed by two miners at the same time).
-URGENT_KINDS = frozenset({"reservation", "taken-audit", "taken-audit-search"})
+# A take or an answer is of no use at a node that does not know its report yet: the report goes first too
+# (bench zero-doublon5, 19 Dec 2026: node A did not know a report B and C had for over a minute).
+URGENT_KINDS = frozenset({"reservation", "report", "taken-audit", "taken-audit-search"})
 
 
 def _frame(kind, **fields):
