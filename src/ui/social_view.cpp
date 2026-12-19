@@ -545,10 +545,15 @@ void SocialView::setChainGolds(QVector<social::ChainGold> golds){
 }
 void SocialView::rebuildChainCards(){
     if(!chainGolds_)return;
-    // Names come from the ranking this view already read: owner script -> (id, name).
+    // Names come from the ranking this view already read: owner script -> (id, name). A Gold is paid to one of
+    // the miner's signing scripts, not to its social profile script: the same order as social_members.h.
     QHash<QString,QPair<QString,QString>> names;
-    for(const auto& snapshot:leaderboardCache_)if(snapshot)for(const auto& miner:snapshot->miners)
-        if(!miner.profileScript.isEmpty()&&!names.contains(miner.profileScript))names.insert(miner.profileScript,{miner.id,miner.name});
+    const auto name=[&names](const QString& script,const social::Miner& miner){
+        if(!script.isEmpty()&&!names.contains(script))names.insert(script,{miner.id,miner.name});};
+    for(const auto& snapshot:leaderboardCache_)if(snapshot)for(const auto& miner:snapshot->miners){
+        if(miner.publicIdentity)for(const auto& script:miner.publicIdentity->signingScripts)name(script,miner);
+        name(miner.profileScript,miner);
+    }
     auto cards=social::chainCardsFromGolds(*chainGolds_,names);
     if(cards.size()==chainCardsFromChain_.size()&&std::equal(cards.begin(),cards.end(),chainCardsFromChain_.begin(),
         [](const social::ChainCard& a,const social::ChainCard& b){return a.id==b.id&&a.minerName==b.minerName&&a.title==b.title;}))return;
