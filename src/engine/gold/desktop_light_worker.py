@@ -15,6 +15,7 @@ from time import monotonic, sleep
 from traceback import extract_tb
 
 from autonomous_native import autonomous_auditor, autonomous_reports
+from autonomous_rounds import audit_outranked
 from compact_audit_worker import CompactAuditHandoff
 from gold_plan_signer import GoldPlanSigner
 from light_ticket_cycle import DrainComplete, LightTicketCycle, TicketHourOver, TicketTaken, WorkerInterrupted
@@ -389,9 +390,10 @@ def main():
                         engine_pipe.stdin.write(command_line.encode("utf-8"))
                         engine_pipe.stdin.flush()
                         try:
+                            # An audit stops too once another miner's search of it ranks first (19 Dec 2026).
                             wait_for_engine_result(result, engine_pipe, command, stopping,
                                                    hour_ends=hour_ends if ticket else None,
-                                                   taken=taken if ticket else None)
+                                                   taken=taken if ticket else audit_outranked())
                         except (TicketHourOver, TicketTaken):
                             engine_pipe = None
                             raise

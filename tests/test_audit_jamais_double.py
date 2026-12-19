@@ -277,6 +277,60 @@ class OneSearchPerAudit(shown.Bench):
                      for kind in [node.relay.kinds[ar.SEARCH_TAKEN]] for piece in kind.pieces()]
         self.assertEqual([actor for _, actor in announced], [winner])  # by the node that told it to go on
 
+    def test_two_searches_crossed_unseen_the_second_learns_it_while_computing(self):
+        """19 Dec 2026, bench zero-doublon5 (D and E09, ticket 43, slot 0): the two searches began 1.2 s apart and
+        their takes reached the other door after its 3 s wait. Both went on. While they compute, each asks its door
+        again (SEARCH_CHECK_SECONDS): on both doors, exactly one of them is told to stop, the same one."""
+        first, second = self.left.miner(m.A), self.right.miner(m.B)
+        mine, theirs = self.takes(first, self.left)[0], self.takes(second, self.right)[0]
+        self.assertEqual(key(mine), key(theirs))
+        crossed, begun = [], []
+
+        def meanwhile():  # B begins while A's door waits, and nobody talks meanwhile: the crossing goes unseen
+            if not begun:
+                begun.append(True)
+                crossed.append(second.autonomous.tell_taken(second, None, (theirs,), int(ar.time.time())))
+        self.waited = meanwhile
+        began = int(ar.time.time())
+        crossed.append(first.autonomous.tell_taken(first, None, (mine,), began))
+        self.assertEqual(crossed, [True, True], "both went on: the crossing was not seen in time")
+        self.waited = lambda: None
+        self.talk(self.left, self.right)
+        firsts = [first.autonomous.still_first(first, mine, began), second.autonomous.still_first(second, theirs, began)]
+        self.assertEqual(sorted(firsts), [False, True])
+        self.talk(self.left, self.right)
+        again = [first.autonomous.still_first(first, mine, began), second.autonomous.still_first(second, theirs, began)]
+        self.assertEqual(again, firsts, "asked again: the same answer, nothing held anew")
+
+    def test_a_miner_told_to_stop_while_computing_sends_no_answer(self):
+        """The native batch stops on the event its thread watches (desktop_light_worker.run_jobs): no answer is sent,
+        the next work starts."""
+        import threading
+        import time as clock
+        seen, sent = [], []
+
+        def meanwhile():  # halfway through the batch: the event its thread watches, then time for the watch to ask
+            seen.append(ar.audit_outranked())
+            clock.sleep(0.3)
+        first = self.auditor(self.left, m.A, 18, meanwhile)
+        mine = self.takes(first, self.left)[0]
+        exchange = first._open_audit_exchange
+
+        def watched(head, action, payload):
+            if "autonomous" in payload.get("answers", {}):
+                sent.append(payload)
+            return exchange(head, action, payload)
+        first._open_audit_exchange = watched
+        with patch.object(ar, "SEARCH_CHECK_SECONDS", 0.05), \
+                patch.object(type(first.autonomous), "still_first", lambda *a: False):
+            done = first.compute(mine)
+        self.assertFalse(done)
+        self.assertEqual(sent, [])
+        self.assertEqual(len(seen), 1)
+        self.assertIsInstance(seen[0], threading.Event)
+        self.assertTrue(seen[0].is_set())
+        self.assertIsNone(ar.audit_outranked(), "no event left on the thread for the next work")
+
     def test_a_place_full_of_takes_that_are_over_holds_a_new_search(self):
         """Fable, 18 Dec 2026: each signature holds once, so the takes that are over stayed in their place. On a hard
         report, one search after another filled it (MAX_TAKES): A was told to go on, its search held nothing, and B
