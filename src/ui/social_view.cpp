@@ -537,12 +537,29 @@ void SocialView::readThread(){
     });
 }
 
+void SocialView::setChainGolds(QVector<social::ChainGold> golds){
+    if(chainGolds_&&chainGolds_->size()==golds.size()&&(golds.isEmpty()||(chainGolds_->last().block==golds.last().block
+        &&chainGolds_->first().block==golds.first().block)))return;
+    chainGolds_=std::move(golds);rebuildChainCards();
+}
+void SocialView::rebuildChainCards(){
+    if(!chainGolds_)return;
+    // Names come from the ranking this view already read: owner script -> (id, name).
+    QHash<QString,QPair<QString,QString>> names;
+    for(const auto& snapshot:leaderboardCache_)if(snapshot)for(const auto& miner:snapshot->miners)
+        if(!miner.profileScript.isEmpty()&&!names.contains(miner.profileScript))names.insert(miner.profileScript,{miner.id,miner.name});
+    auto cards=social::chainCardsFromGolds(*chainGolds_,names);
+    if(cards.size()==chainCardsFromChain_.size()&&std::equal(cards.begin(),cards.end(),chainCardsFromChain_.begin(),
+        [](const social::ChainCard& a,const social::ChainCard& b){return a.id==b.id&&a.minerName==b.minerName&&a.title==b.title;}))return;
+    chainCardsFromChain_=std::move(cards);
+    if(social::chainCardChannel(currentChannel()))renderChat();
+}
 void SocialView::renderChat(){
     auto& p=pages_[0];auto* chat=static_cast<SocialChatList*>(p.list);
     social::TimelineInput input;input.entries=p.entries;input.self=identity_.subject;input.firstNewId=firstNewId_;
     input.selfNames={selfName_,selfName_.section(QString::fromUtf8(" \u00b7 "),0,0)};const auto channel=currentChannel();
     for(const auto& waiting:pendingMessages_)if(waiting.channel==channel)input.pending.append(waiting);
-    if(social::chainCardChannel(channel))input.cards=chainCards_.cards();
+    if(social::chainCardChannel(channel))input.cards=chainGolds_?chainCardsFromChain_:chainCards_.cards();
     if(!chat->setRows(social::timeline(input),[this]{filter(0);}))filter(0);
 }
 void SocialView::renderList(int i){
@@ -675,6 +692,7 @@ void SocialView::fetchLeaderboard(const social::ReadRequest& request,social::Ser
             cache=snapshot;
             cache->access.reset();
             weak->saveLeaderboard(*cache);
+            weak->rebuildChainCards();  // names of new miners, from this reading
             if(index==static_cast<int>(social::Window::Day)&&weak->ownMinersListener_){
                 QVector<social::Miner> own;for(const auto& m:snapshot.miners)if(weak->ownLeaderboardRow(m))own.append(m);
                 weak->ownMinersListener_(own);

@@ -13,6 +13,7 @@
 #include "wallet/currency_units.h"
 #include "wallet/exact_rpc_money.h"
 #include "wallet/explorer_projection.h"
+#include "social/social_chain_gold.h"
 #include "social/social_mining_operator.h"
 #include "ui/block_rewards.h"
 #include "ui/gap_rosette.h"
@@ -373,6 +374,11 @@ class BlockExplorerView final:public QWidget {
             QHash<QString,QList<qint64>> blocks;
             for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards)if((a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium)&&!a.request.isEmpty())blocks[a.request].append(a.height);
             onGoldBlocks(blocks);}
+        if(onChainGolds){// Every Gold of the chain, for the chat's cards (Alex, 19 Dec 2026).
+            QVector<social::ChainGold> golds;
+            for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards)if(a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium)
+                golds.append({a.height,a.block,a.time,a.owner,std::isfinite(a.merit)?a.merit:-1.0});
+            onChainGolds(golds);}
         if(!onGoldMerits)return;QHash<QString,double> merits;
         for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards)if((a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium)&&!a.ticketNumber.isEmpty()&&std::isfinite(a.merit))merits[a.ticketNumber]=std::max(merits.value(a.ticketNumber,0.0),a.merit);
         onGoldMerits(merits);
@@ -402,6 +408,7 @@ protected:
 public:
     // Gold merit of every ticket that gave a Gold, by ticket number (Robert's column of the tickets table).
     std::function<void(QHash<QString,double>)> onGoldMerits;
+    std::function<void(QVector<social::ChainGold>)> onChainGolds;
     // Tab 02 shows the Gold merits read here: once it is opened, the read runs even while this view is hidden.
     void wantRewards(){rewardsWanted_=true;startRewards();}
     // The blocks every Gold report found (first Gold and follow-ups), in chain order, by report request: tab 02's tooltips.

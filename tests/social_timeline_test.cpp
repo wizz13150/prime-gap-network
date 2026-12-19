@@ -434,13 +434,40 @@ static void channels(const QString& path){
      check(seen->item(1)->data(ui::ChannelUnreadRole).toInt()==4&&newcomer.unreadTotal()==4&&fresh==4,
            "A newcomer does not see the last day of a channel as new, or sees older history as new");}
 }
+// The chat's cards read from the chain's Golds (Alex, 19 Dec 2026): the same for every full node, whatever it saw.
+static void chainGoldCards(){
+    using social::ChainGold;
+    const qint64 monday=QDateTime(QDate(2026,12,14),QTime(0,0),QTimeZone::utc()).toSecsSinceEpoch();
+    const QVector<ChainGold> golds{
+        {1,"b1",monday+10*3600,"0014aa",25.10},   // first Gold of A: new miner
+        {2,"b2",monday+11*3600,"0014bb",26.40},   // first Gold of B: new miner
+        {3,"b3",monday+12*3600,"0014aa",31.27},   // beats every earlier Gold, above 30: all-time record, once
+        {4,"b4",monday+86400+3600,"0014aa",28.00},  // first of its day, below 30: a Gold
+        {5,"b5",monday+86400+7200,"0014bb",30.50},  // beats the day (28) only: record of the day
+        {6,"b6",monday+86400+9000,"0014bb",29.90},  // below 30: never a record
+    };
+    QHash<QString,QPair<QString,QString>> names{{"0014aa",{"idA","Robert"}},{"0014bb",{"idB","wizz-rtx"}}};
+    const auto cards=social::chainCardsFromGolds(golds,names);
+    check(cards.size()==6,"One card per Gold");
+    check(cards[0].kind==ChainCard::Kind::NewMiner&&cards[0].minerName=="Robert"&&cards[1].kind==ChainCard::Kind::NewMiner,"A first Gold is a new miner");
+    check(cards[2].kind==ChainCard::Kind::MeritRecord&&cards[2].title.endsWith("all time")&&cards[2].text.contains("31.27")&&cards[2].text.contains("was 26.40"),
+          "A record is told once, under the widest period it beats");
+    check(cards[3].kind==ChainCard::Kind::Gold&&cards[3].text.contains("block 4"),"A Gold below 30 is a plain Gold");
+    check(cards[4].kind==ChainCard::Kind::MeritRecord&&cards[4].title.endsWith("of the day")&&cards[4].text.contains("was 28.00"),"A record of the day");
+    check(cards[5].kind==ChainCard::Kind::Gold,"A merit under 30 sets no record");
+    auto shuffled=golds;std::reverse(shuffled.begin(),shuffled.end());
+    const auto again=social::chainCardsFromGolds(shuffled,names);
+    bool same=again.size()==cards.size();for(int i=0;same&&i<cards.size();++i)same=again[i].id==cards[i].id&&again[i].text==cards[i].text&&again[i].title==cards[i].title;
+    check(same,"The cards depend on the chain alone, not on the order it was read");
+    check(social::chainCardChannel("records-golds")&&!social::chainCardChannel("global"),"Chain cards belong to their own channel, never to General");
+}
 int main(int argc,char** argv){
     try{
         if(!test::prepareOffscreen())return 2;
         QApplication app(argc,argv);app.setFont(QFont("Segoe UI",10));
         QCoreApplication::setOrganizationName("PGN-test-social-timeline");QSettings().clear();   // the members width starts unset
         QTemporaryDir temp;check(temp.isValid(),"No temporary directory");
-        rows();cards();members();widget();pointer();view(temp.path()+"/drafts.json");channels(temp.path()+"/channels/drafts.json");
+        rows();cards();chainGoldCards();members();widget();pointer();view(temp.path()+"/drafts.json");channels(temp.path()+"/channels/drafts.json");
         QSettings().clear();std::cout<<"social timeline: "<<checks<<" checks passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<"FAILED: "<<e.what()<<"\n";return 1;}
 }

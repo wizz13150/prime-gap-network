@@ -1477,6 +1477,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis)explorer->setMiningIdentity(toolsButton->property("pgn_public_audit_address").toString());
   if(networkWork)explorer->onGoldMerits=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](QHash<QString,double> merits){if(work)work->setGoldMerits(std::move(merits));};
   if(networkWork)networkWork->onShown=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)]{if(weak)weak->wantRewards();};
+  // The chat's cards come from the chain's Golds on a full node: the read starts with Horizon, not with a tab.
+  explorer->onChainGolds=[weak=QPointer<pgn::ui::SocialView>(social)](QVector<pgn::social::ChainGold> golds){if(weak)weak->setChainGolds(std::move(golds));};
+  explorer->wantRewards();
   if(networkWork)explorer->onGoldBlocks=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](QHash<QString,QList<qint64>> blocks){if(work)work->setGoldBlocks(std::move(blocks));};
  }
  std::function<QString()> currentNameTip;
