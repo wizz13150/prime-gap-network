@@ -47,6 +47,25 @@
 #include <functional>
 #include <utility>
 namespace pgn::ui {
+// Robert (13 Dec 2026): the table shows where a range starts, in scientific notation, rather than the whole interval;
+// the exact interval stays in the tooltip. Every significant digit up to ten is kept, so neighbouring ranges stay apart.
+inline QString ticketRangeStartText(const QString& start){
+    QString digits=start.trimmed();static const QRegularExpression whole("^[0-9]{7,}$");if(!whole.match(digits).hasMatch())return digits;
+    const int exponent=int(digits.size())-1;QString mantissa=digits.left(10);while(mantissa.size()>1&&mantissa.endsWith(u'0'))mantissa.chop(1);
+    static const QRegularExpression nonZero("[1-9]");const bool cut=digits.mid(mantissa.size()).contains(nonZero);
+    return (cut?QStringLiteral("~"):QString())+mantissa.left(1)+(mantissa.size()>1?"."+mantissa.mid(1):QString())+"e"+QString::number(exponent);
+}
+// The blocks each Gold report found, read from the coinbases by the explorer's Rewards (read only), by report request:
+// the page's "block"/"height" is the block that SETTLED a report, never the Gold's (ticket 290: found 112, then 173 and 176;
+// settled 120). Each Gold report gets "gold_blocks", heights in chain order, unless the page already gives them.
+inline QJsonObject workPageWithGoldBlocks(const QJsonObject& page,const QHash<QString,QList<qint64>>& goldBlocks){
+    if(goldBlocks.isEmpty()||!page.contains("reports"))return page;
+    auto reports=page.value("reports").toArray();bool changed=false;
+    for(qsizetype i=0;i<reports.size();++i){auto report=reports.at(i).toObject();const auto found=goldBlocks.find(report.value("request_id").toString());
+        if(found==goldBlocks.end()||report.contains("gold_blocks"))continue;
+        QJsonArray heights;for(const auto height:*found)heights.append(height);report.insert("gold_blocks",heights);reports.replace(i,report);changed=true;}
+    if(!changed)return page;auto out=page;out.insert("reports",reports);return out;
+}
 // A report or audit row belongs to a ticket by its request; a ticket without a Gold is audited under its own audit
 // key (request_id) and names the ticket in ticket_request (chains that audit every ticket, 093328ec on).
 inline bool workRowForRequest(const QJsonObject& row,const QJsonValue& request){
@@ -97,6 +116,7 @@ public:
 private:
     PageReader pageReader_;DetailReader detailReader_;QTableWidget* table_;QTreeWidget* details_;QLabel *status_,*summary_;QStackedWidget* statusSlot_{};QLineEdit* search_;QComboBox* filter_;QPushButton *openBlock_,*copy_;QTimer timer_;QJsonObject snapshot_,selected_;QString selectedId_,block_;int offset_{},renderedOffset_{-1};bool busy_{};QHash<QString,QJsonObject> detailCache_;
     QElapsedTimer lastPageRequest_;
+    QHash<QString,double> goldMerits_;QHash<QString,QList<qint64>> goldBlocks_;
     QJsonArray observedAuditRows_;
     int ordinaryRefreshMilliseconds_{5000};
     bool auditRefreshPending_{},selectionDismissed_{};
@@ -193,7 +213,7 @@ private:
         rowLayoutPending_=false;if(!table_||!table_->rowCount())return;
         const auto metrics=table_->fontMetrics();const bool updates=table_->updatesEnabled();table_->setUpdatesEnabled(false);
         int fixed=0,interval=metrics.horizontalAdvance(table_->horizontalHeaderItem(1)->text())+12;
-        for(int col:{0,2,3,4,5,6}){
+        for(int col=0;col<table_->columnCount();++col){if(col==1)continue;
             int width=metrics.horizontalAdvance(table_->horizontalHeaderItem(col)->text())+12;
             for(int row=0;row<table_->rowCount();++row)width=std::max(width,table_->sizeHintForIndex(table_->model()->index(row,col)).width()+2);
             table_->setColumnWidth(col,width);fixed+=width;
@@ -501,7 +521,7 @@ private:
         const auto query=search_->text().trimmed(),number=exactWorkTicketNumber(query);
         const bool exactReady=!number.isEmpty()&&exactSnapshotNumber_==number;
         const bool exactSummary=exactSnapshot_.value("ticket_search_summary").toBool()&&currentTicketSearchAnchor(exactSnapshot_);
-        const auto& display=exactReady||exactSummary?exactSnapshot_:snapshot_;
+        const auto display=workPageWithGoldBlocks(exactReady||exactSummary?exactSnapshot_:snapshot_,goldBlocks_);
         const bool exactLookup=numberReader_&&!number.isEmpty();
         const auto visibleLeases=exactLookup&&!exactReady&&!exactSummary?QJsonArray{}:display.value("leases").toArray();
         QList<QJsonObject> leases;
@@ -539,7 +559,7 @@ private:
             const auto goldText=ticketGoldText(ticketGold(display.value("reports").toArray(),lease));
             const auto& issued=issuedCell.text;
             const auto deadlineText=ticketExpiryText(lease,QTimeZone::systemTimeZone(),audited);
-            const QStringList cells{label.isEmpty()?QStringLiteral("Ticket"):"Ticket "+label,lease.value("start").toString()+" → "+lease.value("end").toString(),QString{},QString{},audited?"Audits passed":submitted?"Report submitted":"Assigned",issued,deadlineText};
+            const QStringList cells{label.isEmpty()?QStringLiteral("Ticket"):"Ticket "+label,ticketRangeStartText(lease.value("start").toString()),QString{},QString{},audited?"Audits passed":submitted?"Report submitted":"Assigned",issued,deadlineText};
             for(int col=0;col<cells.size();++col){auto* item=table_->item(row,col);const bool changed=!item||item->text()!=cells[col];if(!item){item=new WorkTableItem;table_->setItem(row,col,item);}if(changed)item->setText(cells[col]);
                 auto flags=item->flags();
                 flags.setFlag(Qt::ItemIsSelectable,!exactSummary);
@@ -555,6 +575,10 @@ private:
                     ?stagedReportPresentation()
                     :ticketAuditPresentation(summaryStage,auditState,audited,submitted));
             }
+            if(table_->columnCount()>7){auto* item=table_->item(row,7);if(!item){item=new WorkTableItem;table_->setItem(row,7,item);item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);}
+                const auto merit=goldMerits_.find(ticketNumber);const auto text=merit==goldMerits_.end()?QString():QString::number(*merit,'f',3);
+                if(item->text()!=text){item->setText(text);static_cast<WorkTableItem*>(item)->setNumber(text);item->setToolTip(text.isEmpty()?QString("No Gold from this range"):QString("Best Gold merit of this range: %1 (Network › Blocks › Rewards lists every coin it was paid)").arg(text));}
+                if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto flags=item->flags();flags.setFlag(Qt::ItemIsSelectable,!exactSummary);if(item->flags()!=flags)item->setFlags(flags);}
             for(int slot=0;slot<2;++slot){
                 auto* item=table_->item(row,2+slot);
                 presentAuditSlot(item,auditState,slot,submitted,staged?QStringLiteral("pending_audits"):railStage);
@@ -858,6 +882,10 @@ public:
         ownGenesis_=genesis;ownScript_=script;
         if(mine_)resetScope();
     }
+    // Robert (13 Dec 2026): the best merit of the Golds each range gave, by ticket number, as the explorer's Rewards
+    // reads them from the Gold blocks (read only). A ticket without a Gold keeps an empty cell.
+    void setGoldMerits(QHash<QString,double> merits){if(merits==goldMerits_)return;goldMerits_=std::move(merits);render();}
+    void setGoldBlocks(QHash<QString,QList<qint64>> blocks){if(blocks==goldBlocks_)return;goldBlocks_=std::move(blocks);render();}
     void setTicketNumberReader(TicketNumberReader reader){numberReader_=std::move(reader);}
     void setBlockTimeReader(BlockTimeReader reader){++blockReaderGeneration_;blockTimeReader_=std::move(reader);blockTimes_.clear();blockTimesPending_.clear();missingBlockTimes_.clear();}
     void setTicketCacheAnchorValidator(std::function<bool(const QJsonObject&)> validator){
@@ -922,6 +950,8 @@ public:
         header->setSectionsClickable(true);
         header->setSortIndicatorClearable(true);
         header->setSortIndicator(-1,Qt::AscendingOrder);
+        // Robert (13 Dec 2026): where the range starts, and the best merit of the Golds it gave.
+        table_->horizontalHeaderItem(1)->setText("Range start");table_->setColumnCount(8);table_->setHorizontalHeaderItem(7,new QTableWidgetItem("Gold merit"));table_->horizontalHeaderItem(7)->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);
         table_->setSortingEnabled(true);
         for(int col=0;col<table_->columnCount();++col)
             table_->horizontalHeaderItem(col)->setToolTip("Click to sort this page. Cycle again to return to recent work.");

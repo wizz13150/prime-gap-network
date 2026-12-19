@@ -94,6 +94,7 @@
 #include "ui/render/horizon_notification_dot.h"
 #include "ui/archive_browser.h"
 #include "ui/wallet_core_view.h"
+#include "ui/block_explorer_view.h"
 #include "ui/network_footer_storage.h"
 #include "wallet/core_block_source.h"
 #include "wallet/core_link_state.h"
@@ -1469,6 +1470,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  *ownMiningAddress=[weak=QPointer<pgn::ui::SocialView>(social)](QString address){if(weak)weak->setOwnMiningAddress(address);};
  if(toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis)
   (*ownMiningAddress)(toolsButton->property("pgn_public_audit_address").toString());
+ // Network > Blocks > Rewards: "My miner" follows the mining address, and tab 02's tickets show the best Gold merit of each
+ // range (Robert, 13 Dec 2026) and the blocks each Gold found, as Rewards reads them from the coinbases. Read only.
+ if(auto* explorer=inspectWallet?dynamic_cast<pgn::ui::BlockExplorerView*>(inspectWallet->findChild<QWidget*>("pgn-block-explorer")):nullptr){
+  *ownMiningAddress=[social=*ownMiningAddress,weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](QString address){if(social)social(address);if(weak)weak->setMiningIdentity(address);};
+  if(toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis)explorer->setMiningIdentity(toolsButton->property("pgn_public_audit_address").toString());
+  if(networkWork)explorer->onGoldMerits=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](QHash<QString,double> merits){if(work)work->setGoldMerits(std::move(merits));};
+  if(networkWork)explorer->onGoldBlocks=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](QHash<QString,QList<qint64>> blocks){if(work)work->setGoldBlocks(std::move(blocks));};
+ }
  std::function<QString()> currentNameTip;
  if(goldOnlyTestnet)currentNameTip=[light=QPointer<pgn::app::HorizonLightStatus>(lightStatus),networkObservation,installedGenesis]{
   if(light)return light->verifiedTip();
