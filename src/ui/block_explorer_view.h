@@ -361,6 +361,10 @@ class BlockExplorerView final:public QWidget {
         blocks_->viewport()->update();
     }
     void emitGoldMerits(){
+        if(onGoldBlocks){// Every block a Gold report found, first Gold and follow-ups, in chain order, by report request.
+            QHash<QString,QList<qint64>> blocks;
+            for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards)if((a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium)&&!a.request.isEmpty())blocks[a.request].append(a.height);
+            onGoldBlocks(blocks);}
         if(!onGoldMerits)return;QHash<QString,double> merits;
         for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards)if((a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium)&&!a.ticketNumber.isEmpty()&&std::isfinite(a.merit))merits[a.ticketNumber]=std::max(merits.value(a.ticketNumber,0.0),a.merit);
         onGoldMerits(merits);
@@ -390,6 +394,8 @@ protected:
 public:
     // Gold merit of every ticket that gave a Gold, by ticket number (Robert's column of the tickets table).
     std::function<void(QHash<QString,double>)> onGoldMerits;
+    // The blocks every Gold report found (first Gold and follow-ups), in chain order, by report request: tab 02's tooltips.
+    std::function<void(QHash<QString,QList<qint64>>)> onGoldBlocks;
 
     explicit BlockExplorerView(pgn::wallet::CoreRuntime* runtime,QWidget* parent=nullptr):BlockExplorerView(BlockExplorerServices{
       [runtime](QString hash,auto done){runtime->readBlockDetails(hash,std::move(done));},

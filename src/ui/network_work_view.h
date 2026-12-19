@@ -53,6 +53,17 @@ inline QString ticketRangeStartText(const QString& start){
     static const QRegularExpression nonZero("[1-9]");const bool cut=digits.mid(mantissa.size()).contains(nonZero);
     return (cut?QStringLiteral("~"):QString())+mantissa.left(1)+(mantissa.size()>1?"."+mantissa.mid(1):QString())+"e"+QString::number(exponent);
 }
+// The blocks each Gold report found, read from the coinbases by the explorer's Rewards (read only), by report request:
+// the page's "block"/"height" is the block that SETTLED a report, never the Gold's (ticket 290: found 112, then 173 and 176;
+// settled 120). Each Gold report gets "gold_blocks", heights in chain order, unless the page already gives them.
+inline QJsonObject workPageWithGoldBlocks(const QJsonObject& page,const QHash<QString,QList<qint64>>& goldBlocks){
+    if(goldBlocks.isEmpty()||!page.contains("reports"))return page;
+    auto reports=page.value("reports").toArray();bool changed=false;
+    for(qsizetype i=0;i<reports.size();++i){auto report=reports.at(i).toObject();const auto found=goldBlocks.find(report.value("request_id").toString());
+        if(found==goldBlocks.end()||report.contains("gold_blocks"))continue;
+        QJsonArray heights;for(const auto height:*found)heights.append(height);report.insert("gold_blocks",heights);reports.replace(i,report);changed=true;}
+    if(!changed)return page;auto out=page;out.insert("reports",reports);return out;
+}
 // A report or audit row belongs to a ticket by its request; a ticket without a Gold is audited under its own audit
 // key (request_id) and names the ticket in ticket_request (chains that audit every ticket, 093328ec on).
 inline bool workRowForRequest(const QJsonObject& row,const QJsonValue& request){
@@ -85,7 +96,7 @@ public:
 private:
     PageReader pageReader_;DetailReader detailReader_;QTableWidget* table_;QTreeWidget* details_;QLabel *status_,*summary_;QStackedWidget* statusSlot_{};QLineEdit* search_;QComboBox* filter_;QPushButton *openBlock_,*copy_;QTimer timer_;QJsonObject snapshot_,selected_;QString selectedId_,block_;int offset_{},renderedOffset_{-1};bool busy_{};QHash<QString,QJsonObject> detailCache_;
     QElapsedTimer lastPageRequest_;
-    QHash<QString,double> goldMerits_;
+    QHash<QString,double> goldMerits_;QHash<QString,QList<qint64>> goldBlocks_;
     QJsonArray observedAuditRows_;
     int ordinaryRefreshMilliseconds_{5000};
     bool auditRefreshPending_{},selectionDismissed_{};
@@ -490,7 +501,7 @@ private:
         const auto query=search_->text().trimmed(),number=exactWorkTicketNumber(query);
         const bool exactReady=!number.isEmpty()&&exactSnapshotNumber_==number;
         const bool exactSummary=exactSnapshot_.value("ticket_search_summary").toBool()&&currentTicketSearchAnchor(exactSnapshot_);
-        const auto& display=exactReady||exactSummary?exactSnapshot_:snapshot_;
+        const auto display=workPageWithGoldBlocks(exactReady||exactSummary?exactSnapshot_:snapshot_,goldBlocks_);
         const bool exactLookup=numberReader_&&!number.isEmpty();
         const auto visibleLeases=exactLookup&&!exactReady&&!exactSummary?QJsonArray{}:display.value("leases").toArray();
         QList<QJsonObject> leases;
@@ -850,6 +861,7 @@ public:
     // Robert (13 Dec 2026): the best merit of the Golds each range gave, by ticket number, as the explorer's Rewards
     // reads them from the Gold blocks (read only). A ticket without a Gold keeps an empty cell.
     void setGoldMerits(QHash<QString,double> merits){if(merits==goldMerits_)return;goldMerits_=std::move(merits);render();}
+    void setGoldBlocks(QHash<QString,QList<qint64>> blocks){if(blocks==goldBlocks_)return;goldBlocks_=std::move(blocks);render();}
     void setTicketNumberReader(TicketNumberReader reader){numberReader_=std::move(reader);}
     void setBlockTimeReader(BlockTimeReader reader){++blockReaderGeneration_;blockTimeReader_=std::move(reader);blockTimes_.clear();blockTimesPending_.clear();missingBlockTimes_.clear();}
     void setTicketCacheAnchorValidator(std::function<bool(const QJsonObject&)> validator){

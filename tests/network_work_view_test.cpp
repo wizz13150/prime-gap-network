@@ -289,6 +289,14 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  {const auto number=broadLease.value("ticket_number").toString();need(!number.isEmpty(),"broad lease has a ticket number");
   need(broadTable->item(0,7)&&broadTable->item(0,7)->text().isEmpty(),"a range without a Gold keeps an empty merit cell");
   broad.setGoldMerits({{number,28.0254}});app.processEvents();need(broadTable->item(0,7)->text()=="28.025","the Gold merit of the range is shown");}
+ // The blocks a Gold found come from the coinbases (Rewards), never from the report's settling "block"/"height".
+ {QJsonArray goldReports;goldReports.append(QJsonObject{{"request_id","r290"},{"gold",true},{"height",120}});goldReports.append(QJsonObject{{"request_id","r301"},{"gold",false}});
+  goldReports.append(QJsonObject{{"request_id","r9"},{"gold",true},{"gold_blocks",QJsonArray{9}}});QJsonObject goldPage;goldPage.insert("reports",goldReports);
+  const auto annotated=pgn::ui::workPageWithGoldBlocks(goldPage,{{"r290",{112,173,176}},{"r9",{10}}});const auto rows=annotated.value("reports").toArray();
+  need(rows[0].toObject().value("gold_blocks").toArray()==QJsonArray{112,173,176}&&rows[0].toObject().value("height").toInt()==120,"a Gold report gets the blocks it found and keeps its settling height");
+  need(!rows[1].toObject().contains("gold_blocks")&&rows[2].toObject().value("gold_blocks").toArray()==QJsonArray{9},"other reports and blocks the page already gives are left alone");
+  need(pgn::ui::workPageWithGoldBlocks(goldPage,{})==goldPage,"without Rewards the page is unchanged");
+  broad.setGoldBlocks({{"r290",{112}}});app.processEvents();need(broadTable->rowCount()==1,"Gold blocks redraw the same rows");}
  auto* mockAnimation=new QWidget;mockAnimation->setMinimumHeight(220);view.setAuditAnimation(mockAnimation);view.resize(1280,900);app.processEvents();auto* split=view.findChild<QSplitter*>("pgn-network-map-split");split->setSizes({450,200});app.processEvents();const int changedHeight=mockAnimation->height();const auto chosen=view.property("pgn_selected_ticket_evidence");const int beforeResetReads=pageReads;view.atlasCommand(QJsonObject{{"action","reset_layout"}});app.processEvents();need(changedHeight!=mockAnimation->height()&&mockAnimation->height()==290,"Reset view restores exact default animation height");need(view.property("pgn_selected_ticket_evidence")==chosen&&pageReads==beforeResetReads,"Reset view preserves selected evidence and does no RPC");
 
  {
