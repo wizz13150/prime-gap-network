@@ -29,9 +29,11 @@ public:
         new MiningWorkerCloseGuard(window, [this]{ return ready(); });
     }
 
-    static bool timedOut(qint64 elapsed, qint64 silent)
+    // A node that never reported an opening waiting (not at the head yet, e.g. still syncing)
+    // has nothing it can send: close after 20 s instead of 3 min (Robert, 19 Dec 2026).
+    static bool timedOut(qint64 elapsed, qint64 silent, bool reported = true)
     {
-        return elapsed >= 30*60*1000 || silent >= 3*60*1000;
+        return elapsed >= 30*60*1000 || silent >= (reported ? 3*60*1000 : 20*1000);
     }
 
 private:
@@ -41,7 +43,7 @@ private:
     {
         ++generation_;
         poll_.stop();
-        asking_ = released_ = false;
+        asking_ = released_ = reported_ = false;
     }
     bool ready()
     {
@@ -74,7 +76,7 @@ private:
     {
         if (!current(generation_)) { reset(); return; }
         if (!running_()) { release(); return; }
-        if (timedOut(elapsed_.elapsed(), silent_.elapsed())) {
+        if (timedOut(elapsed_.elapsed(), silent_.elapsed(), reported_)) {
             notice_(QStringLiteral("Audit opening not confirmed before the close deadline"));
             release();
             return;
@@ -86,10 +88,13 @@ private:
             self->asking_ = false;
             if (pending == 0) { self->release(); return; }
             if (pending > 0) {
+                self->reported_ = true;
                 self->silent_.restart();
                 self->notice_(QStringLiteral("Sending your audit openings before closing (%1 waiting)").arg(pending));
             } else {
-                self->notice_(QStringLiteral("Waiting for this node to confirm your audit openings"));
+                self->notice_(self->reported_
+                    ? QStringLiteral("Waiting for this node to confirm your audit openings")
+                    : QStringLiteral("This node is not at the network head yet: closing in a few seconds"));
             }
         });
     }
@@ -102,6 +107,6 @@ private:
     QElapsedTimer elapsed_, silent_;
     QTimer poll_;
     qulonglong epoch_{}, generation_{};
-    bool asking_{}, released_{};
+    bool asking_{}, released_{}, reported_{};
 };
 }
