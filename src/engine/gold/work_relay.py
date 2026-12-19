@@ -84,6 +84,10 @@ INVALID_LIMIT = 8              # strikes within STRIKE_WINDOW after which a neig
 STRIKE_WINDOW = 3600.0         # seconds a strike is remembered
 MISS_LIMIT = 32                # announced hashes not delivered within STRIKE_WINDOW after which a neighbour is asked last
 RESEND_LIMIT = 3               # sends of one piece to one neighbour, at least one lifetime apart
+# An urgent piece asked of a neighbour that has not delivered it within this time is asked of another one that
+# announced it, as Bitcoin Core asks a block of another peer after BLOCK_STALLING_TIMEOUT_DEFAULT (2 s). Without it
+# a lost exchange cost EXCHANGE_LIFETIME, then the silent backoff (WIZZ bench, 19 Dec 2026: a reservation 70 s late).
+URGENT_STALL = 2.0
 RETRY_DELAYS = (1, 2, 4, 8, 16, 32)  # seconds before checking again a piece verify could not judge
 STALE = "stale"               # verify answer: valid once, now out of time; refused without a strike
 _FRAME_SLACK = 96              # JSON envelope of a data reply
@@ -220,7 +224,7 @@ class WorkRelay:
             "published", "received", "invalid", "duplicate", "unrequested", "bad_frame",
             "inv_frames", "inv_hashes", "get_frames", "get_hashes", "data_frames", "data_pieces",
             "resent", "resend_refused", "not_yet", "stale", "dropped_pending", "verify_error", "missed", "asked_last",
-            "full", "send_error", "expired", "silent_backoff", "dropped", "stray_reply", "peer_lost", "errors"), 0)
+            "full", "send_error", "expired", "silent_backoff", "stalled", "dropped", "stray_reply", "peer_lost", "errors"), 0)
 
     # ---------------------------------------------------------------- queries
     def has(self, hexid):
@@ -510,7 +514,21 @@ class WorkRelay:
                         self.stats["missed"] += 1
                         for h, size in items:
                             self._requeue(h, size, exclude=peer)
+                for kind, items, deadline in state.outstanding.values():
+                    if kind == "get" and deadline - EXCHANGE_LIFETIME + URGENT_STALL <= now:
+                        self._unstall(peer, items)
         self._recheck_pending(now)
+
+    def _unstall(self, peer, items):
+        """URGENT_STALL: the urgent hashes of a get this neighbour has not answered are asked of another neighbour
+        that announced them. The get stays open: whichever answer comes first is kept, the other is a duplicate."""
+        for h, size in items:
+            if (self._in_flight.get(h) == peer and h in self._urgent.items and h not in self._store
+                    and h not in self._seen and h not in self._pending
+                    and any(p != peer and h in s.known for p, s in self._peers.items())):
+                del self._in_flight[h]
+                self.stats["stalled"] += 1
+                self._requeue(h, size, exclude=peer)
 
     def _unanswered(self, state, now):
         """An own offer expired unanswered; from the second in a row, back the neighbour off."""
@@ -551,8 +569,8 @@ class WorkRelay:
                 if in_flight >= self.max_in_flight:
                     break
                 silent = state.silent >= SILENT_AFTER
-                if silent and state.quiet_until > now:
-                    continue
+                if silent and state.quiet_until > now and not self._urgent_first(state):
+                    continue  # backed off, except for an urgent piece: one frame at a time still goes
                 limit = 1 if silent else self.max_per_peer
                 while (len(state.outstanding) < limit and in_flight < self.max_in_flight
                        and state.blocked_until <= now):
@@ -581,6 +599,14 @@ class WorkRelay:
         while state.misses and state.misses[0] <= now - STRIKE_WINDOW:
             state.misses.popleft()
         return len(state.misses) >= MISS_LIMIT
+
+    def _urgent_first(self, state):
+        """Is an urgent piece first in this neighbour's queues (urgent pieces are put first)?"""
+        h = next(iter(state.wanted), None)
+        if h is not None and h in self._urgent.items:
+            return True
+        h = next(iter(state.invq), None)
+        return h is not None and h in self._store and self._store[h][0] in URGENT_KINDS
 
     def _build_get(self, peer, state, now):
         # A neighbour that keeps announcing hashes it never delivers (hostile-peer audit, I3) is asked

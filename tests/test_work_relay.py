@@ -331,6 +331,40 @@ class WorkRelayTests(unittest.TestCase):
         relay._want(state, key, 10)
         self.assertEqual(next(iter(state.wanted)), key)
 
+    def test_a_reservation_whose_answer_is_lost_comes_from_another_neighbour_within_seconds(self):
+        """WIZZ bench, 19 Dec 2026: one reservation reached node B 70 s after A. A lost exchange cost the 15 s of its
+        lifetime, then the silent backoff. As Bitcoin Core asks a stalled block of another peer after 2 s, an urgent
+        piece not delivered within URGENT_STALL is asked of another neighbour that announced it."""
+        sim = Sim([1, 2, 3], [(1, 2), (1, 3), (2, 3)])
+        lost = []
+
+        def drop(src, dst, frame):
+            if (src, dst) == (1, 2) and frame.get("t") == "data" and not lost:
+                lost.append(frame)
+                return True
+            return False
+        sim.net.drop = drop
+        start = sim.clock.t
+        reservation = sim.relays[1].publish("reservation", signed(b"r-lost-answer"))
+        sim.run_until(lambda: sim.relays[2].has(reservation), limit=20000)
+        self.assertEqual(len(lost), 1, "the first answer to node 2 was lost")
+        self.assertLess(sim.arrivals[2][reservation] - start, 3.0)
+        self.assertGreaterEqual(sim.relays[2].stats["stalled"], 1)
+
+    def test_a_backed_off_neighbour_still_gets_an_urgent_piece(self):
+        """A neighbour backed off for unanswered offers (up to SILENT_BACKOFF_MAX) still gets a reservation at once,
+        one frame at a time. Once it answers, it is no longer backed off: the rest follows."""
+        sim = Sim([1, 2], line(2))
+        state = sim.relays[1]._peer(2)
+        state.silent, state.quiet_until = 6, sim.clock.t + 600.0
+        start = sim.clock.t
+        audit = sim.publish(1, 1, prefix=b"o")[0]
+        reservation = sim.relays[1].publish("reservation", signed(b"r-backed-off"))
+        sim.run_until(lambda: sim.relays[2].has(reservation), limit=2000)
+        self.assertLess(sim.arrivals[2][reservation] - start, 2.0)
+        sim.run_until(lambda: sim.relays[2].has(audit), limit=2000)
+        self.assertEqual((state.silent, state.quiet_until), (0, 0.0))
+
     def test_an_older_node_ignores_the_urgent_list(self):
         """The "u" list is optional: a frame without it is read as before, a bad one is refused."""
         sim = Sim([1, 2], line(2))
