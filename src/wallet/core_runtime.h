@@ -9,6 +9,7 @@
 #include "wallet/core_link_state.h"
 #include "wallet/peer_bootstrap.h"
 #include "wallet/core_recovery_policy.h"
+#include "wallet/stranded_fork_guard.h"
 #include <QObject>
 #include <QPointer>
 #include <QJsonArray>
@@ -18,6 +19,7 @@
 #include <QFutureWatcher>
 #include <atomic>
 #include <QLockFile>
+#include <QFile>
 #include <memory>
 #include <functional>
 namespace pgn::social {class RpcQueue;enum class NameLinkSide;}
@@ -125,10 +127,12 @@ private:
     dataPath==other.dataPath&&runtimePath==other.runtimePath&&blocksPath==other.blocksPath;
   }
  };
- struct RecoveryLog {QString path;QByteArray identity;qint64 offset{};bool awaitingCreation{};};
+ // capturedUtc: whole UTC seconds when the offset was noted (before launch).
+ struct RecoveryLog {QString path;QByteArray identity;qint64 offset{};bool awaitingCreation{};qint64 capturedUtc{};};
  static RecoveryStorage readRecoveryStorage(const CoreProfile&,const QString&);
  static RecoveryLog captureLog(const QString& path,bool allowCreation);
- static std::optional<QByteArray> readCapturedLog(RecoveryLog&,qint64 limit);
+ static std::optional<QByteArray> readCapturedLog(RecoveryLog&,qint64 limit,bool resumeAtRunHeader=false);
+ static qint64 lastRunHeader(QFile&,qint64 notBeforeUtc);
  void captureRecoveryBinding();
  bool recoveryBindingMatches(const RecoveryStorage&)const;
  void readRecoveryLog(bool final);
@@ -185,6 +189,15 @@ private:
  QString linkDetail_;
  bool checking_{},connected_{},launching_{},stopping_{},allowNew_{},orphanedStart_{};
  bool managedUpgradePending_{},restartAfterManagedUpgrade_{};
+ // Gold 551f12d3 return to the network after Core 1.0.28 forks (19 Dec 2026).
+ // One -reindex-chainstate start per Core executable after an exact startup
+ // recheck refusal; marker in runtimeDirectory_, never in wallet-core.json.
+ bool reindexChainstateNextLaunch_{};
+ static constexpr auto RecheckRebuildMarker="core-recheck-rebuild.json";
+ bool recheckRebuildAlreadyTried()const;
+ bool rememberRecheckRebuild();
+ void repairJournal(const QString&);
+ std::unique_ptr<StrandedForkGuard> forkGuard_;quint64 forkGuardGeneration_{};
  QElapsedTimer managedUpgradeRetry_;
  CoreEpoch ticketDomainOwner_;
  QJsonObject ticketDomain_;

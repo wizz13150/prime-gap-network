@@ -105,6 +105,27 @@ void evidenceCases(){
  Evidence wrongOrder;wrongOrder.feed(done+fatal,true);need(!wrongOrder.knownDiskFull(),"old shutdown text completed a later cause");
  Evidence nativeFatal;nativeFatal.feed("[error] A fatal internal error occurred, see debug.log for details: Disk space is too low!\n"+done,true);
  need(nativeFatal.knownDiskFull(),"native validation DiskFull fatal witness rejected");
+ // Exact lines of the 18 Dec 2026 22:50:33 startup (Core 1.0.29 on a 1.0.28 branch).
+ const std::string recheck="2026-12-18T22:50:33Z [error] Native recheck at height 232: Gold proof\n"
+  "2026-12-18T22:50:33Z [error] Native PGN database recheck held: native reconnect proof/history rejected\n";
+ const std::string corrupted="2026-12-18T22:50:33Z Corrupted block database detected.\nPlease restart with -reindex or -reindex-chainstate to recover.\n";
+ const std::string recheckDone="2026-12-18T22:50:33Z Shutdown in progress...\n2026-12-18T22:50:33Z Shutdown done\n";
+ Evidence refused;refused.feed(recheck+corrupted);
+ need(!refused.nativeRecheckRejected(),"recheck refusal accepted before Shutdown done");
+ refused.feed(recheckDone,true);
+ need(refused.nativeRecheckRejected()&&refused.databaseFailure()==Database::None&&!refused.knownDiskFull(),"exact recheck refusal was not recognized");
+ Evidence noRecheck;noRecheck.feed(corrupted+recheckDone,true);
+ need(!noRecheck.nativeRecheckRejected(),"Corrupted block database without the native recheck line was accepted");
+ Evidence quotedRecheck;quotedRecheck.feed("peer said: "+recheck+"peer said: "+corrupted+recheckDone,true);
+ need(!quotedRecheck.nativeRecheckRejected(),"quoted recheck text became a cause");
+ Evidence leveldb;leveldb.feed(corruption+recheck+corrupted+recheckDone,true);
+ need(!leveldb.nativeRecheckRejected(),"LevelDB corruption was taken as a recheck refusal");
+ Evidence loaded;loaded.feed(recheck+corrupted+"2026-12-18T22:50:34Z Block index and chainstate loaded\n"+recheckDone,true);
+ need(!loaded.nativeRecheckRejected(),"loaded chainstate kept a stale recheck refusal");
+ Evidence fatalRecheck;fatalRecheck.feed(recheck+corrupted+"2026-12-18T22:50:33Z [error] A fatal internal error occurred, see debug.log for details: x\n"+recheckDone,true);
+ need(!fatalRecheck.nativeRecheckRejected(),"another fatal error was hidden by a recheck refusal");
+ Evidence lost;lost.feed(recheck+corrupted+recheckDone,true);lost.invalidate();
+ need(!lost.nativeRecheckRejected(),"rotated log still supplied a recheck refusal");
 }
 }
 
@@ -112,14 +133,14 @@ namespace pgn::wallet {
 struct CoreRuntimeRecoveryTest {
  struct Fixture {
   QTemporaryDir temporary;QString root,runtime,data,debug;CoreProfile profile;QByteArray receipt;
-  Fixture(){
+  explicit Fixture(QString genesis=QString(64,'b')){
    need(temporary.isValid(),"temporary fixture unavailable");root=temporary.path();runtime=root+"/data/testnet/ui-runtime";data=root+"/data/testnet/QA";
    QDir().mkpath(runtime);QDir().mkpath(data+"/testnet/blocks");debug=data+"/testnet/debug.log";write(debug,{});
    QFile executable(QCoreApplication::applicationFilePath());need(executable.open(QIODevice::ReadOnly),"cannot read inert test executable");
    QCryptographicHash hash(QCryptographicHash::Sha256);need(hash.addData(&executable),"cannot hash inert executable");
    const QJsonObject object{{"schema","pgn-core-deployment-2"},{"product","PGN Core"},{"chain","test"},{"frontend","daemon"},{"wallet","QA"},
     {"executable",QCoreApplication::applicationFilePath()},{"executable_sha256",QString::fromLatin1(hash.result().toHex())},
-    {"genesis_hash",QString(64,'b')},{"data_directory",data},{"rpc_port",30101},{"peer_port",30102}};
+    {"genesis_hash",genesis},{"data_directory",data},{"rpc_port",30101},{"peer_port",30102}};
    profile=CoreProfile::fromJson(object);need(profile.validate(root).isEmpty(),"public fixture profile invalid");
    receipt=QJsonDocument(object).toJson(QJsonDocument::Compact);write(runtime+"/wallet-core.json",receipt);
    write(data+"/public-chain-marker","PUBLIC INERT CHAIN MARKER");
@@ -201,6 +222,125 @@ struct CoreRuntimeRecoveryTest {
   core.suspendRecoveryForMaintenance();
   settle(650);
  }
+ // Fake Core: every start writes the exact 1.0.29 recheck refusal and exits 1.
+ static QStringList recheckStarts(const Fixture& f){
+  QFile file(f.data+"/inert-args.txt");if(!file.open(QIODevice::ReadOnly))return {};
+  return QString::fromUtf8(file.readAll()).split('\n',Qt::SkipEmptyParts);
+ }
+ static QByteArray oldRunLog(int fillerBytes){
+  QByteArray old("2026-12-18T20:00:00Z PGN Core version previous run\n");
+  while(old.size()<fillerBytes)old+="2026-12-18T20:00:01Z previous run filler line for the shrink fixture\n";
+  return old+"2026-12-18T20:00:02Z [error] Native recheck at height 232: Gold proof\n"
+   "2026-12-18T20:00:02Z Corrupted block database detected.\n2026-12-18T20:00:02Z Shutdown done\n";
+ }
+ // Core shrinks a debug.log above 11 MB in place at startup: same file, shorter than the noted offset.
+ static void shrunkLog(){
+  const auto stamp=[]{return QDateTime::currentDateTimeUtc().toString("yyyy-MM-ddTHH:mm:ss").toLatin1()+"Z ";};
+  const auto shrink=[](const Fixture& f,const QByteArray& run){
+   const auto before=read(f.debug);
+   write(f.debug,before.right(2000)+"\n\n\n\n\n"+run); // Truncate: same file identity, as fopen "w"
+   need(QFileInfo(f.debug).size()<before.size(),"fixture log was not shortened");
+  };
+  const auto refusal=[&]{return stamp()+"[error] Native recheck at height 232: Gold proof\n"+stamp()+"Corrupted block database detected.\n"
+   "Please restart with -reindex or -reindex-chainstate to recover.\n"+stamp()+"Shutdown done\n";};
+  {
+   Fixture f;CoreRuntime core(f.root,nullptr,true,f.runtime);core.profile_=f.profile;
+   write(f.debug,oldRunLog(120000));core.captureRecoveryBinding();
+   shrink(f,stamp()+"PGN Core version this run\n"+refusal());
+   core.readRecoveryLog(true);
+   need(core.faultEvidence_.usable()&&core.faultEvidence_.nativeRecheckRejected(),"shrunk log with this run's three lines was not read");
+  }
+  {
+   Fixture f;CoreRuntime core(f.root,nullptr,true,f.runtime);core.profile_=f.profile;
+   write(f.debug,oldRunLog(120000));core.captureRecoveryBinding();
+   shrink(f,{}); // header of this run not written yet: the newest header is the previous run's
+   core.readRecoveryLog(true);
+   need(!core.faultEvidence_.nativeRecheckRejected(),"previous run's lines were read after a shrink");
+  }
+  {
+   Fixture f;CoreRuntime core(f.root,nullptr,true,f.runtime);core.profile_=f.profile;
+   write(f.debug,oldRunLog(120000));core.captureRecoveryBinding();
+   shrink(f,stamp()+"PGN Core version this run\n"+stamp()+"Block index and chainstate loaded\n");
+   core.readRecoveryLog(true);
+   need(core.faultEvidence_.usable()&&!core.faultEvidence_.nativeRecheckRejected(),"old refusal before this run's header was counted");
+  }
+  {
+   Fixture f;CoreRuntime core(f.root,nullptr,true,f.runtime);core.profile_=f.profile;
+   write(f.debug,oldRunLog(120000));core.captureRecoveryBinding();
+   shrink(f,"peer said: "+stamp()+"PGN Core version quoted\n"+refusal());
+   core.readRecoveryLog(true);
+   need(!core.faultEvidence_.nativeRecheckRejected(),"quoted version header was taken as this run's start");
+  }
+ }
+ // (b) A Core that stops for any other reason never gets -reindex-chainstate (Gold genesis).
+ static void otherStopsNeverRebuild(){
+  for(const char* scenario:{"disk","leveldb","leveldb-recheck","normal","recheck-crash","recheck-fatal"}){
+   Fixture f(QString(GoldTenthsCheckpoint.genesis));
+   CoreProfilePreparation prepared;prepared.profile=f.profile;prepared.digest=f.profile.executableSha256;
+   write(f.data+"/inert-recheck-fail",scenario);
+   {
+    CoreRuntime core(f.root,nullptr,true,f.runtime);core.preparationForTest_=[prepared]{return prepared;};
+    core.launch();
+    QElapsedTimer timer;timer.start();
+    while(timer.elapsed()<10000&&recheckStarts(f).isEmpty())settle(50);
+    settle(6000); // well past exit detection (1 s) and any immediate restart
+    core.suspendRecoveryForMaintenance(); // end any armed disk recovery before the fixture goes away
+    settle(300);
+   }
+   const auto starts=recheckStarts(f);
+   need(!starts.isEmpty(),(std::string("fake Core did not start for ")+scenario).c_str());
+   for(const auto& start:starts)need(!start.contains("-reindex"),(std::string("another stop started Core with -reindex*: ")+scenario).c_str());
+   need(starts.size()==1,(std::string("another stop restarted Core at once: ")+scenario).c_str());
+   need(!QFileInfo::exists(f.runtime+"/"+CoreRuntime::RecheckRebuildMarker),(std::string("another stop used the one-time rebuild: ")+scenario).c_str());
+   need(read(f.runtime+"/wallet-core.json")==f.receipt,"another stop changed the profile");
+  }
+ }
+ static void recheckRebuild(bool gold,bool shrink=false){
+  Fixture f(gold?QString(GoldTenthsCheckpoint.genesis):QString(64,'b'));
+  CoreProfilePreparation prepared;prepared.profile=f.profile;prepared.digest=f.profile.executableSha256;
+  write(f.data+"/inert-recheck-fail","1");
+  if(shrink){write(f.debug,oldRunLog(120000));write(f.data+"/inert-recheck-shrink","1");}
+  const auto marker=f.runtime+"/"+CoreRuntime::RecheckRebuildMarker;
+  auto waitStarts=[&](int wanted,int quietMs){
+   QElapsedTimer timer;timer.start();
+   while(timer.elapsed()<10000&&recheckStarts(f).size()<wanted)settle(50);
+   settle(quietMs); // longer than detection (1 s clock) and restart
+  };
+  {
+   CoreRuntime core(f.root,nullptr,true,f.runtime);core.preparationForTest_=[prepared]{return prepared;};
+   core.launch();
+   waitStarts(gold?2:1,4000);
+   const auto starts=recheckStarts(f);
+   if(!gold){
+    need(starts.size()==1&&!QFileInfo::exists(marker),"another genesis was restarted after a recheck refusal");
+    need(read(f.runtime+"/wallet-core.json")==f.receipt,"refusal on another genesis changed the profile");
+    return;
+   }
+   need(starts.size()==2,"recheck refusal did not give exactly one restart (no loop)");
+   need(!starts[0].contains("-reindex-chainstate")&&starts[1].contains("-reindex-chainstate"),"restart did not carry -reindex-chainstate exactly once");
+   need(!starts[1].contains("-reindex ")&&!starts[1].endsWith("-reindex")&&!starts[1].contains("-checklevel"),"restart used -reindex or -checklevel");
+   need(QFileInfo::exists(marker)&&core.processId()==0,"one-time marker missing or Core still owned");
+   need(read(f.runtime+"/wallet-core.json")==f.receipt,"one-time rebuild was written into wallet-core.json");
+   need(read(f.runtime+"/core-repair.log").contains("-reindex-chainstate"),"repair was not journaled");
+  }
+  if(shrink)return;
+  {
+   // Next Horizon start, same Core executable: the marker forbids a second rebuild.
+   CoreRuntime core(f.root,nullptr,true,f.runtime);core.preparationForTest_=[prepared]{return prepared;};
+   core.launch();
+   waitStarts(3,4000);
+   const auto starts=recheckStarts(f);
+   need(starts.size()==3&&!starts[2].contains("-reindex-chainstate"),"marker did not stop a second rebuild on the next Horizon start");
+  }
+  {
+   // A different Core build gets its own single attempt.
+   auto other=prepared;other.profile.executableSha256=QString(64,'c');
+   CoreRuntime core(f.root,nullptr,true,f.runtime);core.profile_=other.profile;
+   need(!core.recheckRebuildAlreadyTried(),"another Core executable inherited the marker");
+   core.profile_=f.profile;need(core.recheckRebuildAlreadyTried(),"marker lost for the same executable");
+  }
+  need(read(f.data+"/public-chain-marker")=="PUBLIC INERT CHAIN MARKER","rebuild path changed synthetic chain data");
+ }
 #endif
  static void cancelledHash(bool maintenance,bool automatic){
   Fixture f;CoreRuntime core(f.root,nullptr,true,f.runtime);QSemaphore entered,release;std::atomic<unsigned> calls{};
@@ -240,6 +380,37 @@ int main(int argc,char** argv){
   const auto data=value.mid(9);
   write(data+"/inert-starts.txt","INERT CHILD STARTED\n",true);
 #ifdef Q_OS_WIN
+  if(QFileInfo::exists(data+"/inert-recheck-fail")){
+   QStringList args;for(int k=1;k<argc;++k)args.append(QString::fromLocal8Bit(argv[k]));
+   write(data+"/inert-args.txt",(args.join(' ')+"\n").toUtf8(),true);
+   if(QFileInfo::exists(data+"/inert-recheck-shrink")){
+    // Like ShrinkDebugFile: rewrite the same file with its tail, then this run's header.
+    const auto log=data+"/testnet/debug.log";const auto tail=read(log).right(2000);
+    write(log,tail+"\n\n\n\n\n"+QDateTime::currentDateTimeUtc().toString("yyyy-MM-ddTHH:mm:ss").toLatin1()+"Z PGN Core version inert\n");
+   }
+   // Scenario in the marker: "1" = the exact recheck refusal; others = other stops (none may rebuild).
+   const auto scenario=QString::fromLatin1(read(data+"/inert-recheck-fail")).trimmed();
+   QTimer::singleShot(300,&application,[data,scenario]{
+    const QByteArray recheck="2026-12-18T22:50:33Z [error] Native recheck at height 232: Gold proof\n"
+     "2026-12-18T22:50:33Z [error] Native PGN database recheck held: native reconnect proof/history rejected\n"
+     "2026-12-18T22:50:33Z Corrupted block database detected.\n"
+     "Please restart with -reindex or -reindex-chainstate to recover.\n";
+    const QByteArray done="2026-12-18T22:50:33Z Shutdown done\n";
+    QByteArray text;UINT code=1;
+    if(scenario=="disk")text="2026-12-18T23:42:34Z [error] Shutting down due to lack of disk space!\n"
+     "2026-12-18T23:42:35Z [error] A fatal internal error occurred, see debug.log for details: Disk space is too low!\n"+done;
+    else if(scenario=="leveldb")text="2026-12-18T22:50:33Z [error] Fatal LevelDB error: Corruption: block checksum mismatch\n"
+     "2026-12-18T22:50:33Z Error opening block database.\n"+done;
+    else if(scenario=="leveldb-recheck")text="2026-12-18T22:50:33Z [error] Fatal LevelDB error: Corruption: block checksum mismatch\n"+recheck+done;
+    else if(scenario=="normal"){text="2026-12-18T22:50:33Z Shutdown: In progress...\n"+done;code=0;}
+    else if(scenario=="recheck-crash")text=recheck;               // no "Shutdown done"
+    else if(scenario=="recheck-fatal")text=recheck+"2026-12-18T22:50:33Z [error] A fatal internal error occurred, see debug.log for details: x\n"+done;
+    else text=recheck+done;
+    write(data+"/testnet/debug.log",text,true);
+    ExitProcess(code);
+   });
+   return application.exec();
+  }
   if(QFileInfo::exists(data+"/inert-memory-once")){
    need(QFile::remove(data+"/inert-memory-once"),"cannot consume private exit marker");
    QTimer gate;
@@ -259,7 +430,12 @@ int main(int argc,char** argv){
  }}
  try{
   policyCases();evidenceCases();pgn::wallet::CoreRuntimeRecoveryTest::logAndStorage();pgn::wallet::CoreRuntimeRecoveryTest::firstOwnedLog();
+  pgn::wallet::CoreRuntimeRecoveryTest::shrunkLog();
 #ifdef Q_OS_WIN
+  pgn::wallet::CoreRuntimeRecoveryTest::recheckRebuild(true);
+  pgn::wallet::CoreRuntimeRecoveryTest::recheckRebuild(true,true);
+  pgn::wallet::CoreRuntimeRecoveryTest::recheckRebuild(false);
+  pgn::wallet::CoreRuntimeRecoveryTest::otherStopsNeverRebuild();
   pgn::wallet::CoreRuntimeRecoveryTest::memoryCrashRecovery();
 #endif
   for(bool maintenance:{false,true})for(bool automatic:{false,true})pgn::wallet::CoreRuntimeRecoveryTest::cancelledHash(maintenance,automatic);

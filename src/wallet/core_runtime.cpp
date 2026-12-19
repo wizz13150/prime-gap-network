@@ -30,6 +30,7 @@
 #include <QStorageInfo>
 #include <QCoreApplication>
 #include <QUuid>
+#include <QTimeZone>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QNetworkProxy>
@@ -370,6 +371,11 @@ void CoreRuntime::startPreparedCore(){
    if(!QDir().mkpath(profile_.walletDirectory)){failStart("The wallet folder cannot be created; no client launched");return;}
    args.append("-walletdir="+QDir::toNativeSeparators(QDir::cleanPath(profile_.walletDirectory)));
   }
+  // Taken once: a failed launch never carries it to a later start.
+  if(std::exchange(reindexChainstateNextLaunch_,false)){
+   args.append("-reindex-chainstate");
+   repairJournal("Starting Core once with -reindex-chainstate (chain state only; block files, block index and wallet kept)");
+  }
   launcher.setArguments(args);launcher.setWorkingDirectory(QFileInfo(profile_.executable).absolutePath());
 #ifdef Q_OS_WIN
   // lpApplicationName avoids CreateProcess's MAX_PATH module-name parsing.
@@ -522,6 +528,8 @@ bool CoreRuntime::processAlive(){
   const bool outOfMemory=confirmedExit&&memoryExitKindAllowed&&faultEvidence_.knownOutOfMemory();
   const bool same=recoveryBindingValid_&&recoveryBindingMatches(readRecoveryStorage(profile_,runtimeDirectory_));
   const auto databaseFailure=confirmedExit&&exitKindAllowed&&same?faultEvidence_.databaseFailure():CoreDatabaseFailure::None;
+  const bool recheckRefused=confirmedExit&&exitKindAllowed&&same&&faultEvidence_.nativeRecheckRejected()&&
+   strandedForkGenesis(profile_.genesisHash);
   ++identityGeneration_;pid_=0;processBirth_.clear();clock_.stop();connected_=false;checking_=false;stopping_=false;walletChecking_=walletReady_=false;
   peerBootstraps_.clear();walletManager_->invalidate();
   const auto startupError=confirmedExit&&exitKindAllowed?readCapturedLog(startupErrorLog_,4096):std::nullopt;
@@ -538,6 +546,22 @@ bool CoreRuntime::processAlive(){
    restartAfterManagedUpgrade_=false;managedUpgradePending_=false;
    const auto generation=recovery_.generation();
    QTimer::singleShot(0,this,[this,generation]{if(recovery_.permits(generation))begin(true);});
+  }else if(recheckRefused&&recovery_.state()!=CoreRecoveryPolicy::State::Suppressed&&recovery_.permits(recovery_.generation())&&
+           !recheckRebuildAlreadyTried()&&rememberRecheckRebuild()){
+   // Core 1.0.29 startup recheck refused a stored block (a branch mined under
+   // the previous rule) and the headless node stopped. Same verified Core and
+   // data: start it once with -reindex-chainstate, which reconnects the kept
+   // blocks under every current rule and stops before the refused block.
+   recoveryClock_.stop();
+   reindexChainstateNextLaunch_=true;
+   const QString detail("Core refused a stored block under the current rules. Rebuilding the local chain state once; wallet files are kept.");
+   setLinkState(CoreLinkState::Starting,detail);
+   repairJournal("Startup recheck refused a stored block (\"Native recheck at height\" + \"Corrupted block database detected.\"); one -reindex-chainstate restart");
+   report(detail);
+   const auto generation=recovery_.generation();
+   QTimer::singleShot(0,this,[this,generation]{
+    if(recovery_.permits(generation))begin(true);else reindexChainstateNextLaunch_=false;
+   });
   }else if(outOfMemory?recovery_.memoryExit(true,same,recoveryTime_.elapsed()):
                        recovery_.diskExit(known,same,recoveryTime_.elapsed())){
    departedOwner_=departed;recoveryClock_.start();
@@ -561,6 +585,10 @@ bool CoreRuntime::processAlive(){
     report("CORE STOPPED BY REQUEST · automatic restart is suspended");
    else if(dataDirectoryRefused||outOfMemory)
     report(exitDetail);
+   else if(recheckRefused){
+    repairJournal("Startup recheck refused a stored block again; the one-time -reindex-chainstate restart was already used for this Core; not repeated");
+    report("CORE STOPPED · Core refused a stored block under the current rules after its one rebuild; wallet and chain are unchanged");
+   }
    else
     report("CORE STOPPED · cause or ownership could not be verified for automatic recovery; wallet and chain are unchanged");
   }
@@ -603,16 +631,48 @@ bool CoreRuntime::recoveryBindingMatches(const RecoveryStorage& sample)const{
 }
 CoreRuntime::RecoveryLog CoreRuntime::captureLog(const QString& path,bool allowCreation){
  const QFileInfo file(path);
- return {path,nativeFileIdentity(path,false),file.size(),allowCreation&&!file.exists()};
+ return {path,nativeFileIdentity(path,false),file.size(),allowCreation&&!file.exists(),QDateTime::currentSecsSinceEpoch()};
 }
-std::optional<QByteArray> CoreRuntime::readCapturedLog(RecoveryLog& log,qint64 limit){
+// Core shrinks a debug.log above 11 MB in place at startup (ShrinkDebugFile:
+// fopen "w" on the same file, last 10 MB kept) before writing any line of the
+// new run, whose first stamped line is "<time>Z PGN Core version ...". Offset
+// of the LAST such header in the kept tail, or -1. Quoted text never matches:
+// the header must start its line after an exact native timestamp, no older
+// than the second the offset was noted (the previous run's header is older).
+qint64 CoreRuntime::lastRunHeader(QFile& file,qint64 notBeforeUtc){
+ constexpr qint64 window=1<<20;
+ const auto from=std::max<qint64>(0,file.size()-window);
+ if(!file.seek(from))return -1;
+ const auto tail=file.read(file.size()-from);
+ if(tail.size()!=file.size()-from)return -1;
+ static const QByteArray marker("Z PGN Core version ");
+ for(auto at=tail.lastIndexOf(marker);at>=0;at=at>0?tail.lastIndexOf(marker,at-1):-1){
+  const auto line=tail.lastIndexOf('\n',at)+1;
+  if(line==0&&from>0)continue; // line start cut off by the window
+  const auto stamp=at+1-line; // "YYYY-MM-DDTHH:MM:SS[.ffffff]Z"
+  if(stamp<20||stamp>32||tail[line+4]!='-'||tail[line+7]!='-'||tail[line+10]!='T')continue;
+  auto when=QDateTime::fromString(QString::fromLatin1(tail.mid(line,19)),"yyyy-MM-ddTHH:mm:ss");
+  when.setTimeZone(QTimeZone::UTC);
+  if(!when.isValid()||when.toSecsSinceEpoch()<notBeforeUtc)return -1; // newest header is not this run's
+  return from+line;
+ }
+ return -1;
+}
+std::optional<QByteArray> CoreRuntime::readCapturedLog(RecoveryLog& log,qint64 limit,bool resumeAtRunHeader){
  const auto identity=nativeFileIdentity(log.path,false);
  if(log.awaitingCreation&&!identity.isEmpty()){
   log.identity=identity;log.offset=0;log.awaitingCreation=false;
  }
  QFile file(log.path);
- if(identity.isEmpty()||identity!=log.identity||!file.open(QIODevice::ReadOnly)||file.size()<log.offset||
-    file.size()-log.offset>limit||!file.seek(log.offset))return std::nullopt;
+ if(identity.isEmpty()||identity!=log.identity||!file.open(QIODevice::ReadOnly))return std::nullopt;
+ if(file.size()<log.offset){
+  // Same file, now shorter than the offset noted before this launch: Core
+  // shrank it. Read from this run's own version header, never older lines.
+  const auto header=resumeAtRunHeader?lastRunHeader(file,log.capturedUtc):-1;
+  if(header<0)return std::nullopt;
+  log.offset=header;
+ }
+ if(file.size()-log.offset>limit||!file.seek(log.offset))return std::nullopt;
  const auto wanted=file.size()-log.offset;
  const auto bytes=file.read(wanted);
  if(bytes.size()!=wanted)return std::nullopt;
@@ -621,7 +681,7 @@ std::optional<QByteArray> CoreRuntime::readCapturedLog(RecoveryLog& log,qint64 l
 }
 void CoreRuntime::readRecoveryLog(bool final){
  if(!faultEvidence_.usable())return;
- const auto bytes=readCapturedLog(recoveryLog_,65536);
+ const auto bytes=readCapturedLog(recoveryLog_,65536,true);
  if(!bytes){
   if(!recoveryLog_.awaitingCreation||final)faultEvidence_.invalidate();
   return;
@@ -1648,7 +1708,8 @@ void CoreRuntime::inspect(){
     ensurePeerBootstrap();
     maybeApplyChainBootstrap(*projected.observation);
    if(!profile_.walletDisabled&&!walletReady_&&!walletChecking_)ensureWallet(ownerEpoch);
-    inspectRpc("getconnectioncount",{},[this,ownerEpoch,observation=*projected.observation](CoreRpcResult reply)mutable{
+    const auto proceed=[this,ownerEpoch,observation=*projected.observation]{
+    inspectRpc("getconnectioncount",{},[this,ownerEpoch,observation](CoreRpcResult reply)mutable{
       if(!ownerEpoch.matches(epoch())||!processAlive())return;
      const auto peers=reply.value;
      if(peers.isDouble()&&peers.toDouble()>=0&&peers.toInteger(-1)>=0&&double(peers.toInteger())==peers.toDouble())observation.peers=peers.toInteger();
@@ -1684,8 +1745,49 @@ void CoreRuntime::inspect(){
        publish(best);
       },3000);
     },3000);
+    };
+    // Before the first Ready of this Core (and so before the updater health
+    // check and any work request): leave a stranded old-rule branch at 232.
+    if(!forkGuard_||forkGuardGeneration_!=ownerEpoch.generation){
+     forkGuard_=std::make_unique<StrandedForkGuard>(runtimeDirectory_);forkGuardGeneration_=ownerEpoch.generation;
+    }
+    forkGuard_->check(profile_.genesisHash,projected.observation->height,
+     [this,ownerEpoch](const QString& method,const QJsonArray& params,int timeoutMs,StrandedForkGuard::Reply reply){
+      if(!ownerEpoch.matches(epoch()))return;
+      inspectRpc(method,params,[reply=std::move(reply)](CoreRpcResult result){reply(result.value,result.error);},timeoutMs);
+     },
+     [this](const QString& text){repairJournal(text);report(text);},
+     [this,ownerEpoch,proceed]{if(ownerEpoch.matches(epoch())&&processAlive())proceed();});
   });
  });
+}
+bool CoreRuntime::recheckRebuildAlreadyTried()const{
+ QFile file(runtimeDirectory_+"/"+RecheckRebuildMarker);
+ if(!file.exists())return false;
+ // Unreadable or foreign marker: treat as used, never loop.
+ if(!file.open(QIODevice::ReadOnly)||file.size()>8192)return true;
+ const auto tried=QJsonDocument::fromJson(file.readAll()).object().value("executable_sha256").toArray();
+ return tried.isEmpty()||tried.contains(QJsonValue(profile_.executableSha256.toLower()));
+}
+bool CoreRuntime::rememberRecheckRebuild(){
+ QJsonArray tried;
+ QFile old(runtimeDirectory_+"/"+RecheckRebuildMarker);
+ if(old.exists()){
+  if(!old.open(QIODevice::ReadOnly)||old.size()>8192)return false;
+  tried=QJsonDocument::fromJson(old.readAll()).object().value("executable_sha256").toArray();
+  old.close();
+ }
+ tried.append(profile_.executableSha256.toLower());
+ const auto bytes=QJsonDocument(QJsonObject{{"schema","pgn-core-recheck-rebuild-1"},{"genesis",profile_.genesisHash},
+  {"executable_sha256",tried},{"utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}}).toJson(QJsonDocument::Indented);
+ QSaveFile file(runtimeDirectory_+"/"+RecheckRebuildMarker);
+ return file.open(QIODevice::WriteOnly)&&file.write(bytes)==bytes.size()&&file.commit();
+}
+void CoreRuntime::repairJournal(const QString& text){
+ QFile file(runtimeDirectory_+"/core-repair.log");
+ if(file.size()>262144)return;
+ if(file.open(QIODevice::WriteOnly|QIODevice::Append))
+  file.write((QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)+" "+text+"\n").toUtf8());
 }
 void CoreRuntime::suspendRecoveryForMaintenance(){
  recovery_.suppress();recoveryClock_.stop();restartAfterManagedUpgrade_=false;managedUpgradePending_=false;
