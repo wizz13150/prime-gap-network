@@ -13,6 +13,7 @@
 #include "wallet/currency_units.h"
 #include "wallet/exact_rpc_money.h"
 #include "wallet/explorer_projection.h"
+#include "social/social_mining_operator.h"
 #include "ui/block_rewards.h"
 #include "ui/gap_rosette.h"
 #include "ui/quadrigantium_rosette.h"
@@ -114,7 +115,7 @@ class BlockExplorerView final:public QWidget {
     // Rewards, read block after block from 1 to the tip.
     struct RewardState { std::optional<rewards::Policy> policy;std::unique_ptr<rewards::Ledger> ledger;rewards::ReportBook book;QHash<int,qint64> targets;std::map<int,rewards::BlockRewards> blocks;
         int tip{-1};QString genesis;bool reading{},ticketsRead{},retried{},fresh{};QString problem;int ticketOffset{}; };
-    RewardState rw_;QHash<QString,QString> addresses_;QSet<QString> addressPending_;QString mineScript_,mineAddress_,queryScript_,queryLabel_,queryTicket_;
+    RewardState rw_;QHash<QString,QString> addresses_;QSet<QString> addressPending_;bool mineLookup_{};QString mineScript_,mineAddress_,queryScript_,queryLabel_,queryTicket_;
     rewards::Kind kindFilter_{};bool kindFiltered_{};
     static constexpr int RewardRowsShown=2000;
 
@@ -504,9 +505,15 @@ public:
     }
     // The address this Horizon mines with: "My miner" and the "You" marks follow it.
     void setMiningIdentity(const QString& address){
-        if(address==mineAddress_)return;mineAddress_=address;mineScript_.clear();if(address.isEmpty()||!services_.call){fillRewardTable(rewards_);return;}
-        const QPointer<BlockExplorerView> guard(this);
-        services_.call("validateaddress",{address},[guard,address](QJsonValue value,QString error){if(!guard||guard->mineAddress_!=address)return;const auto info=value.toObject();
+        if(address==mineAddress_)return;mineAddress_=address;mineScript_.clear();
+        // A segwit v0 address gives its script at once; any other form asks the Core, again later if the Core is not up yet.
+        if(const auto script=pgn::social::segwitV0Script(address);!script.isEmpty()){mineScript_=script;refreshMinerCells();}
+        fillRewardTable(rewards_);lookupMine();
+    }
+    void lookupMine(){
+        if(mineAddress_.isEmpty()||!mineScript_.isEmpty()||mineLookup_||!services_.call)return;
+        const QPointer<BlockExplorerView> guard(this);const auto address=mineAddress_;mineLookup_=true;
+        services_.call("validateaddress",{address},[guard,address](QJsonValue value,QString error){if(!guard)return;guard->mineLookup_=false;if(guard->mineAddress_!=address)return;const auto info=value.toObject();
             if(!error.isEmpty()||!info.value("isvalid").toBool())return;guard->mineScript_=info.value("scriptPubKey").toString();guard->addresses_.insert(guard->mineScript_,info.value("address").toString(address));
             guard->fillRewardTable(guard->rewards_);guard->refreshMinerCells();});
     }
@@ -534,7 +541,7 @@ public:
         });
     }
     void presentSnapshot(QJsonObject value,QString error={}){
-        if(!error.isEmpty()){status_->setText(error);return;}if(!followLatest_&&!value.contains("tip_height"))return;
+        if(!error.isEmpty()){status_->setText(error);return;}lookupMine();if(!followLatest_&&!value.contains("tip_height"))return;
         const auto rows=value.value("blocks").toArray();if(rows.size()>25){status_->setText("Block page exceeds its verified bound");return;}
         snapshot_=value;const auto selectedHash=selected_.value("hash").toString();const QSignalBlocker blockSignals(blocks_);const int scroll=blocks_->verticalScrollBar()->value();blocks_->setUpdatesEnabled(false);blocks_->setRowCount(rows.size());if(!rows.isEmpty())pageTop_=rows.first().toObject().value("height").toInt();int selectedRow=-1;
         const auto now=QDateTime::currentSecsSinceEpoch();
