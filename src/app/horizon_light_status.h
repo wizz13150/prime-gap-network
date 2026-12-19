@@ -182,7 +182,8 @@ public:
     }
 
     // This node's own tickets in a block whose audit opening is not made yet (open_audits_pending of its own
-    // gateway); -1 when there is no answer. Horizon closes only at 0 (14 Dec 2026, blocks 201 and 296).
+    // gateway); -1 when there is no answer, -2 when the gateway answered that it is not at the head yet (a node
+    // still syncing has no opening it can send). Horizon closes only at 0 (14 Dec 2026, blocks 201 and 296).
     void readOpenAuditsPending(std::function<void(int)> consume)
     {
         if (m_request.url().isEmpty() || m_endpoints.isEmpty()) { consume(-1); return; }
@@ -193,7 +194,8 @@ public:
             const auto body = reply.readAll();
             const auto head = parseStatus(body);
             const int count = QJsonDocument::fromJson(body).object().value(QStringLiteral("open_audits_pending")).toInt(-1);
-            consume(head && head->ready && count >= 0 ? count : -1);
+            if (head && !head->ready) { consume(-2); return; }
+            consume(head && count >= 0 ? count : -1);
         }, {}, {0}, 0);
     }
 

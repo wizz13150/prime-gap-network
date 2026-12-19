@@ -14,6 +14,10 @@ int main(int argc, char** argv)
     assert(!MiningAuditClose::timedOut(30*60000-1, 3*60000-1));
     assert(MiningAuditClose::timedOut(30*60000, 0));
     assert(MiningAuditClose::timedOut(3*60000, 3*60000));
+    // A node behind the head (gateway answered not ready, no opening reported) closes after 20 s; no answer keeps 3 min.
+    assert(MiningAuditClose::timedOut(30000, 20000, true));
+    assert(!MiningAuditClose::timedOut(30000, 20000, false));
+    assert(!MiningAuditClose::timedOut(30000, 20000));
 
     // A real Qt close event. The worker must stay available while the
     // gateway cannot report its count or is waiting for the beacon.

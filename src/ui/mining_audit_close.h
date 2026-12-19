@@ -29,11 +29,12 @@ public:
         new MiningWorkerCloseGuard(window, [this]{ return ready(); });
     }
 
-    // A node that never reported an opening waiting (not at the head yet, e.g. still syncing)
-    // has nothing it can send: close after 20 s instead of 3 min (Robert, 19 Dec 2026).
-    static bool timedOut(qint64 elapsed, qint64 silent, bool reported = true)
+    // A node whose gateway answered that it is not at the head yet (still syncing) and that never reported an
+    // opening waiting has nothing it can send: close after 20 s instead of 3 min (Robert, 19 Dec 2026). No answer
+    // at all, or an opening reported once, keeps the 3 minutes of 07634c2d.
+    static bool timedOut(qint64 elapsed, qint64 silent, bool behindHead = false)
     {
-        return elapsed >= 30*60*1000 || silent >= (reported ? 3*60*1000 : 20*1000);
+        return elapsed >= 30*60*1000 || silent >= (behindHead ? 20*1000 : 3*60*1000);
     }
 
 private:
@@ -43,7 +44,7 @@ private:
     {
         ++generation_;
         poll_.stop();
-        asking_ = released_ = reported_ = false;
+        asking_ = released_ = reported_ = behind_ = false;
     }
     bool ready()
     {
@@ -76,7 +77,7 @@ private:
     {
         if (!current(generation_)) { reset(); return; }
         if (!running_()) { release(); return; }
-        if (timedOut(elapsed_.elapsed(), silent_.elapsed(), reported_)) {
+        if (timedOut(elapsed_.elapsed(), silent_.elapsed(), self_behind())) {
             notice_(QStringLiteral("Audit opening not confirmed before the close deadline"));
             release();
             return;
@@ -92,9 +93,10 @@ private:
                 self->silent_.restart();
                 self->notice_(QStringLiteral("Sending your audit openings before closing (%1 waiting)").arg(pending));
             } else {
-                self->notice_(self->reported_
-                    ? QStringLiteral("Waiting for this node to confirm your audit openings")
-                    : QStringLiteral("This node is not at the network head yet: closing in a few seconds"));
+                self->behind_ = pending == -2;  // only the latest answer counts: a slow gateway keeps 3 min
+                self->notice_(self->self_behind()
+                    ? QStringLiteral("This node is not at the network head yet: closing in a few seconds")
+                    : QStringLiteral("Waiting for this node to confirm your audit openings"));
             }
         });
     }
@@ -107,6 +109,7 @@ private:
     QElapsedTimer elapsed_, silent_;
     QTimer poll_;
     qulonglong epoch_{}, generation_{};
-    bool asking_{}, released_{}, reported_{};
+    bool self_behind() const { return behind_ && !reported_; }
+    bool asking_{}, released_{}, reported_{}, behind_{};
 };
 }
