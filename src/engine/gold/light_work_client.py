@@ -8,7 +8,6 @@ import json
 import logging
 import os
 import re
-from secrets import token_hex
 import ssl
 import struct
 from threading import Lock
@@ -23,10 +22,10 @@ from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, 
                               validate_gold_publication_quote)
 from horizon_gold_proof import canonical_hex
 from pgn_session import atomic_bytes
-from self_reservations import HOUR, SKEW, SelfReservation, lane_request, reservation_challenge
+from self_reservations import HOUR, SKEW, SelfReservation, lane_request, reservation_challenge, worker_generation
 from ticket_intent import (_id, _script, _tagged_hash, audit_challenge, early_ticket_challenge,
                            genesis_audit_seed, planned_report_intent,
-                           validate_report_challenge, validate_ticket_challenge)
+                           validate_report_challenge, validate_ticket_challenge, worker_ticket_challenge)
 from ticket_window_route import issuer_for_request
 
 
@@ -308,9 +307,11 @@ class LightReservations:
     SCHEMA = "PGN_LIGHT_RESERVATIONS_V1"
     NAME = "light-reservations.json"
 
-    def __init__(self, folder, genesis, owner):
-        self.path = None if folder is None else folder / self.NAME
-        self.genesis, self.owner = genesis, owner
+    def __init__(self, folder, genesis, owner, worker=0):
+        # Voie B: one file per worker, so that two cards never share a ticket (worker 0 keeps the old name).
+        name = self.NAME if not worker else f"light-reservations-w{worker}.json"
+        self.path = None if folder is None else folder / name
+        self.genesis, self.owner, self.worker = genesis, owner, worker
         self.anchor = self.piece = self.gold = None
         self.done = []       # range numbers as text, oldest first
         self.done_until = {}  # signed E, never the saving or restart time
@@ -330,8 +331,8 @@ class LightReservations:
             piece = saved.get("piece")
             if piece is not None:
                 piece = SelfReservation.from_wire(piece)
-                if piece.genesis != self.genesis or piece.owner != self.owner or not SHA256_HEX.fullmatch(
-                        str(saved.get("anchor"))):
+                if (piece.genesis != self.genesis or piece.owner != self.owner or piece.worker != self.worker
+                        or not SHA256_HEX.fullmatch(str(saved.get("anchor")))):
                     raise ValueError("The saved reservation belongs to another miner")
             if (type(done) is not list or any(type(item) is not str or not item.isdigit() for item in done)
                     or type(requests) is not dict
@@ -509,6 +510,8 @@ class LightWorkClient:
         self._ca_file = ca_file
         self._door_lock = Lock()
         self._door_tickets = None
+        # Voie B: the card this client mines for (0..63). Each worker keeps its own ticket under the same identity.
+        self.worker = 0
         self._audit_worker_leases = {}
         self._audit_paired_batches = {}
         self._local_audit_progress = {}
@@ -1686,8 +1689,8 @@ class LightWorkClient:
     # ------------------------------------------------------------------ the door dialogue (Light Miner alone)
     def _door_state(self, folder, owner):
         tickets = self._door_tickets
-        if tickets is None or tickets.owner != owner:
-            tickets = self._door_tickets = LightReservations(folder, self.genesis, owner)
+        if tickets is None or tickets.owner != owner or tickets.worker != self.worker:
+            tickets = self._door_tickets = LightReservations(folder, self.genesis, owner, self.worker)
         return tickets
 
     def _door_exchange(self, gateway, route, payload, head_hash, key):
@@ -1715,6 +1718,8 @@ class LightWorkClient:
         """Ask a full node for a free range, sign the reservation, deposit it. Returns (piece, gateway)."""
         done = tickets.exclusions(now)
         payload = dict(owner=owner, head_hash=head_hash, done=done)
+        if tickets.worker:
+            payload["worker"] = tickets.worker  # worker 0 sends nothing: an older door still answers it
         if tickets.gold is not None:
             payload["proven_range"] = tickets.gold
         offer, gateway = self._door_exchange(gateway, "/v1/self-reservation-offer", payload, head_hash, "offer")
@@ -1739,6 +1744,7 @@ class LightWorkClient:
             except (TypeError, ValueError) as error:
                 raise refuse("The full node returned a malformed held reservation") from error
             if (piece.genesis != self.genesis or piece.owner != owner or piece.range != int(number)
+                    or piece.worker != tickets.worker
                     or piece.request != request or not now < piece.deadline <= now + HOUR + SKEW):
                 raise refuse("The full node returned a held reservation that is not this miner's ticket")
             # A node can still hold our previous ticket after we filed it elsewhere.
@@ -1754,7 +1760,7 @@ class LightWorkClient:
             return existing, gateway  # No longer held here. Never sign a new hour for a retry.
         if number in done:
             raise refuse("The full node offered a range this miner already computed")
-        generation, deadline = token_hex(16), now + HOUR
+        generation, deadline = worker_generation(tickets.worker), now + HOUR
         signature = sign(reservation_challenge(self.genesis, request, int(number), owner, generation, deadline))
         try:
             piece = SelfReservation(self.genesis, owner, int(number), request, deadline, generation, signature)
@@ -1908,7 +1914,12 @@ class LightWorkClient:
             wire_round = self._wire_round(round_index)
             if ticket_signer is not None and head.get("early_gold_audits") is True:
                 epoch = head.get("work_epoch")
-                if epoch is None:
+                if epoch is None and self.worker and wire_round == 0:
+                    # Voie B: the card's number is signed with the request for its own ticket (S2).
+                    challenge = worker_ticket_challenge(self.genesis, anchor, head["head_hash"], actor_script,
+                                                        self.worker)
+                    authorization["worker"] = self.worker
+                elif epoch is None:
                     challenge = early_ticket_challenge(self.genesis, anchor, wire_round, head["head_hash"], actor_script)
                 else:
                     identity = epoch["identity"]
@@ -2006,7 +2017,7 @@ class LightWorkClient:
     def planned_work(self, anchor, actor_script, round_index, head_hash, *, report_root=None, signature=None,
                      stage_report=False, batch_anchor=None, engine_contract=False, genesis_audit_quotes=None,
                      ticket_authorization=None, assigned_ticket=None, work_epoch=None, gateway=None,
-                     previous_audit_lease=None, owned_reservation=False):
+                     previous_audit_lease=None, owned_reservation=False, worker=0):
         round_index = self._wire_round(round_index)
         payload = {"anchor": anchor, "actor_script": actor_script, "round": round_index, "head_hash": head_hash}
         scope = _id(self.genesis) + _id(anchor)
@@ -2036,6 +2047,8 @@ class LightWorkClient:
             if not engine_contract or stage_report or batch_anchor is not None or commitment is not None:
                 raise ValueError("Ticket authorization requires a new engine assignment")
             payload["ticket_authorization"] = ticket_authorization
+            if worker:
+                payload["worker"] = worker  # voie B; worker 0 sends nothing, as every older miner
         if previous_audit_lease is not None:
             _id(previous_audit_lease)
             if ticket_authorization is None:

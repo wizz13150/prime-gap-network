@@ -39,7 +39,7 @@ from gold_chain_rules import rules_for
 from horizon_core_rpc import CoreRpcError
 from light_gateway import SCRIPT, CoreObservationError, HeadChanged, InvalidScope, _hash
 from relay_gold import decode_piece, encode_piece
-from self_reservations import FULL, POOL, SKEW, PoolShort, SelfReservation, lane_request
+from self_reservations import FULL, POOL, SKEW, WORKERS, PoolShort, SelfReservation, lane_request
 from work_relay import STALE
 
 RESERVATION = "reservation"
@@ -398,20 +398,24 @@ class SelfReservationService:
     def offer(self, payload):
         """POST /v1/self-reservation-offer: a free range for this owner to sign. Nothing is kept or signed."""
         if (type(payload) is not dict or not {"owner", "head_hash", "done"} <= payload.keys()
-                or payload.keys() - {"owner", "head_hash", "done", "proven_range"} or not _hash(payload["head_hash"])
+                or payload.keys() - {"owner", "head_hash", "done", "proven_range", "worker"}
+                or not _hash(payload["head_hash"])
+                or ("worker" in payload and (type(payload["worker"]) is not int
+                                             or not 0 <= payload["worker"] < WORKERS))
                 or type(payload["done"]) is not list or len(payload["done"]) > MAX_DONE_RANGES
                 or not all(_range_text(value) for value in payload["done"])):
             raise InvalidScope("Expected an owner, an exact head and the ranges it already computed")
         owner, proven_range = payload["owner"], self._proven_range(payload)
+        worker = payload.get("worker", 0)  # voie B: the card asking; absent from older Light Miners (worker 0)
         self._served_owner(owner)
         deferred = set()
         door, store, (head, anchor, ranges) = self._door(payload["head_hash"], deferred=deferred)
         now = int(door.clock())
         offer = {"anchor": anchor, "time": now, "skew": SKEW}
         # The owner's live ticket is always judged: its hour cannot move, however many reservations are kept here.
-        own = store.own_range(owner, now)
+        own = store.own_range(owner, now, worker=worker)
         held = None if own is None else store.held(
-            owner, now, open_ranges=self.open_ranges((head, anchor, ranges), own, others=False))
+            owner, now, open_ranges=self.open_ranges((head, anchor, ranges), own, others=False), worker=worker)
         if held is not None:
             if store.rules.report_audits_from:
                 self._check_tip(head)
@@ -421,7 +425,7 @@ class SelfReservationService:
         if (store.strangers(now, open_ranges=open_ranges) >= door.strangers
                 and (proven_range is None or not door.proven(self.gateway, owner, proven_range, head))):
             raise CoreObservationError("light_door_full")
-        wanted = dict(owner=owner, exclude={int(value) for value in payload["done"]},
+        wanted = dict(owner=owner, worker=worker, exclude={int(value) for value in payload["done"]},
                       offer_request=lambda n: lane_request(self.gateway.genesis, anchor, n))
         number = self._from_full_pool((head, anchor, ranges), lambda numbers, minimum: store.draw(
             numbers, now, minimum=minimum, **wanted), deferred=deferred)
@@ -470,8 +474,8 @@ class SelfReservationService:
             return {**result, "kept": True, "ticket_hour_left": max(0, piece.deadline - now)}
         return {**result, "kept": False, "refusal": verdict}
 
-    def reserve(self, now=None):
-        """This node's own live reservation (the same piece and hour until E)."""
+    def reserve(self, now=None, *, worker=0):
+        """This node's own live reservation for one worker (the same piece and hour until E)."""
         deferred = set()
         observed = self.window(deferred=deferred)
         if observed is None:
@@ -480,13 +484,13 @@ class SelfReservationService:
         genesis = self.gateway.genesis
         assignments, store = self.gateway.ticket_assignments, self.store
         signer = assignments.self_signer(genesis)
-        own = None if store is None or signer is None else store.own_range(signer.script, now)
+        own = None if store is None or signer is None else store.own_range(signer.script, now, worker=worker)
         observed_places = {}
         open_ranges = self.open_ranges(observed, *(() if own is None else (own,)), others=False)
         piece = self._from_full_pool(observed, lambda numbers, minimum: assignments.accept_self(
             genesis, numbers, lambda number: lane_request(genesis, anchor, number), now,
             # A range read past the list was admitted by Core at this same tip.
-            open_ranges=open_ranges | set(numbers), observed_places=observed_places, minimum=minimum,
+            open_ranges=open_ranges | set(numbers), observed_places=observed_places, minimum=minimum, worker=worker,
             before_write=(lambda: self._check_tip(observed[0])) if rules_for(genesis).report_audits_from else None),
             observed_places=observed_places, deferred=deferred)
         if rules_for(genesis).report_audits_from:
@@ -521,7 +525,7 @@ class SelfReservationService:
 
     def require_current(self, head, piece, now=None):
         """Do not dispatch a new calculation on a reservation lost during Core's preview."""
-        if self.store.held(piece.owner, now) != piece:
+        if self.store.held(piece.owner, now, worker=piece.worker) != piece:
             raise HeadChanged("Self reservation changed during lane resolution")
         self._check_tip(head)
 
@@ -533,10 +537,10 @@ class SelfReservationService:
         self._check_tip(head)
         return settled
 
-    def ticket(self, now=None):
+    def ticket(self, now=None, *, worker=0):
         """This node's reservation resolved by Core as a Work range (pgnpreviewticketlane), at the head the
         window was read on: what the miner computes, and the lease its Gold claim carries."""
-        piece = self.reserve(now)
+        piece = self.reserve(now, worker=worker)
         observed = self.window()
         if observed is None or piece.range not in self.open_ranges(observed, piece.range):
             raise HeadChanged("Self reservation closed before lane resolution")
@@ -603,7 +607,8 @@ class ReservationKind:
             # The relay never asks twice for a piece it stores, so this is the local publish path.
             return True
         verdict = store.judge(piece, open_ranges=open_ranges, placed=self.service.placed_ranges(observed[0]))
-        if verdict is False and store.own_range(piece.owner) not in (None, piece.range) and store.authentic(piece) is True:
+        if (verdict is False and store.own_range(piece.owner, worker=piece.worker) not in (None, piece.range)
+                and store.authentic(piece) is True):
             # A miner that lost its range moves on within seconds (light_ticket_cycle.TicketTaken). Its new
             # piece can get here before the one that beat it: judged again in a moment, not refused for good.
             return None

@@ -96,6 +96,19 @@ def scoped_audit_challenge(genesis, identity, parent, signer):
     return CHALLENGE_TAG + ":" + _tagged_hash(CHALLENGE_TAG, payload)
 
 
+def worker_ticket_challenge(genesis, plan, head, actor, worker):
+    """A miner's signed request for its own ticket on an issuer-free chain, naming the card (voie B).
+
+    Worker 0 is exactly the early ticket challenge of round 0 (unchanged for every existing miner). Another
+    worker signs its number too, so the request cannot be replayed for another card (Fable design review, S2)."""
+    if type(worker) is not int or not 0 <= worker < 64:
+        raise ValueError("Invalid worker number")
+    if not worker:
+        return early_ticket_challenge(genesis, plan, 0, head, actor)
+    identity = _tagged_hash("PGN/GOLD/WORKER-TICKET/1", _id(plan) + struct.pack("<IB", 0, worker))
+    return scoped_audit_challenge(genesis, identity, head, actor)
+
+
 def early_ticket_challenge(genesis, plan, round_index, head, actor, issuer=None):
     fields = _id(plan) + struct.pack("<I", round_index)
     if issuer is None:

@@ -232,7 +232,14 @@ def main():
     args = parser.parse_args()
     if wallet:
         return run_wallet(args.state_root, args.bundle, args.genesis)
-    state = args.state_root
+    # Voie B (lot 144): one worker process per card under the same identity. The key stays in the state root;
+    # each card above 0 keeps its tickets, reports and supervisor files in its own folder.
+    worker_text = os.environ.get("PGN_HORIZON_LIGHT_WORKER", "0")
+    if not re.fullmatch(r"[0-9]{1,2}", worker_text) or int(worker_text) >= 64:
+        status("Light Miner needs attention · Invalid card number")
+        return 1
+    worker = int(worker_text)
+    state = args.state_root if not worker else args.state_root / f"worker-{worker}"
     owner = None
     engine_pipe = None
     control_lock = threading.Lock()
@@ -281,6 +288,7 @@ def main():
                                  ca_file=ca_file, verified_bootstrap=bootstrap,
                                  observe_work_retry=observe_work_retry,
                                  observe_exchange=report_gateway_exchange)
+        client.worker = worker
         if ca_file:
             os.environ["SSL_CERT_FILE"] = ca_file
         engine = program(args.bundle / "network" / "horizon-engine-host")
@@ -333,7 +341,7 @@ def main():
                 return 0
             pause.unlink(missing_ok=True)
 
-        work_wallet = Wallet(state, args.bundle, client.genesis)
+        work_wallet = Wallet(args.state_root, args.bundle, client.genesis)  # one identity for every card
         identity = work_identity(work_wallet, client, profile, status)
         if not identity:
             status("Light Miner needs attention · Set up the protected wallet from Horizon's Wallet tab")

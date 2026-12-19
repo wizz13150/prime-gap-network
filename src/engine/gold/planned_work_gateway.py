@@ -23,7 +23,7 @@ from lease_epoch import FINAL_RECEIPT_GRACE_SECONDS, TICKET_HOUR_SECONDS, LeaseE
 from light_gateway import (DECIMAL, SCRIPT, CoreObservationError, HeadChanged, InvalidScope, RoundAlreadyAudited,
                            LightGateway, _hash, _uint, _validate_signature, _wire)
 from planned_gold_settlement import PlannedGoldSettlement
-from ticket_intent import _id, _script, _tagged_hash, early_ticket_challenge, genesis_audit_seed
+from ticket_intent import _id, _script, _tagged_hash, early_ticket_challenge, genesis_audit_seed, worker_ticket_challenge
 
 
 # The work page lists this many of the next unissued tickets; the screen shows as many as fit.
@@ -1519,7 +1519,9 @@ class PlannedWorkGateway(LightGateway):
         if (type(payload) is not dict or not required.issubset(payload)
                 or payload.keys() - required - {"report_root", "signature", "batch_anchor", "engine_contract",
                                                 "genesis_audit_quotes", "ticket_authorization", "assigned_ticket",
-                                                "work_epoch", "previous_audit_lease"}
+                                                "work_epoch", "previous_audit_lease", "worker"}
+                or ("worker" in payload and (type(payload["worker"]) is not int or not 0 <= payload["worker"] < 64
+                    or "ticket_authorization" not in payload))
                 or not all(_hash(payload[key]) for key in ("anchor", "head_hash"))
                 or not isinstance(payload["actor_script"], str) or not SCRIPT.fullmatch(payload["actor_script"])
                 or not _uint(payload["round"], 1 << 32)
@@ -1600,11 +1602,12 @@ class PlannedWorkGateway(LightGateway):
             # enough (audit I7: any peer could send it over /v1/planned-work and burn the node's hour).
             authorization = payload["ticket_authorization"]
             _validate_signature(authorization)
-            challenge = early_ticket_challenge(self.genesis, payload["anchor"], 0, observed["head_hash"],
-                                               signer.script)
+            worker = payload.get("worker", 0)  # voie B: the card asking; its number is signed (S2)
+            challenge = worker_ticket_challenge(self.genesis, payload["anchor"], observed["head_hash"],
+                                                signer.script, worker)
             if not signer.verify(signer.script, authorization, challenge):
                 raise InvalidScope("The self reservation requires its miner's signed request")
-            self_piece = service.reserve()
+            self_piece = service.reserve(worker=worker)
             issued_round, assignment = 0, self_piece.lease_wire()
         elif assignment is None and self.ticket_assignments is not None and "ticket_authorization" in payload:
             observed = self._ready_head(payload["head_hash"], "open ticket assignment")

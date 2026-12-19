@@ -108,6 +108,26 @@ class WorkerTickets(unittest.TestCase):
         self.assertIs(store.serve(piece(OWNER_TWO, 1001, NOW + HOUR, gen(1)), NOW, open_ranges=None,
                                   strangers=20, proven=True), True)
 
+    def test_the_card_number_is_signed_with_the_ticket_request(self):
+        from ticket_intent import early_ticket_challenge, worker_ticket_challenge
+        plan, head = "c3" * 32, "d4" * 32
+        # Worker 0 signs exactly what every existing miner signs.
+        self.assertEqual(worker_ticket_challenge(CHAIN, plan, head, OWNER_ONE, 0),
+                         early_ticket_challenge(CHAIN, plan, 0, head, OWNER_ONE))
+        challenges = {worker_ticket_challenge(CHAIN, plan, head, OWNER_ONE, w) for w in range(64)}
+        self.assertEqual(len(challenges), 64)  # a request cannot be replayed for another card
+        with self.assertRaises(ValueError):
+            worker_ticket_challenge(CHAIN, plan, head, OWNER_ONE, 64)
+
+    def test_each_card_keeps_its_own_ticket_file(self):
+        from light_work_client import LightReservations
+        from pathlib import Path
+        folder = Path(self.folder.name)
+        zero, five = LightReservations(folder, CHAIN, OWNER_ONE), LightReservations(folder, CHAIN, OWNER_ONE, 5)
+        self.assertEqual(zero.path.name, "light-reservations.json")
+        self.assertEqual(five.path.name, "light-reservations-w5.json")
+        self.assertEqual((zero.worker, five.worker), (0, 5))
+
 
 def module_verify(actor, signature, challenge):
     from test_self_reservations import fake_verify
