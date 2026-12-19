@@ -103,6 +103,13 @@ def is_relay_frame(payload):
     return isinstance(payload, str) and payload.startswith(_PREFIX)
 
 
+# Pieces that jump every queue, like blocks before transactions in Bitcoin (BIP 152) or control traffic in QoS.
+# A ticket reservation must reach every node before another miner draws the same range: on the 19 Dec 2026
+# bench it waited behind thousands of audit pieces (median 16 s, up to 224 s) and tickets were computed twice.
+# The inv frame names them in an optional "u" list (indexes): an older node ignores it and keeps its order.
+URGENT_KINDS = frozenset({"reservation"})
+
+
 def _frame(kind, **fields):
     text = json.dumps({"v": SCHEMA, "t": kind, **fields}, separators=(",", ":"), ensure_ascii=True)
     if len(text) > MAX_FRAME:
@@ -421,6 +428,9 @@ class WorkRelay:
         if h in state.known or h in state.invq:
             return
         state.invq[h] = None
+        piece = self._store.get(h)
+        if piece is not None and piece[0] in URGENT_KINDS:
+            state.invq.move_to_end(h, last=False)
         if len(state.invq) > self.max_queue:
             state.invq.popitem(last=False)
             self.stats["dropped"] += 1
@@ -615,7 +625,9 @@ class WorkRelay:
             return None
         for h, _ in items:
             state.known.add(h)
-        return "inv", items, _frame("inv", h="".join(h.hex() for h, _ in items), s=[s for _, s in items])
+        urgent = [i for i, (h, _) in enumerate(items) if self._store[h][0] in URGENT_KINDS]
+        fields = dict(u=urgent) if urgent else {}
+        return "inv", items, _frame("inv", h="".join(h.hex() for h, _ in items), s=[s for _, s in items], **fields)
 
     # ---------------------------------------------------------------- receiving
     def handle_offer(self, peer, xid, payload):
@@ -643,13 +655,21 @@ class WorkRelay:
         if (type(sizes) is not list or len(sizes) != len(hashes)
                 or any(type(s) is not int or not 0 < s <= MAX_PIECE for s in sizes)):
             raise ValueError("bad sizes")
+        urgent = frame.get("u", [])
+        if type(urgent) is not list or any(type(i) is not int or not 0 <= i < len(hashes) for i in urgent):
+            raise ValueError("bad urgent list")
+        urgent = set(urgent)
         if not self._muted(state, now):
-            for h, size in zip(hashes, sizes):
+            for i, (h, size) in enumerate(zip(hashes, sizes)):
                 state.known.add(h)
                 state.invq.pop(h, None)
-                if h in self._store or h in self._seen or h in state.wanted:
+                if h in self._store or h in self._seen:
                     continue
-                self._want(state, h, size)
+                if h in state.wanted:
+                    if i in urgent:
+                        state.wanted.move_to_end(h, last=False)
+                    continue
+                self._want(state, h, size, front=i in urgent)
         return _frame("ack")
 
     def _on_get(self, state, frame, now):

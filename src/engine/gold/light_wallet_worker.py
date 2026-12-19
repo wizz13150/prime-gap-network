@@ -51,13 +51,25 @@ class Wallet:
         self.genesis = genesis
         self.history = state / "wallet-history.sqlite"
 
+    # The provider is a local helper process. On a loaded computer it can start late: a timeout is not a refusal,
+    # so the same operation is asked once more with a longer delay before it counts as an error (bench lot 140-144,
+    # 19 Dec 2026: a 15 s timeout under load made the Light Miner exit while it was asking for audits).
+    # Asking twice is harmless: --sign of the same scope only signs it again, and the key operations are read-only
+    # except --create-key, which never runs here when the key file exists.
+    TIMEOUTS = (15, 60)
+
     def local(self, operation, argument, data=b""):
-        try:
-            return subprocess.run([self.signer, operation, argument], input=data, capture_output=True,
-                                  check=True, timeout=15,
-                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.decode("ascii").strip()
-        except (OSError, UnicodeError, subprocess.SubprocessError) as error:
-            raise WalletError("The local wallet provider rejected the operation.") from error
+        for attempt, timeout in enumerate(self.TIMEOUTS):
+            try:
+                return subprocess.run([self.signer, operation, argument], input=data, capture_output=True,
+                                      check=True, timeout=timeout,
+                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.decode("ascii").strip()
+            except subprocess.TimeoutExpired as error:
+                if operation != "--create-key" and attempt + 1 < len(self.TIMEOUTS):
+                    continue
+                raise WalletError("The local wallet provider rejected the operation.") from error
+            except (OSError, UnicodeError, subprocess.SubprocessError) as error:
+                raise WalletError("The local wallet provider rejected the operation.") from error
 
     def identity(self, create=False):
         if not self.vault.is_file():

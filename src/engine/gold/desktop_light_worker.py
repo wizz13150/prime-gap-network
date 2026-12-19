@@ -17,7 +17,7 @@ from traceback import extract_tb
 from autonomous_native import autonomous_auditor, autonomous_reports
 from compact_audit_worker import CompactAuditHandoff
 from gold_plan_signer import GoldPlanSigner
-from light_ticket_cycle import LightTicketCycle, TicketHourOver, TicketTaken, WorkerInterrupted
+from light_ticket_cycle import DrainComplete, LightTicketCycle, TicketHourOver, TicketTaken, WorkerInterrupted
 from light_owned_progress import OwnedTicketProgress
 from horizon_gold_proof import proof_builder_for
 from horizon_gold_candidates import retain_gold_candidates
@@ -567,8 +567,11 @@ def main():
                                                     prepare_during_search=progress.prepare_before_search_finishes,
                                                     **options)
                         else:
-                            cycle.stream_planned(settings["anchor"], settings["round"], compute, stopping.is_set,
-                                                 **options)
+                            try:
+                                cycle.stream_planned(settings["anchor"], settings["round"], compute, stopping.is_set,
+                                                     **options)
+                            except DrainComplete:
+                                pass  # stopped after the ticket in hand: a normal end (Fable audit 5, C)
                     finally:
                         if releases is not None:
                             stopping.set()

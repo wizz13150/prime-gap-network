@@ -1772,6 +1772,7 @@ class LightWorkClient:
         result, gateway = self._door_exchange(gateway, "/v1/self-reservation", payload, head_hash, "reservation")
         kept, refusal = result.get("kept"), result.get("refusal")
         if kept is True and result.get("range") == str(piece.range) and result.get("deadline") == piece.deadline:
+            self._ticket_door = gateway  # the node that keeps this ticket is the one that can show who came first
             return piece
         if kept is not False or type(refusal) is not str:
             raise WorkConnectionError("Unexpected reservation receipt").at(gateway, "/v1/self-reservation", 200)
@@ -1826,13 +1827,29 @@ class LightWorkClient:
         return dict(quote, ticket_hour_left=max(0, piece.deadline - int(time())))
 
     def ticket_taken(self, piece):
-        """True when this miner's own full node knows an earlier reservation of another miner on the range of
-        this ticket. Read only. A node that cannot answer raises: the calculation goes on."""
-        if self._owned_work is None:
+        """True when another miner holds an earlier reservation on the range of this ticket. A full node asks its
+        own store. A Light Miner asks the door that kept its ticket, which must show the earlier reservation
+        itself (e0b89e7f): "taken" alone can come from a door that only heard of the other one first. Every doubt
+        (unreachable node, older door, moved head) raises or is False: the calculation goes on."""
+        if self._owned_work is not None:
+            reply = self._exchange_at(self._owned_work, "POST", "/v1/owned-ticket-state",
+                                      "PGN_LIGHT_TICKET_STATE_V1", {"reservation": piece.wire()})
+            return reply.get("taken") is True
+        door = getattr(self, "_ticket_door", None)
+        if not getattr(self, "door_dialogue", False) or door is None or door not in self._gateways:
             return False
-        reply = self._exchange_at(self._owned_work, "POST", "/v1/owned-ticket-state",
-                                  "PGN_LIGHT_TICKET_STATE_V1", {"reservation": piece.wire()})
-        return reply.get("taken") is True
+        head = self._exchange_at(door, "GET", "/v1/status", "PGN_LIGHT_STATUS_V1", None)
+        if not head.get("ready"):
+            return False
+        # The same deposit as a retry: kept True while this piece holds the range, or the earlier holder.
+        result, _ = self._door_exchange(door, "/v1/self-reservation",
+                                        dict(head_hash=head["head_hash"], reservation=piece.wire()),
+                                        head["head_hash"], "reservation")
+        if result.get("kept") is not False or "holder" not in result:
+            return False
+        holder = SelfReservation.from_wire(result["holder"])
+        return (holder.genesis == piece.genesis and holder.range == piece.range and holder.request == piece.request
+                and holder.owner != piece.owner and holder.rank() < piece.rank())
 
     def _wire_round(self, round_index):
         """The round sent to the node. On an issuer-free chain a node keeps one live reservation per owner and
