@@ -69,7 +69,7 @@ export function mountTicketGraph(requestWinner, choosePeriod) {
     host.hidden=true;
     host.innerHTML = `<style>
       #pgn-ticket-graph{position:absolute;inset:0 0 64px;z-index:10;background:#03141b;
-        padding:0 26px;box-sizing:border-box;font:13px "Segoe UI",sans-serif;color:#cfe3e6;user-select:none}
+        padding:0 6px;box-sizing:border-box;font:13px "Segoe UI",sans-serif;color:#cfe3e6;user-select:none}
       #pgn-ticket-graph:not([hidden]){display:flex;flex-direction:column}
       #pgn-ticket-graph canvas{width:100%;height:0;flex:1;cursor:crosshair;touch-action:none}
       #pgn-ticket-graph output{display:block;color:#e8f4f2;margin:4px 0;padding:3px 10px;line-height:18px;
@@ -157,7 +157,8 @@ export function mountTicketGraph(requestWinner, choosePeriod) {
         }
         repaint();
     }
-    const left=64, right=39;
+    // Alex 19 Dec 2026: the graph uses the whole width, like the scene below it; only the rate labels keep room.
+    const left=40, right=6;
     function draw() {
         frame=0;
         const w=canvas.clientWidth, h=canvas.clientHeight, ratio=window.devicePixelRatio || 1;
@@ -198,7 +199,8 @@ export function mountTicketGraph(requestWinner, choosePeriod) {
         const style=dt<60?'short':duration<86400?'hours':duration>31536000?'years':dt>=86400?'days':'fullHour';
         for(let t=Math.ceil(from/dt)*dt;t<=to;t+=dt){
             line(x(t),top,x(t),rail+4,'#143039');
-            ctx.fillStyle='#96afb1';ctx.fillText(date(t,style),Math.min(w-right,x(t)),h-2);
+            const label=date(t,style), half=ctx.measureText(label).width/2;
+            ctx.fillStyle='#96afb1';ctx.fillText(label,Math.max(left+half,Math.min(w-right-half,x(t))),h-2);
         }
         const curve=(name,color,weight)=>{
             ctx.beginPath();ctx.lineWidth=weight;ctx.strokeStyle=color;ctx.lineJoin='round';
