@@ -59,9 +59,12 @@ inline QJsonObject replacement(const QJsonObject& original,const QJsonObject& bu
 }
 // Caller owns wallet-owned.lock. Runs outside the GUI thread. It never stops
 // a process, creates a wallet, changes network settings or moves user data.
+// programRoot: where the Core program is taken from (stable_core_program.h); root stays the product root that
+// the wallet location is validated against. Empty: the program comes from root, as before 19 Dec 2026.
 inline CoreProfilePreparation prepareManagedCoreProfile(const QString& root,const QString& runtime,
-    const QString& chain,bool allowChange,const CoreOwnerProbe& probe)
+    const QString& chain,bool allowChange,const CoreOwnerProbe& probe,const QString& programRoot=QString())
 {
+    const auto& bundleRoot=programRoot.isEmpty()?root:programRoot;
     using namespace managed_core_detail;
     CoreProfilePreparation result;
     const auto reject=[&](const QString& error){result.error=error;return result;};
@@ -83,14 +86,17 @@ inline CoreProfilePreparation prepareManagedCoreProfile(const QString& root,cons
         if(before.size()>32768||after.size()>32768||ownerRaw.size()>8192||(raw!=before&&raw!=after))
             return reject("Core configuration changed during pending relocation");
         original=object(before);result.profile=CoreProfile::fromJson(original);
-        const auto bundled=readCoreBundle(root,chain);
-        const auto next=replacement(original,bundled.deployment);
-        if(!bundled.error.isEmpty()||next.isEmpty()||QJsonDocument(next).toJson(QJsonDocument::Compact)!=after)
+        // A relocation journaled before the fixed copy existed names the cohort program: either bundle settles it.
+        const auto settles=[&](const QString& from){
+            const auto bundled=readCoreBundle(from,chain);const auto next=replacement(original,bundled.deployment);
+            return bundled.error.isEmpty()&&!next.isEmpty()&&QJsonDocument(next).toJson(QJsonDocument::Compact)==after;
+        };
+        if(!settles(bundleRoot)&&(bundleRoot==root||!settles(root)))
             return reject("Pending Core relocation does not match this verified bundle");
     }else if(allowChange&&!QFileInfo::exists(runtime+"/wallet-pending-setup.json")){
         // A user-approved folder change binds the exact old profile bytes.
         // Let that existing transaction finish before relocating its program.
-        const auto bundled=readCoreBundle(root,chain);
+        const auto bundled=readCoreBundle(bundleRoot,chain);
         if(bundled.error.isEmpty()){
             const auto next=replacement(original,bundled.deployment);
             const bool same=next==original;

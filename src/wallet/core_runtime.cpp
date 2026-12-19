@@ -16,6 +16,7 @@
 #include "social/social_leaderboard.h"
 #include "wallet/core_rpc_stream.h"
 #include "wallet/setup_deployment.h"
+#include "wallet/stable_core_program.h"
 #include "wallet/participant_snapshot.h"
 #include "wallet/network_metrics_snapshot.h"
 #include <QFile>
@@ -833,7 +834,7 @@ void CoreRuntime::begin(bool allowNew,bool automatic){
   verifier_.setFuture(QtConcurrent::run([root,runtime,chain,allowNew,automatic,pinned,fixture]{
    if(fixture)return fixture();
    return automatic?prepareRecoveryProfile(root,runtime,chain,pinned):
-    prepareManagedCoreProfile(root,runtime,chain,allowNew,coreOwnerPresence);
+    prepareManagedCoreProfile(root,runtime,chain,allowNew,coreOwnerPresence,stableCoreProgramRoot(root,runtime,chain));
   }));
 }
 void CoreRuntime::rpc(const QString& method,const QJsonArray& params,std::function<void(QJsonValue,QString)> consume,bool wallet,int timeoutMs,const QString& walletName,CoreRpcChannel channel,qsizetype responseLimit){
