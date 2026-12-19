@@ -577,7 +577,8 @@ private:
             }
             if(table_->columnCount()>7){auto* item=table_->item(row,7);if(!item){item=new WorkTableItem;table_->setItem(row,7,item);item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);}
                 const auto merit=goldMerits_.find(ticketNumber);const auto text=merit==goldMerits_.end()?QString():QString::number(*merit,'f',3);
-                if(item->text()!=text){item->setText(text);static_cast<WorkTableItem*>(item)->setNumber(text);item->setToolTip(text.isEmpty()?(meritsRead_?QString("No Gold from this range"):QString("Gold merits are still being read from the chain")):QString("Best Gold merit of this range: %1 (Network › Blocks › Rewards lists every coin it was paid)").arg(text));}
+                if(item->text()!=text){item->setText(text);static_cast<WorkTableItem*>(item)->setNumber(text);}
+                {const auto tip=text.isEmpty()?(meritsRead_?QString("No Gold from this range"):QString("Gold merits are still being read from the chain")):QString("Best Gold merit of this range: %1 (Network › Blocks › Rewards lists every coin it was paid)").arg(text);if(item->toolTip()!=tip)item->setToolTip(tip);}
                 if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto flags=item->flags();flags.setFlag(Qt::ItemIsSelectable,!exactSummary);if(item->flags()!=flags)item->setFlags(flags);}
             for(int slot=0;slot<2;++slot){
                 auto* item=table_->item(row,2+slot);
@@ -884,7 +885,7 @@ public:
     }
     // Robert (13 Dec 2026): the best merit of the Golds each range gave, by ticket number, as the explorer's Rewards
     // reads them from the Gold blocks (read only). A ticket without a Gold keeps an empty cell.
-    void setGoldMerits(QHash<QString,double> merits){meritsRead_=true;if(merits==goldMerits_)return;goldMerits_=std::move(merits);render();}
+    void setGoldMerits(QHash<QString,double> merits){const bool first=!meritsRead_;meritsRead_=true;if(merits==goldMerits_&&!first)return;goldMerits_=std::move(merits);render();}
     // Asks the Wallet explorer to read the Gold merits from the chain (Fable audit of lots 141-142).
     std::function<void()> onShown;
     void setGoldBlocks(QHash<QString,QList<qint64>> blocks){if(blocks==goldBlocks_)return;goldBlocks_=std::move(blocks);render();}

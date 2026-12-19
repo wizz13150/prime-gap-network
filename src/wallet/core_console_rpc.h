@@ -44,8 +44,10 @@ inline QString validateConsoleCommand(const QString& method,const QByteArray& pa
  // The two reads that can print private keys run only without that option.
  if(method=="listdescriptors"&&!args.isEmpty()&&!(args.at(0).isBool()&&!args.at(0).toBool()))
   return "listdescriptors runs here only without private keys (no argument, or false)";
- if(method=="gethdkeys"&&!args.isEmpty()&&!(args.at(0).isObject()&&!args.at(0).toObject().value("private").toBool(false)))
-  return "gethdkeys runs here only without private keys";
+ // No argument at all: an options object is read by Qt (last duplicate key wins) and by Core (first wins), so
+ // {"private":true,"private":false} would pass here and print keys there (Fable audit, 19 Dec 2026).
+ if(method=="gethdkeys"&&!args.isEmpty())
+  return "gethdkeys runs here only without arguments (never with private keys)";
  return {};
 }
 // Validation never supplies the wire representation: retain the user's exact

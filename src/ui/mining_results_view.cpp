@@ -322,7 +322,7 @@ public:
         // Progress/rates still reach the summary on every input. The result
         // tables only need work when their data, identity or layout changes.
         const QJsonObject presentation{{"ticket",directPacket_.value("ticket_id")},{"scope",scopeKey()},
-            {"data",data},{"audit",audit},{"end",end_},{"minimum",int(minimum_)},{"target",directPacket_.value("target_merit")},
+            {"data",data},{"audit",audit},{"end",end_},{"minimum",int(minimum_)},{"target",directPacket_.value("target_merit")},{"network_target",networkTarget_?QJsonValue(*networkTarget_):QJsonValue{}},
             {"validation",directPacket_.value("validation_state")},{"rows",fittedRows_},
             {"best_width",best_->viewport()->width()},{"best_height",best_->viewport()->height()},
             {"recent_width",recent_->viewport()->width()},{"recent_height",recent_->viewport()->height()},
@@ -330,7 +330,7 @@ public:
         if(presentation==presentedDirect_)return;
         presentedDirect_=presentation;
         ResultsTurn turn;turn.runs={directPacket_.value("ticket_id").toString()};const auto stats=data.value("statistics").toObject();
-        mixedTargets_=stats.value("mixed_targets").toBool();const auto exactTarget=stats.value("statistics_target");target_=exactTarget.isDouble()?std::optional<double>(exactTarget.toDouble()):std::nullopt;rowTargets_.clear();
+        mixedTargets_=stats.value("mixed_targets").toBool();const auto exactTarget=stats.value("statistics_target");target_=exactTarget.isDouble()?std::optional<double>(exactTarget.toDouble()):std::nullopt;if(!target_&&!ticketTargetKnown_)target_=networkTarget_;rowTargets_.clear();
         for(const auto& key:{QString("best"),QString("recent")})for(const auto& value:data.value(key).toArray()){const auto row=value.toObject();if(row.value("target_merit").isDouble())rowTargets_.insert(row.value("lower_prime").toString()+":"+QString::number(row.value("gap").toInt()),row.value("target_merit").toDouble());}
         turn.data.points=stats.value("count_total").toVariant().toLongLong();turn.data.atOrAboveTarget=stats.value("at_or_above_target").toVariant().toLongLong();
         cumulative_.clear();const auto thresholds=stats.value("threshold_counts").toObject();for(auto it=thresholds.begin();it!=thresholds.end();++it)cumulative_.insert(it.key().toUInt(),it.value().toVariant().toLongLong());
@@ -388,6 +388,7 @@ public:
         bool ok=false;minimum_=lane.raw.value("pgn_native_min_gap").toString().toUInt(&ok);if(!ok)minimum_=0;
         const auto numerator=work.value("target_numerator").toString().toDouble(&ok);bool denominatorOk=false;const auto denominator=work.value("target_denominator").toString().toDouble(&denominatorOk);
         target_=(ok&&denominatorOk&&numerator>0&&denominator>0&&std::isfinite(numerator/denominator))?std::optional<double>(numerator/denominator):std::nullopt;
+        ticketTargetKnown_=target_.has_value();if(!target_)target_=networkTarget_;  // Fable audit: a lane's ticket target wins
         heading_->setText("TICKET · "+booking::rangeDisplayTitle(start_,end_));heading_->setToolTip(request_.isEmpty()?QStringLiteral("Local source range; no network ticket has been established."):"Request identity: "+request_);
         detail_->setText(QString("%1 bits · min_gap %2 · target merit ≈ %3 · [%4, %5)").arg(lane.numberBits?QString::number(*lane.numberBits):QStringLiteral("—")).arg(minimum_?QString::number(minimum_):QStringLiteral("—")).arg(target_?QString::number(*target_,'f',0):QStringLiteral("—"),start_,end_));
         legend_->setText(target_?QString("<span style='color:#ffd700'>● Gold ≈ %1</span> &nbsp; <span style='color:#c0c0c0'>● Silver ≈ %2</span> &nbsp; <span style='color:#cd7f32'>● Bronze ≈ %3</span> &nbsp; <span style='color:#ff6474'>● Rust ≈ %4</span> · ticket merit tiers").arg(*target_,0,'f',0).arg(*target_-1,0,'f',0).arg(*target_-2,0,'f',0).arg(*target_-3,0,'f',0):QStringLiteral("Target unavailable · no medal is inferred"));
