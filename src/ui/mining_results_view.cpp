@@ -73,6 +73,9 @@ public:
 class MiningResultsView final:public QWidget {
     QString root_,run_,request_,genesis_,start_,end_,revision_,activeKey_,wantedKey_,selectionKey_;
     QStringList sessionRequests_,sessionRuns_;quint32 minimum_{};std::optional<double> target_;
+    // Alex 19 Dec 2026: tab 01 lives without a GPU. The network's Gold target (Core tip, merit_target_q16) colours
+    // the merit tiers while no ticket brings its own target; a ticket's target always wins.
+    std::optional<double> networkTarget_;bool ticketTargetKnown_{};
     MiningSessionSummary* sessionSummary_;QLabel *heading_,*detail_,*state_,*legend_;
     QString scopeKey()const{return QStringLiteral("ticket");}
     QString scopeLabel()const{return QStringLiteral("Selected ticket");}
@@ -339,7 +342,21 @@ public:
             .arg(directPacket_.value("validation_state").toString("Awaiting independent audits")));
     }
     void productivity(const QJsonArray& devices,const QString& width){sessionSummary_->presentProductivity(devices,width);}
-    void networkMetrics(const QJsonObject& metrics,const QString& genesis){sessionSummary_->presentNetworkMetrics(metrics,genesis);}
+    void networkMetrics(const QJsonObject& metrics,const QString& genesis){
+        sessionSummary_->presentNetworkMetrics(metrics,genesis);
+        const auto points=metrics.value("points").toArray();
+        if(points.isEmpty()||metrics.value("genesis")!=genesis)return;
+        const auto q16=points.last().toObject().value("merit_target_q16").toDouble(-1);
+        if(!(q16>=65536&&q16<=64.*65536&&std::floor(q16)==q16))return;
+        const auto target=q16/65536.;if(networkTarget_&&*networkTarget_==target)return;networkTarget_=target;
+        if(!ticketTargetKnown_)showNetworkTarget();
+    }
+    void showNetworkTarget(){
+        target_=networkTarget_;if(!target_)return;
+        legend_->setText(QString("<span style='color:#ffd700'>● Gold ≈ %1</span> &nbsp; <span style='color:#c0c0c0'>● Silver ≈ %2</span> &nbsp; <span style='color:#cd7f32'>● Bronze ≈ %3</span> &nbsp; <span style='color:#ff6474'>● Rust ≈ %4</span> · network target").arg(*target_,0,'f',1).arg(*target_-1,0,'f',1).arg(*target_-2,0,'f',1).arg(*target_-3,0,'f',1));
+        legend_->setToolTip(QString("Network Gold target at the current block (no ticket assigned to this computer): Gold ≥ %1; Silver ≥ %2; Bronze ≥ %3; Rust ≥ %4").arg(*target_,0,'g',17).arg(*target_-1,0,'g',17).arg(*target_-2,0,'g',17).arg(*target_-3,0,'g',17));
+        refresh();
+    }
     void networkTicketCounts(qint64 total,qint64 confirmed){sessionSummary_->presentNetworkTicketCounts(total,confirmed);}
     void networkGoldState(const QJsonObject& state){sessionSummary_->presentNetworkGoldState(state);}
     void observeNetworkTip(const QString& genesis,const QString& hash,qint64 height){sessionSummary_->observeNetworkTip(genesis,hash,height);}
@@ -349,9 +366,11 @@ public:
         sessionArchive_.observe(packet);localArchive_.observe(packet);setProperty("pgn_history_statistics_error",localArchive_.error());auto scopes=directPacket_.value("scopes").toObject();scopes.insert("session",sessionArchive_.scope());scopes.insert("history",localArchive_.scope());directPacket_.insert("scopes",scopes);
         request_=packet.value("request_id").toString();start_=packet.value("start").toString();end_=packet.value("end").toString();minimum_=packet.value("minimum_gap").toInt();
         const auto target=packet.value("target_merit").toDouble();target_=target>0&&std::isfinite(target)?std::optional<double>{target}:std::nullopt;
+        ticketTargetKnown_=target_.has_value();if(!target_)target_=networkTarget_;
         if(!target_)legend_->setText("Merit colors appear when the ticket target is available.");
         heading_->setText(packet.value("title").toString("Network ticket"));heading_->setToolTip("Request identity: "+request_);
         detail_->setText(QString("%1 bits · %2 positions · %3").arg(packet.value("bits").toInt()).arg(packet.value("positions_label").toString(),packet.value("phase").toString()));
+        if(target_&&!ticketTargetKnown_){showNetworkTarget();return;}
         if(target_)legend_->setText(QString("<span style='color:#ffd700'>● Gold ≈ %1</span> &nbsp; <span style='color:#c0c0c0'>● Silver ≈ %2</span> &nbsp; <span style='color:#cd7f32'>● Bronze ≈ %3</span> &nbsp; <span style='color:#ff6474'>● Rust ≈ %4</span>").arg(*target_,0,'f',1).arg(*target_-1,0,'f',1).arg(*target_-2,0,'f',1).arg(*target_-3,0,'f',1));
         if(target_)legend_->setToolTip(QString("Exact ticket thresholds: Gold ≥ %1; Silver ≥ %2; Bronze ≥ %3; Rust ≥ %4").arg(*target_,0,'g',17).arg(*target_-1,0,'g',17).arg(*target_-2,0,'g',17).arg(*target_-3,0,'g',17));
         refresh();
