@@ -107,7 +107,9 @@ def is_relay_frame(payload):
 # A ticket reservation must reach every node before another miner draws the same range: on the 19 Dec 2026
 # bench it waited behind thousands of audit pieces (median 16 s, up to 224 s) and tickets were computed twice.
 # The inv frame names them in an optional "u" list (indexes): an older node ignores it and keeps its order.
-URGENT_KINDS = frozenset({"reservation"})
+# An audit take is the same signal for an audit ("this miner computes it"): late, a second miner takes the same
+# audit (same bench, 6 of the last 7 benches: audits computed by two miners at the same time).
+URGENT_KINDS = frozenset({"reservation", "taken-audit", "taken-audit-search"})
 
 
 def _frame(kind, **fields):
