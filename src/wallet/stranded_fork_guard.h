@@ -40,6 +40,11 @@ public:
  using Reply=std::function<void(QJsonValue,QString)>;
  using Rpc=std::function<void(const QString& method,const QJsonArray& params,int timeoutMs,Reply)>;
  static constexpr int InvalidateTimeoutMs=180000;
+ // The read runs before Ready on every Core start: it is short, and a failed
+ // or late read is not retried for RetryAfterErrorMs (Ready goes on at once).
+ static constexpr int ReadTimeoutMs=3000;
+ static constexpr qint64 RetryAfterErrorMs=30000;
+ void setClockForTest(std::function<qint64()> clock){clock_=std::move(clock);}
  static constexpr auto MarkerName="stranded-fork-invalidated.json";
 
  explicit StrandedForkGuard(QString runtimeDirectory,StrandedForkCheckpoint checkpoint=GoldTenthsCheckpoint)
@@ -53,14 +58,15 @@ public:
   if(settled_||busy_){done();return;}
   if(!strandedForkGenesis(genesis,checkpoint_)){settled_=true;done();return;}
   if(tipHeight<checkpoint_.height){done();return;}
+  if(clock_()<retryAt_){done();return;}
   busy_=true;
   const auto alive=alive_;
-  rpc(QStringLiteral("getblockhash"),QJsonArray{checkpoint_.height},12000,
+  rpc(QStringLiteral("getblockhash"),QJsonArray{checkpoint_.height},ReadTimeoutMs,
       [this,alive,rpc,log,done=std::move(done)](QJsonValue value,QString error)mutable{
    if(!*alive)return;
    const auto hash=value.toString().toLower();
    static const QRegularExpression hex(QStringLiteral("^[0-9a-f]{64}$"));
-   if(!error.isEmpty()||!hex.match(hash).hasMatch()){busy_=false;done();return;}
+   if(!error.isEmpty()||!hex.match(hash).hasMatch()){retryAt_=clock_()+RetryAfterErrorMs;busy_=false;done();return;}
    if(hash==QLatin1String(checkpoint_.hash)){settled_=true;busy_=false;done();return;}
    if(invalidated(hash)){
     settled_=true;busy_=false;
@@ -109,6 +115,8 @@ private:
  QString marker_;
  StrandedForkCheckpoint checkpoint_;
  bool settled_{},busy_{};
+ qint64 retryAt_{};
+ std::function<qint64()> clock_{[]{return QDateTime::currentMSecsSinceEpoch();}};
  std::shared_ptr<bool> alive_{std::make_shared<bool>(true)};
 };
 }

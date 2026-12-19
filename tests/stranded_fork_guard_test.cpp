@@ -23,7 +23,7 @@ struct FakeCore {
   return [this](const QString& method,const QJsonArray& params,int timeoutMs,StrandedForkGuard::Reply reply){
    calls.append(method);
    if(method=="getblockhash"){
-    need(params==QJsonArray{232}&&timeoutMs>0,"wrong getblockhash request");
+    need(params==QJsonArray{232}&&timeoutMs>0&&timeoutMs<=3000,"getblockhash before Ready may wait more than 3 s");
     if(!getblockhashError.isEmpty()){reply({},getblockhashError);return;}
     if(at232.isEmpty()){reply({},"Block height out of range");return;}
     reply(at232,{});return;
@@ -64,12 +64,29 @@ void cases(){
   need(core.calls.isEmpty()&&guard.settled(),"another genesis was inspected");
  }
  {  // Tip below 232, then 232 absent: nothing; later the network 232 arrives.
-  QTemporaryDir dir;StrandedForkGuard guard(dir.path());FakeCore core;
+  QTemporaryDir dir;StrandedForkGuard guard(dir.path());FakeCore core;qint64 now=1000;
+  guard.setClockForTest([&]{return now;});
   check(guard,Gold,231,core);need(core.calls.isEmpty()&&!guard.settled(),"tip below 232 was inspected");
   check(guard,Gold,232,core);need(core.invalidated.isEmpty()&&!guard.settled(),"absent 232 caused an action");
+  now+=StrandedForkGuard::RetryAfterErrorMs;
   core.getblockhashError="Core RPC read failed";check(guard,Gold,233,core);
   need(core.invalidated.isEmpty()&&!guard.settled(),"RPC error caused an action");
+  now+=StrandedForkGuard::RetryAfterErrorMs;
   core.getblockhashError.clear();core.at232=Real;check(guard,Gold,233,core);need(guard.settled(),"network block not settled");
+ }
+ // (a) Core still loading (-28), transport cut, inspection timeout: no action,
+ // done() at once, and no new read for 30 s so Ready is never held again.
+ for(const QString error:{QString("Loading block index…"),QString("Core RPC read failed (2): Connection closed"),
+                          QString("Core RPC inspection exceeded its total response time")}){
+  QTemporaryDir dir;StrandedForkGuard guard(dir.path());FakeCore core;core.at232=Fork;core.getblockhashError=error;
+  qint64 now=5000;guard.setClockForTest([&]{return now;});
+  check(guard,Gold,260,core);
+  need(core.calls==QStringList{"getblockhash"}&&core.invalidated.isEmpty()&&!guard.settled(),"failed read caused an action");
+  for(int second=1;second<30;++second){now+=1000;check(guard,Gold,260,core);}
+  need(core.calls.size()==1,"failed read was retried before 30 s (Ready held each second)");
+  need(!QFile::exists(dir.path()+"/"+StrandedForkGuard::MarkerName),"failed read wrote a marker");
+  now+=1000;core.getblockhashError.clear();core.at232=Real;check(guard,Gold,260,core);
+  need(core.calls.size()==2&&guard.settled()&&core.invalidated.isEmpty(),"read after the pause did not settle the real chain");
  }
  {  // Fork more than 6 blocks above 232 (Core 1.0.29 started on it): one invalidateblock.
   QTemporaryDir dir;FakeCore core;core.at232=Fork;

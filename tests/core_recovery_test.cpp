@@ -272,6 +272,29 @@ struct CoreRuntimeRecoveryTest {
    need(!core.faultEvidence_.nativeRecheckRejected(),"quoted version header was taken as this run's start");
   }
  }
+ // (b) A Core that stops for any other reason never gets -reindex-chainstate (Gold genesis).
+ static void otherStopsNeverRebuild(){
+  for(const char* scenario:{"disk","leveldb","leveldb-recheck","normal","recheck-crash","recheck-fatal"}){
+   Fixture f(QString(GoldTenthsCheckpoint.genesis));
+   CoreProfilePreparation prepared;prepared.profile=f.profile;prepared.digest=f.profile.executableSha256;
+   write(f.data+"/inert-recheck-fail",scenario);
+   {
+    CoreRuntime core(f.root,nullptr,true,f.runtime);core.preparationForTest_=[prepared]{return prepared;};
+    core.launch();
+    QElapsedTimer timer;timer.start();
+    while(timer.elapsed()<10000&&recheckStarts(f).isEmpty())settle(50);
+    settle(6000); // well past exit detection (1 s) and any immediate restart
+    core.suspendRecoveryForMaintenance(); // end any armed disk recovery before the fixture goes away
+    settle(300);
+   }
+   const auto starts=recheckStarts(f);
+   need(!starts.isEmpty(),(std::string("fake Core did not start for ")+scenario).c_str());
+   for(const auto& start:starts)need(!start.contains("-reindex"),(std::string("another stop started Core with -reindex*: ")+scenario).c_str());
+   need(starts.size()==1,(std::string("another stop restarted Core at once: ")+scenario).c_str());
+   need(!QFileInfo::exists(f.runtime+"/"+CoreRuntime::RecheckRebuildMarker),(std::string("another stop used the one-time rebuild: ")+scenario).c_str());
+   need(read(f.runtime+"/wallet-core.json")==f.receipt,"another stop changed the profile");
+  }
+ }
  static void recheckRebuild(bool gold,bool shrink=false){
   Fixture f(gold?QString(GoldTenthsCheckpoint.genesis):QString(64,'b'));
   CoreProfilePreparation prepared;prepared.profile=f.profile;prepared.digest=f.profile.executableSha256;
@@ -365,14 +388,26 @@ int main(int argc,char** argv){
     const auto log=data+"/testnet/debug.log";const auto tail=read(log).right(2000);
     write(log,tail+"\n\n\n\n\n"+QDateTime::currentDateTimeUtc().toString("yyyy-MM-ddTHH:mm:ss").toLatin1()+"Z PGN Core version inert\n");
    }
-   QTimer::singleShot(300,&application,[data]{
-    write(data+"/testnet/debug.log",
-     "2026-12-18T22:50:33Z [error] Native recheck at height 232: Gold proof\n"
+   // Scenario in the marker: "1" = the exact recheck refusal; others = other stops (none may rebuild).
+   const auto scenario=QString::fromLatin1(read(data+"/inert-recheck-fail")).trimmed();
+   QTimer::singleShot(300,&application,[data,scenario]{
+    const QByteArray recheck="2026-12-18T22:50:33Z [error] Native recheck at height 232: Gold proof\n"
      "2026-12-18T22:50:33Z [error] Native PGN database recheck held: native reconnect proof/history rejected\n"
      "2026-12-18T22:50:33Z Corrupted block database detected.\n"
-     "Please restart with -reindex or -reindex-chainstate to recover.\n"
-     "2026-12-18T22:50:33Z Shutdown done\n",true);
-    ExitProcess(1);
+     "Please restart with -reindex or -reindex-chainstate to recover.\n";
+    const QByteArray done="2026-12-18T22:50:33Z Shutdown done\n";
+    QByteArray text;UINT code=1;
+    if(scenario=="disk")text="2026-12-18T23:42:34Z [error] Shutting down due to lack of disk space!\n"
+     "2026-12-18T23:42:35Z [error] A fatal internal error occurred, see debug.log for details: Disk space is too low!\n"+done;
+    else if(scenario=="leveldb")text="2026-12-18T22:50:33Z [error] Fatal LevelDB error: Corruption: block checksum mismatch\n"
+     "2026-12-18T22:50:33Z Error opening block database.\n"+done;
+    else if(scenario=="leveldb-recheck")text="2026-12-18T22:50:33Z [error] Fatal LevelDB error: Corruption: block checksum mismatch\n"+recheck+done;
+    else if(scenario=="normal"){text="2026-12-18T22:50:33Z Shutdown: In progress...\n"+done;code=0;}
+    else if(scenario=="recheck-crash")text=recheck;               // no "Shutdown done"
+    else if(scenario=="recheck-fatal")text=recheck+"2026-12-18T22:50:33Z [error] A fatal internal error occurred, see debug.log for details: x\n"+done;
+    else text=recheck+done;
+    write(data+"/testnet/debug.log",text,true);
+    ExitProcess(code);
    });
    return application.exec();
   }
@@ -400,6 +435,7 @@ int main(int argc,char** argv){
   pgn::wallet::CoreRuntimeRecoveryTest::recheckRebuild(true);
   pgn::wallet::CoreRuntimeRecoveryTest::recheckRebuild(true,true);
   pgn::wallet::CoreRuntimeRecoveryTest::recheckRebuild(false);
+  pgn::wallet::CoreRuntimeRecoveryTest::otherStopsNeverRebuild();
   pgn::wallet::CoreRuntimeRecoveryTest::memoryCrashRecovery();
 #endif
   for(bool maintenance:{false,true})for(bool automatic:{false,true})pgn::wallet::CoreRuntimeRecoveryTest::cancelledHash(maintenance,automatic);
