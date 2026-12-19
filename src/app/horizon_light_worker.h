@@ -228,13 +228,16 @@ public:
 
     // Off menu, "Stop after the current ticket" (19 Dec 2026): the worker finishes and publishes the ticket in
     // hand, computes the audits it already took, takes nothing new, then ends by itself. "Stop now" stays available.
-    void requestDrain()
+    // True only when the request reached the worker: a remote or recovering miner has no drain (Fable audit, B4).
+    bool requestDrain()
     {
-        if (m_recovery || m_reconnecting || !running() || m_stopping || m_draining) return;
+        if (m_remote || m_recovery || m_reconnecting || !running() || m_stopping) return false;
+        if (m_draining) return true;
+        if (m_process.write("drain\n") != 6) return false;
         m_draining = true;
         if (onDiagnostic) onDiagnostic(QStringLiteral("drain_requested"), {});
         m_summary->setText(QStringLiteral("Stopping after the current ticket"));
-        m_process.write("drain\n");
+        return true;
     }
 
     // While the user keeps mining ON, an unexpected end only pauses it. The delay

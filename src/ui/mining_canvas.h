@@ -55,7 +55,7 @@ void bindMiningControls(QWidget*, std::function<void(const QString&, const QStri
 void bindMiningResourceControls(QWidget*, std::function<void(const QString&, const QString&, bool, int)>);
 // Off menu, "Stop after this ticket": the arrow on a running card's ON pill (19 Dec 2026). The handler receives the
 // card's device id; without a handler the pill has no arrow.
-void bindMiningDrain(QWidget*, std::function<void(const QString&)>);
+void bindMiningDrain(QWidget*, std::function<bool(const QString&)>);  // true: the drain was sent
 void resolveDeviceControl(QWidget*, const QString& deviceId, const QString& requestId,
                           bool applied, const QString& detail);
 QVariantList miningCardStates(QWidget*);

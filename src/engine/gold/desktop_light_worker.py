@@ -289,17 +289,28 @@ def main():
         pause = state / "pause.request"
 
         def read_control():
+            # One command per line. "drain" (stop after the current ticket) keeps the pipe open; "stop" and any
+            # other line, EOF, or 32 bytes without a line end stop at once (Fable audit 19 Dec 2026: "drain\nstop\n"
+            # read in one piece must still stop).
             data = b""
             try:
-                while len(data) < 32:
+                while True:
                     part = os.read(0, 32)
-                    if not part or data + part == b"stop\n":
+                    if not part:
                         break
                     data += part
-                    if data == b"drain\n":
-                        draining.set()
-                        status("Light Miner stops after the current ticket")
-                        data = b""
+                    stop_now = False
+                    while b"\n" in data:
+                        line, data = data.split(b"\n", 1)
+                        if line == b"drain":
+                            if not draining.is_set():
+                                draining.set()
+                                status("Light Miner stops after the current ticket")
+                        else:
+                            stop_now = True
+                            break
+                    if stop_now or len(data) >= 32:
+                        break
             finally:
                 with control_lock:
                     if not finished:

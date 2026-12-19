@@ -11,10 +11,12 @@ from pathlib import Path
 import sys
 import tempfile
 from threading import Event, Timer
+from time import monotonic
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_audit_lookup_before_ticket import ANCHOR, LEAD, SEARCH, Miner  # noqa: E402
+from light_work_client import WorkConnectionError  # noqa: E402
 
 
 class Draining(Miner):
@@ -82,6 +84,44 @@ class StopAfterThisTicket(unittest.TestCase):
         self.assertFalse(miner.stopped_by_net, "the loop did not end by itself")
         self.assertEqual(miner.published, [0, 1], "the reserved next ticket was dropped, or a third was taken")
         self.assertNotIn(2, miner.asked, "a third ticket was asked for after the drain")
+
+    def test_a_publication_that_fails_once_is_still_published(self):
+        # Fable audit B1: the drain must never abandon the last report on its first failed attempt.
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Draining(folder, drain_at=0.5)
+            original, failures = miner.publish, []
+
+            def flaky(anchor, number, work, root, announce=True):
+                if not failures:
+                    failures.append(number)
+                    raise WorkConnectionError("relay unreachable once")
+                return original(anchor, number, work, root, announce)
+
+            miner.publish = flaky
+            miner.run()
+        self.assertEqual(failures, [0])
+        self.assertFalse(miner.stopped_by_net, "the loop did not end by itself")
+        self.assertEqual(miner.published, [0], "the last report was abandoned after one failed attempt")
+
+    def test_an_audit_taken_before_the_drain_is_computed_before_leaving(self):
+        with tempfile.TemporaryDirectory() as folder:
+            box = {"from": float("inf")}
+            miner = Draining(folder, drain_at=SEARCH - LEAD - 0.5)
+            miner.audit_from = lambda: box["from"]
+            inner = miner.miner.compute_planned
+
+            def search(assignment, run_job, on_native_finished=None):
+                if assignment["number"] == 0:
+                    box["from"] = monotonic() - 5.0  # the relays hold an audit when the search starts
+                return inner(assignment, run_job, on_native_finished)
+
+            miner.miner.compute_planned = search
+            miner.run()
+        self.assertTrue(miner.audit_given, "the test did not take an audit before the drain")
+        names = [name for name, _ in miner.events]
+        self.assertIn("audit", names, "an audit taken before the drain was left to expire")
+        self.assertEqual(miner.published, [0])
+        self.assertNotIn("search 1", names)
 
     def test_without_drain_the_loop_goes_on(self):
         with tempfile.TemporaryDirectory() as folder:
