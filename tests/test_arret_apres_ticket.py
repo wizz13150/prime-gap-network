@@ -15,7 +15,7 @@ from time import monotonic
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_audit_lookup_before_ticket import ANCHOR, LEAD, SEARCH, Miner  # noqa: E402
+from test_audit_lookup_before_ticket import ANCHOR, HEAD, LEAD, SEARCH, Miner  # noqa: E402
 from light_work_client import WorkConnectionError  # noqa: E402
 
 
@@ -268,6 +268,84 @@ class StopAfterThisTicket(unittest.TestCase):
         self.assertEqual([name for name, _ in miner.events if name.startswith("search")], ["search 0"])
         self.assertEqual(miner.published, [])
         self.assertEqual(miner.asked.count(0), 1)
+
+    def test_the_ticket_in_hand_named_again_is_not_owed(self):
+        # Fable audit 5, A: the node answers the early ask for round 1 with the ticket being searched (one live
+        # ticket per miner, c09762ef). The drain lands after that ask: no new ticket may be drawn after it.
+        from time import monotonic
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Draining(folder, drain_at=SEARCH - LEAD + 1.0)
+            log = []
+
+            def node(anchor, script, number, **ignored):
+                live = number - 1 if number > 0 and (number - 1) not in miner.published else number
+                log.append((number, live, miner.draining.is_set()))
+                return HEAD, {"ticket": f"{live}" * 64, "number": live}
+            miner.miner.client.observe_planned_work = node
+            stop = Event()
+            Timer(40, stop.set).start()
+            miner.miner._stream_gold_plans(ANCHOR, 0, None, stop.is_set, audit_handoff=miner.handoff,
+                                           publish_report=miner.publish, observe_plan=None,
+                                           submit_audit=lambda send: send(), prepare_during_search=miner.progress)
+            ended_by_itself = not stop.is_set()
+            stop.set()
+        self.assertTrue(ended_by_itself)
+        self.assertEqual([row for row in log if row[2] and row[1] != 0], [])  # no new ticket after the request
+        self.assertEqual([name for name, _ in miner.events if name.startswith("search")], ["search 0"])
+        self.assertEqual(miner.published, [0])
+
+    def test_a_report_set_aside_is_published_before_leaving(self):
+        # Fable audit 5, B: a publication outage sets report 0 aside; the drain lands during a later ticket.
+        # The drained loop must wait for the set-aside report (bounded by its hour E) before it returns.
+        import threading
+        from time import monotonic
+        from light_work_client import WorkConnectionError
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Draining(folder, drain_at=None, rounds=9)
+            miner.progress = None
+            start = monotonic()
+
+            def publish(anchor, number, work, root, announce=True):
+                if monotonic() - start < 46.0:
+                    raise WorkConnectionError("outage")
+                miner.published.append(number)
+            Timer(29.0, miner.draining.set).start()
+            stop = Event()
+            Timer(120, stop.set).start()
+            miner.miner._stream_gold_plans(ANCHOR, 0, None, stop.is_set, audit_handoff=miner.handoff,
+                                           publish_report=publish, observe_plan=None,
+                                           submit_audit=lambda send: send(), prepare_during_search=None)
+            ended_by_itself = not stop.is_set()
+            alive = [t.name for t in threading.enumerate() if t.name.startswith("report-set-aside")]
+            published = sorted(miner.published)
+            stop.set()
+        self.assertTrue(ended_by_itself)
+        self.assertEqual(alive, [])
+        self.assertIn(0, published)
+
+    def test_the_legacy_path_leaves_cleanly(self):
+        # Fable audit 5, C: stream_planned called directly (follow_gold_plan=False); the drain lands while the
+        # ask for the next ticket fails. DrainComplete must not escape: ticket 0 is published, then it returns.
+        import light_ticket_cycle as cycle
+        from time import sleep
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Draining(folder, drain_at=None)
+            real = miner.miner.client.observe_planned_work
+
+            def observe(anchor, script, number, **options):
+                if number == 1:
+                    miner.draining.set()
+                    sleep(0.5)
+                    raise cycle.WorkServiceUnavailable("door busy")
+                return real(anchor, script, number, **options)
+            miner.miner.client.observe_planned_work = observe
+            stop = Event()
+            Timer(30, stop.set).start()
+            miner.miner.stream_planned(ANCHOR, 0, None, stop.is_set, audit_handoff=None, publish_report=miner.publish)
+            ended_by_itself = not stop.is_set()
+            stop.set()
+        self.assertTrue(ended_by_itself)
+        self.assertEqual(miner.published, [0])
 
     def test_without_drain_the_loop_goes_on(self):
         with tempfile.TemporaryDirectory() as folder:

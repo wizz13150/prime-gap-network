@@ -214,6 +214,14 @@ class LightTicketCycle:
         # a check and the write it depends on never interleave (Fable audit 4, S1; single acquisition point,
         # as in work queues that finish what they already took).
         self._drain_gate = Lock()
+        # The ticket being computed, as (anchor, ticket): a round is owed only when its answer names ANOTHER ticket.
+        # The node answers an early ask with the ticket in hand (one live ticket per miner, c09762ef): keyed by
+        # round number alone, that answer made the next round owed and a new ticket was drawn after the request
+        # (Fable audit 5, A). Leases are tracked by identity, as in lease-based queues (SQS receipt handles).
+        self._in_hand = None
+        # Reports set aside before the drain: a drained loop waits for them (bounded by their hour E) before
+        # returning, as a warm shutdown waits for in-flight acknowledgements (Fable audit 5, B).
+        self._aside_threads = []
 
     @property
     def ticket_hour_ends(self):
@@ -611,8 +619,10 @@ class LightTicketCycle:
             if retained is not None and (planned.get("assigned_ticket") != retained.lease_wire()
                                          or planned.get("ticket") != retained.ticket_hex()):
                 raise WorkServiceUnavailable("Expected the retained ticket for publication")
+            ticket = planned.get("ticket")
             with self._drain_gate:
-                if self._reserved is None or self._reserved[0] != anchor or number > self._reserved[1]:
+                same = ticket is not None and self._in_hand == (anchor, ticket)
+                if not same and (self._reserved is None or self._reserved[0] != anchor or number > self._reserved[1]):
                     self._reserved = (anchor, number)
             return (head, height), with_ticket_hour(planned, self.client.genesis)
 
@@ -729,8 +739,10 @@ class LightTicketCycle:
                     # The GPU needs this place in the queue. A report can hold a Gold: it is never
                     # dropped before its hour E. It is retried in the background, and the queue goes on.
                     tell(REPORT_SET_ASIDE)
-                    Thread(target=retry_aside, args=(number, work, root, hour_ends), daemon=True,
-                           name=f"report-set-aside-{number}").start()
+                    aside = Thread(target=retry_aside, args=(number, work, root, hour_ends), daemon=True,
+                                   name=f"report-set-aside-{number}")
+                    aside.start()
+                    self._aside_threads = [t for t in self._aside_threads if t.is_alive()] + [aside]
                     finish_round(number)
                     return True
                 try:
@@ -1005,6 +1017,8 @@ class LightTicketCycle:
                         self._work_route_root.mkdir(parents=True, exist_ok=True)
                         atomic_bytes(proof_path(round_index), canonical_bytes(dict(
                             lane=identity, round=round_index, reservation=piece.wire())) + b"\n")
+                    with self._drain_gate:
+                        self._in_hand = (anchor, assignment.get("ticket"))
                     try:
                         work, root = self.compute_planned(assignment, run_job, start_closing_check)
                     except TicketTaken:
@@ -1095,8 +1109,19 @@ class LightTicketCycle:
                 except WorkServiceUnavailable:
                     if follow_gold_plan:
                         raise
-                    assignment_head, assignment = observe(round_index)
+                    try:
+                        assignment_head, assignment = observe(round_index)
+                    except DrainComplete:
+                        # Legacy path: the drain arrived while the next ask failed; leave cleanly (Fable audit 5, C).
+                        if audit_handoff is not None:
+                            run_prepared_audits()
+                        break
             drain_publications(flush=True)
+            if self.draining():
+                # A report set aside keeps being offered until its hour E: wait for it before leaving.
+                for aside in list(self._aside_threads):
+                    while aside.is_alive() and not stopping():
+                        aside.join(0.25)
 
     def release_genesis(self, parent, work, root, assigned_auditors, verify):
         """Open a retained report after both verified slot commitments."""
