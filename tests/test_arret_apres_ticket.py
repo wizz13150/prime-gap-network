@@ -391,6 +391,114 @@ class StopAfterThisTicket(unittest.TestCase):
         self.assertEqual([row for row in node["log"] if row[2] and row[3]], [])
         self.assertEqual([ticket for _, ticket in miner.published], [0])
 
+    def outage(self, miner, seconds):
+        """A network outage of the given length (node status and asks), started by calling the returned function."""
+        from light_ticket_cycle import WorkServiceUnavailable
+        box, ok = {"at": None}, miner.miner.client.status
+        down = lambda: box["at"] is not None and box["at"] <= monotonic() < box["at"] + seconds
+
+        def status(*args, **options):
+            if down():
+                raise WorkServiceUnavailable("outage")
+            return ok()
+        miner.miner.client.status = status
+
+        def start():
+            box["at"] = monotonic()
+        return start, down, box
+
+    def test_a_staged_report_then_an_outage_draws_no_new_ticket(self):
+        # Fable audit 7, B1 (q2a): report 0 is staged (ticket 0 spent at the node) and a 2 s outage starts at that
+        # instant, before ticket 1 is drawn; the drain lands 1 s later. The re-entry hands report 0 over from what
+        # the miner holds (receipt handle), so the node is never asked again and draws nothing.
+        from light_ticket_cycle import WorkServiceUnavailable
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Draining(folder, drain_at=None)
+            node, answer = self.identity_node(miner)
+            start, down, box = self.outage(miner, 2.0)
+
+            def ask(*args, **options):
+                if down():
+                    raise WorkServiceUnavailable("outage")
+                return answer(*args, **options)
+            miner.miner.client.observe_planned_work = ask
+
+            def publish(anchor, number, work, root, announce=True):
+                if down():
+                    raise WorkConnectionError("outage")
+                first = work["number"] not in node["spent"]
+                node["spent"].add(work["number"])
+                miner.miner._report_staged(work["ticket"])
+                if work["number"] == 0 and first:
+                    start()
+                    Timer(1.0, miner.draining.set).start()
+                    raise WorkConnectionError("outage right after staging")
+                miner.published.append((number, work["number"]))
+            ended_by_itself = self.run_identity(miner, publish)
+        self.assertTrue(ended_by_itself)
+        self.assertEqual([row for row in node["log"] if row[2] and row[3]], [])  # nothing drawn after the request
+        self.assertNotIn(1, [ticket for _, ticket in miner.published])
+
+    def test_two_unpublished_reports_draw_no_new_ticket(self):
+        # Fable audit 7, B1 (q2b): report 0 staged and retrying, ticket 1 drawn and computed, a 2 s outage at the
+        # end of search 1, the drain 1 s into it: two reports wait. Both are handed over; ticket 2 is never drawn.
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Draining(folder, drain_at=None)
+            node, answer = self.identity_node(miner)
+            miner.miner.client.observe_planned_work = answer
+            start, down, box = self.outage(miner, 2.0)
+            inner = miner.miner.compute_planned
+
+            def search(assignment, run_job, on_native_finished=None):
+                result = inner(assignment, run_job, on_native_finished)
+                if assignment["number"] == 1 and box["at"] is None:
+                    start()
+                    Timer(1.0, miner.draining.set).start()
+                return result
+            miner.miner.compute_planned = search
+
+            def publish(anchor, number, work, root, announce=True):
+                node["spent"].add(work["number"])
+                miner.miner._report_staged(work["ticket"])
+                if work["number"] == 0 and (box["at"] is None or monotonic() < box["at"] + 2.0):
+                    raise WorkConnectionError("quote not ready")
+                miner.published.append((number, work["number"]))
+            ended_by_itself = self.run_identity(miner, publish)
+        self.assertTrue(ended_by_itself)
+        self.assertEqual([row for row in node["log"] if row[2] and row[3]], [])
+        self.assertNotIn(2, [ticket for _, ticket in miner.published])
+        self.assertIn(1, [ticket for _, ticket in miner.published])
+
+    def test_a_ticket_whose_hour_ended_is_owed_no_more(self):
+        # Fable audit 7, B2 (q2c), no outage: ticket 1 goes back to the pool after its hour (an ordinary event for a
+        # slow miner), ticket 2 is computed normally and the drain lands 0.5 s into it. Ticket 1 is not owed any
+        # more, so no ticket 3 is drawn after the request.
+        from light_ticket_cycle import TicketHourOver
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Draining(folder, drain_at=None)
+            node, answer = self.identity_node(miner)
+            miner.miner.client.observe_planned_work = answer
+            inner = miner.miner.compute_planned
+
+            def search(assignment, run_job, on_native_finished=None):
+                if assignment["number"] == 1:
+                    node["spent"].add(1)  # its hour is over at the node
+                    raise TicketHourOver("The ticket went back to the pool after its hour")
+                if assignment["number"] == 2:
+                    Timer(0.5, miner.draining.set).start()
+                return inner(assignment, run_job, on_native_finished)
+            miner.miner.compute_planned = search
+
+            def publish(anchor, number, work, root, announce=True):
+                node["spent"].add(work["number"])
+                miner.miner._report_staged(work["ticket"])
+                miner.published.append((number, work["number"]))
+            ended_by_itself = self.run_identity(miner, publish)
+        self.assertTrue(ended_by_itself)
+        self.assertEqual([row for row in node["log"] if row[2] and row[3]], [])
+        self.assertEqual([ticket for _, ticket in miner.published], [0, 2])
+        self.assertEqual(miner.miner._owed, {})
+
     def test_a_report_set_aside_is_published_before_leaving(self):
         # Fable audit 5, B: a publication outage sets report 0 aside; the drain lands during a later ticket.
         # The drained loop must wait for the set-aside report (bounded by its hour E) before it returns.

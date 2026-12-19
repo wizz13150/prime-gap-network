@@ -202,15 +202,16 @@ class LightTicketCycle:
         # and no new audit are taken; the ticket in hand is finished and published, the audits already taken are
         # computed, then the Gold loop returns. Nothing stays reserved, so no reservation waits for its hour.
         self.draining = lambda: False
-        # Owed by identity, never by round number (Fable audit 6, B1): the node keeps one live ticket per miner
-        # whatever round is asked, so a round number says nothing about which ticket it names. _owed holds the
-        # (anchor, ticket) reserved for this miner and not computed yet; _done the last ones computed or taken (an
-        # answer naming one is never owed again); _unpublished the (anchor, round) computed whose report is not
-        # finished yet (Fable audit 6, B2). Stop after this ticket asks only while a ticket is owed, replays only a
-        # computed report, and leaves once nothing is owed or unpublished on the current plan.
+        # A lease table, as in SQS (receipt handle + visibility timeout; Fable audits 6 and 7): the node keeps one live
+        # ticket per miner whatever round is asked, so a round number never names a ticket.
+        # _owed: (anchor, ticket) reserved for this miner and not computed yet -> its hour E (monotonic); an expired
+        # one is owed no more. _done: the last ones computed or taken (an answer naming one is never owed again).
+        # _unpublished: (anchor, round) computed whose report is not finished -> (head, assignment, hour E): under
+        # drain its report is handed over from what this miner holds, the node is never asked again.
+        # Stop after this ticket asks only while a ticket is owed, and leaves once nothing is owed or unpublished.
         self._owed = {}
         self._done = deque(maxlen=256)
-        self._unpublished = set()
+        self._unpublished = {}
         self._cursor = None
         # Set once a drain must end with nothing more owed (a ticket taken, its hour over, the outage window spent):
         # a late answer to an ask already sent can no longer make a round owed again (Fable audit 4, S1).
@@ -454,16 +455,18 @@ class LightTicketCycle:
         with self._drain_gate:
             self._drain_stop = True
 
-    def _drain_refuses(self, anchor, *, replay=False, next_ticket=False):
-        """Under drain, whether the gate refuses an ask: allowed only to replay a computed report, or while a ticket
-        reserved before the request is still to compute (for the next ticket: another one than the one in hand)."""
-        if not self.draining():
+    def _drain_refuses(self, anchor, *, replay=False, next_ticket=False, draining=None):
+        """Under drain, whether the gate refuses an ask: allowed only to replay a retained local report, or while a
+        ticket reserved before the request is still to compute (for the next ticket: another one than the one in
+        hand). draining: the flag as the caller read it once (Fable audit 7, S1)."""
+        if not (self.draining() if draining is None else draining):
             return False
         with self._drain_gate:
             return self._drain_stop or not (replay or self._owed_on(anchor, self._in_hand if next_ticket else None))
 
     def _owed_on(self, anchor, besides=None):
-        return any(key[0] == anchor and key != besides for key in self._owed)
+        now = monotonic()
+        return any(key[0] == anchor and key != besides and until > now for key, until in self._owed.items())
 
     def _drain_closed(self):
         """Stop after this ticket: nothing reserved before the request is left to compute, take no new ticket or
@@ -478,8 +481,9 @@ class LightTicketCycle:
         if not self._drain_closed():
             return False
         with self._drain_gate:
+            now = monotonic()
             return (self._drain_stop or self._cursor is None
-                    or not any(key[0] == self._cursor[0] for key in self._unpublished))
+                    or not any(key[0] == self._cursor[0] and held[2] > now for key, held in self._unpublished.items()))
 
     def _join_set_aside(self, stopping):
         """A drained loop waits for the reports set aside (each bounded by its hour E) before leaving."""
@@ -532,7 +536,7 @@ class LightTicketCycle:
                 # Absence from the current roster affects tickets only. A
                 # registered signer can still serve the live audit backlog.
                 audit = None
-                if head is not None and audit_handoff is not None and not self._drain_closed():
+                if head is not None and audit_handoff is not None and not self.draining():
                     audit = audit_handoff.try_one(stopping, head)
                 if audit is not None and not stopping():
                     audit_handoff.compute(audit, submit=submit_audit)
@@ -623,11 +627,16 @@ class LightTicketCycle:
 
         def observe(number, *, issued=None, **observation):
             retained = retained_piece(number)
-            with self._drain_gate:
-                replay = retained is not None or (anchor, number) in self._unpublished
-            if self._drain_refuses(anchor, replay=replay):
+            asked_under_drain = self.draining()  # read once (Fable audit 7, S1)
+            if asked_under_drain and retained is None:
+                with self._drain_gate:
+                    held = self._unpublished.get((anchor, number))
+                if held is not None and held[2] > monotonic():
+                    # A computed report waiting for its publication: handed over from what this miner holds, as a
+                    # receipt handle; asking the node again could draw a new ticket (Fable audit 7, B1).
+                    return held[0], held[1]
+            if self._drain_refuses(anchor, replay=retained is not None, draining=asked_under_drain):
                 raise DrainComplete("Stopping after the current ticket: no new ticket is asked")
-            asked_under_drain = self.draining()
             if retained is not None:
                 observation["assigned_ticket"] = retained.lease_wire()
             height = None
@@ -645,24 +654,26 @@ class LightTicketCycle:
             if retained is not None and (planned.get("assigned_ticket") != retained.lease_wire()
                                          or planned.get("ticket") != retained.ticket_hex()):
                 raise WorkServiceUnavailable("Expected the retained ticket for publication")
+            planned = with_ticket_hour(planned, self.client.genesis)
             ticket = planned.get("ticket")
             with self._drain_gate:
                 key = (anchor, ticket)
                 if ticket is not None and key not in self._done and key not in self._owed and key != self._in_hand:
-                    if asked_under_drain and not replay:
+                    if asked_under_drain and retained is None:
                         # Drawn by an ask sent after the request: never computed (Fable audit 6, B1). The network
                         # cannot take a reservation back yet (lot 143); its hour simply runs out.
                         self._drain_stop = True
                         raise DrainComplete("Stopping after the current ticket: a ticket drawn after it is left")
-                    self._owed[key] = None
+                    until = planned.get(TICKET_HOUR_ENDS)
+                    self._owed[key] = until if isinstance(until, (int, float)) else monotonic() + 3600.0
                     while len(self._owed) > 8:  # an answer never computed (replaced, plan closed) is not kept forever
                         self._owed.pop(next(iter(self._owed)))
-            return (head, height), with_ticket_hour(planned, self.client.genesis)
+            return (head, height), planned
 
         def finish_round(number):
             atomic_bytes(cursor, canonical_bytes({**identity, "round": number + 1}) + b"\n")
             with self._drain_gate:
-                self._unpublished.discard((anchor, number))
+                self._unpublished.pop((anchor, number), None)
             if local_rounds:
                 # Only a replay pointer. The signed report and its generations remain intact.
                 try:
@@ -871,7 +882,7 @@ class LightTicketCycle:
 
             def audit_stopping():
                 # Stop after this ticket: no audit is taken from the moment it is asked; those already taken come back.
-                return audit_take_stopped.is_set() or audit_cancelled.is_set() or stopping() or self._drain_closed()
+                return audit_take_stopped.is_set() or audit_cancelled.is_set() or stopping() or self.draining()
 
             def prefetch_audits():
                 return audit_network.submit(audit_handoff.prepare_audits, audit_stopping, AUDIT_SLOTS_PER_TICKET)
@@ -937,7 +948,7 @@ class LightTicketCycle:
 
             def run_prepared_audits():
                 nonlocal prepared_audit
-                if follow_gold_plan and not stopping() and not self._drain_closed():
+                if follow_gold_plan and not stopping() and not self.draining():
                     # A ticket never starts on a guess: the background lookup backs off up to a
                     # minute, so the relays are asked again before each ticket, even just after a
                     # restart. An audit they hold then runs before this ticket, not after it.
@@ -952,7 +963,8 @@ class LightTicketCycle:
                             pass
                 if prepared_audit is None:
                     return
-                if self._drain_closed():
+                if self.draining():
+                    # No new audit from the request on, even while an owed ticket computes (Fable audit 7, S3).
                     # The background search takes nothing more: it returns at once, with the audits it had
                     # already taken, if any. Those are computed before the worker leaves, never left to expire.
                     audit_take_stopped.set()
@@ -966,7 +978,7 @@ class LightTicketCycle:
                     prepared = tuple(audit for audit in prepared
                                      if audit.expires_at is None or audit.expires_at > time())
                 run_audits(prepared)
-                if prepared and not stopping() and not self._drain_closed():
+                if prepared and not stopping() and not self.draining():
                     prepared_audit = prefetch_audits()
 
             def drain_publications(*, flush=False):
@@ -992,7 +1004,7 @@ class LightTicketCycle:
                 if audit_handoff:
                     if follow_gold_plan:
                         run_prepared_audits()
-                    if prepared_audit is None and not self._drain_closed():
+                    if prepared_audit is None and not self.draining():
                         prepared_audit = prefetch_audits()
                 if stopping():
                     break
@@ -1002,7 +1014,13 @@ class LightTicketCycle:
                              if round_limit is None or next_round < round_limit else None)
                 if (follow_gold_plan and not self._planned_report_path(assignment["ticket"]).is_file()
                         and expired_lease(assignment)):
-                    assignment_head, assignment = observe(round_index)
+                    try:
+                        assignment_head, assignment = observe(round_index)
+                    except DrainComplete:
+                        # Reports still waiting are published below, never abandoned (Fable audit 7, S2).
+                        if audit_handoff is not None:
+                            run_prepared_audits()
+                        break
                     if expired_lease(assignment):
                         raise WorkServiceUnavailable("The signed Gold ticket lease expired before calculation")
                 next_preparation = []
@@ -1056,14 +1074,21 @@ class LightTicketCycle:
                             lane=identity, round=round_index, reservation=piece.wire())) + b"\n")
                     with self._drain_gate:
                         self._in_hand = (anchor, assignment.get("ticket"))
+                    key = (anchor, assignment.get("ticket"))
                     try:
                         work, root = self.compute_planned(assignment, run_job, start_closing_check)
-                    except TicketTaken:
+                    except (TicketTaken, TicketHourOver) as error:
+                        with self._drain_gate:
+                            self._owed.pop(key, None)  # taken by another miner or its hour over: owed no more
+                            self._done.append(key)
+                        if isinstance(error, TicketHourOver):
+                            raise
                         work = None
-                    with self._drain_gate:
-                        key = (anchor, assignment.get("ticket"))
-                        self._owed.pop(key, None)  # computed, or taken by another miner: owed no more
-                        self._done.append(key)
+                    else:
+                        with self._drain_gate:
+                            self._owed.pop(key, None)  # computed: owed no more
+                            self._done.append(key)
+                    # Any other exit (an outage) keeps it owed until its hour E (Fable audit 7, B2).
                 if work is None and self.draining():
                     # Taken by another miner: nothing is reserved any more and nothing new is taken (Fable audit, S4).
                     # The audits already taken still run before leaving (Fable audit 2, finding 1).
@@ -1075,14 +1100,23 @@ class LightTicketCycle:
                     # Same round, another ticket: the reports still being published are left alone.
                     self._taken_in_a_row += 1
                     tell(TICKET_TAKEN)
-                    assignment_head, assignment = observe(round_index)
+                    try:
+                        assignment_head, assignment = observe(round_index)
+                    except DrainComplete:
+                        if audit_handoff is not None:
+                            run_prepared_audits()
+                        break
                     continue
                 self._taken_in_a_row = 0
                 previous = pending[-1] if pending else None
                 set_aside = Event()
                 staged = self._expect_staging(work["ticket"])
                 with self._drain_gate:
-                    self._unpublished.add((anchor, round_index))
+                    until = assignment.get(TICKET_HOUR_ENDS)
+                    self._unpublished[anchor, round_index] = (
+                        assignment_head, assignment, until if isinstance(until, (int, float)) else monotonic() + 3600.0)
+                    while len(self._unpublished) > 16:
+                        self._unpublished.pop(next(iter(self._unpublished)))
                 future = publisher.submit(publish, previous, round_index, work, root, set_aside,
                                           assignment.get(TICKET_HOUR_ENDS), assignment_head, staged)
                 asides[future] = set_aside
