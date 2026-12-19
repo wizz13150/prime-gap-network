@@ -19,6 +19,9 @@ struct FakeCore {
  QString invalidateError;
  QStringList calls;
  QStringList invalidated;
+ QStringList reconsidered;
+ bool failedAbove{};     // Core marked the network's 232 failed (a branch above 231 is "invalid")
+ QString chaintipsError;
  StrandedForkGuard::Rpc rpc(){
   return [this](const QString& method,const QJsonArray& params,int timeoutMs,StrandedForkGuard::Reply reply){
    calls.append(method);
@@ -33,6 +36,18 @@ struct FakeCore {
     invalidated.append(params[0].toString());
     if(at232==params[0].toString())at232.clear(); // tip falls back to 231
     reply({},invalidateError);return;
+   }
+   if(method=="getchaintips"){
+    need(params.isEmpty()&&timeoutMs>0&&timeoutMs<=3000,"getchaintips before Ready may wait more than 3 s");
+    if(!chaintipsError.isEmpty()){reply({},chaintipsError);return;}
+    QJsonArray tips{QJsonObject{{"height",231},{"hash",QString(64,'8')},{"branchlen",0},{"status","active"}}};
+    if(failedAbove)tips.append(QJsonObject{{"height",232},{"hash",Real},{"branchlen",1},{"status","invalid"}});
+    reply(tips,{});return;
+   }
+   if(method=="reconsiderblock"){
+    need(params==QJsonArray{Real}&&timeoutMs>=60000,"reconsiderblock must name the network block 232 only");
+    reconsidered.append(params[0].toString());failedAbove=false;at232=Real;
+    reply({},{});return;
    }
    need(false,"unexpected RPC");
   };
@@ -66,7 +81,11 @@ void cases(){
  {  // Tip below 232, then 232 absent: nothing; later the network 232 arrives.
   QTemporaryDir dir;StrandedForkGuard guard(dir.path());FakeCore core;qint64 now=1000;
   guard.setClockForTest([&]{return now;});
-  check(guard,Gold,231,core);need(core.calls.isEmpty()&&!guard.settled(),"tip below 232 was inspected");
+  check(guard,Gold,230,core);need(core.calls.isEmpty()&&!guard.settled(),"tip below 231 was inspected");
+  check(guard,Gold,231,core);need(core.calls==QStringList{"getchaintips"}&&core.reconsidered.isEmpty()&&!guard.settled(),
+                                  "an ordinary node at 231 did more than read the chain tips");
+  check(guard,Gold,231,core);need(core.calls.size()==1,"chain tips read again within 30 s");
+  now+=StrandedForkGuard::RetryAfterErrorMs;core.calls.clear();
   check(guard,Gold,232,core);need(core.invalidated.isEmpty()&&!guard.settled(),"absent 232 caused an action");
   now+=StrandedForkGuard::RetryAfterErrorMs;
   core.getblockhashError="Core RPC read failed";check(guard,Gold,233,core);
@@ -111,6 +130,39 @@ void cases(){
    StrandedForkGuard again(dir.path());check(again,Gold,251,core);
    need(core.invalidated.size()==2,"failed invalidateblock was retried");
   }
+ }
+ {  // Robert, 19 Dec 2026: back at 231, the network's 232 marked failed by Core 1.0.28: reconsidered once.
+  QTemporaryDir dir;FakeCore core;core.failedAbove=true;
+  {
+   StrandedForkGuard guard(dir.path());
+   const auto run=check(guard,Gold,231,core);
+   need(core.reconsidered==QStringList{Real}&&core.invalidated.isEmpty(),"network block 232 not reconsidered exactly once");
+   need(run.log.size()==2&&run.log[0].contains(Real)&&run.log[1].contains("reconsidered"),"reconsider not logged clearly");
+   need(guard.reconsidered(Real)&&guard.settled(),"reconsider marker missing");
+   check(guard,Gold,231,core);need(core.reconsidered.size()==1,"reconsidered twice in one run");
+  }
+  {  // Next Core start, still stuck somehow: never repeated; the fork marker of the same file is kept.
+   core.failedAbove=true;core.calls.clear();StrandedForkGuard guard(dir.path());check(guard,Gold,231,core);
+   need(core.reconsidered.size()==1&&core.calls.isEmpty()&&guard.settled(),"reconsiderblock repeated across starts");
+  }
+  {  // Chain tips unreadable: nothing, read again 30 s later.
+   QTemporaryDir other;FakeCore failing;failing.failedAbove=true;failing.chaintipsError="Core RPC read failed";qint64 now=1000;
+   StrandedForkGuard guard(other.path());guard.setClockForTest([&]{return now;});
+   check(guard,Gold,231,failing);need(failing.reconsidered.isEmpty()&&!guard.settled(),"acted on an unreadable reply");
+   failing.chaintipsError.clear();check(guard,Gold,231,failing);need(failing.calls.size()==1,"read again within 30 s");
+   now+=StrandedForkGuard::RetryAfterErrorMs;check(guard,Gold,231,failing);need(failing.reconsidered.size()==1,"not reconsidered once readable");
+  }
+  {  // Fork first (invalidated), then the same file gets the reconsider entry: both kept.
+   QTemporaryDir both;FakeCore forked;forked.at232=Fork;
+   StrandedForkGuard guard(both.path());check(guard,Gold,237,forked);
+   forked.failedAbove=true;check(guard,Gold,231,forked);
+   need(forked.invalidated==QStringList{Fork}&&forked.reconsidered==QStringList{Real},"fork then reconsider not done once each");
+   need(guard.invalidated(Fork)&&guard.reconsidered(Real),"one marker section lost the other");
+  }
+ }
+ {  // Marker cannot be written: nothing is reconsidered.
+  QTemporaryDir dir;StrandedForkGuard guard(dir.path()+"/missing/sub");FakeCore core;core.failedAbove=true;
+  check(guard,Gold,231,core);need(core.reconsidered.isEmpty(),"reconsidered without a one-time marker");
  }
  {  // Malformed reply: nothing.
   QTemporaryDir dir;StrandedForkGuard guard(dir.path());FakeCore core;core.at232="not-a-hash";

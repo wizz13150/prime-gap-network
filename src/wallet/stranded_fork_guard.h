@@ -57,6 +57,7 @@ public:
             const std::function<void(const QString&)>& log,std::function<void()> done){
   if(settled_||busy_){done();return;}
   if(!strandedForkGenesis(genesis,checkpoint_)){settled_=true;done();return;}
+  if(tipHeight==checkpoint_.height-1){reconsiderNetworkBlock(rpc,log,std::move(done));return;}
   if(tipHeight<checkpoint_.height){done();return;}
   if(clock_()<retryAt_){done();return;}
   busy_=true;
@@ -93,22 +94,71 @@ public:
    });
   });
  }
+ // Robert, 19 Dec 2026 07:54: Core 1.0.28 had refused the network's block 232 and marked it failed in its block
+ // index. Once the guard above returned that node to 231, Core 1.0.29 still kept that mark: it never asked for 232
+ // again and stayed at 231, the GPU idle. At 231, a chain tip of this genesis at 232 or above that Core calls
+ // "invalid" means that mark: one ordinary reconsiderblock of the network's 232 lifts it (Core checks the block again
+ // with every rule; the node's own old-rule blocks stay invalidated). Once per node, as invalidateblock.
+ void reconsiderNetworkBlock(const Rpc& rpc,const std::function<void(const QString&)>& log,std::function<void()> done){
+  const QString network=QLatin1String(checkpoint_.hash);
+  if(clock_()<retryAt_){done();return;}
+  if(reconsidered(network)){settled_=true;done();return;}
+  busy_=true;
+  const auto alive=alive_;
+  rpc(QStringLiteral("getchaintips"),QJsonArray{},ReadTimeoutMs,
+      [this,alive,rpc,log,network,done=std::move(done)](QJsonValue value,QString error)mutable{
+   if(!*alive)return;
+   bool failedAbove=false;
+   for(const auto& tip:value.toArray()){
+    const auto entry=tip.toObject();
+    failedAbove=failedAbove||(entry.value(QStringLiteral("status")).toString()==QLatin1String("invalid")
+                              &&entry.value(QStringLiteral("height")).toInteger(-1)>=checkpoint_.height);
+   }
+   if(!error.isEmpty()||!failedAbove){retryAt_=clock_()+RetryAfterErrorMs;busy_=false;done();return;}
+   if(!remember(network,QStringLiteral("requested"),QStringLiteral("reconsidered"))){
+    settled_=true;busy_=false;
+    log(QStringLiteral("STRANDED FORK · Core stays at block %1 with an invalid branch above it, but the one-time marker "
+                       "cannot be written; nothing reconsidered").arg(checkpoint_.height-1));
+    done();return;
+   }
+   log(QStringLiteral("STRANDED FORK · Core stays at block %1 and calls a branch above it invalid: an older Core refused "
+                      "the network block %2 %3. Reconsidering it once, so Core checks it again and resynchronizes from peers; wallet untouched")
+       .arg(checkpoint_.height-1).arg(checkpoint_.height).arg(network));
+   rpc(QStringLiteral("reconsiderblock"),QJsonArray{network},InvalidateTimeoutMs,
+       [this,alive,network,log,done=std::move(done)](QJsonValue,QString error)mutable{
+    if(!*alive)return;
+    remember(network,error.isEmpty()?QStringLiteral("reconsidered"):QStringLiteral("reply: ")+error.left(200),
+             QStringLiteral("reconsidered"));
+    log(error.isEmpty()
+        ?QStringLiteral("STRANDED FORK · network block %1 %2 reconsidered; Core resynchronizes from peers").arg(checkpoint_.height).arg(network)
+        :QStringLiteral("STRANDED FORK · reconsiderblock %1 answered: %2 (not repeated)").arg(network,error.left(200)));
+    settled_=true;busy_=false;done();
+   });
+  });
+ }
+ bool reconsidered(const QString& hash)const{return markerEntries(QStringLiteral("reconsidered")).contains(hash);}
  ~StrandedForkGuard(){*alive_=false;}
  StrandedForkGuard(const StrandedForkGuard&)=delete;
  StrandedForkGuard& operator=(const StrandedForkGuard&)=delete;
 
  bool invalidated(const QString& hash)const{return markerEntries().contains(hash);}
 private:
- QJsonObject markerEntries()const{
+ QJsonObject marker()const{
   QFile file(marker_);
   if(!file.open(QIODevice::ReadOnly)||file.size()>65536)return {};
-  return QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("invalidated")).toObject();
+  return QJsonDocument::fromJson(file.readAll()).object();
  }
- bool remember(const QString& hash,const QString& outcome){
-  auto entries=markerEntries();
+ QJsonObject markerEntries(const QString& section=QStringLiteral("invalidated"))const{
+  return marker().value(section).toObject();
+ }
+ bool remember(const QString& hash,const QString& outcome,const QString& section=QStringLiteral("invalidated")){
+  auto whole=marker();
+  auto entries=whole.value(section).toObject();
   entries.insert(hash,QJsonObject{{"height",checkpoint_.height},{"network_hash",QLatin1String(checkpoint_.hash)},
                                   {"outcome",outcome},{"utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}});
-  const auto bytes=QJsonDocument(QJsonObject{{"schema","pgn-stranded-fork-1"},{"invalidated",entries}}).toJson(QJsonDocument::Indented);
+  whole.insert(QStringLiteral("schema"),QStringLiteral("pgn-stranded-fork-1"));
+  whole.insert(section,entries);
+  const auto bytes=QJsonDocument(whole).toJson(QJsonDocument::Indented);
   QSaveFile file(marker_);
   return file.open(QIODevice::WriteOnly)&&file.write(bytes)==bytes.size()&&file.commit();
  }
