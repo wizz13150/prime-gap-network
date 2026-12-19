@@ -2715,7 +2715,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto scanInProgress=std::make_shared<bool>(false);
    auto* hardwareTimer=new QTimer(lightWorker);
    hardwareTimer->setInterval(5000);
-   const auto readHardware=[localHost,usesPairedGpu=paired.has_value(),scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo,switchFrom,switchStarted,switchRun,status,recordMiningRequested]{
+   const auto readHardware=[localHost,usesPairedGpu=paired.has_value(),scanInProgress,lightWorker,cardWorkers,cardWorkersLive,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo,switchFrom,switchStarted,switchRun,status,recordMiningRequested]{
     if(*scanInProgress)return;
     const auto paired=usesPairedGpu?pgn::app::horizonC3Executor(state,installedGenesis):std::nullopt;
     if(usesPairedGpu&&!paired){
@@ -2764,13 +2764,17 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        // <state>/mining-gpu.txt may name one UUID; otherwise the compatible GPU with the most memory mines.
        // The GPU that was mining before an update or an interruption resumes first (15 Dec 2026: on a
        // computer with two compatible GPUs the biggest one replaced it and its saved resume expired, mining off).
-       QString preferred;
+       QString preferred,savedChoice;
+       {QFile choice(QDir(state).filePath("mining-gpu.txt"));
+        if(choice.open(QIODevice::ReadOnly))savedChoice=QString::fromLatin1(choice.read(128)).trimmed();}
        for(const auto& saved:*pendingUpdateResume){
         const auto choice=saved.toObject();
-        if(choice.value("kind")=="gpu"&&!choice.value("device").toString().isEmpty()){preferred=choice.value("device").toString();break;}
+        if(choice.value("kind")!="gpu"||choice.value("device").toString().isEmpty())continue;
+        if(preferred.isEmpty())preferred=choice.value("device").toString();
+        // Voie B: several cards resume; the attached one (worker 0) stays the saved choice, so no card changes number.
+        if(cardWorkersLive&&choice.value("device").toString().compare(savedChoice,Qt::CaseInsensitive)==0){preferred=savedChoice;break;}
        }
-       if(preferred.isEmpty()){QFile choice(QDir(state).filePath("mining-gpu.txt"));
-        if(choice.open(QIODevice::ReadOnly))preferred=QString::fromLatin1(choice.read(128)).trimmed();}
+       if(preferred.isEmpty())preferred=savedChoice;
        QJsonObject chosen;double chosenMemory=-1;
        for(const auto& row:reported){
         const auto adapter=row.toObject();
@@ -2814,6 +2818,18 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
         }
         for(const auto& gpu:sample->devices)names.insert(gpu.deviceId.toLower(),gpu.name);
         canvas->setProperty("pgn_card_architectures",architectures);canvas->setProperty("pgn_card_names",names);
+        // Voie B: after an update or a cut, every other card that was mining resumes with its own worker.
+        // A card not reported yet keeps its saved choice for a later reading.
+        if(cardWorkersLive)for(qsizetype i=pendingUpdateResume->size();i-->0;){
+         const auto choice=pendingUpdateResume->at(i).toObject();
+         const auto wanted=choice.value("device").toString();
+         if(choice.value("kind")!="gpu"||wanted.compare(device->deviceId,Qt::CaseInsensitive)==0)continue;
+         const auto architecture=architectures.value(wanted.toLower()).toInt();
+         if(!architecture)continue;
+         const auto refused=cardWorkers->start(wanted,architecture);
+         pgn::diagnostics::recordEvent("mining_card_resumed",{{"device",wanted},{"reason",refused}});
+         pendingUpdateResume->removeAt(i);
+        }
        }
        pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"ready",{});
        if(attached&&lightMining->changed)lightMining->changed();
@@ -2911,11 +2927,16 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       const auto refused=cardWorkers->start(deviceId,architecture);
       pgn::diagnostics::recordEvent(refused.isEmpty()?"mining_card_started":"mining_card_refused",{{"device",deviceId},{"reason",refused}});
       pgn::ui::resolveDeviceControl(canvas,deviceId,id,refused.isEmpty(),refused.isEmpty()?QString("Mining on this GPU too"):refused);
+      if(!refused.isEmpty())return;
      }else{
       cardWorkers->stop(deviceId);
       pgn::diagnostics::recordEvent("mining_card_stopped",{{"device",deviceId}});
       pgn::ui::resolveDeviceControl(canvas,deviceId,id,true,"Mining is stopped");
      }
+     // An update or a cut resumes exactly the cards asked for (the marker holds every card's choice).
+     auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();
+     intents.insert(deviceId,QJsonObject{{"wanted",on}});canvas->setProperty("pgn_update_gpu_intents",intents);
+     recordMiningRequested(on?"card worker on":"card worker off");
      return;
     }
     if(on&&deviceId.compare(device->deviceId,Qt::CaseInsensitive)!=0&&gpuUuid.match(deviceId).hasMatch()){
@@ -2986,7 +3007,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(deviceId.compare(device->deviceId,Qt::CaseInsensitive)!=0&&cardWorkers->contains(deviceId)){
      // Voie B: "Stop after this ticket" on another card stops only its worker, after its ticket.
      const bool asked=cardWorkers->drain(deviceId);
-     if(asked)pgn::diagnostics::recordEvent("mining_drain_requested",{{"device",deviceId}});
+     if(asked){
+      pgn::diagnostics::recordEvent("mining_drain_requested",{{"device",deviceId}});
+      auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();
+      intents.insert(deviceId,QJsonObject{{"wanted",false}});canvas->setProperty("pgn_update_gpu_intents",intents);
+      recordMiningRequested("stop after this ticket");
+     }
      return asked;
     }
     if(deviceId.compare(device->deviceId,Qt::CaseInsensitive)!=0||!lightWorker->requestDrain())return false;
