@@ -652,7 +652,7 @@ qint64 CoreRuntime::lastRunHeader(QFile& file,qint64 notBeforeUtc){
   const auto stamp=at+1-line; // "YYYY-MM-DDTHH:MM:SS[.ffffff]Z"
   if(stamp<20||stamp>32||tail[line+4]!='-'||tail[line+7]!='-'||tail[line+10]!='T')continue;
   auto when=QDateTime::fromString(QString::fromLatin1(tail.mid(line,19)),"yyyy-MM-ddTHH:mm:ss");
-  when.setTimeZone(QTimeZone::UTC);
+  when.setTimeZone(QTimeZone::utc());
   if(!when.isValid()||when.toSecsSinceEpoch()<notBeforeUtc)return -1; // newest header is not this run's
   return from+line;
  }
