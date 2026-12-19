@@ -1,14 +1,127 @@
 #include "ui/wallet_peers_view.h"
 #include "qt_offscreen_fixture.h"
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
 #include <QJsonDocument>
+#include <QStackedWidget>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
 static void require(bool value,const char* message){if(!value)throw std::runtime_error(message);}
 static QJsonObject peer(qint64 id,bool inbound){return {{"id",id},{"addr",inbound?"[2001:db8::1]:48933":"192.0.2.5:48933"},{"subver","/PGN:1.0/"},{"inbound",inbound},{"conntime",qint64(1700000000)},{"bytesrecv",qint64(9007199254740993LL)},{"bytessent",qint64(512)},{"pingtime",.03215}};}
+static QJsonObject core(qint64 id,bool inbound,double ping=.03){auto p=peer(id,inbound);p.insert("subver","/PGN-Core:2026.11.23.34/");p.insert("pingtime",ping);p.insert("bytesrecv",qint64(4000));p.insert("bytessent",qint64(3000));return p;}
+static int tableRow(QTableWidget* table,qint64 id){for(int i=0;i<table->rowCount();++i)if(table->item(i,0)->data(Qt::DisplayRole).toLongLong()==id)return i;return -1;}
+static QString plain(QLabel* label){return label->text().replace("&nbsp;"," ");}
+static double distance(QPointF a,QPointF b){return std::hypot(a.x()-b.x(),a.y()-b.y());}
+static void move(QWidget* widget,QPointF at){QMouseEvent event(QEvent::MouseMove,at,widget->mapToGlobal(at),Qt::NoButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(widget,&event);}
+static void click(QWidget* widget,QPointF at){QMouseEvent event(QEvent::MouseButtonPress,at,widget->mapToGlobal(at),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(widget,&event);}
+
+// Beta 137: roles, exchanges and the honest version line, from Core's own fields.
+static void facts(){
+ using namespace pgn::ui;
+ const QSet<qint64> work{1,3};
+ require(peerFacts(core(1,false),&work).role==PeerRole::FullNode,"A Work peer running PGN Core is not a full node");
+ require(peerFacts(core(2,false),&work).role==PeerRole::BlocksOnly,"A Core peer without Work was given Work");
+ auto light=peer(3,true);light.insert("subver","/PGN Light Miner:1/");const auto lightFacts=peerFacts(light,&work);
+ require(lightFacts.role==PeerRole::LightMiner&&peerHorizonText(lightFacts)=="Light Miner, protocol 1","The Light Miner is not recognised by its user agent");
+ auto feeler=core(4,false);feeler.insert("connection_type","feeler");require(peerFacts(feeler,&work).role==PeerRole::Probe,"A feeler was shown as a lasting peer");
+ require(peerFacts(peer(5,false),nullptr).role==PeerRole::Other,"An unknown client was given a PGN role");
+ auto sender=core(6,false);sender.insert("bytessent_per_msg",QJsonObject{{"pgnwork",100}});
+ require(peerFacts(sender,nullptr).role==PeerRole::FullNode&&peerFacts(sender,&work).role==PeerRole::BlocksOnly,"Work bytes must decide only while the Work list is unread");
+ const auto full=peerFacts(core(1,false),&work);
+ require(peerClientText(full)=="PGN Core 2026.11.23.34"&&peerHorizonText(full).startsWith("Not announced"),"The client is misread, or a Horizon version was invented");
+ auto mixed=core(7,false);
+ mixed.insert("bytesrecv_per_msg",QJsonObject{{"*other*",500},{"block",300},{"inv",20},{"addrv2",10},{"ping",8},{"filterload",4},{"bogus",-5},{"headers","x"}});
+ mixed.insert("bytessent_per_msg",QJsonObject{{"pgnsocial",40},{"pgnwork",60},{"getheaders",7}});
+ const auto exchanged=peerFacts(mixed,nullptr);
+ require(exchanged.receivedBy==PeerExchangeBytes{500,300,20,10,8,4}&&exchanged.sentBy==PeerExchangeBytes{100,7,0,0,0,0},"Exchanges are sorted into the wrong kinds");
+ require(exchanged.workSent==60&&exchanged.role==PeerRole::FullNode,"Chat bytes were counted as Work");
+ auto noisy=core(8,false);noisy.insert("pingtime",-1);noisy.insert("minping","fast");noisy.insert("version","x");noisy.insert("synced_blocks",QJsonValue());
+ const auto quiet=peerFacts(noisy,nullptr);require(!quiet.pingMs&&!quiet.bestPingMs&&quiet.protocol<0&&quiet.commonBlock<0,"Malformed optional fields were trusted");
+ require(peerDurationText(59)=="59 s"&&peerDurationText(12*60)=="12 min"&&peerDurationText(3*3600+12*60)=="3 h 12 min"&&peerDurationText(2*86400+4*3600)=="2 d 4 h","Time connected is badly worded");
+ require(peerLatencyText(2.44)=="2.4 ms"&&peerLatencyText(41.2)=="41 ms","Latency is badly rounded");
+}
+
+// Beta 137: the map, its detail, the legend and the table behind it.
+static void map(){
+ using namespace pgn::ui;
+ std::function<void(QJsonArray,QString)> peersReply,workReply;int reads=0,workReads=0;
+ auto* view=new WalletPeersView([&](auto done){++reads;peersReply=std::move(done);},[&](auto done){++workReads;workReply=std::move(done);});
+ view->setClock([]{return qint64(1700003600);});view->resize(1200,640);view->show();
+ auto* map=static_cast<PeerMapWidget*>(view->findChild<QWidget*>("pgn-peers-map"));auto* table=view->findChild<QTableWidget*>("pgn-wallet-peers");
+ auto* title=view->findChild<QLabel*>("pgn-peers-detail-title");auto* rows=view->findChild<QLabel*>("pgn-peers-detail-rows");
+ require(map&&table&&title&&rows&&view->property("pgn_peers_mode").toString()=="map","The map is not the first view of the peers");
+ require(reads==1&&workReads==0&&peersReply,"Opening the page did not read the peers first");
+ auto light=core(3,true,.08);light.insert("subver","/PGN Light Miner:1/");auto unmeasured=core(4,true);unmeasured.remove("pingtime");
+ auto slow=core(2,false,.4);slow.insert("conntime",qint64(1700003600-3600));
+ peersReply({core(1,false,.005),slow,light,unmeasured},{});
+ require(workReads==1&&table->rowCount()==0,"The peers were shown before their Work list was read");
+ workReply({1,3},{});
+ require(table->rowCount()==4&&map->shownPeers()==4,"The map lost peers");
+ const auto centre=map->mapCenter(),p1=map->peerCenter(1),p2=map->peerCenter(2),p3=map->peerCenter(3),p4=map->peerCenter(4);
+ require(p1.x()>centre.x()&&p2.x()>centre.x()&&p3.x()<centre.x()&&p4.x()<centre.x(),"Outbound peers must be on the right, inbound on the left");
+ require(distance(p1,centre)<distance(p2,centre)&&distance(p3,centre)<distance(p4,centre),"A faster peer is not closer, or an unmeasured one not outermost");
+ require(table->item(tableRow(table,1),8)->text()=="Full node"&&table->item(tableRow(table,2),8)->text()=="Full node (blocks only)"&&table->item(tableRow(table,3),8)->text()=="Light Miner","The table's Role column disagrees with the map");
+ require(title->text()=="AROUND THIS NODE"&&plain(rows).contains("1 of 24 inbound")&&plain(rows).contains("1 connected · a full node has 12 places")&&plain(rows).contains("longest 1 h 0 min")&&plain(rows).contains("0 of 4 connections encrypted"),"The summary misses the Work places of the network index");
+
+ move(map,p2);
+ require(view->property("pgn_peers_detail").toLongLong()==2&&title->text()=="PEER #2 · OUTBOUND","Hovering a peer did not describe it");
+ require(rows->text().contains("1&nbsp;h&nbsp;0&nbsp;min"),"A duration can break across lines");
+ require(plain(rows).contains("400 ms")&&plain(rows).contains("1 h 0 min")&&plain(rows).contains("Not announced")&&plain(rows).contains("Not negotiated"),"The hovered detail is incomplete");
+ QEvent leave(QEvent::Leave);QApplication::sendEvent(map,&leave);
+ require(view->property("pgn_peers_detail").toLongLong()==-1,"Leaving the map kept a stale peer");
+ click(map,p3);
+ require(map->selectedPeer()==3&&table->currentRow()==tableRow(table,3),"A click on the map did not select the table row");
+ move(map,p1);require(view->property("pgn_peers_detail").toLongLong()==1,"Hovering did not take over from the selected peer");
+ QApplication::sendEvent(map,&leave);require(view->property("pgn_peers_detail").toLongLong()==3,"Leaving a hovered peer did not return to the selected one");
+ table->setCurrentCell(tableRow(table,1),0);require(map->selectedPeer()==1,"Selecting a row did not select the peer on the map");
+ QKeyEvent next(QEvent::KeyPress,Qt::Key_Right,Qt::NoModifier);QApplication::sendEvent(map,&next);
+ require(map->selectedPeer()!=1&&map->selectedPeer()>=0,"Arrow keys do not move from peer to peer");
+ QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);QApplication::sendEvent(map,&escape);require(map->selectedPeer()==-1,"Esc did not return to the summary");
+
+ auto* legend=view->findChild<QLabel*>("pgn-peers-legend");
+ emit legend->linkActivated(QString("role:%1").arg(int(PeerRole::LightMiner)));
+ require(map->shownPeers()==3&&map->peerCenter(3).isNull()&&legend->text().contains("line-through"),"The legend did not hide the Light Miners");
+ emit legend->linkActivated(QString("role:%1").arg(int(PeerRole::LightMiner)));require(map->shownPeers()==4,"The legend did not show them again");
+ click(map,p3);require(map->selectedPeer()==3,"The Light Miner could not be selected");
+ emit legend->linkActivated(QString("role:%1").arg(int(PeerRole::LightMiner)));
+ require(map->selectedPeer()==-1&&view->property("pgn_peers_detail").toLongLong()==-1&&table->currentRow()==-1,"A peer hidden by the legend stayed selected");
+ emit legend->linkActivated(QString("role:%1").arg(int(PeerRole::LightMiner)));
+ click(map,p2);require(map->selectedPeer()==2&&table->currentRow()==tableRow(table,2),"Peer #2 could not be selected");
+ view->present({core(1,false,.005),light,unmeasured});
+ require(map->selectedPeer()==-1&&table->currentRow()==-1,"The selection slid to another peer when its own left");
+ view->present({core(1,false,.005),light,unmeasured});require(map->selectedPeer()==-1&&table->currentRow()==-1,"A later refresh selected a peer nobody chose");
+ view->present({core(1,false,.005),slow,light,unmeasured});
+
+ // A Work list that cannot be read is dropped (Core may have restarted and reused the ids): roles follow the Work bytes.
+ view->presentWorkPeers({-1});
+ require(view->property("pgn_work_peers_stale").toBool()&&table->item(tableRow(table,1),8)->text()=="Full node (blocks only)","A Work list that could not be read was still applied");
+ move(map,map->peerCenter(1));require(plain(rows).contains("None sent"),"The detail still relies on a dropped Work list");QApplication::sendEvent(map,&leave);
+ view->presentWorkPeers({1,3});
+ require(!view->property("pgn_work_peers_stale").toBool()&&table->item(tableRow(table,1),8)->text()=="Full node","A good Work list did not reach the table");
+ const int before=workReads;view->refresh();peersReply({},"RPC disconnected");require(workReads==before,"Work peers were read without a peer list");
+ auto sender=core(1,false,.005);sender.insert("bytessent_per_msg",QJsonObject{{"pgnwork",900}});
+ view->refresh();peersReply({sender},{});workReply({},"RPC disconnected");
+ require(table->rowCount()==1&&map->shownPeers()==1&&table->item(0,8)->text()=="Full node","A failed Work read did not fall back to the Work bytes");
+
+ auto* tableMode=view->findChild<QPushButton*>("pgn-peers-mode-table");tableMode->click();
+ require(view->property("pgn_peers_mode").toString()=="table"&&view->findChild<QStackedWidget*>("pgn-peers-pages")->currentWidget()==table,"The table is no longer reachable");
+ view->showMap();
+
+ // 256 peers, the Core's bound: drawn quickly, never lost.
+ QJsonArray many;for(int i=0;i<256;++i){auto p=core(i,i%3==0,.001*(1+i%700));if(i%5==0)p.insert("subver","/PGN Light Miner:1/");many.append(p);}
+ view->present(many);require(map->shownPeers()==256,"A full map dropped peers");
+ QImage image(view->size(),QImage::Format_ARGB32);QElapsedTimer drawn;drawn.start();view->render(&image);
+ require(drawn.elapsed()<10000,"A full map is too slow to draw");
+ view->present({});require(map->shownPeers()==0&&title->text()=="AROUND THIS NODE","An empty snapshot left peers on the map");view->render(&image);
+ view->refresh();delete view;peersReply({core(1,false)},{});
+ // The view may go between the two answers.
+ auto* late=new WalletPeersView([&](auto done){peersReply=std::move(done);},[&](auto done){workReply=std::move(done);});
+ late->refresh();peersReply({core(1,false)},{});delete late;workReply({1},{});
+}
+
 int main(int argc,char** argv){
  if(!pgn::test::prepareOffscreen())return 2;QApplication app(argc,argv);
  std::function<void(QJsonArray,QString)> reply;int reads=0;
@@ -41,5 +154,7 @@ int main(int argc,char** argv){
   view->present(actual.array());require(!view->property("pgn_peers_stale").toBool()&&table->rowCount()==actual.array().size(),"Actual Core peers were rejected by the display");view->resize(1366,440);QImage image(view->size(),QImage::Format_ARGB32);image.fill(Qt::transparent);view->render(&image);require(image.save(QString::fromLocal8Bit(argv[2])),"Actual peer rendering was not saved");
  }
  view->refresh();delete view;reply({peer(9,false)},{});
- std::cout<<"PASS: peer sorting, exact byte counters, direction, selection, stale/error recovery, empty state, no overlapping reads, safe late reply\n";
+ facts();map();
+ std::cout<<"PASS: peer sorting, exact byte counters, direction, selection, stale/error recovery, empty state, no overlapping reads, safe late reply; "
+            "roles, exchanges, honest versions, map sides and distances, hover and kept detail, map-table selection, legend switches, Work list recovery, 256 peers\n";
 }
