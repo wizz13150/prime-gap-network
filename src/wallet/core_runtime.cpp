@@ -30,6 +30,7 @@
 #include <QStorageInfo>
 #include <QCoreApplication>
 #include <QUuid>
+#include <QTimeZone>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QNetworkProxy>
@@ -630,16 +631,48 @@ bool CoreRuntime::recoveryBindingMatches(const RecoveryStorage& sample)const{
 }
 CoreRuntime::RecoveryLog CoreRuntime::captureLog(const QString& path,bool allowCreation){
  const QFileInfo file(path);
- return {path,nativeFileIdentity(path,false),file.size(),allowCreation&&!file.exists()};
+ return {path,nativeFileIdentity(path,false),file.size(),allowCreation&&!file.exists(),QDateTime::currentSecsSinceEpoch()};
 }
-std::optional<QByteArray> CoreRuntime::readCapturedLog(RecoveryLog& log,qint64 limit){
+// Core shrinks a debug.log above 11 MB in place at startup (ShrinkDebugFile:
+// fopen "w" on the same file, last 10 MB kept) before writing any line of the
+// new run, whose first stamped line is "<time>Z PGN Core version ...". Offset
+// of the LAST such header in the kept tail, or -1. Quoted text never matches:
+// the header must start its line after an exact native timestamp, no older
+// than the second the offset was noted (the previous run's header is older).
+qint64 CoreRuntime::lastRunHeader(QFile& file,qint64 notBeforeUtc){
+ constexpr qint64 window=1<<20;
+ const auto from=std::max<qint64>(0,file.size()-window);
+ if(!file.seek(from))return -1;
+ const auto tail=file.read(file.size()-from);
+ if(tail.size()!=file.size()-from)return -1;
+ static const QByteArray marker("Z PGN Core version ");
+ for(auto at=tail.lastIndexOf(marker);at>=0;at=at>0?tail.lastIndexOf(marker,at-1):-1){
+  const auto line=tail.lastIndexOf('\n',at)+1;
+  if(line==0&&from>0)continue; // line start cut off by the window
+  const auto stamp=at+1-line; // "YYYY-MM-DDTHH:MM:SS[.ffffff]Z"
+  if(stamp<20||stamp>32||tail[line+4]!='-'||tail[line+7]!='-'||tail[line+10]!='T')continue;
+  auto when=QDateTime::fromString(QString::fromLatin1(tail.mid(line,19)),"yyyy-MM-ddTHH:mm:ss");
+  when.setTimeZone(QTimeZone::UTC);
+  if(!when.isValid()||when.toSecsSinceEpoch()<notBeforeUtc)return -1; // newest header is not this run's
+  return from+line;
+ }
+ return -1;
+}
+std::optional<QByteArray> CoreRuntime::readCapturedLog(RecoveryLog& log,qint64 limit,bool resumeAtRunHeader){
  const auto identity=nativeFileIdentity(log.path,false);
  if(log.awaitingCreation&&!identity.isEmpty()){
   log.identity=identity;log.offset=0;log.awaitingCreation=false;
  }
  QFile file(log.path);
- if(identity.isEmpty()||identity!=log.identity||!file.open(QIODevice::ReadOnly)||file.size()<log.offset||
-    file.size()-log.offset>limit||!file.seek(log.offset))return std::nullopt;
+ if(identity.isEmpty()||identity!=log.identity||!file.open(QIODevice::ReadOnly))return std::nullopt;
+ if(file.size()<log.offset){
+  // Same file, now shorter than the offset noted before this launch: Core
+  // shrank it. Read from this run's own version header, never older lines.
+  const auto header=resumeAtRunHeader?lastRunHeader(file,log.capturedUtc):-1;
+  if(header<0)return std::nullopt;
+  log.offset=header;
+ }
+ if(file.size()-log.offset>limit||!file.seek(log.offset))return std::nullopt;
  const auto wanted=file.size()-log.offset;
  const auto bytes=file.read(wanted);
  if(bytes.size()!=wanted)return std::nullopt;
@@ -648,7 +681,7 @@ std::optional<QByteArray> CoreRuntime::readCapturedLog(RecoveryLog& log,qint64 l
 }
 void CoreRuntime::readRecoveryLog(bool final){
  if(!faultEvidence_.usable())return;
- const auto bytes=readCapturedLog(recoveryLog_,65536);
+ const auto bytes=readCapturedLog(recoveryLog_,65536,true);
  if(!bytes){
   if(!recoveryLog_.awaitingCreation||final)faultEvidence_.invalidate();
   return;

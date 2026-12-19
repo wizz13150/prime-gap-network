@@ -19,6 +19,7 @@
 #include <QFutureWatcher>
 #include <atomic>
 #include <QLockFile>
+#include <QFile>
 #include <memory>
 #include <functional>
 namespace pgn::social {class RpcQueue;enum class NameLinkSide;}
@@ -126,10 +127,12 @@ private:
     dataPath==other.dataPath&&runtimePath==other.runtimePath&&blocksPath==other.blocksPath;
   }
  };
- struct RecoveryLog {QString path;QByteArray identity;qint64 offset{};bool awaitingCreation{};};
+ // capturedUtc: whole UTC seconds when the offset was noted (before launch).
+ struct RecoveryLog {QString path;QByteArray identity;qint64 offset{};bool awaitingCreation{};qint64 capturedUtc{};};
  static RecoveryStorage readRecoveryStorage(const CoreProfile&,const QString&);
  static RecoveryLog captureLog(const QString& path,bool allowCreation);
- static std::optional<QByteArray> readCapturedLog(RecoveryLog&,qint64 limit);
+ static std::optional<QByteArray> readCapturedLog(RecoveryLog&,qint64 limit,bool resumeAtRunHeader=false);
+ static qint64 lastRunHeader(QFile&,qint64 notBeforeUtc);
  void captureRecoveryBinding();
  bool recoveryBindingMatches(const RecoveryStorage&)const;
  void readRecoveryLog(bool final);

@@ -227,10 +227,56 @@ struct CoreRuntimeRecoveryTest {
   QFile file(f.data+"/inert-args.txt");if(!file.open(QIODevice::ReadOnly))return {};
   return QString::fromUtf8(file.readAll()).split('\n',Qt::SkipEmptyParts);
  }
- static void recheckRebuild(bool gold){
+ static QByteArray oldRunLog(int fillerBytes){
+  QByteArray old("2026-12-18T20:00:00Z PGN Core version previous run\n");
+  while(old.size()<fillerBytes)old+="2026-12-18T20:00:01Z previous run filler line for the shrink fixture\n";
+  return old+"2026-12-18T20:00:02Z [error] Native recheck at height 232: Gold proof\n"
+   "2026-12-18T20:00:02Z Corrupted block database detected.\n2026-12-18T20:00:02Z Shutdown done\n";
+ }
+ // Core shrinks a debug.log above 11 MB in place at startup: same file, shorter than the noted offset.
+ static void shrunkLog(){
+  const auto stamp=[]{return QDateTime::currentDateTimeUtc().toString("yyyy-MM-ddTHH:mm:ss").toLatin1()+"Z ";};
+  const auto shrink=[](const Fixture& f,const QByteArray& run){
+   const auto before=read(f.debug);
+   write(f.debug,before.right(2000)+"\n\n\n\n\n"+run); // Truncate: same file identity, as fopen "w"
+   need(QFileInfo(f.debug).size()<before.size(),"fixture log was not shortened");
+  };
+  const auto refusal=[&]{return stamp()+"[error] Native recheck at height 232: Gold proof\n"+stamp()+"Corrupted block database detected.\n"
+   "Please restart with -reindex or -reindex-chainstate to recover.\n"+stamp()+"Shutdown done\n";};
+  {
+   Fixture f;CoreRuntime core(f.root,nullptr,true,f.runtime);core.profile_=f.profile;
+   write(f.debug,oldRunLog(120000));core.captureRecoveryBinding();
+   shrink(f,stamp()+"PGN Core version this run\n"+refusal());
+   core.readRecoveryLog(true);
+   need(core.faultEvidence_.usable()&&core.faultEvidence_.nativeRecheckRejected(),"shrunk log with this run's three lines was not read");
+  }
+  {
+   Fixture f;CoreRuntime core(f.root,nullptr,true,f.runtime);core.profile_=f.profile;
+   write(f.debug,oldRunLog(120000));core.captureRecoveryBinding();
+   shrink(f,{}); // header of this run not written yet: the newest header is the previous run's
+   core.readRecoveryLog(true);
+   need(!core.faultEvidence_.nativeRecheckRejected(),"previous run's lines were read after a shrink");
+  }
+  {
+   Fixture f;CoreRuntime core(f.root,nullptr,true,f.runtime);core.profile_=f.profile;
+   write(f.debug,oldRunLog(120000));core.captureRecoveryBinding();
+   shrink(f,stamp()+"PGN Core version this run\n"+stamp()+"Block index and chainstate loaded\n");
+   core.readRecoveryLog(true);
+   need(core.faultEvidence_.usable()&&!core.faultEvidence_.nativeRecheckRejected(),"old refusal before this run's header was counted");
+  }
+  {
+   Fixture f;CoreRuntime core(f.root,nullptr,true,f.runtime);core.profile_=f.profile;
+   write(f.debug,oldRunLog(120000));core.captureRecoveryBinding();
+   shrink(f,"peer said: "+stamp()+"PGN Core version quoted\n"+refusal());
+   core.readRecoveryLog(true);
+   need(!core.faultEvidence_.nativeRecheckRejected(),"quoted version header was taken as this run's start");
+  }
+ }
+ static void recheckRebuild(bool gold,bool shrink=false){
   Fixture f(gold?QString(GoldTenthsCheckpoint.genesis):QString(64,'b'));
   CoreProfilePreparation prepared;prepared.profile=f.profile;prepared.digest=f.profile.executableSha256;
   write(f.data+"/inert-recheck-fail","1");
+  if(shrink){write(f.debug,oldRunLog(120000));write(f.data+"/inert-recheck-shrink","1");}
   const auto marker=f.runtime+"/"+CoreRuntime::RecheckRebuildMarker;
   auto waitStarts=[&](int wanted,int quietMs){
    QElapsedTimer timer;timer.start();
@@ -254,6 +300,7 @@ struct CoreRuntimeRecoveryTest {
    need(read(f.runtime+"/wallet-core.json")==f.receipt,"one-time rebuild was written into wallet-core.json");
    need(read(f.runtime+"/core-repair.log").contains("-reindex-chainstate"),"repair was not journaled");
   }
+  if(shrink)return;
   {
    // Next Horizon start, same Core executable: the marker forbids a second rebuild.
    CoreRuntime core(f.root,nullptr,true,f.runtime);core.preparationForTest_=[prepared]{return prepared;};
@@ -313,6 +360,11 @@ int main(int argc,char** argv){
   if(QFileInfo::exists(data+"/inert-recheck-fail")){
    QStringList args;for(int k=1;k<argc;++k)args.append(QString::fromLocal8Bit(argv[k]));
    write(data+"/inert-args.txt",(args.join(' ')+"\n").toUtf8(),true);
+   if(QFileInfo::exists(data+"/inert-recheck-shrink")){
+    // Like ShrinkDebugFile: rewrite the same file with its tail, then this run's header.
+    const auto log=data+"/testnet/debug.log";const auto tail=read(log).right(2000);
+    write(log,tail+"\n\n\n\n\n"+QDateTime::currentDateTimeUtc().toString("yyyy-MM-ddTHH:mm:ss").toLatin1()+"Z PGN Core version inert\n");
+   }
    QTimer::singleShot(300,&application,[data]{
     write(data+"/testnet/debug.log",
      "2026-12-18T22:50:33Z [error] Native recheck at height 232: Gold proof\n"
@@ -343,8 +395,10 @@ int main(int argc,char** argv){
  }}
  try{
   policyCases();evidenceCases();pgn::wallet::CoreRuntimeRecoveryTest::logAndStorage();pgn::wallet::CoreRuntimeRecoveryTest::firstOwnedLog();
+  pgn::wallet::CoreRuntimeRecoveryTest::shrunkLog();
 #ifdef Q_OS_WIN
   pgn::wallet::CoreRuntimeRecoveryTest::recheckRebuild(true);
+  pgn::wallet::CoreRuntimeRecoveryTest::recheckRebuild(true,true);
   pgn::wallet::CoreRuntimeRecoveryTest::recheckRebuild(false);
   pgn::wallet::CoreRuntimeRecoveryTest::memoryCrashRecovery();
 #endif
