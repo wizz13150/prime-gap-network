@@ -205,6 +205,7 @@ class WorkRelay:
         self._pending = OrderedDict()     # hash -> (kind, bytes, source, tries, next check): verdict not yet
         self._pending_bytes = 0
         self._in_flight = {}              # hash -> peer asked for it
+        self._urgent = _Lru(4096)         # hashes a neighbour announced as urgent: they stay first if asked again
         self._peers = {}                  # peer id -> _Peer
         self._next_refresh = 0.0
         self._rr = 0
@@ -414,6 +415,7 @@ class WorkRelay:
         return h.hex()
 
     def _accept(self, h, kind, data, source):
+        self._urgent.items.pop(h, None)
         self._store[h] = (kind, data)
         self._store_bytes += len(data)
         self._seen.add(h, _HAVE)
@@ -429,13 +431,15 @@ class WorkRelay:
             return
         state.invq[h] = None
         piece = self._store.get(h)
-        if piece is not None and piece[0] in URGENT_KINDS:
+        urgent = piece is not None and piece[0] in URGENT_KINDS
+        if urgent:
             state.invq.move_to_end(h, last=False)
         if len(state.invq) > self.max_queue:
-            state.invq.popitem(last=False)
+            state.invq.popitem(last=urgent)  # a full queue drops its tail, never the reservation just put first
             self.stats["dropped"] += 1
 
     def _want(self, state, h, size, not_before=0.0, front=False):
+        front = front or h in self._urgent.items  # a reservation asked again elsewhere keeps its place
         state.wanted[h] = (size, not_before)
         if front:
             state.wanted.move_to_end(h, last=False)
@@ -659,6 +663,8 @@ class WorkRelay:
         if type(urgent) is not list or any(type(i) is not int or not 0 <= i < len(hashes) for i in urgent):
             raise ValueError("bad urgent list")
         urgent = set(urgent)
+        for i in urgent:
+            self._urgent.add(hashes[i], True)
         if not self._muted(state, now):
             for i, (h, size) in enumerate(zip(hashes, sizes)):
                 state.known.add(h)
