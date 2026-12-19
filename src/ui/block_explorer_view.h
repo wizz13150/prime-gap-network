@@ -19,6 +19,7 @@
 #include "ui/quadrigantium_rosette.h"
 #include "ui/render/chart_chip.h"
 #include "ui/wallet_style.h"
+#include <QElapsedTimer>
 #include <QApplication>
 #include <QButtonGroup>
 #include <QClipboard>
@@ -106,7 +107,7 @@ public:
 };
 
 class BlockExplorerView final:public QWidget {
-    BlockExplorerServices services_;QString unit_;quint64 detailGeneration_{},pageGeneration_{},rewardsGeneration_{},searchGeneration_{};bool detailBusy_{},splitInitialized_{};
+    BlockExplorerServices services_;QString unit_;quint64 detailGeneration_{},pageGeneration_{},rewardsGeneration_{},searchGeneration_{};bool detailBusy_{},splitInitialized_{},rewardsWanted_{};
     QSplitter* body_{};QStackedWidget* stack_{};QLabel *status_,*summary_,*chainHeight_,*goldHeight_,*minted_,*tipHeight_,*tipAge_,*rosettePot_,*auditPot_,*detailTitle_,*detailSubtitle_,*detailIcon_;
     QFrame* coordinationCard_{};QPushButton *previous_,*next_,*copy_;QLineEdit* search_;QTableWidget *blocks_,*transactions_,*blockRewards_,*rewards_;QTreeWidget *overview_,*outputs_;QTabWidget* details_;
     QLabel* detailPageLabel_;QPushButton *detailPrevious_,*detailNext_,*older_,*newer_;ChartChip *blocksMode_,*rewardsMode_,*allMiners_,*myMiner_,*queryChip_;QLabel *rewardsSummary_,*rewardsProgress_,*blockRewardsNote_;
@@ -114,7 +115,8 @@ class BlockExplorerView final:public QWidget {
     QJsonObject selected_,selectedTransaction_,snapshot_;int pageTop_{-1},listedTop_{-1};bool followLatest_{true};
     // Rewards, read block after block from 1 to the tip.
     struct RewardState { std::optional<rewards::Policy> policy;std::unique_ptr<rewards::Ledger> ledger;rewards::ReportBook book;QHash<int,qint64> targets;std::map<int,rewards::BlockRewards> blocks;
-        int tip{-1};QString genesis;bool reading{},ticketsRead{},retried{},fresh{};QString problem;int ticketOffset{}; };
+        int tip{-1};QString genesis;bool reading{},ticketsRead{},retried{},fresh{};QString problem;int ticketOffset{};
+        QElapsedTimer problemAt; };  // a problem is retried 30 s later, never kept for good (Fable audit of lots 141-142)
     RewardState rw_;QHash<QString,QString> addresses_;QSet<QString> addressPending_;bool mineLookup_{};QString mineScript_,mineAddress_,queryScript_,queryLabel_,queryTicket_;
     rewards::Kind kindFilter_{};bool kindFiltered_{};
     static constexpr int RewardRowsShown=2000;
@@ -290,6 +292,7 @@ class BlockExplorerView final:public QWidget {
         if(myMiner_->isChecked()&&mineScript_.isEmpty())rewardsSummary_->setText("Your mining address is not known yet: start mining once, or search an address above.");
     }
     void presentRewardsProgress(){
+        if(!rw_.problem.isEmpty()&&!rw_.problemAt.isValid())rw_.problemAt.start();
         QString text;
         if(!rewardsAvailable())text="Rewards need a full node of this chain.";
         else if(!rw_.problem.isEmpty())text="⚠ "+rw_.problem;
@@ -300,7 +303,12 @@ class BlockExplorerView final:public QWidget {
         rewardsProgress_->setText(text);
     }
     void startRewards(){
-        if(!rewardsAvailable()||rw_.reading||rw_.genesis.isEmpty()||!rw_.problem.isEmpty())return;
+        if(!rewardsAvailable()||rw_.reading||rw_.genesis.isEmpty())return;
+        if(!rw_.problem.isEmpty()){
+            // A passing error (a slow Core, a block changed during the read) is read again at the next chance.
+            if(rw_.problemAt.isValid()&&rw_.problemAt.elapsed()<30000)return;
+            rw_.problem.clear();rw_.problemAt.invalidate();rw_.retried=false;
+        }
         if(rw_.ledger&&rw_.ledger->height()>=rw_.tip)return;  // nothing new since the last read
         rw_.reading=true;const auto token=rewardsGeneration_;const QPointer<BlockExplorerView> guard(this);presentRewardsProgress();
         if(!rw_.policy){
@@ -394,6 +402,8 @@ protected:
 public:
     // Gold merit of every ticket that gave a Gold, by ticket number (Robert's column of the tickets table).
     std::function<void(QHash<QString,double>)> onGoldMerits;
+    // Tab 02 shows the Gold merits read here: once it is opened, the read runs even while this view is hidden.
+    void wantRewards(){rewardsWanted_=true;startRewards();}
     // The blocks every Gold report found (first Gold and follow-ups), in chain order, by report request: tab 02's tooltips.
     std::function<void(QHash<QString,QList<qint64>>)> onGoldBlocks;
 
@@ -576,7 +586,7 @@ public:
         summary_->setText("Gold closes a mining epoch. Coordination records carry tickets and audits.");if(selectedTransaction_.isEmpty()&&!detailBusy_)status_->setText("Verified chain snapshot · "+value.value("observed_utc").toString());
         if(selected_.isEmpty()&&selectedTransaction_.isEmpty()&&!detailBusy_&&!rows.isEmpty())inspectHash(rows.first().toObject().value("hash").toString());
         // Rewards follow the tip: the new blocks are read after the ones already read.
-        if(exactLedger){if(value.contains("genesis"))rw_.genesis=value.value("genesis").toString();rw_.tip=std::max<int>(rw_.tip,int(value.value("tip_height").toInteger(ledger)));if(isVisible())startRewards();}
+        if(exactLedger){if(value.contains("genesis"))rw_.genesis=value.value("genesis").toString();rw_.tip=std::max<int>(rw_.tip,int(value.value("tip_height").toInteger(ledger)));if(isVisible()||rewardsWanted_)startRewards();}
     }
 };
 }

@@ -116,7 +116,7 @@ public:
 private:
     PageReader pageReader_;DetailReader detailReader_;QTableWidget* table_;QTreeWidget* details_;QLabel *status_,*summary_;QStackedWidget* statusSlot_{};QLineEdit* search_;QComboBox* filter_;QPushButton *openBlock_,*copy_;QTimer timer_;QJsonObject snapshot_,selected_;QString selectedId_,block_;int offset_{},renderedOffset_{-1};bool busy_{};QHash<QString,QJsonObject> detailCache_;
     QElapsedTimer lastPageRequest_;
-    QHash<QString,double> goldMerits_;QHash<QString,QList<qint64>> goldBlocks_;
+    QHash<QString,double> goldMerits_;QHash<QString,QList<qint64>> goldBlocks_;bool meritsRead_{};
     QJsonArray observedAuditRows_;
     int ordinaryRefreshMilliseconds_{5000};
     bool auditRefreshPending_{},selectionDismissed_{};
@@ -577,7 +577,7 @@ private:
             }
             if(table_->columnCount()>7){auto* item=table_->item(row,7);if(!item){item=new WorkTableItem;table_->setItem(row,7,item);item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);}
                 const auto merit=goldMerits_.find(ticketNumber);const auto text=merit==goldMerits_.end()?QString():QString::number(*merit,'f',3);
-                if(item->text()!=text){item->setText(text);static_cast<WorkTableItem*>(item)->setNumber(text);item->setToolTip(text.isEmpty()?QString("No Gold from this range"):QString("Best Gold merit of this range: %1 (Network › Blocks › Rewards lists every coin it was paid)").arg(text));}
+                if(item->text()!=text){item->setText(text);static_cast<WorkTableItem*>(item)->setNumber(text);item->setToolTip(text.isEmpty()?(meritsRead_?QString("No Gold from this range"):QString("Gold merits are still being read from the chain")):QString("Best Gold merit of this range: %1 (Network › Blocks › Rewards lists every coin it was paid)").arg(text));}
                 if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto flags=item->flags();flags.setFlag(Qt::ItemIsSelectable,!exactSummary);if(item->flags()!=flags)item->setFlags(flags);}
             for(int slot=0;slot<2;++slot){
                 auto* item=table_->item(row,2+slot);
@@ -868,7 +868,7 @@ protected:
         return QWidget::eventFilter(watched,event);
     }
     void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);if(coverage_&&!snapshot_.isEmpty())presentCoverage();if(!content_)return;const auto orientation=width()>=1050?Qt::Horizontal:Qt::Vertical;if(content_->orientation()!=orientation){content_->setOrientation(orientation);content_->setSizes(orientation==Qt::Horizontal?QList<int>{850,420}:QList<int>{320,220});}}
-    void showEvent(QShowEvent* event)override{QWidget::showEvent(event);queueRefresh();}
+    void showEvent(QShowEvent* event)override{QWidget::showEvent(event);queueRefresh();if(onShown)onShown();}
 void presentStatus(const QString& text,bool error=false){status_->setText(status_->fontMetrics().elidedText(text,Qt::ElideRight,statusSlot_->width()));status_->setToolTip(text);statusSlot_->setCurrentWidget(summary_);if(table_)table_->setToolTip(text);}
 public:
     void observeAuditRows(const QJsonArray& rows){
@@ -884,7 +884,9 @@ public:
     }
     // Robert (13 Dec 2026): the best merit of the Golds each range gave, by ticket number, as the explorer's Rewards
     // reads them from the Gold blocks (read only). A ticket without a Gold keeps an empty cell.
-    void setGoldMerits(QHash<QString,double> merits){if(merits==goldMerits_)return;goldMerits_=std::move(merits);render();}
+    void setGoldMerits(QHash<QString,double> merits){meritsRead_=true;if(merits==goldMerits_)return;goldMerits_=std::move(merits);render();}
+    // Asks the Wallet explorer to read the Gold merits from the chain (Fable audit of lots 141-142).
+    std::function<void()> onShown;
     void setGoldBlocks(QHash<QString,QList<qint64>> blocks){if(blocks==goldBlocks_)return;goldBlocks_=std::move(blocks);render();}
     void setTicketNumberReader(TicketNumberReader reader){numberReader_=std::move(reader);}
     void setBlockTimeReader(BlockTimeReader reader){++blockReaderGeneration_;blockTimeReader_=std::move(reader);blockTimes_.clear();blockTimesPending_.clear();missingBlockTimes_.clear();}

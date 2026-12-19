@@ -468,6 +468,8 @@ private:
     // ---- command line -------------------------------------------------------------------------------------------
     void setCatalogue(QStringList names)
     {
+        // Only the commands this console runs are offered (it only reads).
+        names.removeIf([](const QString& name) { return !pgn::wallet::consoleCommandReads(name); });
         names.removeDuplicates();
         names.sort(Qt::CaseInsensitive);
         names_ = names;
@@ -871,7 +873,7 @@ private:
     void welcome()
     {
         for (const auto& line : {QString("PGN Core console. Type a command and press Enter; each answer appears here as a tree you can fold and copy."),
-                                 QString("Commands run on your own node, and some of them can move your coins."),
+                                 QString("Commands run on your own node. This console only reads: it never changes the node, the chain or the wallet."),
                                  QString("Never run a command someone sent you unless you understand it.")}) {
             auto* note = new QTreeWidgetItem(output_);
             note->setData(0, ConsoleKindRole, int(ConsoleLine::Note));
