@@ -193,6 +193,82 @@ class StopAfterThisTicket(unittest.TestCase):
         self.assertEqual(miner.published, [0, 1])
         self.assertNotIn(2, miner.asked)
 
+    def test_a_drain_right_after_the_decision_still_publishes(self):
+        # Fable audit 4, B1: the click lands between the decision after ticket 0 and the ask for ticket 1, while
+        # report 0 is in a publication retry. Nothing new is asked and report 0 is still published.
+        import threading
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Draining(folder, drain_at=None)
+            miner.progress = None  # the next ticket is not prepared during the search
+            attempts = []
+
+            def publish(anchor, number, work, root, announce=True):
+                attempts.append(number)
+                if len(attempts) == 1:
+                    raise WorkConnectionError("relay unreachable once")
+                miner.published.append(number)
+            closed = miner.miner._drain_closed
+            main = threading.current_thread()
+            flipped = []
+
+            def drain_closed():
+                out = closed()
+                if (not flipped and threading.current_thread() is main and miner.miner._cursor == (ANCHOR, 1)
+                        and any(name == "ready 1" for name, _ in miner.events)):
+                    flipped.append(1)
+                    miner.draining.set()
+                return out
+            miner.miner._drain_closed = drain_closed
+            stop = Event()
+            Timer(60, stop.set).start()
+            miner.miner._stream_gold_plans(ANCHOR, 0, None, stop.is_set, audit_handoff=miner.handoff,
+                                           publish_report=publish, observe_plan=None,
+                                           submit_audit=lambda send: send(), prepare_during_search=None)
+            ended_by_itself = not stop.is_set()
+            stop.set()
+        self.assertEqual(flipped, [1])
+        self.assertTrue(ended_by_itself)
+        self.assertEqual(miner.published, [0])
+        self.assertNotIn(1, miner.asked)
+
+    def test_a_ticket_taken_under_drain_draws_no_new_ticket(self):
+        # Fable audit 4, S1: ticket 0 is taken by another miner after the drain, while the ask for ticket 1 is
+        # still on its way. The late answer must not make the worker draw a new ticket.
+        import light_ticket_cycle as cycle
+        from time import sleep
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Draining(folder, drain_at=SEARCH - LEAD + 0.5)
+            slow = miner.miner.client.observe_planned_work
+
+            def observe(anchor, script, number, **options):
+                if number == 1:
+                    sleep(2.0)
+                return slow(anchor, script, number, **options)
+            miner.miner.client.observe_planned_work = observe
+            box = {"taken": False}
+
+            def search(assignment, run_job, on_native_finished=None):
+                miner.note(f"search {assignment['number']}")
+                if not box["taken"]:
+                    Timer(SEARCH - LEAD + 0.5, miner.draining.set).start()
+                    box["taken"] = True
+                    sleep(SEARCH - LEAD + 1.0)
+                    raise cycle.TicketTaken("taken")
+                sleep(1.0)
+                return assignment, "root"
+            miner.miner.compute_planned = search
+            stop = Event()
+            Timer(60, stop.set).start()
+            miner.miner._stream_gold_plans(ANCHOR, 0, None, stop.is_set, audit_handoff=miner.handoff,
+                                           publish_report=miner.publish, observe_plan=None,
+                                           submit_audit=lambda send: send(), prepare_during_search=miner.progress)
+            ended_by_itself = not stop.is_set()
+            stop.set()
+        self.assertTrue(ended_by_itself)
+        self.assertEqual([name for name, _ in miner.events if name.startswith("search")], ["search 0"])
+        self.assertEqual(miner.published, [])
+        self.assertEqual(miner.asked.count(0), 1)
+
     def test_without_drain_the_loop_goes_on(self):
         with tempfile.TemporaryDirectory() as folder:
             miner = Draining(folder, drain_at=None, rounds=2).run()
