@@ -4345,6 +4345,8 @@ private:
         observeDeviceControl(controlId,lane);
         const bool managedDevice = pgn::ui::miningSourceManaged(this,stableDeviceId,lane.raw.value("pgn_cpu_control").toBool());
         const bool controlConnected = static_cast<bool>(m_deviceControlHandler) && managedDevice;
+        // Gold (main.cpp sets pgn_gpu_only_control): the CPU only verifies audits, its card has no mining switch (19 Dec 2026).
+        const bool goldCpu = !managedDevice && deviceKind=="CPU" && property("pgn_gpu_only_control").toBool();
         const QRectF statePill(pod.right() - 103, pod.top() + 7, 66, 17);
         const QColor stateColor = control.status == FrontierDeviceControlStatus::Pending
             ? QColor(QStringLiteral("#ffad4a"))
@@ -4357,7 +4359,7 @@ private:
         painter.setFont(Font(7, QFont::DemiBold, true));
         painter.setPen(stateColor);
         painter.drawText(statePill, Qt::AlignCenter,
-                         !managedDevice ? (deviceKind=="CPU"?QStringLiteral("OFF"):QStringLiteral("MONITOR")) : labCrtTest ? QStringLiteral("TEST") :
+                         !managedDevice ? (deviceKind=="CPU"?(goldCpu?QStringLiteral("AUDITS"):QStringLiteral("OFF")):QStringLiteral("MONITOR")) : labCrtTest ? QStringLiteral("TEST") :
                          deviceControlCaption(control));
         if (controlConnected && !labCrtTest) {
             m_deviceControlHits.append({controlId, deviceKind,
@@ -4372,6 +4374,7 @@ private:
                 ? (lane.raw.value("pgn_test_only").toBool()
                     ? QStringLiteral("Start or stop this bounded RTX 3060 science test. No continuous mining or network credit; state changes only after process acknowledgement.")
                     : QStringLiteral("Turn this %1 mining resource ON or OFF; state changes only after process acknowledgement.").arg(deviceKind))
+                : goldCpu ? QStringLiteral("On the Gold testnet the CPU verifies audits; mining runs on the GPU only. This card has no mining switch.")
                 : QStringLiteral("Mining control backend unavailable")});
 
         painter.setFont(Font(9, QFont::DemiBold, true));
