@@ -1,0 +1,93 @@
+"""Off menu, "Stop after this ticket" (Alex, 19 Dec 2026).
+
+The worker finishes and publishes the ticket in hand, takes no new ticket and no new audit, then the
+ticket loop returns by itself. A next ticket asked for before the request is already reserved: it is
+computed and published too, so no reservation is left waiting for its hour.
+
+Run: python tests/test_arret_apres_ticket.py
+"""
+from contextlib import contextmanager
+from pathlib import Path
+import sys
+import tempfile
+from threading import Event, Timer
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_audit_lookup_before_ticket import ANCHOR, LEAD, SEARCH, Miner  # noqa: E402
+
+
+class Draining(Miner):
+    """The shared two-ticket miner, with the drain switch and a count of the tickets asked for."""
+
+    def __init__(self, folder, *, drain_at, rounds=5):
+        super().__init__(folder)
+        self.rounds, self.drain_at = rounds, drain_at
+        self.draining = Event()
+        self.miner.draining = self.draining.is_set
+        self.asked, self.published = [], []
+        observe = self.miner.client.observe_planned_work
+
+        def counted(anchor, script, number, **options):
+            self.asked.append(number)
+            return observe(anchor, script, number, **options)
+
+        self.miner.client.observe_planned_work = counted
+        original = self.search
+
+        def search(assignment, run_job, on_native_finished=None):
+            if assignment["number"] == 0 and self.drain_at is not None:
+                Timer(self.drain_at, self.draining.set).start()
+            return original(assignment, run_job, on_native_finished)
+
+        self.miner.compute_planned = search
+
+    @contextmanager
+    def prepare_before_end(self, prepare, check):
+        timer = Timer(SEARCH - LEAD, prepare)
+        timer.start()
+        try:
+            yield
+        finally:
+            timer.cancel()
+
+    def publish(self, anchor, number, work, root, announce=True):
+        self.published.append(number)
+
+    def run(self):
+        stop = Event()
+        Timer(4 * SEARCH, stop.set).start()  # safety net: a loop that never ends fails the test, not the suite
+        self.miner.stream_planned(ANCHOR, 0, None, stop.is_set, audit_handoff=self.handoff,
+                                  publish_report=self.publish, follow_gold_plan=True, round_limit=self.rounds,
+                                  prepare_during_search=self.progress)
+        self.stopped_by_net = stop.is_set()
+        stop.set()
+        return self
+
+
+class StopAfterThisTicket(unittest.TestCase):
+    def test_drain_before_the_next_ticket_is_asked_ends_after_this_one(self):
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Draining(folder, drain_at=0.5).run()
+        self.assertFalse(miner.stopped_by_net, "the loop did not end by itself")
+        self.assertEqual(miner.published, [0], "the ticket in hand was not published, or another was computed")
+        self.assertNotIn(1, miner.asked, "a new ticket was asked for after the drain")
+        names = [name for name, _ in miner.events]
+        self.assertNotIn("search 1", names)
+
+    def test_a_next_ticket_already_asked_for_is_computed_then_it_stops(self):
+        # The next ticket is asked LEAD seconds before the search ends: drain after that, it is reserved.
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Draining(folder, drain_at=SEARCH - LEAD + 1.0).run()
+        self.assertFalse(miner.stopped_by_net, "the loop did not end by itself")
+        self.assertEqual(miner.published, [0, 1], "the reserved next ticket was dropped, or a third was taken")
+        self.assertNotIn(2, miner.asked, "a third ticket was asked for after the drain")
+
+    def test_without_drain_the_loop_goes_on(self):
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Draining(folder, drain_at=None, rounds=2).run()
+        self.assertEqual(miner.published, [0, 1])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

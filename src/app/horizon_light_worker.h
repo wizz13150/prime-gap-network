@@ -112,7 +112,7 @@ public:
                     m_recovery->phase(QStringLiteral("Searching"), true);
                 if (onDiagnostic) onDiagnostic(QStringLiteral("packet"), packet);
                 const auto message = packet.value(QStringLiteral("message")).toString();
-                if (!message.isEmpty() && message.size() <= 256 && !m_stopping) m_summary->setText(message);
+                if (!message.isEmpty() && message.size() <= 256 && !m_stopping && !m_draining) m_summary->setText(message);
                 if (packet.contains(QStringLiteral("phase"))) m_progressUtc = QDateTime::currentDateTimeUtc();
                 if (onObservation) onObservation(packet);
             }
@@ -143,11 +143,13 @@ public:
             const bool clean = status == QProcess::NormalExit && code == 0;
             const auto detail = m_summary->text();
             if (clean) {
-                finish(m_stopping ? QStringLiteral("Light Miner stopped") : detail);
+                finish(m_stopping ? QStringLiteral("Light Miner stopped")
+                       : m_draining ? QStringLiteral("Light Miner stopped after its ticket") : detail);
                 return;
             }
             const auto problem = exitProblem(detail, code, status);
-            if (m_requested && !m_stopping && !(code == 255 && refusedSsh(m_stderr))) restartLater(problem);
+            // A miner asked to stop after its ticket is never restarted, whatever its end.
+            if (m_requested && !m_stopping && !m_draining && !(code == 255 && refusedSsh(m_stderr))) restartLater(problem);
             else finish(failurePrefix() + problem);
         });
         m_restart.setSingleShot(true);
@@ -184,6 +186,7 @@ public:
     bool configured() const { return !m_process.program().isEmpty(); }
     bool running() const { return m_process.state() != QProcess::NotRunning; }
     bool stopping() const { return m_stopping; }
+    bool draining() const { return m_draining; }
     bool requested() const { return m_requested; }
     bool reconnecting() const { return m_reconnecting; }
     bool restarting() const { return m_restart.isActive(); }
@@ -221,6 +224,17 @@ public:
         const bool detach = detachPairedGpu &&
             QFileInfo(m_process.program()).completeBaseName().compare(QStringLiteral("pgn-paired-transport"), Qt::CaseInsensitive) == 0;
         m_process.write(detach ? "detach\n" : "stop\n");
+    }
+
+    // Off menu, "Stop after the current ticket" (19 Dec 2026): the worker finishes and publishes the ticket in
+    // hand, computes the audits it already took, takes nothing new, then ends by itself. "Stop now" stays available.
+    void requestDrain()
+    {
+        if (m_recovery || m_reconnecting || !running() || m_stopping || m_draining) return;
+        m_draining = true;
+        if (onDiagnostic) onDiagnostic(QStringLiteral("drain_requested"), {});
+        m_summary->setText(QStringLiteral("Stopping after the current ticket"));
+        m_process.write("drain\n");
     }
 
     // While the user keeps mining ON, an unexpected end only pauses it. The delay
@@ -436,6 +450,7 @@ private:
         m_toggle->setText(QStringLiteral("Start mining"));
         m_summary->setText(message);
         m_stopping = false;
+        m_draining = false;
         if (onFinished) onFinished();
     }
 
@@ -453,6 +468,7 @@ private:
     int m_failures{0};
     bool discardLine_{false};
     bool m_stopping{false};
+    bool m_draining{false};
     bool m_requested{false};
     bool m_reconnecting{false};
     bool m_preparing{false};

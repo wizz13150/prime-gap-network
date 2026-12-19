@@ -2884,6 +2884,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     }
     *pendingControl=id;
    });
+   // Off menu, "Stop after this ticket" (19 Dec 2026): the card's worker finishes its ticket and taken audits, then ends.
+   pgn::ui::bindMiningDrain(canvas,[lightWorker,device](const QString& deviceId){
+    if(deviceId.compare(device->deviceId,Qt::CaseInsensitive)!=0||!lightWorker->running())return;
+    pgn::diagnostics::recordEvent("mining_drain_requested",{{"device",deviceId}});
+    lightWorker->requestDrain();
+   });
    startOwned=[requestLightMining](const QString& id){
     return QJsonObject{{"request_id",id},{"request_delivered",requestLightMining(true,"local command")}};
    };
@@ -2962,6 +2968,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   };
   if(!pendingUpdateResume->isEmpty())updateResumeTimer->start();
   auto ownedGpuSelected=std::make_shared<bool>(false);
+  pgn::ui::bindMiningDrain(canvas,{});
   pgn::ui::bindMiningResourceControls(canvas,[canvas,cpuFleet,gpuControls,pendingUpdateResume,recordMiningRequested](const QString& device,const QString& id,bool on,int percent){
    for(qsizetype i=pendingUpdateResume->size();i-->0;)if(pendingUpdateResume->at(i).toObject().value("device").toString().compare(device,Qt::CaseInsensitive)==0)pendingUpdateResume->removeAt(i);
    [&]{

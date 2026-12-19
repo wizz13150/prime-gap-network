@@ -238,6 +238,9 @@ def main():
     control_lock = threading.Lock()
     finished = False
     stopping = threading.Event()
+    # "drain\n" on the control pipe: stop after the current ticket (Off menu). The ticket in hand is finished and
+    # published, audits already taken are computed, nothing new is taken; "stop\n" or EOF still stops at once.
+    draining = threading.Event()
     control_failed = threading.Event()
     try:
         profile = os.environ.get("PGN_HORIZON_LIGHT_PROFILE")
@@ -293,6 +296,10 @@ def main():
                     if not part or data + part == b"stop\n":
                         break
                     data += part
+                    if data == b"drain\n":
+                        draining.set()
+                        status("Light Miner stops after the current ticket")
+                        data = b""
             finally:
                 with control_lock:
                     if not finished:
@@ -536,6 +543,7 @@ def main():
                         )
                     try:
                         options = dict(audit_handoff=audit_handoff, publish_report=publish_report)
+                        cycle.draining = draining.is_set
                         if block_only:
                             cycle.stream_gold_plans(settings["anchor"], settings["round"], compute, stopping.is_set,
                                                     observe_plan=observe_plan,

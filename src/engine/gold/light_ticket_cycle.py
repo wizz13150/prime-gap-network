@@ -194,6 +194,10 @@ class LightTicketCycle:
         self._taken_in_a_row = 0
         # ticket -> Event set once the node has staged its report (see stream_planned, STAGED_WAIT_SECONDS)
         self._staging, self._staging_lock = {}, Lock()
+        # "Stop after the current ticket" (Off menu, 19 Dec 2026): set by the worker's control pipe. No new ticket
+        # and no new audit are taken; the ticket in hand is finished and published, the audits already taken are
+        # computed, then the Gold loop returns. Nothing stays reserved, so no reservation waits for its hour.
+        self.draining = lambda: False
 
     @property
     def ticket_hour_ends(self):
@@ -414,7 +418,7 @@ class LightTicketCycle:
         idle = 1.0
         observed_computations = self._completed_computations
         waiting_on = None
-        while not stopping():
+        while not stopping() and not self.draining():
             head = None
             try:
                 status = self.client.status()
@@ -441,7 +445,7 @@ class LightTicketCycle:
                 # Absence from the current roster affects tickets only. A
                 # registered signer can still serve the live audit backlog.
                 audit = None
-                if head is not None and audit_handoff is not None:
+                if head is not None and audit_handoff is not None and not self.draining():
                     audit = audit_handoff.try_one(stopping, head)
                 if audit is not None and not stopping():
                     audit_handoff.compute(audit, submit=submit_audit)
@@ -815,7 +819,7 @@ class LightTicketCycle:
 
             def run_prepared_audits():
                 nonlocal prepared_audit
-                if follow_gold_plan and not stopping():
+                if follow_gold_plan and not stopping() and not self.draining():
                     # A ticket never starts on a guess: the background lookup backs off up to a
                     # minute, so the relays are asked again before each ticket, even just after a
                     # restart. An audit they hold then runs before this ticket, not after it.
@@ -828,7 +832,15 @@ class LightTicketCycle:
                         deadline = request.asked_at + AUDIT_LOOKUP_WAIT_SECONDS
                         while not request.finished.wait(0.05) and not stopping() and monotonic() < deadline:
                             pass
-                if prepared_audit is None or not prepared_audit.done():
+                if prepared_audit is None:
+                    return
+                if self.draining():
+                    # The background search takes nothing more: it returns at once, with the audits it had
+                    # already taken, if any. Those are computed before the worker leaves, never left to expire.
+                    audit_cancelled.set()
+                    while not prepared_audit.done() and not stopping():
+                        sleep(0.05)
+                if not prepared_audit.done():
                     return
                 prepared = prepared_audit.result()
                 prepared_audit = None
@@ -836,7 +848,7 @@ class LightTicketCycle:
                     prepared = tuple(audit for audit in prepared
                                      if audit.expires_at is None or audit.expires_at > time())
                 run_audits(prepared)
-                if prepared and not stopping():
+                if prepared and not stopping() and not self.draining():
                     prepared_audit = prefetch_audits()
 
             def drain_publications(*, flush=False):
@@ -862,7 +874,7 @@ class LightTicketCycle:
                 if audit_handoff:
                     if follow_gold_plan:
                         run_prepared_audits()
-                    if prepared_audit is None:
+                    if prepared_audit is None and not self.draining():
                         prepared_audit = prefetch_audits()
                 if stopping():
                     break
@@ -880,7 +892,7 @@ class LightTicketCycle:
 
                 def schedule_next():
                     nonlocal early_lookup
-                    if next_preparation or stopping():
+                    if next_preparation or stopping() or self.draining():
                         return
 
                     def prepare_next(future, number):
@@ -942,6 +954,12 @@ class LightTicketCycle:
                 pending.append(future)
                 round_index += 1
                 if stopping():
+                    break
+                if self.draining() and not next_preparation:
+                    # Stop after this ticket: its report is published below and the audits already taken run.
+                    # A next ticket asked before the request is already reserved: it is computed first.
+                    if audit_handoff is not None:
+                        run_prepared_audits()
                     break
                 if not follow_gold_plan:
                     run_prepared_audits()
