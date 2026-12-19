@@ -198,6 +198,8 @@ class LightTicketCycle:
         # and no new audit are taken; the ticket in hand is finished and published, the audits already taken are
         # computed, then the Gold loop returns. Nothing stays reserved, so no reservation waits for its hour.
         self.draining = lambda: False
+        # A next ticket reserved before the drain and not computed yet: the Gold loop retries it before leaving.
+        self._reserved_under_drain = False
 
     @property
     def ticket_hour_ends(self):
@@ -401,6 +403,14 @@ class LightTicketCycle:
                 yield submit
                 for reply in pending:
                     reply.result()
+                if self.draining() and not stopping():
+                    # Stop after this ticket: a refused answer is sent again for a minute before the worker leaves,
+                    # as the replay thread would have done (Fable audit, S5). Kept on disk if it still fails.
+                    answers = self.outbox.root / "compact-audit-answers"
+                    until = monotonic() + 60.0
+                    while not stopping() and monotonic() < until and any(answers.glob("*-*.json")):
+                        audit_handoff.replay_pending_replies(stopping)
+                        replay_cancelled.wait(2.0)
             finally:
                 replay_cancelled.set()
                 recovery.result()
@@ -418,7 +428,15 @@ class LightTicketCycle:
         idle = 1.0
         observed_computations = self._completed_computations
         waiting_on = None
-        while not stopping() and not self.draining():
+        retries_under_drain = 0
+        while not stopping() and (not self.draining() or self._reserved_under_drain):
+            if self.draining():
+                # A ticket reserved before the drain is computed even if its first attempt failed; a few tries, then
+                # the hour lets it go as before (Fable audit 19 Dec 2026, S3).
+                retries_under_drain += 1
+                if retries_under_drain > 5:
+                    self._reserved_under_drain = False
+                    break
             head = None
             try:
                 status = self.client.status()
@@ -731,6 +749,9 @@ class LightTicketCycle:
                              if follow_gold_plan and audit_handoff is not None else network)
             audit_cancelled = Event()
             lifetime.callback(audit_cancelled.set)
+            # Stops only the background audit search (drain): publication keeps audit_cancelled (Fable audit, B1).
+            audit_take_stopped = Event()
+            lifetime.callback(audit_take_stopped.set)
             pending = deque()
             asides = {}
             prepared_audit = None
@@ -753,7 +774,8 @@ class LightTicketCycle:
                 return
 
             def audit_stopping():
-                return audit_cancelled.is_set() or stopping()
+                # Stop after this ticket: no audit is taken from the moment it is asked; those already taken come back.
+                return audit_take_stopped.is_set() or audit_cancelled.is_set() or stopping() or self.draining()
 
             def prefetch_audits():
                 return audit_network.submit(audit_handoff.prepare_audits, audit_stopping, AUDIT_SLOTS_PER_TICKET)
@@ -837,7 +859,7 @@ class LightTicketCycle:
                 if self.draining():
                     # The background search takes nothing more: it returns at once, with the audits it had
                     # already taken, if any. Those are computed before the worker leaves, never left to expire.
-                    audit_cancelled.set()
+                    audit_take_stopped.set()
                     while not prepared_audit.done() and not stopping():
                         sleep(0.05)
                 if not prepared_audit.done():
@@ -938,6 +960,10 @@ class LightTicketCycle:
                         work, root = self.compute_planned(assignment, run_job, start_closing_check)
                     except TicketTaken:
                         work = None
+                if work is None and self.draining():
+                    # Taken by another miner: nothing is reserved any more and nothing new is taken (Fable audit, S4).
+                    self._reserved_under_drain = False
+                    break
                 if work is None:
                     # Same round, another ticket: the reports still being published are left alone.
                     self._taken_in_a_row += 1
@@ -955,6 +981,7 @@ class LightTicketCycle:
                 round_index += 1
                 if stopping():
                     break
+                self._reserved_under_drain = self.draining() and bool(next_preparation)
                 if self.draining() and not next_preparation:
                     # Stop after this ticket: its report is published below and the audits already taken run.
                     # A next ticket asked before the request is already reserved: it is computed first.

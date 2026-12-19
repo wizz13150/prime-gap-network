@@ -1024,87 +1024,12 @@ public:
         update();
     }
 
-    void setDeviceDrainHandler(std::function<void(const QString&)> handler)
+    void setDeviceDrainHandler(std::function<bool(const QString&)> handler)
     {
         m_deviceDrainHandler = std::move(handler);
         update();
     }
 
-    // The arrow on a running card's pill: a small split zone at its right end, homogeneous with the pill.
-    bool offersDrain(const DeviceControlState& control) const
-    {
-        return m_deviceDrainHandler && control.known && control.enabled && !control.draining
-            && control.status != FrontierDeviceControlStatus::Pending;
-    }
-
-    QRectF drawDrainArrow(QPainter& painter, const QRectF& pill, const QColor& color) const
-    {
-        const QRectF zone(pill.right() - 15, pill.top(), 15, pill.height());
-        painter.setPen(QPen(Alpha(color, 120), 1));
-        painter.drawLine(QPointF(zone.left(), pill.top() + 3), QPointF(zone.left(), pill.bottom() - 3));
-        const QPointF c = zone.center() + QPointF(0, 1);
-        QPainterPath arrow;
-        arrow.moveTo(c + QPointF(-3, -1.5));
-        arrow.lineTo(c + QPointF(3, -1.5));
-        arrow.lineTo(c + QPointF(0, 2));
-        arrow.closeSubpath();
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(color);
-        painter.drawPath(arrow);
-        return zone;
-    }
-
-    void showTotalDrainMenu(const QString& kind, const QPointF& at)
-    {
-        QMenu menu(this);
-        QAction* now = menu.addAction(QStringLiteral("Stop all %1s now").arg(kind));
-        QAction* later = menu.addAction(QStringLiteral("Stop all %1s after their ticket").arg(kind));
-        later->setToolTip(QStringLiteral("Each card finishes and sends its ticket and the audits it already took, "
-                                         "takes nothing new, then stops. No reservation is left waiting."));
-        menu.setToolTipsVisible(true);
-        QAction* chosen = menu.exec(mapToGlobal(at.toPoint()));
-        if (!chosen) return;
-        for (const auto& card : miningLaneCards()) {
-            if (card.kind != kind || !pgn::ui::miningSourceManaged(this, card.stableId,
-                    card.snapshot.raw.value("pgn_cpu_control").toBool())) continue;
-            DeviceControlState& state = m_deviceControls[card.stableId];
-            if (!state.known || !state.enabled) continue;
-            if (chosen == now) {
-                state.enabledBeforeRequest = true;
-                state.enabled = false;
-                state.toggleRequestPending = true;
-                state.draining = false;
-                requestDeviceControl({card.stableId, card.kind, {}, {}, true});
-            } else if (offersDrain(state)) {
-                state.draining = true;
-                m_deviceDrainHandler(card.stableId);
-            }
-        }
-        update();
-    }
-
-    void showDrainMenu(const DeviceControlHit& hit, const QPointF& at)
-    {
-        QMenu menu(this);
-        QAction* now = menu.addAction(QStringLiteral("Stop now"));
-        QAction* later = menu.addAction(QStringLiteral("Stop after this ticket"));
-        later->setToolTip(QStringLiteral("Finishes and sends the ticket in progress and the audits already taken, "
-                                         "takes nothing new, then stops. No reservation is left waiting."));
-        menu.setToolTipsVisible(true);
-        QAction* chosen = menu.exec(mapToGlobal(at.toPoint()));
-        if (chosen == now) {
-            DeviceControlState& state = m_deviceControls[hit.deviceId];
-            state.enabledBeforeRequest = state.enabled;
-            state.enabled = false;
-            state.toggleRequestPending = true;
-            state.draining = false;
-            requestDeviceControl(hit);
-        } else if (chosen == later && m_deviceDrainHandler) {
-            m_deviceControls[hit.deviceId].draining = true;
-            m_deviceDrainHandler(hit.deviceId);
-            update();
-        }
-    }
     QRectF miningToggleRect(const QString& id) const {
         for (const auto& hit : m_deviceControlHits) if (hit.deviceId == id) return hit.toggle;
         return {};
@@ -2031,7 +1956,9 @@ private:
         control.observationSeen=true;control.observationSequence=lane.sequence;
         control.observationUtc=lane.observedUtc;control.observedEnabled=enabled;
         control.enabled=enabled;control.known=true;
-        if(!enabled)control.draining=false;
+        // LAST TICKET follows the worker: Horizon publishes pgn_device_draining while it drains (Fable audit, S1).
+        if(lane.raw.contains("pgn_device_draining"))control.draining=enabled&&lane.raw.value("pgn_device_draining").toBool();
+        else if(!enabled)control.draining=false;
         const bool confirmedToggle = control.rejectedToggleTarget == enabled &&
             lane.authoritative && !lane.stale && lane.observedUtc.isValid() &&
             lane.observedUtc >= control.requestUtc && (!enabled || minerLaneLive(lane));
@@ -2060,6 +1987,85 @@ private:
         bool supported{false};
         QRectF menu;
     };
+
+    // The arrow on a running card's pill: a small split zone at its right end, homogeneous with the pill.
+    bool offersDrain(const DeviceControlState& control) const
+    {
+        return m_deviceDrainHandler && control.known && control.enabled && !control.draining
+            && control.status != FrontierDeviceControlStatus::Pending;
+    }
+
+    QRectF drawDrainArrow(QPainter& painter, const QRectF& pill, const QColor& color) const
+    {
+        const QRectF zone(pill.right() - 15, pill.top(), 15, pill.height());
+        painter.setPen(QPen(Alpha(color, 120), 1));
+        painter.drawLine(QPointF(zone.left(), pill.top() + 3), QPointF(zone.left(), pill.bottom() - 3));
+        const QPointF c = zone.center() + QPointF(0, 1);
+        QPainterPath arrow;
+        arrow.moveTo(c + QPointF(-3, -1.5));
+        arrow.lineTo(c + QPointF(3, -1.5));
+        arrow.lineTo(c + QPointF(0, 2));
+        arrow.closeSubpath();
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        painter.drawPath(arrow);
+        return zone;
+    }
+
+    void showTotalDrainMenu(const QString& kind, const QPointF& at)
+    {
+        QMenu menu(this);
+        QAction* now = menu.addAction(QStringLiteral("Stop all %1s now").arg(kind));
+        QAction* later = menu.addAction(QStringLiteral("Stop all %1s after their ticket").arg(kind));
+        later->setToolTip(QStringLiteral("Each card finishes and sends its ticket and the audits it already took, "
+                                         "takes nothing new, then stops. No reservation is left waiting."));
+        menu.setToolTipsVisible(true);
+        QAction* chosen = menu.exec(mapToGlobal(at.toPoint()));
+        if (!chosen) return;
+        for (const auto& card : miningLaneCards()) {
+            if (card.kind != kind || !pgn::ui::miningSourceManaged(this, card.stableId,
+                    card.snapshot.raw.value("pgn_cpu_control").toBool())) continue;
+            DeviceControlState& state = m_deviceControls[card.stableId];
+            if (!state.known || !state.enabled) continue;
+            if (chosen == now) {
+                state.enabledBeforeRequest = true;
+                state.enabled = false;
+                state.toggleRequestPending = true;
+                state.draining = false;
+                requestDeviceControl({card.stableId, card.kind, {}, {}, true});
+            } else if (offersDrain(state)) {
+                state.draining = m_deviceDrainHandler(card.stableId);
+            }
+        }
+        update();
+    }
+
+    // The hit is copied: QMenu::exec runs a nested event loop whose repaints rebuild m_deviceControlHits (Fable audit, B3).
+    void showDrainMenu(const DeviceControlHit hit, const QPointF& at)
+    {
+        QMenu menu(this);
+        QAction* now = menu.addAction(QStringLiteral("Stop now"));
+        QAction* later = menu.addAction(QStringLiteral("Stop after this ticket"));
+        later->setToolTip(QStringLiteral("Finishes and sends the ticket in progress and the audits already taken, "
+                                         "takes nothing new, then stops. No reservation is left waiting."));
+        menu.setToolTipsVisible(true);
+        QAction* chosen = menu.exec(mapToGlobal(at.toPoint()));
+        if (!chosen || !m_deviceControls.contains(hit.deviceId)) return;
+        DeviceControlState& current = m_deviceControls[hit.deviceId];
+        if (!current.known || !current.enabled) return;  // the card stopped while the menu was open
+        if (chosen == now) {
+            DeviceControlState& state = current;
+            state.enabledBeforeRequest = state.enabled;
+            state.enabled = false;
+            state.toggleRequestPending = true;
+            state.draining = false;
+            requestDeviceControl(hit);
+        } else if (chosen == later && m_deviceDrainHandler && offersDrain(current)) {
+            // LAST TICKET only once Horizon sent the request; the worker's own state then keeps it (Fable audit, B4).
+            current.draining = m_deviceDrainHandler(hit.deviceId);
+            update();
+        }
+    }
 
     struct DeviceCollapseHit {
         QString deviceId;
@@ -7265,7 +7271,7 @@ private:
     QVector<DeviceCollapseHit> m_deviceCollapseHits;
     QVector<UiTooltipHit> m_uiTooltipHits;
     std::function<void(const FrontierDeviceControlCommand&)> m_deviceControlHandler;
-    std::function<void(const QString&)> m_deviceDrainHandler;
+    std::function<bool(const QString&)> m_deviceDrainHandler;
     FrontierGpuControllerUi::Snapshot m_gpuControllerSnapshot;
     std::function<void(qint64, qint64)> m_legacyDifficultyRangeHandler;
     qint64 m_lastDifficultyRequestMinMs{std::numeric_limits<qint64>::min() / 2};
@@ -7531,7 +7537,7 @@ static_cast<ObservatoryCanvas*>(widget)->addGapEvent(event, secondary); }
 void bindMiningResourceControls(QWidget* widget,std::function<void(const QString&,const QString&,bool,int)> handler){
  static_cast<ObservatoryCanvas*>(widget)->setDeviceControlHandler([handler=std::move(handler)](const auto& c){handler(c.deviceId,c.requestId,c.enabled,c.budgetPercent);});
 }
-void bindMiningDrain(QWidget* widget, std::function<void(const QString&)> handler) {
+void bindMiningDrain(QWidget* widget, std::function<bool(const QString&)> handler) {
  static_cast<ObservatoryCanvas*>(widget)->setDeviceDrainHandler(std::move(handler));
 }
 void bindMiningControls(QWidget* widget, std::function<void(const QString&, const QString&, bool)> handler) {

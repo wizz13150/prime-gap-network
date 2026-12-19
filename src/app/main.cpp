@@ -2484,7 +2484,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      if(active&&observed.value("speed_rate").isDouble())lane.e2ePositionsPerSecond=observed.value("speed_rate").toDouble();
      if(active&&observed.value("average_rate").isDouble())lane.e2eWindowPositionsPerSecond=observed.value("average_rate").toDouble();
      if(active&&observed.value("compute_tests_rate").isDouble())lane.powmPerSecond=observed.value("compute_tests_rate").toDouble();
-     lane.raw={{"pgn_work_role",audit?"audit":"search"},{"pgn_device_enabled",lightWorker->reconnecting()||((active||lightWorker->stopping())&&lightMining->active())},
+     lane.raw={{"pgn_work_role",audit?"audit":"search"},{"pgn_device_enabled",lightWorker->reconnecting()||((active||lightWorker->stopping()||lightWorker->draining())&&lightMining->active())},{"pgn_device_draining",lightWorker->draining()},
                {"pgn_process_running",active},{"pgn_cumulative_tests",observed.value("tests")},
                {"pgn_source_time_ns",observed.value("compute_time_ns")},{"pgn_compute_epoch",lightMining->epoch()},
                {"pgn_clock_namespace",observed.value("ticket_id")},{"pgn_native_min_gap",packet.value("minimum_gap")}};
@@ -2885,10 +2885,23 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     *pendingControl=id;
    });
    // Off menu, "Stop after this ticket" (19 Dec 2026): the card's worker finishes its ticket and taken audits, then ends.
-   pgn::ui::bindMiningDrain(canvas,[lightWorker,device](const QString& deviceId){
-    if(deviceId.compare(device->deviceId,Qt::CaseInsensitive)!=0||!lightWorker->running())return;
+   pgn::ui::bindMiningDrain(canvas,[lightWorker,device,canvas,pendingUpdateResume,recordMiningRequested,switchTo,switchFrom,switchStarted,switchRun,state](const QString& deviceId){
+    if(deviceId.compare(device->deviceId,Qt::CaseInsensitive)!=0||!lightWorker->requestDrain())return false;
     pgn::diagnostics::recordEvent("mining_drain_requested",{{"device",deviceId}});
-    lightWorker->requestDrain();
+    // The user asked to stop: recorded now, as an OFF is, so neither an update nor a restart of Horizon starts
+    // mining again after the last ticket (Fable audit 19 Dec 2026, B2). A pending card switch ends too.
+    if(!switchTo->isEmpty()){
+     switchTo->clear();switchFrom->clear();*switchStarted=false;switchRun->invalidate();
+     QSaveFile choice(QDir(state).filePath("mining-gpu.txt"));
+     if(choice.open(QIODevice::WriteOnly)&&choice.write(device->deviceId.toLatin1()+"\n")>=0)choice.commit();
+    }
+    auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();
+    intents.insert(device->deviceId,QJsonObject{{"wanted",false}});
+    canvas->setProperty("pgn_update_gpu_intents",intents);
+    for(qsizetype i=pendingUpdateResume->size();i-->0;)
+     if(pendingUpdateResume->at(i).toObject().value("kind")=="gpu")pendingUpdateResume->removeAt(i);
+    recordMiningRequested("stop after this ticket");
+    return true;
    });
    startOwned=[requestLightMining](const QString& id){
     return QJsonObject{{"request_id",id},{"request_delivered",requestLightMining(true,"local command")}};
