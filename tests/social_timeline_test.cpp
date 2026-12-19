@@ -318,6 +318,8 @@ static void cards(){
     check(!chain.observe(&b,c,now)&&chain.cards().size()==2&&chain.cards()[1].title.contains("all time"),"A narrower period must not bring the record back as a second card");}
     const auto nextDay=reading(Window::Day,200,{miner('2',"Bo",5,1100,9000)});
     check(!chain.observe(&c,nextDay,now)&&chain.cards().size()==2,"Readings of two different days must not be compared");
+    {auto behind=c;behind.miners[1].acceptedGold.value="0";behind.leaderboardPeriod->height=900;
+     check(!chain.observe(&c,behind,now)&&chain.cards().size()==2,"A node still catching up must not take a card back");}
     auto taken=c;taken.miners[1].acceptedGold.value="0";
     check(chain.observe(&c,taken,now)&&chain.cards().size()==1&&chain.cards()[0].kind==ChainCard::Kind::MeritRecord,"A Gold the chain took back must lose its card");
     auto allC=allB;allC.miners.append(miner('3',"Cy",0,1002,0));allC.leaderboardPeriod->total=3;

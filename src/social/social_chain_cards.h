@@ -19,7 +19,7 @@ namespace pgn::social {
 // must not erase the merit records of the day), and a card whose fact the
 // chain takes back (a reorganisation) is removed.
 class ChainCards {
-    struct Held { ChainCard card;Window window{};qint64 count{}; };
+    struct Held { ChainCard card;Window window{};qint64 count{};qint64 seenHeight{-1}; };  // seenHeight: chain height of the reading
     QVector<Held> held_;QVector<ChainCard> cards_;
     static constexpr int Limit=40;
     static qint64 number(const Counter& counter){if(!counter.value)return -1;bool ok=false;const auto value=counter.value->toLongLong(&ok);return ok?value:-1;}
@@ -34,9 +34,10 @@ class ChainCards {
         return !before.leaderboardPeriod||before.leaderboardPeriod->utcStart==after.leaderboardPeriod->utcStart;
     }
     static bool complete(const Snapshot& reading){return reading.leaderboardPeriod&&reading.leaderboardPeriod->total==reading.miners.size();}
+    qint64 readingHeight_{-1};  // height of the reading being observed
     bool add(const ChainCard& card,Window window,qint64 count){
         for(const auto& old:held_)if(old.card.id==card.id)return false; // the same fact seen through another period
-        held_.append({card,window,count});if(held_.size()>Limit)held_.remove(0,held_.size()-Limit);return true;
+        held_.append({card,window,count,readingHeight_});if(held_.size()>Limit)held_.remove(0,held_.size()-Limit);return true;
     }
     void publish(){cards_.clear();for(const auto& item:held_)cards_.append(item.card);}
     // One record, one card (Alex, 18 Dec 2026: "c'est la même annonce"): a merit that beats several periods at once is
@@ -59,14 +60,14 @@ public:
             list.append(QJsonObject{{"kind",int(c.kind)},{"id",c.id},{"title",c.title},{"text",c.text},{"miner_id",c.minerId},
                 {"miner_name",c.minerName},{"time_ms",c.time.isValid()?c.time.toMSecsSinceEpoch():-1},
                 {"observed_ms",c.observedUtc.isValid()?c.observedUtc.toMSecsSinceEpoch():-1},
-                {"height",c.lastActivityHeight},{"window",int(item.window)},{"count",item.count}});}
+                {"height",c.lastActivityHeight},{"window",int(item.window)},{"count",item.count},{"seen_height",item.seenHeight}});}
         return list;
     }
     void restore(const QJsonArray& list){
         held_.clear();
         for(const auto& value:list){const auto o=value.toObject();const auto kind=o.value("kind").toInt(-1),window=o.value("window").toInt(-1);
             if(kind<0||kind>int(ChainCard::Kind::NewMiner)||window<0||window>int(Window::Hour)||!o.value("id").toString().startsWith("card:"))continue;
-            Held item;item.window=Window(window);item.count=o.value("count").toInteger();auto& c=item.card;c.kind=ChainCard::Kind(kind);
+            Held item;item.window=Window(window);item.count=o.value("count").toInteger();item.seenHeight=o.value("seen_height").toInteger(-1);auto& c=item.card;c.kind=ChainCard::Kind(kind);
             c.id=o.value("id").toString();c.title=o.value("title").toString();c.text=o.value("text").toString();
             c.minerId=o.value("miner_id").toString();c.minerName=o.value("miner_name").toString();c.lastActivityHeight=o.value("height").toInteger(-1);
             if(const auto t=o.value("time_ms").toInteger(-1);t>0)c.time=QDateTime::fromMSecsSinceEpoch(t,QTimeZone::utc());
@@ -78,12 +79,14 @@ public:
     // Compare the reading being replaced with the new one. Returns whether the cards changed.
     bool observe(const Snapshot* before,const Snapshot& after,const QDateTime& now=QDateTime::currentDateTimeUtc()){
         if(!before||!samePeriod(*before,after))return false;
-        bool changed=false;
+        bool changed=false;readingHeight_=after.leaderboardPeriod?after.leaderboardPeriod->height:-1;
         QHash<QString,const Miner*> old;for(const auto& miner:before->miners)old.insert(miner.id,&miner);
         QHash<QString,const Miner*> current;for(const auto& miner:after.miners)current.insert(miner.id,&miner);
         // What the chain took back: a Gold card whose miner now counts fewer Golds than the card said.
         for(int i=held_.size()-1;i>=0;--i){const auto& item=held_[i];
             if(item.card.kind!=ChainCard::Kind::Gold||item.window!=after.window)continue;
+            // A node still catching up (after a restart or an update) reads fewer Golds: it takes nothing back.
+            if(item.seenHeight<0||readingHeight_<item.seenHeight)continue;
             const auto* miner=current.value(item.card.minerId,nullptr);
             if(miner&&number(miner->acceptedGold)>=0&&number(miner->acceptedGold)<item.count){held_.remove(i);changed=true;}}
         quint64 bestBefore=0;for(const auto& miner:before->miners)bestBefore=qMax(bestBefore,merit(miner));

@@ -6,6 +6,7 @@
 #include "social/social_timeline.h"
 #include "ui/social_channel_delegate.h"
 #include <utility>
+#include <atomic>
 #include <QTextCharFormat>
 #include <QThreadPool>
 #include <QSaveFile>
@@ -741,10 +742,15 @@ void SocialView::saveChainCards(){
     const auto filename=chainCardsFile();if(filename.isEmpty()||(identity_.valid()&&identity_.genesis!=leaderboardCacheGenesis_))return;
     const auto bytes=QJsonDocument(QJsonObject{{"schema","PGN_SOCIAL_CHAIN_CARDS_V1"},{"genesis",leaderboardCacheGenesis_},
         {"cards",chainCards_.toJson()}}).toJson(QJsonDocument::Compact);
-    QThreadPool::globalInstance()->start([filename,bytes]{
+    // Saves leave in order: an older one that ends last never replaces a newer one (Fable audit of lots 141-142).
+    static std::atomic<quint64> issued{0},written{0};
+    const auto revision=++issued;
+    QThreadPool::globalInstance()->start([filename,bytes,revision]{
         if(!QDir().mkpath(QFileInfo(filename).absolutePath()))return;
-        QLockFile lock(filename+".lock");if(!lock.tryLock(250))return;
-        QSaveFile file(filename);if(!file.open(QIODevice::WriteOnly))return;file.write(bytes);file.commit();
+        QLockFile lock(filename+".lock");if(!lock.tryLock(5000))return;
+        if(revision<=written.load())return;
+        QSaveFile file(filename);if(!file.open(QIODevice::WriteOnly))return;file.write(bytes);
+        if(file.commit())written.store(revision);
     });
 }
 void SocialView::saveLeaderboard(const social::Snapshot& snapshot){
