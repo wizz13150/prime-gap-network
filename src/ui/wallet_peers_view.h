@@ -113,12 +113,14 @@ public:
   if(busy_)return;busy_=true;refresh_->setEnabled(false);QPointer<WalletPeersView> weak(this);
   read_([weak](QJsonArray peers,QString error){
    if(!weak)return;
-   if(!weak->workRead_){weak->finishRead();weak->present(peers,error);return;}
-   // The Work peers are read right after, so that both lists describe the same moment.
+   // No Work list without a peer list: the two must describe the same moment.
+   if(!weak->workRead_||!error.isEmpty()){weak->finishRead();weak->present(peers,error);return;}
+   // The Work peers are read right after.
    weak->workRead_([weak,peers,error](QJsonArray work,QString workError){if(!weak)return;weak->finishRead();weak->presentWorkPeers(work,workError,false);weak->present(peers,error);});
   });
  }
- // getpgnworkpeers: the ids of the peers that negotiated Work. A bad list keeps the previous one.
+ // getpgnworkpeers: the ids of the peers that negotiated Work. A list that cannot be read is dropped, not kept: Core may
+ // have restarted and given the same ids to other peers. Until the next good list, roles follow the Work bytes sent.
  void presentWorkPeers(const QJsonArray& ids,QString error={},bool redraw=true){
   if(error.isEmpty()){
    QSet<qint64> work;
@@ -126,7 +128,7 @@ public:
    for(const auto& value:ids){const auto id=value.toInteger(-1);if(!value.isDouble()||id<0||work.contains(id)){error="Invalid Work peer list";break;}work.insert(id);}
    if(error.isEmpty()){workPeers_=work;workKnown_=true;workError_.clear();}
   }
-  if(!error.isEmpty())workError_=error.left(240);
+  if(!error.isEmpty()){workError_=error.left(240);workPeers_.clear();workKnown_=false;}
   setProperty("pgn_work_peers_stale",!workError_.isEmpty());
   if(redraw)rebuildMap();
  }
@@ -144,7 +146,6 @@ public:
   snapshot_=peers;
   const auto selected=table_->currentRow()>=0?table_->item(table_->currentRow(),0)->data(Qt::DisplayRole).toLongLong():map_->selectedPeer();
   filling_=true;table_->setSortingEnabled(false);table_->setRowCount(peers.size());
-  const auto work=workKnown_?&workPeers_:nullptr;
   for(int i=0;i<peers.size();++i){
    const auto p=peers[i].toObject();
    const auto put=[&](int col,QVariant value){auto* item=new QTableWidgetItem;item->setData(Qt::DisplayRole,value);item->setTextAlignment(col==0||(col>=5&&col<=7)?Qt::AlignRight|Qt::AlignVCenter:Qt::AlignLeft|Qt::AlignVCenter);table_->setItem(i,col,item);};
@@ -155,10 +156,12 @@ public:
    };
    putTransfer(6,p.value("bytesrecv").toInteger());
    putTransfer(7,p.value("bytessent").toInteger());
-   const auto role=peerFacts(p,work).role;put(8,peerRoleName(role));table_->item(i,8)->setForeground(peerRoleColor(role));table_->item(i,8)->setToolTip(peerRoleSentence(role));
+   put(8,QString()); // The role, written with the map's (presentRoles).
   }
   table_->setSortingEnabled(true);
-  for(int i=0;i<table_->rowCount();++i)if(table_->item(i,0)->data(Qt::DisplayRole).toLongLong()==selected){table_->setCurrentCell(i,0);table_->selectRow(i);break;}
+  // The selected peer stays selected; if it left, nothing is: the row it held now belongs to another peer.
+  bool kept=false;for(int i=0;i<table_->rowCount();++i)if(table_->item(i,0)->data(Qt::DisplayRole).toLongLong()==selected){table_->setCurrentCell(i,0);table_->selectRow(i);kept=true;break;}
+  if(!kept){table_->clearSelection();table_->setCurrentCell(-1,-1);}
   filling_=false;
   haveSnapshot_=true;const auto count=peers.size()==1?QString("1 connected peer"):QString("%1 connected peers").arg(peers.size());status_->setText(count+QString(" · Updated %1 UTC").arg(QDateTime::currentDateTimeUtc().toString("HH:mm:ss")));setProperty("pgn_peers_stale",false);setProperty("pgn_peer_count",peers.size());
   rebuildMap();map_->setSelectedPeer(selected);
@@ -171,7 +174,17 @@ private:
  void rebuildMap(){
   facts_.clear();const auto work=workKnown_?&workPeers_:nullptr;
   for(const auto& value:snapshot_)facts_.push_back(peerFacts(value.toObject(),work));
-  map_->setPeers(facts_,now());presentLegend();presentDetail(map_->focusedPeer());
+  map_->setPeers(facts_,now());presentRoles();presentLegend();presentDetail(map_->focusedPeer());
+ }
+ void presentRoles(){
+  const bool sorting=table_->isSortingEnabled(),filling=filling_;filling_=true;table_->setSortingEnabled(false);
+  for(int i=0;i<table_->rowCount();++i){
+   auto* id=table_->item(i,0);auto* cell=table_->item(i,8);if(!id||!cell)continue;
+   const auto at=std::find_if(facts_.begin(),facts_.end(),[peer=id->data(Qt::DisplayRole).toLongLong()](const auto& f){return f.id==peer;});
+   if(at==facts_.end())continue;
+   cell->setText(peerRoleName(at->role));cell->setForeground(peerRoleColor(at->role));cell->setToolTip(peerRoleSentence(at->role));
+  }
+  table_->setSortingEnabled(sorting);filling_=filling;
  }
  void selectRow(qint64 id){
   if(id<0){table_->clearSelection();table_->setCurrentCell(-1,-1);return;}
@@ -243,9 +256,9 @@ private:
    const auto encrypted=std::count_if(facts_.begin(),facts_.end(),[](const auto& f){return f.transport=="v2";});
    rows+=row("Encryption",QString("%1 of %2 connections encrypted (v2)").arg(encrypted).arg(facts_.size()));
   }
-  QStringList clientLines;for(auto it=clients.begin();it!=clients.end();++it)clientLines.append(QString("%1 × %2").arg(it.key()).arg(it.value()));
+  QStringList clientLines;for(auto it=clients.begin();it!=clients.end();++it)clientLines.append(QString("%1 × %2").arg(it.key(),QString::number(it.value())));
   if(!clientLines.isEmpty())rows+=row("Clients",clientLines.join("\n"));
-  if(!workError_.isEmpty())rows+=row("Work peers","Not read: "+workError_+(workKnown_?" · previous list kept":" · roles follow Work bytes"));
+  if(!workError_.isEmpty())rows+=row("Work peers","Not read: "+workError_+" · roles follow the Work bytes sent");
   detailRows_->setText("<table cellspacing='0' cellpadding='0'>"+rows.replace("\n","<br>")+"</table>");
   exchanges_->setBytes(received,sent);
   detailHint_->setText(facts_.empty()?QString():QString("Hover a peer for its details · click to keep it"));

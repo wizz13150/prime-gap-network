@@ -28,10 +28,18 @@
 #include <cmath>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <vector>
 
 namespace pgn::ui {
+
+// Byte counters come from Core and are only checked to be non-negative: sums saturate instead of overflowing.
+inline qint64 peerAddBytes(qint64 a, qint64 b)
+{
+    constexpr auto most = std::numeric_limits<qint64>::max();
+    return b > most - a ? most : a + b;
+}
 
 // Adaptive units, the same as the peer table's (kB = 1000 B).
 inline QString peerBytesText(qint64 bytes)
@@ -195,7 +203,7 @@ struct PeerFacts {
     qint64 workSent{};
     PeerRole role{PeerRole::Other};
     PeerExchangeBytes sentBy{}, receivedBy{};
-    qint64 exchanged() const { return sent + received; }
+    qint64 exchanged() const { return peerAddBytes(sent, received); }
 };
 
 inline std::optional<double> peerMilliseconds(const QJsonValue& seconds)
@@ -234,7 +242,7 @@ inline PeerFacts peerFacts(const QJsonObject& p, const QSet<qint64>* workPeers)
         const auto counts = value.toObject();
         for (auto it = counts.begin(); it != counts.end(); ++it) {
             const auto bytes = it.value().toInteger(-1);
-            if (bytes > 0) into[size_t(peerExchangeKind(it.key()))] += bytes;
+            if (bytes > 0) { auto& kind = into[size_t(peerExchangeKind(it.key()))]; kind = peerAddBytes(kind, bytes); }
         }
     };
     add(f.sentBy, p.value("bytessent_per_msg"));
@@ -296,15 +304,16 @@ public:
         peers_ = std::move(peers);
         now_ = now;
         const auto known = [&](qint64 id) { return std::any_of(peers_.begin(), peers_.end(), [&](const auto& p) { return p.id == id; }); };
-        if (hovered_ >= 0 && !known(hovered_)) hovered_ = -1;
         if (selected_ >= 0 && !known(selected_)) selected_ = -1;
         relayout();
+        followLayout();
         emitFocus();
     }
     void setHiddenRoles(const QSet<int>& hidden)
     {
         hidden_ = hidden;
         relayout();
+        followLayout();
         emitFocus();
     }
     const QSet<int>& hiddenRoles() const { return hidden_; }
@@ -336,7 +345,8 @@ protected:
     }
     void mouseMoveEvent(QMouseEvent* event) override
     {
-        const auto id = peerAt(event->position());
+        mouse_ = event->position();
+        const auto id = peerAt(*mouse_);
         setCursor(id >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
         if (id != hovered_) {
             hovered_ = id;
@@ -347,6 +357,7 @@ protected:
     }
     void leaveEvent(QEvent* event) override
     {
+        mouse_.reset();
         if (hovered_ >= 0) {
             hovered_ = -1;
             update();
@@ -439,7 +450,7 @@ protected:
                 // The link is a bar along its length: each kind of exchange takes its share of the bytes.
                 double start = 0;
                 for (size_t kind = 0; kind < size_t(PeerExchangeKinds); ++kind) {
-                    const auto bytes = peer.sentBy[kind] + peer.receivedBy[kind];
+                    const auto bytes = peerAddBytes(peer.sentBy[kind], peer.receivedBy[kind]);
                     if (bytes <= 0) continue;
                     const double share = double(bytes) / double(qMax<qint64>(1, totalByKind(peer)));
                     QPen pen(withAlpha(QColor(QString::fromLatin1(PeerExchangeKindList[kind].color)), dim ? 70 : 230), width);
@@ -536,7 +547,7 @@ private:
     static qint64 totalByKind(const PeerFacts& peer)
     {
         qint64 total = 0;
-        for (size_t kind = 0; kind < size_t(PeerExchangeKinds); ++kind) total += peer.sentBy[kind] + peer.receivedBy[kind];
+        for (size_t kind = 0; kind < size_t(PeerExchangeKinds); ++kind) total = peerAddBytes(total, peerAddBytes(peer.sentBy[kind], peer.receivedBy[kind]));
         return total;
     }
     // 1 px under 3 kB, 4 px near a megabyte, 6 px from 100 MB.
@@ -567,6 +578,14 @@ private:
             }
         }
         return best;
+    }
+    // After a new layout the peers move: the hovered one is whatever is under the mouse now, and a selected peer
+    // that the legend hides is no longer selected (here and in the table).
+    void followLayout()
+    {
+        hovered_ = mouse_ ? peerAt(*mouse_) : -1;
+        setCursor(hovered_ >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        if (selected_ >= 0 && !placedFor(selected_)) select(-1);
     }
     void select(qint64 id)
     {
@@ -658,6 +677,7 @@ private:
     QPointF center_;
     double outer_{120};
     qint64 now_{}, hovered_{-1}, selected_{-1}, lastFocus_{-2};
+    std::optional<QPointF> mouse_;
     bool showLabels_{true}, anyUnmeasured_{}, focusDirty_{true};
 };
 
@@ -675,7 +695,7 @@ public:
         sent_ = sent;
         QStringList lines;
         for (size_t kind = 0; kind < size_t(PeerExchangeKinds); ++kind)
-            if (received_[kind] + sent_[kind] > 0)
+            if (peerAddBytes(received_[kind], sent_[kind]) > 0)
                 lines.append(QStringLiteral("%1: %2 received, %3 sent. %4")
                                  .arg(QString::fromLatin1(PeerExchangeKindList[kind].name), peerBytesText(received_[kind]),
                                       peerBytesText(sent_[kind]), QString::fromLatin1(PeerExchangeKindList[kind].meaning)));
@@ -687,7 +707,7 @@ public:
     int rows() const
     {
         int count = 0;
-        for (size_t kind = 0; kind < size_t(PeerExchangeKinds); ++kind) count += received_[kind] + sent_[kind] > 0;
+        for (size_t kind = 0; kind < size_t(PeerExchangeKinds); ++kind) count += peerAddBytes(received_[kind], sent_[kind]) > 0;
         return count;
     }
     QSize sizeHint() const override { return {280, std::max(1, rows()) * 22}; }
@@ -700,7 +720,7 @@ protected:
         p.setRenderHint(QPainter::Antialiasing);
         p.setFont(peerUiFont(11));
         qint64 largest = 1;
-        for (size_t kind = 0; kind < size_t(PeerExchangeKinds); ++kind) largest = std::max(largest, received_[kind] + sent_[kind]);
+        for (size_t kind = 0; kind < size_t(PeerExchangeKinds); ++kind) largest = std::max(largest, peerAddBytes(received_[kind], sent_[kind]));
         if (rows() == 0) {
             p.setPen(QColor(0x9f, 0xc4, 0xc4));
             p.drawText(rect(), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("Nothing exchanged yet"));
@@ -709,7 +729,7 @@ protected:
         const double nameWidth = 104, valueWidth = 112, barWidth = std::max(30., width() - nameWidth - valueWidth - 12);
         int row = 0;
         for (size_t kind = 0; kind < size_t(PeerExchangeKinds); ++kind) {
-            const auto total = received_[kind] + sent_[kind];
+            const auto total = peerAddBytes(received_[kind], sent_[kind]);
             if (total <= 0) continue;
             const double y = row++ * 22.;
             const QColor color(QString::fromLatin1(PeerExchangeKindList[kind].color));
