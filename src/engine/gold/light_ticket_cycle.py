@@ -37,18 +37,17 @@ from ticket_intent import planned_report_intent
 
 HANDOFF_HEAD_FRESH_SECONDS = 1.0
 # Two miners can draw the same ticket while their reservations travel. The one whose reservation is the later
-# stops at once (TicketTaken): the safety net of Alex's rule (16 Dec 2026) that no ticket is ever computed twice.
-# Asked when the calculation starts, every 2 s during its first 30 s, then every 10 s until it ends (bench
-# 19 Dec 2026: a rival's reservation took over 2 min to reach a node under load, and both miners computed the
-# ticket to the end). The order is the one every node uses (hour E, then digest), so stopping late is never a
-# mistake. A full node asks its own store; a Light Miner asks the door that kept its ticket, which must show
-# the earlier reservation itself (e0b89e7f), never a bare "taken".
+# stops at once (TicketTaken) and gives the ticket up: the safety net of Alex's rule that no ticket is ever computed
+# twice. Asked when the calculation starts, every 2 s during its first 30 s, then every 10 s until it ends (bench
+# 19 Dec 2026: a rival's reservation reached a node over 2 min late and both computed to the end). The order is the
+# one every node uses (hour E, then digest), so a late stop is never a mistake.
 TAKEN_CHECK_SECONDS = 2.0
 TAKEN_WATCH_SECONDS = 30.0
 TAKEN_LATE_CHECK_SECONDS = 10.0
-# After two stops in a row the next ticket is computed whatever happens: nobody can keep a miner from mining
-# by signing reservations a few seconds earlier than its own.
-TAKEN_IN_A_ROW = 2
+# Anti-griefing by proof, not by a blind bypass (Fable audit of ac5c291e: "after two stops, compute the third
+# whatever happens" made duplicates itself). A rival is a verified, signed, earlier reservation; one owner holds one
+# live range per hour, so the same owner stopping this miner twice within an hour is not believed the second time.
+TAKEN_SAME_OWNER_SECONDS = 3600.0
 TICKET_TAKEN = "Another miner reserved this ticket first. Moving to another ticket."
 # How often a report that keeps failing checks that the network still gives its round the same ticket.
 ASSIGNMENT_CHECK_SECONDS = 60.0
@@ -200,6 +199,7 @@ class LightTicketCycle:
         # One deadline per computing thread: concurrent computations never overwrite each other's.
         self._hour_ends = local()
         self._taken_in_a_row = 0
+        self._taken_by = {}  # rival owner -> second it stopped this miner (TAKEN_SAME_OWNER_SECONDS)
         # ticket -> Event set once the node has staged its report (see stream_planned, STAGED_WAIT_SECONDS)
         self._staging, self._staging_lock = {}, Lock()
         # "Stop after the current ticket" (Off menu, 19 Dec 2026): set by the worker's control pipe. No new ticket
@@ -245,15 +245,28 @@ class LightTicketCycle:
     @contextmanager
     def _watch_ticket(self, piece, saved):
         """Ask in the background whether this ticket is still ours. Any doubt leaves the calculation alone."""
-        if piece is None or self._taken_in_a_row >= TAKEN_IN_A_ROW:
+        if piece is None:
             yield
             return
         taken, over, started = Event(), Event(), monotonic()
+        stops = self._taken_by  # rival owner -> monotonic second it stopped this miner
+
+        def believed(rival):
+            if rival is True or not isinstance(rival, str):
+                return rival is True  # a full node's own store: signatures checked there
+            now = monotonic()
+            for owner in [o for o, at in stops.items() if now - at >= TAKEN_SAME_OWNER_SECONDS]:
+                del stops[owner]
+            if rival in stops:
+                return False
+            stops[rival] = now
+            return True
 
         def watch():
             while not over.is_set():
                 try:
-                    if self.client.ticket_taken(piece) and not over.is_set():
+                    rival = self.client.ticket_taken(piece)
+                    if rival and not over.is_set() and believed(rival):
                         taken.set()
                         return
                 except (AttributeError, KeyError, OSError, TypeError, ValueError, WorkConnectionError):
@@ -594,6 +607,9 @@ class LightTicketCycle:
         # signed proof alongside the local round until its publication cursor advances.
         local_rounds = (follow_gold_plan and getattr(self.client, "door_dialogue", None) is False
                         and rules_for(self.client.genesis).report_audits_from)
+
+        own_tickets = (follow_gold_plan and rules_for(self.client.genesis).self_reservation
+                       and rules_for(self.client.genesis).report_audits_from)
 
         def proof_path(number):
             return self._work_route_root / f"self-{number}.json"
@@ -1062,8 +1078,7 @@ class LightTicketCycle:
                                 and following and len(pending) + 1 < MAX_PENDING_REPORTS)
                             else nullcontext())
                 piece = None
-                if follow_gold_plan and rules_for(self.client.genesis).self_reservation:
-                    # Every miner of an issuer-free chain watches its ticket, the Light Miner too (bench 19 Dec).
+                if own_tickets:
                     try:
                         piece = SelfReservation.from_lease(self.client.genesis, assignment["request_id"],
                                                            int(assignment["range"]), self.script,
@@ -1105,6 +1120,8 @@ class LightTicketCycle:
                     # Same round, another ticket: the reports still being published are left alone.
                     self._taken_in_a_row += 1
                     tell(TICKET_TAKEN)
+                    if not local_rounds:
+                        self.client.leave_ticket(piece)
                     try:
                         assignment_head, assignment = observe(round_index)
                     except DrainComplete:

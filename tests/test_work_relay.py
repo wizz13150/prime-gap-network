@@ -306,6 +306,31 @@ class WorkRelayTests(unittest.TestCase):
         sim.run_until(lambda: sim.have_all(range(1, 6), flood), limit=200000)
         self.assert_no_resend(sim)
 
+    def test_a_full_queue_never_drops_the_reservation(self):
+        """Fable audit of ac5c291e (D4): the reservation put first was the one a full queue dropped."""
+        sim = Sim([1, 2], line(2), max_queue=8)
+        relay = sim.relays[1]
+        state = relay._peer(2)
+        sim.publish(1, 8, prefix=b"q")
+        reservation = bytes.fromhex(relay.publish("reservation", signed(b"r-full")))
+        self.assertIn(reservation, state.invq)
+        self.assertEqual(next(iter(state.invq)), reservation)
+        self.assertLessEqual(len(state.invq), 8)
+
+    def test_an_urgent_hash_asked_again_stays_first(self):
+        """Fable audit of ac5c291e (D5): a reservation whose request expired is asked again first, elsewhere too."""
+        sim = Sim([1, 2], line(2))
+        relay = sim.relays[2]
+        state = relay._peer(1)
+        others = ["%02x" % i * 32 for i in range(1, 4)]
+        relay._on_inv(state, {"v": 1, "t": "inv", "h": "".join(others), "s": [10, 10, 10]}, 0.0)
+        urgent = "ef" * 32
+        relay._on_inv(state, {"v": 1, "t": "inv", "h": urgent, "s": [10], "u": [0]}, 0.0)
+        key = next(iter(state.wanted))
+        del state.wanted[key]
+        relay._want(state, key, 10)
+        self.assertEqual(next(iter(state.wanted)), key)
+
     def test_an_older_node_ignores_the_urgent_list(self):
         """The "u" list is optional: a frame without it is read as before, a bad one is refused."""
         sim = Sim([1, 2], line(2))
