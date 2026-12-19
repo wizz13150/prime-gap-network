@@ -187,11 +187,13 @@ class AutonomousWorker:
             except Exception:
                 continue
             return reply.get("accepted") is not False
-        return True  # an older node
+        # No node answered. A search never begins on silence (Astra, 20 Dec 2026): the audit stays offered and is
+        # taken again later. A take alone (no since) only paints the tables: its silence costs nothing.
+        return since is None
 
     def still_first(self, worker, task, since):
-        """False only when this miner's door says another miner's search of this audit ranks first (a door that
-        does not know says nothing: the search goes on)."""
+        """False when this miner's door says another miner's search of this audit ranks first, or that it can no
+        longer hold this search (its draw left the branch). A door that does not answer says nothing: it goes on."""
         taken = [[task.job.draw.report.request, task.job.draw.report.identity[::-1].hex(), task.job.draw.beacon,
                   task.slot]]
         try:
@@ -199,7 +201,9 @@ class AutonomousWorker:
                                                 dict(request=taken[0][0], answers={"taken": taken, "since": since}))
         except Exception:
             return True
-        return not (isinstance(reply, dict) and reply.get("outranked") is True)
+        # Fable, 20 Dec 2026: after a fork the door no longer holds a search whose draw left its branch. It says so
+        # (accepted False): the search stops as when it is outranked.
+        return not (isinstance(reply, dict) and (reply.get("outranked") is True or reply.get("accepted") is False))
 
     def samples(self, worker, task):
         """The function that gives (count, trace) for each centile of this slot."""
@@ -664,6 +668,11 @@ class AutonomousRounds:
                 found = self._find(number, report)
                 if (found is None or found[1].draw.beacon != beacon
                         or (slot, actor) not in self.offered.get(found[0], ())):
+                    # Astra, 20 Dec 2026: a search this node cannot hold (report not indexed here yet, another draw,
+                    # an offer gone with a new head) was told to go on with nothing held, and another miner was
+                    # handed the same audit. A search goes on only once it is held here.
+                    if since is not None:
+                        accepted = False
                     continue
                 if not self._free(found[0], found[1], slot, actor, since):
                     accepted = False
