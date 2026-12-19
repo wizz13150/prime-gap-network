@@ -506,9 +506,15 @@ class AutonomousRounds:
             return None
         with self.lock:
             claim = job.placed.height if job.placed.block is not None else (self.height or 0) + 1
+        rules = rules_for(self.service.genesis)
+        if job.placed.block is not None and height == rules.audit_anchor_height(claim):
+            # The report's official anchor (its own block): never stale. A node that drew this audit before the
+            # block judged a take there "stale", held nothing and handed the same audit to a second miner (bench
+            # 19 Dec 2026, 6 of the last 7 benches: audits computed by two miners at the same time).
+            return height
         if height >= claim:
             return None if job.placed.block is None else STALE
-        return height if rules_for(self.service.genesis).prior_anchor_allowed(claim, height) else STALE
+        return height if rules.prior_anchor_allowed(claim, height) else STALE
 
     def _drawn_on(self, job, draw, beacon, height):
         """This report's audit on the block a neighbour drew it on. Core gives a draw for its own tip only: the
