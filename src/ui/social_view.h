@@ -121,6 +121,7 @@ private:
     void profileAction(const QString& action,const QString& id);
     void selectLeaderboardWindow(int window,bool restoreSaved=true);
     bool restoreLeaderboard();
+    QString chainCardsFile() const;void restoreChainCards();void saveChainCards();
     void fetchLeaderboard(const social::ReadRequest& request,social::Services::Reply reply,bool retryExpired=true);
     void resolveLeaderboardNames(social::Snapshot snapshot, social::Services::Reply reply);
     void reuseLeaderboardNames(social::Snapshot& snapshot) const;

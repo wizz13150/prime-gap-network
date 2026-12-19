@@ -8,6 +8,8 @@
 #include <utility>
 #include <QTextCharFormat>
 #include <QThreadPool>
+#include <QSaveFile>
+#include <QJsonDocument>
 #include "ui/render/horizon_coin_navigation.h"
 #include "ui/render/horizon_workspace_style.h"
 #include "ui/social_light_style.h"
@@ -398,6 +400,7 @@ bool SocialView::saveDrafts(){
 void SocialView::setLeaderboardCacheScope(QString directory, QString genesis){
     leaderboardCacheDirectory_=std::move(directory);
     leaderboardCacheGenesis_=std::move(genesis);
+    restoreChainCards();
     restoreLeaderboard();
     updateAccess();
 }
@@ -420,7 +423,7 @@ void SocialView::setIdentity(social::Identity identity){
     if(identity_.valid()){loadError_=store_.load(identity_,drafts_);loadFailed_=!loadError_.isEmpty();const auto key=store_.path(identity_);if(pending_.contains(key)){drafts_=pending_.value(key);dirty_=true;}else if(pending_.size()>=64){loadFailed_=true;loadError_="Recover pending drafts before editing another identity.";}}
     for(auto& p:pages_){++p.generation;++p.threadGeneration;p.threadBusy=false;if(p.thread)p.thread->clear();p.loaded=p.busy=p.replyMode=false;p.entries.clear();p.miners.clear();p.selectedId.clear();p.nextCursor.clear();p.chatHistoryGeneration.clear();p.observedUtc={};p.leaderboardPeriod.reset();if(p.windowInfo){p.windowInfo->clear();p.windowInfo->setToolTip({});}
         if(p.list){QSignalBlocker block(p.list);p.list->clear();}if(p.detail)p.detail->clear();if(p.ranking)p.ranking->setRowCount(0);if(p.journey)p.journey->setCurrentIndex(0);}
-    leaderboardCache_={};chainCards_.clear();
+    leaderboardCache_={};chainCards_.clear();restoreChainCards();
     // Another identity, or none: the old count must not keep the SOCIAL dot lit until the next good read.
     if(unreadTotal_){unreadTotal_=0;if(unreadTotalChanged)unreadTotalChanged(0);}
     leaderboardWaiters_={};
@@ -661,8 +664,14 @@ void SocialView::fetchLeaderboard(const social::ReadRequest& request,social::Ser
         if(error.isEmpty()){
             if(namesVerified)weak->updateCachedLeaderboardNames(snapshot.miners,request.window);
             auto& cache=weak->leaderboardCache_.at(index);
-            // Two readings of the same period show what the chain just did.
-            if(weak->chainCards_.observe(cache?&*cache:nullptr,snapshot)&&social::chainCardChannel(weak->currentChannel()))weak->renderChat();
+            // Two readings of the same period show what the chain just did. After a restart (an update), the last reading
+            // saved on disk for this period is the one compared: a record set while Horizon was closed still gets its card.
+            std::optional<social::Snapshot> saved;
+            if(!cache)saved=social::leaderboard_cache::load(weak->leaderboardCacheDirectory_,weak->leaderboardCacheGenesis_,snapshot.window);
+            if(weak->chainCards_.observe(cache?&*cache:saved?&*saved:nullptr,snapshot)){
+                weak->saveChainCards();
+                if(social::chainCardChannel(weak->currentChannel()))weak->renderChat();
+            }
             cache=snapshot;
             cache->access.reset();
             weak->saveLeaderboard(*cache);
@@ -696,6 +705,30 @@ void SocialView::fetchLeaderboard(const social::ReadRequest& request,social::Ser
     });
 }
 
+// The chain's cards outlive a restart: one file per genesis, beside the saved leaderboard readings.
+QString SocialView::chainCardsFile() const{
+    if(leaderboardCacheDirectory_.isEmpty()||!social::Identity{leaderboardCacheGenesis_,"public"}.valid())return {};
+    return QDir(leaderboardCacheDirectory_).filePath(leaderboardCacheGenesis_+"/chain-cards.json");
+}
+void SocialView::restoreChainCards(){
+    chainCards_.clear();
+    if(identity_.valid()&&identity_.genesis!=leaderboardCacheGenesis_)return;
+    const auto filename=chainCardsFile();if(filename.isEmpty())return;
+    QFile file(filename);if(!file.open(QIODevice::ReadOnly)||file.size()>256*1024)return;
+    const auto data=QJsonDocument::fromJson(file.readAll()).object();
+    if(data.value("schema")!="PGN_SOCIAL_CHAIN_CARDS_V1"||data.value("genesis")!=leaderboardCacheGenesis_)return;
+    chainCards_.restore(data.value("cards").toArray());
+}
+void SocialView::saveChainCards(){
+    const auto filename=chainCardsFile();if(filename.isEmpty()||(identity_.valid()&&identity_.genesis!=leaderboardCacheGenesis_))return;
+    const auto bytes=QJsonDocument(QJsonObject{{"schema","PGN_SOCIAL_CHAIN_CARDS_V1"},{"genesis",leaderboardCacheGenesis_},
+        {"cards",chainCards_.toJson()}}).toJson(QJsonDocument::Compact);
+    QThreadPool::globalInstance()->start([filename,bytes]{
+        if(!QDir().mkpath(QFileInfo(filename).absolutePath()))return;
+        QLockFile lock(filename+".lock");if(!lock.tryLock(250))return;
+        QSaveFile file(filename);if(!file.open(QIODevice::WriteOnly))return;file.write(bytes);file.commit();
+    });
+}
 void SocialView::saveLeaderboard(const social::Snapshot& snapshot){
     if(leaderboardCacheDirectory_.isEmpty()||snapshot.identity.genesis!=leaderboardCacheGenesis_)return;
     leaderboardCacheRevision_=qMax(leaderboardCacheRevision_+1,QDateTime::currentMSecsSinceEpoch());
@@ -800,7 +833,7 @@ void SocialView::warmLeaderboard(){
                           social::Window::Month,social::Window::AllTime}){
         const auto index=static_cast<int>(window);
         const auto& cached=leaderboardCache_.at(index);
-        if(window==active||!leaderboardWindows_.contains(window)||(!visible&&window!=social::Window::Day)||
+        if(window==active||!leaderboardWindows_.contains(window)||(!visible&&window!=social::Window::Day&&window!=social::Window::AllTime)||
            !leaderboardWaiters_.at(index).isEmpty()||now<leaderboardWarmAfter_.at(index)||
            (cached&&leaderboardFresh(*cached,now)))continue;
         leaderboardWarmAfter_.at(index)=now+60;

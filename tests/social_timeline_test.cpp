@@ -326,6 +326,14 @@ static void cards(){
      check(!quiet.observe(&part,more,now),"A miner entering a partly loaded leaderboard is not a new miner");
      auto empty=reading(Window::Day,300,{miner('1',"Ada",0,1,0)});auto first=empty;first.miners[0].largestGapMerit=RecordedGapMerit{900,false};
      check(!quiet.observe(&empty,first,now),"The first merit of a period beats nothing: no record card");}
+    // Alex, 19 Dec 2026: a restart for an update must not erase the cards, nor bring them back twice.
+    {ChainCards reborn;reborn.restore(chain.toJson());
+     check(reborn.cards().size()==chain.cards().size()&&reborn.cards()[0].id==chain.cards()[0].id&&reborn.cards()[0].title==chain.cards()[0].title
+        &&reborn.cards()[0].time==chain.cards()[0].time&&reborn.cards()[0].minerName==chain.cards()[0].minerName,"The cards read back after a restart differ from the ones saved");
+     auto record=allC;record.miners[1].largestGapMerit=RecordedGapMerit{3142,false};
+     check(!reborn.observe(&allC,record,now)&&reborn.cards().size()==chain.cards().size(),"A record already told before the restart must not come back as a second card");
+     QJsonArray junk;junk.append(QJsonObject{{"kind",9},{"id","card:x"},{"window",0}});junk.append(QJsonObject{{"kind",0},{"id","evil"},{"window",0}});
+     ChainCards guarded;guarded.restore(junk);check(guarded.cards().isEmpty(),"A damaged card file must not draw cards");}
     // In the conversation, a card stands alone between messages.
     TimelineInput in;in.zone=QTimeZone::utc();in.self="a";in.entries={entry(1,"b",0),entry(2,"b",600)};in.cards=chain.cards();
     const auto rows=timeline(in);

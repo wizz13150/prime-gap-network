@@ -1,14 +1,17 @@
 #pragma once
 #include "social/social_data.h"
 #include "social/social_timeline.h"
+#include <QJsonArray>
+#include <QJsonObject>
 
 namespace pgn::social {
 // The chain speaks in the channel: a Gold found, a merit record, a new miner.
 // A card is drawn by this application from two leaderboard readings it
 // already made; nothing is sent to anyone, so nobody can forge one and it
 // costs the network nothing. A card is what THIS Horizon saw while it ran:
-// it starts empty, and a card whose fact the chain takes back (a
-// reorganisation) is removed.
+// it is kept on disk per genesis (Alex, 19 Dec 2026: a restart for an update
+// must not erase the merit records of the day), and a card whose fact the
+// chain takes back (a reorganisation) is removed.
 class ChainCards {
     struct Held { ChainCard card;Window window{};qint64 count{}; };
     QVector<Held> held_;QVector<ChainCard> cards_;
@@ -43,6 +46,29 @@ class ChainCards {
 public:
     const QVector<ChainCard>& cards()const{return cards_;}
     void clear(){held_.clear();cards_.clear();}
+    // Saved and read back by the Social view, one file per genesis.
+    QJsonArray toJson()const{
+        QJsonArray list;
+        for(const auto& item:held_){const auto& c=item.card;
+            list.append(QJsonObject{{"kind",int(c.kind)},{"id",c.id},{"title",c.title},{"text",c.text},{"miner_id",c.minerId},
+                {"miner_name",c.minerName},{"time_ms",c.time.isValid()?c.time.toMSecsSinceEpoch():-1},
+                {"observed_ms",c.observedUtc.isValid()?c.observedUtc.toMSecsSinceEpoch():-1},
+                {"height",c.lastActivityHeight},{"window",int(item.window)},{"count",item.count}});}
+        return list;
+    }
+    void restore(const QJsonArray& list){
+        held_.clear();
+        for(const auto& value:list){const auto o=value.toObject();const auto kind=o.value("kind").toInt(-1),window=o.value("window").toInt(-1);
+            if(kind<0||kind>int(ChainCard::Kind::NewMiner)||window<0||window>int(Window::Hour)||!o.value("id").toString().startsWith("card:"))continue;
+            Held item;item.window=Window(window);item.count=o.value("count").toInteger();auto& c=item.card;c.kind=ChainCard::Kind(kind);
+            c.id=o.value("id").toString();c.title=o.value("title").toString();c.text=o.value("text").toString();
+            c.minerId=o.value("miner_id").toString();c.minerName=o.value("miner_name").toString();c.lastActivityHeight=o.value("height").toInteger(-1);
+            if(const auto t=o.value("time_ms").toInteger(-1);t>0)c.time=QDateTime::fromMSecsSinceEpoch(t,QTimeZone::utc());
+            if(const auto t=o.value("observed_ms").toInteger(-1);t>0)c.observedUtc=QDateTime::fromMSecsSinceEpoch(t,QTimeZone::utc());
+            held_.append(item);}
+        if(held_.size()>Limit)held_.remove(0,held_.size()-Limit);
+        publish();
+    }
     // Compare the reading being replaced with the new one. Returns whether the cards changed.
     bool observe(const Snapshot* before,const Snapshot& after,const QDateTime& now=QDateTime::currentDateTimeUtc()){
         if(!before||!samePeriod(*before,after))return false;
