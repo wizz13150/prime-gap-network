@@ -38,6 +38,11 @@ QColor miningDeviceAccent(QWidget*,const QString& device);
 void presentDevice(QWidget*, const FrontierTelemetrySnapshot&, bool secondary = false);
 // Isolated control observations never replace the production source or graph.
 void presentTestDevice(QWidget*,const FrontierTelemetrySnapshot&);
+// Voie B (lot 144): the lane of another card of this computer, mining with its own worker; never the primary lane.
+void presentAdditionalDevice(QWidget*,const FrontierTelemetrySnapshot&);
+// Several cards mining (voie B): the selected card (empty = none, every card drawn as before) and its click.
+void selectMiningCard(QWidget*,const QString& id);
+void bindMiningCardSelection(QWidget*,std::function<void(const QString&)>);
 void presentCpuInventory(QWidget*, const QJsonObject&);
 void presentCpuController(QWidget*, const QJsonObject& inventory, const QJsonObject& status, bool connected=true);
 void presentResources(QWidget*, const FrontierResourceTelemetrySnapshot&);

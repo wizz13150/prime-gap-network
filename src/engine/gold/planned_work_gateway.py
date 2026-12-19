@@ -1603,6 +1603,9 @@ class PlannedWorkGateway(LightGateway):
             authorization = payload["ticket_authorization"]
             _validate_signature(authorization)
             worker = payload.get("worker", 0)  # voie B: the card asking; its number is signed (S2)
+            from self_reservations import workers_active
+            if worker and not workers_active(self.genesis, int(time())):
+                raise InvalidScope("Tickets per card are not active on this chain yet")
             challenge = worker_ticket_challenge(self.genesis, payload["anchor"], observed["head_hash"],
                                                 signer.script, worker)
             if not signer.verify(signer.script, authorization, challenge):

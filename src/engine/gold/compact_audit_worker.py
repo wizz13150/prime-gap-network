@@ -1697,7 +1697,11 @@ class CompactAuditHandoff:
                         round=report.round_index, owner=report.owner, count_root=report.count_root,
                         scientific_root=report.scientific_root, ticket=report.assigned_ticket)
                    for _, _, report in held.values()]
-        return self._open_audit_exchange(head, "work", dict(reports=reports))
+        body = dict(reports=reports)
+        card = getattr(self.client, "worker", 0)
+        if card:
+            body["worker"] = card  # voie B: this card asks for its own audits; the number is signed with the request
+        return self._open_audit_exchange(head, "work", body)
 
     def _apply_open_audit_work(self, head, held, work, archive=None, *, retried="", hint=""):
         challenger = work.get("challenger")

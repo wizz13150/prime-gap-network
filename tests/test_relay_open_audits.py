@@ -566,6 +566,27 @@ class RelayOpenAuditsTest(unittest.TestCase):
         self.assertEqual(miner.collect(), "ab" * 200, "a miner alone is audited and gets its receipt")
         self.assertEqual(miner.miner_work(OWNER, [])["answer"], [], "answered once, never handed again")
 
+    def test_one_audit_goes_to_one_card_of_an_identity(self):
+        """Voie B, Fable audit finding 4: two cards of one identity never both receive one open audit. The card it
+        was handed to gets it again; a sibling gets it only once that card's short lease ran out."""
+        from time import sleep
+        miner, *_ = node(self.core, OWNER, challenger=FakeChallenger(), handoff=True)
+        self.addCleanup(miner.stop)
+        miner.own_gold(report(), FakeCountProof())
+        self.core.mine(beacon=True)
+        miner.step()
+        self.core.bootstrap = self.core.solo = True
+        self.core.mine()
+        saved = relay_open_audits.CARD_HANDOUT_SECONDS
+        self.addCleanup(setattr, relay_open_audits, "CARD_HANDOUT_SECONDS", saved)
+        relay_open_audits.CARD_HANDOUT_SECONDS = 0.5
+        self.assertEqual(len(miner.miner_work(OWNER, [], worker=1)["answer"]), 1)
+        self.assertEqual(miner.miner_work(OWNER, [], worker=2)["answer"], [], "never to a sibling card meanwhile")
+        self.assertEqual(len(miner.miner_work(OWNER, [], worker=1)["answer"]), 1, "the same card asks again")
+        sleep(0.7)
+        self.assertEqual(len(miner.miner_work(OWNER, [], worker=2)["answer"]), 1, "the lease ran out")
+        self.assertEqual(miner.miner_work(OWNER, [], worker=1)["answer"], [])
+
     def test_light_miner_answers_its_own_gold_under_the_same_draw(self):
         node_service, *_ = node(self.core, AUDITOR, challenger=FakeChallenger(), handoff=True)
         self.addCleanup(node_service.stop)

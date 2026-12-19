@@ -57,12 +57,75 @@ class WorkerTickets(unittest.TestCase):
         self.assertIs(store.receive(piece(OWNER_ONE, 1001, NOW + HOUR, gen(1)), NOW), True)
         # Each worker still holds one live range only.
         self.assertIs(store.receive(piece(OWNER_ONE, 1002, NOW + HOUR, gen(1, "6b")), NOW), False)
-        # Per owner: no second piece on a range before E, even from another worker.
-        self.assertIs(store.receive(piece(OWNER_ONE, 1000, NOW + HOUR, gen(2)), NOW), False)
+        # Per owner: no second piece on a range before E, even from another worker. Two cards drawing one range at
+        # two doors at once is not an offence: not kept, and no strike for the relay (Fable audit, finding 8).
+        self.assertIs(store.receive(piece(OWNER_ONE, 1000, NOW + HOUR, gen(2)), NOW), module.STALE)
         self.assertEqual(store.own_range(OWNER_ONE, NOW, worker=0), 1000)
         self.assertEqual(store.own_range(OWNER_ONE, NOW, worker=1), 1001)
         self.assertEqual(store.held(OWNER_ONE, NOW, worker=1).range, 1001)
         self.assertIsNone(store.held(OWNER_ONE, NOW, worker=2))
+
+    def test_a_card_above_zero_waits_for_the_rule(self):
+        # Fable audit of voie B, finding 1: before the rule's time, a second card's piece would count as worker 0
+        # and replace the attached card's ticket. Nothing above worker 0 is reserved before it.
+        module.WORKER_TICKETS_FROM[CHAIN] = NOW + 10 * HOUR
+        store = self.store()
+        signer = Signer(OWNER_ONE)
+        window = list(range(1000, 1500))
+        first = store.reserve(signer, window, request_for, NOW)
+        with self.assertRaises(ValueError):
+            store.reserve(signer, window, request_for, NOW + 5, worker=3)
+        self.assertEqual(sorted(store.live(NOW + 10)), [first.range])
+        self.assertEqual(store.held(OWNER_ONE, NOW + 10).range, first.range)
+        module.WORKER_TICKETS_FROM.pop(CHAIN)
+        with self.assertRaises(ValueError):
+            store.reserve(signer, window, request_for, NOW + 5, worker=1)
+        self.assertFalse(module.workers_active(CHAIN, NOW))
+
+    def test_a_withdrawn_range_never_goes_to_a_sibling(self):
+        # Fable audit of voie B, finding 2: worker 0 withdrew a range and moved on; the range reopens and worker 1
+        # draws it. Worker 0's signed hour is never handed to worker 1, and worker 0 keeps its live ticket.
+        store = self.store()
+        signer = Signer(OWNER_ONE)
+        window = list(range(1000, 1500))
+        first = store.reserve(signer, window, request_for, NOW, worker=0)
+        then = store.reserve(signer, [n for n in window if n != first.range], request_for, NOW + 10, worker=0)
+        self.assertNotEqual(then.range, first.range)
+        self.assertIsNone(store.reserve(signer, [first.range], request_for, NOW + 20, worker=1))
+        self.assertEqual(store.held(OWNER_ONE, NOW + 21, worker=0).range, then.range)
+        self.assertIsNone(store.held(OWNER_ONE, NOW + 21, worker=1))
+
+    def test_an_unproven_miner_with_a_closed_ticket_takes_its_next_one(self):
+        # Fable audit of voie B, finding 3: a pre-144 miner signs a random first byte, so its next piece can carry
+        # another worker number. Once its first range left the window (claimed in a block), the next piece is
+        # its one live ticket: kept, never HELD for the rest of the first hour.
+        store = self.store()
+        self.assertIs(store.serve(piece(OWNER_ONE, 38, NOW + HOUR, gen(5)), NOW, open_ranges={38, 39},
+                                  strangers=5), True)
+        self.assertIs(store.serve(piece(OWNER_ONE, 39, NOW + HOUR, gen(9)), NOW, open_ranges={39},
+                                  strangers=5), True)
+        # While the first one is still live, an unproven owner keeps one ticket per door (Fable, S1).
+        other = self.store()
+        self.assertIs(other.serve(piece(OWNER_TWO, 40, NOW + HOUR, gen(5)), NOW, open_ranges={40, 41},
+                                  strangers=5), True)
+        self.assertEqual(other.serve(piece(OWNER_TWO, 41, NOW + HOUR, gen(9)), NOW, open_ranges={40, 41},
+                                     strangers=5), HELD)
+
+    def test_a_card_never_asks_a_range_its_siblings_computed(self):
+        # Fable audit of voie B, finding 9: a door without a sibling's report yet must not offer its range again.
+        from pathlib import Path
+        from light_work_client import LightReservations
+        root = Path(self.folder.name) / "identity"
+        zero = LightReservations(root / "outbox", CHAIN, OWNER_ONE, 0, root)
+        three = LightReservations(root / "worker-3" / "outbox", CHAIN, OWNER_ONE, 3, root)
+        later = NOW + 10 * HOUR
+        for tickets, number in ((zero, "1000"), (three, "1001")):
+            tickets.done, tickets.done_until = [number], {number: later}
+            tickets._save()
+        self.assertEqual(zero.exclusions(NOW), ["1000", "1001"])
+        self.assertEqual(three.exclusions(NOW), ["1001", "1000"])
+        alone = LightReservations(root / "outbox", CHAIN, OWNER_ONE, 0)  # no identity folder given: as before
+        self.assertEqual(alone.exclusions(NOW), ["1000"])
 
     def test_before_the_rule_one_ticket_per_owner_as_before(self):
         module.WORKER_TICKETS_FROM[CHAIN] = NOW + 10 * HOUR

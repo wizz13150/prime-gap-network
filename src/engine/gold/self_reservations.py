@@ -65,6 +65,14 @@ def worker_of(genesis, generation, issued):
     return int(generation[:2], 16) & (WORKERS - 1) if start and issued >= start else 0
 
 
+def workers_active(genesis, now):
+    """Whether a card above 0 may take its own ticket: only once the rule's signed issue time is reached. Before,
+    every piece counts as worker 0, so a second card's piece would replace the attached card's ticket
+    (Fable audit of voie B, finding 1)."""
+    start = WORKER_TICKETS_FROM.get(genesis, 0)
+    return bool(start) and now >= start
+
+
 def worker_generation(worker):
     """A fresh signed generation naming this worker: random high bits in the first byte, 15 random bytes."""
     if type(worker) is not int or not 0 <= worker < WORKERS:
@@ -351,6 +359,10 @@ class SelfReservations:
         same_owner = [other for other in known if other.owner == piece.owner]
         # The hour cannot be moved: no second piece for the same range and owner before E.
         if any(other.range == piece.range for other in same_owner):
+            if all(other.worker != piece.worker for other in same_owner if other.range == piece.range):
+                # Two cards of one owner drew one range at two doors at once: the first kept wins, the other
+                # is not kept and no relay takes a strike for it (Fable audit of voie B, finding 8).
+                return STALE
             return False
         saved = self._withdrawn(db, piece.owner, piece.range, piece.request, now)
         if saved is not None and (saved.generation, saved.deadline) != (piece.generation, piece.deadline):
@@ -562,15 +574,21 @@ class SelfReservations:
                     db.execute("ROLLBACK")
                     return EXPIRED
                 known = self._rows(db, now)
-                verdict = self._judge_known(db, piece, known, now, open_ranges, self._spent(db, piece.owner))
-                if verdict is STALE:
+                spent = self._spent(db, piece.owner)
+                verdict = self._judge_known(db, piece, known, now, open_ranges, spent)
+                live_siblings = [other for other in known if other.owner == piece.owner
+                                 and other.worker != piece.worker and other.range not in spent
+                                 and (open_ranges is None or other.range in open_ranges)]
+                if verdict is STALE and any(other.range == piece.range for other in live_siblings):
+                    verdict = HELD  # another card of this owner holds the range
+                elif verdict is STALE:
                     verdict = EXPIRED
                 elif verdict is False:
                     verdict = HELD
                 elif any(other.range == piece.range and other.owner != piece.owner for other in known):
                     verdict = TAKEN  # first kept: a served piece never competes for a range
-                elif not proven and any(other.owner == piece.owner and other.worker != piece.worker
-                                        for other in known):
+                elif not proven and live_siblings:
+                    # Only a live ticket counts: a spent or closed one no longer holds a door (Fable voie B, 3).
                     verdict = HELD  # an owner without proven work keeps one live ticket per door (Fable, S1)
                 elif not proven and self._strangers(db, now, open_ranges) >= strangers:
                     verdict = FULL
@@ -650,6 +668,8 @@ class SelfReservations:
         issued = self._now(now)
         if signer.chain != self.genesis:
             raise ValueError("The signing identity belongs to another chain")
+        if worker and not workers_active(self.genesis, issued):
+            raise ValueError("Tickets per card are not active on this chain yet")
         owner = signer.script
         slot = (owner, worker)
         admitted = set(window) if open_ranges is None else open_ranges
@@ -675,6 +695,10 @@ class SelfReservations:
             request = request_for(number)
             with closing(sqlite3.connect(self.path)) as db:
                 piece = self._withdrawn(db, owner, number, request, issued)
+            if piece is not None and piece.worker != worker:
+                # Another card withdrew this range: its hour is that card's, never handed to a sibling
+                # (Fable audit of voie B, finding 2). The caller asks again and draws another range.
+                return None
             if piece is None:
                 generation = worker_generation(worker)
                 deadline = issued + HOUR

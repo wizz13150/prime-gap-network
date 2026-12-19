@@ -1018,6 +1018,11 @@ public:
         update();
     }
 
+    // Voie B (lot 144, Alex 19 Dec 2026): with several cards mining, one is selected (its cloud output and tables);
+    // the others are drawn slightly greyed. Empty = no selection (one card mining): every card as before.
+    void setSelectedMiningCard(const QString& id){if(m_selectedCard.compare(id,Qt::CaseInsensitive)){m_selectedCard=id;update();}}
+    void setCardSelectHandler(std::function<void(const QString&)> handler){m_cardSelectHandler=std::move(handler);}
+
     void setDeviceControlHandler(std::function<void(const FrontierDeviceControlCommand&)> handler)
     {
         m_deviceControlHandler = std::move(handler);
@@ -1187,6 +1192,16 @@ protected:
 
     void mousePressEvent(QMouseEvent* event) override
     {
+        if(event->button()==Qt::LeftButton&&m_cardSelectHandler&&!m_selectedCard.isEmpty()){
+            // A click on a card's body selects it; its switch, slider, menu and chevron keep their own action.
+            bool control=false;
+            for(const auto& hit:m_deviceControlHits)control|=hit.toggle.contains(event->position())||hit.slider.contains(event->position())||hit.menu.contains(event->position());
+            for(const DeviceCollapseHit& hit:m_deviceCollapseHits)control|=hit.area.contains(event->position());
+            if(!control)for(const auto& hit:m_cardSelectHits)if(hit.first.contains(event->position())){
+                if(hit.second.compare(m_selectedCard,Qt::CaseInsensitive))m_cardSelectHandler(hit.second);
+                break;
+            }
+        }
         if(event->button()==Qt::LeftButton){
             for(const auto& hit:m_responsiveSectionHits)if(hit.first.contains(event->position())){
                 m_responsiveSection=hit.second;update();event->accept();return;
@@ -5597,15 +5612,21 @@ private:
                 {"footer_start",bands.footerStart}});
         };
         qreal cardX=startX;
+        m_cardSelectHits.clear();
         if(summaryWidth>0)recordCard("@total","TOTAL",QRectF(cardX,m_deviceStripRect.top(),summaryWidth,compact?(m_collapsedDevices.value("@total",true)?124.:154.):podHeight),!m_collapsedDevices.value("@total",true));
         if(summaryWidth>0){drawPgnTotalCard(painter,QRectF(cardX,m_deviceStripRect.top(),summaryWidth,compact?(m_collapsedDevices.value("@total",true)?124.:154.):podHeight));cardX+=summaryWidth+(cards.isEmpty()?0:cardGap);}
         for(int i=0;i<cards.size();++i){const auto& card=cards[i];
             const QRectF cardRect(cardX,m_deviceStripRect.top(),cardWidths[i],compact?(m_collapsedDevices.value(card.stableId,true)?(pgn::ui::hasCpuThreadBudget(card.kind,card.snapshot.raw)?128.:112.):154.):podHeight);
             recordCard(card.stableId,card.kind,cardRect,!m_collapsedDevices.value(card.stableId,true));
             if(cardRect.intersects(m_deviceStripRect)){
+                const bool selectable=card.kind=="GPU"&&!m_selectedCard.isEmpty();
+                if(selectable)m_cardSelectHits.append({cardRect.intersected(m_deviceStripRect),card.stableId});
+                const bool dimmed=selectable&&card.stableId.compare(m_selectedCard,Qt::CaseInsensitive);
+                if(dimmed){painter.save();painter.setOpacity(.55);}
                 if(m_collapsedDevices.value(card.stableId,true))
                     drawCompactLanePod(painter,cardRect,card.snapshot,card.label,card.color,card.kind,card.stableId);
                 else drawHybridLanePod(painter,cardRect,card.snapshot,card.history,card.label,card.color,card.kind,card.stableId);
+                if(dimmed)painter.restore();
             }
             cardX+=cardWidths[i]+cardGap;
         }
@@ -7276,6 +7297,7 @@ private:
     QVector<UiTooltipHit> m_uiTooltipHits;
     std::function<void(const FrontierDeviceControlCommand&)> m_deviceControlHandler;
     std::function<bool(const QString&)> m_deviceDrainHandler;
+    QString m_selectedCard;std::function<void(const QString&)> m_cardSelectHandler;QVector<QPair<QRectF,QString>> m_cardSelectHits;
     FrontierGpuControllerUi::Snapshot m_gpuControllerSnapshot;
     std::function<void(qint64, qint64)> m_legacyDifficultyRangeHandler;
     qint64 m_lastDifficultyRequestMinMs{std::numeric_limits<qint64>::min() / 2};
@@ -7485,6 +7507,10 @@ void presentTestDevice(QWidget* widget,const FrontierTelemetrySnapshot& sample){
  if(!sample.raw.value("pgn_test_only").toBool()||sample.gpuUuid!="GPU-33f44d5c-91e4-6ab6-1e45-8c93135fd265")return;
  static_cast<ObservatoryCanvas*>(widget)->setAdditionalTelemetrySnapshot(sample.gpuUuid,sample);
 }
+void presentAdditionalDevice(QWidget* widget,const FrontierTelemetrySnapshot& sample){
+ if(sample.gpuUuid.isEmpty()||!sample.raw.value("pgn_card_worker").toBool())return;
+ static_cast<ObservatoryCanvas*>(widget)->setAdditionalTelemetrySnapshot(sample.gpuUuid,sample);
+}
 void presentCpuInventory(QWidget* widget,const QJsonObject& inventory) {
     const QString identity="CPU/"+inventory.value("host").toString().toUpper()+"/"+QString::number(inventory.value("processor_group").toInt());
     if(widget->property("pgn_cpu_control_devices").toStringList().contains(identity))return;
@@ -7540,6 +7566,10 @@ void presentGap(QWidget* widget, const FrontierGapEvent& event, bool secondary) 
 static_cast<ObservatoryCanvas*>(widget)->addGapEvent(event, secondary); }
 void bindMiningResourceControls(QWidget* widget,std::function<void(const QString&,const QString&,bool,int)> handler){
  static_cast<ObservatoryCanvas*>(widget)->setDeviceControlHandler([handler=std::move(handler)](const auto& c){handler(c.deviceId,c.requestId,c.enabled,c.budgetPercent);});
+}
+void selectMiningCard(QWidget* widget,const QString& id){static_cast<ObservatoryCanvas*>(widget)->setSelectedMiningCard(id);}
+void bindMiningCardSelection(QWidget* widget,std::function<void(const QString&)> handler){
+ static_cast<ObservatoryCanvas*>(widget)->setCardSelectHandler(std::move(handler));
 }
 void bindMiningDrain(QWidget* widget, std::function<bool(const QString&)> handler) {
  static_cast<ObservatoryCanvas*>(widget)->setDeviceDrainHandler(std::move(handler));

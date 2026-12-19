@@ -52,7 +52,7 @@ from open_gold_audits import (OpenGoldAuditError, OpenGoldAuditOpening, OpenRece
                               place_from_wire, place_wire, qualify, qualify_autonomous, reports_in_block,
                               ticket_subject)
 from relay_gold import decode_piece, encode_piece
-from self_reservations import SelfReservation
+from self_reservations import WORKERS, SelfReservation, workers_active
 from work_relay import STALE
 
 OPENING, ANSWER, RECEIPT = "open-opening", "open-answer", "open-receipt"
@@ -84,6 +84,10 @@ ROUTE_SCHEMA = "PGN_LIGHT_OPEN_AUDIT_V1"
 ROUTE_FIELDS = {"work": {"actor", "head_hash", "reports", "signature"},
                 "open": {"actor", "head_hash", "opening", "signature"},
                 "answer": {"actor", "head_hash", "request", "answers", "signature"}}
+# Voie B (lot 144): a card of one identity names itself in its signed work request. A drawn audit handed to one card
+# is not handed to a sibling card for this long, so two cards never compute one audit (Fable audit, finding 4). Past
+# it, a card that never answered gives the audit back to its siblings, as a lease that runs out (SQS visibility).
+CARD_HANDOUT_SECONDS = 300
 CHALLENGER_LABEL = "pgn-open-audit-challenger"
 _REPORT_FIELDS = {"chain", "request", "range", "round", "owner", "count_root", "scientific_root", "ticket"}
 
@@ -118,7 +122,10 @@ def open_audit_route(gateway, action, payload):
     service = getattr(gateway, "open_audits", None)
     if service is None or not service.handoff:
         raise InvalidScope("Open audits are not handed to a light miner on this node")
-    if type(payload) is not dict or payload.keys() != ROUTE_FIELDS[action]:
+    card = payload.get("worker", 0) if type(payload) is dict and action == "work" else 0
+    if (type(payload) is not dict or payload.keys() - {"worker"} != ROUTE_FIELDS[action]
+            or ("worker" in payload and (action != "work" or type(card) is not int or not 0 < card < WORKERS
+                                         or not workers_active(gateway.genesis, int(time.time()))))):
         raise InvalidScope("Expected an exact open audit request")
     actor = payload["actor"]
     if type(actor) is not str or SCRIPT.fullmatch(actor) is None:
@@ -130,7 +137,7 @@ def open_audit_route(gateway, action, payload):
                            dialogue_challenge(gateway.genesis, head["head_hash"], actor, "open-" + action, body)):
         raise InvalidScope("The open audit request is not signed by its actor")
     if action == "work":
-        result = service.miner_work(actor, payload["reports"])
+        result = service.miner_work(actor, payload["reports"], worker=card)
         if getattr(service, "autonomous", None) is not None:
             from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET
             # A historical job already contains both slots. Preserve the old
@@ -283,6 +290,7 @@ class OpenAuditService:
         self._lock = threading.RLock()
         self._busy = set()
         self._answer_after = {}  # actor -> (first offered subject, first page, end of sorted tail)
+        self._card_handout = {}  # (request, actor) -> (card, until): an audit handed to one card of an identity
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gold-open-audit-answer")
         self._stop = threading.Event()
         self._thread = None
@@ -1306,7 +1314,7 @@ class OpenAuditService:
             rows[report.request, report.owner] = row, deadline
         return rows
 
-    def miner_work(self, actor, reports):
+    def miner_work(self, actor, reports, *, worker=0):
         """What the light miner does next: the drawn audits it should answer (opening and work read from this
         node's Core) and, among the reports it still holds, its claimed Golds whose beacon exists (to open)."""
         served = self._require_served(actor)
@@ -1329,6 +1337,10 @@ class OpenAuditService:
                 if (actor == opening.challenger or actor in self.answers.get(request, {})
                         or (request, actor) in self.dissent or request in self.settled):
                     continue
+                with self._lock:
+                    card, until = self._card_handout.get((request, actor), (worker, 0.0))
+                if card != worker and time.monotonic() < until:
+                    continue  # handed to a sibling card of this identity a moment ago
                 try:
                     draw = self.draw_of(opening)
                 except CoreRpcError:
@@ -1354,6 +1366,9 @@ class OpenAuditService:
                     if self.openings.get(request, (None,))[0] is not opening:
                         continue
                     self._idle_replay.discard(request)
+                    self._card_handout[request, actor] = worker, time.monotonic() + CARD_HANDOUT_SECONDS
+                    while len(self._card_handout) > 4 * MAX_OPEN_AUDITS:
+                        self._card_handout.pop(next(iter(self._card_handout)))
                 if not answer:
                     first = request
                 answer.append(dict(opening=opening.to_wire(), work=work))

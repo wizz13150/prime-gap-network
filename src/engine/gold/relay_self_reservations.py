@@ -39,7 +39,7 @@ from gold_chain_rules import rules_for
 from horizon_core_rpc import CoreRpcError
 from light_gateway import SCRIPT, CoreObservationError, HeadChanged, InvalidScope, _hash
 from relay_gold import decode_piece, encode_piece
-from self_reservations import FULL, POOL, SKEW, WORKERS, PoolShort, SelfReservation, lane_request
+from self_reservations import FULL, POOL, SKEW, WORKERS, PoolShort, SelfReservation, lane_request, workers_active
 from work_relay import STALE
 
 RESERVATION = "reservation"
@@ -407,6 +407,8 @@ class SelfReservationService:
             raise InvalidScope("Expected an owner, an exact head and the ranges it already computed")
         owner, proven_range = payload["owner"], self._proven_range(payload)
         worker = payload.get("worker", 0)  # voie B: the card asking; absent from older Light Miners (worker 0)
+        if worker and not workers_active(self.gateway.genesis, int(time())):
+            raise InvalidScope("Tickets per card are not active on this chain yet")
         self._served_owner(owner)
         deferred = set()
         door, store, (head, anchor, ranges) = self._door(payload["head_hash"], deferred=deferred)

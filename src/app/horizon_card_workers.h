@@ -51,6 +51,7 @@ public:
     std::function<QProcessEnvironment()> environment;                        // the attached worker's launch environment
     std::function<void(const QString& device, const QJsonObject& packet)> onObservation;
     std::function<void(const QString& device)> onChanged;
+    std::function<QString()> attachedDevice;  // the card the attached worker mines on (worker 0)
     std::function<bool()> canReconnect;     // same rule as the attached worker (no restart while closing or updating)
     std::function<void()> onAllStopped;     // the last running card worker ended
 
@@ -79,6 +80,18 @@ public:
         const auto at = m_workers.find(key(device));
         return at == m_workers.end() ? nullptr : at->second.worker;
     }
+    // The card's own folder (its tickets and reports) and the last line its worker reported.
+    QString stateFolder(const QString& device) const
+    {
+        const auto at = m_workers.find(key(device));
+        return at == m_workers.end() ? QString{} : QDir(m_state).filePath(QStringLiteral("worker-%1").arg(at->second.number));
+    }
+    QString summary(const QString& device) const
+    {
+        const auto at = m_workers.find(key(device));
+        return at == m_workers.end() ? QString{} : at->second.summary->text();
+    }
+
     QStringList devices() const
     {
         QStringList out;
@@ -92,6 +105,8 @@ public:
         if (!gpuId(device)) return QStringLiteral("Not a local GPU");
         if (architecture != 86 && architecture != 89 && architecture != 120) return QStringLiteral("GPU not supported");
         if (!environment) return QStringLiteral("No miner environment");
+        // Never two miners on one card: the attached card is worker 0's (Fable audit of voie B, finding 6).
+        if (attachedDevice && key(attachedDevice()) == key(device)) return QStringLiteral("Already mining on this card");
         auto at = m_workers.find(key(device));
         if (at == m_workers.end()) {
             const int number = cardNumber(device);
@@ -147,9 +162,16 @@ public:
 
     ~HorizonCardWorkers() override
     {
-        // Workers first: each one still refers to its toggle and label, which m_hidden owns.
-        for (auto& [id, card] : m_workers) delete card.worker;
-        m_workers.clear();
+        // Workers first: each one still refers to its toggle and label, which m_hidden owns. A worker whose process
+        // is still alive can report its end while it is deleted: nothing is called back from here, and each entry
+        // leaves the map before its worker is deleted (Fable audit of voie B, finding 10).
+        onObservation = nullptr; onChanged = nullptr; onAllStopped = nullptr; canReconnect = nullptr;
+        while (!m_workers.empty()) {
+            auto* worker = m_workers.begin()->second.worker;
+            m_workers.erase(m_workers.begin());
+            worker->onFinished = nullptr; worker->onObservation = nullptr; worker->onStarted = nullptr;
+            delete worker;
+        }
     }
 
 private:
@@ -163,14 +185,40 @@ private:
 
     static QString key(const QString& device) { return device.toLower(); }
 
+public:
+    // The attached card (worker 0) is remembered next to the card numbers, so that after an update it is the
+    // attached one again and no card changes number (Fable audit of voie B, finding 6).
+    void rememberAttached(const QString& device)
+    {
+        if (!gpuId(device)) return;
+        auto numbers = savedNumbers();
+        if (numbers.value(QStringLiteral("attached")).toString() == key(device)) return;
+        numbers.insert(QStringLiteral("attached"), key(device));
+        saveNumbers(numbers);
+    }
+    QString rememberedAttached() const
+    {
+        const auto device = savedNumbers().value(QStringLiteral("attached")).toString();
+        return gpuId(device) ? device : QString{};
+    }
+
+private:
+    QJsonObject savedNumbers() const
+    {
+        QFile file(QDir(m_state).filePath(QStringLiteral("card-workers.json")));
+        return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.read(65536)).object() : QJsonObject{};
+    }
+    bool saveNumbers(const QJsonObject& numbers) const
+    {
+        QSaveFile out(QDir(m_state).filePath(QStringLiteral("card-workers.json")));
+        return out.open(QIODevice::WriteOnly) && out.write(QJsonDocument(numbers).toJson(QJsonDocument::Compact)) >= 0
+               && out.commit();
+    }
+
     // The card's number on this computer: kept per GPU UUID; a new card takes the smallest free one (1..63).
     int cardNumber(const QString& device)
     {
-        const auto path = QDir(m_state).filePath(QStringLiteral("card-workers.json"));
-        QJsonObject numbers;
-        QFile file(path);
-        if (file.open(QIODevice::ReadOnly)) numbers = QJsonDocument::fromJson(file.read(65536)).object();
-        file.close();
+        auto numbers = savedNumbers();
         const auto saved = numbers.value(key(device));
         if (saved.isDouble() && saved.toInt() >= 1 && saved.toInt() < 64) return saved.toInt();
         QSet<int> used;
@@ -180,11 +228,7 @@ private:
         while (number < 64 && used.contains(number)) ++number;
         if (number >= 64) return 0;
         numbers.insert(key(device), number);
-        QSaveFile out(path);
-        if (!out.open(QIODevice::WriteOnly) || out.write(QJsonDocument(numbers).toJson(QJsonDocument::Compact)) < 0
-            || !out.commit())
-            return 0;
-        return number;
+        return saveNumbers(numbers) ? number : 0;
     }
 
     QString m_root, m_state, m_genesis;

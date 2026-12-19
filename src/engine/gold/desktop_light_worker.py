@@ -289,6 +289,7 @@ def main():
                                  observe_work_retry=observe_work_retry,
                                  observe_exchange=report_gateway_exchange)
         client.worker = worker
+        client.card_root = args.state_root  # voie B: the sibling cards' computed ranges are read from here
         if ca_file:
             os.environ["SSL_CERT_FILE"] = ca_file
         engine = program(args.bundle / "network" / "horizon-engine-host")

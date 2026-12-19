@@ -4,6 +4,7 @@ from hashlib import sha256
 from hmac import compare_digest
 from http.client import HTTPSConnection, IncompleteRead
 from ipaddress import ip_address
+from pathlib import Path
 import json
 import logging
 import os
@@ -307,11 +308,13 @@ class LightReservations:
     SCHEMA = "PGN_LIGHT_RESERVATIONS_V1"
     NAME = "light-reservations.json"
 
-    def __init__(self, folder, genesis, owner, worker=0):
+    def __init__(self, folder, genesis, owner, worker=0, card_root=None):
         # Voie B: one file per worker, so that two cards never share a ticket (worker 0 keeps the old name).
         name = self.NAME if not worker else f"light-reservations-w{worker}.json"
         self.path = None if folder is None else folder / name
         self.genesis, self.owner, self.worker = genesis, owner, worker
+        # The identity's state folder: worker 0 there, worker N in worker-N below it (desktop_light_worker).
+        self.card_root = None if card_root is None else Path(card_root)
         self.anchor = self.piece = self.gold = None
         self.done = []       # range numbers as text, oldest first
         self.done_until = {}  # signed E, never the saving or restart time
@@ -331,9 +334,13 @@ class LightReservations:
             piece = saved.get("piece")
             if piece is not None:
                 piece = SelfReservation.from_wire(piece)
-                if (piece.genesis != self.genesis or piece.owner != self.owner or piece.worker != self.worker
+                if (piece.genesis != self.genesis or piece.owner != self.owner
                         or not SHA256_HEX.fullmatch(str(saved.get("anchor")))):
                     raise ValueError("The saved reservation belongs to another miner")
+                if piece.worker != self.worker:
+                    # Signed before this miner had a card number (a random first byte): only this piece is left
+                    # out, the computed ranges and the last Gold are kept (Fable audit of voie B, nit of finding 3).
+                    piece = None
             if (type(done) is not list or any(type(item) is not str or not item.isdigit() for item in done)
                     or type(requests) is not dict
                     or any(not SHA256_HEX.fullmatch(key) or type(value) is not str or not value.isdigit()
@@ -386,11 +393,53 @@ class LightReservations:
             self._save()
 
     def exclusions(self, now):
-        """Undated legacy hints cannot overrule the audit ledger. Keep live signed hours across doors."""
+        """Undated legacy hints cannot overrule the audit ledger. Keep live signed hours across doors.
+
+        Voie B: the ranges the sibling cards of this identity computed are excluded too, so that a door that has
+        not received a sibling's report yet never offers its range again (Fable audit of voie B, finding 9)."""
         with self._lock:
             if not rules_for(self.genesis).report_audits_from:
-                return list(self.done)
-            return [n for n in self.done if self.done_until.get(n, 0) > now]
+                own = list(self.done)
+            else:
+                own = [n for n in self.done if self.done_until.get(n, 0) > now]
+        siblings = [n for n in self._sibling_done(now) if n not in own]
+        if not siblings:
+            return own
+        room = min(len(siblings), DOOR_DONE_RANGES // 2)
+        return own[-(DOOR_DONE_RANGES - room):] + siblings[-room:]
+
+    def _sibling_files(self):
+        if self.card_root is None or self.path is None:
+            return []
+        own_base = self.card_root if not self.worker else self.card_root / f"worker-{self.worker}"
+        try:
+            relative = self.path.parent.relative_to(own_base)
+        except ValueError:
+            return []
+        files = [self.card_root / relative / self.NAME]
+        for folder in sorted(self.card_root.glob("worker-*")):
+            number = folder.name[len("worker-"):]
+            if number.isdigit() and 0 < int(number) < 64:
+                files.append(folder / relative / f"light-reservations-w{int(number)}.json")
+        return [path for path in files if path != self.path]
+
+    def _sibling_done(self, now):
+        """The ranges the other cards of this identity computed, still within their signed hour."""
+        found = []
+        for path in self._sibling_files():
+            try:
+                with path.open("rb") as source:
+                    saved = json.loads(source.read(16385))
+            except (OSError, ValueError):
+                continue
+            if (type(saved) is not dict or saved.get("schema") != self.SCHEMA or saved.get("genesis") != self.genesis
+                    or saved.get("owner") != self.owner or type(saved.get("done")) is not list):
+                continue
+            deadlines = saved.get("done_until") if type(saved.get("done_until")) is dict else {}
+            dated = rules_for(self.genesis).report_audits_from
+            found += [n for n in saved["done"][-DOOR_DONE_RANGES:] if type(n) is str and n.isdigit()
+                      and (not dated or (type(deadlines.get(n)) is int and deadlines[n] > now))]
+        return list(dict.fromkeys(found))
 
     def _spend(self, number):
         if number not in self.done:
@@ -1690,7 +1739,8 @@ class LightWorkClient:
     def _door_state(self, folder, owner):
         tickets = self._door_tickets
         if tickets is None or tickets.owner != owner or tickets.worker != self.worker:
-            tickets = self._door_tickets = LightReservations(folder, self.genesis, owner, self.worker)
+            tickets = self._door_tickets = LightReservations(folder, self.genesis, owner, self.worker,
+                                                             getattr(self, "card_root", None))
         return tickets
 
     def _door_exchange(self, gateway, route, payload, head_hash, key):
