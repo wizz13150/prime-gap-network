@@ -540,7 +540,7 @@ class SelfReservationService:
     def ticket(self, now=None, *, worker=0):
         """This node's reservation resolved by Core as a Work range (pgnpreviewticketlane), at the head the
         window was read on: what the miner computes, and the lease its Gold claim carries."""
-        piece = self.reserve(now, worker=worker)
+        piece = self.reserve(now, worker=worker) if worker else self.reserve(now)  # worker 0: the call as before
         observed = self.window()
         if observed is None or piece.range not in self.open_ranges(observed, piece.range):
             raise HeadChanged("Self reservation closed before lane resolution")

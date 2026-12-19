@@ -211,10 +211,13 @@ class BeforeTheHeight(exp.Expiry):
 
 class Off(unittest.TestCase):
     def test_only_the_16_december_testnet_sets_it(self):
-        for genesis, rules in RULE_TABLE[:-1]:
+        # The 16 Dec testnet (1b003fb5) sets it, and so does every later one (551f12d3, 17 Dec, keeps its rules).
+        first = next(index for index, (genesis, _) in enumerate(RULE_TABLE) if genesis.startswith("1b003fb5"))
+        for genesis, rules in RULE_TABLE[:first]:
             self.assertEqual(rules.ticket_unique_from, 0, genesis)
             self.assertFalse(rules.unique_tickets_active(10 ** 6))
-        self.assertTrue(RULE_TABLE[-1][1].unique_tickets_active(1))
+        for genesis, rules in RULE_TABLE[first:]:
+            self.assertTrue(rules.unique_tickets_active(1), genesis)
 
 
 del exp.Expiry  # run once, by its own file

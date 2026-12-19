@@ -128,6 +128,20 @@ class WorkerTickets(unittest.TestCase):
         self.assertEqual(five.path.name, "light-reservations-w5.json")
         self.assertEqual((zero.worker, five.worker), (0, 5))
 
+    def test_horizon_and_the_engine_activate_at_the_same_time(self):
+        import re
+        from pathlib import Path
+        import ast
+        source = (Path(__file__).resolve().parents[1] / "src" / "engine" / "gold" / "self_reservations.py").read_text("utf-8")
+        # The shipped table, read from the source (other tests of this file add entries to the imported one).
+        WORKER_TICKETS_FROM = next(ast.literal_eval(node.value) for node in ast.parse(source).body
+                                   if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "WORKER_TICKETS_FROM")
+        header = (Path(__file__).resolve().parents[1] / "src" / "app" / "horizon_card_workers.h").read_text("utf-8")
+        table = header.split("workerTicketsActivations[] = {", 1)[1].split("};", 1)[0]
+        app = {genesis.lower(): int(issued) for genesis, issued in re.findall(r'\{"([0-9a-fA-F]*)",\s*([0-9]+)\}', table)
+               if int(issued) > 0}
+        self.assertEqual(app, {genesis.lower(): int(issued) for genesis, issued in WORKER_TICKETS_FROM.items()})
+
 
 def module_verify(actor, signature, challenge):
     from test_self_reservations import fake_verify

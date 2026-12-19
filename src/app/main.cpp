@@ -21,6 +21,7 @@
 #include "app/computer_network.h"
 #include "app/horizon_error_boxes.h"
 #include "app/horizon_light_worker.h"
+#include "app/horizon_card_workers.h"
 #include "app/horizon_diagnostics.h"
 #include "app/paired_report_retry.h"
 #include "ui/horizon_role_selector.h"
@@ -2575,6 +2576,76 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto switchTo=std::make_shared<QString>(),switchFrom=std::make_shared<QString>();
    const auto switchStarted=std::make_shared<bool>(false);
    const auto switchRun=std::make_shared<QElapsedTimer>();
+   // Voie B (lot 144, Alex 19 Dec 2026): once worker tickets are live on this chain, every other card switched ON
+   // mines too, with its own worker and its own ticket under the same identity. The attached card is worker 0.
+   auto* cardWorkers=new pgn::app::HorizonCardWorkers(lightWorker,root,state,installedGenesis);
+   const bool cardWorkersLive=!paired&&issuerFreeChain&&pgn::app::workerTicketsFrom(installedGenesis)>0;
+   cardWorkers->environment=[root,installedGenesis,state]{
+    return pgn::app::lightLaunchEnvironment(root,installedGenesis,state,false,QCoreApplication::applicationDirPath());
+   };
+   // Each card's packets go through its own presentation (the code of the attached card), then to its own lane:
+   // its points reach the cloud of tab 01 like those of the attached card.
+   const auto cardViews=std::make_shared<std::map<QString,pgn::ui::HorizonLightMiningPresentation*>>();
+   const auto cardView=[cardWorkers,cardViews,canvas,pgn](const QString& id){
+    auto& view=(*cardViews)[id.toLower()];
+    if(view)return view;
+    auto* created=new pgn::ui::HorizonLightMiningPresentation(cardWorkers);
+    view=created;
+    created->changed=[created,id,cardWorkers,canvas,pgn,sequence=qint64{},gapRates=pgn::mining::GapRateWindow{}]() mutable {
+     auto* worker=cardWorkers->worker(id);
+     const auto observed=created->observation();
+     if(!worker||observed.isEmpty())return;
+     const auto phase=observed.value("phase").toString();
+     const bool audit=observed.value("work_role")=="audit";
+     const bool retained=phase=="computed"||phase=="staged";
+     const bool active=created->active()&&phase=="computing"&&!observed.value("sample_stale").toBool();
+     const auto statistics=observed.value("result_scope").toObject().value("statistics").toObject();
+     int minimum=0;
+     const auto bins=statistics.value("threshold_counts").toObject();
+     for(auto it=bins.begin();it!=bins.end();++it){
+      bool valid=false;const auto value=it.key().toInt(&valid);
+      if(valid&&value>0&&(!minimum||value<minimum))minimum=value;
+     }
+     FrontierTelemetrySnapshot lane;
+     lane.stale=observed.value("sample_stale").toBool();
+     lane.authoritative=true;lane.sequence=++sequence;lane.observedUtc=QDateTime::currentDateTimeUtc();
+     lane.runId=observed.value("ticket_id").toString();lane.sourceMode="live";lane.gpuUuid=id;
+     lane.gpuName=canvas->property("pgn_card_names").toJsonObject().value(id.toLower()).toString();
+     lane.state=active?"running":retained?"complete":"idle";lane.terminalSealed=retained;
+     lane.producerStatus=lane.state;
+     lane.domainStart=observed.value("start").toString();lane.domainEnd=observed.value("end").toString();
+     lane.rowsCompleted=observed.value("positions").toString();lane.rowsTotal=observed.value("positions_total").toString();
+     const auto start=pgn::wallet::atlasInteger(observed.value("start"));
+     if(start>0)lane.numberBits=int(boost::multiprecision::msb(start))+1;
+     if(active&&observed.value("gpu_utilization").isDouble())lane.gpuSmUtilPercent=observed.value("gpu_utilization").toDouble();
+     if(active&&observed.value("speed_rate").isDouble())lane.e2ePositionsPerSecond=observed.value("speed_rate").toDouble();
+     if(active&&observed.value("average_rate").isDouble())lane.e2eWindowPositionsPerSecond=observed.value("average_rate").toDouble();
+     if(active&&observed.value("compute_tests_rate").isDouble())lane.powmPerSecond=observed.value("compute_tests_rate").toDouble();
+     lane.raw={{"pgn_work_role",audit?"audit":"search"},
+               {"pgn_device_enabled",worker->reconnecting()||((active||worker->stopping()||worker->draining())&&created->active())},
+               {"pgn_device_draining",worker->draining()},{"pgn_process_running",active},
+               {"pgn_cumulative_tests",observed.value("tests")},{"pgn_source_time_ns",observed.value("compute_time_ns")},
+               {"pgn_compute_epoch",created->epoch()},{"pgn_clock_namespace",observed.value("ticket_id")},
+               {"pgn_card_worker",true}};
+     if(minimum)lane.raw.insert("pgn_native_min_gap",minimum);
+     observeMiningGaps(lane,gapRates,active,statistics);
+     pgn::ui::presentDevice(canvas,lane);
+     pgn->present(pgn::ui::miningCardStates(canvas));
+    };
+    return created;
+   };
+   cardWorkers->onObservation=[cardView](const QString& id,const QJsonObject& data){
+    auto* view=cardView(id);
+    if(data.value("work_role")=="audit"){view->presentAudit(data);return;}
+    if(!view->present(data,{})&&view->changed)view->changed();
+   };
+   cardWorkers->onChanged=[cardWorkers,cardView](const QString& id){
+    auto* worker=cardWorkers->worker(id);auto* view=cardView(id);
+    if(!worker)return;
+    if(worker->running()&&!view->active())view->start();
+    else if(!worker->running()&&!worker->requested()&&view->active())view->stop();
+    else if(view->changed)view->changed();
+   };
    // A saved GPU resume never expires. After 120 s without a GPU it only says so; it is
    // consumed when mining starts, and cancelled by OFF.
    if(!pendingUpdateResume->isEmpty())QTimer::singleShot(120000,&window,[pendingUpdateResume,status,&window,resumeAfterInterruption,device,isPaired=paired.has_value()]{
@@ -2734,6 +2805,16 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
         const auto adapter=row.toObject();const auto architecture=adapter.value("implementation_architecture").toInt();
         if(architecture==86||architecture==89||architecture==120)pgn::ui::registerMiningSourceDevice(canvas,adapter.value("id").toString());
        }
+       {
+        // Voie B: the architecture and the name of every card, for the worker of a card switched ON (by UUID).
+        QJsonObject architectures,names;
+        for(const auto& row:value.value("devices").toArray()){
+         const auto adapter=row.toObject();
+         architectures.insert(adapter.value("id").toString().toLower(),adapter.value("implementation_architecture").toInt());
+        }
+        for(const auto& gpu:sample->devices)names.insert(gpu.deviceId.toLower(),gpu.name);
+        canvas->setProperty("pgn_card_architectures",architectures);canvas->setProperty("pgn_card_names",names);
+       }
        pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"ready",{});
        if(attached&&lightMining->changed)lightMining->changed();
        // The saved GPU is chosen first above; when it is not the attached one it cannot mine here (absent, or an explicit
@@ -2807,7 +2888,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    hardwareTimer->start();QTimer::singleShot(0,lightWorker,readHardware);
    // RR: live GPU numbers on screen 01 once per second, display only; the 5 s path above is unchanged.
    if(!paired)new pgn::app::LiveGpuSampler(canvas,[canvas,pgn]{pgn->present(pgn::ui::miningCardStates(canvas));},lightWorker);
-   pgn::ui::bindMiningResourceControls(canvas,[canvas,lightWorker,device,pendingControl,requestLightMining,switchTo,switchFrom,switchStarted,switchRun,recordMiningRequested,pendingUpdateResume,state,isPaired=paired.has_value(),
+   pgn::ui::bindMiningResourceControls(canvas,[canvas,lightWorker,cardWorkers,cardWorkersLive,device,pendingControl,requestLightMining,switchTo,switchFrom,switchStarted,switchRun,recordMiningRequested,pendingUpdateResume,state,isPaired=paired.has_value(),
        localWorkKey,needsLocalWallet=!pairedWallet&&!issuerFreeChain,major,walletButton,toolsButton,inspectWallet]
        (const QString& deviceId,const QString& id,bool on,int){
     if(on&&deviceId==device->deviceId&&needsLocalWallet&&!QFileInfo(localWorkKey).isFile()){
@@ -2821,6 +2902,22 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      return;
     }
     static const QRegularExpression gpuUuid(QStringLiteral("\\AGPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\z"));
+    // Voie B: ON on another card mines there too, with its own worker; OFF on it stops only that worker.
+    // The attached card keeps every rule below. Before the chain's activation nothing changes (a card switch).
+    if((cardWorkersLive||cardWorkers->contains(deviceId))&&!isPaired&&!device->deviceId.isEmpty()
+       &&deviceId.compare(device->deviceId,Qt::CaseInsensitive)!=0&&gpuUuid.match(deviceId).hasMatch()){
+     if(on){
+      const auto architecture=canvas->property("pgn_card_architectures").toJsonObject().value(deviceId.toLower()).toInt();
+      const auto refused=cardWorkers->start(deviceId,architecture);
+      pgn::diagnostics::recordEvent(refused.isEmpty()?"mining_card_started":"mining_card_refused",{{"device",deviceId},{"reason",refused}});
+      pgn::ui::resolveDeviceControl(canvas,deviceId,id,refused.isEmpty(),refused.isEmpty()?QString("Mining on this GPU too"):refused);
+     }else{
+      cardWorkers->stop(deviceId);
+      pgn::diagnostics::recordEvent("mining_card_stopped",{{"device",deviceId}});
+      pgn::ui::resolveDeviceControl(canvas,deviceId,id,true,"Mining is stopped");
+     }
+     return;
+    }
     if(on&&deviceId.compare(device->deviceId,Qt::CaseInsensitive)!=0&&gpuUuid.match(deviceId).hasMatch()){
      QSaveFile choice(QDir(state).filePath("mining-gpu.txt"));
      if(!choice.open(QIODevice::WriteOnly)||choice.write(deviceId.toLatin1()+"\n")<0||!choice.commit()){
@@ -2885,7 +2982,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     *pendingControl=id;
    });
    // Off menu, "Stop after this ticket" (19 Dec 2026): the card's worker finishes its ticket and taken audits, then ends.
-   pgn::ui::bindMiningDrain(canvas,[lightWorker,device,canvas,pendingUpdateResume,recordMiningRequested,switchTo,switchFrom,switchStarted,switchRun,state](const QString& deviceId){
+   pgn::ui::bindMiningDrain(canvas,[lightWorker,cardWorkers,device,canvas,pendingUpdateResume,recordMiningRequested,switchTo,switchFrom,switchStarted,switchRun,state](const QString& deviceId){
+    if(deviceId.compare(device->deviceId,Qt::CaseInsensitive)!=0&&cardWorkers->contains(deviceId)){
+     // Voie B: "Stop after this ticket" on another card stops only its worker, after its ticket.
+     const bool asked=cardWorkers->drain(deviceId);
+     if(asked)pgn::diagnostics::recordEvent("mining_drain_requested",{{"device",deviceId}});
+     return asked;
+    }
     if(deviceId.compare(device->deviceId,Qt::CaseInsensitive)!=0||!lightWorker->requestDrain())return false;
     pgn::diagnostics::recordEvent("mining_drain_requested",{{"device",deviceId}});
     // The user asked to stop: recorded now, as an OFF is, so neither an update nor a restart of Horizon starts
@@ -2914,7 +3017,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     return !window.property("pgn_closing").toBool()&&!window.property("pgn_update_shutdown").toBool()&&
            canvas->property("pgn_vanity_gpu_lease").toString().isEmpty();
    };
-   lightWorker->onFinished=[closing,closeOwned,lightMining,lightWorker,canvas,device,pendingControl,testnetSummary]{
+   cardWorkers->canReconnect=[&window]{
+    return !window.property("pgn_closing").toBool()&&!window.property("pgn_update_shutdown").toBool();
+   };
+   // Horizon closes once the attached worker and every card worker have ended.
+   cardWorkers->onAllStopped=[closing,closeOwned,lightWorker]{if(*closing&&!lightWorker->running())closeOwned();};
+   lightWorker->onFinished=[closing,closeOwned,lightMining,lightWorker,cardWorkers,canvas,device,pendingControl,testnetSummary]{
     canvas->setProperty("pgn_worker_reconnect_delay_ms",0);
     if(!pendingControl->isEmpty()){
      const auto phase=lightMining->observation().value("phase").toString();
@@ -2923,12 +3031,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      pgn::ui::resolveDeviceControl(canvas,device->deviceId,*pendingControl,applied,detail);
      pendingControl->clear();
     }
-    lightMining->stop();if(*closing)closeOwned();
+    lightMining->stop();if(*closing&&!cardWorkers->anyRunning())closeOwned();
    };
-   new pgn::ui::MiningWorkerCloseGuard(&window,[lightWorker,closing]{
-    if(!lightWorker->running()){lightWorker->requestStop();return true;}
+   new pgn::ui::MiningWorkerCloseGuard(&window,[lightWorker,cardWorkers,closing]{
+    if(!lightWorker->running()&&!cardWorkers->anyRunning()){lightWorker->requestStop();return true;}
     pgn::diagnostics::recordEvent("mining_request",{{"on",false},{"by","closing Horizon"}});
-    *closing=true;lightWorker->requestStop(true);return false;
+    *closing=true;cardWorkers->stopAll();
+    if(lightWorker->running())lightWorker->requestStop(true);
+    return false;
    });
    if(issuerFreeChain&&useLocalCore&&!paired&&gatewayStatus){
     // Full Node mining uses this worker on both platforms. Wait before

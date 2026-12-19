@@ -1607,7 +1607,7 @@ class PlannedWorkGateway(LightGateway):
                                                 signer.script, worker)
             if not signer.verify(signer.script, authorization, challenge):
                 raise InvalidScope("The self reservation requires its miner's signed request")
-            self_piece = service.reserve(worker=worker)
+            self_piece = service.reserve(worker=worker) if worker else service.reserve()  # worker 0: the call as before
             issued_round, assignment = 0, self_piece.lease_wire()
         elif assignment is None and self.ticket_assignments is not None and "ticket_authorization" in payload:
             observed = self._ready_head(payload["head_hash"], "open ticket assignment")
