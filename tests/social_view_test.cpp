@@ -211,10 +211,10 @@ int main(int argc,char** argv){
         badMetric=data;(badMetric.miners[2].*field).provenance.authenticated=false;check(!social::validate(badMetric,pending.last().request).isEmpty(),"Unauthenticated metric accepted");
     }
     auto* window=find<QComboBox>(*view,"pgn-social-miner-window");check(window->count()==5&&window->itemText(1)==social::windowLabel(social::Window::Day)&&window->currentText()=="Total"&&pending.last().request.window==social::Window::AllTime&&find<QPushButton>(*view,"pgn-social-period-week")->isHidden(),"Legacy Core keeps Total/Today visible and unsupported calendar periods hidden");
-    view->refresh();const auto oldPage=pending.last();view->setIdentity(B());oldPage.reply(data,{});check(table->rowCount()==0,"Late old-identity leaderboard page accepted");
+    view->refresh();const auto oldPage=pgn::test::utc::rankingRead(pending);view->setIdentity(B());oldPage.reply(data,{});check(table->rowCount()==0,"Late old-identity leaderboard page accepted");
     view->setIdentity(A());auto current=snapshot(pending.last().request);current.miners=miners();pending.last().reply(current,{});
-    view->refresh();pending.last().reply({},"Source unavailable");check(table->rowCount()==4&&view->property("pgn_social_state_3")=="error","Error erased known snapshot");
-    view->refresh();pending.last().reply(snapshot(pending.last().request),{});check(table->rowCount()==0&&view->property("pgn_social_state_3")=="empty","Empty response confused with offline/error");
+    view->refresh();pgn::test::utc::rankingRead(pending).reply({},"Source unavailable");check(table->rowCount()==4&&view->property("pgn_social_state_3")=="error","Error erased known snapshot");
+    view->refresh();{const auto read=pgn::test::utc::rankingRead(pending);read.reply(snapshot(read.request),{});}check(table->rowCount()==0&&view->property("pgn_social_state_3")=="empty","Empty response confused with offline/error");
     {for(const auto& name:{"pgn-social-toggle-members","pgn-social-refresh-0","pgn-social-send-0"})check(!find<QPushButton>(*view,name)->icon().isNull(),"Chat action lacks its native vector icon");}
     view->setIdentity({});check(table->rowCount()==0&&messages->count()==0&&view->property("pgn_social_state_3")=="offline","Signout did not clear data/state");
     view->setIdentity(A());const auto late=pending.last();delete view;late.reply(snapshot(late.request),{});
@@ -247,7 +247,7 @@ int main(int argc,char** argv){
         auto response=snapshot(calls.last().request);response.miners=miners();response.miners[0].socialMemberId=A().subject;calls.last().reply(response,{});app.processEvents();
         auto* grid=find<QTableWidget>(ranking,"pgn-social-miners");auto* total=find<QPushButton>(ranking,"pgn-social-period-total");auto* today=find<QPushButton>(ranking,"pgn-social-period-today");
         check(grid->height()==grid->parentWidget()->height(),"Leaderboard does not fill its allocated content slot");
-        for(int size=1;size<=4;++size){auto small=response;small.miners.resize(size);ranking.refresh();calls.last().reply(small,{});app.processEvents();bool compact=true;for(int row=0;row<grid->rowCount();++row)compact&=grid->rowHeight(row)==36;check(grid->height()==grid->parentWidget()->height()&&compact,"One-to-four-row viewport must fill its slot without stretching rows");}
+        for(int size=1;size<=4;++size){auto small=response;small.miners.resize(size);ranking.refresh();pgn::test::utc::rankingRead(calls).reply(small,{});app.processEvents();bool compact=true;for(int row=0;row<grid->rowCount();++row)compact&=grid->rowHeight(row)==36;check(grid->height()==grid->parentWidget()->height()&&compact,"One-to-four-row viewport must fill its slot without stretching rows");}
         for(int row=0;row<grid->rowCount();++row)check(grid->item(row,0)->data(Qt::UserRole+180).toBool()==(grid->item(row,0)->data(Qt::UserRole).toString()=="missing"),"Self-row highlight inferred from name or another identity");
         today->setFocus();key(today,Qt::Key_Space);app.processEvents();check(today->isChecked()&&!total->isChecked()&&calls.last().request.window==social::Window::Day,"Keyboard Today button bypassed real UTC query");
         const auto stale=calls.last();const auto beforeCachedTotal=calls.size();total->click();app.processEvents();check(total->isChecked()&&!today->isChecked()&&calls.size()==beforeCachedTotal,"Warm Total should reset the visible period without another RPC");
