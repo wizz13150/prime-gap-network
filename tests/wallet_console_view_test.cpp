@@ -58,7 +58,12 @@ int main(int argc,char** argv)try{
  require(calls==0,"Opening console executed a command");view->execute();require(calls==0,"Empty method executed");
  require(entries(output)==0&&outputLines(output).join(' ').contains("Never run a command someone sent you"),"Missing safety reminder");
  auto* complete=method->completer();
- require(complete&&complete->model()->rowCount()>=100,"Missing command-name catalogue");
+ // Only the commands the console runs are offered (Fable audit of lots 141-142: it only reads).
+ require(complete&&complete->model()->rowCount()>=40,"Missing command-name catalogue");
+ {QStringList offered;for(int i=0;i<complete->model()->rowCount();++i)offered<<complete->model()->index(i,0).data().toString();
+  require(offered.contains("getpgnworkview")&&offered.contains("getblockchaininfo"),"Read commands missing from the catalogue");
+  for(const auto& name:offered)require(pgn::wallet::consoleCommandReads(name),"A command that changes something is offered");
+  require(!offered.contains("sendtoaddress")&&!offered.contains("dumpprivkey")&&!offered.contains("stop"),"A writing command is offered");}
  view->resize(1200,640);view->show();method->setFocus();app.processEvents();
  auto openCompletion=[&](const QString& prefix,const QString& choice){
   method->setText(prefix);complete->setCompletionPrefix(prefix);complete->complete();app.processEvents();
