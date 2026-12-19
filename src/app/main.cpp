@@ -2484,7 +2484,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      if(active&&observed.value("speed_rate").isDouble())lane.e2ePositionsPerSecond=observed.value("speed_rate").toDouble();
      if(active&&observed.value("average_rate").isDouble())lane.e2eWindowPositionsPerSecond=observed.value("average_rate").toDouble();
      if(active&&observed.value("compute_tests_rate").isDouble())lane.powmPerSecond=observed.value("compute_tests_rate").toDouble();
-     lane.raw={{"pgn_work_role",audit?"audit":"search"},{"pgn_device_enabled",lightWorker->reconnecting()||((active||lightWorker->stopping()||lightWorker->draining())&&lightMining->active())},{"pgn_device_draining",lightWorker->draining()},
+     lane.raw={{"pgn_work_role",audit?"audit":"search"},{"pgn_device_enabled",lightWorker->reconnecting()||((active||lightWorker->stopping()||lightWorker->draining())&&lightMining->active())},{"pgn_device_draining",lightWorker->draining()},{"pgn_device_drain_available",lightWorker->canDrain()},
                {"pgn_process_running",active},{"pgn_cumulative_tests",observed.value("tests")},
                {"pgn_source_time_ns",observed.value("compute_time_ns")},{"pgn_compute_epoch",lightMining->epoch()},
                {"pgn_clock_namespace",observed.value("ticket_id")},{"pgn_native_min_gap",packet.value("minimum_gap")}};

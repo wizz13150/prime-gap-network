@@ -1936,6 +1936,7 @@ private:
         QString detail;
         // Stop after this ticket was asked: the card keeps mining until its worker ends by itself.
         bool draining{false};
+        bool drainAvailable{false};
     };
 
     void observeDeviceControl(const QString& id,const FrontierTelemetrySnapshot& lane) {
@@ -1957,6 +1958,8 @@ private:
         control.observationUtc=lane.observedUtc;control.observedEnabled=enabled;
         control.enabled=enabled;control.known=true;
         // LAST TICKET follows the worker: Horizon publishes pgn_device_draining while it drains (Fable audit, S1).
+        // The menu item is offered only where the worker can take it (Fable audit 2, finding 4).
+        control.drainAvailable=lane.raw.value("pgn_device_drain_available").toBool();
         if(lane.raw.contains("pgn_device_draining"))control.draining=enabled&&lane.raw.value("pgn_device_draining").toBool();
         else if(!enabled)control.draining=false;
         const bool confirmedToggle = control.rejectedToggleTarget == enabled &&
@@ -1991,7 +1994,7 @@ private:
     // The arrow on a running card's pill: a small split zone at its right end, homogeneous with the pill.
     bool offersDrain(const DeviceControlState& control) const
     {
-        return m_deviceDrainHandler && control.known && control.enabled && !control.draining
+        return m_deviceDrainHandler && control.drainAvailable && control.known && control.enabled && !control.draining
             && control.status != FrontierDeviceControlStatus::Pending;
     }
 
@@ -2012,7 +2015,8 @@ private:
         return zone;
     }
 
-    void showTotalDrainMenu(const QString& kind, const QPointF& at)
+    // kind is copied: m_totalDrainHits is rebuilt by repaints during QMenu::exec (Fable audit 2, finding 3).
+    void showTotalDrainMenu(const QString kind, const QPointF at)
     {
         QMenu menu(this);
         QAction* now = menu.addAction(QStringLiteral("Stop all %1s now").arg(kind));

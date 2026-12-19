@@ -241,6 +241,8 @@ def main():
     # "drain\n" on the control pipe: stop after the current ticket (Off menu). The ticket in hand is finished and
     # published, audits already taken are computed, nothing new is taken; "stop\n" or EOF still stops at once.
     draining = threading.Event()
+    # Before the ticket loop starts there is no ticket in hand: "drain" then stops at once (Fable audit 2, finding 6).
+    cycle_started = threading.Event()
     control_failed = threading.Event()
     try:
         profile = os.environ.get("PGN_HORIZON_LIGHT_PROFILE")
@@ -302,6 +304,9 @@ def main():
                     stop_now = False
                     while b"\n" in data:
                         line, data = data.split(b"\n", 1)
+                        if line == b"drain" and not cycle_started.is_set():
+                            stop_now = True
+                            break
                         if line == b"drain":
                             if not draining.is_set():
                                 draining.set()
@@ -555,6 +560,7 @@ def main():
                     try:
                         options = dict(audit_handoff=audit_handoff, publish_report=publish_report)
                         cycle.draining = draining.is_set
+                        cycle_started.set()
                         if block_only:
                             cycle.stream_gold_plans(settings["anchor"], settings["round"], compute, stopping.is_set,
                                                     observe_plan=observe_plan,

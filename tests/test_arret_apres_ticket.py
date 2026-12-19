@@ -123,6 +123,28 @@ class StopAfterThisTicket(unittest.TestCase):
         self.assertEqual(miner.published, [0])
         self.assertNotIn("search 1", names)
 
+    def test_an_audit_taken_survives_a_ticket_taken_by_another_miner(self):
+        # Fable audit 2, finding 1: TicketTaken under drain must not drop the audits already taken.
+        import light_ticket_cycle as cycle
+        with tempfile.TemporaryDirectory() as folder:
+            box = {"from": float("inf")}
+            miner = Draining(folder, drain_at=SEARCH - LEAD - 0.5)
+            miner.audit_from = lambda: box["from"]
+            inner = miner.miner.compute_planned
+
+            def search(assignment, run_job, on_native_finished=None):
+                if assignment["number"] == 0:
+                    box["from"] = monotonic() - 5.0
+                inner(assignment, run_job, on_native_finished)
+                raise cycle.TicketTaken("taken by another miner")
+
+            miner.miner.compute_planned = search
+            miner.run()
+        names = [name for name, _ in miner.events]
+        self.assertTrue(miner.audit_given, "the test did not take an audit before the drain")
+        self.assertIn("audit", names, "an audit taken before the drain was dropped when the ticket was taken")
+        self.assertNotIn(1, miner.asked, "a new ticket was asked for after the drain")
+
     def test_without_drain_the_loop_goes_on(self):
         with tempfile.TemporaryDirectory() as folder:
             miner = Draining(folder, drain_at=None, rounds=2).run()
