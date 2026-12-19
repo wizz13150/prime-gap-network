@@ -1,7 +1,7 @@
 """Compute and publish Light Miner tickets with an owned engine and signer."""
 
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from contextlib import ExitStack, contextmanager, nullcontext
 from fractions import Fraction
 from hashlib import sha256
@@ -85,6 +85,10 @@ class WorkerInterrupted(Exception):
 
 class GoldProofPending(WorkServiceUnavailable):
     """Release the publication lock and retry the sealed candidate through the existing queue."""
+
+
+class DrainComplete(Exception):
+    """Stop after this ticket: every ticket asked for before the request is computed; none more is asked."""
 
 
 class TicketHourOver(WorkServiceUnavailable):
@@ -198,9 +202,11 @@ class LightTicketCycle:
         # and no new audit are taken; the ticket in hand is finished and published, the audits already taken are
         # computed, then the Gold loop returns. Nothing stays reserved, so no reservation waits for its hour.
         self.draining = lambda: False
-        # Stop after this ticket: the round of a next ticket reserved before the request, still owed. The Gold loop
-        # computes it, through retries, before leaving (Fable audits 19 Dec 2026, S3 then 2).
-        self._drain_owed_round = None
+        # (anchor, highest round this miner has asked a ticket for) and (anchor, round to compute next). Stop after
+        # this ticket computes every ticket already asked for, through outages and restarts of the loop, and asks no
+        # round beyond it (Fable audits 19 Dec 2026, S3, then 2 and 3).
+        self._reserved = None
+        self._cursor = None
 
     @property
     def ticket_hour_ends(self):
@@ -424,9 +430,13 @@ class LightTicketCycle:
                                     observe_plan=observe_plan, submit_audit=submit_audit,
                                     prepare_during_search=prepare_during_search)
 
+    def _drain_owed(self, anchor, number):
+        """Under drain, a round may be asked only if a ticket was already asked for it, on the same plan."""
+        return self._reserved is not None and self._reserved[0] == anchor and number <= self._reserved[1]
+
     def _drain_closed(self):
-        """Stop after this ticket was asked and no reserved ticket is owed any more: take no new ticket or audit."""
-        return self.draining() and self._drain_owed_round is None
+        """Stop after this ticket was asked and every ticket asked before is computed: take no new ticket or audit."""
+        return self.draining() and (self._cursor is None or not self._drain_owed(*self._cursor))
 
     def _stream_gold_plans(self, initial_anchor, first_round, run_job, stopping, *, audit_handoff, publish_report,
                            observe_plan, submit_audit, prepare_during_search=None):
@@ -434,13 +444,13 @@ class LightTicketCycle:
         observed_computations = self._completed_computations
         waiting_on = None
         owed_until = None
-        while not stopping() and (not self.draining() or self._drain_owed_round is not None):
+        while not stopping() and not self._drain_closed():
             if self.draining():
                 # A ticket reserved before the drain is computed even through an outage: retried like any ticket,
                 # within its hour. Stop now still ends everything at once.
                 owed_until = owed_until or monotonic() + 3900
                 if monotonic() > owed_until:
-                    self._drain_owed_round = None
+                    self._reserved = None
                     break
             head = None
             try:
@@ -464,7 +474,12 @@ class LightTicketCycle:
             except WorkPlanChanged:
                 waiting_on = None
                 continue
+            except DrainComplete:
+                break
             except (WorkNotAssigned, WorkServiceUnavailable) as error:
+                if self.draining() and isinstance(error, TicketHourOver):
+                    self._reserved = None  # the hour of the owed ticket is over: nothing is owed any more
+                    break
                 # Absence from the current roster affects tickets only. A
                 # registered signer can still serve the live audit backlog.
                 audit = None
@@ -510,6 +525,7 @@ class LightTicketCycle:
             raise ValueError("Invalid planned work cursor")
         if round_limit is not None and round_index >= round_limit:
             raise WorkNotAssigned(f"All {round_limit} rounds are finished. Waiting for the next Gold plan")
+        self._cursor = (anchor, round_index)
         if publish_report is None:
             publish_report = self.publish_planned
 
@@ -554,6 +570,8 @@ class LightTicketCycle:
             return type(minimum) is int and type(height) is int and height > minimum
 
         def observe(number, *, issued=None, **observation):
+            if self.draining() and not self._drain_owed(anchor, number):
+                raise DrainComplete("Stopping after the current ticket: no new ticket is asked")
             retained = retained_piece(number)
             if retained is not None:
                 observation["assigned_ticket"] = retained.lease_wire()
@@ -572,6 +590,8 @@ class LightTicketCycle:
             if retained is not None and (planned.get("assigned_ticket") != retained.lease_wire()
                                          or planned.get("ticket") != retained.ticket_hex()):
                 raise WorkServiceUnavailable("Expected the retained ticket for publication")
+            if self._reserved is None or self._reserved[0] != anchor or number > self._reserved[1]:
+                self._reserved = (anchor, number)
             return (head, height), with_ticket_hour(planned, self.client.genesis)
 
         def finish_round(number):
@@ -594,7 +614,7 @@ class LightTicketCycle:
                 return (not status["ready"] or status["head_hash"] != block
                         or status["ticket_plan"]["anchor"] != anchor
                         or (height is not None and status["head_height"] != height))
-            except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError):
+            except (KeyError, OSError, TypeError, ValueError, SubprocessError, WorkConnectionError, DrainComplete):
                 return True
 
         def tell(message):
@@ -762,7 +782,7 @@ class LightTicketCycle:
             prepared_audit = None
             # Relay lookup asked for by the progress thread near the end of the current search.
             early_lookup = None
-            if stopping():
+            if stopping() or self._drain_closed():
                 return
             observation = {}
             if initial_status is not None:
@@ -921,8 +941,8 @@ class LightTicketCycle:
                     nonlocal early_lookup
                     if next_preparation or stopping():
                         return
-                    if self.draining() and (self._drain_owed_round is None or next_round > self._drain_owed_round):
-                        return  # under drain, only the ticket already reserved before the request is asked again
+                    if self.draining() and not self._drain_owed(anchor, next_round):
+                        return  # under drain, only a ticket already asked for before the request is asked again
 
                     def prepare_next(future, number):
                         head, planned = future.result()
@@ -970,7 +990,7 @@ class LightTicketCycle:
                 if work is None and self.draining():
                     # Taken by another miner: nothing is reserved any more and nothing new is taken (Fable audit, S4).
                     # The audits already taken still run before leaving (Fable audit 2, finding 1).
-                    self._drain_owed_round = None
+                    self._reserved = None
                     if audit_handoff is not None:
                         run_prepared_audits()
                     break
@@ -989,14 +1009,18 @@ class LightTicketCycle:
                 asides[future] = set_aside
                 pending.append(future)
                 round_index += 1
+                self._cursor = (anchor, round_index)
                 if stopping():
                     break
-                if self.draining():
-                    # The next ticket reserved before the request (round_index now) is owed; nothing after it.
-                    self._drain_owed_round = round_index if next_preparation else None
-                if self.draining() and not next_preparation:
+                if self.draining() and next_preparation and not self._drain_owed(anchor, round_index):
+                    # An ask for the next ticket sent before the request may still reserve it: wait for its answer
+                    # before deciding, so that a ticket reserved for this miner is never left behind.
+                    while not stopping() and not wait_futures(next_preparation, timeout=0.2).done:
+                        pass
+                if self._drain_closed():
                     # Stop after this ticket: its report is published below and the audits already taken run.
-                    # A next ticket asked before the request is already reserved: it is computed first.
+                    # A next ticket asked before the request (round_index <= the highest round asked) is computed
+                    # first, even when this pass had to ask it again after an outage (Fable audit 3, finding 1).
                     if audit_handoff is not None:
                         run_prepared_audits()
                     break

@@ -145,6 +145,54 @@ class StopAfterThisTicket(unittest.TestCase):
         self.assertIn("audit", names, "an audit taken before the drain was dropped when the ticket was taken")
         self.assertNotIn(1, miner.asked, "a new ticket was asked for after the drain")
 
+    def test_an_outage_at_the_handoff_keeps_the_reserved_ticket_owed(self):
+        # Fable audit 3, finding 1: the drain arrives once the next ticket is reserved, then status and publication
+        # fail for 3 s at the handoff. The loop re-enters, replays report 0, and still computes the reserved
+        # ticket 1 before leaving; ticket 2 is never asked.
+        import light_ticket_cycle as cycle
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Draining(folder, drain_at=SEARCH - LEAD + 1.0)
+            box = {"out_from": None, "searched": set()}
+
+            def outage():
+                return box["out_from"] is not None and box["out_from"] <= monotonic() < box["out_from"] + 3.0
+
+            ok_status = miner.miner.client.status
+
+            def status(*args, **kwargs):
+                if outage():
+                    raise cycle.WorkServiceUnavailable("outage")
+                return ok_status()
+            miner.miner.client.status = status
+            inner = miner.miner.compute_planned
+
+            def search(assignment, run_job, on_native_finished=None):
+                number = assignment["number"]
+                if number in box["searched"]:  # a retained report: the real compute_planned returns it at once
+                    miner.note(f"replay {number}")
+                    return assignment, "root"
+                out = inner(assignment, run_job, on_native_finished)
+                box["searched"].add(number)
+                if number == 0:
+                    box["out_from"] = monotonic()
+                return out
+            miner.miner.compute_planned = search
+
+            def publish(anchor, number, work, root, announce=True):
+                if outage():
+                    raise WorkConnectionError("outage")
+                miner.published.append(number)
+            stop = Event()
+            Timer(60, stop.set).start()
+            miner.miner._stream_gold_plans(ANCHOR, 0, None, stop.is_set, audit_handoff=miner.handoff,
+                                           publish_report=publish, observe_plan=None,
+                                           submit_audit=lambda send: send(), prepare_during_search=miner.progress)
+            ended_by_itself = not stop.is_set()
+            stop.set()
+        self.assertTrue(ended_by_itself)
+        self.assertEqual(miner.published, [0, 1])
+        self.assertNotIn(2, miner.asked)
+
     def test_without_drain_the_loop_goes_on(self):
         with tempfile.TemporaryDirectory() as folder:
             miner = Draining(folder, drain_at=None, rounds=2).run()
