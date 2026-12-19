@@ -145,7 +145,7 @@ class BlockExplorerView final:public QWidget {
         while(facts_.size()<=index){auto* card=new QFrame;card->setObjectName("pgn-explorer-detail-fact");auto* box=new QVBoxLayout(card);box->setContentsMargins(12,8,12,9);box->setSpacing(2);
             auto* c=new QLabel;c->setStyleSheet(WalletCaptionStyle());auto* v=new QLabel("—");v->setStyleSheet(WalletFigureStyle());c->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);v->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);v->setTextInteractionFlags(Qt::TextSelectableByMouse);box->addWidget(c);box->addWidget(v);
             const int n=int(facts_.size());factsGrid_->addWidget(card,n/3,n%3);facts_.append(qMakePair(c,v));}
-        facts_[index].first->setText(caption);facts_[index].first->parentWidget()->setToolTip(tip);facts_[index].first->parentWidget()->show();return facts_[index].second;
+        facts_[index].first->setText(caption);facts_[index].first->parentWidget()->setToolTip(tip);facts_[index].first->parentWidget()->show();facts_[index].second->setToolTip({});facts_[index].second->setTextFormat(Qt::AutoText);return facts_[index].second;
     }
     void hideFactsFrom(int index){for(int i=index;i<facts_.size();++i)facts_[i].first->parentWidget()->hide();}
     void presentBlockFacts(const QJsonObject& block){
@@ -160,7 +160,11 @@ class BlockExplorerView final:public QWidget {
         if(known)paid->setText(explorerAmountUnit(wallet::formatAtomicPgn(total,true),unit_));
         else if(const auto issued=wallet::explorerAtomicString(block.value("coinbase_output_atomic")))paid->setText(explorerAmountUnit(wallet::formatAtomicPgn(*issued,true),unit_));else paid->setText("—");
         auto* ros=fact(n++,"ROSETTES PAID","Silver · Bronze · Rust rosettes settled by this block (claimed by the previous Gold)");ros->setTextFormat(Qt::RichText);
-        ros->setText(known?QString("<span style='color:#c0c0c0'>%1 Silver</span> · <span style='color:#cd7f32'>%2 Bronze</span> · <span style='color:#ff6474'>%3 Rust</span>").arg(rosettes[0]).arg(rosettes[1]).arg(rosettes[2]):QString(rw_.reading?"Reading…":"—"));
+        // Only the colours paid, so the card stays whole in a narrow window; the full count is in the tooltip.
+        QStringList paidColours;const char* colourNames[3]{"Silver","Bronze","Rust"};const char* colourInks[3]{"#c0c0c0","#cd7f32","#ff6474"};
+        for(int c=0;c<3;++c)if(rosettes[c])paidColours<<QString("<span style='color:%1'>%2 %3</span>").arg(colourInks[c]).arg(rosettes[c]).arg(colourNames[c]);
+        ros->setText(known?(paidColours.isEmpty()?QString("None"):paidColours.join(" · ")):QString(rw_.reading?"Reading…":"—"));
+        if(known)ros->setToolTip(QString("%1 Silver · %2 Bronze · %3 Rust, settled by this block (claimed by the previous Gold)").arg(rosettes[0]).arg(rosettes[1]).arg(rosettes[2]));
         fact(n++,"TRANSACTIONS")->setText(QString::number(block.value("tx_total").toInt(block.value("nTx").toInt(block.value("tx").toArray().size()))));
         fact(n++,"CONFIRMATIONS")->setText(QString::number(block.value("confirmations").toInteger()));
         fact(n++,"SIZE")->setText(QLocale(QLocale::English).toString(block.value("size").toInteger())+" bytes");
