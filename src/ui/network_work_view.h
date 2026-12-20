@@ -548,8 +548,11 @@ private:
         // inside each block (Alex, 20 Dec 2026). The blocks keep their order; an unknown hour comes last.
         // The tickets that wait are one such group, whatever their colour: a node orders them by deadline, which a
         // report awaiting its audits does not carry, so it stood under older ones.
-        const auto group=[](const QJsonObject& lease){return lease.value("source")=="gateway_pending"?qint64(0):lease.value("settlement_height").toInteger(-1);};
-        const auto hour=[](const QJsonObject& lease){const auto issued=lease.value("issued_time").toInteger();return issued>0||lease.value("source")!="gateway_pending"?issued:lease.value("reported_time").toInteger();};
+        // Alex 20 Dec 2026, 22:50: every ticket not settled yet is that one group, whatever its source (ticket 2010,
+        // awaiting its audits at 22:44, stood under blue rows of 22:34-22:42).
+        const auto settled=[](const QJsonObject& lease){return lease.value("source")!="gateway_pending"&&lease.value("settlement_height").toInteger(-1)>0;};
+        const auto group=[&](const QJsonObject& lease){return settled(lease)?lease.value("settlement_height").toInteger(-1):qint64(0);};
+        const auto hour=[](const QJsonObject& lease){const auto issued=lease.value("issued_time").toInteger();return issued>0?issued:lease.value("reported_time").toInteger();};
         for(auto from=leases.begin();from!=leases.end();){
             const auto block=group(*from);auto to=from+1;while(to!=leases.end()&&group(*to)==block)++to;
             if(block>=0)std::stable_sort(from,to,[&](const QJsonObject& a,const QJsonObject& b){return hour(a)>hour(b);});

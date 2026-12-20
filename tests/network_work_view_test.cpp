@@ -88,6 +88,11 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   page.insert("leases",leases);refresh->click();app.processEvents();
   QStringList order;for(int i=0;i<6;++i)order<<table->item(i,0)->text();
   need(order==QStringList{"Ticket 1","Ticket 4","Ticket 2","Ticket 5","Ticket 3","Ticket 6"},"the waiting tickets stand by issue hour, above the settled ones");
+  // 22:50: a waiting ticket of another source (no gateway mark) still takes its hour among the waiting ones.
+  {auto row=leases[1].toObject();row.insert("source","chain");leases[1]=row;}
+  page.insert("leases",leases);refresh->click();app.processEvents();
+  order.clear();for(int i=0;i<6;++i)order<<table->item(i,0)->text();
+  need(order==QStringList{"Ticket 1","Ticket 4","Ticket 2","Ticket 5","Ticket 3","Ticket 6"},"every unsettled ticket, whatever its source, stands by issue hour above the settled ones (Alex 20 Dec 22:50)");
   leases=original;page.insert("leases",leases);refresh->click();app.processEvents();
  }
  auto* header=table->horizontalHeader();
