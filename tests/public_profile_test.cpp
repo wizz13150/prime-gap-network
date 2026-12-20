@@ -157,6 +157,8 @@ int main(int argc,char** argv){QApplication app(argc,argv);QCoreApplication::set
  // A name saved but never published (Beta 86 asked first; the welcome box) is published at startup as a first name
  // (Alex, 10 Dec), unless it was unticked on purpose in the welcome window.
  {QSettings stored;stored.remove("public/confirmedProfileName");stored.setValue("public/publishDeclined",true);}field->setText("Wizz_35");
+ {QWidget host;auto* owner=pgn::ui::createPublicProfileButton(&host);auto* every=pgn::ui::addProfileToggle(owner,"Every opening",false);
+  check(every&&!(every->focusPolicy()&Qt::ClickFocus)&&(every->focusPolicy()&Qt::TabFocus));every->click();check(every->isChecked());every->click();check(!every->isChecked());} // Alex 20 Dec 2026: a click leaves no outline
  {auto* again=pgn::ui::createPublicProfileButton(nullptr);check(confirmed().isEmpty()&&again->text().endsWith("Wizz_35 (not published)"));delete again;}
  {QSettings stored;stored.remove("public/publishDeclined");}
  {auto* again=pgn::ui::createPublicProfileButton(nullptr);check(confirmed()=="Wizz_35"&&!again->text().contains("not published"));delete again;}

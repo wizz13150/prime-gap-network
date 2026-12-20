@@ -186,7 +186,8 @@ public:
   auto* actions=new QHBoxLayout;start_=new QPushButton("Start recording",this);stop_=new QPushButton("Stop",this);save_=new QPushButton("Save ZIP",this);
   start_->setObjectName("pgn-diagnostics-start");stop_->setObjectName("pgn-diagnostics-stop");save_->setObjectName("pgn-diagnostics-save");
   for(auto* button:{start_,stop_,save_}){button->setMinimumHeight(36);button->setStyleSheet("font-size:12px;padding:6px 16px;");}
-  start_->setStyleSheet("font-size:12px;font-weight:600;padding:6px 16px;background:#e8bf74;color:#091820;border:1px solid #e8bf74;border-radius:7px;");
+  start_->setStyleSheet("QPushButton{font-size:12px;font-weight:600;padding:6px 16px;background:#e8bf74;color:#091820;border:1px solid #e8bf74;border-radius:7px;}" // lights up under the mouse like its neighbours (Alex, 20 Dec 2026)
+    "QPushButton:hover{background:#f8dba2;border-color:#fff3d6;}QPushButton:pressed{background:#d2a655;border-color:#d2a655;}");start_->setCursor(Qt::PointingHandCursor);
   start_->setToolTip("Start a new recording. Confirm before replacing retained samples.");stop_->setEnabled(false);save_->setEnabled(false);
   actions->addWidget(start_);actions->addWidget(stop_);actions->addWidget(save_);actions->addStretch();box->addLayout(actions);
   status_=new QLabel(this);status_->setObjectName("pgn-diagnostics-status");status_->setWordWrap(true);status_->setStyleSheet("font-size:13px;color:#91dfbb;padding:14px;background:#071e26;border:1px solid #28515b;border-radius:8px;");box->addWidget(status_);state("No recording · no diagnostic file has been created");

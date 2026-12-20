@@ -104,12 +104,12 @@ int main(int argc,char** argv){QApplication app(argc,argv);QFont font("Segoe UI"
   std::vector<BlockExplorerServices::Reply> reads;std::vector<int> wanted;
   BlockExplorerServices live{[](QString,auto){},[](int,auto){},[&](int height,auto done){wanted.push_back(height);reads.push_back(std::move(done));},[](QString,QString,auto){}};
   BlockExplorerView first(live,nullptr,"test");first.resize(1380,900);first.show();auto* list=first.findChild<QTableWidget*>("pgn-native-network-blocks");
-  auto shot=page(487,a);shot["blocks"]=linked(487,12);first.presentSnapshot(shot);require(wanted.size()==1&&wanted[0]==-1,"A short first page did not read its missing blocks");
+  auto shot=page(487,a);shot.remove("tip_height");shot["blocks"]=linked(487,12);first.presentSnapshot(shot);require(wanted.size()==1&&wanted[0]==-1,"A short first page did not read its missing blocks");
   first.presentSnapshot(shot);require(wanted.size()==1,"The missing blocks were read twice for one tip");
   auto full=page(487,a);full["blocks"]=linked(487,25);full["tip_height"]=487;reads[0](full,{});require(list->rowCount()==25&&list->item(24,0)->text()=="463","The first page is not full");
   first.presentSnapshot(shot);require(list->rowCount()==25,"A live refresh cut the first page again");
-  auto next=page(488,a);next["blocks"]=linked(488,12);first.presentSnapshot(next);require(list->rowCount()==25&&list->item(0,0)->text()=="488"&&list->item(24,0)->text()=="464"&&wanted.size()==1,"A new block shortened the first page or read it again");
-  auto early=page(5,a);early["blocks"]=linked(5,6);BlockExplorerView young(live,nullptr,"test");young.presentSnapshot(early);require(wanted.size()==1,"A chain shorter than one page asked for more");
+  auto next=page(488,a);next.remove("tip_height");next["blocks"]=linked(488,12);first.presentSnapshot(next);require(list->rowCount()==25&&list->item(0,0)->text()=="488"&&list->item(24,0)->text()=="464"&&wanted.size()==1,"A new block shortened the first page or read it again");
+  auto early=page(5,a);early.remove("tip_height");early["blocks"]=linked(5,6);BlockExplorerView young(live,nullptr,"test");young.presentSnapshot(early);require(wanted.size()==1,"A chain shorter than one page asked for more");
  }
  auto counters=page(11354,a);counters["gold_blocks"]=543;bounded.presentSnapshot(counters);
  auto* goldCount=bounded.findChild<QLabel*>("pgn-explorer-gold-height");auto* coordinationCount=bounded.findChild<QLabel*>("pgn-explorer-coordination-blocks");

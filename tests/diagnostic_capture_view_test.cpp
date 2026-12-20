@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include "ui/diagnostic_capture_view.h"
 #include "ui/mining_startup_status.h"
 #include "ui/mining_process_diagnostics.h"
@@ -200,6 +201,7 @@ int main(int argc,char** argv){
  pgn::ui::setDiagnosticContextProvider(view,[&]{++contextReads;return QJsonObject{
      {"startup",QJsonArray{QJsonObject{{"stage",1},{"elapsed_ms",0}}}},
      {"local_paths",QJsonObject{{"program",folder.path()}}}};});
+ if(!view->findChild<QPushButton*>("pgn-diagnostics-start")->styleSheet().contains("QPushButton:hover"))throw std::runtime_error("Start recording does not light up under the mouse");
  auto* start=view->findChild<QPushButton*>("pgn-diagnostics-start");auto* stop=view->findChild<QPushButton*>("pgn-diagnostics-stop");
  const auto file=folder.filePath("capture.zip");if(!start||!stop||QFile::exists(file)||reads)return 4;
  start->click();start->click();if(reads!=1||view->property("pgn_capture_samples").toInt()!=1)return 5;

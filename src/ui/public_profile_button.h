@@ -519,6 +519,7 @@ public:
         setCursor(Qt::PointingHandCursor);
         setAttribute(Qt::WA_Hover);
         setFixedHeight(34);
+        setFocusPolicy(Qt::TabFocus);  // The focus outline is for the keyboard; a click leaves no outline (Alex, 20 Dec 2026).
     }
 
 protected:

@@ -999,7 +999,7 @@ void SocialView::scanLeaderboardForOwner(const QString& id,social::ReadRequest r
         }else if(!snapshot.nextCursor.isEmpty()){
             auto next=request;next.cursor=snapshot.nextCursor;
             QTimer::singleShot(0,weak,[weak,id,next,generation]{if(weak)weak->scanLeaderboardForOwner(id,next,generation);});
-        }else weak->pageState(3,"ready","Nothing mined yet with this identity: no row in the total ranking.");
+        }else weak->pageState(3,"ready","This PC has not mined yet, so it has no row. A miner on another PC has its own identity and its own row.");
     });
 }
 void SocialView::refreshPublicNames(){
