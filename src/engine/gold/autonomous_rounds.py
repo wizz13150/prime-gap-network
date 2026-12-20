@@ -540,6 +540,17 @@ class _SearchOutranked(Exception):
     """Another miner's search of this audit ranks first: this one stops (SEARCH_CHECK_SECONDS)."""
 
 
+VIEW_DEPTH = 2048  # blocks of a tip's ancestry kept in memory; an older height is asked of Core
+
+
+class _ChainView:
+    """The ancestors of one tip: {height: block hash}, never changed once built."""
+    __slots__ = ("tip", "height", "hashes")
+
+    def __init__(self, tip, height, hashes):
+        self.tip, self.height, self.hashes = tip, height, dict(hashes)
+
+
 class AutonomousRounds:
     """Single indexer in OpenAuditService.step, concurrent signed work/answer requests.
 
@@ -554,6 +565,13 @@ class AutonomousRounds:
         self.lock = RLock()
         self.head = None
         self.height = None
+        # Bench zero-doublon36 (20 Dec 2026): the relay thread waited up to 2.4 s on Core for getblockhash while Core
+        # connected a block, so a reservation reached a neighbour 3 s late. A block's height never changes: asked
+        # once. The branch is read from an immutable view of one tip's ancestors, built by refresh (never by the
+        # relay thread), as Bitcoin Core's CChain::Contains does; it answers only for its own tip (Astra 07:20).
+        self._heights = {}  # block hash -> height (headers never change height)
+        self._views = {}  # tip hash -> _ChainView of its ancestors; the last two tips
+        self._target = threading.local()  # .tip: the tip a refresh on this thread is rebuilding for
         self.pending = {}
         self.jobs = {}
         self.draws = {}  # subject -> its draw at this head, for the ticket table
@@ -601,6 +619,14 @@ class AutonomousRounds:
         return self.index.advance(rules.autonomous_audits_from, height, block_hash, read)
 
     def refresh(self):
+        # Every branch question of this pass is about the tip it is rebuilt for, never about the head it replaces
+        # (Astra 07:20: a reorganisation read at the new tip must not reuse the old tip's yes).
+        try:
+            return self._refresh()
+        finally:
+            self._target.tip = None
+
+    def _refresh(self):
         service = self.service
         head = service.gateway._head()
         if not head.get("ready"):
@@ -608,6 +634,8 @@ class AutonomousRounds:
         self._listen()
         rules = rules_for(service.genesis)
         tip, height = head["head_hash"], head["head_height"]
+        self._follow(tip, height)  # before self.head becomes tip: the relay thread then reads the branch from memory
+        self._target.tip = tip
         if not rules.autonomous_audits_active(height):
             # A reorganisation can cross activation itself. Never carry a
             # pending pair over that boundary, even if the request recurs.
@@ -754,8 +782,62 @@ class AutonomousRounds:
                 self.offers_from = now + LISTEN_SECONDS
             self.in_contact = contact
 
-    def _on_branch(self, block, height):
-        """None when Core does not answer: its silence says nothing of the branch."""
+    def _height_of(self, block):
+        """A header's height, asked of Core once: it never changes. None when Core cannot tell now."""
+        with self.lock:
+            known = self._heights.get(block)
+        if known is not None:
+            return known
+        height = self.service._header_height(block)
+        if type(height) is int:
+            with self.lock:
+                if len(self._heights) >= 4096:
+                    self._heights.clear()
+                self._heights[block] = height
+        return height
+
+    def _follow(self, tip, height):
+        """The ancestors of tip, from the view of the previous tip down to their fork point (CChain::SetTip). The
+        ancestry of one block hash never changes, whatever Core does next: the view is exact for that tip."""
+        call = self.service.rpc.call
+        with self.lock:
+            if tip in self._views:
+                return
+            older = max(self._views.values(), key=lambda v: v.height, default=None)
+        hashes, at, h = {}, tip, height
+        try:
+            while h >= 0 and height - h < VIEW_DEPTH:
+                if older is not None and older.hashes.get(h) == at:
+                    hashes.update((k, v) for k, v in older.hashes.items() if k <= h and height - k < VIEW_DEPTH)
+                    break
+                header = call("getblockheader", [at])
+                _require(header["hash"] == at and header["height"] == h, "Changed header")
+                hashes[h] = at
+                at, h = header.get("previousblockhash"), h - 1
+                if at is None:
+                    break
+        except (CoreRpcError, CoreRpcUnavailable, OSError, ValueError, KeyError, TypeError):
+            return  # no view: the branch is asked of Core as before
+        view = _ChainView(tip, height, hashes)
+        with self.lock:
+            self._views = {t: v for t, v in self._views.items() if v.height >= height - 1 and t != tip}
+            while len(self._views) >= 2:
+                self._views.pop(min(self._views, key=lambda t: self._views[t].height))
+            self._views[tip] = view
+
+    def _on_branch(self, block, height, tip=None):
+        """Whether block is at height on the branch of tip (this node's head when not given). Answered from the view
+        of that tip when there is one; else asked of Core. None when Core does not answer: its silence says nothing
+        of the branch."""
+        target = getattr(getattr(self, "_target", None), "tip", None)
+        with self.lock:
+            view = self._views.get(tip or target or self.head)
+        if view is not None and type(height) is int:
+            if height > view.height:
+                return False
+            known = view.hashes.get(height)
+            if known is not None:
+                return known == block
         try:
             return self.service.rpc.call("getblockhash", [height]) == block
         except (CoreRpcError, CoreRpcUnavailable, OSError, ValueError):
@@ -807,8 +889,8 @@ class AutonomousRounds:
         """The height of a block an audit before the report's block may be drawn on, None when this node cannot
         tell yet, STALE when it is out of reach."""
         if beacon == job.draw.beacon and job.prior:
-            return self.service._header_height(beacon)
-        height = self.service._header_height(beacon)
+            return self._height_of(beacon)
+        height = self._height_of(beacon)
         if type(height) is not int or not self._on_branch(beacon, height):
             return None
         with self.lock:
