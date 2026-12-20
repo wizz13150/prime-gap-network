@@ -29,7 +29,7 @@ import threading
 from time import monotonic
 
 from active_frontier import from_wire
-from work_relay import EXCHANGE_LIFETIME, STALE, WorkRelay, _rank
+from work_relay import CONTROL_KINDS, EXCHANGE_LIFETIME, STALE, WorkRelay
 
 
 TICKET = "ticket"
@@ -261,10 +261,10 @@ class NeighbourRelay:
         return total
 
     def publish_urgent(self):
-        """Publish this node's own lease ends and reservations only (the fast lane, between two costly pieces)."""
+        """Publish this node's own lease ends, reservations and audit takes only (the fast lane, between two costly pieces)."""
         total = 0
         for name, handler in list(self.kinds.items()):
-            if _rank(name) > 1:
+            if name not in CONTROL_KINDS:
                 continue
             try:
                 for data in handler.pieces():
