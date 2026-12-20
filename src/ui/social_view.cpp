@@ -135,7 +135,8 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             auto* periods=new QWidget;periods->setObjectName("pgn-social-periods");p.filter->setParent(periods);p.filter->hide();auto* periodBox=new QHBoxLayout(periods);periodBox->setContentsMargins(3,3,3,3);periodBox->setSpacing(2);
             auto* group=new QButtonGroup(periods);group->setExclusive(true);
             const QStringList periodIds{"total","today","week","month","hour"};
-            for(int n=0;n<5;++n){auto* button=new QPushButton(n?social::windowLabel(static_cast<social::Window>(n)):QString("Total"));button->setObjectName("pgn-social-period-"+periodIds[n]);button->setAccessibleName(button->text()+" leaderboard period");button->setCheckable(true);button->setChecked(!n);button->setMinimumHeight(32);button->setVisible(n<2);group->addButton(button,n);periodBox->addWidget(button);connect(button,&QPushButton::clicked,this,[this,n]{pages_[3].filter->setCurrentIndex(n);});}
+            // Robert 20 Dec 2026: Total, This hour, Today, This week, This month (the hour comes second, not last).
+            for(const int n:{0,4,1,2,3}){auto* button=new QPushButton(n?social::windowLabel(static_cast<social::Window>(n)):QString("Total"));button->setObjectName("pgn-social-period-"+periodIds[n]);button->setAccessibleName(button->text()+" leaderboard period");button->setCheckable(true);button->setChecked(!n);button->setMinimumHeight(32);button->setVisible(n<2);group->addButton(button,n);periodBox->addWidget(button);connect(button,&QPushButton::clicked,this,[this,n]{pages_[3].filter->setCurrentIndex(n);});}
             connect(p.filter,&QComboBox::currentIndexChanged,group,[group](int n){if(group->button(n))group->button(n)->setChecked(true);});tools->addWidget(periods);
             p.windowInfo=text({});p.windowInfo->setObjectName("pgn-social-miner-interval");p.windowInfo->setProperty("caption",true);
         }
