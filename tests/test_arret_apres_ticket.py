@@ -13,8 +13,10 @@ import tempfile
 from threading import Event, Timer
 from time import monotonic
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_audit_lookup_before_ticket as lookup  # noqa: E402
 from test_audit_lookup_before_ticket import ANCHOR, HEAD, LEAD, SEARCH, Miner  # noqa: E402
 from light_work_client import WorkConnectionError  # noqa: E402
 
@@ -103,10 +105,13 @@ class StopAfterThisTicket(unittest.TestCase):
         self.assertFalse(miner.stopped_by_net, "the loop did not end by itself")
         self.assertEqual(miner.published, [0], "the last report was abandoned after one failed attempt")
 
+    @mock.patch.object(lookup, "LOOK", 0.3)  # a look under way when the audits are asked for ends before the drain
     def test_an_audit_taken_before_the_drain_is_computed_before_leaving(self):
         with tempfile.TemporaryDirectory() as folder:
             box = {"from": float("inf")}
-            miner = Draining(folder, drain_at=SEARCH - LEAD - 0.5)
+            # An audit is asked for LEAD seconds before the search ends, with the next ticket (bench zero-doublon44, 20
+            # Dec 2026): taken one look later, and the drain comes after that.
+            miner = Draining(folder, drain_at=SEARCH - 0.5)
             miner.audit_from = lambda: box["from"]
             inner = miner.miner.compute_planned
 
@@ -120,15 +125,19 @@ class StopAfterThisTicket(unittest.TestCase):
         self.assertTrue(miner.audit_given, "the test did not take an audit before the drain")
         names = [name for name, _ in miner.events]
         self.assertIn("audit", names, "an audit taken before the drain was left to expire")
-        self.assertEqual(miner.published, [0])
-        self.assertNotIn("search 1", names)
+        self.assertLess(miner.order("audit"), miner.order("search 1"), "the audit waited behind the reserved ticket")
+        self.assertEqual(miner.published, [0, 1], "the ticket reserved before the drain was dropped")
+        self.assertNotIn(2, miner.asked)
 
+    @mock.patch.object(lookup, "LOOK", 0.3)  # a look under way when the audits are asked for ends before the drain
     def test_an_audit_taken_survives_a_ticket_taken_by_another_miner(self):
         # Fable audit 2, finding 1: TicketTaken under drain must not drop the audits already taken.
         import light_ticket_cycle as cycle
         with tempfile.TemporaryDirectory() as folder:
             box = {"from": float("inf")}
-            miner = Draining(folder, drain_at=SEARCH - LEAD - 0.5)
+            # An audit is asked for LEAD seconds before the search ends, with the next ticket (bench zero-doublon44, 20
+            # Dec 2026): taken one look later, and the drain comes after that.
+            miner = Draining(folder, drain_at=SEARCH - 0.5)
             miner.audit_from = lambda: box["from"]
             inner = miner.miner.compute_planned
 
@@ -143,7 +152,7 @@ class StopAfterThisTicket(unittest.TestCase):
         names = [name for name, _ in miner.events]
         self.assertTrue(miner.audit_given, "the test did not take an audit before the drain")
         self.assertIn("audit", names, "an audit taken before the drain was dropped when the ticket was taken")
-        self.assertNotIn(1, miner.asked, "a new ticket was asked for after the drain")
+        self.assertNotIn(2, miner.asked, "a new ticket was asked for after the drain")
 
     def test_an_outage_at_the_handoff_keeps_the_reserved_ticket_owed(self):
         # Fable audit 3, finding 1: the drain arrives once the next ticket is reserved, then status and publication
