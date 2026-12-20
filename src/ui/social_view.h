@@ -133,6 +133,8 @@ private:
     void selectLeaderboardWindow(int window,bool restoreSaved=true);
     bool restoreLeaderboard();
     QString chainCardsFile() const;void restoreChainCards();void saveChainCards();
+    // Alex 20 Dec 2026, 22:55: a Gold card names its miner from the start, not only after the ranking is read again.
+    QHash<QString,QPair<QString,QString>> knownSigners_;QString knownSignersGenesis_;
     void fetchLeaderboard(const social::ReadRequest& request,social::Services::Reply reply,bool retryExpired=true);
     void resolveLeaderboardNames(social::Snapshot snapshot, social::Services::Reply reply);
     void reuseLeaderboardNames(social::Snapshot& snapshot) const;

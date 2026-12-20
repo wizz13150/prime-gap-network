@@ -11,6 +11,9 @@
 #include <QTextCharFormat>
 #include <QThreadPool>
 #include <QSaveFile>
+#include <QRegularExpression>
+#include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include "ui/render/horizon_coin_navigation.h"
 #include "ui/render/horizon_workspace_style.h"
@@ -594,6 +597,22 @@ void SocialView::rebuildChainCards(){
         if(miner.publicIdentity)for(const auto& script:miner.publicIdentity->signingScripts)name(script,miner);
         name(miner.profileScript,miner);
     }
+    // The ranking saved on disk keeps no signing script: the names learnt from the node are kept beside the cards,
+    // so a restart (an update) still names the Golds before the node is read again (Alex 20 Dec 2026, 22:55).
+    const auto namesFile=chainCardsFile().isEmpty()?QString{}:QFileInfo(chainCardsFile()).absolutePath()+"/chain-card-names.json";
+    if(knownSignersGenesis_!=leaderboardCacheGenesis_){knownSigners_.clear();knownSignersGenesis_=leaderboardCacheGenesis_;
+        QFile file(namesFile);if(!namesFile.isEmpty()&&file.open(QIODevice::ReadOnly)&&file.size()<=256*1024){
+            const auto data=QJsonDocument::fromJson(file.readAll()).object();
+            if(data.value("schema")=="PGN_SOCIAL_CHAIN_CARD_NAMES_V1"&&data.value("genesis")==leaderboardCacheGenesis_)
+                for(const auto& entry:data.value("signers").toArray()){const auto o=entry.toObject();const auto script=o.value("script").toString();
+                    if(QRegularExpression("^[0-9a-f]{4,160}$").match(script).hasMatch()&&!o.value("id").toString().isEmpty())knownSigners_.insert(script,{o.value("id").toString(),o.value("name").toString().left(256)});}}}
+    bool learnt=false;
+    for(auto it=names.cbegin();it!=names.cend();++it)if(!it.value().second.isEmpty()&&knownSigners_.value(it.key())!=it.value()){knownSigners_.insert(it.key(),it.value());learnt=true;}
+    for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)if(!names.contains(it.key()))names.insert(it.key(),it.value());
+    if(learnt&&!namesFile.isEmpty()&&knownSigners_.size()<=2000){QJsonArray signers;
+        for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)signers.append(QJsonObject{{"script",it.key()},{"id",it.value().first},{"name",it.value().second}});
+        const auto bytes=QJsonDocument(QJsonObject{{"schema","PGN_SOCIAL_CHAIN_CARD_NAMES_V1"},{"genesis",leaderboardCacheGenesis_},{"signers",signers}}).toJson(QJsonDocument::Compact);
+        QDir().mkpath(QFileInfo(namesFile).absolutePath());QSaveFile file(namesFile);if(file.open(QIODevice::WriteOnly)){file.write(bytes);file.commit();}}
     auto cards=social::chainCardsFromGolds(*chainGolds_,names);
     if(cards.size()==chainCardsFromChain_.size()&&std::equal(cards.begin(),cards.end(),chainCardsFromChain_.begin(),
         [](const social::ChainCard& a,const social::ChainCard& b){return a.id==b.id&&a.minerName==b.minerName&&a.title==b.title&&a.rosettes==b.rosettes;}))return;

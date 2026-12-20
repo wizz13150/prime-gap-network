@@ -41,7 +41,9 @@ class SocialChatList final:public QListWidget {
     static constexpr int GroupedRole=Qt::UserRole+61;   // the row follows its author's previous message in the conversation
     Bookmark desired_;bool updating_{},applying_{},pending_{},followNext_{},unseen_{};quint64 revision_{};
     Bookmark capture()const{
-        Bookmark result;result.bottom=verticalScrollBar()->maximum()-verticalScrollBar()->value()<=2;
+        // An empty list is at its latest message, whatever its scroll bar still says of the channel left (Alex 20 Dec 2026, 22:55:
+        // golds and every channel opened at the top).
+        Bookmark result;result.bottom=count()==0||verticalScrollBar()->maximum()-verticalScrollBar()->value()<=2;
         // Prefer a visible message start: preserving a negative offset larger
         // than the reflowed row would move that message wholly out of view.
         for(int row=0;row<count();++row){auto* entry=item(row);if(entry->isHidden())continue;const auto rect=visualItemRect(entry);if(rect.bottom()<0)continue;if(result.id.isEmpty()||rect.top()>=0){result.id=entry->data(Qt::UserRole).toString();result.top=rect.top();}if(rect.top()>=0)break;}
@@ -133,7 +135,7 @@ public:
     void followPublished(){followNext_=true;}
     bool followingLatest()const{return desired_.bottom||followNext_;}
     void jumpToLatest(){desired_.bottom=true;followNext_=false;unseen(false);settle();}
-    void resetConversation(){++revision_;pending_=false;updating_=false;followNext_=false;desired_={};unseen(false);context_=false;setProperty("pgn_chat_anchor_unavailable",false);
+    void resetConversation(){++revision_;pending_=false;updating_=false;followNext_=false;desired_={};desired_.bottom=true;unseen(false);context_=false;setProperty("pgn_chat_anchor_unavailable",false);
         {QSignalBlocker block(this);clear();}keys_.clear();}
     // The floating "new messages" pill, over the bottom of the conversation.
     QPushButton* newMessagesPill(){
