@@ -20,6 +20,7 @@
 #include <QSslConfiguration>
 #include <QSslKey>
 #include <QTimer>
+#include <QPointer>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -79,7 +80,11 @@ public:
         m_issue.clear();
         if (!m_monitorHead) return true;
         auto* refresh = new QTimer(this);
-        refresh->setInterval(20000);
+        // Alex 20 Dec 2026: at start the own gateway needs ~20 s; until its first verified
+        // head the table showed the Core's stale rows for 30 s or more. Ask every 2 s until
+        // the head is verified, then every 20 s.
+        refresh->setInterval(2000);
+        m_headTimer = refresh;
         refresh->setTimerType(Qt::CoarseTimer);
         connect(refresh, &QTimer::timeout, this, [this] { refreshHead(); });
         refresh->start();
@@ -89,6 +94,7 @@ public:
 
     qint64 height() const { return m_height; }
     bool ready() const { return m_issue.isEmpty() && m_ready; }
+    QPointer<QTimer> m_headTimer;
     QString verifiedTip() const { return ready() ? m_tip : QString{}; }
     QString issue() const { return m_issue; }
     // Why the last work page of a node was not used, for the diagnostics. Empty after a usable page.
@@ -709,6 +715,10 @@ private:
             m_reading = false;
             const bool wasReady = ready();
             m_issue = readStatus(reply, pinned);
+            if (m_headTimer) {
+                const int wanted = ready() ? 20000 : 2000;
+                if (m_headTimer->interval() != wanted) m_headTimer->setInterval(wanted);
+            }
             if (m_issue.isEmpty() && onHead) onHead(m_height, m_tip);
             if (m_issue.isEmpty() && onNetworkSummary && !m_networkSummary.isEmpty()) onNetworkSummary(m_networkSummary);
             if (!onMetrics) return;
