@@ -146,6 +146,28 @@ private:
     // A discarded rival row must not turn a contradiction into an ordinary cache miss.
     // Keep only the conflicting IDs, never another owner's evidence, in the filtered window.
     QSet<QString> ownConflicts_;
+    // Alex 20 Dec 2026, 23:45: switching between All tickets and My tickets is instant. The newest page of each scope
+    // is kept and shown at once, then read again in the background. When the whole network fits on the newest page,
+    // my tickets are taken from it, so the first My tickets click needs no read either.
+    QJsonObject scopeSnapshots_[2];QSet<QString> scopeConflicts_[2];
+    bool ownFromAll(const QJsonObject& state,QJsonObject& own,QSet<QString>& conflicts)const{
+        const auto total=state.value("active_lease_count").toInteger(-1);const auto leases=state.value("leases").toArray();
+        if(ownScript_.isEmpty()||state.value("genesis")!=ownGenesis_||state.value("bestblockhash").toString().isEmpty()||
+           total<0||total>PageRows||leases.size()!=total)return false;
+        QJsonArray mine,reports,audits;QSet<QString> seen;
+        for(const auto& item:leases){
+            const auto lease=item.toObject();
+            if(!myLease(state,lease))continue;
+            const auto request=lease.value("request").toString();
+            if(request.isEmpty()||seen.contains(request))return false;
+            seen.insert(request);mine.append(lease);
+            const bool badReport=conflictingRows(state.value("reports").toArray(),lease,&reports);
+            const bool badAudit=conflictingRows(state.value("audits").toArray(),lease,&audits);
+            if(badReport||badAudit)conflicts.insert(request);
+        }
+        own=state;own.insert("leases",mine);own.insert("reports",reports);own.insert("audits",audits);
+        return true;
+    }
     static bool conflictingRows(const QJsonArray& rows,const QJsonObject& lease,QJsonArray* kept=nullptr){
         bool incompatible=false,matched=false;
         for(const auto& item:rows){
@@ -163,9 +185,11 @@ private:
         ++scopeGeneration_;++prefetchGeneration_;prefetch_.clear();
         clearInspection();detailCache_.clear();exactTicketCache_.clear();
         offset_=0;renderedOffset_=-1;returnOffset_=-1;
-        snapshot_={};selectionDismissed_=false;
+        snapshot_=scopeSnapshots_[mine_];selectionDismissed_=false;
+        if(!snapshot_.isEmpty()){ownConflicts_=scopeConflicts_[mine_];renderedOffset_=0;}
         if(atlas_)atlas_->setSelected({});
         if(search_->text().isEmpty())searchChanged();else search_->clear();
+        if(!snapshot_.isEmpty())render();
         refresh();
     }
     void readWindow(int first,int offset,quint64 generation,QJsonObject collected,Result done,QSet<QString> conflicts={}){
@@ -901,6 +925,11 @@ private:
         // Gateway work can arrive, finish or expire while the Gold tip stays fixed.
         if(changed)guard->exactTicketCache_.clear();
         guard->snapshot_=state;guard->renderedOffset_=page;
+        if(page==0){
+            guard->scopeSnapshots_[guard->mine_]=state;guard->scopeConflicts_[guard->mine_]=guard->ownConflicts_;
+            QJsonObject own;QSet<QString> conflicts;
+            if(!guard->mine_&&guard->ownFromAll(state,own,conflicts)){guard->scopeSnapshots_[1]=own;guard->scopeConflicts_[1]=conflicts;}
+        }
         const auto coverage=guard->presentCoverage();
         if(guard->onNetworkTicketCounts&&total>=0)
             guard->onNetworkTicketCounts(state.value("active_lease_count").toInteger(-1),coverage.confirmedTickets);
@@ -947,6 +976,7 @@ public:
         const auto script=pgn::social::segwitV0Script(address);
         if(ownGenesis_==genesis&&ownScript_==script)return;
         ownGenesis_=genesis;ownScript_=script;
+        scopeSnapshots_[1]={};scopeConflicts_[1].clear();
         if(mine_)resetScope();
     }
     // Robert (13 Dec 2026): the best merit of the Golds each range gave, by ticket number, as the explorer's Rewards

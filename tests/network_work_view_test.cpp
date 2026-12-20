@@ -706,6 +706,30 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   auto* noGoldTable=noGold.findChild<QTableWidget*>("pgn-network-ticket-table");
   need(noGoldTable&&noGoldTable->item(0,4)->text()=="Passed","a ticket without a Gold, audited under its own audit key, shows its audits passed");}
 
+ // Alex 20 Dec 2026, 23:45: All tickets <-> My tickets is instant, even while the node is slow to answer.
+ {
+  const QString genesis="61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c";
+  const QString address="tpgn1qpppppppppppppppppppppppppppppppp7vnf67";
+  const QString owner="00140842108421084210842108421084210842108421",other="0014"+QString(40,'c');
+  QJsonArray rows;
+  for(int n=0;n<3;++n)rows.append(QJsonObject{{"request",QString::number(n+1).rightJustified(64,'0')},{"ticket_number",QString::number(n+1)},
+      {"start","150000000000000000000"},{"end","150000200000000000000"},{"state","reported"},{"miner_script",n==1?owner:other}});
+  const QJsonObject page{{"genesis",genesis},{"bestblockhash",QString(64,'b')},{"height",2},{"active_lease_count",3},{"leases",rows},{"reports",QJsonArray{}},{"audits",QJsonArray{}}};
+  QList<NetworkWorkView::Result> waiting;
+  NetworkWorkView slow([&](int,NetworkWorkView::Result done){waiting.append(std::move(done));},[](const QString&,NetworkWorkView::Result done){done({},"no detail");});
+  slow.setMiningIdentity(genesis,address);slow.resize(1280,800);slow.show();app.processEvents();
+  while(!waiting.isEmpty()){auto done=waiting.takeFirst();done(page,{});app.processEvents();}
+  auto* table=slow.findChild<QTableWidget*>("pgn-network-ticket-table");
+  const auto busy=[&]{for(auto* b:slow.findChildren<QPushButton*>())if(b->text().startsWith("Reading tickets"))return true;return false;};
+  need(table&&table->rowCount()==3,"all the network's tickets are read");
+  slow.findChild<QPushButton*>("pgn-work-scope-mine")->click();app.processEvents();
+  need(table->rowCount()==1&&table->item(0,0)->text().contains("2")&&!busy(),"My tickets shows my ticket at once, before the node answers");
+  slow.findChild<QPushButton*>("pgn-work-scope-all")->click();app.processEvents();
+  need(table->rowCount()==3&&!busy(),"All tickets comes back at once");
+  while(!waiting.isEmpty()){auto done=waiting.takeFirst();done(page,{});app.processEvents();}
+  need(table->rowCount()==3,"the background read keeps the same page");
+ }
+
  // Filtering by the mining identity must retain proof conflicts, including on an unselected row.
  {
   const QString genesis="61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c";
