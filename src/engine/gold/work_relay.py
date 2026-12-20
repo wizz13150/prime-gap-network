@@ -208,7 +208,7 @@ class WorkRelay:
     def __init__(self, transport, verify, *, on_piece=None, clock=time.monotonic,
                  max_pieces=4096, max_bytes=32 << 20, max_seen=65536,
                  max_known=16384, max_queue=8192, max_pending=1024, max_pending_bytes=8 << 20,
-                 max_per_peer=MAX_PER_PEER, max_in_flight=MAX_IN_FLIGHT):
+                 max_per_peer=MAX_PER_PEER, max_in_flight=MAX_IN_FLIGHT, wake_keys=None):
         if max_seen < max_pieces:
             raise ValueError("max_seen must cover max_pieces")
         if type(max_per_peer) is not int or not 1 <= max_per_peer <= MAX_PER_PEER:
@@ -234,6 +234,13 @@ class WorkRelay:
         self._own = _Lru(4096)            # urgent pieces published here: their inv carries them (BIP 152 style)
         self._bodies = deque()            # (peer, hash, kind, bytes) carried by an inv, judged by the driver
         self._woken, self._woke_at = False, float("-inf")
+        # Keyed wake (Astra, 20 Dec 2026; as Bitcoin Core's orphanage re-examines only the orphans of a parent that
+        # arrived): wake_keys(kind, data) -> (keys the piece waits for, keys it brings). A delivery wakes only the
+        # pending pieces waiting for one of its keys. Without wake_keys, urgent pieces are woken as before.
+        self.wake_keys = wake_keys
+        self._waits = {}                  # pending hash -> the keys it waits for
+        self._given = set()               # keys brought by the pieces accepted since the last wake
+        self._wake_queue = OrderedDict()  # pending hashes woken but past WAKE_MAX: judged at the next wakes, once
         self._redeliver = deque()  # (due, tries, h, kind, data): deliveries the application refused for now
         self._peers = {}                  # peer id -> _Peer
         self._next_refresh = 0.0
@@ -325,6 +332,10 @@ class WorkRelay:
                 source = None
         self._pending[h] = (kind, data, source, tries, now + RETRY_DELAYS[tries] if due is None else due)
         self._pending_bytes += len(data)
+        if self.wake_keys is not None:
+            self._waits[h] = self._keys(kind, data)[0]
+            if len(self._waits) > 2 * len(self._pending) + 64:
+                self._waits = {key: value for key, value in self._waits.items() if key in self._pending}
         self.stats["not_yet"] += 1
         if source is not None:
             share, share_bytes = max(8, self.max_pending // 8), max(MAX_PIECE, self.max_pending_bytes // 8)
@@ -364,14 +375,31 @@ class WorkRelay:
             # Any tries (Astra: a reservation waiting for its owner's report was judged again only at 1, 3, 7, 15,
             # 31 and 63 s), at most WAKE_MAX, the absolute deadline kept: a wake never lengthens a piece's life.
             due = [h for h, entry in self._pending.items() if entry[4] <= now]
-            if woken:
+            if woken and self.wake_keys is not None:
+                given, self._given = self._given, set()
+                for h in sorted((h for h, entry in self._pending.items()
+                                 if entry[4] > now and not self._waits.get(h, frozenset()).isdisjoint(given)),
+                                key=lambda h: self._pending[h][4]):
+                    self._wake_queue.setdefault(h)
+                # At most WAKE_MAX a turn (Astra): the rest keep their wake for the next turns, never judged twice
+                # for one delivery; a piece judged or dropped meanwhile leaves the queue.
+                taken = 0
+                while self._wake_queue and taken < WAKE_MAX:
+                    h, _ = self._wake_queue.popitem(last=False)
+                    if h in self._pending and self._pending[h][4] > now:
+                        due.append(h)
+                        taken += 1
+                if self._wake_queue:
+                    self._woken = True
+            elif woken:
                 due += sorted((h for h, entry in self._pending.items() if entry[4] > now and entry[0] in URGENT_KINDS),
                               key=lambda h: self._pending[h][4])[:WAKE_MAX]
             early = {h for h in due if self._pending[h][4] > now}
             entry_due = {h: self._pending[h][4] for h in early}
             entries = [(h, self._pending.pop(h)) for h in due]
-            for _, entry in entries:
+            for h, entry in entries:
                 self._pending_bytes -= len(entry[1])
+                self._waits.pop(h, None)
         if not entries:
             return
         verdicts = [(h, entry, self._judge(entry[0], entry[1])) for h, entry in entries]
@@ -440,6 +468,15 @@ class WorkRelay:
                         state.invq.pop(h, None)
                         state.known.discard(h)
 
+    def wake_for(self, keys):
+        """Something these pending pieces wait for arrived outside the relay (a new head): they are judged again at
+        the next turn, at most WAKE_MAX (keyed wake only)."""
+        if self.wake_keys is None:
+            return
+        with self._lock:
+            self._given |= set(keys)
+            self._woken = True
+
     def reannounce(self, kinds):
         """Announce again the stored pieces of these kinds to every neighbour, even those already told.
 
@@ -485,7 +522,22 @@ class WorkRelay:
                 self.flush()
         return h.hex()
 
+    def _keys(self, kind, data):
+        """(waits, gives) of a piece, as frozensets; an error or no answer means none."""
+        try:
+            waits, gives = self.wake_keys(kind, data)
+            return frozenset(waits), frozenset(gives)
+        except Exception:
+            return frozenset(), frozenset()
+
     def _accept(self, h, kind, data, source):
+        if self.wake_keys is not None:
+            gives = self._keys(kind, data)[1]
+            if gives:
+                self._given |= gives
+                self._woken = True  # a local admission wakes too (Astra), not only a delivery from a neighbour
+            if len(self._given) > 4096:
+                self._given = set(list(self._given)[-4096:])
         self._urgent.items.pop(h, None)
         if source is None and kind in URGENT_KINDS:
             self._own.add(h)

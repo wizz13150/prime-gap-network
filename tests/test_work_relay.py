@@ -317,6 +317,56 @@ class WorkRelayTests(unittest.TestCase):
         self.assertEqual(next(iter(state.invq)), reservation)
         self.assertLessEqual(len(state.invq), 8)
 
+    def test_a_delivery_wakes_only_the_pieces_waiting_for_it(self):
+        """Astra, 20 Dec 2026 (benches zero-doublon10 to 12: 64 urgent pieces judged five times a second filled the
+        relay's thread at 25 miners): a delivered piece wakes only the pending pieces waiting for one of its keys,
+        as Bitcoin Core's orphanage re-examines only the orphans of a parent that arrived."""
+        judged = []
+
+        def judge(kind, data):
+            judged.append(data[:6])
+            return None if kind == "taken-audit" else verify(kind, data)
+
+        def keys(kind, data):
+            if kind == "taken-audit":
+                return {("report", data[:6])}, ()
+            return (), {("report", b"wait-1")}
+        sim = Sim([1, 2], line(2), verify_2=judge, wake_keys=keys)
+        relay = sim.relays[2]
+        for i, name in enumerate((b"wait-1", b"wait-2")):
+            relay._hold(bytes([i + 2]) * 32, "taken-audit", signed(name + b"y" * 40), 1, 0, 0.0)
+        report = signed(b"report" + b"p" * 60)
+        relay._accept(b"\x01" * 32, "report", report, source=1)
+        relay._wake_pending()
+        relay._recheck_pending(1.0 / 3)
+        self.assertEqual(judged, [b"wait-1"], "only the take waiting for this report is judged again")
+
+    def test_a_wake_past_its_budget_goes_on_at_the_next_turns_and_a_local_piece_wakes_too(self):
+        """Astra, 20 Dec 2026: past WAKE_MAX the other woken pieces keep their wake for the next turns, each judged
+        once; a piece published here wakes the pieces waiting for it as one from a neighbour does."""
+        from work_relay import WAKE_EVERY, WAKE_MAX
+        judged = []
+
+        def judge(kind, data):
+            if kind == "taken-audit":
+                judged.append(data)
+                return None
+            return verify(kind, data)
+
+        def keys(kind, data):
+            return ({("report", 1)}, ()) if kind == "taken-audit" else ((), {("report", 1)})
+        sim = Sim([1, 2], line(2), verify_2=judge, wake_keys=keys)
+        relay = sim.relays[2]
+        for i in range(WAKE_MAX + 6):
+            relay._hold(i.to_bytes(32, "big"), "taken-audit", signed(b"take%04d" % i), 1, 0, 0.0)
+        relay.publish("report", signed(b"report" + b"p" * 60))
+        relay._recheck_pending(0.3)
+        self.assertEqual(len(judged), WAKE_MAX)
+        relay._recheck_pending(0.3 + WAKE_EVERY)
+        self.assertEqual((len(judged), len(set(judged))), (WAKE_MAX + 6, WAKE_MAX + 6), "the rest, each once")
+        relay._recheck_pending(0.3 + 2 * WAKE_EVERY)
+        self.assertEqual(len(judged), WAKE_MAX + 6, "nothing judged twice for one delivery")
+
     def test_a_joined_body_already_here_is_not_verified_again(self):
         """Astra, 20 Dec 2026: a body joined to an inv that a data reply already brought costs no second verify
         (each verify of a reservation asks Core; under load these doubles delayed the rosettes)."""

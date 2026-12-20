@@ -181,6 +181,14 @@ class ReportKind:
         self.gateway, self.clock = gateway, clock
         self._held = {}  # canonical piece -> head_hash it was signed on
         self._lock = Lock()
+        self._identities = OrderedDict()  # piece digest -> identity of the report verify accepted (wake_keys)
+
+    def wake_keys(self, data):
+        """Waits for nothing relayed (its block); brings its miner and, once verified, its identity: the takes of
+        its audits wait for it (WorkRelay's keyed wake)."""
+        _, payload = decode_report(data)
+        identity = self._identities.get(sha256(data).digest())
+        return (), {("owner", payload["actor_script"])} | ({("report", identity)} if identity else set())
 
     # ------------------------------------------------------------ the gateway's checks
     def _fields(self):
@@ -262,6 +270,9 @@ class ReportKind:
                 return None
             except InvalidScope:
                 return False
+        self._identities[sha256(data).digest()] = claim.identity[::-1].hex()
+        while len(self._identities) > 4096:
+            self._identities.popitem(last=False)
         if early_pledges(g):
             return self._early_ack(claim, payload["early_ack"])
         return True
@@ -478,8 +489,9 @@ class RosetteKind:
 
     name = ROSETTE
 
-    def __init__(self, gateway, *, reannounce=None, clock=monotonic):
-        self.gateway, self.reannounce, self.clock = gateway, reannounce, clock
+    def __init__(self, gateway, *, reannounce=None, wake=None, clock=monotonic):
+        self.gateway, self.reannounce, self.wake, self.clock = gateway, reannounce, wake, clock
+        self._tip = None  # the head of the last turn: a new one wakes the claims refused on the old one
         self._verified = OrderedDict()  # piece digest -> Core's row, between verify and deliver
         self._refused = OrderedDict()   # piece digest -> head at which Core refused it, or saw it paid
         self._checks = deque()
@@ -548,6 +560,11 @@ class RosetteKind:
         self._keep(self._verified, digest, row)
         return True
 
+    def wake_keys(self, data):
+        """A claim Core refused waits for a new head (Astra, 20 Dec 2026: judged again at once, under the relay's
+        budget, not up to 32 s later while two Golds pass)."""
+        return {("head",)}, ()
+
     def deliver(self, data):
         row = self._verified.pop(sha256(data).digest(), None)
         if row is None:
@@ -563,6 +580,10 @@ class RosetteKind:
         if not head["ready"]:
             return []
         tip = head["head_hash"]
+        if tip != self._tip:
+            self._tip = tip
+            if self.wake is not None:
+                self.wake((("head",),))
         try:
             queue.sweep(tip)
         except (CoreObservationError, OSError, RuntimeError, ValueError, sqlite3.Error):
@@ -595,5 +616,6 @@ def register_report_kinds(relay, gateway):
     if getattr(gateway, "compact_audits", None) is not None:
         kinds.append(relay.add_kind(AuditKind(gateway)))
     if getattr(getattr(gateway, "gold_settlement", None), "rosettes", None) is not None:
-        kinds.append(relay.add_kind(RosetteKind(gateway, reannounce=relay.reannounce)))
+        kinds.append(relay.add_kind(RosetteKind(gateway, reannounce=relay.reannounce,
+                                                wake=getattr(relay, "wake_for", None))))
     return kinds
