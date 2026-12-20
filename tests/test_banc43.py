@@ -2,6 +2,7 @@
 its door had told "no"; a reservation 6 s late, each write of the 29 nodes waiting for the disk."""
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 import socket
 import sqlite3
@@ -39,12 +40,28 @@ class DrawChangedWhileTheDoorWaits(jamais.OneSearchPerAudit):
                 self.talk(l, r)
         return a, one, answered
 
-    def test_an_answer_on_the_former_draw_frees_its_place(self):
-        """A's computation is over before it asks again: its answer names the former draw. The door keeps it, its
-        place is handed out at once on the new draw, and the report has its two audits."""
+    def complete(self, task):
+        """Both audits of this report are here, on both nodes."""
+        self.talk(self.left, self.right)
+        request = task.job.draw.report.request
+        for node in (self.left, self.right):
+            rounds = node.service.autonomous
+            found = next(s for s, (job, _) in rounds.jobs.items() if job.draw.report.request == request)
+            self.assertEqual(sorted(rounds.answers[found]), [0, 1])
+
+    def test_the_search_goes_on_and_the_audit_is_answered(self):
+        """The search is over before its next question: asked once more at its end, it is done on the new draw."""
         a, one, answered = self.started()
         self.waited = answered
         self.assertTrue(a.compute(one), "told no, A left; its place stayed held for an hour, on every node")
+        self.complete(one)
+
+    def test_an_answer_on_the_former_draw_frees_its_place(self):
+        """The draw changes as the answer travels: the door keeps it aside and its place is handed out again."""
+        a, one, answered = self.started()
+        self.waited = answered
+        with patch.object(a.autonomous, "still_first", return_value=True):
+            self.assertTrue(a.compute(one))
         self.waited = lambda: None
         self.talk(self.left, self.right)
         for node in (self.left, self.right):
@@ -53,12 +70,46 @@ class DrawChangedWhileTheDoorWaits(jamais.OneSearchPerAudit):
         again = [t for t in self.takes(a, self.left) if key(t) == key(one)]
         self.assertEqual(len(again), 1, "handed out again")
         self.assertTrue(a.compute(again[0]))
-        self.talk(self.left, self.right)
-        request = one.job.draw.report.request
-        for node in (self.left, self.right):
-            rounds = node.service.autonomous
-            found = next(s for s, (job, _) in rounds.jobs.items() if job.draw.report.request == request)
-            self.assertEqual(sorted(rounds.answers[found]), [0, 1])
+        self.complete(one)
+
+    def test_a_dispute_on_the_former_draw_frees_its_place(self):
+        a, one, answered = self.started()
+        self.waited = answered
+        since = int(ar.time.time())
+        self.assertTrue(a.autonomous.tell_taken(a, None, (one,), since))
+        rounds, report = self.left.service.autonomous, ar._report_key(one.job)
+        self.assertEqual(rounds._holders(report, 1, searching=True), {m.A})
+        with rounds.lock:
+            rounds._keep_on(*report, m.A, one.job, m.HEIGHT, SimpleNamespace(slot=1, actor=m.A), b"points", {})
+        self.assertEqual(rounds._holders(report, 1, searching=True), set())
+
+    def test_two_lost_replies_never_leave_a_place_held(self):
+        """Astra, 20 Dec 2026: the door holds the search and its two replies are lost. The miner left."""
+        a = self.auditor(self.left, m.A, 20)
+        one, exchange, asked = self.takes(a, self.left)[0], a._open_audit_exchange, []
+
+        def lost(head, action, body):
+            reply = exchange(head, action, body)
+            if "since" in body.get("answers", {}) and len(asked) < 2:
+                asked.append(reply)
+                raise OSError("reply lost")
+            return reply
+        with patch.object(a, "_open_audit_exchange", lost):
+            self.assertTrue(a.compute(one))
+        self.assertEqual(self.searched[key(one)], 1)
+
+    def test_a_door_that_refuses_is_not_asked_again(self):
+        a = self.auditor(self.left, m.A, 20)
+        one, asked = self.takes(a, self.left)[0], []
+
+        def refused(*_):
+            asked.append(1)
+            error = OSError("HTTP 400")
+            error.http_status = 400
+            raise error
+        with patch.object(a, "_open_audit_exchange", refused):
+            self.assertFalse(a.autonomous.tell_taken(a, None, (one,), int(ar.time.time())))
+        self.assertEqual(len(asked), 2)
 
     def test_a_no_never_leaves_the_place_held(self):
         """Whatever the door answers, on every node: yes, or the place is free."""
@@ -86,6 +137,24 @@ class DrawChangedWhileTheDoorWaits(jamais.OneSearchPerAudit):
         with patch.object(a, "_open_audit_exchange", lost):
             self.assertTrue(a.autonomous.tell_taken(a, None, (one,), since))
         self.assertIn("redraw", asked[1])
+
+    def test_a_new_draw_told_at_the_start_is_searched_at_once(self):
+        """No second of the former draw is computed."""
+        a, one, answered = self.started()
+        exchange, asked = a._open_audit_exchange, []
+
+        def lost(head, action, body):
+            reply = exchange(head, action, body)
+            if not asked:
+                asked.append(reply)
+                answered()
+                self.now += 11
+                raise OSError("reply lost")
+            return reply
+        with patch.object(a, "_open_audit_exchange", lost):
+            self.assertTrue(a.compute(one))
+        self.assertEqual(self.searched[key(one)], 1)
+        self.complete(one)
 
 
 class NodeJournal(unittest.TestCase):
