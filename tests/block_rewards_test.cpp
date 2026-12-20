@@ -1,6 +1,7 @@
 // Rewards of the block explorer: the reading of read_awards (horizon_range_awards.py) on synthetic coinbases.
 // Two Gold blocks: the first publishes three rosette claims, the second pays them from the pots of their colours.
 #include "ui/block_explorer_view.h"
+#include <QTemporaryDir>
 #include <iostream>
 #include <stdexcept>
 using namespace pgn::ui;
@@ -25,7 +26,7 @@ static QByteArray claim(char request,const QString& lower,quint64 gap){
     const QByteArray evidence=QByteArray("PGN certified gap V1",21)+integer(lower)+integer(QString::number(gap));
     return QByteArray(32,request)+little(0,4)+compact(0)+compact(0)+compact(1)+QByteArray(1,'s')+compact(quint64(evidence.size()))+evidence;
 }
-int main(){
+int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplication app(argc,argv);
     constexpr qint64 Coin=10000000000LL;
     // The policy of the genesis coinbase: era, Gold, Silver, Bronze, Rust, Quadrigantium bonus and its merit.
     QByteArray policy(1,char(1));policy+=little(1000,4)+little(0,4)+little(171*Coin,8)+little(64*Coin,8)+little(32*Coin,8)+little(8*Coin,8)+little(0,8)+little(1000*Coin,8)+little(40*65536,4);
@@ -79,6 +80,41 @@ int main(){
     for(const auto& a:s2.awards)if(a.kind==Kind::Rust)coins<<a.coin;
     std::sort(coins.begin(),coins.end());
     require(coins.size()==3&&coins[0]==pot/3&&coins[2]==pot/3+1&&coins[0]+coins[1]+coins[2]==pot,"a shared pot lost or created a coin");
+    // The blocks read are kept on disk, and the reading goes on from the last one (Alex 20 Dec 2026: three years of chain).
+    {QTemporaryDir folder;const QString genesis(64,'5');rewards::Ledger one(*parsed);rewards::BlockRewards k1,k2;
+     require(one.add(1,QString(64,'1'),1700000000,block1,targets,book,&k1),"kept block refused");
+     {rewards::RewardStore store;require(store.open(folder.path(),genesis,"policy")&&!store.load(),"a new store is not empty");
+      require(store.add(k1,28*65536,one.save(),book.reports.values()),"a block was not kept");}
+     rewards::RewardStore again;require(again.open(folder.path(),genesis,"policy"),"the store does not open again");const auto kept=again.load();
+     require(kept&&kept->height==1&&kept->hash==QString(64,'1')&&kept->targets.value(1)==28*65536&&kept->blocks.at(1).awards.size()==1&&kept->blocks.at(1).awards[0].coin==171*Coin&&kept->book.size()==3&&kept->book.tickets.size()==book.tickets.size(),"a kept block changed");
+     rewards::Ledger resumed(*parsed);require(resumed.restore(kept->ledger)&&resumed.height()==1&&resumed.pendingClaims()==3,"the ledger was not restored");
+     auto known=kept->targets;known.insert(2,28*65536);require(resumed.add(2,QString(64,'2'),1700000600,block2,known,kept->book,&k2),"the block after a restart was refused");
+     require(k2.explained&&k2.awards.size()==second.awards.size(),"a restart changed the next block");
+     for(int i=0;i<k2.awards.size();++i)require(k2.awards[i].coin==second.awards[i].coin&&k2.awards[i].ticketNumber==second.awards[i].ticketNumber&&k2.awards[i].owner==second.awards[i].owner,"a restart changed a payment");
+     require(!rewards::Ledger(*parsed).restore(kept->ledger.left(20)),"a cut ledger was accepted");again.close();
+     rewards::RewardStore other;require(other.open(folder.path(),genesis,"another policy")&&!other.load(),"blocks of another policy were kept");other.close();
+     QFile damaged(folder.filePath(genesis.left(16)+"-rewards.sqlite"));require(damaged.open(QIODevice::WriteOnly)&&damaged.write(QByteArray(9000,'x'))==9000,"fixture");damaged.close();
+     rewards::RewardStore repaired;require(repaired.open(folder.path(),genesis,"policy")&&!repaired.load()&&repaired.add(k1,28*65536,one.save(),{})&&repaired.load(),"a damaged store was not replaced");}
+    // The explorer itself, on a chain of plain blocks: a second opening reads only what is new.
+    {QTemporaryDir folder;const QString genesis(64,'5');int tip=30,coinbases=0,ticketPages=0;char branch='a';
+     const auto hashOf=[&](int h){return QString::number(h).rightJustified(8,'0')+QString(56,h>25?branch:'a');};
+     const auto emptyPage=[&](int height){return QJsonObject{{"height",height},{"tip_height",tip},{"bestblockhash",hashOf(tip)},{"genesis",genesis},{"gold_blocks",0},{"minted_atomic","0"},{"observed_utc","fixture"},{"blocks",QJsonArray{}}};};
+     BlockExplorerServices services{[](QString,auto){},[](int,auto){},[](int,auto){}};
+     services.coinbase=[&](int h,auto done){++coinbases;done(QJsonObject{{"height",h},{"hash",hashOf(h)},{"previousblockhash",h>1?hashOf(h-1):genesis},{"coinbase_hex",QString::fromLatin1(coinbase({{5,p2wpkh('a')}}).toHex())}},{});};
+     services.tickets=[&](int,auto done){++ticketPages;done(QJsonObject{{"reports",QJsonArray{}}},{});};
+     services.call=[&](QString method,QJsonArray params,auto done){
+         if(method=="getblock")done(QJsonObject{{"tx",QJsonArray{QJsonObject{{"hex",QString::fromLatin1(coinbase({{0,opReturn("PGNTESTNET-REWARDS-1",policy)}}).toHex())}}}}},{});
+         else if(method=="getblockhash")done(hashOf(params[0].toInt()),{});
+         else done(QJsonObject{{"time",1700000000},{"merit_target_q16",28*65536}},{});};
+     services.rewardsDirectory=folder.path();
+     const auto opened=[&]{coinbases=0;BlockExplorerView view(services,nullptr,"test");view.wantRewards();view.presentSnapshot(emptyPage(tip));QApplication::processEvents();return coinbases;};
+     require(opened()==30,"the first opening does not read the whole chain");
+     require(opened()==0,"a second opening reads the chain again");
+     tip=33;require(opened()==3,"an opening after new blocks reads more than them");
+     branch='b';require(opened()==33,"blocks of an abandoned branch were kept");
+     require(opened()==0,"the new branch was not kept");
+     tip=20;require(opened()==0,"a node still catching up erased the blocks kept");
+     tip=33;require(opened()==0,"a node that caught up read everything again");}
     // Presentation helpers.
     require(explorerScientific("150167000000000000000")=="1.50167e20"&&explorerScientific("150000000000000000000")=="1.5e20","scientific notation of a range start");
     require(explorerShortHash(QString(64,'a'),4)=="aaaa…aaaa","hash shortened in its middle");

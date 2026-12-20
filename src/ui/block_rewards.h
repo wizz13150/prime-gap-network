@@ -14,6 +14,7 @@
 // The totals owed to each owner must equal a payment of the block: otherwise the block is marked unexplained.
 #include "science/published_gaps.h"
 #include "ui/merit_palette.h"
+#include <QDataStream>
 #include <QCryptographicHash>
 #include <QHash>
 #include <QJsonArray>
@@ -158,7 +159,10 @@ inline std::optional<Policy> policyFromGenesis(QByteArrayView coinbase){
 struct ReportBook {
     QHash<QString,Report> reports;   // by report request
     QHash<QString,Report> tickets;   // by ticket request (a ticket without a Gold is leased under its own request)
-    void addPage(const QJsonObject& page){
+    void add(const Report& report){reports.insert(report.request,report);if(!report.ticketRequest.isEmpty())tickets.insert(report.ticketRequest,report);}
+    // Returns the reports of the page, as they were understood.
+    QVector<Report> addPage(const QJsonObject& page){
+        QVector<Report> read;
         QHash<QString,QJsonObject> leases,audits;
         for(const auto& v:page.value("state").toObject().value("leases").toArray()){const auto lease=v.toObject();leases.insert(lease.value("request").toString(),lease);}
         for(const auto& v:page.value("audits").toArray()){const auto audit=v.toObject();audits.insert(audit.value("request_id").toString(),audit);}
@@ -175,9 +179,9 @@ struct ReportBook {
             const bool validated=row.value("state")=="audits_passed"&&row.value("scientific_accepted").toBool()&&audit.value("audited").toBool()&&passedSlots==QList<int>{0,1};
             const bool early=validated&&passedHeights==QSet<int>{report.height};
             report.targetHeight=early&&!jobs.isEmpty()?jobs.first().toObject().value("issued").toInt():report.height;
-            reports.insert(report.request,report);
-            if(!report.ticketRequest.isEmpty())tickets.insert(report.ticketRequest,report);
+            add(report);read.append(report);
         }
+        return read;
     }
     int size()const{return int(reports.size());}
 };
@@ -258,6 +262,13 @@ public:
     int height()const{return height_;}
     QString hash()const{return hash_;}
     int pendingClaims()const{return int(pending_.size());}
+    // What the next block needs: everything but the policy, which the genesis gives again.
+    QByteArray save()const{QByteArray bytes;QDataStream s(&bytes,QIODevice::WriteOnly);s.setVersion(QDataStream::Qt_6_0);s<<qint32(height_)<<hash_<<golds_<<pots_[0]<<pots_[1]<<pots_[2]<<qint32(pending_.size());
+        for(const auto& p:pending_)s<<p.identity<<qint32(p.colour)<<p.owner<<p.gap<<p.lower<<p.request<<p.ticketNumber<<qint32(p.claimedAt);return bytes;}
+    bool restore(const QByteArray& bytes){Ledger next(policy_);QDataStream s(bytes);s.setVersion(QDataStream::Qt_6_0);qint32 height{},count{};s>>height>>next.hash_>>next.golds_>>next.pots_[0]>>next.pots_[1]>>next.pots_[2]>>count;
+        if(s.status()!=QDataStream::Ok||height<1||count<0||count>bytes.size())return false;next.height_=height;
+        for(qint32 i=0;i<count;++i){Pending p;qint32 colour{},claimed{};s>>p.identity>>colour>>p.owner>>p.gap>>p.lower>>p.request>>p.ticketNumber>>claimed;if(s.status()!=QDataStream::Ok||colour<0||colour>qint32(Kind::Audit))return false;p.colour=Kind(colour);p.claimedAt=claimed;next.pending_.append(p);}
+        if(!s.atEnd())return false;*this=next;return true;}
 private:
     struct Pending { QByteArray identity;Kind colour{};QString owner;quint64 gap{};QString lower,request,ticketNumber;int claimedAt{}; };
     void commit(const BlockRewards& block){height_=block.height;hash_=block.hash;}

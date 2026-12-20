@@ -1782,13 +1782,13 @@ add_test(NAME confirmed-snapshot-anchor COMMAND pgn-confirmed-snapshot-anchor-te
 add_executable(pgn-block-explorer-view-test tests/block_explorer_view_test.cpp)
 target_include_directories(pgn-block-explorer-view-test PRIVATE src)
 target_compile_features(pgn-block-explorer-view-test PRIVATE cxx_std_20)
-target_link_libraries(pgn-block-explorer-view-test PRIVATE pgn-wallet-runtime Qt6::Widgets)
+target_link_libraries(pgn-block-explorer-view-test PRIVATE pgn-wallet-runtime Qt6::Widgets Qt6::Sql)
 add_test(NAME block-explorer-view COMMAND pgn-block-explorer-view-test)
 
 add_executable(pgn-block-rewards-test tests/block_rewards_test.cpp)
 target_include_directories(pgn-block-rewards-test PRIVATE src)
 target_compile_features(pgn-block-rewards-test PRIVATE cxx_std_20)
-target_link_libraries(pgn-block-rewards-test PRIVATE pgn-wallet-runtime Qt6::Widgets)
+target_link_libraries(pgn-block-rewards-test PRIVATE pgn-wallet-runtime Qt6::Widgets Qt6::Sql)
 add_test(NAME block-rewards COMMAND pgn-block-rewards-test)
 
 add_executable(pgn-transaction-lookup-test tests/transaction_lookup_test.cpp)

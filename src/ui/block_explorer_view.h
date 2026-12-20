@@ -16,6 +16,7 @@
 #include "social/social_chain_gold.h"
 #include "social/social_mining_operator.h"
 #include "ui/block_rewards.h"
+#include "ui/reward_store.h"
 #include "ui/gap_rosette.h"
 #include "ui/loading_outline.h"
 #include "ui/quadrigantium_rosette.h"
@@ -26,6 +27,7 @@
 #include <QApplication>
 #include <QButtonGroup>
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QFrame>
 #include <QGridLayout>
@@ -65,6 +67,7 @@ struct BlockExplorerServices {
  std::function<void(int,Reply)> coinbase;                 // {height, hash, previousblockhash, coinbase_hex}
  std::function<void(int,Reply)> tickets;                  // a getpgnworkview "tickets" page of 100 reports
  std::function<void(QString,QJsonArray,ValueReply)> call; // read-only Core reads: getblockheader, getblock, validateaddress, decodescript
+ QString rewardsDirectory;                                // where the blocks already read are kept; empty keeps nothing
 };
 inline QString explorerAmountUnit(const QString& amount,const QString& unit){return amount=="—"||unit.isEmpty()?QString("—"):amount+" "+unit;}
 inline QString explorerAtomicAmount(QString value,const QString& unit="PGN"){bool okay{};const auto atomic=value.toLongLong(&okay);if(!okay||QString::number(atomic)!=value||atomic<0)return "—";const auto text=wallet::formatAtomicPgn(atomic,true);return explorerAmountUnit(text,unit);}
@@ -123,7 +126,8 @@ class BlockExplorerView final:public QWidget {
     static constexpr int BlockPageRows=25;int fillTip_{-1};TablePager* blockPager_{};QLabel* blockPageTotal_{};
     // Rewards, read block after block from 1 to the tip.
     struct RewardState { std::optional<rewards::Policy> policy;std::unique_ptr<rewards::Ledger> ledger;rewards::ReportBook book;QHash<int,qint64> targets;std::map<int,rewards::BlockRewards> blocks;
-        int tip{-1};QString genesis;bool reading{},ticketsRead{},retried{},fresh{};QString problem;int ticketOffset{};
+        int tip{-1};QString genesis;bool reading{},ticketsRead{},retried{},fresh{},restored{};QString problem;int ticketOffset{};
+        QSet<QString> known;QVector<rewards::Report> unsaved;  // reports known before this pass over the tickets; reports not on disk yet
         QElapsedTimer problemAt; };  // a problem is retried 30 s later, never kept for good (Fable audit of lots 141-142)
     RewardState rw_;QHash<QString,QString> addresses_;QSet<QString> addressPending_;bool mineLookup_{};QString mineScript_,mineAddress_,queryScript_,queryLabel_,queryTicket_;
     rewards::Kind kindFilter_{};bool kindFiltered_{};
@@ -327,6 +331,7 @@ class BlockExplorerView final:public QWidget {
         if(detailBusy_)return "Reading details\u2026";
         return rewardsStep_;
     }
+    std::unique_ptr<rewards::RewardStore> rewardStore_;
     void startRewards(){
         if(!rewardsAvailable()||rw_.reading||rw_.genesis.isEmpty())return;
         if(!rw_.problem.isEmpty()){
@@ -334,7 +339,8 @@ class BlockExplorerView final:public QWidget {
             if(rw_.problemAt.isValid()&&rw_.problemAt.elapsed()<30000)return;
             rw_.problem.clear();rw_.problemAt.invalidate();rw_.retried=false;
         }
-        if(rw_.ledger&&rw_.ledger->height()>=rw_.tip)return;  // nothing new since the last read
+        if(rw_.restored&&rw_.tip<rw_.ledger->height())return;  // this node is still catching up with the blocks kept
+        if(!rw_.restored&&rw_.ledger&&rw_.ledger->height()>=rw_.tip)return;  // nothing new since the last read
         rw_.reading=true;const auto token=rewardsGeneration_;const QPointer<BlockExplorerView> guard(this);presentRewardsProgress();
         if(!rw_.policy){
             services_.call("getblock",{rw_.genesis,2},[guard,token](QJsonValue value,QString error){if(!guard||guard->rewardsGeneration_!=token)return;auto& rw=guard->rw_;rw.reading=false;
@@ -342,16 +348,39 @@ class BlockExplorerView final:public QWidget {
                 if(!error.isEmpty()||hex.isEmpty()){rw.problem=error.isEmpty()?QString("The genesis block carries no reward policy"):error;guard->presentRewardsProgress();return;}
                 rw.policy=rewards::policyFromGenesis(QByteArray::fromHex(hex.toLatin1()));
                 if(!rw.policy){rw.problem="This chain's reward policy is unreadable";guard->presentRewardsProgress();return;}
-                rw.ledger=std::make_unique<rewards::Ledger>(*rw.policy);guard->startRewards();});return;}
+                rw.ledger=std::make_unique<rewards::Ledger>(*rw.policy);guard->openRewardStore(QByteArray::fromHex(hex.toLatin1()));guard->startRewards();});return;}
+        if(rw_.restored){verifyRestored(token);return;}
         if(!rw_.ticketsRead){readTickets(token);return;}
         nextRewardBlock(token);
     }
+    // The blocks read by an earlier opening, then only the new ones.
+    void openRewardStore(const QByteArray& genesisCoinbase){
+        if(services_.rewardsDirectory.isEmpty())return;
+        rewardStore_=std::make_unique<rewards::RewardStore>();
+        if(!rewardStore_->open(services_.rewardsDirectory,rw_.genesis,QCryptographicHash::hash(genesisCoinbase,QCryptographicHash::Sha256))){rewardStore_.reset();return;}
+        auto kept=rewardStore_->load();if(!kept)return rewardStore_->clear();
+        if(!rw_.ledger->restore(kept->ledger)||rw_.ledger->height()!=kept->height||rw_.ledger->hash()!=kept->hash){rw_.ledger=std::make_unique<rewards::Ledger>(*rw_.policy);return rewardStore_->clear();}
+        rw_.targets=std::move(kept->targets);rw_.blocks=std::move(kept->blocks);rw_.book=std::move(kept->book);rw_.restored=true;
+    }
+    // Nothing read from the disk is shown before the chain confirms its last block.
+    void verifyRestored(quint64 token){
+        const QPointer<BlockExplorerView> guard(this);
+        services_.call("getblockhash",{rw_.ledger->height()},[guard,token](QJsonValue value,QString error){if(!guard||guard->rewardsGeneration_!=token)return;auto& rw=guard->rw_;rw.reading=false;
+            if(error.isEmpty()&&value.toString()==rw.ledger->hash()){rw.restored=false;guard->rewardsRead();guard->startRewards();return;}
+            // Another branch: the chain is read again.
+            if(error.isEmpty()){guard->resetRewards();guard->startRewards();return;}
+            rw.problem="Rewards: "+error;guard->presentRewardsProgress();});
+    }
     void readTickets(quint64 token){
         const QPointer<BlockExplorerView> guard(this);
+        // The node lists the newest reports first: a page that reaches the reports known before this pass ends it.
+        // A report the last pass did not bring (retried) has the whole list read once.
+        if(rw_.ticketOffset==0){rw_.known.clear();if(!rw_.retried)for(auto it=rw_.book.reports.cbegin();it!=rw_.book.reports.cend();++it)rw_.known.insert(it.key());}
         services_.tickets(rw_.ticketOffset,[guard,token](QJsonObject page,QString error){if(!guard||guard->rewardsGeneration_!=token)return;auto& rw=guard->rw_;
             if(!error.isEmpty()){rw.reading=false;rw.problem="Tickets unavailable: "+error;guard->presentRewardsProgress();return;}
-            rw.book.addPage(page);const int count=int(page.value("reports").toArray().size());rw.ticketOffset+=count;
-            if(count>=100){guard->readTickets(token);return;}
+            const auto read=rw.book.addPage(page);const int count=int(read.size());rw.ticketOffset+=count;bool joined=false;
+            for(const auto& report:read){if(rw.known.contains(report.request))joined=true;else if(guard->rewardStore_)rw.unsaved.append(report);}
+            if(count>=100&&!joined){guard->readTickets(token);return;}
             rw.ticketsRead=true;guard->nextRewardBlock(token);});
     }
     void nextRewardBlock(quint64 token){
@@ -373,8 +402,10 @@ class BlockExplorerView final:public QWidget {
                 if(!rw.ledger->add(height,hash,head.value("time").toInteger(),QByteArray::fromHex(block.value("coinbase_hex").toString().toLatin1()),rw.targets,rw.book,&out)){
                     // A claim names a report published after the tickets were read: read the new ones once.
                     if(rw.retried){rw.reading=false;rw.problem=QString("Block %1 pays a rosette of an unknown report").arg(height);guard->presentRewardsProgress();return;}
-                    rw.retried=true;rw.ticketsRead=false;guard->readTickets(token);return;}
+                    rw.retried=true;rw.ticketsRead=false;rw.ticketOffset=0;guard->readTickets(token);return;}
                 rw.retried=false;rw.fresh=true;rw.blocks[height]=out;
+                // A store that can no longer be written is left: the reading goes on from the chain alone.
+                if(auto& store=guard->rewardStore_){if(store->add(out,rw.targets.value(height),rw.ledger->save(),rw.unsaved))rw.unsaved.clear();else store.reset();}
                 if(height%10==0||height==rw.tip)guard->presentRewardsProgress();
                 guard->nextRewardBlock(token);});});
     }
@@ -385,7 +416,7 @@ class BlockExplorerView final:public QWidget {
         if(!selected_.isEmpty())presentBlockFacts(selected_);
         emitGoldMerits();
     }
-    void resetRewards(){++rewardsGeneration_;auto genesis=rw_.genesis;auto policy=rw_.policy;const int tip=rw_.tip;rw_=RewardState{};rw_.genesis=genesis;rw_.policy=policy;rw_.tip=tip;if(policy)rw_.ledger=std::make_unique<rewards::Ledger>(*policy);}
+    void resetRewards(){++rewardsGeneration_;if(rewardStore_)rewardStore_->clear();auto genesis=rw_.genesis;auto policy=rw_.policy;const int tip=rw_.tip;rw_=RewardState{};rw_.genesis=genesis;rw_.policy=policy;rw_.tip=tip;if(policy)rw_.ledger=std::make_unique<rewards::Ledger>(*policy);}
     void refreshBlockRosettes(){
         for(int row=0;row<blocks_->rowCount();++row){auto* item=blocks_->item(row,3);auto* height=blocks_->item(row,0);auto* hash=blocks_->item(row,5);if(!item||!height||!hash)continue;
             const auto found=rw_.blocks.find(height->text().toInt());if(found==rw_.blocks.end()||found->second.hash!=hash->text()){item->setData(Qt::UserRole+1,QVariant{});item->setText(rw_.reading?"…":"");continue;}
@@ -462,12 +493,12 @@ public:
       [runtime=QPointer(runtime)](int offset,auto done){if(runtime)runtime->readPublicTicketView(offset,std::move(done));else done({},"Core is unavailable");},
       // Read-only calls through the console path, which accepts any read and returns Core's own answer.
       [runtime=QPointer(runtime)](QString method,QJsonArray params,BlockExplorerServices::ValueReply done){
-        static const QStringList reads{"getblockheader","getblock","validateaddress","decodescript"};
+        static const QStringList reads{"getblockheader","getblock","getblockhash","validateaddress","decodescript"};
         if(!runtime||!reads.contains(method)){done({},"Core read unavailable");return;}
         runtime->consoleRequest(method,QJsonDocument(params).toJson(QJsonDocument::Compact),false,[done](QByteArray raw,QString error){
           const auto answer=QJsonDocument::fromJson(raw).object();
           if(error.isEmpty()&&answer.value("error").isObject())error=answer.value("error").toObject().value("message").toString("Core RPC error");
-          done(answer.value("result"),error);});}},parent,runtime->chainName()){}
+          done(answer.value("result"),error);});},runtime->runtimeDirectory()},parent,runtime->chainName()){}
     explicit BlockExplorerView(BlockExplorerServices services,QWidget* parent=nullptr,QString chain="main"):QWidget(parent),services_(std::move(services)),unit_(wallet::currencyTickerForChain(chain.toStdString())){
         setObjectName("pgn-block-explorer");applyChrome();auto* box=new QVBoxLayout(this);box->setContentsMargins(18,14,18,12);box->setSpacing(10);
         // Search and views.
