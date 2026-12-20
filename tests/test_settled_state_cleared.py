@@ -219,7 +219,7 @@ class SettledStateTest(unittest.TestCase):
 
         handoff._open_audit_exchange = exchange
         handoff.try_one = lambda cancelled, head: None
-        handoff._lookup_found_nothing = lambda: None
+        handoff._lookup_found_nothing = lambda asked: None
         offered = []
 
         def offer(p, st, rp, head, detailed):
