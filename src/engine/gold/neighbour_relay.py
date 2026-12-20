@@ -144,11 +144,10 @@ class NeighbourRelay:
         self.stats = dict.fromkeys(("offers", "replies", "tickets_in", "ticket_refused", "tickets_held", "errors"), 0)
         self.kinds = {}  # other kinds of piece, by name: see add_kind
         self._stop = threading.Event()
-        self._thread = None
+        self._threads = []
         self._next_publish = 0.0
-        self._rewake = False
-        self.relay.ready_reply = self._ready_reply    # the fast lane takes replies already in the inbox
-        self.relay.local_urgent = self.publish_urgent  # and publishes this node's new reservations
+        self._urgent_due = False           # this node made a reservation, a lease end or an audit take
+        self._work_due = threading.Event()  # something came for the costly half
 
     # ------------------------------------------------------------ relay callbacks
     def _active(self):
@@ -261,7 +260,7 @@ class NeighbourRelay:
         return total
 
     def publish_urgent(self):
-        """Publish this node's own lease ends, reservations and audit takes only (the fast lane, between two costly pieces)."""
+        """Publish this node's own lease ends, reservations and audit takes only, at once."""
         total = 0
         for name, handler in list(self.kinds.items()):
             if name not in CONTROL_KINDS:
@@ -275,30 +274,25 @@ class NeighbourRelay:
         return total
 
     def publish_soon(self):
-        """Sweep the local pieces at the driver's next turn instead of up to PUBLISH_EVERY later; a reservation made
-        during a long turn leaves before its next costly piece (the relay's fast lane)."""
-        self._next_publish = 0.0
-        self.relay.local_soon()
+        """Publish this node's new reservation, lease end or audit take at once, and sweep the rest at the next turn."""
+        self._next_publish, self._urgent_due = 0.0, True
         self.inbox.put(None)
 
-    def _ready_reply(self):
-        """A reply already in the inbox, or None, never waiting; a wake met on the way is given back at the turn's end."""
-        while True:
-            try:
-                message = self.inbox.get_nowait()
-            except queue.Empty:
-                return None
-            if message is not None:
-                self.stats["replies"] += 1
-                return message
-            self._rewake = True
-
     def step(self, wait=0.25):
-        """One driver turn: own replies, a periodic publish sweep, maintenance, sending."""
+        """One turn of both halves."""
+        handled = self.network_turn(wait)
+        self.work_turn(0)
+        return handled
+
+    def network_turn(self, wait=0.25):
+        """Own replies, then what is urgent: this node's own and the neighbours' reservations, lease ends and audit
+        takes. Never a costly piece: those go to work_turn, on the other thread."""
         try:
             message = self.inbox.get(timeout=wait) if wait > 0 else self.inbox.get_nowait()
         except queue.Empty:
             message = None
+        else:
+            self._work_due.set()
         handled = 0
         while True:
             if message is not None:
@@ -311,6 +305,16 @@ class NeighbourRelay:
                 message = self.inbox.get_nowait()
             except queue.Empty:
                 break
+        if self._urgent_due:
+            self._urgent_due = False
+            self.publish_urgent()
+        self.relay.control_turn()
+        return handled
+
+    def work_turn(self, wait=0.25):
+        """A periodic publish sweep, then the costly pieces: reports, audits, Golds and near misses."""
+        self._work_due.wait(wait)
+        self._work_due.clear()
         now = monotonic()
         if now >= self._next_publish:
             self._next_publish = now + PUBLISH_EVERY
@@ -324,15 +328,11 @@ class NeighbourRelay:
             self.relay.flush()
         self.relay.maintain()
         self.relay.flush()
-        if self._rewake:
-            self._rewake = False
-            self.inbox.put(None)  # a wake the fast lane took: the next turn starts at once
-        return handled
 
-    def _run(self):
+    def _run(self, turn):
         while not self._stop.is_set():
             try:
-                self.step()
+                turn()
             except Exception:
                 self.stats["errors"] += 1
                 self._stop.wait(.2)
@@ -346,12 +346,16 @@ class NeighbourRelay:
         # report is written (3a7301d0, bench 37), and an answer that reaches a report during a block is never lost
         # (autonomous_rounds, benches 39 and 40).
         self.relay.background_kinds = frozenset({"report"})
-        self._thread = threading.Thread(target=self._run, name="gold-neighbour-relay", daemon=True)
-        self._thread.start()
+        self._threads = [threading.Thread(target=self._run, args=(turn,), name=name, daemon=True)
+                         for name, turn in (("gold-neighbour-network", self.network_turn),
+                                            ("gold-neighbour-relay", self.work_turn))]
+        for thread in self._threads:
+            thread.start()
 
     def stop(self, timeout=3.0):
         self._stop.set()
         self.inbox.put(None)
-        if self._thread is not None:
-            self._thread.join(timeout)
-            self._thread = None
+        self._work_due.set()
+        for thread in self._threads:
+            thread.join(timeout)
+        self._threads = []

@@ -553,11 +553,10 @@ class RosetteKind:
                 return False
             self._keep(self._refused, digest, tip)
             return None
-        if row[3]:
-            # Paid by a block here: nothing to keep. Not refused for good, a reorganisation may unpay it.
-            self._keep(self._refused, digest, tip)
-            return None
-        self._keep(self._verified, digest, row)
+        # Paid by a block here: set aside with it (deliver), as this node's own paid claims are, and back in line if a
+        # reorganisation unpays it. Core redoes a whole proof of 16 ms per question: kept waiting instead, a paid claim
+        # was asked about again at every new head (bench zero-doublon42, 20 Dec 2026: 77 of 87 claims were paid).
+        self._keep(self._verified, digest, (tip, row))
         return True
 
     def wake_keys(self, data):
@@ -566,13 +565,14 @@ class RosetteKind:
         return {("head",)}, ()
 
     def deliver(self, data):
-        row = self._verified.pop(sha256(data).digest(), None)
+        tip, row = self._verified.pop(sha256(data).digest(), (None, None))
         if row is None:
             _, entry = decode_rosette(data)
             if self.queue.held(entry):
                 return False
-            row = self.queue.check(self.gateway._ready_head(None, "relayed rosette claim")["head_hash"], entry)
-        return self.queue.receive(row)
+            tip = self.gateway._ready_head(None, "relayed rosette claim")["head_hash"]
+            row = self.queue.check(tip, entry)
+        return self.queue.receive(row, tip)
 
     def pieces(self):
         g, queue = self.gateway, self.queue

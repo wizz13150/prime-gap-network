@@ -340,6 +340,39 @@ class ThreeMiners(Net):
         self.travel()
         self.assertEqual(b.core.checks, checks, "an unchanged head costs nothing more")
 
+    def late_neighbour(self):
+        """B hears of A's near misses one head behind their audit's block, and reaches the block that pays them at
+        once (bench zero-doublon42, 20 Dec 2026: 77 of the 87 claims of node A were paid, each asked again per head)."""
+        a, b = self.line(2)
+        found = self.find("A", 1, 100, 200, 300)
+        self.chain.block(audits=[request_of(1)])
+        a.core.height = 1
+        a.stage(*found)
+        self.travel(6)
+        self.assertEqual((a.held(), b.held()), (same(found), set()))
+        self.assertEqual(same(self.gold(a)), same(found))
+        self.travel(3)
+        return a, b, found
+
+    def test_a_claim_already_paid_is_asked_of_core_once(self):
+        a, b, found = self.late_neighbour()
+        before = b.core.checks
+        for _ in range(5):
+            self.chain.block()
+            self.sync()
+            self.travel(2)
+        self.assertEqual(b.core.checks - before, 0, "Core redoes a whole proof per question")
+        self.assertEqual((b.held(), b.queue.for_block(b.core.tip, ROOM)), (set(), None))
+
+    def test_a_claim_learned_paid_comes_back_when_a_reorganisation_unpays_it(self):
+        a, b, found = self.late_neighbour()
+        self.chain.blocks.pop()
+        self.chain.block(), self.chain.block()
+        self.sync()
+        self.travel()
+        self.assertEqual(b.held(), same(found))
+        self.assertEqual(same(self.gold(b)), same(found))
+
     def test_a_full_block_leaves_the_newest_for_the_next_gold(self):
         a, b = self.line(2)
         old, new = self.find("A", 1, 800, 900), self.find("B", 2, 100, 200)
