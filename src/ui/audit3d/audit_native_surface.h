@@ -118,8 +118,8 @@ class Surface final:public QWidget{
    if(guard->numberLens_){
     const auto event=json.value("event").toString();
     if(event=="ready"&&!guard->loaded_){guard->loaded_=true;guard->setProperty("pgn_number_lens_ready",true);if(guard->onReady)guard->onReady();}
-    else if(event=="refresh-atlas"&&guard->loaded_&&guard->isVisible()&&guard->onLensRefresh)guard->onLensRefresh();
-    else if(event!="ready"&&guard->loaded_&&guard->isVisible()&&guard->onLensEvent)guard->onLensEvent(json);
+    else if(event=="refresh-atlas"&&guard->loaded_&&(guard->isVisible()||guard->prewarming_)&&guard->onLensRefresh)guard->onLensRefresh();
+    else if(event!="ready"&&guard->loaded_&&(guard->isVisible()||guard->prewarming_)&&guard->onLensEvent)guard->onLensEvent(json);
     return S_OK;
    }
    if(json.value("event")=="preview"){if(guard->loaded_&&guard->onPreview)guard->onPreview();return S_OK;}if(json.value("event")=="presented"){if(guard->loaded_){if(!guard->error_.isEmpty()){guard->error_.clear();guard->setProperty("pgn_audit3d_error",QString{});guard->update();}guard->setProperty("pgn_audit3d_frame_ready",true);}return S_OK;}if(json.value("event")=="atlas"&&guard->onAtlas){guard->onAtlas(json);return S_OK;}if(json.value("event")=="ready"){guard->loaded_=true;guard->setProperty("pgn_audit3d_ready",true);if(!guard->latest_.isEmpty())guard->present(guard->latest_);if(guard->onReady)guard->onReady();}else if(json.value("event")=="watched"&&guard->onWatched){const auto rows=json.value("requests").toArray();QJsonArray safe;if(rows.size()<=4)for(const auto& row:rows){const auto id=row.toString();if(id.size()==64&&std::all_of(id.begin(),id.end(),[](QChar c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');}))safe.append(id);}guard->onWatched(safe);}else if(json.value("event")=="probe"&&guard->onProbe)guard->onProbe(json);else if(json.value("event")=="error")guard->fail(json.value("message").toString().left(500));return S_OK;

@@ -98,25 +98,32 @@ private:
     static constexpr int Margin=18,Gap=48;
     struct Places{int left,range,right,tickets,counters;};
     Places places()const{
-        const int counters=width()>=1000?std::clamp(width()/4,300,340):0,room=width()-2*Margin-Gap-(counters?Gap+counters:0),left=int(room*.54),right=room-left,range=Margin+left+Gap;
+        const int counters=width()>=1000?std::clamp(width()/4,300,340):0,room=width()-2*Margin-Gap-(counters?Gap+counters:0),left=int(room*.58),right=room-left,range=Margin+left+Gap;
         return {left,range,right,range+right+Gap,counters};
     }
     void drawDomain(QPainter& p,int x,int width)const{
         const auto& c=coverage_;
         head(p,x,width,"WHOLE DOMAIN",QString::number(c.bits)+" bits searched",c.domainPercent);
-        const int boxes=c.lastBits-c.firstBits+1;const double step=double(width+3)/boxes;
+        // The numbers stay readable whatever the window (Alex, 20 Dec 2026): when every box cannot hold its number, the
+        // box under way and the last one keep the room theirs need, so the scale still reads from the first to the last.
+        const int boxes=c.lastBits-c.firstBits+1;const double even=double(width+3)/boxes;
+        const auto fits=[](int size,int gap){return wide(text(size,QFont::DemiBold),"88")+1+gap;};
+        const bool roomy=even>=fits(10,4);const int digits=roomy?10:9;const double space=roomy?4:2,need=fits(digits,int(space));const bool narrow=even<need;
+        const auto kept=[&](int bits){return narrow&&(bits==c.bits||bits==c.lastBits);};
+        const int wideBoxes=narrow?(c.bits==c.lastBits?1:2):0;const double step=narrow?(width+3-wideBoxes*(need+4))/(boxes-wideBoxes):even;
+        double left=x;
         for(int k=0;k<boxes;++k){
-            const int bits=c.firstBits+k;const bool here=bits==c.bits,past=bits<c.bits;
-            const QRectF box(x+k*step+.5,BarTop+.5,step-4,BarHeight-1);const auto shape=rounded(box,3.5);
-            p.fillPath(shape,QColor(past?"#2aa587":here?"#134e4b":"#0a2c33"));
+            const int bits=c.firstBits+k;const bool here=bits==c.bits,past=bits<c.bits;const double room=kept(bits)?need+4:step;
+            const QRectF box(left+.5,BarTop+.5,room-space,BarHeight-1);left+=room;const auto shape=rounded(box,3.5);
+            p.fillPath(shape,QColor(past?"#2aa587":here?"#1b6a63":"#0a2c33"));
             if(here){p.save();p.setClipPath(shape);
                 // A strip under the number. The part before the origin is grey: skipped, never counted as searched.
                 const double skipped=c.skipped>0?std::max(1.5,box.width()*c.skipped):0,open=box.width()-skipped;
                 p.fillRect(QRectF(box.left(),box.bottom()-3.5,skipped,3.5),QColor("#8b999c"));
                 p.fillRect(QRectF(box.left()+skipped,box.bottom()-3.5,std::max(2.0,open*c.domainDone),3.5),QColor("#69efc5"));p.restore();}
             p.setPen(QPen(QColor(here?"#69efc5":past?"#46c9a6":"#14434b"),here?1.3:1));p.setBrush(Qt::NoBrush);p.drawPath(shape);
-            if(box.width()<13)continue;
-            p.setFont(text(10,here||past?QFont::DemiBold:QFont::Normal));p.setPen(QColor(past?"#04211f":here?Bright:"#6f9a9e"));p.drawText(box,Qt::AlignCenter,QString::number(bits));
+            if(box.width()<wide(text(digits,QFont::DemiBold),"88")+1)continue;
+            p.setFont(text(digits,here||past?QFont::DemiBold:QFont::Normal));p.setPen(QColor(past?"#04211f":here?Bright:"#6f9a9e"));p.drawText(box,Qt::AlignCenter,QString::number(bits));
         }
         facts(p,x,width,{"Start",c.searchedFrom},{"Now",c.searchedTo},{"Consecutive numbers",c.searched});
     }

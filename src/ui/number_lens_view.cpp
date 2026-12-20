@@ -49,6 +49,10 @@
 
 namespace pgn::ui {
 namespace {
+// The page used to start at the first click on the tab, which left it empty for one to three seconds at every launch
+// (Alex, 20 Dec 2026). It now gets ready behind the window, once the first tab has had its turn.
+constexpr int WarmUpMs = 8000;
+
 // Everything the page asks of Horizon, whichever embedded browser shows it.
 class LensHost : public QWidget {
 public:
@@ -65,10 +69,8 @@ protected:
         present({{"channel", "host"}, {"role", sources_.fullNode ? "full_node" : "light_miner"},
                  {"genesis", sources_.genesis}});
         presentCorpus();
-        if (isVisible()) {
-            refresh();
-            refreshDisclosures();
-        }
+        refresh();
+        refreshDisclosures();
     }
     void shownAgain() {
         if (ready_ && (!attempted_.isValid() || attempted_.hasExpired(20000))) refresh();
@@ -753,20 +755,22 @@ public:
         surface_->onLensRefresh = [this] { refresh(); };
         surface_->onLensEvent = [this](const QJsonObject& message) { handle(message); };
         layout->addWidget(surface_);
+        QTimer::singleShot(WarmUpMs, this, [this] { if (!started_) { surface_->setPrewarming(true); begin(); } });
     }
 
 protected:
     void showEvent(QShowEvent* event) override {
         QWidget::showEvent(event);
-        if (!started_) {
-            started_ = true;
-            const auto profile = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))
-                .filePath("number-lens-v1");
-            const auto program = QDir(QCoreApplication::applicationDirPath());
-            surface_->start(assets_, profile, program.filePath("WebView2Loader.dll"), "number-lens.html");
-        } else {
-            shownAgain();
-        }
+        surface_->setPrewarming(false);
+        if (!started_) begin();
+        else shownAgain();
+    }
+    void begin() {
+        started_ = true;
+        const auto profile = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))
+            .filePath("number-lens-v1");
+        const auto program = QDir(QCoreApplication::applicationDirPath());
+        surface_->start(assets_, profile, program.filePath("WebView2Loader.dll"), "number-lens.html");
     }
     void present(const QJsonObject& packet) override { surface_->presentNumberLens(packet); }
     QByteArray pageBytes() const override { return surface_->entryBytes(); }
@@ -861,13 +865,14 @@ public:
         )JS"));
         page_->scripts().insert(bridge);
         page_->message = [this](const QJsonObject& message) {
-            if (message.value("event") != "ready" && isVisible()) handle(message);
+            if (message.value("event") != "ready" && (isVisible() || !shown_)) handle(message);
         };
         connect(page_, &QWebEnginePage::loadFinished, this, [this](bool loaded) {
             if (loaded) pageReady();
         });
         view_->setPage(page_);
         layout->addWidget(view_);
+        QTimer::singleShot(WarmUpMs, this, [this] { begin(); });
     }
 
     ~LinuxNumberLensView() override { delete page_; }
@@ -875,12 +880,14 @@ public:
 protected:
     void showEvent(QShowEvent* event) override {
         QWidget::showEvent(event);
-        if (!started_) {
-            started_ = true;
-            view_->setUrl(lensUrl);
-        } else {
-            shownAgain();
-        }
+        shown_ = true;
+        if (!started_) begin();
+        else shownAgain();
+    }
+    void begin() {
+        if (started_) return;
+        started_ = true;
+        view_->setUrl(lensUrl);
     }
     void present(const QJsonObject& packet) override {
         const auto json = QString::fromUtf8(QJsonDocument(packet).toJson(QJsonDocument::Compact));
@@ -894,7 +901,7 @@ protected:
 private:
     QWebEngineView* view_{};
     LensPage* page_{};
-    bool started_{};
+    bool started_{}, shown_{};
 };
 }
 
