@@ -228,8 +228,9 @@ private:
         }
         for(int row=0;row<table_->rowCount();++row){interval=std::max(interval,table_->sizeHintForIndex(table_->model()->index(row,1)).width()+2);table_->setRowHeight(row,std::max(24,metrics.lineSpacing()+8));}
         // The width left over is shared by the columns of text, so none of them leaves a hole (Alex, 7 and 20 Dec 2026).
-        const int spare=std::max(0,table_->viewport()->width()-fixed-interval);static constexpr int shared[]{1,4,5,6};
-        for(int k=0;k<4;++k){const int col=shared[k],width=col==1?interval:table_->columnWidth(col);table_->setColumnWidth(col,width+spare/4+(k<spare%4));}
+        // Range start keeps the width of its text (Robert 20 Dec 2026, 22:02); Stage, Issued and Expires share the rest.
+        table_->setColumnWidth(1,interval);const int spare=std::max(0,table_->viewport()->width()-fixed-interval);static constexpr int shared[]{4,5,6};
+        for(int k=0;k<3;++k){const int col=shared[k];table_->setColumnWidth(col,table_->columnWidth(col)+spare/3+(k<spare%3));}
         table_->setUpdatesEnabled(updates);
     }
     void scheduleCompactRows(){
@@ -593,7 +594,7 @@ private:
                 if(col==1)sortable->setNumber(lease.value("start").toString());
                 if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto tip="Exact request: "+lease.value("ticket_request").toString(id)+"\nOwned lower-prime interval: ["+lease.value("start").toString()+", "+lease.value("end").toString()+")";if(col==5)tip+="\n"+issuedCell.tooltip;
                 if(col==0){if(!goldText.isEmpty())tip=goldText+"\n"+tip;
-                    if(item->data(Qt::AccessibleDescriptionRole).toString()!=goldText){item->setIcon(goldText.isEmpty()?QIcon{}:gapRosetteIcon(MeritTier::Gold,false));item->setData(Qt::AccessibleDescriptionRole,goldText);}}
+                    if(item->data(Qt::AccessibleDescriptionRole).toString()!=goldText)item->setData(Qt::AccessibleDescriptionRole,goldText);}
                 if(item->toolTip()!=tip)item->setToolTip(tip);
                 if(col==4)presentAuditStatus(item,staged
                     ?stagedReportPresentation()
@@ -603,13 +604,14 @@ private:
             }
             if(table_->columnCount()>7){auto* item=table_->item(row,7);if(!item){item=new WorkTableItem;table_->setItem(row,7,item);item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);}
                 const auto merit=rewardsOfTicket(ticketNumber).goldMerit;const auto text=merit<0?QString():QString::number(merit,'f',3);
-                if(item->text()!=text){item->setText(text);static_cast<WorkTableItem*>(item)->setNumber(text);}
-                if(auto* ticket=table_->item(row,0);ticket&&ticket->data(gapRosetteMeritRole).toString()!=text)ticket->setData(gapRosetteMeritRole,text); // Alex 20 Dec: merit beside the Gold rosette
+                // Robert 20 Dec 2026, 22:02: the merit and the rosettes in their own column, right of Range start.
+                if(item->data(gapRosetteMeritRole).toString()!=text){item->setData(gapRosetteMeritRole,text);static_cast<WorkTableItem*>(item)->setNumber(text);}
+                if(const auto gold=table_->item(row,0)?table_->item(row,0)->data(Qt::AccessibleDescriptionRole).toString():QString();item->data(Qt::AccessibleDescriptionRole).toString()!=gold){item->setIcon(gold.isEmpty()?QIcon{}:gapRosetteIcon(MeritTier::Gold,false));item->setData(Qt::AccessibleDescriptionRole,gold);}
                 {const auto tip=text.isEmpty()?(meritsRead_?QString("No Gold from this range"):QString("Gold merits are still being read from the chain")):QString("Best Gold merit of this range: %1 (Network › Blocks › Rewards lists every coin it was paid)").arg(text);if(item->toolTip()!=tip)item->setToolTip(tip);}
                 if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto flags=item->flags();flags.setFlag(Qt::ItemIsSelectable,!exactSummary);if(item->flags()!=flags)item->setFlags(flags);}
             if(table_->columnCount()>11){const auto counts=rewardsOfTicket(ticketNumber).counts;
-                // Alex 20 Dec 2026 (proposal A): the rosettes sit in the Ticket cell, one fixed place per colour.
-                if(auto* ticket=table_->item(row,0)){QVariantList cells;for(int k=0;k<4;++k)cells<<counts.value(k);
+                // One fixed place per colour (Alex 20 Dec, proposal A), in the rosettes column (Robert 20 Dec, 22:02).
+                if(auto* ticket=table_->item(row,7)){QVariantList cells;for(int k=0;k<4;++k)cells<<counts.value(k);
                     if(ticket->data(gapRosetteCountsRole).toList()!=cells)ticket->setData(gapRosetteCountsRole,cells);}
                 static const char* names[]{"Gold","Silver","Bronze","Rust"};
                 for(int k=0;k<4;++k){auto* item=table_->item(row,8+k);if(!item){item=new WorkTableItem;table_->setItem(row,8+k,item);item->setTextAlignment(Qt::AlignCenter);}
@@ -1028,11 +1030,13 @@ public:
         header->setSortIndicator(-1,Qt::AscendingOrder);
         // Robert (13 Dec 2026): where the range starts, and the best merit of the Golds it gave.
         table_->horizontalHeaderItem(1)->setText("Range start");table_->setColumnCount(8);table_->setHorizontalHeaderItem(7,new QTableWidgetItem("Gold merit"));table_->horizontalHeaderItem(7)->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);
-        table_->setColumnHidden(7,true); // shown in the Ticket column, next to the Gold rosette (Alex 20 Dec 2026)
+        // Robert 20 Dec 2026, 22:02: Range start next to the ticket number, the merit and rosettes to its right.
+        table_->horizontalHeaderItem(7)->setText("Rosettes");table_->horizontalHeaderItem(7)->setTextAlignment(Qt::AlignCenter);table_->setItemDelegateForColumn(7,new GapRosetteDelegate(table_));
         // Robert 18 + 20 Dec 2026: four rosette columns before Audit 1, the count each ticket was paid (icons as in the explorer).
         table_->setColumnCount(12);{const MeritTier tiers[]{MeritTier::Gold,MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};const char* names[]{"Gold","Silver","Bronze","Rust"};
             for(int k=0;k<4;++k){auto* head=new QTableWidgetItem(gapRosetteIcon(tiers[k],false),{});head->setToolTip(QString("%1 rosettes paid to this ticket").arg(names[k]));table_->setHorizontalHeaderItem(8+k,head);
-                header->moveSection(header->visualIndex(8+k),2+k);table_->setColumnHidden(8+k,true);}} // drawn in the Ticket cell
+                header->moveSection(header->visualIndex(8+k),2+k);table_->setColumnHidden(8+k,true);}} // drawn in the Rosettes cell
+        header->moveSection(header->visualIndex(7),2);
         for(const int col:{1,2,3,5,6})table_->horizontalHeaderItem(col)->setTextAlignment(Qt::AlignCenter);
         table_->setSortingEnabled(true);
         for(int col=0;col<table_->columnCount();++col)

@@ -50,6 +50,7 @@ public:
         const auto countsData=index.data(gapRosetteCountsRole);
         if(!countsData.isValid()){
             QStyledItemDelegate::paint(p,option,index);
+            if(const auto edge=index.data(ticketEdgeRole).value<QColor>();edge.isValid())p->fillRect(QRect(option.rect.left(),option.rect.top()+3,3,option.rect.height()-6),edge);
             const auto merit=index.data(gapRosetteMeritRole).toString();if(merit.isEmpty())return;
             const int icon=option.decorationSize.width()>0?option.decorationSize.width():18;
             p->save();p->setPen(QColor("#ffd700"));
