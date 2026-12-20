@@ -18,7 +18,7 @@ namespace pgn::ui::rewards {
 // It is the only place the rewards live: every answer costs what it shows, never the length of the chain.
 class RewardStore {
 public:
-    static constexpr int Format=4;
+    static constexpr int Format=5;
     // Golds, rosettes (Silver, Bronze, Rust) and audit pay, as the Rewards table filters them.
     enum class Group { All=-1,Golds,Rosettes,Audits };
     static Group groupOf(Kind kind){return kind==Kind::Gold||kind==Kind::Quadrigantium?Group::Golds:kind==Kind::Audit?Group::Audits:Group::Rosettes;}
@@ -45,7 +45,7 @@ public:
     }
     void close(){if(name_.isEmpty())return;open_=false;{auto db=QSqlDatabase::database(name_,false);db.close();}QSqlDatabase::removeDatabase(name_);name_.clear();}
     void clear(){if(!open_)return;auto db=base();db.transaction();QSqlQuery q(db);
-        for(const auto* table:{"block","report","award","total"})q.exec(QString("DELETE FROM %1").arg(QString::fromLatin1(table)));q.exec("DELETE FROM meta WHERE key<>'identity'");if(!db.commit())db.rollback();}
+        for(const auto* table:{"block","report","award","total","ranked"})q.exec(QString("DELETE FROM %1").arg(QString::fromLatin1(table)));q.exec("DELETE FROM meta WHERE key<>'identity'");if(!db.commit())db.rollback();}
 
     // ---- Writing ----
     // One transaction per block: its rewards, the running totals and the ledger that expects the next block.
@@ -125,6 +125,19 @@ public:
             else if(kind==Kind::Silver)t.counts[1]+=n;else if(kind==Kind::Bronze)t.counts[2]+=n;else if(kind==Kind::Rust)t.counts[3]+=n;}
         return t;
     }
+    // Robert, 12 Dec 2026: the best ranges by points, Gold 8, Silver 4, Bronze 2, Rust 1, of a period that starts at
+    // from (0: the whole chain). A range belongs to the hour of its first reward; equal points: the best merit first.
+    struct RankedRange { QString request,ticketNumber,owner,start,end;qint64 time{};int points{},counts[4]{};double merit{std::nan("")}; };
+    static constexpr int pointsOf(Kind kind){return groupOf(kind)==Group::Golds?8:kind==Kind::Silver?4:kind==Kind::Bronze?2:kind==Kind::Rust?1:0;}
+    QVector<RankedRange> bestRanges(qint64 from,int limit)const{
+        QVector<RankedRange> out;if(!open_)return out;QSqlQuery q(base());q.setForwardOnly(true);
+        q.prepare(QString("SELECT r.request,r.owner,r.time,r.points,r.gold,r.silver,r.bronze,r.rust,r.merit,p.ticket_number,p.start,p.end FROM (SELECT * FROM ranked %1ORDER BY points DESC,merit DESC,time LIMIT ?) r "
+                          "LEFT JOIN report p ON p.request=r.request ORDER BY r.points DESC,r.merit DESC,r.time").arg(QString::fromLatin1(from>0?"INDEXED BY ranked_time WHERE time>=? ":"INDEXED BY ranked_points ")));
+        if(from>0)q.addBindValue(from);q.addBindValue(limit);if(!q.exec())return out;
+        while(q.next()){RankedRange r;r.request=q.value(0).toString();r.owner=q.value(1).toString();r.time=q.value(2).toLongLong();r.points=q.value(3).toInt();for(int i=0;i<4;++i)r.counts[i]=q.value(4+i).toInt();
+            if(q.value(8).toDouble()>0)r.merit=q.value(8).toDouble();r.ticketNumber=q.value(9).toString();r.start=q.value(10).toString();r.end=q.value(11).toString();out.append(r);}
+        return out;
+    }
     // Every block one report found, first Gold and follow-ups, in chain order.
     QList<qint64> goldBlocks(const QString& request)const{
         QList<qint64> out;if(!open_||request.isEmpty())return out;QSqlQuery q(base());q.prepare("SELECT height FROM award WHERE request=? AND grp=0 AND request<>'' ORDER BY height");q.addBindValue(request);
@@ -164,7 +177,12 @@ private:
     static bool writeAwards(QSqlDatabase& db,const BlockRewards& block){
         QSqlQuery q(db),sum(db);q.prepare("INSERT INTO award(height,position,block,time,kind,grp,coin,owner,request,ticket_number,gap,lower,merit,claimed_at,first,best,pot,shares) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
         sum.prepare("INSERT INTO total(owner,grp,rows,coin) VALUES(?,?,1,?) ON CONFLICT(owner,grp) DO UPDATE SET rows=rows+1,coin=coin+excluded.coin");
+        QSqlQuery score(db);score.prepare("INSERT INTO ranked(request,owner,time,points,gold,silver,bronze,rust,merit) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(request) DO UPDATE SET "
+            "points=points+excluded.points,gold=gold+excluded.gold,silver=silver+excluded.silver,bronze=bronze+excluded.bronze,rust=rust+excluded.rust,merit=MAX(merit,excluded.merit)");
         for(int i=0;i<block.awards.size();++i){const auto& a=block.awards[i];const int group=int(groupOf(a.kind));
+            if(const int points=pointsOf(a.kind);points&&!a.request.isEmpty()){
+                const QVariant ranked[]{a.request,text(a.owner),block.time,points,int(points==8),int(points==4),int(points==2),int(points==1),std::isfinite(a.merit)?a.merit:0.0};
+                for(int k=0;k<9;++k)score.bindValue(k,ranked[k]);if(!score.exec())return false;}
             // What a Gold was when it was found: the first one of its miner, and the best merit of the chain before it.
             QVariant first,best;
             if(group==int(Group::Golds)){QSqlQuery had(db);had.prepare("SELECT 1 FROM total WHERE owner=? AND grp=0");had.addBindValue(text(a.owner));if(!had.exec())return false;first=!had.next();
@@ -189,6 +207,8 @@ private:
             "CREATE TABLE IF NOT EXISTS award(height INTEGER NOT NULL,position INTEGER NOT NULL,block TEXT NOT NULL,time INTEGER NOT NULL,kind INTEGER NOT NULL,grp INTEGER NOT NULL,coin INTEGER NOT NULL,owner TEXT NOT NULL,request TEXT NOT NULL,ticket_number TEXT NOT NULL,gap INTEGER NOT NULL,lower TEXT NOT NULL,merit REAL,claimed_at INTEGER NOT NULL,first INTEGER,best REAL,pot INTEGER NOT NULL,shares INTEGER NOT NULL,PRIMARY KEY(height DESC,position)) WITHOUT ROWID",
             "CREATE INDEX IF NOT EXISTS award_group ON award(grp,height DESC,position)","CREATE INDEX IF NOT EXISTS award_owner ON award(owner,height DESC,position)","CREATE INDEX IF NOT EXISTS award_owner_group ON award(owner,grp,height DESC,position)",
             "CREATE INDEX IF NOT EXISTS award_ticket ON award(ticket_number,kind,merit)","CREATE INDEX IF NOT EXISTS award_gold ON award(request,height) WHERE grp=0 AND request<>''","CREATE INDEX IF NOT EXISTS award_late ON award(request) WHERE ticket_number='' AND request<>''",
+            "CREATE TABLE IF NOT EXISTS ranked(request TEXT PRIMARY KEY,owner TEXT NOT NULL,time INTEGER NOT NULL,points INTEGER NOT NULL,gold INTEGER NOT NULL,silver INTEGER NOT NULL,bronze INTEGER NOT NULL,rust INTEGER NOT NULL,merit REAL NOT NULL) WITHOUT ROWID",
+            "CREATE INDEX IF NOT EXISTS ranked_points ON ranked(points DESC,merit DESC,time)","CREATE INDEX IF NOT EXISTS ranked_time ON ranked(time,points,merit)",
             "CREATE TABLE IF NOT EXISTS total(owner TEXT NOT NULL,grp INTEGER NOT NULL,rows INTEGER NOT NULL,coin INTEGER NOT NULL,PRIMARY KEY(owner,grp)) WITHOUT ROWID",
             "CREATE TABLE IF NOT EXISTS report(request TEXT PRIMARY KEY,ticket_request TEXT NOT NULL,ticket_number TEXT NOT NULL,owner TEXT NOT NULL,ticket TEXT NOT NULL,details_root TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,height INTEGER NOT NULL,target_height INTEGER NOT NULL,pass INTEGER NOT NULL) WITHOUT ROWID",
             "CREATE INDEX IF NOT EXISTS report_ticket ON report(ticket_request,height) WHERE ticket_request<>''"})
