@@ -63,6 +63,7 @@ struct Award {
     QString request,ticketNumber;
     quint64 gap{};QString lower;double merit{std::nan("")};
     int claimedAt{};          // block that published the rosette claim
+    qint64 pot{};int shares{}; // the pot of its colour in this block and the number of rosettes that shared it equally
 };
 struct BlockRewards { int height{};QString hash;qint64 time{};bool gold{};bool explained{true};QString problem;QVector<Award> awards; };
 
@@ -257,7 +258,7 @@ public:
                 if(a.identity!=b.identity)return a.identity<b.identity;if(a.owner!=b.owner)return a.owner<b.owner;if(a.gap!=b.gap)return a.gap<b.gap;return a.lower<b.lower;});
             for(int i=0;i<claims.size();++i){const auto& p=claims[i];const qint64 n=claims.size();
                 Award award;award.height=height;award.block=hash;award.time=time;award.kind=colour;award.coin=pots_[c]/n+(i<pots_[c]%n?1:0);
-                award.owner=p.owner;award.request=p.request;award.ticketNumber=p.ticketNumber;award.gap=p.gap;award.lower=p.lower;award.merit=merit(p.gap,p.lower);award.claimedAt=p.claimedAt;
+                award.owner=p.owner;award.request=p.request;award.ticketNumber=p.ticketNumber;award.gap=p.gap;award.lower=p.lower;award.merit=merit(p.gap,p.lower);award.claimedAt=p.claimedAt;award.pot=pots_[c];award.shares=int(n);
                 owed[p.owner]+=award.coin;block.awards.append(award);}
             if(!claims.isEmpty())pots_[c]=0;
         }

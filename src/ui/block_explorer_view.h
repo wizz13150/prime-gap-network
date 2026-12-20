@@ -276,11 +276,14 @@ class BlockExplorerView final:public QWidget {
     }
     void setRewardRow(QTableWidget* table,int row,const rewards::Award& a){
         const auto meritText=std::isfinite(a.merit)?QString::number(a.merit,'f',3):QString("—");
-        const QStringList cells{QString::number(a.height),QDateTime::fromSecsSinceEpoch(a.time).toLocalTime().toString("MM-dd HH:mm"),rewards::kindName(a.kind),a.ticketNumber.isEmpty()?QString("—"):"Ticket "+a.ticketNumber,minerText(a.owner),a.gap?QString::number(a.gap):QString("—"),meritText,wallet::formatAtomicPgn(a.coin,true)};
+        const QStringList cells{QString::number(a.height),QDateTime::fromSecsSinceEpoch(a.time).toLocalTime().toString("MM-dd HH:mm"),rewards::kindName(a.kind)+(a.shares>1?QString(" · 1 of %1").arg(a.shares):QString()),a.ticketNumber.isEmpty()?QString("—"):"Ticket "+a.ticketNumber,minerText(a.owner),a.gap?QString::number(a.gap):QString("—"),meritText,wallet::formatAtomicPgn(a.coin,true)};
         for(int c=0;c<cells.size();++c){auto* item=table->item(row,c);if(!item){item=new QTableWidgetItem;table->setItem(row,c,item);}item->setText(cells[c]);
             if(c==0||c>=5)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);if(c==7)item->setFont(QFont("Consolas"));}
         auto* kind=table->item(row,2);kind->setIcon(rewardIcon(a.kind));kind->setForeground(a.kind==rewards::Kind::Audit?QColor("#9fc4c4"):meritColor(rewards::kindTier(a.kind)));
         kind->setToolTip(a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium?QString("Won block %1").arg(a.height):a.kind==rewards::Kind::Audit?QString("A payment of this block that is neither its Gold nor a rosette: audit pay"):QString("Claimed by the Gold of block %1, paid by block %2").arg(a.claimedAt).arg(a.height));
+        // Robert, 7 Dec 2026: an amount such as 85.33 or 256 must say where it comes from.
+        table->item(row,7)->setToolTip(!a.shares?QString():a.shares==1?QString("The whole %1 pot of block %2").arg(rewards::kindName(a.kind)).arg(a.height)
+            :QString("The %1 pot of block %2, %3, shared equally by %4 rosettes").arg(rewards::kindName(a.kind)).arg(a.height).arg(explorerAmountUnit(wallet::formatAtomicPgn(a.pot,true),unit_)).arg(a.shares));
         table->item(row,0)->setData(Qt::UserRole,a.block);table->item(row,4)->setData(Qt::UserRole,a.owner);
         if(!a.lower.isEmpty())table->item(row,5)->setToolTip("Lower prime "+a.lower);
         if(a.ticketNumber.isEmpty()&&(a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium))table->item(row,3)->setToolTip("The report of this Gold is not settled yet: its ticket appears once both audits pass");

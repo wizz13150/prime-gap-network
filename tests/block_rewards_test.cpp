@@ -64,6 +64,7 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
     require(paid.value(Kind::Gold)==171*Coin&&paid.value(Kind::Silver)==128*Coin&&paid.value(Kind::Bronze)==64*Coin&&paid.value(Kind::Rust)==16*Coin,"pots were not shared as Core pays them");
     require(paid.value(Kind::Audit)==5*Coin,"a payment that is neither Gold nor rosette was not shown as audit pay");
     require(tickets.value("7")==b&&tickets.value("8")==b&&tickets.value("9")==c,"rosettes lost their tickets or owners");
+    {QHash<Kind,int> rosettes;for(const auto& a:second.awards)++rosettes[a.kind];for(const auto& a:second.awards)if(a.kind==Kind::Silver||a.kind==Kind::Bronze||a.kind==Kind::Rust)require(a.shares==rosettes[a.kind]&&a.pot==paid[a.kind],"a rosette does not say its share of the pot");else require(!a.shares&&!a.pot,"a Gold or an audit claims a share of a pot");}
     for(const auto& a:second.awards)if(a.kind==Kind::Silver)require(a.claimedAt==1&&std::abs(a.merit-27.25)<0.01,"Silver rosette lost its claim block or merit");
     // A block whose rosette payment differs from its claims is marked, never hidden.
     rewards::Ledger wrong(*parsed);rewards::BlockRewards w1,w2;wrong.add(1,QString(64,'1'),0,block1,targets,book,&w1);
