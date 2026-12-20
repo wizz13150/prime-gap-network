@@ -1057,7 +1057,29 @@ def restart_when_present(path, restart, stop, interval=5.0):
             return
 
 
+# How long a computing thread keeps the interpreter once another one waits for it (Python's own: 5 ms). The network
+# thread waits that long after each send and each read: with three computing threads 200 of them took 5.0 s on the
+# bench machine, 0.8 s at 0.5 ms (bench zero-doublon43, 20 Dec 2026: a reservation 6 s late between two nodes).
+SWITCH_SECONDS = 0.0005
+
+
+def keep_journal(path):
+    """SQLite's write-ahead journal for this node's database, kept by this open connection. Each write opens its own
+    connection: in the former journal it waited for the disk about four times, and a reader kept every writer out.
+    Bench zero-doublon43 (20 Dec 2026): 70,000 disk waits in 20 minutes, 0.2 to 0.6 s per write, a reservation 6 s
+    late. Now one wait, as durable (synchronous FULL stays). None: the database keeps the journal it has."""
+    try:
+        journal = sqlite3.connect(path, timeout=5, check_same_thread=False)
+        journal.execute("PRAGMA journal_mode=WAL").fetchone()
+        journal.execute("SELECT count(*) FROM sqlite_master").fetchone()  # opens the journal: the last one to close removes it
+        return journal
+    except sqlite3.Error:
+        logging.warning("The node database keeps its former journal")
+        return None
+
+
 def main(argv=None):
+    sys.setswitchinterval(SWITCH_SECONDS)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--genesis", required=True)
     parser.add_argument("--rpc-port", type=int, required=True)
@@ -1129,6 +1151,7 @@ def main(argv=None):
         if not isinstance(help_text, str) or "gold_rosettes" not in help_text:
             parser.error("The selected Core does not support rosette settlement")
     database = config.state_root / "publications.sqlite"
+    journals = [keep_journal(name) for name in (database, f"{database}.autonomous-reports")]  # open while it serves
     early = authority = epoch_authority = ticket_assignments = open_audit_options = None
     awaited = protected_key_to_await(config)  # before the opening below (see protected_key_to_await)
     if awaited is not None:
@@ -1272,4 +1295,7 @@ def main(argv=None):
             pass
         finally:
             served.set()
+    for journal in journals:
+        if journal is not None:
+            journal.close()
     return 0
