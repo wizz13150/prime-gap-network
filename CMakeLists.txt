@@ -2621,3 +2621,15 @@ target_link_libraries(pgn-network-chart-time-labels-test PRIVATE Qt6::Widgets)
 add_test(NAME network-chart-time-labels COMMAND pgn-network-chart-time-labels-test)
 set_tests_properties(network-chart-time-labels PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "presentation;no-gpu")
 add_test(NAME network-metrics-snapshot COMMAND pgn-network-metrics-snapshot-test)
+
+# Alex 20 Dec 2026: compilations were far too slow. Test programs check behaviour, not speed: they build without
+# optimisation (about half the time and memory of -O2 for the large UI headers); PGN-Horizon keeps -O2.
+get_property(pgn_all_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(pgn_target IN LISTS pgn_all_targets)
+  if(pgn_target MATCHES "-test$")
+    get_target_property(pgn_target_type ${pgn_target} TYPE)
+    if(pgn_target_type STREQUAL "EXECUTABLE")
+      target_compile_options(${pgn_target} PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-O0>)
+    endif()
+  endif()
+endforeach()
