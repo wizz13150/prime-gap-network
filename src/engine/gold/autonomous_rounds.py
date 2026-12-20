@@ -1273,6 +1273,11 @@ class AutonomousRounds:
         if staged is None:
             return None
         placed = {p.deposit.report.request for p in pending.values()}
+        if self.index.stands_on(tip):
+            # Audited in its block, a report leaves pending: each one was then read and asked of Core again at every
+            # turn until its deadline, an hour later. After 25 minutes of 25 miners a node read a new block 18 to 26 s
+            # late and a miner's answer was refused meanwhile (bench zero-doublon46, WIZZ, 20 Dec 2026).
+            placed |= self.index.requests()
         found = {}
         for request, report_id, script in staged:
             if request in placed or request in self.service.settled or type(script) is not bytes:

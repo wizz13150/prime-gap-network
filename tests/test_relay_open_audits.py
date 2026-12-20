@@ -9,7 +9,7 @@
 5. Issuer chains never register these kinds.
 """
 from base64 import b64encode
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from hashlib import sha256
 from pathlib import Path
 import json
@@ -189,6 +189,9 @@ class HeightGateway(FakeGateway):
 
     def _head(self):
         return {**super()._head(), "head_height": self.rpc.height}
+
+    def sweep_head(self):
+        return nullcontext()
 
 
 def node(core, script, gateway=HeightGateway, **options):
