@@ -101,12 +101,41 @@ WAKE_MAX = 64         # urgent pieces judged again per wake, oldest deadline fir
 REDELIVER_DELAYS = (0.5, 1, 2, 4)
 MAX_REDELIVER = 1024
 # Kinds judged and delivered first in one data reply: a take whose report comes in the same reply sees it.
-_FIRST = {"report": 0, "reservation-end": 0, "reservation": 1}
+
+
+# Lease ends and reservations are judged first in a turn: cheap (10 to 35 ms), and their spread is what the bench
+# times; a report's judgement costs more (WIZZ zero-doublon20, 20 Dec 2026: a lease end waited 3 s behind reports in
+# one turn). Takes come after reports, so a take judged after its report sees it.
+_RANK = {"reservation-end": 0, "reservation": 1, "report": 2}
+URGENT_HOLD = 0.2  # seconds an urgent piece stored in a turn may wait for the next ones before it leaves
 
 
 def _rank(kind):
-    """Order of judgement in one turn: reports and lease ends, reservations, the other urgent pieces, the rest."""
-    return _FIRST.get(kind, 2 if kind in URGENT_KINDS else 3)
+    """Order of judgement in one turn: lease ends, reservations, reports, the other urgent pieces, the rest."""
+    return _RANK.get(kind, 3 if kind in URGENT_KINDS else 4)
+
+
+class _Outbox:
+    """The urgent pieces stored in one turn: the first leaves at once, the next ones together, none held more than
+    URGENT_HOLD of further work (Astra, NO-GO of 20 Dec 2026: one frame per piece used up the control lane)."""
+
+    def __init__(self, relay):
+        self.relay, self.unsent, self.sent_at = relay, False, None
+
+    def stored(self, kind):
+        if kind in URGENT_KINDS:
+            self.unsent = True
+            if self.sent_at is None:
+                self.out()
+
+    def due(self):
+        if self.unsent and time.monotonic() - self.sent_at >= URGENT_HOLD:
+            self.out()
+
+    def out(self):
+        if self.unsent:
+            self.relay.flush()
+            self.unsent, self.sent_at = False, time.monotonic()
 
 
 def _tiers(items, kind_of):
@@ -712,9 +741,11 @@ class WorkRelay:
         """Judge the pieces neighbours put in their inv, outside the lock as a data reply is."""
         with self._lock:
             bodies, self._bodies = list(self._bodies), deque()
+        outbox = _Outbox(self)
         for tier in _tiers(bodies, lambda b: b[2]):
             delivered = []
             for peer, h, kind, data in tier:
+                outbox.due()
                 with self._lock:  # a body a data reply already brought costs no second verify (Astra)
                     if h in self._store or h in self._seen or h in self._pending:
                         self.stats["duplicate"] += 1
@@ -733,7 +764,9 @@ class WorkRelay:
                         self._refuse(h, verdict, peer, now)
                     else:
                         self._hold(h, kind, data, peer, 0, now)
-            self._sent_now(delivered)
+                if verdict is True:
+                    outbox.stored(kind)
+            outbox.out()
             self._deliver(delivered)  # a rank delivered before the next is judged: the take after its report sees it
 
     def _drop_wanted(self, h):
@@ -1067,10 +1100,12 @@ class WorkRelay:
         # and each accepted piece is delivered at once: a take judged after its report sees it (Fable, Astra:
         # judging the whole reply before delivering held the take that came with its report).
         verdicts, done = [], set()
+        outbox = _Outbox(self)
         try:
             for tier in _tiers(candidates, lambda c: c[1]):
                 fresh_ones = []
                 for h, piece_kind, data in tier:
+                    outbox.due()
                     verdict = self._judge(piece_kind, data)
                     if verdict is not True:
                         verdicts.append((h, piece_kind, data, verdict))
@@ -1085,7 +1120,8 @@ class WorkRelay:
                     done.add(h)
                     if fresh:
                         fresh_ones.append((h, piece_kind, data))
-                self._sent_now(fresh_ones)
+                        outbox.stored(piece_kind)
+                outbox.out()
                 self._deliver(fresh_ones)
         finally:
             delivered = self._settle(peer, sizes, verdicts, again, later, now, malformed=malformed, done=done)
