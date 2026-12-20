@@ -89,6 +89,15 @@ RESEND_LIMIT = 3               # sends of one piece to one neighbour, at least o
 # a lost exchange cost EXCHANGE_LIFETIME, then the silent backoff (WIZZ bench, 19 Dec 2026: a reservation 70 s late).
 URGENT_STALL = 2.0
 RETRY_DELAYS = (1, 2, 4, 8, 16, 32)  # seconds before checking again a piece verify could not judge
+# Synergy Claude, Fable, Astra (20 Dec 2026): a piece waiting for another one (a take for its report) is judged
+# again as soon as a piece is delivered, not up to 32 s later; at most every WAKE_EVERY seconds, never costing a try.
+WAKE_EVERY = 0.2
+# Kinds judged and delivered first in one data reply: a take whose report comes in the same reply sees it.
+_FIRST = {"report": 0, "reservation": 1}
+# The node that publishes an urgent piece puts it in its inv (field "p"), as BIP 152 sends a block unasked to its
+# high-bandwidth peers: one round trip less, and a lost reply no longer costs a stall. Relayed pieces keep inv/get
+# (Astra, measured: origin only is the best trade on a full mesh). An older node ignores "p" and asks with a get.
+MAX_BODIES = 1024
 STALE = "stale"               # verify answer: valid once, now out of time; refused without a strike
 _FRAME_SLACK = 96              # JSON envelope of a data reply
 _KIND = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
@@ -214,6 +223,9 @@ class WorkRelay:
         self._pending_bytes = 0
         self._in_flight = {}              # hash -> peer asked for it
         self._urgent = _Lru(4096)         # hashes a neighbour announced as urgent: they stay first if asked again
+        self._own = _Lru(4096)            # urgent pieces published here: their inv carries them (BIP 152 style)
+        self._bodies = deque()            # (peer, hash, kind, bytes) carried by an inv, judged by the driver
+        self._woken, self._woke_at = False, float("-inf")
         self._peers = {}                  # peer id -> _Peer
         self._next_refresh = 0.0
         self._rr = 0
@@ -224,7 +236,7 @@ class WorkRelay:
             "published", "received", "invalid", "duplicate", "unrequested", "bad_frame",
             "inv_frames", "inv_hashes", "get_frames", "get_hashes", "data_frames", "data_pieces",
             "resent", "resend_refused", "not_yet", "stale", "dropped_pending", "verify_error", "missed", "asked_last",
-            "full", "send_error", "expired", "silent_backoff", "stalled", "dropped", "stray_reply", "peer_lost", "errors"), 0)
+            "full", "send_error", "expired", "silent_backoff", "stalled", "dropped", "stray_reply", "peer_lost", "errors", "bodies_in", "bodies_out", "woken"), 0)
 
     # ---------------------------------------------------------------- queries
     def has(self, hexid):
@@ -327,9 +339,18 @@ class WorkRelay:
         self._pending_bytes -= len(data)
         self.stats["dropped_pending"] += 1
 
+    def _wake_pending(self):
+        """A piece was delivered: the pieces waiting for it are judged again at the next turn."""
+        self._woken = True
+
     def _recheck_pending(self, now):
         with self._lock:
-            due = [h for h, entry in self._pending.items() if entry[4] <= now]
+            woken = self._woken and bool(self._pending) and now - self._woke_at >= WAKE_EVERY
+            if woken:
+                self._woken, self._woke_at = False, now
+                self.stats["woken"] += 1
+            due = [h for h, entry in self._pending.items() if woken or entry[4] <= now]
+            early = {h for h in due if self._pending[h][4] > now}
             entries = [(h, self._pending.pop(h)) for h in due]
             for _, entry in entries:
                 self._pending_bytes -= len(entry[1])
@@ -351,8 +372,10 @@ class WorkRelay:
                 elif verdict is False or verdict == STALE:
                     self._refuse(h, verdict, source, now)
                 else:
-                    self._hold(h, kind, data, source, tries + 1, now)
+                    self._hold(h, kind, data, source, tries if h in early else tries + 1, now)
         self._deliver(delivered)
+        if delivered:
+            self._wake_pending()
 
     def _deliver(self, delivered):
         if self.on_piece is not None:
@@ -424,6 +447,8 @@ class WorkRelay:
 
     def _accept(self, h, kind, data, source):
         self._urgent.items.pop(h, None)
+        if source is None and kind in URGENT_KINDS:
+            self._own.add(h)
         self._store[h] = (kind, data)
         self._store_bytes += len(data)
         self._seen.add(h, _HAVE)
@@ -517,7 +542,37 @@ class WorkRelay:
                 for kind, items, deadline in state.outstanding.values():
                     if kind == "get" and deadline - EXCHANGE_LIFETIME + URGENT_STALL <= now:
                         self._unstall(peer, items)
+        self._take_bodies(now)
         self._recheck_pending(now)
+
+    def _take_bodies(self, now):
+        """Judge the pieces neighbours put in their inv, outside the lock as a data reply is."""
+        with self._lock:
+            bodies, self._bodies = list(self._bodies), deque()
+        delivered = []
+        for peer, h, kind, data in sorted(bodies, key=lambda b: _FIRST.get(b[2], 2)):
+            verdict = self._judge(kind, data)
+            with self._lock:
+                if h in self._store or h in self._seen or h in self._pending:
+                    self.stats["duplicate"] += 1
+                    continue
+                self._drop_wanted(h)
+                if verdict is True:
+                    self._accept(h, kind, data, source=peer)
+                    self.stats["received"] += 1
+                    delivered.append((h, kind, data))
+                elif verdict is False or verdict == STALE:
+                    self._refuse(h, verdict, peer, now)
+                else:
+                    self._hold(h, kind, data, peer, 0, now)
+            if delivered and delivered[-1][0] == h:
+                self._deliver([delivered[-1]])  # at once: the take after its report sees it
+        if delivered:
+            self._wake_pending()
+
+    def _drop_wanted(self, h):
+        for state in self._peers.values():
+            state.wanted.pop(h, None)
 
     def _unstall(self, peer, items):
         """URGENT_STALL: the urgent hashes of a get this neighbour has not answered are asked of another neighbour
@@ -661,6 +716,21 @@ class WorkRelay:
             state.known.add(h)
         urgent = [i for i, (h, _) in enumerate(items) if self._store[h][0] in URGENT_KINDS]
         fields = dict(u=urgent) if urgent else {}
+        base = len(_frame("inv", h="".join(h.hex() for h, _ in items), s=[s for _, s in items], **fields))
+        budget, bodies = MAX_FRAME - base - _FRAME_SLACK, []
+        for i in urgent:
+            h = items[i][0]
+            if h not in self._own:
+                continue
+            kind, data = self._store[h]
+            cost = len(kind) + _b64_len(len(data)) + 16
+            if cost > budget:
+                break
+            bodies.append([i, kind, base64.b64encode(data).decode("ascii")])
+            budget -= cost
+        if bodies:
+            fields["p"] = bodies
+            self.stats["bodies_out"] += len(bodies)
         return "inv", items, _frame("inv", h="".join(h.hex() for h, _ in items), s=[s for _, s in items], **fields)
 
     # ---------------------------------------------------------------- receiving
@@ -675,7 +745,7 @@ class WorkRelay:
                     raise ValueError("not a relay frame")
                 kind = frame.get("t")
                 if kind == "inv":
-                    return self._on_inv(state, frame, now)
+                    return self._on_inv(peer, state, frame, now)
                 if kind == "get":
                     return self._on_get(state, frame, now)
                 raise ValueError("unknown relay frame")
@@ -683,7 +753,7 @@ class WorkRelay:
                 self.stats["bad_frame"] += 1
                 return _frame("ack", e="bad")
 
-    def _on_inv(self, state, frame, now):
+    def _on_inv(self, peer, state, frame, now):
         hashes = _hashes(frame["h"], INV_MAX)
         sizes = frame["s"]
         if (type(sizes) is not list or len(sizes) != len(hashes)
@@ -695,11 +765,17 @@ class WorkRelay:
         urgent = set(urgent)
         for i in urgent:
             self._urgent.add(hashes[i], True)
+        carried = self._carried(frame, hashes, sizes, urgent)
         if not self._muted(state, now):
             for i, (h, size) in enumerate(zip(hashes, sizes)):
                 state.known.add(h)
                 state.invq.pop(h, None)
                 if h in self._store or h in self._seen:
+                    continue
+                if i in carried and h not in self._pending and len(self._bodies) < MAX_BODIES:
+                    kind, data = carried[i]
+                    self._bodies.append((peer, h, kind, data))
+                    self.stats["bodies_in"] += 1
                     continue
                 if h in state.wanted:
                     if i in urgent:
@@ -707,6 +783,26 @@ class WorkRelay:
                     continue
                 self._want(state, h, size, front=i in urgent)
         return _frame("ack")
+
+    @staticmethod
+    def _carried(frame, hashes, sizes, urgent):
+        """{index: (kind, bytes)} of the urgent pieces an inv carries, each matching its announced hash and size.
+        One that does not match is left out: it is asked with a get as before."""
+        parts, found = frame.get("p", []), {}
+        if type(parts) is not list:
+            raise ValueError("bad carried pieces")
+        for part in parts[:len(urgent)]:
+            try:
+                i, kind, text = part
+                if type(i) is not int or i not in urgent or i in found or not isinstance(text, str):
+                    continue
+                data = base64.b64decode(text.encode("ascii"), validate=True)
+                _check_piece(kind, data)
+            except (ValueError, TypeError, binascii.Error, UnicodeError):
+                continue
+            if len(data) == sizes[i] and piece_id(kind, data) == hashes[i]:
+                found[i] = (kind, data)
+        return found
 
     def _on_get(self, state, frame, now):
         parts, rest, later, budget = [], [], [], MAX_FRAME - _FRAME_SLACK
@@ -782,19 +878,36 @@ class WorkRelay:
             except (ValueError, TypeError, KeyError, RecursionError, binascii.Error, UnicodeError):
                 self.stats["bad_frame"] += 1
                 malformed = True
-        # Verification may be costly: done outside the lock, the hashes stay in flight meanwhile.
-        verdicts = []
+        # Verification may be costly: done outside the lock, the hashes stay in flight meanwhile. Reports first,
+        # and each accepted piece is delivered at once: a take judged after its report sees it (Fable, Astra:
+        # judging the whole reply before delivering held the take that came with its report).
+        verdicts, done = [], set()
         try:
-            for h, piece_kind, data in candidates:
-                verdicts.append((h, piece_kind, data, self._judge(piece_kind, data)))
+            for h, piece_kind, data in sorted(candidates, key=lambda c: _FIRST.get(c[1], 2)):
+                verdict = self._judge(piece_kind, data)
+                if verdict is not True:
+                    verdicts.append((h, piece_kind, data, verdict))
+                    continue
+                with self._lock:
+                    fresh = not (h in self._store or h in self._seen or h in self._pending)
+                    if fresh:
+                        self._accept(h, piece_kind, data, source=peer)
+                        self.stats["received"] += 1
+                    else:
+                        self.stats["duplicate"] += 1
+                done.add(h)
+                if fresh:
+                    self._deliver([(h, piece_kind, data)])
         finally:
-            delivered = self._settle(peer, sizes, verdicts, again, later, now, malformed=malformed)
+            delivered = self._settle(peer, sizes, verdicts, again, later, now, malformed=malformed, done=done)
         self._deliver(delivered)
+        if done:
+            self._wake_pending()
         return True
 
-    def _settle(self, peer, sizes, verdicts, again, later, now, malformed=False):
+    def _settle(self, peer, sizes, verdicts, again, later, now, malformed=False, done=()):
         """Store the verdicts of a data reply and always release every requested hash."""
-        delivered, answered = [], set()
+        delivered, answered = [], set(done)
         missed = False
         with self._lock:
             for h, piece_kind, data, verdict in verdicts:

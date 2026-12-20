@@ -323,9 +323,9 @@ class WorkRelayTests(unittest.TestCase):
         relay = sim.relays[2]
         state = relay._peer(1)
         others = ["%02x" % i * 32 for i in range(1, 4)]
-        relay._on_inv(state, {"v": 1, "t": "inv", "h": "".join(others), "s": [10, 10, 10]}, 0.0)
+        relay._on_inv("p", state, {"v": 1, "t": "inv", "h": "".join(others), "s": [10, 10, 10]}, 0.0)
         urgent = "ef" * 32
-        relay._on_inv(state, {"v": 1, "t": "inv", "h": urgent, "s": [10], "u": [0]}, 0.0)
+        relay._on_inv("p", state, {"v": 1, "t": "inv", "h": urgent, "s": [10], "u": [0]}, 0.0)
         key = next(iter(state.wanted))
         del state.wanted[key]
         relay._want(state, key, 10)
@@ -335,21 +335,63 @@ class WorkRelayTests(unittest.TestCase):
         """WIZZ bench, 19 Dec 2026: one reservation reached node B 70 s after A. A lost exchange cost the 15 s of its
         lifetime, then the silent backoff. As Bitcoin Core asks a stalled block of another peer after 2 s, an urgent
         piece not delivered within URGENT_STALL is asked of another neighbour that announced it."""
-        sim = Sim([1, 2, 3], [(1, 2), (1, 3), (2, 3)])
-        lost = []
+        for older_origin in (True, False):
+            sim = Sim([1, 2, 3], [(1, 2), (1, 3), (2, 3)])
+            if older_origin:  # an origin that does not put its urgent pieces in its inv: the stall fallback
+                sim.relays[1]._own = type("Never", (), {"add": lambda *a: None, "__contains__": lambda *a: False})()
+            lost = []
 
-        def drop(src, dst, frame):
-            if (src, dst) == (1, 2) and frame.get("t") == "data" and not lost:
-                lost.append(frame)
-                return True
-            return False
-        sim.net.drop = drop
+            def drop(src, dst, frame):
+                carries = frame.get("t") == "data" or (frame.get("t") == "inv" and "p" in frame)
+                if (src, dst) == (1, 2) and carries and not lost:
+                    lost.append(frame)
+                    return True
+                return False
+            sim.net.drop = drop
+            start = sim.clock.t
+            reservation = sim.relays[1].publish("reservation", signed(b"r-lost-answer"))
+            sim.run_until(lambda: sim.relays[2].has(reservation), limit=20000)
+            self.assertEqual(len(lost), 1, "the first frame carrying it to node 2 was lost")
+            if older_origin:
+                self.assertLess(sim.arrivals[2][reservation] - start, 3.0)
+                self.assertGreaterEqual(sim.relays[2].stats["stalled"], 1)
+            else:  # node 3 had it in the inv of node 1 and offers it to node 2 at once (Astra: 2 040 -> 50 ms)
+                self.assertLess(sim.arrivals[2][reservation] - start, 0.5)
+                self.assertGreaterEqual(sim.relays[3].stats["bodies_in"], 1)
+
+    def test_an_urgent_piece_travels_in_the_inv_of_its_origin(self):
+        """BIP 152 style: no get, no data frame for an urgent piece published here; an ordinary one keeps inv/get."""
+        sim = Sim([1, 2], line(2))
+        frames = []
+        sim.net.drop = lambda src, dst, frame: frames.append(frame.get("t")) and False
         start = sim.clock.t
-        reservation = sim.relays[1].publish("reservation", signed(b"r-lost-answer"))
-        sim.run_until(lambda: sim.relays[2].has(reservation), limit=20000)
-        self.assertEqual(len(lost), 1, "the first answer to node 2 was lost")
-        self.assertLess(sim.arrivals[2][reservation] - start, 3.0)
-        self.assertGreaterEqual(sim.relays[2].stats["stalled"], 1)
+        reservation = sim.relays[1].publish("reservation", signed(b"r-in-inv"))
+        sim.run_until(lambda: sim.relays[2].has(reservation), limit=2000)
+        self.assertLess(sim.arrivals[2][reservation] - start, 0.1)
+        self.assertNotIn("data", frames)
+        audit = sim.publish(1, 1, prefix=b"q")[0]
+        sim.run_until(lambda: sim.relays[2].has(audit), limit=2000)
+        self.assertIn("data", frames)
+
+    def test_a_take_that_comes_with_its_report_is_delivered_in_the_same_turn(self):
+        """Fable and Astra, 20 Dec 2026: a reply was judged whole before anything was delivered, so a take whose
+        report came in the same reply waited for its report up to 32 s (A, bench zero-doublon5). Reports first, each
+        delivered at once."""
+        sim = Sim([1, 2], line(2), verify_2=lambda kind, data: (
+            None if kind == "taken-audit" and not any(k == "report" for k in kinds) else verify(kind, data)))
+        kinds, record = [], sim.relays[2].on_piece
+
+        def arrived(hexid, kind, data):
+            kinds.append(kind)
+            record(hexid, kind, data)
+        sim.relays[2].on_piece = arrived
+        start = sim.clock.t
+        take = sim.relays[1].publish("taken-audit", signed(b"t-1"), flush=False)
+        report = sim.relays[1].publish("report", signed(b"rep-1"), flush=False)
+        sim.relays[1].flush()
+        sim.run_until(lambda: sim.relays[2].has(take) and sim.relays[2].has(report), limit=2000)
+        self.assertLess(sim.arrivals[2][take] - start, 0.5)
+        self.assertEqual(sim.relays[2].stats["not_yet"], 0)
 
     def test_a_backed_off_neighbour_still_gets_an_urgent_piece(self):
         """A neighbour backed off for unanswered offers (up to SILENT_BACKOFF_MAX) still gets a reservation at once,
@@ -371,9 +413,9 @@ class WorkRelayTests(unittest.TestCase):
         relay = sim.relays[2]
         state = relay._peer(1)
         h = "ab" * 32
-        self.assertIn('"ack"', relay._on_inv(state, {"v": 1, "t": "inv", "h": h, "s": [10]}, 0.0))
+        self.assertIn('"ack"', relay._on_inv("p", state, {"v": 1, "t": "inv", "h": h, "s": [10]}, 0.0))
         with self.assertRaises(ValueError):
-            relay._on_inv(state, {"v": 1, "t": "inv", "h": "cd" * 32, "s": [10], "u": [3]}, 0.0)
+            relay._on_inv("p", state, {"v": 1, "t": "inv", "h": "cd" * 32, "s": [10], "u": [3]}, 0.0)
 
     def test_ring_of_five_reaches_everyone_once(self):
         sim = Sim(range(1, 6), ring(5))

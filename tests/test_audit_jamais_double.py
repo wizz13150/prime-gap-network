@@ -302,6 +302,38 @@ class OneSearchPerAudit(shown.Bench):
         again = [first.autonomous.still_first(first, mine, began), second.autonomous.still_first(second, theirs, began)]
         self.assertEqual(again, firsts, "asked again: the same answer, nothing held anew")
 
+    def test_two_cards_of_one_identity_never_compute_one_audit(self):
+        """20 Dec 2026, bench zero-doublon7 (E02, two cards, audit 4de03ed1): card 1 began the audit; card 0, done
+        with its ticket 4 s later, began the same one. The door took the second search for the first one asked
+        again. A search is its miner and its second: the later card is told to stop, and still_first agrees."""
+        card1, card0 = self.left.miner(m.A), self.left.miner(m.A)
+        mine, sibling = self.takes(card1, self.left)[0], self.takes(card0, self.left)[0]
+        self.assertEqual(key(mine), key(sibling))
+        began = int(ar.time.time())
+        self.assertTrue(card1.autonomous.tell_taken(card1, None, (mine,), began))
+        self.assertFalse(card0.autonomous.tell_taken(card0, None, (sibling,), began + 4))
+        self.assertTrue(card1.autonomous.still_first(card1, mine, began))
+        self.assertFalse(card0.autonomous.still_first(card0, sibling, began + 4))
+
+    def test_a_search_the_door_cannot_hold_never_goes_on(self):
+        """Astra and Fable, 20 Dec 2026 (bench zero-doublon5, ticket 43): after a one-block fork, D's door no longer
+        knew the draw a search named and answered accepted=True holding nothing; a second miner was handed the same
+        audit. A search goes on only once this door holds it; with no answer at all, it never begins either."""
+        first = self.left.miner(m.A)
+        mine = self.takes(first, self.left)[0]
+        orphan = replace(mine, job=replace(mine.job, draw=replace(mine.job.draw, beacon="ab" * 32)))
+        self.assertFalse(first.autonomous.tell_taken(first, None, (orphan,), int(ar.time.time())))
+        request, slot = key(mine)
+        held = [who for report, slots in self.left.service.autonomous.held.items() if report[0] == request
+                for who, end, began in slots.get(slot, {}).values() if began is not None]
+        self.assertEqual(held, [])
+
+        def silent(*_):
+            raise OSError("no door answers")
+        first._open_audit_exchange = silent
+        self.assertFalse(first.autonomous.tell_taken(first, None, (mine,), int(ar.time.time())))
+        self.assertTrue(first.autonomous.tell_taken(first, None, (mine,)), "a take alone only paints the tables")
+
     def test_a_miner_told_to_stop_while_computing_sends_no_answer(self):
         """The native batch stops on the event its thread watches (desktop_light_worker.run_jobs): no answer is sent,
         the next work starts."""
