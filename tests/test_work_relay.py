@@ -605,6 +605,31 @@ class WorkRelayTests(unittest.TestCase):
         relay._take_bodies(sim.clock())
         self.assertEqual(judged, [False, False, False, True, True, True], "sent before the next costly piece")
 
+    def test_an_audit_take_keeps_the_reserved_exchange_and_the_fast_lane(self):
+        """Bench zero-doublon27 (20 Dec 2026): with the reserved exchange kept for reservations alone, an audit take
+        never reached node C and a second miner began the same audit there. A take is a reservation of an audit."""
+        judged = []
+        take = signed(b"taken-audit-late" + b"t" * 80)
+        tid = piece_id("taken-audit", take)
+        reports = [signed(b"report-%d" % i + b"u" * 80) for i in range(6)]
+
+        def costly(kind, data):
+            if kind == "report":
+                judged.append(self._sent_to(sim, 2, 3, tid))
+                if len(judged) == 3:
+                    relay._bodies.append((1, tid, "taken-audit", take))
+                sim.clock.t += 0.7
+                for _ in range(3):
+                    sim.relays[3].step()
+                    sim.net.deliver()
+            return verify(kind, data)
+        sim = Sim([1, 2, 3], line(3), verify_2=costly, max_per_peer=2, max_in_flight=16)
+        sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
+        relay = sim.relays[2]
+        relay._bodies.extend((1, piece_id("report", r), "report", r) for r in reports)
+        relay._take_bodies(sim.clock())
+        self.assertEqual(judged, [False, False, False, True, True, True])
+
     def test_an_urgent_piece_is_never_held_behind_a_costly_judgement(self):
         """Astra (20 Dec 2026): judgements of 700, 50 and 700 ms held the second piece 700 ms, past URGENT_HOLD.
         What waits leaves before a costly piece is judged."""
