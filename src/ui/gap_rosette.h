@@ -3,13 +3,27 @@
 #include <QHash>
 #include <QIcon>
 #include <QPainter>
+#include <QFontMetrics>
 #include <QPolygonF>
 #include <QStyledItemDelegate>
 
 namespace pgn::ui {
+// A merit drawn right before the rosette, when the item carries one (Alex 20 Dec 2026, tab 02 Gold merit).
+inline constexpr int gapRosetteMeritRole=Qt::UserRole+77;
 class GapRosetteDelegate final:public QStyledItemDelegate {
 public:
     explicit GapRosetteDelegate(QObject* parent):QStyledItemDelegate(parent){}
+    void paint(QPainter* p,const QStyleOptionViewItem& option,const QModelIndex& index)const override{
+        QStyledItemDelegate::paint(p,option,index);
+        const auto merit=index.data(gapRosetteMeritRole).toString();if(merit.isEmpty())return;
+        const int icon=option.decorationSize.width()>0?option.decorationSize.width():18;
+        p->save();p->setPen(QColor("#ffd700"));
+        p->drawText(option.rect.adjusted(0,0,-(icon+10),0),Qt::AlignRight|Qt::AlignVCenter,merit);p->restore();
+    }
+    QSize sizeHint(const QStyleOptionViewItem& option,const QModelIndex& index)const override{
+        auto size=QStyledItemDelegate::sizeHint(option,index);const auto merit=index.data(gapRosetteMeritRole).toString();
+        if(!merit.isEmpty())size.rwidth()+=QFontMetrics(option.font).horizontalAdvance(merit)+14;return size;
+    }
 protected:
     void initStyleOption(QStyleOptionViewItem* option,const QModelIndex& index)const override{
         QStyledItemDelegate::initStyleOption(option,index);

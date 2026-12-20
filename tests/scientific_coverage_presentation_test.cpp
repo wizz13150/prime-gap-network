@@ -21,7 +21,7 @@ int main(int argc,char**argv){
  // Robert, 8 December 2026: "Consecutive from origin" only repeated the first unconfirmed ticket minus one.
  need(!shown.text.contains("Consecutive")&&!shown.richText.contains("Consecutive"));
  need(shown.tooltip.contains("Consecutive from origin: 2 tickets"));
- need(shown.text.contains("First unconfirmed ticket: 3"));need(shown.tooltip.contains(dec(origin+width*2)));
+ need(shown.text.contains("First unconfirmed ticket: 3"));need(shown.richText.contains("Search complete")&&shown.richText.contains("first 4e14")&&shown.tooltip.contains("complete over its first 4e14"));need(shown.tooltip.contains(dec(origin+width*2)));
  need(shown.nextUnissued.isEmpty()&&!shown.text.contains("Next unissued"));
  {
   // The issuer's next unissued tickets replace the redundant cell, as many as fit.

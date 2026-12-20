@@ -40,6 +40,13 @@ QString grouped(const QString& digits){
  return result;
 }
 }
+// 383500000000000000 -> "3.835e17" (four significant digits, trailing zeros dropped).
+static QString scientificSpan(const QString& digits){
+ if(digits.size()<5)return digits;
+ QString mantissa=digits.left(4);while(mantissa.size()>1&&mantissa.endsWith(QLatin1Char('0')))mantissa.chop(1);
+ if(mantissa.size()>1)mantissa.insert(1,QLatin1Char('.'));
+ return mantissa+QStringLiteral("e")+QString::number(digits.size()-1);
+}
 ScientificCoveragePresentation scientificCoveragePresentation(const QJsonObject& snapshot,const CoverageLayout& layout){
  const auto unavailable=ScientificCoveragePresentation{QStringLiteral("Scientific coverage unavailable"),
   QStringLiteral("No complete, verified coverage summary for this snapshot. No zero is inferred."),false};
@@ -92,13 +99,15 @@ ScientificCoveragePresentation scientificCoveragePresentation(const QJsonObject&
    .arg(QLatin1String(width),QLatin1String(titleColor),title,QLatin1String(valueColor),value.toHtmlEscaped());
  };
  result.richText=QStringLiteral("<table width='100%' cellspacing='0' cellpadding='1'><tr>")
-  +label(QStringLiteral("Confirmed tickets"),confirmed,"#a8c8cb","#d8f3ee",next.isEmpty()?"50%":"28%")
-  +label(QStringLiteral("First unconfirmed ticket"),first,"#f3d49a","#f3d49a",next.isEmpty()?"50%":"28%")
-  +(next.isEmpty()?QString{}:label(QStringLiteral("Next unissued tickets"),cell,"#a8c8cb","#d8f3ee","44%"))
+  +label(QStringLiteral("Confirmed tickets"),confirmed,"#a8c8cb","#d8f3ee",next.isEmpty()?"33%":"22%")
+  +label(QStringLiteral("First unconfirmed ticket"),first,"#f3d49a","#f3d49a",next.isEmpty()?"34%":"22%")
+  // Robert 20 Dec 2026: what the first unconfirmed ticket means for the coordinated search.
+  +label(QStringLiteral("Search complete"),QStringLiteral("first %1").arg(scientificSpan(decimal(*end-*origin))),"#a8c8cb","#d8f3ee",next.isEmpty()?"33%":"22%")
+  +(next.isEmpty()?QString{}:label(QStringLiteral("Next unissued tickets"),cell,"#a8c8cb","#d8f3ee","34%"))
   +QStringLiteral("</tr></table>");
- result.tooltip=QStringLiteral("Distinct ticket intervals confirmed in the chain.\nVerified snapshot %1 at height %2.\nConsecutive from origin: %6 tickets, [%3, %4).\nFirst unconfirmed interval: [%4, %5).\nTickets are assigned in random order.")
+ result.tooltip=QStringLiteral("Distinct ticket intervals confirmed in the chain.\nVerified snapshot %1 at height %2.\nConsecutive from origin: %6 tickets, [%3, %4).\nThe coordinated search is complete over its first %7 (every ticket before the first unconfirmed one).\nFirst unconfirmed interval: [%4, %5).\nTickets are assigned in random order.")
   .arg(value.value("bestblockhash").toString(),QString::number(value.value("height").toInteger()),
-       decimal(*origin),decimal(*end),decimal(*missingEnd),decimal(*index));
+       decimal(*origin),decimal(*end),decimal(*missingEnd),decimal(*index)).arg(scientificSpan(decimal(*end-*origin)));
  if(!next.isEmpty())
   result.tooltip+=QStringLiteral("\nNext unissued tickets, held by nobody yet, lowest first: %1.\nGap from the first unconfirmed ticket to the next unissued one: %2.")
    .arg(listed,grouped(decimal(Integer{next.first().toStdString()}-firstHuman)));
