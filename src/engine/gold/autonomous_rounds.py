@@ -182,7 +182,7 @@ class AutonomousWorker:
             return True
         tries = [(head, {"taken": taken}), (None, {"taken": taken})]
         if since is not None:
-            tries = [(at, dict(answers, since=since)) for at, answers in tries] + tries[1:]
+            tries = [(at, dict(answers, since=since)) for at, answers in tries]
         for at, answers in tries:
             try:
                 reply = worker._open_audit_exchange(at or worker.cycle._ready_head(), "answer",
@@ -190,8 +190,8 @@ class AutonomousWorker:
             except Exception:
                 continue
             return reply.get("accepted") is not False
-        # No node answered. A search never begins on silence (Astra, 20 Dec 2026): the audit stays offered and is
-        # taken again later. A take alone (no since) only paints the tables: its silence costs nothing.
+        # No node answered. A search never begins on silence, nor on a take alone (Astra, 20 Dec 2026): the audit
+        # stays offered and is taken again later. A take alone (no since) only paints the tables.
         return since is None
 
     def still_first(self, worker, task, since):
@@ -223,10 +223,7 @@ class AutonomousWorker:
             return self._perform(worker, task, submit)
         finally:
             if claim is not None:
-                try:
-                    claim.unlink()
-                except OSError:
-                    pass
+                _release_claim(claim)
 
     def _perform(self, worker, task, submit):
         since = int(time.time())
@@ -309,37 +306,48 @@ def audit_outranked():
 
 
 def _card_claim(worker, task):
-    """None when this miner has no sibling cards (no shared folder); False when another card holds the audit; else
-    the claim file, removed once this card is done. A claim older than a search's lease is a card that died."""
-    root = getattr(worker, "card_root", None)
+    """None when this miner has no sibling cards (no shared folder); False when another card holds the audit, or the
+    claim cannot be taken (the audit waits: never computed without it); else the open claim, released by
+    _release_claim once this card is done. An operating system lock: a card that dies releases it at once, and the
+    file is never removed, so two cards can never both hold it (Astra, 20 Dec 2026). The root is read on the door
+    client: perform gets the audit handoff, whose client the worker set it on (desktop_light_worker)."""
+    client = getattr(worker, "client", worker)
+    root = getattr(client, "card_root", None)
     if root is None:
         return None
     report = task.job.draw.report
     name = hashlib.sha256(repr((report.request, report.identity.hex(), task.job.draw.beacon, task.slot))
                           .encode()).hexdigest()[:40]
-    folder = Path(root) / "audit-claims"
     try:
+        folder = Path(root) / "audit-claims"
         folder.mkdir(parents=True, exist_ok=True)
+        claim = open(folder / name, "a+b")
     except OSError:
-        return None
-    path = folder / name
-    for _ in range(2):
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            try:
-                if time.time() - path.stat().st_mtime < SEARCH_HOLD_SECONDS:
-                    return False
-                path.unlink()
-            except OSError:
-                return False
-            continue
-        except OSError:
-            return None
-        with os.fdopen(fd, "w") as claim:
-            claim.write(str(getattr(worker, "worker", 0)))
-        return path
-    return False
+        return False
+    try:
+        if os.name == "nt":
+            import msvcrt
+            claim.seek(0)
+            msvcrt.locking(claim.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(claim.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        claim.close()
+        return False
+    return claim
+
+
+def _release_claim(claim):
+    try:
+        if os.name == "nt":
+            import msvcrt
+            claim.seek(0)
+            msvcrt.locking(claim.fileno(), msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
+    finally:
+        claim.close()
 
 
 class _SearchOutranked(Exception):
@@ -704,17 +712,26 @@ class AutonomousRounds:
         except (TypeError, ValueError) as error:
             raise InvalidScope("Expected the audits this miner took") from error
         if since is not None:
-            keys = [((number, report), slot) for number, report, _, slot in taken]
-            with self.lock:
-                again = any(self._began(key, slot, actor) == since for key, slot in keys)
-                outranked = any(self._outranked(key, slot, actor, since) for key, slot in keys)
-                if again or outranked or not -SKEW <= since - time.time() <= SKEW:
+            keys = [((number, report), slot, beacon) for number, report, beacon, slot in taken]
+            settled = since + HEAD_WAIT_STEPS * HEAD_WAIT_SECONDS + 1  # since is a whole second
+            for attempt in range(2):
+                with self.lock:
+                    again = any(self._began(key, slot, actor) == since for key, slot, _ in keys)
+                    outranked = any(self._outranked(key, slot, actor, since) for key, slot, _ in keys)
                     if not again and not outranked:
-                        # As a door of self reservations (04827c29): never a search dated by another clock.
-                        raise InvalidScope("A search that does not begin now")
+                        if not -SKEW <= since - time.time() <= SKEW:
+                            # As a door of self reservations (04827c29): never a search dated by another clock.
+                            raise InvalidScope("A search that does not begin now")
+                        break
                     # Asked again while the miner computes (SEARCH_CHECK_SECONDS), or a search another one held here
-                    # ranks before: nothing is held or announced again, the second one stops.
-                    return dict(request=request, accepted=not outranked, outranked=outranked)
+                    # ranks before: nothing is held or announced again, the second one stops. Asked again before
+                    # the first answer's wait is over (its reply lost): answered once that wait is over. Accepted
+                    # only while this very search is still held here on the same draw (Astra, 20 Dec 2026).
+                    if outranked or attempt or time.time() >= settled:
+                        held = not outranked and all(self._searching(key, slot, actor, since)
+                                                     and self._current(key, beacon) for key, slot, beacon in keys)
+                        return dict(request=request, accepted=held, outranked=outranked)
+                time.sleep(max(0.0, min(settled - time.time(), HEAD_WAIT_STEPS * HEAD_WAIT_SECONDS + 1)))
         accepted, crossed = True, []
         with self.lock:
             for index, (number, report, beacon, slot) in enumerate(taken):
@@ -731,8 +748,10 @@ class AutonomousRounds:
                     accepted = False
                     continue
                 if since is not None and self._began((number, report), slot, actor) is None:
-                    crossed.append((number, report, slot))
+                    crossed.append((number, report, beacon, slot))
                 self._hold((number, report), slot, actor, signature, since)
+                if since is not None and not self._searching((number, report), slot, actor, since):
+                    accepted = False  # the place is full of takes (MAX_TAKES): nothing held, no search
                 (self.takes if since is None else self.searches).setdefault((number, report), {})[beacon, slot] = \
                     encode_piece(dict(genesis=self.service.genesis, actor=actor, head=head, request=request,
                                       taken=taken, item=index, signature=signature, **_since(since)))
@@ -741,10 +760,25 @@ class AutonomousRounds:
         for _ in range(HEAD_WAIT_STEPS if crossed else 0):
             time.sleep(HEAD_WAIT_SECONDS)
         with self.lock:
-            for number, report, slot in crossed:
+            for number, report, beacon, slot in crossed:
                 found = self._find(number, report)
-                accepted &= found is not None and self._free(found[0], found[1], slot, actor, since)
+                # The draw may have changed meanwhile (a new block): its place is empty then, and _free alone would
+                # say yes. The search must still be held here, on the same draw (Astra, 20 Dec 2026).
+                accepted &= (found is not None and found[1].draw.beacon == beacon
+                             and self._free(found[0], found[1], slot, actor, since)
+                             and self._searching((number, report), slot, actor, since))
         return dict(request=request, accepted=accepted)
+
+    def _searching(self, report, slot, actor, since):
+        """Is this very search (miner and second) held here, not outranked? Caller holds the lock."""
+        now = time.monotonic()
+        return any(who == actor and began == since and now < end
+                   for who, end, began in self.held.get(report, {}).get(slot, {}).values())
+
+    def _current(self, report, beacon):
+        """Is this report's draw here still the one the miner named? Caller holds the lock."""
+        found = self._find(*report)
+        return found is not None and found[1].draw.beacon == beacon
 
     def _rows(self):
         """What a restart must not lose: the draw, the answers and the taken audits of every finished report."""
