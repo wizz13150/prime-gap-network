@@ -140,7 +140,7 @@ class NeighbourRelay:
         self.transport = RoutedTransport(rpc, router, self.inbox.put, neighbours)
         options = dict(max_per_peer=RELAY_SLOTS_PER_PEER, max_in_flight=RELAY_SLOTS_TOTAL)
         options.update(relay_options or {})
-        self.relay = WorkRelay(self.transport, self.verify, on_piece=self.on_piece, **options)
+        self.relay = WorkRelay(self.transport, self.verify, on_piece=self.on_piece, wake_keys=self.wake_keys, **options)
         self.stats = dict.fromkeys(("offers", "replies", "tickets_in", "ticket_refused", "tickets_held", "errors"), 0)
         self.kinds = {}  # other kinds of piece, by name: see add_kind
         self._stop = threading.Event()
@@ -153,6 +153,11 @@ class NeighbourRelay:
             return self.current_active()
         except Exception:
             return None
+
+    def wake_for(self, keys):
+        """WorkRelay.wake_for, the driver woken at once."""
+        self.relay.wake_for(keys)
+        self.inbox.put(None)
 
     def reannounce(self, names):
         """Announce again the held pieces of these kinds to every neighbour (see WorkRelay.reannounce)."""
@@ -171,6 +176,12 @@ class NeighbourRelay:
         for key in ("in", "refused", "held"):
             self.stats.setdefault("%s_%s" % (handler.name, key), 0)
         return handler
+
+    def wake_keys(self, kind, data):
+        """What a piece waits for and what it brings (WorkRelay's keyed wake), from its kind when the kind says."""
+        handler = self.kinds.get(kind)
+        keys = getattr(handler, "wake_keys", None)
+        return keys(data) if keys is not None else ((), ())
 
     def verify(self, kind, data):
         if kind != TICKET:

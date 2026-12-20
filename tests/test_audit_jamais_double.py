@@ -447,6 +447,38 @@ class OneSearchPerAudit(shown.Bench):
                 node.service.step()
         self.assertEqual([node.service.stats["held_idle"] for node in (self.left, self.right)], [1, 1])
 
+    def test_a_draw_changed_by_an_earlier_answer_is_searched_again_on_it(self):
+        """WIZZ zero-doublon15, 20 Dec 2026 (Astra's replay): D answers place 0 on the draw before the report's block
+        while A searches place 1 on the block's draw. Its answer moves A's door to D's draw: A's search was stopped
+        as if another miner held it, and its hold kept the audit from everybody for an hour. The door now hands A
+        the same audit on that draw, with the same second."""
+        l, r = self.left, self.right
+        a, d = l.miner(m.A), r.miner(m.B)
+        before = self.takes(d, r)
+        self.blocks[m.HEIGHT], l.height, r.height = m.BLOCK, m.HEIGHT, m.HEIGHT
+        l.service.step(), r.service.step()
+        one = next(t for t in self.takes(a, l) if t.slot == 1)
+        q, rid = ar._report_key(one.job)
+        zero = next(t for t in before if key(t) == (q, 0))
+        since, R, seen = int(ar.time.time()), r.service.autonomous, []
+        self.assertTrue(a.autonomous.tell_taken(a, None, (one,), since))
+        a.autonomous.tell_taken(a, None, (one,))
+        self.now, save = self.now + 11, R._save
+
+        def before_ack():
+            save()
+            self.talk(r, l)
+            body = dict(request=q, answers=dict(taken=[[q, rid, one.job.draw.beacon, 1]], since=since))
+            seen.append(a._open_audit_exchange(a.cycle._ready_head(), "answer", body))
+        with patch.object(R, "_save", side_effect=before_ack):
+            self.assertTrue(d.compute(zero))
+        redraw = seen[0].get("redraw") or {}
+        self.assertEqual(redraw.get("draw", {}).get("beacon"), zero.job.draw.beacon, seen[0])
+        self.assertEqual(redraw.get("slots"), [1])
+        again = a.autonomous._redrawn(a, one, redraw)
+        self.assertIsNotNone(again, "A accepts the same audit on the new draw")
+        self.assertTrue(a.autonomous.tell_taken(a, None, (again,), since), "its door holds it there, same second")
+
     def test_an_answer_to_a_report_out_of_its_hour_then_placed_is_kept(self):
         """Fable, 18 Dec 2026: A searches a report not yet in a block; its hour ends, then a block that was mined
         before holds it. Core draws it on that block; A's answer, drawn on the anchor before, is never lost."""
