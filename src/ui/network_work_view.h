@@ -937,6 +937,9 @@ public:
     bool rosettesExpected{};
     // The step of the graph above the table, empty once it is drawn.
     std::function<QString()> graphStep;
+    // True while the page comes from the Core alone, without the hours and the tickets under way: until the node's own
+    // service answers, the first opening asks again after 2.5 s, not at the next ordinary refresh (20 s).
+    std::function<bool()> provisionalPage;
     void setRosetteStep(const QString& step){rosetteStep_=step;}
     void setGoldBlocks(QHash<QString,QList<qint64>> blocks){if(blocks==goldBlocks_)return;goldBlocks_=std::move(blocks);render();}
     void setTicketNumberReader(TicketNumberReader reader){numberReader_=std::move(reader);}
@@ -1029,6 +1032,7 @@ public:
                 const bool visible=isVisible();
                 if(snapshot_.isEmpty()||(visible&&auditRefreshPending_&&lastPageRequest_.hasExpired(1000))||
                    (visible&&lastPageRequest_.hasExpired(ordinaryRefreshMilliseconds_))||
+                   (visible&&opening_&&provisionalPage&&provisionalPage()&&lastPageRequest_.hasExpired(2500))||
                    (onNetworkTicketCounts&&lastPageRequest_.hasExpired(20000)))refresh();
             });timer_.start();queueRefresh();
     }

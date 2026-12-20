@@ -88,6 +88,24 @@ int main(int argc, char** argv)
     spin(700);
     check(button->text() == "Refresh work" && !outline->isVisible(), "and ends");
 
+    // The page of the Core alone is read again soon, not at the ordinary refresh; a complete page is left in peace.
+    {
+        int asked = 0;
+        bool alone = true;
+        NetworkWorkView early([&](int, NetworkWorkView::Result done) { ++asked; done(page(!alone), {}); }, [](const QString&, NetworkWorkView::Result) {});
+        early.setRefreshInterval(20000);
+        early.provisionalPage = [&] { return alone; };
+        early.resize(900, 600);
+        early.show();
+        spin(6500);
+        check(asked >= 2 && asked <= 4, "the page of the Core alone is read again within a few seconds");
+        alone = false;
+        spin(4000);
+        const int settled = asked;
+        spin(4000);
+        check(asked == settled, "a complete page waits for its ordinary refresh");
+    }
+
     // A button with an icon only keeps it and its size.
     QPushButton icon;
     icon.setFixedSize(36, 36);

@@ -983,8 +983,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  QWidget* community=nullptr;QTableWidget* testnetTickets=nullptr;
  pgn::ui::NetworkWorkView* networkWork=nullptr;pgn::ui::AuditAnimationView* auditAnimation=nullptr;
  if(testnetMode){
+  const auto seenWorkPage=std::make_shared<bool>(false);
   const auto workReader=[&inspectWallet,&window,useLocalCore,goldOnlyTestnet,workGateway=goldOnlyTestnet?gatewayStatus:lightStatus,
-                         seenWorkPage=std::make_shared<bool>(false)]
+                         seenWorkPage]
       (int offset,const QString& id,std::function<void(QJsonObject,QString)> consume,bool newestOnly=false){
    // Said to the diagnostics: which source served the page, and why the gateway did not when it did not.
    const auto note=[shell=QPointer<QWidget>(&window)](const char* source,const QString& reason){
@@ -1049,6 +1050,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
           (height>head->height||(height==head->height&&page.value("bestblockhash")==head->tipHash));
   };
   if(!useLocalCore||goldOnlyTestnet)networkWork->setRefreshInterval(20000);
+  if(useLocalCore&&goldOnlyTestnet)networkWork->provisionalPage=[seenWorkPage]{return !*seenWorkPage;};
   // Issued column: on a chain without an issuer, the bounding ledger record's header time from the local Core.
   if(useLocalCore)networkWork->setBlockTimeReader([&inspectWallet](qint64 height,std::function<void(QString,qint64)> done){
    auto* runtime=pgn::ui::walletNetworkRuntime(inspectWallet);
