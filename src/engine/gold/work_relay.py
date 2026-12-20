@@ -91,10 +91,15 @@ URGENT_STALL = 2.0
 RETRY_DELAYS = (1, 2, 4, 8, 16, 32)  # seconds before checking again a piece verify could not judge
 # Synergy Claude, Fable, Astra (20 Dec 2026): a piece waiting for another one (a take for its report) is judged
 # again as soon as a piece is delivered, not up to 32 s later; at most every WAKE_EVERY seconds, never costing a try.
-# Only pieces still in their first wait (tries 0, under a second old) are woken, and their deadline is kept: a piece
+# Only urgent pieces still in their first wait (tries 0, under a second old) are woken, and their deadline is kept: a piece
 # waiting for a block (a rosette before its audit is in one) keeps its timer, so a wake never re-judges the whole
 # waiting room (Astra, review of 20 Dec 2026: unbounded work on the relay's single thread).
 WAKE_EVERY = 0.2
+WAKE_MAX = 64         # urgent pieces judged again per wake, oldest deadline first
+# A piece the application could not take (its handler failed) is offered to it again, here, never asked again from
+# the network: the relay already marked it seen (Astra, 20 Dec 2026: one failed delivery lost a report for good).
+REDELIVER_DELAYS = (0.5, 1, 2, 4)
+MAX_REDELIVER = 1024
 # Kinds judged and delivered first in one data reply: a take whose report comes in the same reply sees it.
 _FIRST = {"report": 0, "reservation": 1}
 # The node that publishes an urgent piece puts it in its inv (field "p"), as BIP 152 sends a block unasked to its
@@ -229,6 +234,7 @@ class WorkRelay:
         self._own = _Lru(4096)            # urgent pieces published here: their inv carries them (BIP 152 style)
         self._bodies = deque()            # (peer, hash, kind, bytes) carried by an inv, judged by the driver
         self._woken, self._woke_at = False, float("-inf")
+        self._redeliver = deque()  # (due, tries, h, kind, data): deliveries the application refused for now
         self._peers = {}                  # peer id -> _Peer
         self._next_refresh = 0.0
         self._rr = 0
@@ -239,7 +245,7 @@ class WorkRelay:
             "published", "received", "invalid", "duplicate", "unrequested", "bad_frame",
             "inv_frames", "inv_hashes", "get_frames", "get_hashes", "data_frames", "data_pieces",
             "resent", "resend_refused", "not_yet", "stale", "dropped_pending", "verify_error", "missed", "asked_last",
-            "full", "send_error", "expired", "silent_backoff", "stalled", "dropped", "stray_reply", "peer_lost", "errors", "bodies_in", "bodies_out", "woken"), 0)
+            "full", "send_error", "expired", "silent_backoff", "stalled", "dropped", "stray_reply", "peer_lost", "errors", "bodies_in", "bodies_out", "woken", "redelivered", "undelivered"), 0)
 
     # ---------------------------------------------------------------- queries
     def has(self, hexid):
@@ -343,7 +349,7 @@ class WorkRelay:
         self.stats["dropped_pending"] += 1
 
     def _wake_pending(self):
-        """A piece was delivered: the pieces waiting for it are judged again at the next turn."""
+        """An urgent piece was delivered: the pieces waiting for it are judged again at the next turn."""
         self._woken = True
 
     def _recheck_pending(self, now):
@@ -352,7 +358,15 @@ class WorkRelay:
             if woken:
                 self._woken, self._woke_at = False, now
                 self.stats["woken"] += 1
-            due = [h for h, entry in self._pending.items() if entry[4] <= now or (woken and entry[3] == 0)]
+            # Woken: urgent pieces only (a take waiting for its report). Each judgement of a rosette, an audit or a
+            # report may ask Core; woken five times a second they filled the relay's single thread at 25 miners
+            # (benches zero-doublon10 and 11 on WIZZ: rosettes past their two Golds, reservations up to 8 s).
+            # Any tries (Astra: a reservation waiting for its owner's report was judged again only at 1, 3, 7, 15,
+            # 31 and 63 s), at most WAKE_MAX, the absolute deadline kept: a wake never lengthens a piece's life.
+            due = [h for h, entry in self._pending.items() if entry[4] <= now]
+            if woken:
+                due += sorted((h for h, entry in self._pending.items() if entry[4] > now and entry[0] in URGENT_KINDS),
+                              key=lambda h: self._pending[h][4])[:WAKE_MAX]
             early = {h for h in due if self._pending[h][4] > now}
             entry_due = {h: self._pending[h][4] for h in early}
             entries = [(h, self._pending.pop(h)) for h in due]
@@ -379,13 +393,34 @@ class WorkRelay:
                     self._hold(h, kind, data, source, tries + (h not in early), now,
                                due=entry_due[h] if h in early else None)
         self._deliver(delivered)
-        if delivered:
-            self._wake_pending()
 
-    def _deliver(self, delivered):
-        if self.on_piece is not None:
-            for h, kind, data in delivered:
-                self.on_piece(h.hex(), kind, data)
+    def _deliver(self, delivered, tries=0):
+        """Hand pieces to the application. One it refuses for now (on_piece returns False) is offered again here,
+        a few times; an urgent one delivered wakes the pieces that may wait for it."""
+        if self.on_piece is None:
+            return
+        now = self.clock()
+        for h, kind, data in delivered:
+            if self.on_piece(h.hex(), kind, data) is False:
+                with self._lock:
+                    if tries < len(REDELIVER_DELAYS) and len(self._redeliver) < MAX_REDELIVER:
+                        self._redeliver.append((now + REDELIVER_DELAYS[tries], tries + 1, h, kind, data))
+                    else:
+                        self.stats["undelivered"] += 1
+                continue
+            if tries:
+                self.stats["redelivered"] += 1
+            if kind in URGENT_KINDS:
+                self._wake_pending()
+
+    def _retry_deliveries(self, now):
+        with self._lock:
+            due = [entry for entry in self._redeliver if entry[0] <= now]
+            if not due:
+                return
+            self._redeliver = deque(entry for entry in self._redeliver if entry[0] > now)
+        for _, tries, h, kind, data in due:
+            self._deliver([(h, kind, data)], tries)
 
     # ---------------------------------------------------------------- local pieces
     def withdraw_publications(self, hashes):
@@ -548,6 +583,7 @@ class WorkRelay:
                     if kind == "get" and deadline - EXCHANGE_LIFETIME + URGENT_STALL <= now:
                         self._unstall(peer, items)
         self._take_bodies(now)
+        self._retry_deliveries(now)
         self._recheck_pending(now)
 
     def _take_bodies(self, now):
@@ -572,8 +608,6 @@ class WorkRelay:
                     self._hold(h, kind, data, peer, 0, now)
             if delivered and delivered[-1][0] == h:
                 self._deliver([delivered[-1]])  # at once: the take after its report sees it
-        if delivered:
-            self._wake_pending()
 
     def _drop_wanted(self, h):
         for state in self._peers.values():
@@ -906,8 +940,6 @@ class WorkRelay:
         finally:
             delivered = self._settle(peer, sizes, verdicts, again, later, now, malformed=malformed, done=done)
         self._deliver(delivered)
-        if done:
-            self._wake_pending()
         return True
 
     def _settle(self, peer, sizes, verdicts, again, later, now, malformed=False, done=()):
