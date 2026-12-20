@@ -19,6 +19,7 @@
 #include "ui/gap_rosette.h"
 #include "ui/quadrigantium_rosette.h"
 #include "ui/render/chart_chip.h"
+#include "ui/table_pager.h"
 #include "ui/wallet_style.h"
 #include <QElapsedTimer>
 #include <QApplication>
@@ -117,6 +118,8 @@ class BlockExplorerView final:public QWidget {
     QLabel* detailPageLabel_;QPushButton *detailPrevious_,*detailNext_,*older_,*newer_;ChartChip *blocksMode_,*rewardsMode_,*allMiners_,*myMiner_,*queryChip_;QLabel *rewardsSummary_,*rewardsProgress_,*blockRewardsNote_;
     QGridLayout* factsGrid_{};QVector<QPair<QLabel*,QLabel*>> facts_;
     QJsonObject selected_,selectedTransaction_,snapshot_;int pageTop_{-1},listedTop_{-1};bool followLatest_{true};
+    // Alex 20 Dec 2026: the same pager as tab 02 (TablePager), one page = one Core block page.
+    static constexpr int BlockPageRows=25;TablePager* blockPager_{};QLabel* blockPageTotal_{};
     // Rewards, read block after block from 1 to the tip.
     struct RewardState { std::optional<rewards::Policy> policy;std::unique_ptr<rewards::Ledger> ledger;rewards::ReportBook book;QHash<int,qint64> targets;std::map<int,rewards::BlockRewards> blocks;
         int tip{-1};QString genesis;bool reading{},ticketsRead{},retried{},fresh{};QString problem;int ticketOffset{};
@@ -482,7 +485,17 @@ public:
         blocks_->verticalHeader()->hide();blocks_->setSelectionBehavior(QAbstractItemView::SelectRows);blocks_->setEditTriggers(QAbstractItemView::NoEditTriggers);blocks_->setColumnHidden(5,true);blocks_->setAlternatingRowColors(true);blocks_->setShowGrid(false);
         blocks_->setSelectionMode(QAbstractItemView::SingleSelection);blocks_->verticalHeader()->setDefaultSectionSize(34);blocks_->setIconSize(QSize(18,21));blocks_->setItemDelegateForColumn(3,new RosetteCountDelegate(blocks_));blocks_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);blocks_->setMouseTracking(true);
         listBox->addWidget(blocks_,1);
-        auto* paging=new QHBoxLayout;newer_=new QPushButton("← Newer");older_=new QPushButton("Older →");older_->setObjectName("pgn-explorer-older");newer_->setObjectName("pgn-explorer-newer");paging->addWidget(newer_);paging->addWidget(older_);paging->addStretch();listBox->addLayout(paging);
+        // Alex 20 Dec 2026: paged like tab 02 (same TablePager, page total on the left), never "Newer / Older".
+        // The two buttons stay as hidden steps: the next page starts right below the last block shown.
+        newer_=new QPushButton("← Newer",this);older_=new QPushButton("Older →",this);older_->setObjectName("pgn-explorer-older");newer_->setObjectName("pgn-explorer-newer");newer_->hide();older_->hide();
+        auto* paging=new QGridLayout;paging->setContentsMargins(0,0,0,0);paging->setHorizontalSpacing(10);paging->setColumnStretch(0,1);paging->setColumnStretch(2,1);
+        blockPageTotal_=new QLabel;blockPageTotal_->setObjectName("pgn-explorer-page-total");blockPageTotal_->setStyleSheet("color:#7fa9ad;font:12px 'Segoe UI';");paging->addWidget(blockPageTotal_,0,0);
+        blockPager_=new TablePager;blockPager_->setObjectName("pgn-explorer-pager");paging->addWidget(blockPager_,0,1);
+        blockPager_->onPage=[this](int wanted){
+            const int tip=snapshot_.value("height").toInt(-1);if(tip<0)return;const int current=std::max(0,(tip-pageTop_)/BlockPageRows);
+            if(wanted==current+1&&older_->isEnabled())older_->click();else if(wanted==current-1&&newer_->isEnabled())newer_->click();
+            else page(wanted<=0?-1:std::max(0,tip-wanted*BlockPageRows));};
+        listBox->addLayout(paging);
         auto* detailPage=new QFrame;detailPage->setObjectName("pgn-explorer-detail");auto* detailBox=new QVBoxLayout(detailPage);detailBox->setContentsMargins(0,0,0,0);detailBox->setSpacing(8);
         auto* detailBar=new QHBoxLayout;detailBar->setSpacing(8);detailIcon_=new QLabel;detailIcon_->hide();
         auto* titles=new QVBoxLayout;titles->setSpacing(0);detailTitle_=new QLabel("Select a block");detailTitle_->setObjectName("pgn-explorer-detail-title");detailTitle_->setStyleSheet("font:600 22px 'Segoe UI';color:#e8fffb;");
@@ -531,7 +544,7 @@ public:
         connect(blocks_,&QTableWidget::cellClicked,this,[this](int row,int){if(auto* item=blocks_->item(row,5))inspectHash(item->text());});connect(transactions_,&QTableWidget::cellClicked,this,[this](int row,int){transaction(row);});
         connect(outputs_,&QTreeWidget::itemDoubleClicked,this,[this](QTreeWidgetItem* item,int){const auto id=item->data(0,Qt::UserRole).toString();if(!id.isEmpty()){inspectTransaction(id);return;}const auto address=item->data(0,Qt::UserRole+2).toString();if(!address.isEmpty())inspect(address);});
         connect(find,&QPushButton::clicked,this,[this]{inspect(search_->text());});connect(search_,&QLineEdit::returnPressed,this,[this]{inspect(search_->text());});connect(latest,&QPushButton::clicked,this,[this]{pageTop_=-1;showBlocks();page(-1);});
-        connect(older_,&QPushButton::clicked,this,[this]{if(auto* last=blocks_->item(blocks_->rowCount()-1,0))page(std::max(0,last->text().toInt()-1));});connect(newer_,&QPushButton::clicked,this,[this]{page(pageTop_+25);});
+        connect(older_,&QPushButton::clicked,this,[this]{if(auto* last=blocks_->item(blocks_->rowCount()-1,0))page(std::max(0,last->text().toInt()-1));});connect(newer_,&QPushButton::clicked,this,[this]{const int tip=snapshot_.value("height").toInt(-1);page(tip>=0&&pageTop_+BlockPageRows>=tip?-1:pageTop_+BlockPageRows);});
         connect(copy_,&QPushButton::clicked,this,[this]{const auto value=selectedTransaction_.isEmpty()?selected_:selectedTransaction_;if(!value.isEmpty())QApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Indented)));});
     }
     bool rewardsReading()const{return rw_.reading;}
@@ -598,7 +611,10 @@ public:
             if(listedTop_>=0&&top>listedTop_){for(int c=0;c<5;++c)if(auto* item=blocks_->item(0,c))item->setBackground(QColor("#0d4948"));const QPointer<BlockExplorerView> guard(this);
                 QTimer::singleShot(2600,this,[guard]{if(!guard)return;for(int c=0;c<5;++c)if(auto* item=guard->blocks_->item(0,c))item->setBackground(QBrush());});}
             listedTop_=std::max(listedTop_,top);}
-        const int bottom=rows.isEmpty()?0:rows.last().toObject().value("height").toInt();older_->setEnabled(!rows.isEmpty()&&bottom>0);newer_->setEnabled(pageTop_<value.value("height").toInt());const auto ledger=value.value("height").toInteger(-1);const bool exactLedger=wallet::explorerCount(value,"height",2147483647);const bool exactGold=exactLedger&&wallet::explorerCount(value,"gold_blocks",ledger);const auto gold=value.value("gold_blocks").toInteger();goldHeight_->setText(exactGold?QString::number(gold):"—");chainHeight_->setText(exactGold?QString::number(ledger-gold):"—");coordinationCard_->setVisible(exactGold&&ledger-gold>0);const auto heightTip=exactLedger?QString("Total chain height: %1. Gold and coordination counts exclude genesis.").arg(ledger):QString("Total chain height unavailable");goldHeight_->setToolTip(heightTip);chainHeight_->setToolTip(heightTip);minted_->setText(explorerAtomicAmount(value.value("minted_atomic").toString(),unit_));
+        const int bottom=rows.isEmpty()?0:rows.last().toObject().value("height").toInt();older_->setEnabled(!rows.isEmpty()&&bottom>0);newer_->setEnabled(pageTop_<value.value("height").toInt());
+        if(blockPager_){const int tip=value.value("height").toInt(-1);const int pages=tip<0?1:std::max(1,(tip+BlockPageRows)/BlockPageRows);
+            const int current=tip<0||rows.isEmpty()?0:std::clamp((tip-pageTop_+BlockPageRows-1)/BlockPageRows,0,pages-1);
+            blockPager_->setPages(current,pages,tip>=0);blockPageTotal_->setText(tip<0?QString{}:pages==1?QStringLiteral("1 page"):QString("%L1 pages").arg(pages));}const auto ledger=value.value("height").toInteger(-1);const bool exactLedger=wallet::explorerCount(value,"height",2147483647);const bool exactGold=exactLedger&&wallet::explorerCount(value,"gold_blocks",ledger);const auto gold=value.value("gold_blocks").toInteger();goldHeight_->setText(exactGold?QString::number(gold):"—");chainHeight_->setText(exactGold?QString::number(ledger-gold):"—");coordinationCard_->setVisible(exactGold&&ledger-gold>0);const auto heightTip=exactLedger?QString("Total chain height: %1. Gold and coordination counts exclude genesis.").arg(ledger):QString("Total chain height unavailable");goldHeight_->setToolTip(heightTip);chainHeight_->setToolTip(heightTip);minted_->setText(explorerAtomicAmount(value.value("minted_atomic").toString(),unit_));
         rosettePot_->setText(value.contains("near_miss_pool_atomic")?explorerAtomicAmount(value.value("near_miss_pool_atomic").toString(),unit_):QString("—"));auditPot_->setText(value.contains("audit_pool_atomic")?explorerAtomicAmount(value.value("audit_pool_atomic").toString(),unit_):QString("—"));
         tipHeight_->setText(exactLedger?QString::number(ledger):"—");
         if(followLatest_&&!rows.isEmpty())tipAge_->setText(explorerAge(rows.first().toObject().value("time").toInteger(),now));
