@@ -83,18 +83,45 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
     // The blocks read are kept on disk, and the reading goes on from the last one (Alex 20 Dec 2026: three years of chain).
     {QTemporaryDir folder;const QString genesis(64,'5');rewards::Ledger one(*parsed);rewards::BlockRewards k1,k2;
      require(one.add(1,QString(64,'1'),1700000000,block1,targets,book,&k1),"kept block refused");
-     {rewards::RewardStore store;require(store.open(folder.path(),genesis,"policy")&&!store.load(),"a new store is not empty");
-      require(store.add(k1,28*65536,one.save(),book.reports.values()),"a block was not kept");}
-     rewards::RewardStore again;require(again.open(folder.path(),genesis,"policy"),"the store does not open again");const auto kept=again.load();
-     require(kept&&kept->height==1&&kept->hash==QString(64,'1')&&kept->targets.value(1)==28*65536&&kept->blocks.at(1).awards.size()==1&&kept->blocks.at(1).awards[0].coin==171*Coin&&kept->book.size()==3&&kept->book.tickets.size()==book.tickets.size(),"a kept block changed");
+     using Store=rewards::RewardStore;const auto lookup=[](const Store& store,int height){return rewards::Ledger::Lookup{[&store,height](int h){return h==height?qint64(28*65536):store.target(h);},[&store](const QString& r){return store.report(r);},[&store](const QString& r){return store.ticketReports(r);}};};
+     const QVector<rewards::Report> listed=book.reports.values();bool joined=true;
+     {Store store;require(store.open(folder.path(),genesis,"policy")&&!store.last(),"a new store is not empty");
+      require(store.beginReports()&&store.addReports(listed,&joined)&&!joined&&store.endReports(),"the first reports were not kept");
+      require(store.add(k1,28*65536,one.save()),"a block was not kept");}
+     Store again;require(again.open(folder.path(),genesis,"policy"),"the store does not open again");const auto kept=again.last();
+     require(kept&&kept->height==1&&kept->hash==QString(64,'1')&&again.target(1)==28*65536&&again.target(2)<0&&again.block(1,kept->hash)&&!again.block(1,QString(64,'9'))&&again.block(1,kept->hash)->awards.size()==1&&again.block(1,kept->hash)->awards[0].coin==171*Coin,"a kept block changed");
+     for(const auto& r:listed)require(again.report(r.request).ticketNumber==r.ticketNumber&&again.report(r.request).detailsRoot==r.detailsRoot&&(r.ticketRequest.isEmpty()||!again.ticketReports(r.ticketRequest).isEmpty()),"a kept report changed");
+     require(again.ticketReports({}).isEmpty(),"reports without a ticket request were mixed up");
      rewards::Ledger resumed(*parsed);require(resumed.restore(kept->ledger)&&resumed.height()==1&&resumed.pendingClaims()==3,"the ledger was not restored");
-     auto known=kept->targets;known.insert(2,28*65536);require(resumed.add(2,QString(64,'2'),1700000600,block2,known,kept->book,&k2),"the block after a restart was refused");
+     require(resumed.add(2,QString(64,'2'),1700000600,block2,lookup(again,2),&k2),"the block after a restart was refused");
      require(k2.explained&&k2.awards.size()==second.awards.size(),"a restart changed the next block");
      for(int i=0;i<k2.awards.size();++i)require(k2.awards[i].coin==second.awards[i].coin&&k2.awards[i].ticketNumber==second.awards[i].ticketNumber&&k2.awards[i].owner==second.awards[i].owner,"a restart changed a payment");
-     require(!rewards::Ledger(*parsed).restore(kept->ledger.left(20)),"a cut ledger was accepted");again.close();
-     rewards::RewardStore other;require(other.open(folder.path(),genesis,"another policy")&&!other.load(),"blocks of another policy were kept");other.close();
+     require(!rewards::Ledger(*parsed).restore(kept->ledger.left(20)),"a cut ledger was accepted");
+     // What the views read: the rows, the sums and one ticket, each equal to what the blocks say.
+     require(again.add(k2,28*65536,resumed.save())&&!again.add(k2,28*65536,resumed.save()),"a block was refused, or counted twice");
+     {qint64 rows=0,coins=0,mine=0,mineCoins=0;for(const auto& block:{k1,k2})for(const auto& a:block.awards){++rows;coins+=a.coin;if(a.owner==b){++mine;mineCoins+=a.coin;}}
+      const auto all=again.totals(),his=again.totals({b,{}});require(all.rows()==rows&&all.gold+all.rosette+all.audit==coins&&all.golds==2&&all.rosettes==3&&all.audits==1,"the sums of the chain are wrong");
+      require(his.rows()==mine&&his.gold+his.rosette+his.audit==mineCoins,"the sums of a miner are wrong");
+      const auto listedRows=again.page({},0,100);require(listedRows.size()==rows&&listedRows.first().height==2&&listedRows.last().height==1&&again.page({},2,1)[0].coin==listedRows[2].coin&&again.page({b,{}},0,100).size()==mine,"the rows are not the newest first, or lost some");
+      require(again.page({{},{},Store::Group::Rosettes},0,100).size()==3&&again.page({b,{},Store::Group::Audits},0,100).size()==again.totals({b,{},Store::Group::Audits}).audits&&again.page({{},"7"},0,9).size()==1&&again.totals({{},"7"}).rows()==1,"a filter lists other rows");
+      QList<int> seven{0,0,0,0};for(const auto& a:k2.awards)if(a.ticketNumber=="7")++seven[a.kind==Kind::Silver?1:a.kind==Kind::Bronze?2:a.kind==Kind::Rust?3:0];
+      require(again.ticket("7").counts==seven&&again.ticket("7").goldMerit<0&&again.ticket("none").counts==QList<int>{0,0,0,0},"the rosettes of a ticket are wrong");
+      require(again.lastGolds(1).size()==1&&again.lastGolds(1)[0].height==2&&again.lastGolds(9).first().height==1&&again.unexplained()==0,"the newest Golds are wrong");}
+     // A later pass over the reports ends at the first known one; a pass cut short is read again whole.
+     {rewards::Report fresh;fresh.request="fresh";fresh.ticketNumber="99";
+      require(again.beginReports()&&again.addReports({fresh,listed.first()},&joined)&&joined&&again.endReports(),"a later pass did not stop at the known reports");
+      require(again.beginReports()&&again.addReports({fresh},&joined)&&joined,"a known report did not end the pass");
+      rewards::Report newer=fresh;newer.request="newer";require(again.beginReports()&&again.addReports({newer},&joined)&&!joined,"an unknown report ended the pass");
+      require(again.beginReports()&&again.addReports({fresh},&joined)&&!joined&&again.endReports()&&again.beginReports()&&again.addReports({fresh},&joined)&&joined&&again.endReports(),"after a pass cut short the list was not read whole, once");}
+     // A Gold read before its report settled gets its ticket when the report comes.
+     {rewards::BlockRewards late;late.height=3;late.hash=QString(64,'3');late.gold=true;rewards::Award gold;gold.kind=Kind::Gold;gold.coin=1;gold.owner=b;gold.request="late";gold.merit=30.5;late.awards<<gold;
+      require(again.add(late,1,resumed.save())&&again.goldBlocks("late")==QList<qint64>{3}&&again.ticket("500").counts[0]==0,"fixture");rewards::Report r;r.request="late";r.ticketNumber="500";
+      require(again.beginReports()&&again.addReports({r})&&again.endReports()&&again.ticket("500").counts[0]==1&&std::abs(again.ticket("500").goldMerit-30.5)<1e-9,"a Gold did not get its ticket");}
+     again.close();
+     Store other;require(other.open(folder.path(),genesis,"another policy")&&!other.last(),"blocks of another policy were kept");other.close();
      QFile damaged(folder.filePath(genesis.left(16)+"-rewards.sqlite"));require(damaged.open(QIODevice::WriteOnly)&&damaged.write(QByteArray(9000,'x'))==9000,"fixture");damaged.close();
-     rewards::RewardStore repaired;require(repaired.open(folder.path(),genesis,"policy")&&!repaired.load()&&repaired.add(k1,28*65536,one.save(),{})&&repaired.load(),"a damaged store was not replaced");}
+     Store repaired;require(repaired.open(folder.path(),genesis,"policy")&&!repaired.last()&&repaired.add(k1,28*65536,one.save())&&repaired.last(),"a damaged store was not replaced");
+     Store memory;require(memory.open({},genesis,"policy")&&memory.add(k1,28*65536,one.save())&&memory.last()&&memory.totals().golds==1,"without a disk nothing is kept");}
     // The explorer itself, on a chain of plain blocks: a second opening reads only what is new.
     {QTemporaryDir folder;const QString genesis(64,'5');int tip=30,coinbases=0,ticketPages=0;char branch='a';
      const auto hashOf=[&](int h){return QString::number(h).rightJustified(8,'0')+QString(56,h>25?branch:'a');};

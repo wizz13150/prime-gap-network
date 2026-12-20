@@ -125,9 +125,8 @@ class BlockExplorerView final:public QWidget {
     // Alex 20 Dec 2026: the same pager as tab 02 (TablePager), one page = one Core block page.
     static constexpr int BlockPageRows=25;int fillTip_{-1};TablePager* blockPager_{};QLabel* blockPageTotal_{};
     // Rewards, read block after block from 1 to the tip.
-    struct RewardState { std::optional<rewards::Policy> policy;std::unique_ptr<rewards::Ledger> ledger;rewards::ReportBook book;QHash<int,qint64> targets;std::map<int,rewards::BlockRewards> blocks;
+    struct RewardState { std::optional<rewards::Policy> policy;std::unique_ptr<rewards::Ledger> ledger;
         int tip{-1};QString genesis;bool reading{},ticketsRead{},retried{},fresh{},restored{};QString problem;int ticketOffset{};
-        QSet<QString> known;QVector<rewards::Report> unsaved;  // reports known before this pass over the tickets; reports not on disk yet
         QElapsedTimer problemAt; };  // a problem is retried 30 s later, never kept for good (Fable audit of lots 141-142)
     RewardState rw_;QHash<QString,QString> addresses_;QSet<QString> addressPending_;bool mineLookup_{};QString mineScript_,mineAddress_,queryScript_,queryLabel_,queryTicket_;
     rewards::Kind kindFilter_{};bool kindFiltered_{};
@@ -164,13 +163,13 @@ class BlockExplorerView final:public QWidget {
     void hideFactsFrom(int index){for(int i=index;i<facts_.size();++i)facts_[i].first->parentWidget()->hide();}
     void presentBlockFacts(const QJsonObject& block){
         const int height=block.value("height").toInt();const bool gold=block.value("proof_type")=="prime_gap";
-        const auto found=rw_.blocks.find(height);const bool known=found!=rw_.blocks.end()&&found->second.hash==block.value("hash").toString();
+        const auto found=rewardStore_?rewardStore_->block(height,block.value("hash").toString()):std::nullopt;const bool known=found.has_value();
         int n=0;
         if(gold){auto* gap=fact(n++,"GOLD GAP","The prime gap that won this block, as published in its coinbase");
-            if(known&&!found->second.awards.isEmpty()&&found->second.awards.first().gap){const auto& a=found->second.awards.first();
+            if(known&&!found->awards.isEmpty()&&found->awards.first().gap){const auto& a=found->awards.first();
                 gap->setText(QString("%1 · merit %2").arg(a.gap).arg(a.merit,0,'f',3));gap->setToolTip("Lower prime "+a.lower);}else gap->setText(rw_.reading||rw_.ledger?"Reading…":"—");}
         auto* paid=fact(n++,"PAID IN THIS BLOCK","Coins this block's coinbase pays: the Gold, the rosettes it settles and any audit pay");
-        qint64 total=0,rosetteCoins=0,rosettes[3]{};if(known)for(const auto& a:found->second.awards){total+=a.coin;if(a.kind==rewards::Kind::Silver)++rosettes[0];if(a.kind==rewards::Kind::Bronze)++rosettes[1];if(a.kind==rewards::Kind::Rust)++rosettes[2];
+        qint64 total=0,rosetteCoins=0,rosettes[3]{};if(known)for(const auto& a:found->awards){total+=a.coin;if(a.kind==rewards::Kind::Silver)++rosettes[0];if(a.kind==rewards::Kind::Bronze)++rosettes[1];if(a.kind==rewards::Kind::Rust)++rosettes[2];
             if(a.kind==rewards::Kind::Silver||a.kind==rewards::Kind::Bronze||a.kind==rewards::Kind::Rust)rosetteCoins+=a.coin;}
         if(known)paid->setText(explorerAmountUnit(wallet::formatAtomicPgn(total,true),unit_));
         else if(const auto issued=wallet::explorerAtomicString(block.value("coinbase_output_atomic")))paid->setText(explorerAmountUnit(wallet::formatAtomicPgn(*issued,true),unit_));else paid->setText("—");
@@ -190,8 +189,8 @@ class BlockExplorerView final:public QWidget {
         fact(n++,"SIZE")->setText(QLocale(QLocale::English).toString(block.value("size").toInteger())+" bytes");
         hideFactsFrom(n);
         fillRewardTable(blockRewards_,height,block.value("hash").toString());
-        blockRewardsNote_->setText(!gold?"This block carries no Gold, so it pays no reward.":known?(found->second.explained?QString("Every coin of this coinbase is explained."):"⚠ "+found->second.problem):rw_.policy?QString("Reading the rewards of the chain…"):QString("Rewards appear once the chain's reward policy has been read."));
-        details_->setTabText(2,known?QString("Rewards · %1").arg(found->second.awards.size()):QString("Rewards"));
+        blockRewardsNote_->setText(!gold?"This block carries no Gold, so it pays no reward.":known?(found->explained?QString("Every coin of this coinbase is explained."):"⚠ "+found->problem):rw_.policy?QString("Reading the rewards of the chain…"):QString("Rewards appear once the chain's reward policy has been read."));
+        details_->setTabText(2,known?QString("Rewards · %1").arg(found->awards.size()):QString("Rewards"));
     }
     void presentBlock(QJsonObject block,QString error){
         if(!error.isEmpty()){status_->setText(error);return;}selectedTransaction_={};setProperty("pgn_explorer_selected_transaction",QJsonObject{});selected_=block;
@@ -271,13 +270,9 @@ class BlockExplorerView final:public QWidget {
         for(auto* table:{rewards_,blockRewards_})for(int row=0;row<table->rowCount();++row)if(auto* item=table->item(row,4)){const auto script=item->data(Qt::UserRole).toString();const auto text=minerText(script);if(item->text()!=text)item->setText(text);
             const auto address=addresses_.value(script);item->setToolTip(address.isEmpty()?"Script "+script:address+"\nScript "+script);}
     }
-    bool awardShown(const rewards::Award& a)const{
-        if(myMiner_->isChecked()&&(mineScript_.isEmpty()||a.owner!=mineScript_))return false;
-        if(!queryScript_.isEmpty()&&a.owner!=queryScript_)return false;
-        if(!queryTicket_.isEmpty()&&a.ticketNumber!=queryTicket_)return false;
-        if(kindFiltered_){const bool rosette=a.kind==rewards::Kind::Silver||a.kind==rewards::Kind::Bronze||a.kind==rewards::Kind::Rust;
-            if(kindFilter_==rewards::Kind::Silver?!rosette:kindFilter_==rewards::Kind::Gold?(a.kind!=rewards::Kind::Gold&&a.kind!=rewards::Kind::Quadrigantium):a.kind!=kindFilter_)return false;}
-        return true;
+    rewards::RewardStore::Filter rewardFilter()const{
+        rewards::RewardStore::Filter f;f.owner=myMiner_->isChecked()?mineScript_:queryScript_;f.ticket=queryTicket_;
+        if(kindFiltered_)f.group=rewards::RewardStore::groupOf(kindFilter_);return f;
     }
     void setRewardRow(QTableWidget* table,int row,const rewards::Award& a){
         const auto meritText=std::isfinite(a.merit)?QString::number(a.merit,'f',3):QString("—");
@@ -293,20 +288,18 @@ class BlockExplorerView final:public QWidget {
         resolveAddress(a.owner);
     }
     void fillRewardTable(QTableWidget* table,int onlyHeight=-1,const QString& onlyHash={}){
-        QVector<const rewards::Award*> shown;
-        if(onlyHeight>=0){const auto found=rw_.blocks.find(onlyHeight);if(found!=rw_.blocks.end()&&found->second.hash==onlyHash)for(const auto& a:found->second.awards)shown.append(&a);}
-        else for(auto it=rw_.blocks.rbegin();it!=rw_.blocks.rend();++it)for(const auto& a:it->second.awards)if(awardShown(a))shown.append(&a);
-        table->setUpdatesEnabled(false);table->setRowCount(int(std::min<qsizetype>(shown.size(),RewardRowsShown)));for(int row=0;row<table->rowCount();++row)setRewardRow(table,row,*shown[row]);table->setUpdatesEnabled(true);
-        if(table==rewards_)presentRewardsSummary(shown);
+        // Only the rows shown are read (Alex 20 Dec 2026: the same speed after three years of blocks).
+        const bool unknownMiner=onlyHeight<0&&myMiner_->isChecked()&&mineScript_.isEmpty();QVector<rewards::Award> shown;const auto filter=rewardFilter();
+        if(rewardStore_&&!unknownMiner){if(onlyHeight<0)shown=rewardStore_->page(filter,0,RewardRowsShown);else if(auto block=rewardStore_->block(onlyHeight,onlyHash))shown=std::move(block->awards);}
+        table->setUpdatesEnabled(false);table->setRowCount(int(shown.size()));for(int row=0;row<table->rowCount();++row)setRewardRow(table,row,shown[row]);table->setUpdatesEnabled(true);
+        if(table==rewards_)presentRewardsSummary(rewardStore_&&!unknownMiner?rewardStore_->totals(filter):rewards::RewardStore::Totals{});
     }
-    void presentRewardsSummary(const QVector<const rewards::Award*>& shown){
-        qint64 gold{},rosette{},audit{};int golds{},rosettes{},audits{};
-        for(const auto* a:shown){if(a->kind==rewards::Kind::Gold||a->kind==rewards::Kind::Quadrigantium){gold+=a->coin;++golds;}else if(a->kind==rewards::Kind::Audit){audit+=a->coin;++audits;}else{rosette+=a->coin;++rosettes;}}
+    void presentRewardsSummary(const rewards::RewardStore::Totals& sum){
         const auto money=[this](qint64 v){return explorerAmountUnit(wallet::formatAtomicPgn(v,true),unit_);};
         QString who=myMiner_->isChecked()?QString("Your miner"):!queryLabel_.isEmpty()?queryLabel_:QString("All miners");
         rewardsSummary_->setText(QString("<span style='color:#e8fffb;font-weight:600'>%1</span> · <b style='color:#ffd700'>%2</b> Gold (%3) · <b style='color:#c0c0c0'>%4</b> rosettes (%5) · <b>%6</b> audit pay (%7) · total <b style='color:#e8fffb'>%8</b>")
-            .arg(who.toHtmlEscaped()).arg(golds).arg(money(gold)).arg(rosettes).arg(money(rosette)).arg(audits).arg(money(audit)).arg(money(gold+rosette+audit)));
-        if(shown.size()>RewardRowsShown)rewardsSummary_->setText(rewardsSummary_->text()+QString(" · <span style='color:#6f9296'>the newest %1 of %2 rows are listed</span>").arg(RewardRowsShown).arg(shown.size()));
+            .arg(who.toHtmlEscaped()).arg(sum.golds).arg(money(sum.gold)).arg(sum.rosettes).arg(money(sum.rosette)).arg(sum.audits).arg(money(sum.audit)).arg(money(sum.gold+sum.rosette+sum.audit)));
+        if(sum.rows()>RewardRowsShown)rewardsSummary_->setText(rewardsSummary_->text()+QString(" · <span style='color:#6f9296'>the newest %1 of %2 rows are listed</span>").arg(RewardRowsShown).arg(sum.rows()));
         if(myMiner_->isChecked()&&mineScript_.isEmpty())rewardsSummary_->setText("Your mining address is not known yet: start mining once, or search an address above.");
     }
     void presentRewardsProgress(){
@@ -316,7 +309,7 @@ class BlockExplorerView final:public QWidget {
         else if(!rw_.problem.isEmpty())text="⚠ "+rw_.problem;
         else if(!rw_.policy)text="Reading the chain's reward policy…";
         else if(rw_.ledger&&rw_.ledger->height()<rw_.tip)text=QString("Reading rewards · block %1 of %2").arg(rw_.ledger->height()).arg(rw_.tip);
-        else if(rw_.ledger){int unexplained=0;for(const auto& [h,b]:rw_.blocks)if(!b.explained)++unexplained;
+        else if(rw_.ledger){const int unexplained=rewardStore_->unexplained();
             text=QString("Every Gold block from 1 to %1 read · %2 · rosettes claimed by the last Gold are paid by the next one (%3 waiting)").arg(rw_.tip).arg(unexplained?QString("%1 blocks not fully explained").arg(unexplained):QString("every coin explained")).arg(rw_.ledger->pendingClaims());}
         rewardsProgress_->setText(text);
         // The first reading of the chain is named in the buttons of the explorer and of tab 02; a new block is read in silence.
@@ -331,7 +324,7 @@ class BlockExplorerView final:public QWidget {
         if(detailBusy_)return "Reading details\u2026";
         return rewardsStep_;
     }
-    std::unique_ptr<rewards::RewardStore> rewardStore_;
+    std::unique_ptr<rewards::RewardStore> rewardStore_;bool rewardsInMemory_{};QByteArray genesisCoinbase_;
     void startRewards(){
         if(!rewardsAvailable()||rw_.reading||rw_.genesis.isEmpty())return;
         if(!rw_.problem.isEmpty()){
@@ -355,12 +348,12 @@ class BlockExplorerView final:public QWidget {
     }
     // The blocks read by an earlier opening, then only the new ones.
     void openRewardStore(const QByteArray& genesisCoinbase){
-        if(services_.rewardsDirectory.isEmpty())return;
-        rewardStore_=std::make_unique<rewards::RewardStore>();
-        if(!rewardStore_->open(services_.rewardsDirectory,rw_.genesis,QCryptographicHash::hash(genesisCoinbase,QCryptographicHash::Sha256))){rewardStore_.reset();return;}
-        auto kept=rewardStore_->load();if(!kept)return rewardStore_->clear();
+        genesisCoinbase_=genesisCoinbase;const auto policy=QCryptographicHash::hash(genesisCoinbase,QCryptographicHash::Sha256);rewardStore_=std::make_unique<rewards::RewardStore>();
+        // A disk that refuses is replaced by the memory of this run: the views read one place only.
+        if((rewardsInMemory_||!rewardStore_->open(services_.rewardsDirectory,rw_.genesis,policy))&&!rewardStore_->open({},rw_.genesis,policy)){rw_.problem="The rewards cannot be kept: "+QSqlDatabase::database().lastError().text();return;}
+        const auto kept=rewardStore_->last();if(!kept)return;
         if(!rw_.ledger->restore(kept->ledger)||rw_.ledger->height()!=kept->height||rw_.ledger->hash()!=kept->hash){rw_.ledger=std::make_unique<rewards::Ledger>(*rw_.policy);return rewardStore_->clear();}
-        rw_.targets=std::move(kept->targets);rw_.blocks=std::move(kept->blocks);rw_.book=std::move(kept->book);rw_.restored=true;
+        rw_.restored=true;
     }
     // Nothing read from the disk is shown before the chain confirms its last block.
     void verifyRestored(quint64 token){
@@ -373,14 +366,15 @@ class BlockExplorerView final:public QWidget {
     }
     void readTickets(quint64 token){
         const QPointer<BlockExplorerView> guard(this);
-        // The node lists the newest reports first: a page that reaches the reports known before this pass ends it.
+        // The node lists the newest reports first: a page that reaches the reports of an earlier pass ends this one.
         // A report the last pass did not bring (retried) has the whole list read once.
-        if(rw_.ticketOffset==0){rw_.known.clear();if(!rw_.retried)for(auto it=rw_.book.reports.cbegin();it!=rw_.book.reports.cend();++it)rw_.known.insert(it.key());}
+        if(rw_.ticketOffset==0&&!rewardStore_->beginReports(rw_.retried))return storeFailed();
         services_.tickets(rw_.ticketOffset,[guard,token](QJsonObject page,QString error){if(!guard||guard->rewardsGeneration_!=token)return;auto& rw=guard->rw_;
             if(!error.isEmpty()){rw.reading=false;rw.problem="Tickets unavailable: "+error;guard->presentRewardsProgress();return;}
-            const auto read=rw.book.addPage(page);const int count=int(read.size());rw.ticketOffset+=count;bool joined=false;
-            for(const auto& report:read){if(rw.known.contains(report.request))joined=true;else if(guard->rewardStore_)rw.unsaved.append(report);}
+            const auto read=rewards::ReportBook{}.addPage(page);const int count=int(read.size());rw.ticketOffset+=count;bool joined=false;
+            if(!guard->rewardStore_->addReports(read,&joined))return guard->storeFailed();
             if(count>=100&&!joined){guard->readTickets(token);return;}
+            if(!guard->rewardStore_->endReports())return guard->storeFailed();
             rw.ticketsRead=true;guard->nextRewardBlock(token);});
     }
     void nextRewardBlock(quint64 token){
@@ -397,21 +391,24 @@ class BlockExplorerView final:public QWidget {
             const auto hash=block.value("hash").toString();
             guard->services_.call("getblockheader",{hash,true},[guard,token,height,block,hash](QJsonValue header,QString error){if(!guard||guard->rewardsGeneration_!=token)return;auto& rw=guard->rw_;
                 if(!error.isEmpty()){rw.reading=false;rw.problem=QString("Block %1: %2").arg(height).arg(error);guard->presentRewardsProgress();return;}
-                const auto head=header.toObject();rw.targets.insert(height,head.value("merit_target_q16").toInteger(-1));
+                const auto head=header.toObject();const auto target=head.value("merit_target_q16").toInteger(-1);const auto& store=*guard->rewardStore_;
                 rewards::BlockRewards out;
-                if(!rw.ledger->add(height,hash,head.value("time").toInteger(),QByteArray::fromHex(block.value("coinbase_hex").toString().toLatin1()),rw.targets,rw.book,&out)){
+                if(!rw.ledger->add(height,hash,head.value("time").toInteger(),QByteArray::fromHex(block.value("coinbase_hex").toString().toLatin1()),
+                    rewards::Ledger::Lookup{[&](int h){return h==height?target:store.target(h);},[&](const QString& r){return store.report(r);},[&](const QString& r){return store.ticketReports(r);}},&out)){
                     // A claim names a report published after the tickets were read: read the new ones once.
                     if(rw.retried){rw.reading=false;rw.problem=QString("Block %1 pays a rosette of an unknown report").arg(height);guard->presentRewardsProgress();return;}
                     rw.retried=true;rw.ticketsRead=false;rw.ticketOffset=0;guard->readTickets(token);return;}
-                rw.retried=false;rw.fresh=true;rw.blocks[height]=out;
-                // A store that can no longer be written is left: the reading goes on from the chain alone.
-                if(auto& store=guard->rewardStore_){if(store->add(out,rw.targets.value(height),rw.ledger->save(),rw.unsaved))rw.unsaved.clear();else store.reset();}
+                rw.retried=false;rw.fresh=true;
+                if(!guard->rewardStore_->add(out,target,rw.ledger->save()))return guard->storeFailed();
                 if(height%10==0||height==rw.tip)guard->presentRewardsProgress();
                 guard->nextRewardBlock(token);});});
     }
+    // A store that can no longer be written (a full disk) gives way to the memory of this run, read again from block 1.
+    void storeFailed(){
+        rw_.reading=false;if(rewardsInMemory_){rw_.problem="The rewards cannot be kept";presentRewardsProgress();return;}
+        rewardsInMemory_=true;++rewardsGeneration_;rewardStore_.reset();resetRewards();openRewardStore(genesisCoinbase_);startRewards();
+    }
     void rewardsRead(){
-        // A Gold read before its report settled gets its ticket once the tickets read later carry it.
-        for(auto& [h,b]:rw_.blocks)for(auto& a:b.awards)if(a.ticketNumber.isEmpty()&&!a.request.isEmpty())a.ticketNumber=rw_.book.reports.value(a.request).ticketNumber;
         fillRewardTable(rewards_);refreshBlockRosettes();
         if(!selected_.isEmpty())presentBlockFacts(selected_);
         emitGoldMerits();
@@ -419,8 +416,8 @@ class BlockExplorerView final:public QWidget {
     void resetRewards(){++rewardsGeneration_;if(rewardStore_)rewardStore_->clear();auto genesis=rw_.genesis;auto policy=rw_.policy;const int tip=rw_.tip;rw_=RewardState{};rw_.genesis=genesis;rw_.policy=policy;rw_.tip=tip;if(policy)rw_.ledger=std::make_unique<rewards::Ledger>(*policy);}
     void refreshBlockRosettes(){
         for(int row=0;row<blocks_->rowCount();++row){auto* item=blocks_->item(row,3);auto* height=blocks_->item(row,0);auto* hash=blocks_->item(row,5);if(!item||!height||!hash)continue;
-            const auto found=rw_.blocks.find(height->text().toInt());if(found==rw_.blocks.end()||found->second.hash!=hash->text()){item->setData(Qt::UserRole+1,QVariant{});item->setText(rw_.reading?"…":"");continue;}
-            int s{},b{},r{};qint64 coins{};for(const auto& a:found->second.awards){if(a.kind==rewards::Kind::Silver)++s;if(a.kind==rewards::Kind::Bronze)++b;if(a.kind==rewards::Kind::Rust)++r;
+            const auto found=rewardStore_?rewardStore_->block(height->text().toInt(),hash->text()):std::nullopt;if(!found){item->setData(Qt::UserRole+1,QVariant{});item->setText(rw_.reading?"…":"");continue;}
+            int s{},b{},r{};qint64 coins{};for(const auto& a:found->awards){if(a.kind==rewards::Kind::Silver)++s;if(a.kind==rewards::Kind::Bronze)++b;if(a.kind==rewards::Kind::Rust)++r;
                 if(a.kind==rewards::Kind::Silver||a.kind==rewards::Kind::Bronze||a.kind==rewards::Kind::Rust)coins+=a.coin;}
             const auto paid=coins>0?explorerAmountUnit(wallet::formatAtomicPgn(coins,true),unit_):QString{};
             item->setText({});item->setData(Qt::UserRole+1,QVariantList{s,b,r,paid});
@@ -428,25 +425,13 @@ class BlockExplorerView final:public QWidget {
         blocks_->viewport()->update();
     }
     void emitGoldMerits(){
-        // Robert 18 + 20 Dec 2026: Gold, Silver, Bronze and Rust paid to each ticket, for tab 02 and the chat's cards.
-        QHash<QString,QList<int>> counts;
-        for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards){if(a.ticketNumber.isEmpty())continue;
-            const int slot=a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium?0:a.kind==rewards::Kind::Silver?1:a.kind==rewards::Kind::Bronze?2:a.kind==rewards::Kind::Rust?3:-1;
-            if(slot<0)continue;auto& c=counts[a.ticketNumber];if(c.isEmpty())c={0,0,0,0};++c[slot];}
-        if(onGoldBlocks){// Every block a Gold report found, first Gold and follow-ups, in chain order, by report request.
-            QHash<QString,QList<qint64>> blocks;
-            for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards)if((a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium)&&!a.request.isEmpty())blocks[a.request].append(a.height);
-            onGoldBlocks(blocks);}
-        if(onChainGolds){// Every Gold of the chain, for the chat's cards (Alex, 19 Dec 2026).
+        if(onChainGolds){// The newest Golds of the chain, for the chat's cards (Alex, 19 Dec 2026).
             // Until its report settles, the ticket of a Gold is not known: this Gold is all that is sure.
             QVector<social::ChainGold> golds;
-            for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards)if(a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium)
-                golds.append({a.height,a.block,a.time,a.owner,std::isfinite(a.merit)?a.merit:-1.0,counts.value(a.ticketNumber,{1,0,0,0}),a.gap>0?qint64(a.gap):-1});
+            for(const auto& a:rewardStore_->lastGolds(std::numeric_limits<int>::max()))
+                golds.append({a.height,a.block,a.time,a.owner,std::isfinite(a.merit)?a.merit:-1.0,a.ticketNumber.isEmpty()?QList<int>{1,0,0,0}:rewardStore_->ticket(a.ticketNumber).counts,a.gap>0?qint64(a.gap):-1});
             onChainGolds(golds);}
-        if(onRosetteCounts)onRosetteCounts(counts);
-        if(!onGoldMerits)return;QHash<QString,double> merits;
-        for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards)if((a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium)&&!a.ticketNumber.isEmpty()&&std::isfinite(a.merit))merits[a.ticketNumber]=std::max(merits.value(a.ticketNumber,0.0),a.merit);
-        onGoldMerits(merits);
+        if(onRewardsRead)onRewardsRead();
     }
     void setQuery(const QString& label,const QString& script,const QString& ticket){
         queryLabel_=label;queryScript_=script;queryTicket_=ticket;queryChip_->setText(label.isEmpty()?QString():label+QStringLiteral("  ✕"));queryChip_->setVisible(!label.isEmpty());
@@ -471,16 +456,15 @@ protected:
     void showEvent(QShowEvent* event)override{QWidget::showEvent(event);startRewards();}
 
 public:
-    // Gold merit of every ticket that gave a Gold, by ticket number (Robert's column of the tickets table).
-    std::function<void(QHash<QString,double>)> onGoldMerits;
-    std::function<void(QHash<QString,QList<int>>)> onRosetteCounts;
     // "Reading rosettes · 120 of 495" during the first reading of the chain, empty once done.
     std::function<void(QString)> onRewardsStep;
     std::function<void(QVector<social::ChainGold>)> onChainGolds;
+    // New rewards are read. Tab 02 then asks for the tickets it shows, and for nothing else.
+    std::function<void()> onRewardsRead;
+    rewards::RewardStore::Ticket ticketRewards(const QString& number)const{return rewardStore_&&!rw_.restored?rewardStore_->ticket(number):rewards::RewardStore::Ticket{};}
+    QList<qint64> goldBlocksOf(const QString& request)const{return rewardStore_&&!rw_.restored?rewardStore_->goldBlocks(request):QList<qint64>{};}
     // Tab 02 shows the Gold merits read here: once it is opened, the read runs even while this view is hidden.
     void wantRewards(){rewardsWanted_=true;startRewards();}
-    // The blocks every Gold report found (first Gold and follow-ups), in chain order, by report request: tab 02's tooltips.
-    std::function<void(QHash<QString,QList<qint64>>)> onGoldBlocks;
 
     explicit BlockExplorerView(pgn::wallet::CoreRuntime* runtime,QWidget* parent=nullptr):BlockExplorerView(BlockExplorerServices{
       [runtime](QString hash,auto done){runtime->readBlockDetails(hash,std::move(done));},

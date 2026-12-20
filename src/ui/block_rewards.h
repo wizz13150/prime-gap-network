@@ -18,6 +18,7 @@
 #include <QIODevice>
 #include <QCryptographicHash>
 #include <QHash>
+#include <functional>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMap>
@@ -191,9 +192,17 @@ struct ReportBook {
 class Ledger {
 public:
     explicit Ledger(Policy policy):policy_(policy){}
-    // targets: merit_target_q16 of every block read so far, by height (the report's target height is never later).
-    // Returns false when a claim names a report the book does not have yet: read the tickets again, then retry.
+    // What the ledger asks while it reads a block, wherever the answers are kept.
+    struct Lookup {
+        std::function<qint64(int)> target;                           // merit_target_q16 of a height read so far, below zero when unknown
+        std::function<Report(const QString&)> report;                // by report request
+        std::function<QVector<Report>(const QString&)> tickets;      // every report of a ticket request
+    };
     bool add(int height,const QString& hash,qint64 time,QByteArrayView coinbase,const QHash<int,qint64>& targets,const ReportBook& book,BlockRewards* out){
+        return add(height,hash,time,coinbase,Lookup{[&](int h){return targets.value(h,-1);},[&](const QString& r){return book.reports.value(r);},
+            [&](const QString& r){const auto found=book.tickets.constFind(r);return found==book.tickets.cend()?QVector<Report>{}:QVector<Report>{*found};}},out);}
+    // Returns false when a claim names a report that is not known yet: read the tickets again, then retry.
+    bool add(int height,const QString& hash,qint64 time,QByteArrayView coinbase,const Lookup& known,BlockRewards* out){
         using namespace detail;
         BlockRewards block;block.height=height;block.hash=hash;block.time=time;
         QVector<Output> outputs;
@@ -205,11 +214,12 @@ public:
         try{
             if(const auto payload=tagged(outputs,science::published_gaps_detail::NearMissTag)){
                 for(const auto& claim:rosetteClaims(*payload)){
-                    auto report=book.reports.value(claim.request);const auto ticket=book.tickets.value(claim.request);
+                    auto report=known.report(claim.request);const auto tickets=known.tickets(claim.request);
                     // A ticket and a later Gold of another miner can share a request: the proof names the report, as in Core.
-                    if(!ticket.request.isEmpty()&&(report.request.isEmpty()||inReport(claim,ticket)))report=ticket;
+                    const auto proven=std::find_if(tickets.begin(),tickets.end(),[&](const Report& r){return inReport(claim,r);});
+                    if(proven!=tickets.end())report=*proven;else if(report.request.isEmpty()&&!tickets.isEmpty())report=tickets.first();
                     if(report.request.isEmpty())return false;
-                    const auto target=targets.value(report.targetHeight,-1);
+                    const auto target=known.target(report.targetHeight);
                     const double scaled=double(claim.gap)*65536.0/lnDecimal(claim.lower);
                     Kind colour=Kind::Audit;
                     if(target>0){if(scaled>=target-65536&&scaled<target)colour=Kind::Silver;else if(scaled>=target-2*65536&&scaled<target)colour=Kind::Bronze;else if(scaled>=target-3*65536&&scaled<target)colour=Kind::Rust;}
@@ -229,7 +239,7 @@ public:
         else{
             const auto winner=payments.takeFirst();Award award;award.height=height;award.block=hash;award.time=time;award.owner=QString::fromLatin1(winner.script.toHex());award.claimedAt=height;
             if(gapRead){award.gap=gap.gap;award.lower=gap.lower;award.merit=merit(gap.gap,gap.lower);award.request=gap.request;
-                const auto report=book.reports.value(gap.request);award.ticketNumber=report.ticketNumber;}
+                const auto report=known.report(gap.request);award.ticketNumber=report.ticketNumber;}
             const bool record=gapRead&&double(gap.gap)*65536.0/lnDecimal(gap.lower)>=double(policy_.exceptionalTarget);
             if(record&&winner.value>=grant(policy_.gold)+policy_.exceptional){award.kind=Kind::Quadrigantium;award.coin=grant(policy_.gold)+policy_.exceptional;}
             else{award.kind=Kind::Gold;award.coin=grant(policy_.gold);if(winner.value<award.coin){block.explained=false;block.problem="This block pays less than its Gold award";}}

@@ -5,6 +5,7 @@
 #include <QEventLoop>
 #include <QTimer>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <QTreeWidgetItemIterator>
 using pgn::ui::NetworkWorkView;
@@ -314,8 +315,8 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  need(pgn::ui::ticketRangeStartText("150184500000000000000")=="1.501845e20"&&pgn::ui::ticketRangeStartText("100000000000000000000")=="1e20"&&pgn::ui::ticketRangeStartText("123456789012345")=="~1.23456789e14"&&pgn::ui::ticketRangeStartText("12345")=="12345","range starts in scientific notation");
  {const auto number=broadLease.value("ticket_number").toString();need(!number.isEmpty(),"broad lease has a ticket number");
   need(broadTable->item(0,7)&&broadTable->item(0,7)->text().isEmpty(),"a range without a Gold keeps an empty merit cell");
-  broad.setGoldMerits({{number,28.0254}});app.processEvents();need(broadTable->item(0,7)->text()=="28.025","the Gold merit of the range is shown");need(broadTable->isColumnHidden(7)&&broadTable->item(0,0)->data(pgn::ui::gapRosetteMeritRole).toString()=="28.025","the Gold merit sits in the Ticket column, next to its rosette (Alex 20 Dec)");
-  broad.setRosetteCounts({{number,{1,2,0,5}}});app.processEvents();need(broadTable->item(0,8)->text()=="1"&&broadTable->item(0,9)->text()=="2"&&broadTable->item(0,10)->text().isEmpty()&&broadTable->item(0,11)->text()=="5","Robert's Gold, Silver, Bronze and Rust counts per ticket");
+  const auto paid=std::make_shared<pgn::ui::NetworkWorkView::TicketRewards>();paid->goldMerit=28.0254;const auto asked=std::make_shared<QStringList>();broad.readTicketRewards=[=](const QString& n){*asked<<n;return n==number?*paid:pgn::ui::NetworkWorkView::TicketRewards{};};broad.rewardsRead();need(*asked==QStringList{number},"only the tickets shown are asked, once each");app.processEvents();need(broadTable->item(0,7)->text()=="28.025","the Gold merit of the range is shown");need(broadTable->isColumnHidden(7)&&broadTable->item(0,0)->data(pgn::ui::gapRosetteMeritRole).toString()=="28.025","the Gold merit sits in the Ticket column, next to its rosette (Alex 20 Dec)");
+  paid->counts={1,2,0,5};broad.rewardsRead();app.processEvents();need(broadTable->item(0,8)->text()=="1"&&broadTable->item(0,9)->text()=="2"&&broadTable->item(0,10)->text().isEmpty()&&broadTable->item(0,11)->text()=="5","Robert's Gold, Silver, Bronze and Rust counts per ticket");
   need(broadTable->item(0,0)->data(pgn::ui::gapRosetteCountsRole).toList()==QVariantList{1,2,0,5}&&broadTable->isColumnHidden(8)&&broadTable->isColumnHidden(11)&&dynamic_cast<pgn::ui::GapRosetteDelegate*>(broadTable->itemDelegateForColumn(0)),"Alex 20 Dec: the four rosettes are drawn in the Ticket cell, one fixed place per colour");
   {QPixmap shot(broadTable->viewport()->size());broadTable->viewport()->render(&shot);need(!shot.isNull(),"the Ticket cell with its rosettes paints");}}
  // The blocks a Gold found come from the coinbases (Rewards), never from the report's settling "block"/"height".
@@ -325,7 +326,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   need(rows[0].toObject().value("gold_blocks").toArray()==QJsonArray{112,173,176}&&rows[0].toObject().value("height").toInt()==120,"a Gold report gets the blocks it found and keeps its settling height");
   need(!rows[1].toObject().contains("gold_blocks")&&rows[2].toObject().value("gold_blocks").toArray()==QJsonArray{9},"other reports and blocks the page already gives are left alone");
   need(pgn::ui::workPageWithGoldBlocks(goldPage,{})==goldPage,"without Rewards the page is unchanged");
-  broad.setGoldBlocks({{"r290",{112}}});app.processEvents();need(broadTable->rowCount()==1,"Gold blocks redraw the same rows");}
+  broad.readGoldBlocks=[](const QString&){return QList<qint64>{112};};broad.rewardsRead();app.processEvents();need(broadTable->rowCount()==1,"Gold blocks redraw the same rows");}
  auto* mockAnimation=new QWidget;mockAnimation->setMinimumHeight(220);view.setAuditAnimation(mockAnimation);view.resize(1280,900);app.processEvents();auto* split=view.findChild<QSplitter*>("pgn-network-map-split");split->setSizes({450,200});app.processEvents();const int changedHeight=mockAnimation->height();const auto chosen=view.property("pgn_selected_ticket_evidence");const int beforeResetReads=pageReads;view.atlasCommand(QJsonObject{{"action","reset_layout"}});app.processEvents();need(changedHeight!=mockAnimation->height()&&mockAnimation->height()==290,"Reset view restores exact default animation height");need(view.property("pgn_selected_ticket_evidence")==chosen&&pageReads==beforeResetReads,"Reset view preserves selected evidence and does no RPC");
 
  {

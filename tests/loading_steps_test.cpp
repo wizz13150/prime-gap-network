@@ -67,8 +67,7 @@ int main(int argc, char** argv)
     const int wide = button->width();
     shot("3-rosettes");
     view.setRosetteStep({});
-    view.setRosetteCounts({});
-    view.setGoldMerits({});
+    view.rewardsRead();
     spin(250);
     check(button->text() == QString::fromUtf8("Opening the graph…") && button->width() >= wide, "then the graph, without the button shrinking in between");
     graph.clear();

@@ -117,7 +117,20 @@ public:
 private:
     PageReader pageReader_;DetailReader detailReader_;QTableWidget* table_;QTreeWidget* details_;QLabel *status_,*summary_;QStackedWidget* statusSlot_{};QLineEdit* search_;QComboBox* filter_;QPushButton *openBlock_,*copy_;QTimer timer_;QJsonObject snapshot_,selected_;QString selectedId_,block_;int offset_{},renderedOffset_{-1};bool busy_{};QHash<QString,QJsonObject> detailCache_;
     QElapsedTimer lastPageRequest_;
-    QHash<QString,QList<int>> rosetteCounts_;QHash<QString,double> goldMerits_;QHash<QString,QList<qint64>> goldBlocks_;bool meritsRead_{};
+public:
+    struct TicketRewards { QList<int> counts{0,0,0,0};double goldMerit{-1}; };
+private:
+    QHash<QString,TicketRewards> ticketRewards_;QHash<QString,QList<qint64>> goldBlocks_;bool meritsRead_{};  // of the tickets shown only
+    const TicketRewards& rewardsOfTicket(const QString& number){
+        auto found=ticketRewards_.find(number);if(found==ticketRewards_.end())found=ticketRewards_.insert(number,meritsRead_&&readTicketRewards&&!number.isEmpty()?readTicketRewards(number):TicketRewards{});
+        return *found;
+    }
+    QJsonObject pageWithGoldBlocks(const QJsonObject& page){
+        if(!meritsRead_||!readGoldBlocks)return page;QHash<QString,QList<qint64>> found;
+        for(const auto& value:page.value("reports").toArray()){const auto report=value.toObject();const auto request=report.value("request_id").toString();if(!report.value("gold").toBool()||request.isEmpty())continue;
+            auto it=goldBlocks_.find(request);if(it==goldBlocks_.end())it=goldBlocks_.insert(request,readGoldBlocks(request));if(!it->isEmpty())found.insert(request,*it);}
+        return workPageWithGoldBlocks(page,found);
+    }
     QJsonArray observedAuditRows_;
     int ordinaryRefreshMilliseconds_{5000};
     bool auditRefreshPending_{},selectionDismissed_{};
@@ -523,7 +536,7 @@ private:
         const auto query=search_->text().trimmed(),number=exactWorkTicketNumber(query);
         const bool exactReady=!number.isEmpty()&&exactSnapshotNumber_==number;
         const bool exactSummary=exactSnapshot_.value("ticket_search_summary").toBool()&&currentTicketSearchAnchor(exactSnapshot_);
-        const auto display=workPageWithGoldBlocks(exactReady||exactSummary?exactSnapshot_:snapshot_,goldBlocks_);
+        const auto display=pageWithGoldBlocks(exactReady||exactSummary?exactSnapshot_:snapshot_);
         const bool exactLookup=numberReader_&&!number.isEmpty();
         const auto visibleLeases=exactLookup&&!exactReady&&!exactSummary?QJsonArray{}:display.value("leases").toArray();
         QList<QJsonObject> leases;
@@ -585,18 +598,18 @@ private:
                     :ticketAuditPresentation(summaryStage,auditState,audited,submitted));
             }
             if(table_->columnCount()>7){auto* item=table_->item(row,7);if(!item){item=new WorkTableItem;table_->setItem(row,7,item);item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);}
-                const auto merit=goldMerits_.find(ticketNumber);const auto text=merit==goldMerits_.end()?QString():QString::number(*merit,'f',3);
+                const auto merit=rewardsOfTicket(ticketNumber).goldMerit;const auto text=merit<0?QString():QString::number(merit,'f',3);
                 if(item->text()!=text){item->setText(text);static_cast<WorkTableItem*>(item)->setNumber(text);}
                 if(auto* ticket=table_->item(row,0);ticket&&ticket->data(gapRosetteMeritRole).toString()!=text)ticket->setData(gapRosetteMeritRole,text); // Alex 20 Dec: merit beside the Gold rosette
                 {const auto tip=text.isEmpty()?(meritsRead_?QString("No Gold from this range"):QString("Gold merits are still being read from the chain")):QString("Best Gold merit of this range: %1 (Network › Blocks › Rewards lists every coin it was paid)").arg(text);if(item->toolTip()!=tip)item->setToolTip(tip);}
                 if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto flags=item->flags();flags.setFlag(Qt::ItemIsSelectable,!exactSummary);if(item->flags()!=flags)item->setFlags(flags);}
-            if(table_->columnCount()>11){const auto found=rosetteCounts_.constFind(ticketNumber);
+            if(table_->columnCount()>11){const auto counts=rewardsOfTicket(ticketNumber).counts;
                 // Alex 20 Dec 2026 (proposal A): the rosettes sit in the Ticket cell, one fixed place per colour.
-                if(auto* ticket=table_->item(row,0)){QVariantList cells;for(int k=0;k<4;++k)cells<<(found==rosetteCounts_.constEnd()||found->size()<4?0:found->at(k));
+                if(auto* ticket=table_->item(row,0)){QVariantList cells;for(int k=0;k<4;++k)cells<<counts.value(k);
                     if(ticket->data(gapRosetteCountsRole).toList()!=cells)ticket->setData(gapRosetteCountsRole,cells);}
                 static const char* names[]{"Gold","Silver","Bronze","Rust"};
                 for(int k=0;k<4;++k){auto* item=table_->item(row,8+k);if(!item){item=new WorkTableItem;table_->setItem(row,8+k,item);item->setTextAlignment(Qt::AlignCenter);}
-                    const int n=found==rosetteCounts_.constEnd()||found->size()<4?0:found->at(k);const auto text=n>0?QString::number(n):QString();
+                    const int n=counts.value(k);const auto text=n>0?QString::number(n):QString();
                     if(item->text()!=text){item->setText(text);static_cast<WorkTableItem*>(item)->setNumber(QString::number(n));}
                     const auto tip=n>0?QString("%1 %2 rosette%3 paid to this ticket").arg(n).arg(names[k]).arg(n>1?"s":""):QString("No %1 rosette paid to this ticket yet").arg(names[k]);
                     if(item->toolTip()!=tip)item->setToolTip(tip);
@@ -929,8 +942,10 @@ public:
     // Robert (13 Dec 2026): the best merit of the Golds each range gave, by ticket number, as the explorer's Rewards
     // reads them from the Gold blocks (read only). A ticket without a Gold keeps an empty cell.
     // Robert 18 + 20 Dec 2026: how many Gold, Silver, Bronze and Rust rosettes each ticket was paid, by ticket number.
-    void setRosetteCounts(QHash<QString,QList<int>> counts){if(counts==rosetteCounts_)return;rosetteCounts_=std::move(counts);render();}
-    void setGoldMerits(QHash<QString,double> merits){const bool first=!meritsRead_;meritsRead_=true;if(merits==goldMerits_&&!first)return;goldMerits_=std::move(merits);render();}
+    // Only the tickets of the page are asked, when they are drawn: a long chain changes nothing here (Alex 20 Dec 2026).
+    std::function<TicketRewards(const QString&)> readTicketRewards;
+    std::function<QList<qint64>(const QString&)> readGoldBlocks;  // by report request
+    void rewardsRead(){meritsRead_=true;ticketRewards_.clear();goldBlocks_.clear();render();}
     // Asks the Wallet explorer to read the Gold merits from the chain (Fable audit of lots 141-142).
     std::function<void()> onShown;
     // True on a full node, where the explorer reads the rosettes of every ticket from the chain.
@@ -941,7 +956,6 @@ public:
     // service answers, the first opening asks again after 2.5 s, not at the next ordinary refresh (20 s).
     std::function<bool()> provisionalPage;
     void setRosetteStep(const QString& step){rosetteStep_=step;}
-    void setGoldBlocks(QHash<QString,QList<qint64>> blocks){if(blocks==goldBlocks_)return;goldBlocks_=std::move(blocks);render();}
     void setTicketNumberReader(TicketNumberReader reader){numberReader_=std::move(reader);}
     void setBlockTimeReader(BlockTimeReader reader){++blockReaderGeneration_;blockTimeReader_=std::move(reader);blockTimes_.clear();blockTimesPending_.clear();missingBlockTimes_.clear();}
     void setTicketCacheAnchorValidator(std::function<bool(const QJsonObject&)> validator){
