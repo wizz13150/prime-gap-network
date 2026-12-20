@@ -187,16 +187,19 @@ class NeighbourRelay:
         return judge_ticket(active, data)
 
     def on_piece(self, hexid, kind, data):
+        """False when the application could not take the piece now: the relay offers it again (work_relay
+        REDELIVER_DELAYS), it never asks the network again for a piece it marked seen."""
         if kind != TICKET:
             handler = self.kinds.get(kind)
             if handler is None:
-                return
+                return None
             try:
                 handler.deliver(data)
                 self.stats["%s_in" % kind] += 1
             except Exception:
                 self.stats["%s_refused" % kind] += 1
-            return
+                return False
+            return True
         try:
             active = self.current_active()
             if active is None:
