@@ -308,8 +308,8 @@ class AutonomousWorker:
             if again is None or not self.tell_taken(worker, None, (again,), since):
                 worker.status("This audit's draw changed and its door no longer holds it. Moving to other work.")
                 return False
+            _note_redraw(worker, task, again, since)
             task = again
-            worker.status("This audit's draw changed on the network: computing it again on the new draw.")
         if outcome is None:
             return False
         job, actor = task.job, worker.cycle.script
@@ -343,6 +343,19 @@ class AutonomousWorker:
             return send()
         submit(send)
         return True
+
+
+def _note_redraw(worker, old, new, since):
+    """The trace of a search taken again on a new draw (Astra, 20 Dec 2026): the same report, place and lease second,
+    both draws, and the first result dropped unsent. The bench tells it apart from an audit computed twice."""
+    message = "This audit's draw changed on the network: computing it again on the new draw."
+    if not getattr(worker, "_detailed_status", False):
+        worker.status(message)
+        return
+    report = old.job.draw.report
+    worker.status(message, phase="audit_redrawn", request_id=str(report.request),
+                  report_id=report.identity[::-1].hex(), audit_slot=old.slot, since=since,
+                  beacon_before=str(old.job.draw.beacon), beacon_after=str(new.job.draw.beacon), first_sent=False)
 
 
 _watching = threading.local()

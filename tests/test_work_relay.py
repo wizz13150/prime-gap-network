@@ -496,36 +496,49 @@ class WorkRelayTests(unittest.TestCase):
         kinds = [items for kind, items, _ in state.outstanding.values()]
         self.assertTrue(any(len(items) == 1 for items in kinds), "alone in its frame")
 
-    def test_an_urgent_piece_leaves_before_the_work_that_follows_it_in_the_same_turn(self):
-        """WIZZ zero-doublon18 (20 Dec 2026): a reservation that came with ordinary pieces was forwarded only once the
-        whole turn was over (their judgements and deliveries, 1.5 to 5 s under load). It leaves for the next
-        neighbour before any further piece of the turn is judged."""
-        seen = []
-        reservation = signed(b"reservation-3" + b"r" * 80)
+    def test_urgent_pieces_leave_together_before_the_work_that_follows_them(self):
+        """WIZZ zero-doublon18 (20 Dec 2026): reservations that came with ordinary pieces were forwarded only once the
+        whole turn was over (their judgements and deliveries, 1.5 to 5 s under load). They leave for the next
+        neighbour before any ordinary piece is judged, and together in one frame: one frame per piece used up the
+        control lane in a burst (Astra, NO-GO of 20 Dec 2026)."""
+        seen, frames = [], []
+        reservations = [signed(b"reservation-%d" % i + b"r" * 80) for i in range(4)]
+        ids = [piece_id("reservation", r) for r in reservations]
         audit = signed(b"audit-3" + b"a" * 80)
-        rid, aid = piece_id("reservation", reservation), piece_id("audit", audit)
 
         def slow_verify(kind, data):
             if kind == "audit":
                 sim.net.deliver()  # what node 2 sent so far reaches node 3's Core
-                seen.append(sim.net.inv_to[3, rid.hex()])
+                seen.append([sim.net.inv_to[3, h.hex()] for h in ids])
             return verify(kind, data)
         sim = Sim([1, 2, 3], line(3), verify_2=slow_verify)
         sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
-        relay = sim.relays[2]
-        relay._bodies.extend([(1, aid, "audit", audit), (1, rid, "reservation", reservation)])
-        relay._take_bodies(sim.clock())
-        self.assertEqual(seen, [1], "announced to node 3 before node 2 judged the ordinary piece")
+        spy = sim.net._spy
 
-    def test_a_local_urgent_piece_leaves_without_waiting_for_the_pump(self):
-        """WIZZ zero-doublon18: a node's own reservation, published without flush, waited 4 s for the pump's next
-        turn while the pump judged and stored other pieces. It is offered to the neighbours at once."""
+        def count(src, dst, payload):
+            if (src, dst) == (2, 3) and json.loads(payload)["t"] == "inv":
+                frames.append(payload)
+            spy(src, dst, payload)
+        sim.net._spy = count
+        relay = sim.relays[2]
+        relay._bodies.append((1, piece_id("audit", audit), "audit", audit))
+        relay._bodies.extend((1, h, "reservation", r) for h, r in zip(ids, reservations))
+        relay._take_bodies(sim.clock())
+        self.assertEqual(seen, [[1, 1, 1, 1]], "announced to node 3 before node 2 judged the ordinary piece")
+        self.assertEqual(len(frames), 1, "in one frame")
+
+    def test_a_burst_of_local_urgent_pieces_leaves_in_one_frame(self):
+        """Astra, NO-GO of 20 Dec 2026, replayed: four local reservations published before any answer, then one
+        flush, leave as one inv of four; a flush per publication sent three single-piece frames and kept the fourth."""
         sim = Sim([1, 2], line(2))
         sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
-        reservation = signed(b"reservation-4" + b"r" * 80)
-        sim.relays[1].publish("reservation", reservation, flush=False)
-        sim.net.deliver()
-        self.assertEqual(sim.net.inv_to[2, piece_id("reservation", reservation).hex()], 1)
+        relay = sim.relays[1]
+        before = relay.stats["inv_frames"]
+        for i in range(4):
+            relay.publish("reservation", signed(b"burst-%d" % i + b"r" * 80), flush=False)
+        relay.flush()
+        self.assertEqual(relay.stats["inv_frames"] - before, 1)
+        self.assertEqual(sum(len(s.invq) for s in relay._peers.values()), 0)
 
     def test_an_offer_put_back_never_goes_before_an_urgent_piece(self):
         """Astra, point 2 (20 Dec 2026): an ordinary offer that expired unanswered went back to the head of the queue,
