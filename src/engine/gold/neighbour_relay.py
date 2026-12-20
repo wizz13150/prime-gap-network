@@ -29,7 +29,7 @@ import threading
 from time import monotonic
 
 from active_frontier import from_wire
-from work_relay import EXCHANGE_LIFETIME, STALE, WorkRelay
+from work_relay import EXCHANGE_LIFETIME, STALE, WorkRelay, _rank
 
 
 TICKET = "ticket"
@@ -146,6 +146,9 @@ class NeighbourRelay:
         self._stop = threading.Event()
         self._thread = None
         self._next_publish = 0.0
+        self._rewake = False
+        self.relay.ready_reply = self._ready_reply    # the fast lane takes replies already in the inbox
+        self.relay.local_urgent = self.publish_urgent  # and publishes this node's new reservations
 
     # ------------------------------------------------------------ relay callbacks
     def _active(self):
@@ -257,10 +260,38 @@ class NeighbourRelay:
             total += count
         return total
 
+    def publish_urgent(self):
+        """Publish this node's own lease ends and reservations only (the fast lane, between two costly pieces)."""
+        total = 0
+        for name, handler in list(self.kinds.items()):
+            if _rank(name) > 1:
+                continue
+            try:
+                for data in handler.pieces():
+                    if self.relay.publish(name, bytes(data), flush=False) is not None:
+                        total += 1
+            except Exception:
+                self.stats["errors"] += 1
+        return total
+
     def publish_soon(self):
-        """Sweep the local pieces at the driver's next turn instead of up to PUBLISH_EVERY later."""
+        """Sweep the local pieces at the driver's next turn instead of up to PUBLISH_EVERY later; a reservation made
+        during a long turn leaves before its next costly piece (the relay's fast lane)."""
         self._next_publish = 0.0
+        self.relay.local_soon()
         self.inbox.put(None)
+
+    def _ready_reply(self):
+        """A reply already in the inbox, or None, never waiting; a wake met on the way is given back at the turn's end."""
+        while True:
+            try:
+                message = self.inbox.get_nowait()
+            except queue.Empty:
+                return None
+            if message is not None:
+                self.stats["replies"] += 1
+                return message
+            self._rewake = True
 
     def step(self, wait=0.25):
         """One driver turn: own replies, a periodic publish sweep, maintenance, sending."""
@@ -293,6 +324,9 @@ class NeighbourRelay:
             self.relay.flush()
         self.relay.maintain()
         self.relay.flush()
+        if self._rewake:
+            self._rewake = False
+            self.inbox.put(None)  # a wake the fast lane took: the next turn starts at once
         return handled
 
     def _run(self):
