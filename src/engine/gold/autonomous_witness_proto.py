@@ -48,18 +48,18 @@ def deposit(curve, chain, request, samples):
 
 
 @lru_cache(maxsize=1024)  # 3.2 KB each; a refusal raises and is never kept
-def _witness_points(curve, data):
+def _witness_points(lift, data):
     """Whether these bytes are points of the curve never changes. A node read the deposit of every report waiting for
     its block again at each turn: 100 square roots each time, 9 of the 12 seconds a minute its audits thread computed
     (bench zero-doublon46, WIZZ, 20 Dec 2026)."""
     for offset in range(0, len(data), 32):
-        _require(curve.secp256k1.GE.from_bytes_xonly(data[offset:offset+32]) is not None,
+        _require(lift(data[offset:offset+32]) is not None,
                  "Invalid witness point")
 
 
 def check_deposit(curve, report, data):
     tree = _PublicTree(report, data)
-    _witness_points(curve, data)
+    _witness_points(curve.secp256k1.GE.from_bytes_xonly, data)  # the function: a curve may not be hashable
     return tree
 
 
