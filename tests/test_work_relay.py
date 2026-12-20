@@ -496,6 +496,37 @@ class WorkRelayTests(unittest.TestCase):
         kinds = [items for kind, items, _ in state.outstanding.values()]
         self.assertTrue(any(len(items) == 1 for items in kinds), "alone in its frame")
 
+    def test_an_urgent_piece_leaves_before_the_work_that_follows_it_in_the_same_turn(self):
+        """WIZZ zero-doublon18 (20 Dec 2026): a reservation that came with ordinary pieces was forwarded only once the
+        whole turn was over (their judgements and deliveries, 1.5 to 5 s under load). It leaves for the next
+        neighbour before any further piece of the turn is judged."""
+        seen = []
+        reservation = signed(b"reservation-3" + b"r" * 80)
+        audit = signed(b"audit-3" + b"a" * 80)
+        rid, aid = piece_id("reservation", reservation), piece_id("audit", audit)
+
+        def slow_verify(kind, data):
+            if kind == "audit":
+                sim.net.deliver()  # what node 2 sent so far reaches node 3's Core
+                seen.append(sim.net.inv_to[3, rid.hex()])
+            return verify(kind, data)
+        sim = Sim([1, 2, 3], line(3), verify_2=slow_verify)
+        sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
+        relay = sim.relays[2]
+        relay._bodies.extend([(1, aid, "audit", audit), (1, rid, "reservation", reservation)])
+        relay._take_bodies(sim.clock())
+        self.assertEqual(seen, [1], "announced to node 3 before node 2 judged the ordinary piece")
+
+    def test_a_local_urgent_piece_leaves_without_waiting_for_the_pump(self):
+        """WIZZ zero-doublon18: a node's own reservation, published without flush, waited 4 s for the pump's next
+        turn while the pump judged and stored other pieces. It is offered to the neighbours at once."""
+        sim = Sim([1, 2], line(2))
+        sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
+        reservation = signed(b"reservation-4" + b"r" * 80)
+        sim.relays[1].publish("reservation", reservation, flush=False)
+        sim.net.deliver()
+        self.assertEqual(sim.net.inv_to[2, piece_id("reservation", reservation).hex()], 1)
+
     def test_an_offer_put_back_never_goes_before_an_urgent_piece(self):
         """Astra, point 2 (20 Dec 2026): an ordinary offer that expired unanswered went back to the head of the queue,
         before the urgent piece waiting there, and the control lane, which looks at the head, no longer saw it."""
@@ -503,8 +534,9 @@ class WorkRelayTests(unittest.TestCase):
         sim.run_until(lambda: sim.relays[1]._peers and sim.relays[2]._peers, limit=500)
         sim.frozen.add(2)
         relay = sim.relays[1]
-        relay.publish("reservation", signed(b"reservation-2" + b"r" * 80), flush=False)
         peer, state = next(iter(relay._peers.items()))
+        state.blocked_until = float("inf")  # its Core refuses for now: the urgent piece stays queued
+        relay.publish("reservation", signed(b"reservation-2" + b"r" * 80), flush=False)
         urgent = next(iter(state.invq))
         ordinary = [(bytes([9]) * 32, 0)]
         relay._store[ordinary[0][0]] = ("audit", b"x")
@@ -545,6 +577,7 @@ class WorkRelayTests(unittest.TestCase):
         sim = Sim([1, 2], line(2), max_queue=4)
         relay = sim.relays[1]
         state = relay._peer(2)
+        state.blocked_until = float("inf")  # its Core refuses for now: everything stays queued
         reservation = bytes.fromhex(relay.publish("reservation", signed(b"r-head"), flush=False))
         for i in range(12):
             relay.publish("audit", signed(b"z%06d" % i + b"x" * 120), flush=False)
