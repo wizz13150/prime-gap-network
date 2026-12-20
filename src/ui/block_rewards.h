@@ -15,6 +15,7 @@
 #include "science/published_gaps.h"
 #include "ui/merit_palette.h"
 #include <QDataStream>
+#include <QIODevice>
 #include <QCryptographicHash>
 #include <QHash>
 #include <QJsonArray>
