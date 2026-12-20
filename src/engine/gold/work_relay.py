@@ -102,6 +102,19 @@ REDELIVER_DELAYS = (0.5, 1, 2, 4)
 MAX_REDELIVER = 1024
 # Kinds judged and delivered first in one data reply: a take whose report comes in the same reply sees it.
 _FIRST = {"report": 0, "reservation-end": 0, "reservation": 1}
+
+
+def _rank(kind):
+    """Order of judgement in one turn: reports and lease ends, reservations, the other urgent pieces, the rest."""
+    return _FIRST.get(kind, 2 if kind in URGENT_KINDS else 3)
+
+
+def _tiers(items, kind_of):
+    """The items grouped by rank, in order; each rank keeps its arrival order."""
+    ranks = {}
+    for item in items:
+        ranks.setdefault(_rank(kind_of(item)), []).append(item)
+    return [ranks[r] for r in sorted(ranks)]
 # The node that publishes an urgent piece puts it in its inv (field "p"), as BIP 152 sends a block unasked to its
 # high-bandwidth peers: one round trip less, and a lost reply no longer costs a stall. Relayed pieces keep inv/get
 # (Astra, measured: origin only is the best trade on a full mesh). An older node ignores "p" and asks with a get.
@@ -443,33 +456,35 @@ class WorkRelay:
                 self._waits.pop(h, None)
         if not entries:
             return
-        verdicts = [(h, entry, self._judge(entry[0], entry[1])) for h, entry in entries]
-        delivered = []
-        with self._lock:
-            for h, (kind, data, source, tries, _), verdict in verdicts:
-                if h in self._store or h in self._seen:
-                    continue
-                if verdict is True:
-                    self._accept(h, kind, data, source=source)
-                    if source is None:
-                        self.stats["published"] += 1
+        for tier in _tiers(entries, lambda e: e[1][0]):
+            verdicts = [(h, entry, self._judge(entry[0], entry[1])) for h, entry in tier]
+            delivered, stored = [], []
+            with self._lock:
+                for h, (kind, data, source, tries, _), verdict in verdicts:
+                    if h in self._store or h in self._seen:
+                        continue
+                    if verdict is True:
+                        self._accept(h, kind, data, source=source)
+                        stored.append((h, kind, data))
+                        if source is None:
+                            self.stats["published"] += 1
+                        else:
+                            self.stats["received"] += 1
+                            delivered.append((h, kind, data))
+                    elif verdict is False or verdict == STALE:
+                        self._refuse(h, verdict, source, now)
                     else:
-                        self.stats["received"] += 1
-                        delivered.append((h, kind, data))
-                elif verdict is False or verdict == STALE:
-                    self._refuse(h, verdict, source, now)
-                else:
-                    self._hold(h, kind, data, source, tries + (h not in early), now,
-                               due=entry_due[h] if h in early else None)
-        if any(verdict is True and entry[0] in URGENT_KINDS for _, entry, verdict in verdicts):
-            self.flush()
-        self._deliver(delivered)
+                        self._hold(h, kind, data, source, tries + (h not in early), now,
+                                   due=entry_due[h] if h in early else None)
+            self._sent_now(stored)
+            self._deliver(delivered)
 
-    def _sent_now(self, kind):
-        """An urgent piece just stored leaves for the neighbours at once, before the judgements and deliveries that
-        follow it in this turn (WIZZ zero-doublon18, 20 Dec 2026: a reservation carried in an inv waited 1.5 to 5 s
-        in the pump behind the other pieces' work, and a node's own reservation 4 s for the pump's next flush)."""
-        if kind in URGENT_KINDS:
+    def _sent_now(self, stored):
+        """The urgent pieces of one rank just stored leave together for the neighbours, in one frame per neighbour,
+        before their deliveries and the next rank's judgements (WIZZ zero-doublon18, 20 Dec 2026: a reservation
+        carried in an inv waited 1.5 to 5 s in the pump behind the other pieces' work). One flush per rank, never
+        one per piece: a burst of single-piece frames used up the control lane (Astra, NO-GO of 20 Dec 2026)."""
+        if any(kind in URGENT_KINDS for _, kind, _ in stored):
             self.flush()
 
     def _deliver(self, delivered, tries=0):
@@ -568,8 +583,8 @@ class WorkRelay:
                 return None
             self._accept(h, kind, data, source=None)
             self.stats["published"] += 1
-            if flush or kind in URGENT_KINDS:
-                self.flush()  # an urgent piece never waits for the pump's next turn (WIZZ zero-doublon18)
+            if flush:
+                self.flush()
         return h.hex()
 
     def _keys(self, kind, data):
@@ -697,29 +712,29 @@ class WorkRelay:
         """Judge the pieces neighbours put in their inv, outside the lock as a data reply is."""
         with self._lock:
             bodies, self._bodies = list(self._bodies), deque()
-        delivered = []
-        for peer, h, kind, data in sorted(bodies, key=lambda b: _FIRST.get(b[2], 2)):
-            with self._lock:  # a body a data reply already brought costs no second verify (Astra)
-                if h in self._store or h in self._seen or h in self._pending:
-                    self.stats["duplicate"] += 1
-                    continue
-            verdict = self._judge(kind, data)
-            with self._lock:
-                if h in self._store or h in self._seen or h in self._pending:
-                    self.stats["duplicate"] += 1
-                    continue
-                self._drop_wanted(h)
-                if verdict is True:
-                    self._accept(h, kind, data, source=peer)
-                    self.stats["received"] += 1
-                    delivered.append((h, kind, data))
-                elif verdict is False or verdict == STALE:
-                    self._refuse(h, verdict, peer, now)
-                else:
-                    self._hold(h, kind, data, peer, 0, now)
-            if delivered and delivered[-1][0] == h:
-                self._sent_now(kind)
-                self._deliver([delivered[-1]])  # at once: the take after its report sees it
+        for tier in _tiers(bodies, lambda b: b[2]):
+            delivered = []
+            for peer, h, kind, data in tier:
+                with self._lock:  # a body a data reply already brought costs no second verify (Astra)
+                    if h in self._store or h in self._seen or h in self._pending:
+                        self.stats["duplicate"] += 1
+                        continue
+                verdict = self._judge(kind, data)
+                with self._lock:
+                    if h in self._store or h in self._seen or h in self._pending:
+                        self.stats["duplicate"] += 1
+                        continue
+                    self._drop_wanted(h)
+                    if verdict is True:
+                        self._accept(h, kind, data, source=peer)
+                        self.stats["received"] += 1
+                        delivered.append((h, kind, data))
+                    elif verdict is False or verdict == STALE:
+                        self._refuse(h, verdict, peer, now)
+                    else:
+                        self._hold(h, kind, data, peer, 0, now)
+            self._sent_now(delivered)
+            self._deliver(delivered)  # a rank delivered before the next is judged: the take after its report sees it
 
     def _drop_wanted(self, h):
         for state in self._peers.values():
@@ -1053,22 +1068,25 @@ class WorkRelay:
         # judging the whole reply before delivering held the take that came with its report).
         verdicts, done = [], set()
         try:
-            for h, piece_kind, data in sorted(candidates, key=lambda c: _FIRST.get(c[1], 2)):
-                verdict = self._judge(piece_kind, data)
-                if verdict is not True:
-                    verdicts.append((h, piece_kind, data, verdict))
-                    continue
-                with self._lock:
-                    fresh = not (h in self._store or h in self._seen or h in self._pending)
+            for tier in _tiers(candidates, lambda c: c[1]):
+                fresh_ones = []
+                for h, piece_kind, data in tier:
+                    verdict = self._judge(piece_kind, data)
+                    if verdict is not True:
+                        verdicts.append((h, piece_kind, data, verdict))
+                        continue
+                    with self._lock:
+                        fresh = not (h in self._store or h in self._seen or h in self._pending)
+                        if fresh:
+                            self._accept(h, piece_kind, data, source=peer)
+                            self.stats["received"] += 1
+                        else:
+                            self.stats["duplicate"] += 1
+                    done.add(h)
                     if fresh:
-                        self._accept(h, piece_kind, data, source=peer)
-                        self.stats["received"] += 1
-                    else:
-                        self.stats["duplicate"] += 1
-                done.add(h)
-                if fresh:
-                    self._sent_now(piece_kind)
-                    self._deliver([(h, piece_kind, data)])
+                        fresh_ones.append((h, piece_kind, data))
+                self._sent_now(fresh_ones)
+                self._deliver(fresh_ones)
         finally:
             delivered = self._settle(peer, sizes, verdicts, again, later, now, malformed=malformed, done=done)
         self._deliver(delivered)

@@ -478,6 +478,15 @@ class OneSearchPerAudit(shown.Bench):
         again = a.autonomous._redrawn(a, one, redraw)
         self.assertIsNotNone(again, "A accepts the same audit on the new draw")
         self.assertTrue(a.autonomous.tell_taken(a, None, (again,), since), "its door holds it there, same second")
+        # Astra (20 Dec 2026): the bench must tell a search taken again on a new draw from an audit computed twice.
+        lines = []
+        traced = SimpleNamespace(_detailed_status=True, status=lambda message, **packet: lines.append(packet))
+        import autonomous_rounds
+        autonomous_rounds._note_redraw(traced, one, again, since)
+        self.assertEqual(lines[0]["phase"], "audit_redrawn")
+        self.assertEqual((lines[0]["audit_slot"], lines[0]["since"], lines[0]["first_sent"]), (1, since, False))
+        self.assertNotEqual(lines[0]["beacon_before"], lines[0]["beacon_after"])
+        self.assertEqual(lines[0]["request_id"], str(one.job.draw.report.request))
 
     def test_an_answer_to_a_report_out_of_its_hour_then_placed_is_kept(self):
         """Fable, 18 Dec 2026: A searches a report not yet in a block; its hour ends, then a block that was mined

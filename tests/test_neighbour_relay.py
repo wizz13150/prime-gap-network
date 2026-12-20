@@ -450,6 +450,17 @@ class GlobalCapTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 WorkRelay(transport, None, max_in_flight=bad)
 
+    def test_the_publish_sweep_leaves_before_maintenance(self):
+        """WIZZ zero-doublon18 (20 Dec 2026): a node's own reservation, published by the sweep, waited about 4 s for
+        the flush that came after maintenance (the judgements and deliveries of what neighbours sent)."""
+        driver = NeighbourRelay(FakeCore(), ReplyRouter(FakeCore()), lambda: None)
+        calls = []
+        driver.relay.maintain = lambda *a, **k: calls.append("maintain")
+        driver.relay.flush = lambda *a, **k: calls.append("flush")
+        driver._next_publish = 0.0
+        driver.step(wait=0)
+        self.assertEqual(calls[:2], ["flush", "maintain"])
+
     def test_engine_relay_takes_half_of_the_core_slots_and_is_off_by_default(self):
         engine = NeighbourRelay(FakeCore(), ReplyRouter(FakeCore()), lambda: None).relay
         self.assertEqual((engine.max_per_peer, engine.max_in_flight), (2, 16))

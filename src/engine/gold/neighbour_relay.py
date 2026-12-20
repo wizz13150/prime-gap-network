@@ -288,6 +288,9 @@ class NeighbourRelay:
             except Exception:
                 self.stats["errors"] += 1
             self.publish_kinds()
+            # The sweep's new pieces leave now, together, before maintenance judges and stores what neighbours sent
+            # (WIZZ zero-doublon18, 20 Dec 2026: a node's own reservation waited about 4 s behind that work).
+            self.relay.flush()
         self.relay.maintain()
         self.relay.flush()
         return handled
