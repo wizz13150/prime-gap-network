@@ -394,6 +394,20 @@ class OneSearchPerAudit(shown.Bench):
         self.assertTrue(any(answers.get(task.slot) is not None and answers[task.slot].actor == m.A
                             for answers in self.left.service.autonomous.answers.values()))
 
+    def test_an_answer_on_a_new_draw_is_sent_while_the_old_one_still_is(self):
+        """Astra, 20 Dec 2026 (on cce409da): the old draw's answer waiting to be sent, the audit computed again on
+        the draw a neighbour's answer chose; the new answer stayed on disk unsent. One sending per draw."""
+        first = self.left.miner(m.A)
+        task = self.takes(first, self.left)[0]
+        moved = replace(task, job=replace(task.job, draw=replace(task.job.draw, beacon="ab" * 32)))
+        queued, body = [], dict(request="00" * 32, answers={})
+        since = int(ar.time.time())
+        self.assertTrue(first.autonomous._send_kept(first, task, since, body, queued.append))
+        self.assertTrue(first.autonomous._send_kept(first, moved, since, body, queued.append))
+        self.assertEqual(len(queued), 2, "the new draw's answer is sent too")
+        self.assertTrue(first.autonomous._send_kept(first, moved, since, body, queued.append))
+        self.assertEqual(len(queued), 2, "one sending at a time per draw")
+
     def test_a_take_its_core_cannot_check_for_a_moment_is_kept_and_nobody_struck(self):
         """Astra, 20 Dec 2026 (bench zero-doublon33, Core calls up to 3 s): a neighbour's take this node's Core could
         not check in time was refused as forged and its sender struck; the audit could be handed to another miner.
