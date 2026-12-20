@@ -793,12 +793,13 @@ class WorkRelay:
                 fast = [b for b in self._bodies if b[2] in CONTROL_KINDS]
                 if fast:
                     self._bodies = deque(b for b in self._bodies if b[2] not in CONTROL_KINDS)
-                urgent = any(self._urgent_first(state) for state in self._peers.values())
             if fast:
                 self.stats["fast_lane"] += len(fast)
                 self._judge_bodies(fast, self.clock())
-            elif acted or urgent:
-                self.flush()
+            with self._lock:
+                urgent = any(self._urgent_first(state) for state in self._peers.values())
+            if acted or urgent:
+                self.flush()  # even when the pieces just judged all wait (a take before its report): what is ready goes
         finally:
             self._fast.release()
 
