@@ -465,7 +465,8 @@ class WorkRelay:
 
     def _wake_pending(self):
         """An urgent piece was delivered: the pieces waiting for it are judged again at the next turn."""
-        self._woken = True
+        with self._lock:
+            self._woken = True
 
     def _recheck_pending(self, now):
         with self._lock:
@@ -555,6 +556,12 @@ class WorkRelay:
             return
         if tries:
             self.stats["redelivered"] += 1
+        if kind in self.background_kinds and self.wake_keys is not None:
+            gives = self._keys(kind, data)[1]  # delivered now: its waiting pieces are judged again (see _accept)
+            with self._lock:
+                self._given |= gives
+                if len(self._given) > 4096:
+                    self._given = set(list(self._given)[-4096:])
         if kind in URGENT_KINDS:
             self._wake_pending()  # a take waiting for this report is judged again at the next turn
 
@@ -675,7 +682,12 @@ class WorkRelay:
             return frozenset(), frozenset()
 
     def _accept(self, h, kind, data, source):
-        if self.wake_keys is not None:
+        # A neighbour's piece the writer thread delivers wakes its waiting pieces once it is delivered, never here:
+        # woken now, a take waiting for this report was judged before the report was written, stayed "not yet", and
+        # its wake was spent (bench zero-doublon37, 20 Dec 2026: a report's audits never reached a block). As Bitcoin
+        # Core's orphanage, the children are re-examined when the parent is connected, not when it is received.
+        deferred = source is not None and kind in self.background_kinds
+        if self.wake_keys is not None and not deferred:
             gives = self._keys(kind, data)[1]
             if gives:
                 self._given |= gives

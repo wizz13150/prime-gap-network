@@ -705,6 +705,36 @@ class WorkRelayTests(unittest.TestCase):
         self.assertEqual(delivered, ["reservation", "report"])
         self.assertEqual(relay.stats["background"], 2)
 
+    def test_a_take_waiting_for_a_report_is_woken_once_the_writer_delivered_it(self):
+        """Bench zero-doublon37 (20 Dec 2026): a take waiting for a report was woken when the report was received,
+        judged before the writer thread had written it, stayed "not yet", and its wake was spent: the report's audits
+        never reached a block. As Bitcoin Core's orphanage, the waiting pieces are judged again once the report is
+        delivered, not when it is received."""
+        import threading
+        written, judged = threading.Event(), []
+
+        def judge(kind, data):
+            if kind == "taken-audit":
+                judged.append(written.is_set())
+                return True if written.is_set() else None
+            return verify(kind, data)
+
+        def keys(kind, data):
+            return ({("report", 1)}, ()) if kind == "taken-audit" else ((), {("report", 1)})
+        sim = Sim([1, 2], line(2), verify_2=judge, wake_keys=keys)
+        relay = sim.relays[2]
+        relay.background_kinds = frozenset({"report"})
+        relay.on_piece = lambda hexid, kind, data: written.set() or True
+        relay._hold(b"\x07" * 32, "taken-audit", signed(b"take-w" + b"y" * 40), 1, 0, 100.0)
+        report = signed(b"report" + b"w" * 60)
+        relay._accept(b"\x01" * 32, "report", report, source=1)
+        relay._recheck_pending(1.0)
+        self.assertEqual(judged, [], "not judged before the report is written")
+        relay._deliver([(b"\x01" * 32, "report", report)])
+        relay._writes.join()
+        relay._recheck_pending(2.0)
+        self.assertEqual(judged, [True], "judged once the report is written")
+
     def test_an_urgent_piece_is_never_held_behind_a_costly_judgement(self):
         """Astra (20 Dec 2026): judgements of 700, 50 and 700 ms held the second piece 700 ms, past URGENT_HOLD.
         What waits leaves before a costly piece is judged."""
