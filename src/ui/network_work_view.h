@@ -528,6 +528,13 @@ private:
         QList<QJsonObject> leases;
         leases.reserve(visibleLeases.size());
         for(const auto& entry:visibleLeases)leases.append(entry.toObject());
+        // The chain gives the tickets of one block by number, so their hours went up and down: newest issue first
+        // inside each block (Alex, 20 Dec 2026). The blocks keep their order; an unknown hour comes last.
+        for(auto from=leases.begin();from!=leases.end();){
+            const auto block=from->value("settlement_height").toInteger(-1);auto to=from+1;
+            while(to!=leases.end()&&to->value("settlement_height").toInteger(-1)==block)++to;
+            if(block>0)std::stable_sort(from,to,[](const QJsonObject& a,const QJsonObject& b){return a.value("issued_time").toInteger()>b.value("issued_time").toInteger();});
+            from=to;}
         int renderedRows=0;const int filter=filter_->currentIndex();QJsonArray railStages;
         for(const auto& lease:leases){const auto ticketNumber=lease.value("ticket_number").toString();
             if(mine_&&!myLease(display,lease))continue;
