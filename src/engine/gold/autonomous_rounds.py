@@ -67,6 +67,9 @@ HEAD_WAIT_STEPS, HEAD_WAIT_SECONDS = 6, 0.5  # an answer on a block not read yet
 # whose search ranks second stops (Alex 19 Dec 2026: no audit computed twice). It asks its door this often while it
 # computes, as the second miner of a ticket does (light_ticket_cycle TAKEN_CHECK_SECONDS).
 SEARCH_CHECK_SECONDS = 3.0
+# A door may hold a search whose reply was lost: the miner asks again before it leaves, or the audit waits an hour
+# for a miner that went to other work (Astra, 20 Dec 2026, replayed on two doors).
+SEARCH_TRIES = 5
 
 
 def prior_key(request):
@@ -182,16 +185,20 @@ class AutonomousWorker:
             return True
         tries = [(head, {"taken": taken}), (None, {"taken": taken})]
         if since is not None:
-            tries = [(at, dict(answers, since=since)) for at, answers in tries]
-        for at, answers in tries:
+            tries = [(at, dict(answers, since=since)) for at, answers in tries + tries[1:] * (SEARCH_TRIES - 2)]
+        for number, (at, answers) in enumerate(tries):
+            if number > 1:
+                time.sleep(SEARCH_CHECK_SECONDS)
             try:
                 reply = worker._open_audit_exchange(at or worker.cycle._ready_head(), "answer",
                                                     dict(request=taken[0][0], answers=answers))
-            except Exception:
+            except Exception as error:
+                if number and _refused(error):
+                    return False  # a decision: nothing is held
                 continue
             if seen is not None:
                 seen.append(reply)
-            # A redraw: the door holds this search, on another draw that still_first hands over.
+            # A redraw: the door holds this search, on the draw it hands over (_perform takes it at once).
             return reply.get("accepted") is not False or type(reply.get("redraw")) is dict
         # No node answered. A search never begins on silence, nor on a take alone (Astra, 20 Dec 2026): the audit
         # stays offered and is taken again later. A take alone (no since) only paints the tables.
@@ -292,6 +299,9 @@ class AutonomousWorker:
             over.set()
             watcher.join()
             _watching.event = None
+        if not redraw:  # the draw may have changed since the last question, or the search lasted less than one
+            last = self.still_first(worker, task, since)
+            redraw += [last] if type(last) is dict else []
         # Computed on the old draw while the door said redraw: that answer would be refused, compute the new one.
         return redraw[0] if redraw else (answer, found)
 
@@ -314,20 +324,21 @@ class AutonomousWorker:
             since, _ = _search_second(worker, task, fresh=True)
             if not self.tell_taken(worker, None, (task,), since):
                 return False
+        redraw = seen[-1].get("redraw") if seen and isinstance(seen[-1], dict) else None
         # Signed as before too (93ef19f0): a node older than the second of a search holds it for two minutes.
         self.tell_taken(worker, None, (task,))
         while True:
-            outcome = self._search(worker, task, since)
+            outcome = redraw if type(redraw) is dict else self._search(worker, task, since)
             if type(outcome) is not dict:
                 break
             # The same audit on the draw the network chose meanwhile: the same second, the same lease, nobody else
             # handed it (Astra, 20 Dec 2026). Its door must hold it on that draw before the search goes on.
-            again = self._redrawn(worker, task, outcome)
-            if again is None or not self.tell_taken(worker, None, (again,), since):
+            again, seen = self._redrawn(worker, task, outcome), []
+            if again is None or not self.tell_taken(worker, None, (again,), since, seen):
                 worker.status("This audit's draw changed and its door no longer holds it. Moving to other work.")
                 return False
             _note_redraw(worker, task, again, since)
-            task = again
+            task, redraw = again, seen[-1].get("redraw")
         if outcome is None:
             return False
         job, actor = task.job, worker.cycle.script
@@ -397,6 +408,12 @@ def _note_redraw(worker, old, new, since):
     worker.status(message, phase="audit_redrawn", request_id=str(report.request),
                   report_id=report.identity[::-1].hex(), audit_slot=old.slot, since=since,
                   beacon_before=str(old.job.draw.beacon), beacon_after=str(new.job.draw.beacon), first_sent=False)
+
+
+def _refused(error):
+    """Did the door answer no (HTTP 4xx), rather than stay silent or not be ready?"""
+    status = getattr(error, "http_status", None) or (getattr(error, "observation", None) or {}).get("http_status")
+    return type(status) is int and 400 <= status < 500
 
 
 _watching = threading.local()
@@ -1547,7 +1564,9 @@ class AutonomousRounds:
         if found[1].draw.beacon == job.draw.beacon:
             if points is not None or not self._second_of_one_author(found[1], found[0], actor, answer.slot):
                 self._keep(found[0], actor, answer, points, wire)
-        elif points is None:
+        elif points is not None:  # a dispute counts on the report's own draw only: its place is open again here
+            self._give_back(found[1], {}, {answer.slot: answer}, job.draw.beacon)
+        else:
             known = self.rivals.get((request, report), {}).get(job.draw.beacon, (0, {}))[1]
             self.rivals.setdefault((request, report), {})[job.draw.beacon] = height, {answer.slot: answer, **known}
             self._choose(request, report)
