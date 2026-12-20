@@ -95,7 +95,7 @@ public:
   QStyleOptionViewItem plain(option);initStyleOption(&plain,index);plain.text.clear();plain.icon={};
   QApplication::style()->drawControl(QStyle::CE_ItemViewItem,&plain,p);
   const auto counts=index.data(Qt::UserRole+1).toList();
-  if(counts.size()!=3){QStyledItemDelegate::paint(p,option,index);return;}
+  if(counts.size()<3){QStyledItemDelegate::paint(p,option,index);return;}
   p->save();p->setRenderHint(QPainter::Antialiasing);int x=option.rect.left()+8;const int y=option.rect.center().y();
   const MeritTier tiers[]{MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};bool any=false;
   for(int i=0;i<3;++i){const int n=counts[i].toInt();if(n<=0)continue;any=true;
@@ -103,6 +103,9 @@ public:
    p->setPen(QColor("#e8fffb"));const auto text=QString::number(n);p->drawText(QRect(x,option.rect.top(),28,option.rect.height()),Qt::AlignVCenter|Qt::AlignLeft,text);
    x+=QFontMetrics(p->font()).horizontalAdvance(text)+10;}
   if(!any){p->setPen(QColor("#6f9296"));p->drawText(option.rect.adjusted(8,0,0,0),Qt::AlignVCenter|Qt::AlignLeft,QStringLiteral("—"));}
+  // Robert 20 Dec 2026: the coins the rosettes received, after their counts.
+  else if(counts.size()>3&&!counts[3].toString().isEmpty()){p->setPen(QColor("#9fc5c8"));
+   p->drawText(QRect(x,option.rect.top(),option.rect.right()-x-6,option.rect.height()),Qt::AlignVCenter|Qt::AlignRight,counts[3].toString());}
   p->restore();
  }
 };
@@ -159,7 +162,8 @@ class BlockExplorerView final:public QWidget {
             if(known&&!found->second.awards.isEmpty()&&found->second.awards.first().gap){const auto& a=found->second.awards.first();
                 gap->setText(QString("%1 · merit %2").arg(a.gap).arg(a.merit,0,'f',3));gap->setToolTip("Lower prime "+a.lower);}else gap->setText(rw_.reading||rw_.ledger?"Reading…":"—");}
         auto* paid=fact(n++,"PAID IN THIS BLOCK","Coins this block's coinbase pays: the Gold, the rosettes it settles and any audit pay");
-        qint64 total=0,rosettes[3]{};if(known)for(const auto& a:found->second.awards){total+=a.coin;if(a.kind==rewards::Kind::Silver)++rosettes[0];if(a.kind==rewards::Kind::Bronze)++rosettes[1];if(a.kind==rewards::Kind::Rust)++rosettes[2];}
+        qint64 total=0,rosetteCoins=0,rosettes[3]{};if(known)for(const auto& a:found->second.awards){total+=a.coin;if(a.kind==rewards::Kind::Silver)++rosettes[0];if(a.kind==rewards::Kind::Bronze)++rosettes[1];if(a.kind==rewards::Kind::Rust)++rosettes[2];
+            if(a.kind==rewards::Kind::Silver||a.kind==rewards::Kind::Bronze||a.kind==rewards::Kind::Rust)rosetteCoins+=a.coin;}
         if(known)paid->setText(explorerAmountUnit(wallet::formatAtomicPgn(total,true),unit_));
         else if(const auto issued=wallet::explorerAtomicString(block.value("coinbase_output_atomic")))paid->setText(explorerAmountUnit(wallet::formatAtomicPgn(*issued,true),unit_));else paid->setText("—");
         auto* ros=fact(n++,"ROSETTES PAID","Silver · Bronze · Rust rosettes settled by this block (claimed by the previous Gold)");ros->setTextFormat(Qt::RichText);
@@ -168,7 +172,10 @@ class BlockExplorerView final:public QWidget {
         // Only the colours paid, so the card stays whole in a narrow window; the full count is in the tooltip.
         QStringList paidColours;const char* colourNames[3]{"Silver","Bronze","Rust"};const char* colourInks[3]{"#c0c0c0","#cd7f32","#ff6474"};
         for(int c=0;c<3;++c)if(rosettes[c])paidColours<<QString("<span style='color:%1'>%2 %3</span>").arg(colourInks[c]).arg(rosettes[c]).arg(colourNames[c]);
-        ros->setText(known?(paidColours.isEmpty()?QString("None"):paidColours.join(" · ")):QString(rw_.reading?"Reading…":"—"));
+        // Robert 20 Dec 2026: with the coins the rosettes received (a pot kept by Golds without rosettes shows here).
+        const auto rosetteAmount=explorerAmountUnit(wallet::formatAtomicPgn(rosetteCoins,true),unit_);
+        ros->setText(known?(paidColours.isEmpty()?QString("None"):paidColours.join(" · ")+QString("<br><span style='color:#9fc5c8'>%1</span>").arg(rosetteAmount.toHtmlEscaped()))
+                          :QString(rw_.reading?"Reading…":"—"));
         if(known)ros->setToolTip(QString("%1 Silver · %2 Bronze · %3 Rust, settled by this block (claimed by the previous Gold)").arg(rosettes[0]).arg(rosettes[1]).arg(rosettes[2]));
         fact(n++,"TRANSACTIONS")->setText(QString::number(block.value("tx_total").toInt(block.value("nTx").toInt(block.value("tx").toArray().size()))));
         fact(n++,"CONFIRMATIONS")->setText(QString::number(block.value("confirmations").toInteger()));
@@ -367,8 +374,11 @@ class BlockExplorerView final:public QWidget {
     void refreshBlockRosettes(){
         for(int row=0;row<blocks_->rowCount();++row){auto* item=blocks_->item(row,3);auto* height=blocks_->item(row,0);auto* hash=blocks_->item(row,5);if(!item||!height||!hash)continue;
             const auto found=rw_.blocks.find(height->text().toInt());if(found==rw_.blocks.end()||found->second.hash!=hash->text()){item->setData(Qt::UserRole+1,QVariant{});item->setText(rw_.reading?"…":"");continue;}
-            int s{},b{},r{};for(const auto& a:found->second.awards){if(a.kind==rewards::Kind::Silver)++s;if(a.kind==rewards::Kind::Bronze)++b;if(a.kind==rewards::Kind::Rust)++r;}
-            item->setText({});item->setData(Qt::UserRole+1,QVariantList{s,b,r});item->setToolTip(QString("Rosettes paid by this block: %1 Silver, %2 Bronze, %3 Rust").arg(s).arg(b).arg(r));}
+            int s{},b{},r{};qint64 coins{};for(const auto& a:found->second.awards){if(a.kind==rewards::Kind::Silver)++s;if(a.kind==rewards::Kind::Bronze)++b;if(a.kind==rewards::Kind::Rust)++r;
+                if(a.kind==rewards::Kind::Silver||a.kind==rewards::Kind::Bronze||a.kind==rewards::Kind::Rust)coins+=a.coin;}
+            const auto paid=coins>0?explorerAmountUnit(wallet::formatAtomicPgn(coins,true),unit_):QString{};
+            item->setText({});item->setData(Qt::UserRole+1,QVariantList{s,b,r,paid});
+            item->setToolTip(QString("Rosettes paid by this block: %1 Silver, %2 Bronze, %3 Rust").arg(s).arg(b).arg(r)+(paid.isEmpty()?QString{}:QString(" · %1 to the rosettes").arg(paid)));}
         blocks_->viewport()->update();
     }
     void emitGoldMerits(){

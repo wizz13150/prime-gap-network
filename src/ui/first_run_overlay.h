@@ -1062,10 +1062,9 @@ private:
         everyOpening_->setCursor(Qt::PointingHandCursor);
         everyOpening_->setAccessibleName(everyOpening_->text());
         everyOpening_->setAccessibleDescription(QStringLiteral("The devices that were mining when Horizon closed start again. Change it later from your profile badge."));
-        mine->addSpacing(6);
+        // One line only: page 4 must still fit 800x600 (first_run_overlay_test).
+        everyOpening_->setToolTip(QStringLiteral("The cards that were mining when Horizon closed start again. Change it later from your profile badge, top right."));
         mine->addWidget(everyOpening_);
-        auto* everyOpeningText = first_run::label(QStringLiteral("The cards that were mining when Horizon closed start again. You can change this later from your profile badge, top right."), "rowText", mining);
-        mine->addWidget(everyOpeningText);
         content->addWidget(mining);
 
         auto* recap = new QFrame(page);
