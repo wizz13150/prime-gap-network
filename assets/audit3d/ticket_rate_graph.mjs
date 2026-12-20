@@ -219,11 +219,15 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
         curve('average','#06161b',4.5);
         curve('average','#fff',2.2);
         if(end===start+1)dot(x(pts[start].time),y(pts[start].average),2.2,'#fff');
-        if(!hover||start===end||dragging){focusBlock();say(start===end?'No block in this interval':hint);return;}
-        const t=from+Math.max(0,Math.min(1,(hover.x-left)/width))*duration;
-        let index=Math.min(end-1,Math.max(start,lower(pts,t)));
-        if(index>start&&t-pts[index-1].time<pts[index].time-t)index--;
-        const p=pts[index],px=x(p.time),onRail=Math.abs(hover.y-rail)<10;
+        if(start===end||dragging){focusBlock();say(start===end?'No block in this interval':hint);return;}
+        // Alex 20 Dec 2026: away from the chart, the newest point of the view is shown instead of nothing.
+        let index=end-1;
+        if(hover){
+            const t=from+Math.max(0,Math.min(1,(hover.x-left)/width))*duration;
+            index=Math.min(end-1,Math.max(start,lower(pts,t)));
+            if(index>start&&t-pts[index-1].time<pts[index].time-t)index--;
+        }
+        const p=pts[index],px=x(p.time),onRail=!!hover&&Math.abs(hover.y-rail)<10;
         line(px,top,px,rail+5,'#8aa7ab');
         dot(px,y(p.rate),3,'#5fd3a8');dot(px,y(p.average),3,'#fff');
         focusBlock(onRail?p.height:0);

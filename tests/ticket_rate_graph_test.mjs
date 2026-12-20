@@ -81,6 +81,9 @@ graph.receive({action:'period',seconds:3600});
 canvas.onpointermove({offsetX:925,offsetY:80});
 paint();
 assert.match(info.textContent,/Block 2 .*local/);
+// Alex 20 Dec 2026: off the chart, the newest point stays shown instead of nothing.
+canvas.onpointerleave();paint();
+assert.match(info.textContent,/Block 2 .*Rate .*2 h average/);
 graph.receive({action:'unavailable'});
 paint();
 assert.match(info.textContent,/unavailable/);
