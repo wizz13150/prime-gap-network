@@ -9,8 +9,10 @@ const stageColor=stage=>atlas?.stage_palette?.find(entry=>entry.stage===stage)?.
 let atlas=null,jobs=[],previewGeneration=0;
 let verifiedActivity=null,markers=[];
 // Alex, 19 + 20 Dec 2026: the tip of the arrow aims, the nearest mark is taken from anywhere on the bar, and a
-// small bubble up and to the right enlarges the ticket with its two neighbours and gives its number.
-const reach=28,bubbleHeight=30;
+// small bubble beside it enlarges the ticket with two neighbours on each side and gives its number. A ticket
+// nobody took is a hole: it is aimed and drawn like the others, never skipped.
+const reach=28,bubbleHeight=32,pageTickets=512n;
+let pages=new Map(),askedPages=new Map();
 let points=[],pointer=null,aimLayer=null,stageOfTicket=new Map();
 let movingLayer=null,axisLayer=null,renderedViewport=null,pressed=null,panFrame=0,panSequence=0,pendingMoves=[];
 const send=value=>window.chrome?.webview?.postMessage(JSON.stringify({event:'atlas',...value}));
@@ -138,12 +140,33 @@ function binStage(bin){
  const present=states.filter(state=>BigInt(bin.stages?.[state]?.positions??0)>0n);
  return present.length===1&&BigInt(bin.stages[present[0]].positions)>=BigInt(bin.end)-BigInt(bin.start)?present[0]:null;
 }
+// What the bar knows of one ticket: its stage (or the shade its table row shows), 'hole' when nobody took it, or
+// null until its page arrives. Bins can hide which of their tickets is missing; a page tells them one by one.
 function ticketShade(number){
  if(number<1n)return null;
  const known=stageOfTicket.get(number);if(known)return known;
+ const page=pages.get((number-1n)/pageTickets),mark=page?.stages[Number((number-1n)%pageTickets)];
+ if(mark)return mark==='.'?'hole':states[Number(mark)]??null;
  const at=BigInt(atlas.range_origin)+(number-1n)*BigInt(atlas.ticket_width);
  const bin=atlas.bins?.find(bin=>BigInt(bin.start)<=at&&at<BigInt(bin.end));
- return bin?binStage(bin):null;
+ if(!bin)return null;
+ return states.some(state=>BigInt(bin.stages?.[state]?.positions??0)>0n)?binStage(bin):'hole';
+}
+// Ask for the page of a ticket once per block: the old one stays drawn until the new one is here.
+function wantPage(number){
+ if(number<1n)return;
+ const page=(number-1n)/pageTickets;
+ if(pages.get(page)?.tip===atlas.bestblockhash||askedPages.get(page)===atlas.bestblockhash)return;
+ askedPages.set(page,atlas.bestblockhash);send({action:'near',ticket_number:(page*pageTickets+1n).toString()});
+}
+function ticketUnder(){
+ const view=visualViewport();if(!numbered()||view.bitScale||!rail.clientWidth)return null;
+ const parts=BigInt(Math.round(clamp(pointer.x/rail.clientWidth,0,1)*1000000));
+ return ticketNumberAt(view.start+(view.end-view.start-1n)*parts/1000000n);
+}
+function ticketPixel(number,view=visualViewport()){
+ const width=BigInt(atlas.ticket_width),at=BigInt(atlas.range_origin)+(number-1n)*width;
+ return unit(at+width/2n,view)*rail.clientWidth;
 }
 // A bin's mark stands for several tickets: the ticket is the one under the arrow, or the nearest known one of the
 // mark's own colour. Only a view too wide to separate tickets has no answer, and the bubble then asks to zoom in.
@@ -154,11 +177,10 @@ function exactTicket(point){
  const first=ticketNumberAt(BigInt(bin.start)),last=ticketNumberAt(BigInt(bin.end)-1n);
  if(first===last)return first;
  if(view.bitScale)return null;
- const parts=BigInt(Math.round(clamp(pointer.x/rail.clientWidth,0,1)*1000000)),wanted=point.shade??point.stage;
- const under=ticketNumberAt(view.start+(view.end-view.start-1n)*parts/1000000n);
+ const wanted=point.shade??point.stage,under=ticketUnder();
  if(ticketShade(under)===wanted)return under;
  let best=null;const away=n=>n>under?n-under:under-n;
- for(let n=first;n<=last&&n-first<256n;n++)if(stageOfTicket.get(n)===wanted&&(best===null||away(n)<away(best)))best=n;
+ for(let n=first;n<=last&&n-first<256n;n++)if(ticketShade(n)===wanted&&(best===null||away(n)<away(best)))best=n;
  return best??(under<first?first:under>last?last:under);
 }
 function aimed(){
@@ -169,32 +191,65 @@ function aimed(){
   const dx=Math.abs(pointer.x-point.x),distance=Math.hypot(3*dx,pointer.y-point.y);
   if(dx<=reach&&distance<least){least=distance;best=point}
  }
- return best&&{...best,exact:exactTicket(best)};
+ const exact=best&&exactTicket(best),under=ticketUnder();
+ if(under!==null){
+  wantPage(under);wantPage(under-2n);wantPage(under+2n);
+  if(ticketShade(under)==='hole'){
+   // The hole under the tip is what is aimed. The magnet keeps a ticket still at work a few pixels around when
+   // the tickets are spread out; when they are packed, only with the tip on its very mark.
+   const view=visualViewport(),half=Math.abs(ticketPixel(under+1n,view)-ticketPixel(under,view))/2;
+   const settled=(best?.shade??best?.stage)==='audits_passed',on=best&&Math.abs(pointer.y-best.y)<=4;
+   const hold=settled||(half<2&&!on)?half:Math.max(4,half);
+   if(!best||exact===null||exact===under||Math.abs(pointer.x-ticketPixel(exact,view))>hold)
+    return {x:ticketPixel(under,view),y:best?.y??y(lanes().includes('audits_passed')?'audits_passed':lanes()[0]),stage:'hole',exact:under};
+  }
+ }
+ return best&&{...best,exact};
 }
 function aimedName(point){
  if(point.exact!==null)return '#'+point.exact;
  const bin=atlas.bins?.[Number(point.bin)];if(!bin||!numbered())return '';
  return ticketLabel(BigInt(bin.start))+' – '+ticketLabel(BigInt(bin.end)-1n)+' · zoom in';
 }
+// A hollow ring: the place of a ticket nobody took.
+const hollow=(cx,cy,r)=>make('circle',{cx,cy,r,fill:'none',stroke:'#5f8f99','stroke-width':1.1,'stroke-dasharray':'2 1.7','data-hole':''},aimLayer);
 function showAim(){
  if(!aimLayer)return;
  aimLayer.replaceChildren();
  const point=atlas&&aimed();if(!point)return;
  const name=aimedName(point);if(!name)return;
- const dots=point.exact===null?[0]:[-1,0,1],textX=dots.length>1?45:24;
- const width=textX+name.length*7.6+9,right=point.x+16+width<=rail.clientWidth,side=right?1:-1;
- const near=point.x+side*16,left=right?near:Math.max(0,near-width),top=-bubbleHeight-3,middle=top+bubbleHeight/2;
- const shade=stageColor(point.shade??point.stage),bright='#f4fff9';
- make('path',{d:`M${point.x+side*3} ${point.y-4}L${near+side*9} ${top+bubbleHeight-1}`,stroke:'#8fe9cf','stroke-width':1.1},aimLayer);
- make('circle',{cx:point.x,cy:point.y,r:4.6,fill:shade,stroke:bright,'stroke-width':1.2},aimLayer);
- make('rect',{x:left,y:top,width,height:bubbleHeight,rx:bubbleHeight/2,fill:'#07222b',stroke:'#8fe9cf','stroke-width':1},aimLayer);
- for(const step of dots){
-  const cx=left+(dots.length>1?23:14)+step*12;
-  if(!step){make('circle',{cx,cy:middle,r:6.4,fill:shade,stroke:bright,'stroke-width':1.2},aimLayer);continue}
-  const stage=ticketShade(point.exact+BigInt(step));
-  make('circle',{cx,cy:middle,r:3,...(stage?{fill:stageColor(stage)}:{fill:'none',stroke:'#3d7480','stroke-width':1})},aimLayer);
+ const hole=point.stage==='hole',one=point.exact!==null,shade=hole?'#8fb3bb':stageColor(point.shade??point.stage),bright='#f4fff9';
+ const note=hole?'not taken':'',textX=one?80:30;
+ const width=textX+name.length*7.7+(note?note.length*5.6+7:0)+13;
+ // Beside the tip, up and to the right; on the left at the right edge. Its lower corner almost touches the ticket.
+ const side=point.x+9+width<=rail.clientWidth?1:-1,left=side>0?point.x+9:Math.max(0,point.x-9-width);
+ const top=point.y-8-bubbleHeight,middle=top+bubbleHeight/2,base=top+bubbleHeight,foot=side>0?left+7:left+width-7;
+ const paint=make('defs',{},aimLayer);
+ const glass=make('linearGradient',{id:'aim-glass',x1:0,y1:0,x2:0,y2:1},paint);
+ make('stop',{offset:0,'stop-color':'#1d5a64'},glass);make('stop',{offset:.5,'stop-color':'#123f4a'},glass);make('stop',{offset:1,'stop-color':'#0b2c36'},glass);
+ const halo=make('radialGradient',{id:'aim-halo'},paint);
+ make('stop',{offset:.3,'stop-color':shade,'stop-opacity':.55},halo);make('stop',{offset:1,'stop-color':shade,'stop-opacity':0},halo);
+ const cast=make('filter',{id:'aim-cast',x:'-20%',y:'-40%',width:'140%',height:'200%'},paint);
+ make('feDropShadow',{dx:0,dy:2,stdDeviation:3,'flood-color':'#000','flood-opacity':.65},cast);
+ // One shape, no outline: the glass and the short point that comes out of it towards the ticket.
+ const body=make('g',{filter:'url(#aim-cast)',fill:'url(#aim-glass)'},aimLayer);
+ make('path',{d:`M${foot-4*side} ${base-7}L${point.x+side*3} ${point.y-3}L${foot+9*side} ${base-2}Z`,fill:'#0b2c36'},body);
+ make('rect',{x:left,y:top,width,height:bubbleHeight,rx:11,'data-bubble':''},body);
+ make('path',{d:`M${left+11} ${top+1.2}H${left+width-11}`,stroke:'#9ff3e0','stroke-opacity':.28,'stroke-width':1,'stroke-linecap':'round'},aimLayer);
+ if(hole)hollow(point.x,point.y,4.4);else make('circle',{cx:point.x,cy:point.y,r:4.4,fill:shade,stroke:bright,'stroke-width':1.2},aimLayer);
+ const centre=left+(one?42:17);
+ // The lens: the ticket large, its neighbours smaller and fainter as they go away.
+ if(one)for(const step of [-2,-1,1,2]){
+  const number=point.exact+BigInt(step);if(number<1n)continue;
+  const far=Math.abs(step)===2,cx=centre+Math.sign(step)*(far?27:15.5),r=far?3:4.2,stage=ticketShade(number);
+  if(stage==='hole')hollow(cx,middle,r);
+  else make('circle',{cx,cy:middle,r,fill:stage?stageColor(stage):'#2c5963',opacity:far?.7:.92},aimLayer);
  }
- make('text',{x:left+textX,y:middle+4.5,fill:bright,'font-size':13,'font-weight':500},aimLayer).textContent=name;
+ if(hole)hollow(centre,middle,7);else{make('circle',{cx:centre,cy:middle,r:13,fill:'url(#aim-halo)'},aimLayer);
+  make('circle',{cx:centre,cy:middle,r:6.6,fill:shade},aimLayer);
+  make('ellipse',{cx:centre-1.8,cy:middle-2.4,rx:2.3,ry:1.5,fill:'#fff',opacity:.5},aimLayer)}
+ make('text',{x:left+textX,y:middle+4.7,fill:bright,'font-size':13.5,'font-weight':600},aimLayer).textContent=name;
+ if(note)make('text',{x:left+textX+name.length*7.7+7,y:middle+4.3,fill:'#8fb3bb','font-size':11},aimLayer).textContent=note;
 }
 function trackPointer(event){
  const bounds=rail.getBoundingClientRect();pointer={x:event.clientX-bounds.left,y:event.clientY-bounds.top};
@@ -239,8 +294,9 @@ function drawAxis(view,width){
 }
 function endpoints(value){
  if(value?.__atlas){
-  if(atlas&&value.__atlas.genesis!==atlas.genesis){pendingMoves=[];pressed=null;rail.style.cursor='default'}
+  if(atlas&&value.__atlas.genesis!==atlas.genesis){pages=new Map();askedPages=new Map();pendingMoves=[];pressed=null;rail.style.cursor='default'}
   atlas=value.__atlas;
+  if(atlas.ticket_pages)pages=new Map(atlas.ticket_pages.map(page=>[(BigInt(page.first)-1n)/pageTickets,page]));
   const acknowledged=atlas.pan_sequence??0;
   panSequence=Math.max(panSequence,acknowledged);
   pendingMoves=pendingMoves.filter(entry=>entry.sequence>acknowledged);

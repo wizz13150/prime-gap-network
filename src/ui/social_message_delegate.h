@@ -1,7 +1,9 @@
 #pragma once
 #include "social/social_bbcode.h"
 #include "social/social_timeline.h"
+#include "ui/gap_rosette.h"
 #include "ui/social_dark.h"
+#include "ui/social_miner_profile_panel.h"
 #include "ui/social_presentation.h"
 #include <QAbstractTextDocumentLayout>
 #include <QAbstractItemView>
@@ -27,7 +29,7 @@ constexpr int AvatarLeft=16,Avatar=38,TextLeft=68,Right=28;
 constexpr int DayBand=40,NewBand=22,GroupTop=12,NameLine=22,GroupedTop=1,Bottom=2,NoteLine=18;
 constexpr int BodyPixels=15;
 constexpr int CardGap=6;          // air above and below a chain card
-constexpr int CardHeight=54;
+constexpr int CardHeight=62;
 constexpr int ReplyLine=20;       // "answering …" above the name of a reply
 }
 class SocialMessageDelegate final:public QStyledItemDelegate {
@@ -137,35 +139,64 @@ public:
         return {option.rect.left()+SocialMessageMetrics::AvatarLeft,option.rect.top()+frame(message,option.rect.width()).body,
                 qMin(620,option.rect.width()-SocialMessageMetrics::AvatarLeft-SocialMessageMetrics::Right),SocialMessageMetrics::CardHeight};
     }
-    // A fact told by the chain: a framed card with its own colour and sign, never mistaken for a message.
+    // A fact told by the chain, never mistaken for a message (Alex, 20 Dec 2026: side by side, the cards were all the
+    // same). Three things tell one from the next: the miner's own disc and its tint, the merit in the colour the
+    // leaderboard gives it, and the sign of the fact, with the period a record beats.
     void paintCard(QPainter* painter,const QRect& card,const social::TimelineRow& message,bool hover,const QDateTime& now,const QTimeZone& zone)const{
         namespace D=SocialDark;using Kind=social::ChainCard::Kind;
-        const QRgb ink=message.cardKind==Kind::Gold?D::Gold:message.cardKind==Kind::MeritRecord?D::Accent:D::Link;
-        QPainterPath shape;shape.addRoundedRect(QRectF(card).adjusted(.5,.5,-.5,-.5),9,9);
-        painter->fillPath(shape,D::color(hover?D::Raised:D::Surface));painter->fillPath(shape,D::color(ink,18));
-        painter->setPen(QPen(D::color(ink,110),1));painter->setBrush(Qt::NoBrush);painter->drawPath(shape);
-        painter->save();painter->setClipPath(shape);painter->fillRect(QRect(card.left(),card.top(),4,card.height()),D::color(ink));painter->restore();
-        // The sign: a faceted Gold, a rising bar for a record, a plus for a newcomer.
-        const QPointF c(card.left()+30,card.center().y()+.5);painter->setPen(QPen(D::color(ink),1.8,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
-        if(message.cardKind==Kind::Gold){QPolygonF gem;gem<<QPointF(c.x(),c.y()-11)<<QPointF(c.x()+10,c.y()-3)<<QPointF(c.x(),c.y()+11)<<QPointF(c.x()-10,c.y()-3);
-            painter->setBrush(D::color(ink,70));painter->drawPolygon(gem);painter->drawLine(QPointF(c.x()-10,c.y()-3),QPointF(c.x()+10,c.y()-3));}
-        else if(message.cardKind==Kind::MeritRecord){painter->setBrush(Qt::NoBrush);QPolygonF rise;rise<<QPointF(c.x()-10,c.y()+8)<<QPointF(c.x()-3,c.y()+1)<<QPointF(c.x()+2,c.y()+5)<<QPointF(c.x()+10,c.y()-8);
-            painter->drawPolyline(rise);painter->drawLine(QPointF(c.x()+10,c.y()-8),QPointF(c.x()+4,c.y()-8));painter->drawLine(QPointF(c.x()+10,c.y()-8),QPointF(c.x()+10,c.y()-2));}
-        else{painter->setBrush(Qt::NoBrush);painter->drawEllipse(c,10,10);painter->drawLine(QPointF(c.x()-5,c.y()),QPointF(c.x()+5,c.y()));painter->drawLine(QPointF(c.x(),c.y()-5),QPointF(c.x(),c.y()+5));}
-        const int left=card.left()+56,width=qMax(40,card.right()-left-12);
-        painter->setFont(face(11));painter->setPen(D::color(D::TextFaint));
-        const auto label=social::cardTimeLabel(message,social::timelineStamp(message.time,now,zone));
-        const auto stamp=painter->fontMetrics().elidedText(label,Qt::ElideRight,qMax(0,width-30));
-        const int stampWidth=painter->fontMetrics().horizontalAdvance(stamp);
-        painter->drawText(QRect(card.right()-12-stampWidth,card.top()+8,stampWidth,16),Qt::AlignRight|Qt::AlignVCenter,stamp);
-        QFont title=face(11,QFont::Bold);title.setLetterSpacing(QFont::AbsoluteSpacing,.6);painter->setFont(title);painter->setPen(D::color(ink));
-        painter->drawText(QRect(left,card.top()+8,qMax(20,width-stampWidth-10),16),Qt::AlignLeft|Qt::AlignVCenter,painter->fontMetrics().elidedText(message.cardTitle.toUpper(),Qt::ElideRight,qMax(20,width-stampWidth-10)));
-        const auto who=SocialDisplayName(message.authorId,message.author);
-        painter->setFont(face(14,QFont::DemiBold));painter->setPen(D::color(D::Text));
-        const auto name=painter->fontMetrics().elidedText(who,Qt::ElideRight,width/2);const int used=painter->fontMetrics().horizontalAdvance(name)+7;
-        painter->drawText(QRect(left,card.top()+27,width,20),Qt::AlignLeft|Qt::AlignVCenter,name);
-        painter->setFont(face(14));painter->setPen(D::color(D::TextSoft));
-        painter->drawText(QRect(left+used,card.top()+27,qMax(0,width-used),20),Qt::AlignLeft|Qt::AlignVCenter,painter->fontMetrics().elidedText(message.body,Qt::ElideRight,qMax(0,width-used)));
+        const bool record=message.cardKind==Kind::MeritRecord,known=message.cardMerit>=0;
+        const QColor fact=D::color(message.cardKind==Kind::Gold?D::Gold:record?D::Accent:D::Link);
+        const QColor merit=known?meritInk(quint64(message.cardMerit),message.cardMerit>=4000):D::color(D::TextSoft);
+        const QColor edge=record&&known?merit:fact,miner=SocialAvatarColor(message.authorId);
+        const auto tint=[](QColor colour,int alpha){colour.setAlpha(alpha);return colour;};
+        QPainterPath shape;shape.addRoundedRect(QRectF(card).adjusted(.5,.5,-.5,-.5),10,10);
+        painter->fillPath(shape,D::color(hover?D::Raised:D::Surface));
+        {QLinearGradient own(card.topLeft(),card.topRight());own.setColorAt(0,tint(miner,hover?120:96));own.setColorAt(.5,tint(miner,0));painter->fillPath(shape,own);}
+        if(record){QLinearGradient won(card.topRight(),card.topLeft());won.setColorAt(0,tint(merit,58));won.setColorAt(.45,tint(merit,0));painter->fillPath(shape,won);}
+        painter->setPen(QPen(tint(edge,record?150:70),1));painter->setBrush(Qt::NoBrush);painter->drawPath(shape);
+        painter->save();painter->setClipPath(shape);painter->fillRect(QRect(card.left(),card.top(),4,card.height()),edge);painter->restore();
+        // The miner's disc, as everywhere in Social, with the sign of the fact on its edge.
+        const int middle=card.top()+card.height()/2;const QRect disc(card.left()+16,middle-19,38,38);
+        painter->setPen(Qt::NoPen);painter->setBrush(miner);painter->drawEllipse(disc);
+        painter->setFont(face(14,QFont::DemiBold));painter->setPen(D::color(D::Text));painter->drawText(disc,Qt::AlignCenter,SocialAvatarInitials(message.authorId,message.author));
+        const QPointF c(disc.right()-1,disc.bottom()-3);
+        painter->setPen(QPen(tint(edge,170),1));painter->setBrush(D::color(D::Deep));painter->drawEllipse(c,9.5,9.5);
+        if(message.cardKind==Kind::Gold)gapRosetteIcon(MeritTier::Gold,false).paint(painter,QRect(qRound(c.x())-7,qRound(c.y())-8,14,17));
+        else{painter->setPen(QPen(edge,1.7,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));painter->setBrush(Qt::NoBrush);
+            if(record){painter->drawPolyline(QPolygonF{{c.x()-5,c.y()+4},{c.x()-1.5,c.y()},{c.x()+1,c.y()+2},{c.x()+5,c.y()-4}});
+                painter->drawPolyline(QPolygonF{{c.x()+1.8,c.y()-4},{c.x()+5,c.y()-4},{c.x()+5,c.y()-.8}});}
+            else{painter->drawLine(QPointF(c.x()-4,c.y()),QPointF(c.x()+4,c.y()));painter->drawLine(QPointF(c.x(),c.y()-4),QPointF(c.x(),c.y()+4));}}
+        // On the right, the merit in the leaderboard's colour, and what a record beat.
+        int right=card.right()-16;
+        if(known){
+            const auto hundredths=[](qint64 value){return QString("%1.%2").arg(value/100).arg(value%100,2,10,QChar('0'));};
+            const bool beaten=message.cardBeaten>=0;const QString value=hundredths(message.cardMerit),under=beaten?"was "+hundredths(message.cardBeaten):QString("merit");
+            const QFont big=face(record?24:20,QFont::DemiBold),small=face(11);
+            const int wide=qMax(QFontMetrics(big).horizontalAdvance(value),QFontMetrics(small).horizontalAdvance(under));
+            painter->setFont(big);painter->setPen(merit);painter->drawText(QRect(right-wide,card.top()+7,wide,30),Qt::AlignRight|Qt::AlignVCenter,value);
+            painter->setFont(small);painter->setPen(D::color(D::TextMuted));painter->drawText(QRect(right-wide,card.top()+37,wide,16),Qt::AlignRight|Qt::AlignVCenter,under);
+            right-=wide+18;
+        }
+        // The name, then its key in small, as the leaderboard writes it.
+        const int left=card.left()+72,width=qMax(40,right-left);
+        const auto who=SocialDisplayName(message.authorId,message.author);const int cut=who.lastIndexOf(QString::fromUtf8(" \u00b7 "));
+        const QString key=cut>0?who.mid(cut+3):QString{};
+        painter->setFont(face(15,QFont::DemiBold));painter->setPen(D::color(D::Text));
+        const auto name=painter->fontMetrics().elidedText(cut>0?who.left(cut):who,Qt::ElideRight,width);const int used=painter->fontMetrics().horizontalAdvance(name)+9;
+        painter->drawText(QRect(left,card.top()+9,width,21),Qt::AlignLeft|Qt::AlignVCenter,name);
+        if(!key.isEmpty()&&width-used>40){painter->setFont(face(11));painter->setPen(D::color(D::TextFaint));
+            painter->drawText(QRect(left+used,card.top()+11,width-used,19),Qt::AlignLeft|Qt::AlignVCenter,painter->fontMetrics().elidedText(key,Qt::ElideRight,width-used));}
+        // Under it, the fact in its colour, then the block and the time.
+        const int line=card.top()+34;int at=left;
+        QFont title=face(10,QFont::Bold);title.setLetterSpacing(QFont::AbsoluteSpacing,.5);painter->setFont(title);
+        {const QString dot=QString::fromUtf8(" \u00b7 ");const QString words=(record?message.cardTitle.section(dot,0,0)+"  "+message.cardTitle.section(dot,1):message.cardTitle).toUpper().trimmed();
+         const auto shown=painter->fontMetrics().elidedText(words,Qt::ElideRight,qMax(20,width-14));const int pill=painter->fontMetrics().horizontalAdvance(shown)+14;
+         painter->setPen(Qt::NoPen);painter->setBrush(tint(edge,38));painter->drawRoundedRect(QRectF(at,line,pill,18),9,9);
+         painter->setPen(edge);painter->drawText(QRect(at,line,pill,18),Qt::AlignCenter,shown);at+=pill+9;}
+        const auto stamp=social::cardTimeLabel(message,social::timelineStamp(message.time,now,zone));
+        const QString rest=message.cardHeight>=0&&!stamp.contains("block ")?QString::fromUtf8("block %1 \u00b7 ").arg(message.cardHeight)+stamp:stamp;
+        painter->setFont(face(12));painter->setPen(D::color(D::TextMuted));
+        if(right-at>30)painter->drawText(QRect(at,line,right-at,18),Qt::AlignLeft|Qt::AlignVCenter,painter->fontMetrics().elidedText(rest,Qt::ElideRight,right-at));
     }
     // The "answering …" line of a reply; clicking it shows the original.
     QRect replyRect(const QStyleOptionViewItem& option,const QModelIndex& index)const{

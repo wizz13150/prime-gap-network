@@ -123,6 +123,26 @@ int main(int argc,char** argv){QApplication app(argc,argv);size_t checks{};auto 
         view.embeddedCommand(click);need(dismissed==1&&view.property("pgn_ticket_atlas_selected").toString().isEmpty(),"second click releases");
         chosen.clear();view.embeddedCommand(click);need(chosen==id&&dismissed==1,"third click selects again");
     }
+    {
+        // Alex 20 Dec 2026: the bubble shows a ticket nobody took as a hole. The bar reads the tickets around the arrow one by one.
+        QWidget surface;surface.resize(1200,300);view.embed();settle(20);
+        const auto pages=[&]{return view.auditProjection({},&surface).value("__atlas").toObject().value("ticket_pages").toArray();};
+        const auto near=[&](qint64 number){view.embeddedCommand({{"action","near"},{"ticket_number",QString::number(number)}});settle(2);};
+        need(pages().isEmpty(),"nothing is read before the arrow asks");
+        const qint64 number=detail.value("ticket_number").toString().toLongLong(),first=(number-1)/512*512+1;
+        reads=0;near(number);const auto one=pages();
+        need(reads==1&&askedBins==512&&one.size()==1&&one[0].toObject().value("first")==QString::number(first),"one page of 512 tickets around the arrow");
+        need(one[0].toObject().value("tip")==original.value("bestblockhash"),"a page names its block");
+        const auto stages=one[0].toObject().value("stages").toString();QSet<qint64> taken;
+        for(const auto& entry:original.value("details").toArray())taken.insert(entry.toObject().value("ticket_number").toString().toLongLong());
+        bool exact=stages.size()==512;for(int i=0;exact&&i<512;++i)exact=(stages[i]!=QChar('.'))==taken.contains(first+i);
+        need(exact,"every ticket taken has its stage and every other one is a hole");
+        for(const char* refused:{"0","-3","x","99999999999999999999"}){view.embeddedCommand({{"action","near"},{"ticket_number",refused}});}
+        need(reads==1&&pages().size()==1,"a wrong number reads nothing");
+        for(int i=1;i<=30;++i)near(first+512*i);
+        need(pages().size()==24,"the pages kept are bounded, whatever the length of the chain");
+        need(view.property("pgn_ticket_atlas_end").toString()==bounds(),"reading a page never moves the bar");
+    }
     view.hide();
     std::cout<<"PASS "<<checks<<" ticketatlas widget checks;actualRPCgeometry,narrow/widerender,exactselection,95bitoverview,transportpreservation,staleviewportrefusal;offscreenonly\n";return 0;
     }catch(const std::exception& e){std::cerr<<"FAIL after "<<checks<<": "<<e.what()<<'\n';return 1;}}

@@ -11,11 +11,14 @@ inline const QVector<Channel>& shippedChannels(){
     static const QVector<Channel> list{
         {"global","general","Everything about the network"},
         {"mining","mining","Rigs, settings and results"},
-        {"records-golds","records-golds","Golds found and merit records, told by the chain"},
         {"support","support","Questions and answers between miners"},
         {"testers","testers","Trying new versions before everyone else"},
         {"research","research","Prime gaps, numbers and ideas"},
         {"lounge","lounge","Everything else"},
+        // What the chain tells, apart and last: the Golds no longer bury the records (Alex, 20 Dec 2026). The
+        // records keep the id both shared until then, so what was written there stays.
+        {"records-golds","merit-records","Merit records of the hour, day, week, month and of all time, told by the chain",0,"On the chain"},
+        {"golds","golds","Every Gold found, told by the chain",0,"On the chain"},
     };
     return list;
 }

@@ -66,6 +66,37 @@ private:
     // The tickets the table shows now: a ticket taken since the last block is here before the Core knows it.
     std::optional<std::pair<Int,Int>> tableBounds_;
     int embeddedPanSequence_{};
+    // Ticket by ticket around the pointer, 512 at a time: a bin does not say which of its tickets nobody took
+    // (Alex, 20 Dec 2026: "ca gere mal les trous"). One character each: its stage's index, or '.' for a hole.
+    // A bounded number of pages, whatever the length of the chain.
+    static constexpr int PageTickets=512,PageLimit=24;
+    QMap<qint64,QJsonObject> pages_;QList<qint64> pageOrder_;QString pagesGenesis_;std::optional<qint64> pageWanted_;bool pageBusy_{};
+    void readPage(){
+        if(pageBusy_||!pageWanted_||!reader_||snapshot_.isEmpty())return;
+        const qint64 page=*pageWanted_;pageWanted_.reset();
+        const Int origin=pgn::wallet::atlasInteger(snapshot_.value("range_origin")),limit=pgn::wallet::atlasInteger(snapshot_.value("range_limit")),width=pgn::wallet::atlasInteger(snapshot_.value("ticket_width"));
+        if(width<=0||page<0)return;
+        const Int start=origin+Int(page)*PageTickets*width;if(start>=limit)return;
+        const int tickets=std::min(Int(PageTickets),Int((limit-start)/width)).convert_to<int>();if(tickets<1)return;
+        const auto first=text(start),last=text(start+width*tickets);pageBusy_=true;const QPointer<TicketAtlasView> guard(this);
+        reader_(first,last,tickets,[guard,page,first,last,tickets](QJsonObject value,QString error){
+            if(!guard)return;guard->pageBusy_=false;
+            if(error.isEmpty())error=pgn::wallet::validateTicketAtlas(value,guard->snapshot_.value("genesis").toString(),first,last,tickets);
+            if(error.isEmpty())guard->keepPage(page,value,tickets);
+            guard->readPage();
+        });
+    }
+    void keepPage(qint64 page,const QJsonObject& value,int tickets){
+        const auto bins=value.value("bins").toArray();if(bins.size()!=tickets)return;
+        QString stages(tickets,QChar('.'));
+        for(int i=0;i<tickets;++i){const auto held=bins[i].toObject().value("stages").toObject();
+            for(int s=0;s<5;++s)if(pgn::wallet::atlasInteger(held.value(pgn::wallet::AtlasStates[s]).toObject().value("positions"))>0)
+                if(stages[i]!=QChar('3'))stages[i]=QChar('0'+s);}  // a settled ticket stays settled, whoever else searched it
+        if(pagesGenesis_!=value.value("genesis").toString()){pages_.clear();pageOrder_.clear();pagesGenesis_=value.value("genesis").toString();}
+        pages_[page]=QJsonObject{{"first",QString::number(page*PageTickets+1)},{"tip",value.value("bestblockhash")},{"stages",stages}};
+        pageOrder_.removeAll(page);pageOrder_.append(page);while(pageOrder_.size()>PageLimit)pages_.remove(pageOrder_.takeFirst());
+        if(onViewportChanged)onViewportChanged();
+    }
     // The stage each ticket of the current table page shows, by request. The
     // rail draws these tickets with that stage, whatever its other sources say.
     QJsonArray tableStages_;QString tableStagesGenesis_;QHash<QString,QString> tableStageOf_;QSet<QString> tableCommitted_;
@@ -406,6 +437,11 @@ public:
     void embed(){embedded_=true;hide();QTimer::singleShot(0,this,[this]{fetch();});}
     void embeddedCommand(const QJsonObject& command){
         const auto action=command.value("action").toString();
+        if(action=="near"){ // the pointer moves on: only the last page asked for matters
+            static const QRegularExpression ticketNumber("^[1-9][0-9]{0,17}$");const auto number=command.value("ticket_number").toString();
+            if(ticketNumber.match(number).hasMatch()){pageWanted_=(number.toLongLong()-1)/PageTickets;readPage();}
+            return;
+        }
         if(action=="active")focusActive();
         else if(action=="ticket"&&!snapshot_.isEmpty()){
             static const QRegularExpression ticketNumber("^[1-9][0-9]{0,18}$");const auto number=command.value("ticket_number").toString();
@@ -447,6 +483,7 @@ public:
             for(const auto& entry:audits){const auto row=entry.toObject();const auto id=row.value("request_id").toString();
                 if(!id.isEmpty()&&row.value("jobs").isArray())reportStages.insert(id,ticketStageForReport(row));}
             map.insert("report_stages",reportStages);
+            if(!pages_.isEmpty()&&pagesGenesis_==snapshot_.value("genesis").toString()){QJsonArray kept;for(const auto& page:pages_)kept.append(page);map.insert("ticket_pages",kept);}
             result.insert("__atlas",map);}
         auto rows=audits;if(rows.isEmpty()){const auto details=snapshot_.value("details").toArray();for(int i=0;i<4&&!details.isEmpty();++i){auto row=details[std::min(details.size()-1,qsizetype(i)*details.size()/4)].toObject();row.insert("request_id",row.value("request"));rows.append(row);}}
         for(const auto& entry:rows){const auto row=entry.toObject();if(!row.value("start").isString()||!row.value("end").isString())continue;

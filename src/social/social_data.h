@@ -47,7 +47,7 @@ struct Identity {
 };
 // Read-only display data: no invented channel, member, presence or avatar fetch.
 // unread: messages from others newer than the reader's mark for that channel.
-struct Channel { QString id,name,description;int unread{}; };
+struct Channel { QString id,name,description;int unread{};QString category{}; };  // category: a group of the rail, after the plain channels
 struct Participant { QString id,name,presence;QStringList roleIds; };
 struct AccessRole { QString id,name;int position{};QStringList permissions;bool managed{}; };
 struct AccessMember { QString id,name;QStringList roleIds; };

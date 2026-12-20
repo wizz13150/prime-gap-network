@@ -307,15 +307,14 @@ static void cards(){
     const auto allA=reading(Window::AllTime,-1,{miner('1',"Ada",20,990,3000),miner('2',"Bo",7,900,2500)});
     const auto allB=reading(Window::AllTime,-1,{miner('1',"Ada",20,990,3000),miner('2',"Bo",8,1001,2500)});
     check(!chain.observe(&allA,allB,now)&&chain.cards().size()==1,"The same Gold seen through another period must not make a second card");
+    // Alex, 20 Dec 2026: the records of all time only.
     auto c=b;c.miners[1].largestGapMerit=RecordedGapMerit{3142,false};
-    check(chain.observe(&b,c,now)&&chain.cards().size()==2,"A merit above the best of the period must make a record card");
-    {const auto card=chain.cards()[1];check(card.kind==social::ChainCard::Kind::MeritRecord&&card.minerName=="Bo"&&card.title.contains("today")&&card.text.contains("31.42")&&card.text.contains("30.00")&&card.text.contains("1200"),
-        "The record card does not give the merit, the gap and what was beaten");}
-    // Alex, 18 Dec 2026: the same record beating today and all time is one card, under "all time".
+    check(!chain.observe(&b,c,now)&&chain.cards().size()==1,"A best of the day alone must not make a record card");
     {auto allRecord=allB;allRecord.miners[1].largestGapMerit=RecordedGapMerit{3142,false};
-    check(chain.observe(&allB,allRecord,now)&&chain.cards().size()==2&&chain.cards()[1].title.contains("all time")
-        &&chain.cards()[1].text.contains("31.42")&&chain.cards()[1].text.contains("was 30.00"),"One record beating two periods must make one card, under the widest");
-    check(!chain.observe(&b,c,now)&&chain.cards().size()==2&&chain.cards()[1].title.contains("all time"),"A narrower period must not bring the record back as a second card");}
+    check(chain.observe(&allB,allRecord,now)&&chain.cards().size()==2,"A merit above the best of all time must make a record card");
+    const auto card=chain.cards()[1];check(card.kind==social::ChainCard::Kind::MeritRecord&&card.minerName=="Bo"&&card.title.contains("all time")&&card.merit==3142&&card.beaten==3000
+        &&card.text.contains("31.42")&&card.text.contains("was 30.00")&&card.text.contains("1200"),"The record card does not give the merit, the gap and what was beaten");
+    check(!chain.observe(&allB,allRecord,now)&&chain.cards().size()==2,"The same record must not be told twice");}
     const auto nextDay=reading(Window::Day,200,{miner('2',"Bo",5,1100,9000)});
     check(!chain.observe(&c,nextDay,now)&&chain.cards().size()==2,"Readings of two different days must not be compared");
     {auto behind=c;behind.miners[1].acceptedGold.value="0";behind.leaderboardPeriod->height=900;
@@ -334,6 +333,8 @@ static void cards(){
         &&reborn.cards()[0].time==chain.cards()[0].time&&reborn.cards()[0].minerName==chain.cards()[0].minerName,"The cards read back after a restart differ from the ones saved");
      auto record=allC;record.miners[1].largestGapMerit=RecordedGapMerit{3142,false};
      check(!reborn.observe(&allC,record,now)&&reborn.cards().size()==chain.cards().size(),"A record already told before the restart must not come back as a second card");
+     auto saved=chain.toJson();auto old=saved[0].toObject();old["window"]=int(Window::Day);old["id"]="card:merit:old";
+     {QJsonArray before;before.append(old);ChainCards updated;updated.restore(before);check(updated.cards().isEmpty(),"A saved record of one day must leave the chat");}
      QJsonArray junk;junk.append(QJsonObject{{"kind",9},{"id","card:x"},{"window",0}});junk.append(QJsonObject{{"kind",0},{"id","evil"},{"window",0}});
      ChainCards guarded;guarded.restore(junk);check(guarded.cards().isEmpty(),"A damaged card file must not draw cards");}
     // In the conversation, a card stands alone between messages.
@@ -455,13 +456,17 @@ static void chainGoldCards(){
     check(cards[2].kind==social::ChainCard::Kind::MeritRecord&&cards[2].title.endsWith("all time")&&cards[2].text.contains("31.27")&&cards[2].text.contains("was 26.40"),
           "A record is told once, under the widest period it beats");
     check(cards[3].kind==social::ChainCard::Kind::Gold&&cards[3].text.contains("block 4"),"A Gold below 30 is a plain Gold");
-    check(cards[4].kind==social::ChainCard::Kind::MeritRecord&&cards[4].title.endsWith("of the day")&&cards[4].text.contains("was 28.00"),"A record of the day");
+    check(cards[2].merit==3127&&cards[2].beaten==2640&&cards[3].merit==2800&&cards[3].beaten<0,"A card carries its merit, and a record what it beat");
+    check(cards[4].kind==social::ChainCard::Kind::Gold,"The best of a day alone is a plain Gold (Alex, 20 Dec 2026)");
     check(cards[5].kind==social::ChainCard::Kind::Gold,"A merit under 30 sets no record");
     auto shuffled=golds;std::reverse(shuffled.begin(),shuffled.end());
     const auto again=social::chainCardsFromGolds(shuffled,names);
     bool same=again.size()==cards.size();for(int i=0;same&&i<cards.size();++i)same=again[i].id==cards[i].id&&again[i].text==cards[i].text&&again[i].title==cards[i].title;
     check(same,"The cards depend on the chain alone, not on the order it was read");
-    check(social::chainCardChannel("records-golds")&&!social::chainCardChannel("global"),"Chain cards belong to their own channel, never to General");
+    check(social::chainCardChannel("records-golds")&&social::chainCardChannel("golds")&&!social::chainCardChannel("global"),"Chain cards belong to their own channels, never to General");
+    const auto records=social::chainCardsOf("records-golds",cards),found=social::chainCardsOf("golds",cards);
+    check(records.size()==1&&records[0].kind==social::ChainCard::Kind::MeritRecord&&found.size()==5&&social::chainCardsOf("global",cards).isEmpty(),"Merit records in one channel, every other Gold in the other");
+    check(social::chainCardsOf("golds",cards,2).size()==2&&social::chainCardsOf("golds",cards,2)[1].id==found[4].id,"A long list keeps its newest cards");
 }
 int main(int argc,char** argv){
     try{

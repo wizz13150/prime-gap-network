@@ -566,7 +566,7 @@ void SocialView::renderChat(){
     social::TimelineInput input;input.entries=p.entries;input.self=identity_.subject;input.firstNewId=firstNewId_;
     input.selfNames={selfName_,selfName_.section(QString::fromUtf8(" \u00b7 "),0,0)};const auto channel=currentChannel();
     for(const auto& waiting:pendingMessages_)if(waiting.channel==channel)input.pending.append(waiting);
-    if(social::chainCardChannel(channel))input.cards=chainGolds_?chainCardsFromChain_:chainCards_.cards();
+    if(social::chainCardChannel(channel))input.cards=social::chainCardsOf(channel,chainGolds_?chainCardsFromChain_:chainCards_.cards());
     if(!chat->setRows(social::timeline(input),[this]{filter(0);}))filter(0);
 }
 void SocialView::renderList(int i){
@@ -1313,6 +1313,8 @@ void SocialView::renderChannels(const social::Snapshot& data){
         if(!drafts_.readMarks.contains(channel.id))markRead(channel.id,now-FirstVisitNewWindowMs);
         const bool current=channel.id==data.channel;const int unread=current&&reading?0:channel.unread;total+=unread;
         const QString text="#  "+channel.name;if(item->text()!=text)item->setText(text);
+        const QString category=row&&channelData_[row-1].category==channel.category?QString{}:channel.category;
+        if(item->data(ChannelCategoryRole).toString()!=category)item->setData(ChannelCategoryRole,category);
         if(item->data(ChannelNameRole).toString()!=channel.name)item->setData(ChannelNameRole,channel.name);
         if(item->data(ChannelUnreadRole).toInt()!=unread)item->setData(ChannelUnreadRole,unread);
         item->setToolTip(safeTip(unread>0?QString("%1 · %2 new").arg(channel.description).arg(SocialUnreadLabel(unread)):channel.description));

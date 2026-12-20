@@ -25,9 +25,6 @@ class ChainCards {
     static qint64 number(const Counter& counter){if(!counter.value)return -1;bool ok=false;const auto value=counter.value->toLongLong(&ok);return ok?value:-1;}
     static quint64 merit(const Miner& miner){return miner.largestGapMerit?miner.largestGapMerit->hundredths:0;}
     static QString meritText(quint64 hundredths){return QString("%1.%2").arg(hundredths/100).arg(hundredths%100,2,10,QChar('0'));}
-    static QString periodWords(Window window){
-        switch(window){case Window::Hour:return "this hour";case Window::Day:return "today";case Window::Week:return "this week";case Window::Month:return "this month";default:return "all time";}
-    }
     // Two readings can be compared when they count over the same period.
     static bool samePeriod(const Snapshot& before,const Snapshot& after){
         if(before.window!=after.window||before.leaderboardPeriod.has_value()!=after.leaderboardPeriod.has_value())return false;
@@ -40,16 +37,6 @@ class ChainCards {
         held_.append({card,window,count,readingHeight_});if(held_.size()>Limit)held_.remove(0,held_.size()-Limit);return true;
     }
     void publish(){cards_.clear();for(const auto& item:held_)cards_.append(item.card);}
-    // One record, one card (Alex, 18 Dec 2026: "c'est la même annonce"): a merit that beats several periods at once is
-    // shown once, under the widest period it beats (all time, then month, week, day, hour).
-    static int breadth(Window window){switch(window){case Window::AllTime:return 0;case Window::Month:return 1;case Window::Week:return 2;case Window::Day:return 3;default:return 4;}}
-    bool addRecord(const ChainCard& card,Window window,const QString& minerId,quint64 value){
-        for(auto& old:held_)if(old.card.kind==ChainCard::Kind::MeritRecord&&old.card.minerId==minerId&&old.count==qint64(value)){
-            if(breadth(window)>=breadth(old.window))return false; // already told under a wider period
-            const auto id=old.card.id;old.card=card;old.card.id=id;old.window=window;return true;
-        }
-        return add(card,window,qint64(value));
-    }
 public:
     const QVector<ChainCard>& cards()const{return cards_;}
     void clear(){held_.clear();cards_.clear();}
@@ -60,16 +47,18 @@ public:
             list.append(QJsonObject{{"kind",int(c.kind)},{"id",c.id},{"title",c.title},{"text",c.text},{"miner_id",c.minerId},
                 {"miner_name",c.minerName},{"time_ms",c.time.isValid()?c.time.toMSecsSinceEpoch():-1},
                 {"observed_ms",c.observedUtc.isValid()?c.observedUtc.toMSecsSinceEpoch():-1},
-                {"height",c.lastActivityHeight},{"window",int(item.window)},{"count",item.count},{"seen_height",item.seenHeight}});}
+                {"height",c.lastActivityHeight},{"merit",c.merit},{"beaten",c.beaten},{"window",int(item.window)},{"count",item.count},{"seen_height",item.seenHeight}});}
         return list;
     }
     void restore(const QJsonArray& list){
         held_.clear();
         for(const auto& value:list){const auto o=value.toObject();const auto kind=o.value("kind").toInt(-1),window=o.value("window").toInt(-1);
             if(kind<0||kind>int(ChainCard::Kind::NewMiner)||window<0||window>int(Window::Hour)||!o.value("id").toString().startsWith("card:"))continue;
+            if(ChainCard::Kind(kind)==ChainCard::Kind::MeritRecord&&Window(window)!=Window::AllTime)continue; // told before 20 Dec
             Held item;item.window=Window(window);item.count=o.value("count").toInteger();item.seenHeight=o.value("seen_height").toInteger(-1);auto& c=item.card;c.kind=ChainCard::Kind(kind);
             c.id=o.value("id").toString();c.title=o.value("title").toString();c.text=o.value("text").toString();
             c.minerId=o.value("miner_id").toString();c.minerName=o.value("miner_name").toString();c.lastActivityHeight=o.value("height").toInteger(-1);
+            c.merit=o.value("merit").toInteger(-1);c.beaten=o.value("beaten").toInteger(-1);
             if(const auto t=o.value("time_ms").toInteger(-1);t>0)c.time=QDateTime::fromMSecsSinceEpoch(t,QTimeZone::utc());
             if(const auto t=o.value("observed_ms").toInteger(-1);t>0)c.observedUtc=QDateTime::fromMSecsSinceEpoch(t,QTimeZone::utc());
             held_.append(item);}
@@ -98,7 +87,7 @@ public:
             if(was&&golds>goldsBefore&&goldsBefore>=0){
                 ChainCard card;card.kind=ChainCard::Kind::Gold;card.minerId=miner.id;card.minerName=miner.name;card.time=when;
                 card.id=height>=0?QString("card:gold:%1:%2").arg(miner.id).arg(height):QString("card:gold:%1:%2:%3").arg(miner.id).arg(int(after.window)).arg(golds);
-                card.title="Gold found";const auto found=golds-goldsBefore;
+                card.title="Gold found";card.lastActivityHeight=height;const auto found=golds-goldsBefore;
                 card.text=(found==1?QString("found a Gold"):QString("found %1 Golds").arg(found))+(height>=0?QString::fromUtf8(" \u00b7 block %1").arg(height):QString{});
                 changed|=add(card,after.window,golds);
             }
@@ -112,48 +101,45 @@ public:
             }
             if(merit(miner)>bestBefore&&(!champion||merit(miner)>merit(*champion)))champion=&miner;
         }
-        // A record needs something to beat: an empty period sets none.
-        if(champion&&bestBefore>0){
+        // The records of all time only (Alex, 20 Dec 2026). A record needs something to beat.
+        if(champion&&bestBefore>0&&after.window==Window::AllTime){
             ChainCard card;card.kind=ChainCard::Kind::MeritRecord;card.minerId=champion->id;card.minerName=champion->name;card.time=now;
+            card.merit=qint64(merit(*champion));card.beaten=qint64(bestBefore);
             card.id=QString("card:merit:%1:%2:%3").arg(int(after.window)).arg(champion->id).arg(merit(*champion));
-            card.title=QString::fromUtf8("Merit record \u00b7 ")+periodWords(after.window);
+            card.title=QString::fromUtf8("Merit record \u00b7 all time");
             card.text="reached merit "+meritText(merit(*champion))+(champion->largestRecordedGap.value?QString::fromUtf8(" \u00b7 gap %1").arg(*champion->largestRecordedGap.value):QString{})
                 +QString::fromUtf8(" \u00b7 was %1").arg(meritText(bestBefore));
-            changed|=addRecord(card,after.window,champion->id,merit(*champion));
+            changed|=add(card,after.window,qint64(merit(*champion)));
         }
         if(changed)publish();
         return changed;
     }
 };
-// The chain speaks in its own channel only, never in General (Alex, 19 Dec 2026).
-inline bool chainCardChannel(const QString& channel){return channel=="records-golds";}
+// The chain speaks in its own channels only, never in General (Alex, 19 Dec 2026): the merit records in one, the
+// Golds in the other, a first Gold among them (Alex, 20 Dec 2026: "les golds, c'est vraiment du spam").
+inline bool chainCardChannel(const QString& channel){return channel=="records-golds"||channel=="golds";}
+inline QVector<ChainCard> chainCardsOf(const QString& channel,const QVector<ChainCard>& cards,int limit=200){
+    QVector<ChainCard> out;if(!chainCardChannel(channel))return out;
+    const bool records=channel=="records-golds";
+    for(const auto& card:cards)if((card.kind==ChainCard::Kind::MeritRecord)==records)out.append(card);
+    if(limit>0&&out.size()>limit)out.remove(0,out.size()-limit);
+    return out;
+}
 
 
 // The cards read from the chain itself, block after block (Alex, 19 Dec 2026: "comme des messages, permanent pour tout
 // le monde"): every full node that reads the same chain shows the same cards, from the genesis on, whatever it saw
 // while it ran. One fact, one card:
 //  - a miner's first Gold: "New miner";
-//  - a Gold whose merit is at least 30 (Alex) and beats every earlier Gold of a UTC period that already had one:
-//    "Merit record", under the widest period it beats (all time, month, week, day, hour);
+//  - a Gold whose merit is at least 30 and beats every earlier Gold of the chain: "Merit record" (Alex, 20 Dec 2026:
+//    all time only; a best of the hour, day, week or month is a plain Gold);
 //  - any other Gold: "Gold found".
 // names: owner script (hex) -> (leaderboard id, name); an owner not in the ranking yet keeps its script as id.
 inline QVector<ChainCard> chainCardsFromGolds(QVector<ChainGold> golds,const QHash<QString,QPair<QString,QString>>& names,
-                                              int limit=200){
+                                              int limit=0){
     static constexpr double RecordFloor=30.0;
     std::sort(golds.begin(),golds.end(),[](const ChainGold& a,const ChainGold& b){return a.height<b.height;});
-    const auto periodStart=[](Window window,qint64 time)->qint64{
-        const qint64 day=time>=0?time/86400:(time-86399)/86400;
-        switch(window){
-        case Window::Hour:return time-((time%3600)+3600)%3600;
-        case Window::Day:return day*86400;
-        case Window::Week:return (day-(((day+3)%7)+7)%7)*86400;  // Monday 00:00 UTC, as the ranking's weeks
-        case Window::Month:{const auto d=QDateTime::fromSecsSinceEpoch(time,QTimeZone::utc()).date();return QDateTime(QDate(d.year(),d.month(),1),QTime(0,0),QTimeZone::utc()).toSecsSinceEpoch();}
-        default:return 0;}
-    };
-    const auto words=[](Window window){switch(window){case Window::AllTime:return QString("all time");case Window::Month:return QString("of the month");
-        case Window::Week:return QString("of the week");case Window::Day:return QString("of the day");default:return QString("of the hour");}};
-    const Window widest[]={Window::AllTime,Window::Month,Window::Week,Window::Day,Window::Hour};
-    QHash<QString,double> best[5];  // per window: period start -> best merit so far
+    double best=-1;
     QSet<QString> seen;QVector<ChainCard> cards;
     const auto meritText=[](double merit){return QString::number(std::floor(merit*100.0)/100.0,'f',2);};  // hundredths, as the ranking
     for(const auto& gold:golds){
@@ -162,22 +148,17 @@ inline QVector<ChainCard> chainCardsFromGolds(QVector<ChainGold> golds,const QHa
         ChainCard card;card.minerId=named.first.isEmpty()?gold.owner:named.first;card.minerName=named.second;
         card.time=gold.time>0?QDateTime::fromSecsSinceEpoch(gold.time,QTimeZone::utc()):QDateTime{};card.lastActivityHeight=gold.height;
         const bool first=!seen.contains(gold.owner);seen.insert(gold.owner);
-        std::optional<Window> record;double beaten=0;
-        if(std::isfinite(gold.merit)&&gold.merit>=0){
-            for(int w=0;w<5;++w){
-                const auto key=QString::number(periodStart(widest[w],gold.time));
-                const auto it=best[w].find(key);
-                if(!record&&it!=best[w].end()&&gold.merit>*it&&gold.merit>=RecordFloor){record=widest[w];beaten=*it;}
-                if(it==best[w].end()||gold.merit>*it)best[w][key]=gold.merit;
-            }
-        }
-        const auto merit=std::isfinite(gold.merit)&&gold.merit>=0?QString::fromUtf8(" \u00b7 merit %1").arg(meritText(gold.merit)):QString{};
+        const double beaten=best;
+        const bool known=std::isfinite(gold.merit)&&gold.merit>=0,record=known&&best>=0&&gold.merit>best&&gold.merit>=RecordFloor;
+        if(known){best=qMax(best,gold.merit);card.merit=qint64(std::floor(gold.merit*100.0));}
+        if(record)card.beaten=qint64(std::floor(beaten*100.0));
+        const auto merit=known?QString::fromUtf8(" \u00b7 merit %1").arg(meritText(gold.merit)):QString{};
         if(first){
             card.kind=ChainCard::Kind::NewMiner;card.id=QString("card:miner:%1").arg(gold.owner);card.title="New miner";
             card.text=QString::fromUtf8("found a first Gold \u00b7 block %1").arg(gold.height)+merit;
         }else if(record){
             card.kind=ChainCard::Kind::MeritRecord;card.id=QString("card:merit:%1").arg(gold.block);
-            card.title=QString::fromUtf8("Merit record \u00b7 ")+words(*record);
+            card.title=QString::fromUtf8("Merit record \u00b7 all time");
             card.text=QString("reached merit %1").arg(meritText(gold.merit))+QString::fromUtf8(" \u00b7 was %1 \u00b7 block %2").arg(meritText(beaten)).arg(gold.height);
         }else{
             card.kind=ChainCard::Kind::Gold;card.id=QString("card:gold:%1").arg(gold.block);card.title="Gold found";

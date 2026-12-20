@@ -7,13 +7,16 @@
 namespace pgn::ui {
 constexpr int ChannelUnreadRole=Qt::UserRole+70;
 constexpr int ChannelNameRole=Qt::UserRole+71;
+constexpr int ChannelCategoryRole=Qt::UserRole+72;   // on the first channel of a group: its title, drawn above it
+constexpr int ChannelCategoryHeight=38;
 inline QString SocialUnreadLabel(int unread){return unread>99?QStringLiteral("99+"):QString::number(unread);}
 // One channel in the rail: "#", its name, and how many messages wait there.
 // A channel with something new is brighter and carries a mark on its left edge.
 class SocialChannelDelegate final:public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
-    QSize sizeHint(const QStyleOptionViewItem&,const QModelIndex&)const override{return {120,34};}
+    static int categoryHeight(const QModelIndex& index){return index.data(ChannelCategoryRole).toString().isEmpty()?0:ChannelCategoryHeight;}
+    QSize sizeHint(const QStyleOptionViewItem&,const QModelIndex& index)const override{return {120,34+categoryHeight(index)};}
     static QRect badgeRect(const QRect& row,const QFontMetrics& metrics,int unread){
         if(unread<=0)return {};
         const int width=qMax(20,metrics.horizontalAdvance(SocialUnreadLabel(unread))+12);
@@ -22,7 +25,12 @@ public:
     void paint(QPainter* painter,const QStyleOptionViewItem& option,const QModelIndex& index)const override{
         namespace D=SocialDark;
         painter->save();painter->setRenderHint(QPainter::Antialiasing);
-        const QRect row=option.rect.adjusted(4,2,-4,-2);
+        const QRect row=option.rect.adjusted(4,2+categoryHeight(index),-4,-2);
+        if(const auto category=index.data(ChannelCategoryRole).toString();!category.isEmpty()){
+            const QRect head(option.rect.left()+4,option.rect.top(),option.rect.width()-8,ChannelCategoryHeight);
+            painter->setPen(QPen(D::color(D::Border),1));painter->drawLine(head.left(),head.top()+8,head.right(),head.top()+8);
+            QFont title=option.font;title.setPixelSize(12);title.setWeight(QFont::Normal);painter->setFont(title);painter->setPen(D::color(D::TextMuted));
+            painter->drawText(head.adjusted(0,14,0,0),Qt::AlignLeft|Qt::AlignVCenter,QFontMetrics(title).elidedText(category,Qt::ElideRight,head.width()));}
         const bool selected=option.state&QStyle::State_Selected,hover=option.state&QStyle::State_MouseOver;
         const int unread=index.data(ChannelUnreadRole).toInt();
         if(selected||hover){QPainterPath path;path.addRoundedRect(row,7,7);painter->fillPath(path,D::color(selected?D::Selected:D::Surface));}
