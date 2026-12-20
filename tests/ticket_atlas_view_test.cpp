@@ -1,5 +1,6 @@
 #include "ui/ticket_atlas_view.h"
 #include <QApplication>
+#include <QMenu>
 #include <QFile>
 #include <QElapsedTimer>
 #include <QThread>
@@ -55,8 +56,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);size_t checks{};auto 
     const double fraction=((middle-a)*1000000/(b-a)).convert_to<double>()/1000000.;size_t stage=0;while(stage<5&&detail.value("stage")!=AtlasStates[stage])++stage;
     const QPointF pos=view.inspectionPoint(detail.value("request").toString());need(pos.x()>=0,"rendered exact request is reachable");QString selected;view.inspect=[&](const QString& id,const QString& number){selected=id;need(!number.isEmpty(),"clicked Atlas entry keeps ticket number");};
     QMouseEvent press(QEvent::MouseButtonPress,pos,view.mapToGlobal(pos.toPoint()),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(&view,&press);QMouseEvent release(QEvent::MouseButtonRelease,pos,view.mapToGlobal(pos.toPoint()),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(&view,&release);
-    if(selected.isEmpty()){for(auto* menu:view.findChildren<QMenu*>())for(auto* action:menu->actions())if(action->text().startsWith(detail.value("request").toString().left(16))){action->trigger();menu->close();}}
-    need(selected==detail.value("request").toString(),"click or explicit overlap choice selects exact request");
+    need(selected==detail.value("request").toString(),"a click selects the exact request, without any menu");
     const auto retained=view.property("pgn_ticket_atlas_snapshot");fault="Injected offline atlas transport";view.findChild<QPushButton*>("pgn-atlas-overview")->click();settle(180);need(!view.property("pgn_ticket_atlas_error").toString().isEmpty(),"transport loss shown");need(view.property("pgn_ticket_atlas_snapshot")==retained,"transport loss retains prior verified data");
     fault.clear();view.findChild<QPushButton*>("pgn-atlas-overview")->click();settle(180);need(view.property("pgn_ticket_atlas_end").toString()==original.value("range_limit").toString(),"whole95bitdomain available");need(view.property("pgn_ticket_atlas_error").toString().isEmpty(),"transport recovery");
     const auto bitTicks=view.property("pgn_ticket_atlas_bit_ticks").toJsonArray();need(view.property("pgn_ticket_atlas_bit_scale").toBool(),"domain uses bit bands");const int lowBit=boost::multiprecision::msb(atlasInteger(original.value("range_origin")))+1,highBit=boost::multiprecision::msb(AtlasInteger(atlasInteger(original.value("range_limit"))-1))+1;need(bitTicks.size()==highBit-lowBit+1,"one visible graduation for every bit without omissions");for(int i=0;i<bitTicks.size();++i){const auto tick=bitTicks[i].toObject();need(tick.value("bits").toInt()==lowBit+i,"bit labels are consecutive");need(tick.value("scientific").toString().contains("× 10"),"every bit has a scientific coordinate");}
@@ -64,11 +64,16 @@ int main(int argc,char** argv){QApplication app(argc,argv);size_t checks{};auto 
     selected.clear();const QPointF clustered=view.inspectionPoint(detail.value("request").toString());
     QMouseEvent clusterPress(QEvent::MouseButtonPress,clustered,view.mapToGlobal(clustered.toPoint()),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(&view,&clusterPress);
     QMouseEvent clusterRelease(QEvent::MouseButtonRelease,clustered,view.mapToGlobal(clustered.toPoint()),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(&view,&clusterRelease);settle(180);
-    need(selected.isEmpty(),"overlapping markers never select arbitrary request");need(view.property("pgn_ticket_atlas_end").toString()==original.value("range_limit").toString(),"ambiguous marker never changes zoom"); for(auto* menu:view.findChildren<QMenu*>())menu->close();
+    need(selected.isEmpty(),"overlapping markers never select arbitrary request");need(view.property("pgn_ticket_atlas_end").toString()==original.value("range_limit").toString(),"ambiguous marker never changes zoom");
     const auto beforeMissStart=view.property("pgn_ticket_atlas_start"),beforeMissEnd=view.property("pgn_ticket_atlas_end");
     const QPointF miss(1190,100);QMouseEvent missPress(QEvent::MouseButtonPress,miss,view.mapToGlobal(miss.toPoint()),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(&view,&missPress);QMouseEvent missRelease(QEvent::MouseButtonRelease,miss,view.mapToGlobal(miss.toPoint()),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(&view,&missRelease);settle(180);
     need(view.property("pgn_ticket_atlas_start")==beforeMissStart&&view.property("pgn_ticket_atlas_end")==beforeMissEnd,"missed click preserves both viewport bounds");
-    view.embeddedCommand({{"action","bin"},{"index",0}});settle(20);need(view.property("pgn_ticket_atlas_start")==beforeMissStart&&view.property("pgn_ticket_atlas_end")==beforeMissEnd,"embedded bin inspection never changes zoom");for(auto* menu:view.findChildren<QMenu*>())menu->close();
+    view.setSelected({});view.embeddedCommand({{"action","ticket"},{"ticket_number",detail.value("ticket_number")}});settle(20);
+    need(selected==detail.value("request").toString(),"a click on a grouped mark opens the ticket its bubble names");
+    need(view.property("pgn_ticket_atlas_start")==beforeMissStart&&view.property("pgn_ticket_atlas_end")==beforeMissEnd,"opening a grouped ticket never changes zoom");
+    selected.clear();for(const char* refused:{"0","-1","x","9999999999999999999"}){view.embeddedCommand({{"action","ticket"},{"ticket_number",refused}});settle(5);}
+    need(selected.isEmpty(),"a ticket number outside the domain opens nothing");
+    need(view.findChildren<QMenu*>().isEmpty(),"no menu is left on the bar");
     view.findChild<QPushButton*>("pgn-atlas-overview")->click();settle(180);
     hold=true;view.focusActive();settle(180);need(held.size()==1,"one in-flight request");view.findChild<QPushButton*>("pgn-atlas-overview")->click();settle(180);held.takeFirst()(observed,{});settle(180);need(held.size()==1,"stale viewport replaced by latest request");need(view.property("pgn_ticket_atlas_snapshot").toJsonObject().value("end")==original.value("range_limit"),"stale response not adopted");
     held.takeFirst()(original,{});hold=false;settle(20);

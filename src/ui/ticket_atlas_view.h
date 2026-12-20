@@ -13,7 +13,6 @@
 #include <QHBoxLayout>
 #include <QPushButton>
 #include <QLabel>
-#include <QMenu>
 #include <QCursor>
 #include <QHash>
 #include <QSet>
@@ -209,25 +208,18 @@ private:
         if(inspect)inspect(id,number);
         else setSelected(id);
     }
-    void inspectRange(const QString& start,const QString& end,const QString& stage={}){
-        const QPointer<TicketAtlasView> guard(this);const auto viewportStart=first_,viewportEnd=last_;const auto position=QCursor::pos();
-        reader_(start,end,256,[guard,viewportStart,viewportEnd,stage,position](QJsonObject value,QString error){
+    // Alex 20 Dec 2026: a click opens the one ticket under the pointer. No menu to choose from a group any more.
+    void inspectTicket(const Int& number){
+        const Int width=pgn::wallet::atlasInteger(snapshot_.value("ticket_width")),origin=pgn::wallet::atlasInteger(snapshot_.value("range_origin"));
+        const Int start=origin+(number-1)*width;
+        if(width<=0||number<1||start+width>pgn::wallet::atlasInteger(snapshot_.value("range_limit")))return;
+        const QPointer<TicketAtlasView> guard(this);const auto viewportStart=first_,viewportEnd=last_;
+        reader_(text(start),text(start+width),1,[guard,viewportStart,viewportEnd,number=text(number)](QJsonObject value,QString error){
             if(!guard||guard->first_!=viewportStart||guard->last_!=viewportEnd)return;
             if(!error.isEmpty()){guard->status_->setText(error);return;}
-            QJsonArray rows;for(const auto& item:pgn::wallet::atlasDisplayDetails(value)){const auto row=item.toObject();if((stage.isEmpty()||row.value("stage").toString()==stage)&&!row.value("request").toString().isEmpty())rows.append(row);}
-            const bool partial=value.value("details_truncated").toBool();
-            if(rows.isEmpty()){
-                guard->status_->setText(partial
-                    ?QString("More tickets in this group · zoom in to find %1")
-                        .arg(stage.isEmpty()?QString("individual tickets"):ticketStagePresentation(stage).text)
-                    :QString("No ticket details available for this marker"));
-                return;
-            }
-            if(rows.size()==1&&!partial){guard->selectTicket(rows.first().toObject());return;}
-            auto* menu=new QMenu(guard);menu->setAttribute(Qt::WA_DeleteOnClose);
-            for(const auto& item:rows){const auto row=item.toObject();const auto id=row.value("request").toString();auto* action=menu->addAction("Ticket "+row.value("ticket_number").toString()+" · "+id.left(12));QObject::connect(action,&QAction::triggered,guard,[guard,row]{if(guard)guard->selectTicket(row);});}
-            if(partial){menu->addSeparator();menu->addAction("More tickets here · zoom in to narrow the view")->setEnabled(false);}
-            menu->popup(position);
+            for(const auto& item:pgn::wallet::atlasDisplayDetails(value)){const auto row=item.toObject();
+                if(row.value("ticket_number").toString()==number&&!row.value("request").toString().isEmpty()){guard->selectTicket(row);return;}}
+            guard->status_->setText("Ticket "+number+" is not assigned yet");
         });
     }
     void zoom(int steps,qreal x){
@@ -343,16 +335,14 @@ protected:
     void mousePressEvent(QMouseEvent* e)override{if(e->button()==Qt::LeftButton&&plot().contains(e->position())&&!snapshot_.isEmpty()){dragging_=true;pressed_=e->position().toPoint();pressedFirst_=first();pressedLast_=last();pressedBitScale_=bitScale_;setCursor(Qt::ClosedHandCursor);e->accept();}else QWidget::mousePressEvent(e);}
     void mouseMoveEvent(QMouseEvent* e)override{if(dragging_){const int dx=e->position().toPoint().x()-pressed_.x();if(pressedBitScale_){const auto a=atlasBitCoordinate(pressedFirst_),b=atlasBitCoordinate(pressedLast_);const auto delta=(Int(b-a)*dx/int(std::max(1.,plot().width()))).convert_to<qint64>();viewport(atlasBitInteger(a-delta),atlasBitInteger(b-delta));}else{const Int delta=(pressedLast_-pressedFirst_)*dx/int(std::max(1.,plot().width()));viewport(pressedFirst_-delta,pressedLast_-delta);}e->accept();}else QWidget::mouseMoveEvent(e);}
     void mouseReleaseEvent(QMouseEvent* e)override{if(!dragging_){QWidget::mouseReleaseEvent(e);return;}dragging_=false;setCursor(Qt::OpenHandCursor);
-        if((e->position().toPoint()-pressed_).manhattanLength()<6){QList<QJsonObject> found;for(const auto& hit:hits_)if(hit.first.contains(e->position())){
-                if(hit.second.value("atlas_bin").toBool()){
-                    inspectRange(hit.second.value("start").toString(),hit.second.value("end").toString(),
-                                 hit.second.value("stage").toString());
-                    return;
-                }
-                found.append(hit.second);
+        if((e->position().toPoint()-pressed_).manhattanLength()<6){const QPair<QRectF,QJsonObject>* nearest=nullptr;qreal least=0;
+            for(const auto& hit:hits_)if(hit.first.contains(e->position())){const auto away=std::abs(hit.first.center().x()-e->position().x());if(!nearest||away<least){nearest=&hit;least=away;}}
+            if(nearest){
+                if(bitScale_)status_->setText("Zoom in to open one ticket");
+                else if(nearest->second.value("atlas_bin").toBool())inspectTicket((at(e->position().x())-pgn::wallet::atlasInteger(snapshot_.value("range_origin")))/pgn::wallet::atlasInteger(snapshot_.value("ticket_width"))+1);
+                else selectTicket(nearest->second);
+                return;
             }
-            if(found.size()==1){selectTicket(found.first());return;}
-            if(found.size()>1){auto* menu=new QMenu(this);menu->setAttribute(Qt::WA_DeleteOnClose);for(const auto& row:found){auto* action=menu->addAction(row.value("request").toString().left(16));connect(action,&QAction::triggered,this,[this,row]{selectTicket(row);});}menu->popup(e->globalPosition().toPoint());return;}
         }
         requestSoon();e->accept();
     }
@@ -417,9 +407,9 @@ public:
     void embeddedCommand(const QJsonObject& command){
         const auto action=command.value("action").toString();
         if(action=="active")focusActive();
-        else if(action=="bin"){
-            const auto bins=snapshot_.value("bins").toArray();const int index=command.value("index").toInt(-1);
-            if(index>=0&&index<bins.size()){const auto bin=bins[index].toObject();inspectRange(bin.value("start").toString(),bin.value("end").toString(),command.value("stage").toString());}
+        else if(action=="ticket"&&!snapshot_.isEmpty()){
+            static const QRegularExpression ticketNumber("^[1-9][0-9]{0,18}$");const auto number=command.value("ticket_number").toString();
+            if(ticketNumber.match(number).hasMatch())inspectTicket(Int(number.toStdString()));
         }
         else if(action=="overview")focusNetworkDomain();
         else if(action=="zoom")zoom(std::clamp(command.value("steps").toInt(),-4,4),plot().left()+plot().width()*std::clamp(command.value("x_ppm").toInt(500000),0,1000000)/1000000.);
