@@ -373,6 +373,45 @@ class WorkRelayTests(unittest.TestCase):
         sim.run_until(lambda: sim.relays[2].has(audit), limit=2000)
         self.assertIn("data", frames)
 
+    def test_a_failed_delivery_is_offered_again_never_lost(self):
+        """Astra, 20 Dec 2026: the relay marked a piece seen before the application took it; one failed delivery
+        (a report the gateway could not stage at that instant) lost it for good. It is offered again here."""
+        sim = Sim([1, 2], line(2))
+        original, failures = sim.relays[2].on_piece, []
+
+        def flaky(hexid, kind, data):
+            if not failures:
+                failures.append(hexid)
+                return False
+            return original(hexid, kind, data)
+        sim.relays[2].on_piece = flaky
+        h = sim.relays[1].publish("report", signed(b"report-flaky" + b"r" * 60))
+        sim.run_until(lambda: h in sim.arrivals[2], limit=300)
+        self.assertEqual(failures, [h])
+        self.assertGreaterEqual(sim.relays[2].stats["redelivered"], 1)
+
+    def test_a_reservation_waiting_for_its_report_goes_on_when_the_report_arrives(self):
+        """Astra, 20 Dec 2026 (bench zero-doublon10, range 5): a reservation waiting for its owner's report on its
+        previous range was judged again only at 1, 3, 7, 15, 31 and 63 s. It is judged again when the report is
+        delivered, whatever its count of tries."""
+        reports = set()
+
+        def judge(kind, data):
+            if kind == "reservation":
+                return True if reports else None
+            if kind == "report":
+                reports.add(data)
+            return verify(kind, data)
+        sim = Sim([1, 2], line(2), verify_2=judge)
+        sim.run_until(lambda: sim.relays[1]._peers and sim.relays[2]._peers, limit=500)
+        r = sim.relays[1].publish("reservation", signed(b"reservation-next" + b"n" * 60))
+        key = bytes.fromhex(r)
+        sim.run_until(lambda: key in sim.relays[2]._pending and sim.relays[2]._pending[key][3] >= 2, limit=1000)
+        sim.relays[1].publish("report", signed(b"report-previous" + b"p" * 60))
+        start = sim.clock.t
+        sim.run_until(lambda: r in sim.arrivals[2], limit=2000)
+        self.assertLess(sim.clock.t - start, 0.5, "judged again as soon as the report was delivered")
+
     def test_a_wake_never_rejudges_pieces_waiting_for_a_block(self):
         """Astra, review of 20 Dec 2026 (and the rosettes of bench zero-doublon10): a wake at each delivery
         re-judged every waiting piece five times a second on the relay's single thread. Only pieces in their first
@@ -396,6 +435,29 @@ class WorkRelayTests(unittest.TestCase):
             for _ in range(10):
                 sim.tick()
         self.assertLessEqual(len(calls) - before, 3 * 50, "timers only: at most a few checks per waiting piece")
+
+    def test_a_wake_never_rejudges_a_fresh_ordinary_piece(self):
+        """Benches zero-doublon10 and 11 (WIZZ, 25 miners, 20 Dec 2026): pieces under a second old were judged five
+        times a second, each judgement asking Core on the relay's single thread. Only urgent pieces are woken."""
+        calls = []
+
+        def judge(kind, data):
+            if kind == "rosette":
+                calls.append(kind)
+                return None
+            return verify(kind, data)
+        sim = Sim([1, 2], line(2), verify_2=judge)
+        sim.run_until(lambda: sim.relays[1]._peers and sim.relays[2]._peers, limit=500)
+        for i in range(20):
+            sim.relays[1].publish("rosette", signed(b"fresh%03d" % i), flush=False)
+        sim.relays[1].flush()
+        sim.run_until(lambda: len(sim.relays[2]._pending) == 20, limit=2000)
+        before = len(calls)
+        for i in range(8):  # a delivery every 0.1 s during the rosettes' first second
+            sim.relays[1].publish("audit", signed(b"aud-fresh%03d" % i + b"x" * 40))
+            for _ in range(10):
+                sim.tick()
+        self.assertLessEqual(len(calls) - before, 20, "each fresh rosette judged again once, on its own timer")
 
     def test_a_take_that_comes_with_its_report_is_delivered_in_the_same_turn(self):
         """Fable and Astra, 20 Dec 2026: a reply was judged whole before anything was delivered, so a take whose
