@@ -133,8 +133,9 @@ public:
     // The Golds of the chat's cards, oldest first: the newest ones and the newest merit records, each already judged.
     QVector<social::ChainGold> cardGolds(int limit)const{
         QVector<social::ChainGold> out;if(!open_)return out;QSqlQuery q(base());q.setForwardOnly(true);
-        const QString fields("SELECT height,block,time,owner,merit,ticket_number,gap,first,best FROM award WHERE grp=0 "),order(" ORDER BY height DESC LIMIT ?");QSet<int> seen;
-        for(const auto& terms:{QString(),"AND "+record()}){q.prepare(fields+terms+order);q.addBindValue(limit);if(!q.exec())return {};
+        const QString fields("SELECT height,block,time,owner,merit,ticket_number,gap,first,best FROM award "),order(" ORDER BY height DESC LIMIT ?");QSet<int> seen;
+        // Named index: left to itself the planner walks every Gold of the chain to find the records.
+        for(const auto& terms:{QString("WHERE grp=0"),"INDEXED BY award_record WHERE grp=0 AND "+record()}){q.prepare(fields+terms+order);q.addBindValue(limit);if(!q.exec())return {};
             while(q.next()){social::ChainGold g;g.height=q.value(0).toInt();if(seen.contains(g.height))continue;seen.insert(g.height);
                 g.block=q.value(1).toString();g.time=q.value(2).toLongLong();g.owner=q.value(3).toString();g.merit=q.value(4).isNull()?-1:q.value(4).toDouble();g.gap=q.value(6).toLongLong()>0?q.value(6).toLongLong():-1;
                 g.judged=true;g.first=q.value(7).toBool();g.best=q.value(8).isNull()?-1:q.value(8).toDouble();
