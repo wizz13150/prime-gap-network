@@ -398,7 +398,7 @@ class BlockExplorerView final:public QWidget {
             // Until its report settles, the ticket of a Gold is not known: this Gold is all that is sure.
             QVector<social::ChainGold> golds;
             for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards)if(a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium)
-                golds.append({a.height,a.block,a.time,a.owner,std::isfinite(a.merit)?a.merit:-1.0,counts.value(a.ticketNumber,{1,0,0,0})});
+                golds.append({a.height,a.block,a.time,a.owner,std::isfinite(a.merit)?a.merit:-1.0,counts.value(a.ticketNumber,{1,0,0,0}),a.gap>0?qint64(a.gap):-1});
             onChainGolds(golds);}
         if(onRosetteCounts)onRosetteCounts(counts);
         if(!onGoldMerits)return;QHash<QString,double> merits;

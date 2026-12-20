@@ -47,7 +47,7 @@ public:
             list.append(QJsonObject{{"kind",int(c.kind)},{"id",c.id},{"title",c.title},{"text",c.text},{"miner_id",c.minerId},
                 {"miner_name",c.minerName},{"time_ms",c.time.isValid()?c.time.toMSecsSinceEpoch():-1},
                 {"observed_ms",c.observedUtc.isValid()?c.observedUtc.toMSecsSinceEpoch():-1},
-                {"height",c.lastActivityHeight},{"merit",c.merit},{"beaten",c.beaten},{"window",int(item.window)},{"count",item.count},{"seen_height",item.seenHeight}});}
+                {"height",c.lastActivityHeight},{"merit",c.merit},{"beaten",c.beaten},{"gap",c.gap},{"window",int(item.window)},{"count",item.count},{"seen_height",item.seenHeight}});}
         return list;
     }
     void restore(const QJsonArray& list){
@@ -58,7 +58,7 @@ public:
             Held item;item.window=Window(window);item.count=o.value("count").toInteger();item.seenHeight=o.value("seen_height").toInteger(-1);auto& c=item.card;c.kind=ChainCard::Kind(kind);
             c.id=o.value("id").toString();c.title=o.value("title").toString();c.text=o.value("text").toString();
             c.minerId=o.value("miner_id").toString();c.minerName=o.value("miner_name").toString();c.lastActivityHeight=o.value("height").toInteger(-1);
-            c.merit=o.value("merit").toInteger(-1);c.beaten=o.value("beaten").toInteger(-1);
+            c.merit=o.value("merit").toInteger(-1);c.beaten=o.value("beaten").toInteger(-1);c.gap=o.value("gap").toInteger(-1);
             if(const auto t=o.value("time_ms").toInteger(-1);t>0)c.time=QDateTime::fromMSecsSinceEpoch(t,QTimeZone::utc());
             if(const auto t=o.value("observed_ms").toInteger(-1);t>0)c.observedUtc=QDateTime::fromMSecsSinceEpoch(t,QTimeZone::utc());
             held_.append(item);}
@@ -105,6 +105,7 @@ public:
         if(champion&&bestBefore>0&&after.window==Window::AllTime){
             ChainCard card;card.kind=ChainCard::Kind::MeritRecord;card.minerId=champion->id;card.minerName=champion->name;card.time=now;
             card.merit=qint64(merit(*champion));card.beaten=qint64(bestBefore);
+            if(champion->largestRecordedGap.value)card.gap=champion->largestRecordedGap.value->toLongLong();
             card.id=QString("card:merit:%1:%2:%3").arg(int(after.window)).arg(champion->id).arg(merit(*champion));
             card.title=QString::fromUtf8("Merit record \u00b7 all time");
             card.text="reached merit "+meritText(merit(*champion))+(champion->largestRecordedGap.value?QString::fromUtf8(" \u00b7 gap %1").arg(*champion->largestRecordedGap.value):QString{})
@@ -146,7 +147,7 @@ inline QVector<ChainCard> chainCardsFromGolds(QVector<ChainGold> golds,const QHa
         if(gold.height<=0||gold.owner.isEmpty())continue;
         const auto named=names.value(gold.owner);
         ChainCard card;card.minerId=named.first.isEmpty()?gold.owner:named.first;card.minerName=named.second;
-        card.time=gold.time>0?QDateTime::fromSecsSinceEpoch(gold.time,QTimeZone::utc()):QDateTime{};card.lastActivityHeight=gold.height;card.rosettes=gold.rosettes;
+        card.time=gold.time>0?QDateTime::fromSecsSinceEpoch(gold.time,QTimeZone::utc()):QDateTime{};card.lastActivityHeight=gold.height;card.rosettes=gold.rosettes;card.gap=gold.gap;
         const bool first=!seen.contains(gold.owner);seen.insert(gold.owner);
         const double beaten=best;
         const bool known=std::isfinite(gold.merit)&&gold.merit>=0,record=known&&best>=0&&gold.merit>best&&gold.merit>=RecordFloor;

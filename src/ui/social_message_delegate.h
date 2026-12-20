@@ -137,7 +137,7 @@ public:
     QRect cardRect(const QStyleOptionViewItem& option,const QModelIndex& index)const{
         const auto message=row(index);if(message.kind!=social::TimelineRow::Kind::Card)return {};
         return {option.rect.left()+SocialMessageMetrics::AvatarLeft,option.rect.top()+frame(message,option.rect.width()).body,
-                qMin(620,option.rect.width()-SocialMessageMetrics::AvatarLeft-SocialMessageMetrics::Right),SocialMessageMetrics::CardHeight};
+                qMin(680,option.rect.width()-SocialMessageMetrics::AvatarLeft-SocialMessageMetrics::Right),SocialMessageMetrics::CardHeight};
     }
     // A fact told by the chain, never mistaken for a message (Alex, 20 Dec 2026: side by side, the cards were all the
     // same). Three things tell one from the next: the miner's own disc and its tint, the merit in the colour the
@@ -170,7 +170,8 @@ public:
         int right=card.right()-16;
         if(known){
             const auto hundredths=[](qint64 value){return QString("%1.%2").arg(value/100).arg(value%100,2,10,QChar('0'));};
-            const bool beaten=message.cardBeaten>=0;const QString value=hundredths(message.cardMerit),under=beaten?"was "+hundredths(message.cardBeaten):QString("merit");
+            const bool beaten=message.cardBeaten>=0;const QString value=hundredths(message.cardMerit),gap=message.cardGap>0?QString("gap %1").arg(message.cardGap):QString(),
+                was=beaten?"was "+hundredths(message.cardBeaten):QString(),under=gap.isEmpty()&&was.isEmpty()?QString("merit"):gap+(gap.isEmpty()||was.isEmpty()?QString():QString::fromUtf8(" \u00b7 "))+was;
             const QFont big=face(record?24:20,QFont::DemiBold),small=face(11);
             // The room of five digits, so that the rosettes of every card stand in the same columns.
             const int wide=qMax(QFontMetrics(big).horizontalAdvance(value),qMax(QFontMetrics(face(24,QFont::DemiBold)).horizontalAdvance("88.88"),QFontMetrics(small).horizontalAdvance(under)));
@@ -193,7 +194,7 @@ public:
         // Under it, the fact in its colour, then the block and the time.
         const int line=card.top()+34;int at=left;
         QFont title=face(10,QFont::Bold);title.setLetterSpacing(QFont::AbsoluteSpacing,.5);painter->setFont(title);
-        {const QString dot=QString::fromUtf8(" \u00b7 ");const QString words=(record?message.cardTitle.section(dot,0,0)+"  "+message.cardTitle.section(dot,1):message.cardTitle).toUpper().trimmed();
+        {const QString words=record?QStringLiteral("ALL-TIME RECORD"):message.cardTitle.toUpper().trimmed();  // the only records kept
          const auto shown=painter->fontMetrics().elidedText(words,Qt::ElideRight,qMax(20,width-14));const int pill=painter->fontMetrics().horizontalAdvance(shown)+14;
          painter->setPen(Qt::NoPen);painter->setBrush(tint(edge,38));painter->drawRoundedRect(QRectF(at,line,pill,18),9,9);
          painter->setPen(edge);painter->drawText(QRect(at,line,pill,18),Qt::AlignCenter,shown);at+=pill+9;}

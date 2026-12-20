@@ -312,7 +312,7 @@ static void cards(){
     check(!chain.observe(&b,c,now)&&chain.cards().size()==1,"A best of the day alone must not make a record card");
     {auto allRecord=allB;allRecord.miners[1].largestGapMerit=RecordedGapMerit{3142,false};
     check(chain.observe(&allB,allRecord,now)&&chain.cards().size()==2,"A merit above the best of all time must make a record card");
-    const auto card=chain.cards()[1];check(card.kind==social::ChainCard::Kind::MeritRecord&&card.minerName=="Bo"&&card.title.contains("all time")&&card.merit==3142&&card.beaten==3000
+    const auto card=chain.cards()[1];check(card.kind==social::ChainCard::Kind::MeritRecord&&card.minerName=="Bo"&&card.title.contains("all time")&&card.merit==3142&&card.beaten==3000&&card.gap==1200
         &&card.text.contains("31.42")&&card.text.contains("was 30.00")&&card.text.contains("1200"),"The record card does not give the merit, the gap and what was beaten");
     check(!chain.observe(&allB,allRecord,now)&&chain.cards().size()==2,"The same record must not be told twice");}
     const auto nextDay=reading(Window::Day,200,{miner('2',"Bo",5,1100,9000)});
@@ -456,9 +456,9 @@ static void chainGoldCards(){
     check(cards[2].kind==social::ChainCard::Kind::MeritRecord&&cards[2].title.endsWith("all time")&&cards[2].text.contains("31.27")&&cards[2].text.contains("was 26.40"),
           "A record is told once, under the widest period it beats");
     check(cards[3].kind==social::ChainCard::Kind::Gold&&cards[3].text.contains("block 4"),"A Gold below 30 is a plain Gold");
-    {auto ticket=golds;ticket[3].rosettes={1,2,6,14};const auto shown=social::chainCardsFromGolds(ticket,names);
+    {auto ticket=golds;ticket[3].rosettes={1,2,6,14};ticket[3].gap=1332;const auto shown=social::chainCardsFromGolds(ticket,names);
      social::TimelineInput in;in.zone=QTimeZone::utc();in.self="a";in.cards=shown;const auto rows=social::timeline(in);in.cards[3].rosettes={1,2,6,15};const auto later=social::timeline(in);
-     check(shown[3].rosettes==QList<int>{1,2,6,14}&&shown[4].rosettes.isEmpty()&&rows.size()==6&&rows[3].cardRosettes==shown[3].rosettes&&rows[3].stamp()!=later[3].stamp()&&rows[2].stamp()==later[2].stamp(),
+     check(shown[3].rosettes==QList<int>{1,2,6,14}&&shown[3].gap==1332&&shown[4].gap<0&&rows[3].cardGap==1332&&shown[4].rosettes.isEmpty()&&rows.size()==6&&rows[3].cardRosettes==shown[3].rosettes&&rows[3].stamp()!=later[3].stamp()&&rows[2].stamp()==later[2].stamp(),
            "A card carries the rosettes of its ticket and is drawn again when one is added");}
     check(cards[2].merit==3127&&cards[2].beaten==2640&&cards[3].merit==2800&&cards[3].beaten<0,"A card carries its merit, and a record what it beat");
     check(cards[4].kind==social::ChainCard::Kind::Gold,"The best of a day alone is a plain Gold (Alex, 20 Dec 2026)");
