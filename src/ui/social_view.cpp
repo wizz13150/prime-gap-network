@@ -157,7 +157,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             auto* title=text("Leaderboard");title->setObjectName("pgn-social-ranking-title");auto* titleRow=new QHBoxLayout;titleRow->setSpacing(12);titleRow->addWidget(title);
             // Robert, 12 Dec 2026: the miners, or the best ranges, over the same periods.
             auto* mode=new QWidget;mode->setObjectName("pgn-social-ranking-mode");auto* modeBox=new QHBoxLayout(mode);modeBox->setContentsMargins(3,3,3,3);modeBox->setSpacing(2);auto* modes=new QButtonGroup(mode);modes->setExclusive(true);
-            for(const bool ranges:{false,true}){auto* button=new QPushButton(ranges?"Record ranges":"Miners");button->setObjectName(ranges?"pgn-social-mode-ranges":"pgn-social-mode-miners");button->setCheckable(true);button->setChecked(!ranges);button->setMinimumHeight(32);
+            for(const bool ranges:{false,true}){auto* button=new QPushButton(ranges?"Top 100 ranges":"Miners");button->setObjectName(ranges?"pgn-social-mode-ranges":"pgn-social-mode-miners");button->setCheckable(true);button->setChecked(!ranges);button->setMinimumHeight(32);
                 modes->addButton(button);modeBox->addWidget(button);connect(button,&QPushButton::clicked,this,[this,ranges]{showRankedRanges(ranges);});}
             titleRow->addWidget(mode);titleRow->addStretch();titleRow->addWidget(p.windowInfo);cap->addLayout(titleRow);
             p.search->setPlaceholderText("Search loaded miners");p.search->setMaximumWidth(330);p.search->setMinimumWidth(230);tools->setStretchFactor(p.search,0);tools->insertStretch(1,1);p.refresh->setMinimumHeight(32);

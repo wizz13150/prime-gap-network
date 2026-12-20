@@ -10,7 +10,7 @@
 #include "ui/gap_rosette.h"
 #include "ui/loading_outline.h"
 #include "ui/public_report_name.h"
-#include "ui/scientific_coverage_presentation.h"
+#include "ui/coverage_banner.h"
 #include "ui/table_pager.h"
 #include "ui/ticket_atlas_view.h"
 #include <QWidget>
@@ -129,7 +129,7 @@ private:
     bool auditRefreshPending_{},selectionDismissed_{};
     QLabel* legend_{};QSet<QString> hiddenStages_; // Stages switched off in the legend, for this session only.
     QStringList prefetch_;bool prefetchBusy_{};quint64 prefetchGeneration_{},selectionGeneration_{};QString seekRequest_;bool revealRequested_{};
-    TicketAtlasView* atlas_{};QLabel* coverage_{};
+    TicketAtlasView* atlas_{};CoverageBanner* coverage_{};
     QSplitter *content_{},*workspace_{};
     static constexpr int PageRows=100;
     TablePager* pager_{};QLabel* pageTotal_{};
@@ -638,14 +638,8 @@ private:
             summary_->setText(QString("%1 shown · at least %2 network tickets").arg(table_->rowCount()).arg(totalTickets()));
         else summary_->setText(QString("%1 shown · %2 network tickets").arg(table_->rowCount()).arg(totalTickets()));
     }
-    // The coverage summary of the current page, its "Next unissued" cell fitted to the label's width.
     ScientificCoveragePresentation presentCoverage(){
-        auto font=coverage_->font();font.setPixelSize(22);font.setWeight(QFont::DemiBold);
-        const QFontMetrics metrics(font);
-        const auto coverage=scientificCoveragePresentation(snapshot_,{int(coverage_->contentsRect().width()*0.44)-12,
-            [metrics](const QString& text){return metrics.horizontalAdvance(text);}});
-        coverage_->setText(coverage.available?coverage.richText:coverage.text);
-        coverage_->setAccessibleDescription(coverage.text);coverage_->setToolTip(coverage.tooltip);
+        const auto coverage=scientificCoveragePresentation(snapshot_);coverage_->present(coverage);
         return coverage;
     }
     bool currentSelection(const QString& id,quint64 generation)const{
@@ -920,7 +914,7 @@ protected:
         }
         return QWidget::eventFilter(watched,event);
     }
-    void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);if(coverage_&&!snapshot_.isEmpty())presentCoverage();if(!content_)return;const auto orientation=width()>=1050?Qt::Horizontal:Qt::Vertical;if(content_->orientation()!=orientation){content_->setOrientation(orientation);content_->setSizes(orientation==Qt::Horizontal?QList<int>{850,420}:QList<int>{320,220});}}
+    void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);if(!content_)return;const auto orientation=width()>=1050?Qt::Horizontal:Qt::Vertical;if(content_->orientation()!=orientation){content_->setOrientation(orientation);content_->setSizes(orientation==Qt::Horizontal?QList<int>{850,420}:QList<int>{320,220});}}
     void showEvent(QShowEvent* event)override{QWidget::showEvent(event);queueRefresh();if(onShown)onShown();}
 void presentStatus(const QString& text,bool error=false){status_->setText(status_->fontMetrics().elidedText(text,Qt::ElideRight,statusSlot_->width()));status_->setToolTip(text);statusSlot_->setCurrentWidget(summary_);if(table_)table_->setToolTip(text);}
 public:
@@ -973,7 +967,7 @@ public:
 #endif
     }
     NetworkWorkView(PageReader pageReader,DetailReader details,QWidget* parent=nullptr,TicketAtlasView::Reader atlas={}):QWidget(parent),pageReader_(std::move(pageReader)),detailReader_(std::move(details)){
-        setObjectName("pgn-network-work-explorer");auto* box=new QVBoxLayout(this);box->setContentsMargins(18,14,18,14);coverage_=new QLabel("Scientific coverage unavailable");coverage_->setObjectName("pgn-scientific-coverage");coverage_->setAccessibleName("Scientific coverage");coverage_->setStyleSheet("QLabel#pgn-scientific-coverage{font:13px 'Segoe UI';color:#d8f3ee;background:#0b252c;border:1px solid #27525b;border-left:3px solid #63dfb3;border-radius:6px;padding:3px 10px;}");coverage_->setWordWrap(true);box->addWidget(coverage_);auto* top=new QHBoxLayout;search_=new QLineEdit;search_->setObjectName("pgn-work-ticket-search");search_->setPlaceholderText("Find a ticket number or filter this page");search_->setClearButtonEnabled(true);filter_=new QComboBox;filter_->setObjectName("pgn-network-ticket-filter");filter_->addItems({"All work","Assigned","Report submitted","Audits passed","My tickets"});auto* refreshButton=new QPushButton("Refresh work");top->addWidget(search_,1);top->addWidget(filter_);top->addWidget(refreshButton);status_=new QLabel("Connecting to verified network work…");summary_=new QLabel;summary_->setWordWrap(true);status_->hide();status_->setStyleSheet("color:#edc17c;font:12px 'Segoe UI';");summary_->setStyleSheet("font:12px 'Segoe UI';");summary_->setWordWrap(false);
+        setObjectName("pgn-network-work-explorer");auto* box=new QVBoxLayout(this);box->setContentsMargins(18,14,18,14);coverage_=new CoverageBanner;coverage_->setObjectName("pgn-scientific-coverage");coverage_->setAccessibleName("Scientific coverage");box->addWidget(coverage_);auto* top=new QHBoxLayout;search_=new QLineEdit;search_->setObjectName("pgn-work-ticket-search");search_->setPlaceholderText("Find a ticket number or filter this page");search_->setClearButtonEnabled(true);filter_=new QComboBox;filter_->setObjectName("pgn-network-ticket-filter");filter_->addItems({"All work","Assigned","Report submitted","Audits passed","My tickets"});auto* refreshButton=new QPushButton("Refresh work");top->addWidget(search_,1);top->addWidget(filter_);top->addWidget(refreshButton);status_=new QLabel("Connecting to verified network work…");summary_=new QLabel;summary_->setWordWrap(true);status_->hide();status_->setStyleSheet("color:#edc17c;font:12px 'Segoe UI';");summary_->setStyleSheet("font:12px 'Segoe UI';");summary_->setWordWrap(false);
         workspace_=new QSplitter(Qt::Vertical);workspace_->setObjectName("pgn-network-map-split");workspace_->setChildrenCollapsible(false);workspace_->setHandleWidth(6);
         if(atlas){atlas_=new TicketAtlasView(std::move(atlas));atlas_->inspect=[this](const QString& id,const QString& number){revealRequested_=true;inspect(id,number);};atlas_->dismiss=[this]{dismissSelection();};atlas_->onViewportChanged=[this]{if(onAtlasProjectionChanged)onAtlasProjectionChanged();};workspace_->addWidget(atlas_);}
         content_=new QSplitter(Qt::Horizontal);content_->setObjectName("pgn-network-evidence-split");content_->setChildrenCollapsible(false);content_->setHandleWidth(6);workspace_->addWidget(content_);box->addWidget(workspace_,1);

@@ -1,0 +1,115 @@
+#pragma once
+#include "ui/scientific_coverage_presentation.h"
+#include <QFontMetrics>
+#include <QLabel>
+#include <QLinearGradient>
+#include <QPainter>
+#include <QPainterPath>
+namespace pgn::ui {
+// The band on top of Network work (Alex, 20 Dec 2026): the whole domain, one box per bit length, then the range under
+// way, then the ticket counters. Without a verified summary it stays a plain label that says so.
+class CoverageBanner final:public QLabel {
+    ScientificCoveragePresentation coverage_;
+    static QFont text(int pixels,int weight=QFont::Normal){QFont font("Segoe UI");font.setPixelSize(pixels);font.setWeight(QFont::Weight(weight));return font;}
+    // The figures of the first tab's dials.
+    static QFont figure(int pixels){QFont font("Consolas");font.setStyleHint(QFont::Monospace);font.setPixelSize(pixels);font.setWeight(QFont::Bold);return font;}
+    static constexpr const char* Title="#69d9d0";
+    static constexpr const char* Quiet="#86aeb1";
+    static constexpr const char* Bright="#eefaf6";
+    static int wide(const QFont& font,const QString& value){return QFontMetrics(font).horizontalAdvance(value);}
+    static int put(QPainter& p,int x,int baseline,const QString& value,const QFont& font,const char* ink){
+        p.setFont(font);p.setPen(QColor(ink));p.drawText(x,baseline,value);return x+wide(font,value);
+    }
+    static QFont heading(){auto font=text(11,QFont::DemiBold);font.setLetterSpacing(QFont::AbsoluteSpacing,.7);return font;}
+    static QPainterPath rounded(const QRectF& box,double radius){QPainterPath path;path.addRoundedRect(box,radius,radius);return path;}
+    struct Fact{QString name,value;};
+    // A quiet word, then its bright figure. side: 0 left, 1 centred, 2 right.
+    static void fact(QPainter& p,int x,int width,int side,const Fact& said){
+        const auto name=text(11),value=text(12,QFont::DemiBold);const int space=said.name.isEmpty()?0:6;
+        const int full=wide(name,said.name)+space+wide(value,said.value);
+        const int from=side==0?x:side==1?x+(width-full)/2:x+width-full;
+        put(p,put(p,from,FactLine,said.name,name,Quiet)+space,FactLine,said.value,value,Bright);
+    }
+    // What fits: all three, the two ends, or the last one alone.
+    static void facts(QPainter& p,int x,int width,const Fact& left,const Fact& middle,const Fact& right){
+        const auto size=[](const Fact& f){return wide(text(11),f.name)+6+wide(text(12,QFont::DemiBold),f.value);};
+        const int sides=2*std::max(size(left),size(right));
+        if(sides+size(middle)+36<=width){fact(p,x,width,0,left);fact(p,x,width,1,middle);fact(p,x,width,2,right);}
+        else if(size(left)+size(middle)+18<=width){fact(p,x,width,0,left);fact(p,x,width,2,middle);}
+        else fact(p,x,width,0,middle);
+    }
+    static void head(QPainter& p,int x,int width,const QString& title,const QString& note,const QString& percent){
+        const int side=wide(figure(17),percent);put(p,x+width-side,HeadLine+1,percent,figure(17),Bright);
+        const int end=put(p,x,HeadLine,title,heading(),Title),noted=wide(text(11),note);
+        if(end+20+noted+8+side<=x+width)put(p,x+width-side-8-noted,HeadLine,note,text(11),Quiet);
+    }
+    static constexpr int HeadLine=20,BarTop=28,BarHeight=15,FactLine=58;
+public:
+    static constexpr int BandHeight=68;
+    explicit CoverageBanner(QWidget* parent=nullptr):QLabel(parent){
+        setFixedHeight(BandHeight);setAlignment(Qt::AlignCenter);setText("Scientific coverage unavailable");
+        setStyleSheet("QLabel#pgn-scientific-coverage{font:13px 'Segoe UI';color:#9fc4c4;background:transparent;border:0;}");
+    }
+    void present(const ScientificCoveragePresentation& coverage){
+        coverage_=coverage;setText(coverage.text);setAccessibleDescription(coverage.text);setToolTip(coverage.tooltip);update();
+    }
+protected:
+    void paintEvent(QPaintEvent* event)override{
+        {
+            QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
+            const QRectF frame=QRectF(rect()).adjusted(.5,.5,-.5,-.5);QLinearGradient depth(frame.topLeft(),frame.bottomLeft());
+            depth.setColorAt(0,QColor("#06262b"));depth.setColorAt(1,QColor("#041a20"));
+            p.setPen(QColor("#1f5a5c"));p.setBrush(depth);p.drawRoundedRect(frame,9,9);
+            if(coverage_.available){
+                const int margin=18,gap=48,counters=width()>=1000?250:0;
+                const int room=width()-2*margin-gap-(counters?gap+counters:0),left=int(room*.54),right=room-left;
+                const int range=margin+left+gap,tickets=range+right+gap;
+                drawDomain(p,margin,left);drawRange(p,range,right);
+                const auto rule=[&](int x){QLinearGradient line(x,8,x,height()-8);line.setColorAt(0,QColor(44,107,102,0));line.setColorAt(.5,QColor(62,140,134,170));line.setColorAt(1,QColor(44,107,102,0));p.fillRect(QRect(x,8,1,height()-16),line);};
+                rule(range-gap/2);
+                if(counters){
+                    rule(tickets-gap/2);
+                    const auto cell=[&](int x,const QString& title,const QString& value,const char* ink){put(p,x,HeadLine,title,heading(),ink);put(p,x,52,value,figure(25),Bright);};
+                    cell(tickets,"CONFIRMED",QString::number(coverage_.confirmedTickets),Title);
+                    cell(tickets+counters/2+4,"FIRST MISSING",coverage_.firstMissing,"#f3c66b");
+                }
+                return;
+            }
+        }
+        QLabel::paintEvent(event);
+    }
+private:
+    void drawDomain(QPainter& p,int x,int width)const{
+        const auto& c=coverage_;
+        head(p,x,width,"WHOLE DOMAIN",QString::number(c.bits)+" bits searched",c.domainPercent);
+        const int boxes=c.lastBits-c.firstBits+1;const double step=double(width+3)/boxes;
+        for(int k=0;k<boxes;++k){
+            const int bits=c.firstBits+k;const bool here=bits==c.bits,past=bits<c.bits;
+            const QRectF box(x+k*step+.5,BarTop+.5,step-4,BarHeight-1);const auto shape=rounded(box,3.5);
+            p.fillPath(shape,QColor(past?"#2aa587":here?"#134e4b":"#0a2c33"));
+            if(here){p.save();p.setClipPath(shape);
+                // A strip under the number. The part before the origin is grey: skipped, never counted as searched.
+                const double skipped=c.skipped>0?std::max(1.5,box.width()*c.skipped):0,open=box.width()-skipped;
+                p.fillRect(QRectF(box.left(),box.bottom()-3.5,skipped,3.5),QColor("#8b999c"));
+                p.fillRect(QRectF(box.left()+skipped,box.bottom()-3.5,std::max(2.0,open*c.domainDone),3.5),QColor("#69efc5"));p.restore();}
+            p.setPen(QPen(QColor(here?"#69efc5":past?"#46c9a6":"#14434b"),here?1.3:1));p.setBrush(Qt::NoBrush);p.drawPath(shape);
+            if(box.width()<13)continue;
+            p.setFont(text(10,here||past?QFont::DemiBold:QFont::Normal));p.setPen(QColor(past?"#04211f":here?Bright:"#6f9a9e"));p.drawText(box,Qt::AlignCenter,QString::number(bits));
+        }
+        facts(p,x,width,{"Start",c.searchedFrom},{"Now",c.searchedTo},{"Numbers searched",c.searched});
+    }
+    void drawRange(QPainter& p,int x,int width)const{
+        const auto& c=coverage_;
+        head(p,x,width,"CURRENT RANGE","",c.rangePercent);
+        const QRectF bar(x+.5,BarTop+.5,width-1,BarHeight-1);const auto shape=rounded(bar,BarHeight/2.0);
+        p.fillPath(shape,QColor("#0a2c33"));
+        if(c.rangeDone>0){
+            const QRectF done(bar.left(),bar.top(),std::max<double>(BarHeight,bar.width()*c.rangeDone),bar.height());
+            QLinearGradient light(done.topLeft(),done.topRight());light.setColorAt(0,QColor("#1c7f70"));light.setColorAt(1,QColor("#69efc5"));
+            p.fillPath(rounded(done,BarHeight/2.0),light);
+        }
+        p.setPen(QColor("#1b555c"));p.setBrush(Qt::NoBrush);p.drawPath(shape);
+        facts(p,x,width,{"From",c.rangeFrom},{"Tickets in order",QString("%1 / %2").arg(c.rangeTickets).arg(c.rangeTotal)},{"To",c.rangeTo});
+    }
+};
+}

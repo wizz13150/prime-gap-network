@@ -62,7 +62,8 @@ function lower(points, t) {
 }
 
 // choosePeriod tells the tab which period button to light: its seconds, 0 for All, null after a zoom or a pan.
-export function mountTicketGraph(requestWinner, choosePeriod) {
+// tell gives the tab the line it shows beside the legend and the buttons (Alex, 20 Dec 2026: one line, not two).
+export function mountTicketGraph(requestWinner, choosePeriod, tell) {
     const series = new BlockSeries();
     const host = document.createElement('section');
     host.id='pgn-ticket-graph';
@@ -72,15 +73,13 @@ export function mountTicketGraph(requestWinner, choosePeriod) {
         padding:0 6px;box-sizing:border-box;font:13px "Segoe UI",sans-serif;color:#cfe3e6;user-select:none}
       #pgn-ticket-graph:not([hidden]){display:flex;flex-direction:column}
       #pgn-ticket-graph canvas{width:100%;height:0;flex:1;cursor:crosshair;touch-action:none}
-      #pgn-ticket-graph output{display:block;color:#e8f4f2;margin:4px 0;padding:3px 10px;line-height:18px;
-        background:#0c2a2c;border:1px solid #2c6b66;border-radius:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       @media(max-width:720px){#pgn-ticket-graph{font-size:10px}}
       </style>
-      <output></output>
       <canvas role="img" aria-label="Tickets settled per hour, two-hour average and block times"></canvas>`;
     document.body.appendChild(host);
     const canvas=host.querySelector('canvas'), ctx=canvas.getContext('2d');
-    const info=host.querySelector('output');
+    let told='';
+    const say=text=>{if(text!==told)tell?.(told=text);};
     let period=7*86400, local=false, from=0, to=1, first=0, last=1;
     let message='Waiting for the verified chain…', hover=null, dragging=null, frame=0;
     let winnerTimer=0, selectedBlock=0;
@@ -140,7 +139,7 @@ export function mountTicketGraph(requestWinner, choosePeriod) {
         }
         focusBlock();
         switch(m.action) {
-        case 'show': host.hidden=false;message='Waiting for the verified chain…';break;
+        case 'show': host.hidden=false;told='';message='Waiting for the verified chain…';break;
         case 'hide': host.hidden=true;hover=dragging=null;return;
         // The period and time-zone buttons are the wallet's, on the tab's line.
         case 'period': preset(m.seconds);return;
@@ -167,14 +166,12 @@ export function mountTicketGraph(requestWinner, choosePeriod) {
         if(canvas.height!==Math.round(h*ratio))canvas.height=Math.round(h*ratio);
         ctx.setTransform(ratio,0,0,ratio,0,0);
         ctx.clearRect(0,0,w,h);
-        info.textContent=message||hint;
-        if(message||w<left+right+25||h<50)return;
+        if(message||w<left+right+25||h<50){say(message||hint);return;}
         const pts=series.points, start=lower(pts,from), end=lower(pts,Math.floor(to)+1);
         const rail=h-20, bottom=rail-12, top=8, width=w-left-right, duration=to-from;
         const x=t=>left+width*(t-from)/duration;
         let max=0;
         for(let i=start;i<end;i++)max=Math.max(max,pts[i].rate,pts[i].average);
-        if(start===end)info.textContent='No block in this interval';
         const step=tickSize(max,Math.floor((bottom-top)/17));
         const ceiling=Math.max(step,Math.ceil(max/step)*step);
         const y=n=>bottom-(bottom-top)*n/ceiling;
@@ -222,7 +219,7 @@ export function mountTicketGraph(requestWinner, choosePeriod) {
         curve('average','#06161b',4.5);
         curve('average','#fff',2.2);
         if(end===start+1)dot(x(pts[start].time),y(pts[start].average),2.2,'#fff');
-        if(!hover||start===end||dragging){focusBlock();return;}
+        if(!hover||start===end||dragging){focusBlock();say(start===end?'No block in this interval':hint);return;}
         const t=from+Math.max(0,Math.min(1,(hover.x-left)/width))*duration;
         let index=Math.min(end-1,Math.max(start,lower(pts,t)));
         if(index>start&&t-pts[index-1].time<pts[index].time-t)index--;
@@ -231,9 +228,9 @@ export function mountTicketGraph(requestWinner, choosePeriod) {
         dot(px,y(p.rate),3,'#5fd3a8');dot(px,y(p.average),3,'#fff');
         focusBlock(onRail?p.height:0);
         if(onRail)dot(px,rail,4.5,'white');
-        info.textContent='Block '+p.height+' · '+date(p.time,'full')+(onRail?
+        say('Block '+p.height+' · '+date(p.time,'full')+(onRail?
             ' · Tickets settled '+p.count+' · Winner '+(winners.get(p.height)??'…'):
-            ' · Rate '+p.rate+' tickets/h · 2 h average '+p.average.toFixed(1)+' tickets/h');
+            ' · Rate '+p.rate+' tickets/h · 2 h average '+p.average.toFixed(1)+' tickets/h'));
     }
     const custom=(begin,span)=>{
         if(period!==null)choosePeriod?.(null);

@@ -311,7 +311,8 @@ function endpoints(value){
  return result;
 }
 const ticketGraph=mountTicketGraph((height,tip)=>send({action:"graph_winner",height,tip}),
-    period=>send({action:"graph_period",period}));
+    period=>send({action:"graph_period",period}),
+    text=>send({action:"graph_info",text}));
 // Under the graph the tools of the animation are hidden: one small icon brings the bar back to its own view (Alex, 20 Dec
 // 2026). Same command as "Active area".
 const railHome=document.createElement('button');railHome.id='rail-home';railHome.type='button';

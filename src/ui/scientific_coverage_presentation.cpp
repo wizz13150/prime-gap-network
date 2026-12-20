@@ -1,14 +1,20 @@
 #include "scientific_coverage_presentation.h"
+#include "range_start_text.h"
 #include <boost/multiprecision/cpp_int.hpp>
 #include <QJsonArray>
 #include <QJsonValue>
-#include <QLocale>
 #include <QRegularExpression>
+#include <algorithm>
+#include <cmath>
 #include <optional>
 
 namespace pgn::ui {
 namespace {
 using Integer=boost::multiprecision::cpp_int;
+// The project searches up to 95-bit numbers.
+constexpr int DomainLastBits=95;
+// One range of the band covers 1e18 numbers, 4000 tickets of 2.5e14: about eight days with two miners (Alex, 20 Dec 2026).
+constexpr int RangeStepDigits=18;
 std::optional<Integer> integer(const QJsonObject& value,const char* name){
  const auto raw=value.value(QLatin1String(name));
  if(!raw.isString())return std::nullopt;
@@ -41,13 +47,35 @@ QString grouped(const QString& digits){
 }
 }
 // 383500000000000000 -> "3.835e17" (four significant digits, trailing zeros dropped).
-static QString scientificSpan(const QString& digits){
+static QString scientificSpan(const QString& digits,int kept=4){
  if(digits.size()<5)return digits;
- QString mantissa=digits.left(4);while(mantissa.size()>1&&mantissa.endsWith(QLatin1Char('0')))mantissa.chop(1);
+ QString mantissa=digits.left(kept);while(mantissa.size()>1&&mantissa.endsWith(QLatin1Char('0')))mantissa.chop(1);
  if(mantissa.size()>1)mantissa.insert(1,QLatin1Char('.'));
  return mantissa+QStringLiteral("e")+QString::number(digits.size()-1);
 }
-ScientificCoveragePresentation scientificCoveragePresentation(const QJsonObject& snapshot,const CoverageLayout& layout){
+// Parts of `whole`, rounded down: a counter never reads 100% before the last ticket.
+static double share(const Integer& part,const Integer& whole){return whole<=0?0:double(Integer(part*1000000/whole))/1000000;}
+// 151000000000000000000 -> "1.51e20", with every digit up to the step of the ranges.
+static QString rangeBound(const Integer& value,int stepDigits){
+ const auto digits=decimal(value);const int kept=int(digits.size())-stepDigits;
+ if(kept<1)return digits;
+ return digits.left(1)+(kept>1?QLatin1Char('.')+digits.mid(1,kept-1):QString{})+QLatin1Char('e')+QString::number(digits.size()-1);
+}
+static void fillDomain(ScientificCoveragePresentation& out,const Integer& origin,const Integer& width,const Integer& end){
+ const auto bitsOf=[](const Integer& value){return value<=0?1:int(boost::multiprecision::msb(value))+1;};
+ out.firstBits=bitsOf(origin);out.bits=bitsOf(end);out.lastBits=std::max(DomainLastBits,out.bits);
+ const Integer zoneEnd=Integer{1}<<out.bits,zoneStart=std::max(origin,Integer(zoneEnd>>1));
+ out.skipped=share(zoneStart-Integer(zoneEnd>>1),Integer(zoneEnd>>1));
+ out.domainDone=share(end-zoneStart,zoneEnd-zoneStart);
+ const double percent=out.domainDone<.1?std::floor(out.domainDone*10000)/100:std::floor(out.domainDone*1000)/10;
+ out.domainPercent=QString::number(percent,'f',percent<10?2:1)+QLatin1Char('%');
+ out.searchedFrom=ticketRangeStartText(decimal(origin));out.searchedTo=scientificSpan(decimal(end),5);out.searched=scientificSpan(decimal(end-origin));
+ const Integer step=boost::multiprecision::pow(Integer{10},RangeStepDigits),from=end/step*step,to=from+step,begin=std::max(origin,from);
+ out.rangeFrom=rangeBound(from,RangeStepDigits);out.rangeTo=rangeBound(to,RangeStepDigits);
+ out.rangeDone=share(end-begin,to-begin);out.rangePercent=QString::number(int(out.rangeDone*100))+QLatin1Char('%');
+ out.rangeTickets=Integer((end-begin)/width).convert_to<qint64>();out.rangeTotal=Integer((to-begin+width-1)/width).convert_to<qint64>();
+}
+ScientificCoveragePresentation scientificCoveragePresentation(const QJsonObject& snapshot){
  const auto unavailable=ScientificCoveragePresentation{QStringLiteral("Scientific coverage unavailable"),
   QStringLiteral("No complete, verified coverage summary for this snapshot. No zero is inferred."),false};
  const auto value=snapshot.value(QStringLiteral("scientific_coverage")).toObject();
@@ -74,38 +102,15 @@ ScientificCoveragePresentation scientificCoveragePresentation(const QJsonObject&
  // "Consecutive from origin" was always the first unconfirmed ticket minus one (Robert, 8 December 2026):
  // its place now lists the next tickets nobody holds yet.
  result.nextUnissued=unissuedTickets(snapshot,firstHuman);
- const auto confirmed=QLocale(QLocale::English).toString(count),first=decimal(firstHuman);
+ // Plain digits, like the ticket numbers everywhere else in the application (Alex, 20 Dec 2026).
+ const auto confirmed=QString::number(count),first=decimal(firstHuman);
+ result.firstMissing=first;
+ fillDomain(result,*origin,*width,*end);
  const auto& next=result.nextUnissued;
- QString listed,cell;
- if(!next.isEmpty()){
-  const auto gap=Integer{next.first().toStdString()}-firstHuman;
-  const auto withGap=QStringLiteral("%1 · gap %2").arg(next.first(),grouped(decimal(gap)));
-  // As many as fit in the cell; the full list stays in the tooltip.
-  int shown=next.size();
-  const auto line=[&](int n){return next.mid(0,n).join(QStringLiteral(", "))+(n<next.size()?QStringLiteral("…"):QString{});};
-  if(layout.cellWidth>0&&layout.textWidth)
-   while(shown>0&&layout.textWidth(line(shown))>layout.cellWidth)--shown;
-  cell=shown>0?line(shown):withGap;
-  listed=line(next.size());
-  result.text=QStringLiteral("Confirmed tickets: %1 · First unconfirmed ticket: %2 · Next unissued: %3")
-   .arg(confirmed,first,listed);
- }else{
-  result.text=QStringLiteral("Confirmed tickets: %1 · First unconfirmed ticket: %2").arg(confirmed,first);
- }
- const auto label=[](const QString& title,const QString& value,const char* titleColor,const char* valueColor,const char* width){
-  // One line per figure (Alex, 13 Dec 2026: the band was far too tall); the figure stays the brightest thing.
-  return QStringLiteral("<td width='%1'><span style='font-size:12px;color:%2'>%3</span>&nbsp; "
-                        "<span style='font-size:15px;font-weight:600;color:%4'>%5</span></td>")
-   .arg(QLatin1String(width),QLatin1String(titleColor),title,QLatin1String(valueColor),value.toHtmlEscaped());
- };
- result.richText=QStringLiteral("<table width='100%' cellspacing='0' cellpadding='1'><tr>")
-  +label(QStringLiteral("Confirmed tickets"),confirmed,"#a8c8cb","#d8f3ee",next.isEmpty()?"33%":"22%")
-  +label(QStringLiteral("First unconfirmed ticket"),first,"#f3d49a","#f3d49a",next.isEmpty()?"34%":"22%")
-  // Robert 20 Dec 2026: what the first unconfirmed ticket means for the coordinated search.
-  +label(QStringLiteral("Search complete"),QStringLiteral("first %1").arg(scientificSpan(decimal(*end-*origin))),"#a8c8cb","#d8f3ee",next.isEmpty()?"33%":"22%")
-  +(next.isEmpty()?QString{}:label(QStringLiteral("Next unissued tickets"),cell,"#a8c8cb","#d8f3ee","34%"))
-  +QStringLiteral("</tr></table>");
- result.tooltip=QStringLiteral("Distinct ticket intervals confirmed in the chain.\nVerified snapshot %1 at height %2.\nConsecutive from origin: %6 tickets, [%3, %4).\nThe coordinated search is complete over its first %7 (every ticket before the first unconfirmed one).\nFirst unconfirmed interval: [%4, %5).\nTickets are assigned in random order.")
+ const QString listed=next.join(QStringLiteral(", "));
+ result.text=QStringLiteral("Confirmed tickets: %1 \u00b7 First unconfirmed ticket: %2").arg(confirmed,first);
+ if(!next.isEmpty())result.text+=QStringLiteral(" \u00b7 Next unissued: %1").arg(listed);
+ result.tooltip=QStringLiteral("Distinct ticket intervals confirmed in the chain.\nVerified snapshot %1 at height %2.\nConsecutive from origin: %6 tickets, [%3, %4).\nThe coordinated search is complete over its first %7 (every ticket before the first unconfirmed one).\nFirst unconfirmed interval: [%4, %5).\nTickets are assigned in random order: some are confirmed beyond the first missing one.\nEach box is one bit length. The numbers before the origin %3 were not searched here and are never counted.")
   .arg(value.value("bestblockhash").toString(),QString::number(value.value("height").toInteger()),
        decimal(*origin),decimal(*end),decimal(*missingEnd),decimal(*index)).arg(scientificSpan(decimal(*end-*origin)));
  if(!next.isEmpty())

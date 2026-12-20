@@ -41,19 +41,20 @@ function element(){
         appendChild(el){this.children.push(el);},click(){this.onclick();},
         get lastElementChild(){return this.children.at(-1);}};
 }
-const info=element(), canvas=element();
-const context=new Proxy({fillText(label){ticks.push(label);}},{
+const info={textContent:''}, told=[], canvas=element();
+const context=new Proxy({fillText(label){ticks.push(label);},measureText:text=>({width:6*text.length})},{
     get(target,key){return target[key]??((...args)=>{for(const n of args)assert.ok(Number.isFinite(n));});}
 });
 Object.assign(canvas,{clientWidth:960,clientHeight:100,getContext:()=>context});
-const host={...element(),querySelector:q=>q==='canvas'?canvas:info,querySelectorAll:()=>[]};
+const host={...element(),querySelector:()=>canvas,querySelectorAll:()=>[]};
 globalThis.document={body:element(),createElement:tag=>tag==='section'?host:element()};
 globalThis.window={devicePixelRatio:1};
 globalThis.ResizeObserver=class{observe(){}};
 globalThis.requestAnimationFrame=cb=>frames.push(cb);
 let winnerRequest;
 const chosen=[];
-const graph=mountTicketGraph((height,tip)=>{winnerRequest=[height,tip];},period=>chosen.push(period));
+const graph=mountTicketGraph((height,tip)=>{winnerRequest=[height,tip];},period=>chosen.push(period),
+    text=>{info.textContent=text;told.push(text);});
 function paint(){while(frames.length)frames.shift()();}
 graph.receive({action:'show'});
 graph.receive({action:'blocks',...chunk,height:2,blocks:[[1700003600,3],[1700000000,0]],done:true});
@@ -85,4 +86,6 @@ paint();
 assert.match(info.textContent,/unavailable/);
 graph.receive({action:'hide'});
 assert.equal(graph.visible,false);
+// The tab hears each line once, not at every frame.
+assert.ok(told.every((text,i)=>!i||text!==told[i-1]));
 console.log('PASS ticket graph formulas, units, branch replacement, hover and controls');

@@ -447,7 +447,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  covFrame.insert("next_unissued_tickets",QJsonArray{"4","7","9"});
  for(auto* b:covered.findChildren<QPushButton*>())if(b->text()=="Refresh work")b->click();
  app.processEvents();
- need(covLabel->text().contains("Next unissued tickets")&&covLabel->text().contains("4, 7, 9"),"the summary lists the next unissued tickets");
+ need(covLabel->text().contains("Next unissued: 4, 7, 9"),"the summary lists the next unissued tickets");
  need(reportedTickets==11329&&confirmedTickets==11324,"Mining receives the table total and chain-confirmed total from the same page");
  if(!captures.isEmpty()){
   covered.setStyleSheet("QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());
