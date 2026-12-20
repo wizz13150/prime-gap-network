@@ -316,6 +316,7 @@ class WorkRelay:
         self._urgent = _Lru(4096)         # hashes a neighbour announced as urgent: they stay first if asked again
         self._own = _Lru(4096)            # urgent pieces published here: their inv carries them (BIP 152 style)
         self._bodies = deque()            # (peer, hash, kind, bytes) carried by an inv, judged by the driver
+        self._fast = threading.Lock()     # held while the fast lane runs: never entered twice, by any thread
         self._woken, self._woke_at = False, float("-inf")
         # Keyed wake (Astra, 20 Dec 2026; as Bitcoin Core's orphanage re-examines only the orphans of a parent that
         # arrived): wake_keys(kind, data) -> (keys the piece waits for, keys it brings). A delivery wakes only the
@@ -335,7 +336,7 @@ class WorkRelay:
             "published", "received", "invalid", "duplicate", "unrequested", "bad_frame",
             "inv_frames", "inv_hashes", "get_frames", "get_hashes", "data_frames", "data_pieces",
             "resent", "resend_refused", "not_yet", "stale", "dropped_pending", "verify_error", "missed", "asked_last",
-            "full", "send_error", "expired", "silent_backoff", "stalled", "dropped", "stray_reply", "peer_lost", "errors", "bodies_in", "bodies_out", "woken", "redelivered", "undelivered"), 0)
+            "full", "send_error", "expired", "silent_backoff", "stalled", "dropped", "stray_reply", "peer_lost", "errors", "bodies_in", "bodies_out", "woken", "redelivered", "undelivered", "fast_lane"), 0)
 
     # ---------------------------------------------------------------- queries
     def has(self, hexid):
@@ -486,7 +487,10 @@ class WorkRelay:
         if not entries:
             return
         for tier in _tiers(entries, lambda e: e[1][0]):
-            verdicts = [(h, entry, self._judge(entry[0], entry[1])) for h, entry in tier]
+            verdicts = []
+            for h, entry in tier:
+                self._fast_lane(entry[0])
+                verdicts.append((h, entry, self._judge(entry[0], entry[1])))
             delivered, stored = [], []
             with self._lock:
                 for h, (kind, data, source, tries, _), verdict in verdicts:
@@ -523,6 +527,7 @@ class WorkRelay:
             return
         now = self.clock()
         for h, kind, data in delivered:
+            self._fast_lane(kind)
             if self.on_piece(h.hex(), kind, data) is False:
                 with self._lock:
                     if tries < len(REDELIVER_DELAYS) and len(self._redeliver) < MAX_REDELIVER:
@@ -741,11 +746,38 @@ class WorkRelay:
         """Judge the pieces neighbours put in their inv, outside the lock as a data reply is."""
         with self._lock:
             bodies, self._bodies = list(self._bodies), deque()
+        self._judge_bodies(bodies, now)
+
+    def _fast_lane(self, kind=None):
+        """Before a costly piece of a turn (kind ranked after reservations): the lease ends and reservations an inv
+        brought meanwhile are judged, sent and delivered first (WIZZ zero-doublon22, 20 Dec 2026: on the relay's
+        single thread a report took up to 1.7 s to judge and 1.6 s to deliver, and a reservation that came during a
+        turn waited up to 12 s for its end). A reservation now waits one costly piece at most."""
+        if kind is not None and _rank(kind) <= 1:
+            return
+        with self._lock:
+            if not any(_rank(b[2]) <= 1 for b in self._bodies):
+                if any(state.urgent_get and self._urgent_first(state) for state in self._peers.values()):
+                    self.flush()  # an urgent hash announced without its body: asked for now, not at the turn's end
+                return
+        if not self._fast.acquire(blocking=False):
+            return  # already in the fast lane (this thread or another): never twice
+        try:
+            with self._lock:
+                fast = [b for b in self._bodies if _rank(b[2]) <= 1]
+                self._bodies = deque(b for b in self._bodies if _rank(b[2]) > 1)
+            self.stats["fast_lane"] += len(fast)
+            self._judge_bodies(fast, self.clock())
+        finally:
+            self._fast.release()
+
+    def _judge_bodies(self, bodies, now):
         outbox = _Outbox(self)
         for tier in _tiers(bodies, lambda b: b[2]):
             delivered = []
             for peer, h, kind, data in tier:
                 outbox.due()
+                self._fast_lane(kind)
                 with self._lock:  # a body a data reply already brought costs no second verify (Astra)
                     if h in self._store or h in self._seen or h in self._pending:
                         self.stats["duplicate"] += 1
@@ -1106,6 +1138,7 @@ class WorkRelay:
                 fresh_ones = []
                 for h, piece_kind, data in tier:
                     outbox.due()
+                    self._fast_lane(piece_kind)
                     verdict = self._judge(piece_kind, data)
                     if verdict is not True:
                         verdicts.append((h, piece_kind, data, verdict))

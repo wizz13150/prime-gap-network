@@ -528,6 +528,51 @@ class WorkRelayTests(unittest.TestCase):
         self.assertEqual(seen, [[1, 1, 1, 1]], "announced to node 3 before node 2 judged the ordinary piece")
         self.assertEqual(len(frames), 2, "the first at once, the next ones together")
 
+    def test_a_reservation_that_comes_during_a_costly_turn_waits_one_piece_at_most(self):
+        """WIZZ zero-doublon22 (20 Dec 2026): on the relay's single thread a report took up to 1.7 s to judge and
+        1.6 s to deliver; a reservation an inv brought during such a turn waited up to 12 s for its end. Before each
+        costly piece, the lease ends and reservations that came meanwhile are judged, sent and delivered."""
+        seen = []
+        reservation = signed(b"reservation-late" + b"r" * 80)
+        rid = piece_id("reservation", reservation)
+        reports = [signed(b"report-%d" % i + b"p" * 80) for i in range(3)]
+
+        def costly(kind, data):
+            if kind == "report":
+                if not seen:
+                    relay._bodies.append((1, rid, "reservation", reservation))  # meanwhile, from the offer thread
+                seen.append(relay.has(rid.hex()))
+            return verify(kind, data)
+        sim = Sim([1, 2], line(2), verify_2=costly)
+        sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
+        relay = sim.relays[2]
+        relay._bodies.extend((1, piece_id("report", r), "report", r) for r in reports)
+        relay._take_bodies(sim.clock())
+        self.assertEqual(seen, [False, True, True], "judged before the next costly piece, not at the next turn")
+        self.assertIn(rid.hex(), sim.arrivals[2], "and delivered")
+
+    def test_an_urgent_hash_announced_during_a_costly_turn_is_asked_for_at_once(self):
+        """WIZZ zero-doublon22: an urgent hash announced without its body during a long turn was asked for only at
+        the turn's end. The get leaves before the next costly piece."""
+        seen = []
+        wanted = bytes([5]) * 32
+        pieces = [signed(b"audit-%d" % i + b"p" * 80) for i in range(2)]
+
+        def costly(kind, data):
+            if kind == "audit":  # an ordinary piece: its own storing sends nothing at once
+                if not seen:
+                    with relay._lock:  # meanwhile, from the offer thread: an inv announced it without its body
+                        relay._urgent.add(wanted, True)
+                        relay._want(relay._peers[1], wanted, 200, front=True)
+                seen.append(any(wanted.hex() in e.get("payload", "") for e in sim.net.cores[2].exchanges))
+            return verify(kind, data)
+        sim = Sim([1, 2], line(2), verify_2=costly)
+        sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
+        relay = sim.relays[2]
+        relay._bodies.extend((1, piece_id("audit", r), "audit", r) for r in pieces)
+        relay._take_bodies(sim.clock())
+        self.assertEqual(seen, [False, True])
+
     def test_a_burst_of_local_urgent_pieces_leaves_in_one_frame(self):
         """Astra, NO-GO of 20 Dec 2026, replayed: four local reservations published before any answer, then one
         flush, leave as one inv of four; a flush per publication sent three single-piece frames and kept the fourth."""
