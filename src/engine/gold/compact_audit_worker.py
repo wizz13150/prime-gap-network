@@ -266,6 +266,7 @@ class CompactAuditHandoff:
         # An audit is taken when its calculation is next (request_lookup), not a whole ticket before: meanwhile
         # another miner computes it too, and the slower one works for nothing (17 Dec 2026).
         self._take_audits, self._left_audits = AUDIT_SLOTS_PER_TICKET, False
+        self._lookup_withdrawn = False
 
     def request_lookup(self, *, min_interval=0.0):
         """Ask the background relay lookup (prepare_audits) to look again now, out of its back-off.
@@ -278,11 +279,18 @@ class CompactAuditHandoff:
             now = monotonic()
             if self._lookup_asked_at is not None and now - self._lookup_asked_at < min_interval:
                 return None
-            self._lookup_asked_at = now
+            self._lookup_asked_at, self._lookup_withdrawn = now, False
             request = AuditLookupRequest(now)
             self._lookup_waiting.append(request)
             self._lookup_wake.set()
             return request
+
+    def withdraw_lookup(self):
+        """The ticket loop goes on without waiting any more: no audit is taken until it asks again. Bench
+        zero-doublon44 (20 Dec 2026): a request left open took three audits as a ticket began. They stayed closed to
+        every other miner, were computed elsewhere, then refused to this one a whole ticket later."""
+        with self._lookup_lock:
+            self._lookup_waiting, self._lookup_withdrawn = [], True
 
     def _head_moved(self, head):
         """A new head may carry this miner's audits: the lookup looks now, without asking for an audit to take
@@ -1011,7 +1019,7 @@ class CompactAuditHandoff:
     def try_one(self, cancelled, head):
         if cancelled():
             return None
-        self._take_audits = 1  # computed at once
+        self._take_audits, self._lookup_withdrawn = 1, False  # computed at once
         jobs = self.open_audit_round(head)
         if jobs:
             return jobs[0]
@@ -1910,7 +1918,8 @@ class CompactAuditHandoff:
                 if opening.report.owner == self.cycle.script and dict(job["work"]).get("solo") is not True:
                     continue  # its own Gold only under the solo bootstrap, as its node says
                 jobs.append(OpenAuditJob(opening, dict(job["work"])))
-            if self.autonomous is not None and work.get("autonomous") and not self._take_audits:
+            if self.autonomous is not None and work.get("autonomous") and (
+                    not self._take_audits or self._lookup_withdrawn):
                 self._left_audits = True
             elif self.autonomous is not None and work.get("autonomous"):
                 try:

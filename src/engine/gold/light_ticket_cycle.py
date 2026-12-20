@@ -971,6 +971,8 @@ class LightTicketCycle:
                     while not prepared_audit.done() and not stopping():
                         sleep(0.05)
                 if not prepared_audit.done():
+                    if follow_gold_plan:
+                        audit_handoff.withdraw_lookup()  # the ticket starts: an audit found later is not taken
                     return
                 prepared = prepared_audit.result()
                 prepared_audit = None
@@ -979,6 +981,9 @@ class LightTicketCycle:
                                      if audit.expires_at is None or audit.expires_at > time())
                 run_audits(prepared)
                 if prepared and not stopping() and not self.draining():
+                    if follow_gold_plan:
+                        # This look is for the next ticket: it takes nothing before the loop asks near the end of it.
+                        audit_handoff.withdraw_lookup()
                     prepared_audit = prefetch_audits()
 
             def drain_publications(*, flush=False):
