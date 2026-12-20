@@ -4,10 +4,7 @@
 #include "ui/block_rewards.h"
 #include <QDir>
 #include <QFile>
-#include <QSqlDatabase>
-#include <QSqlError>
-#include <QSqlQuery>
-#include <QUuid>
+#include "ui/reward_sqlite.h"
 #include <QVariant>
 #include <algorithm>
 
@@ -44,15 +41,16 @@ public:
         close();for(const auto* end:{"","-wal","-shm"})QFile::remove(path_+QString::fromLatin1(end));
         return attach();
     }
-    void close(){if(name_.isEmpty())return;open_=false;{auto db=QSqlDatabase::database(name_,false);db.close();}QSqlDatabase::removeDatabase(name_);name_.clear();}
-    void clear(){if(!open_)return;auto db=base();db.transaction();QSqlQuery q(db);
+    void close(){open_=false;if(!db_)return;sqlite3_close_v2(db_);db_=nullptr;}
+    QString lastError()const{return error_;}
+    void clear(){if(!open_)return;auto db=base();db.transaction();SqlQuery q(db);
         for(const auto* table:{"block","report","award","total","ranked"})q.exec(QString("DELETE FROM %1").arg(QString::fromLatin1(table)));q.exec("DELETE FROM meta WHERE key<>'identity'");if(!db.commit())db.rollback();}
 
     // ---- Writing ----
     // One transaction per block: its rewards, the running totals and the ledger that expects the next block.
     bool add(const BlockRewards& block,qint64 target,const QByteArray& ledger){
         if(!open_)return false;auto db=base();if(!db.transaction())return false;
-        const bool kept=[&]{QSqlQuery q(db);q.prepare("INSERT INTO block(height,hash,time,target,gold,explained,problem) VALUES(?,?,?,?,?,?,?)");
+        const bool kept=[&]{SqlQuery q(db);q.prepare("INSERT INTO block(height,hash,time,target,gold,explained,problem) VALUES(?,?,?,?,?,?,?)");
             q.addBindValue(block.height);q.addBindValue(text(block.hash));q.addBindValue(block.time);q.addBindValue(target);q.addBindValue(block.gold);q.addBindValue(block.explained);q.addBindValue(text(block.problem));return q.exec();}()
             &&writeAwards(db,block)&&setMeta(db,"ledger",ledger);
         if(kept&&db.commit())return true;db.rollback();return false;
@@ -67,7 +65,7 @@ public:
     bool addReports(const QVector<Report>& reports,bool* joined=nullptr){
         bool met=false;if(joined)*joined=false;if(!open_)return false;auto db=base();if(!db.transaction())return false;
         const bool kept=[&]{
-            QSqlQuery seen(db),q(db);seen.prepare("SELECT 1 FROM report WHERE request=? AND pass<?");
+            SqlQuery seen(db),q(db);seen.prepare("SELECT 1 FROM report WHERE request=? AND pass<?");
             q.prepare("INSERT OR REPLACE INTO report(request,ticket_request,ticket_number,owner,ticket,details_root,start,end,height,target_height,pass) VALUES(?,?,?,?,?,?,?,?,?,?,?)");
             for(const auto& r:reports){
                 if(joins_&&!met){seen.bindValue(0,text(r.request));seen.bindValue(1,pass_);if(!seen.exec())return false;met=seen.next();seen.finish();}
@@ -78,7 +76,7 @@ public:
     }
     // The list is read. A Gold read before its report settled gets its ticket now that the report is known.
     bool endReports(){
-        if(!open_)return false;auto db=base();if(!db.transaction())return false;QSqlQuery q(db);
+        if(!open_)return false;auto db=base();if(!db.transaction())return false;SqlQuery q(db);
         if(q.exec("UPDATE award SET ticket_number=(SELECT ticket_number FROM report WHERE report.request=award.request) "
                   "WHERE ticket_number='' AND request<>'' AND EXISTS(SELECT 1 FROM report WHERE report.request=award.request AND ticket_number<>'')")
            &&setMeta(db,"pass_open",false)&&db.commit())return true;
@@ -86,33 +84,33 @@ public:
     }
 
     // ---- What the ledger asks while it reads a block ----
-    qint64 target(int height)const{QSqlQuery q(base());q.prepare("SELECT target FROM block WHERE height=?");q.addBindValue(height);return q.exec()&&q.next()?q.value(0).toLongLong():-1;}
+    qint64 target(int height)const{SqlQuery q(base());q.prepare("SELECT target FROM block WHERE height=?");q.addBindValue(height);return q.exec()&&q.next()?q.value(0).toLongLong():-1;}
     Report report(const QString& request)const{const auto found=reports("request",request);return found.isEmpty()?Report{}:found.first();}
     QVector<Report> ticketReports(const QString& request)const{return request.isEmpty()?QVector<Report>{}:reports("ticket_request",request);}
 
     // ---- What the views show ----
     // The last block read, or nothing when the store is empty.
     std::optional<Last> last()const{
-        if(!open_)return {};QSqlQuery q(base());Last out;if(!q.exec("SELECT height,hash FROM block ORDER BY height DESC LIMIT 1")||!q.next())return {};
+        if(!open_)return {};SqlQuery q(base());Last out;if(!q.exec("SELECT height,hash FROM block ORDER BY height DESC LIMIT 1")||!q.next())return {};
         out.height=q.value(0).toInt();out.hash=q.value(1).toString();q.finish();auto db=base();out.ledger=meta(db,"ledger").toByteArray();return out;
     }
     // One block, unless the chain now has another one at this height.
     std::optional<BlockRewards> block(int height,const QString& hash)const{
-        if(!open_)return {};QSqlQuery q(base());q.prepare("SELECT time,gold,explained,problem FROM block WHERE height=? AND hash=?");q.addBindValue(height);q.addBindValue(hash);if(!q.exec()||!q.next())return {};
+        if(!open_)return {};SqlQuery q(base());q.prepare("SELECT time,gold,explained,problem FROM block WHERE height=? AND hash=?");q.addBindValue(height);q.addBindValue(hash);if(!q.exec()||!q.next())return {};
         BlockRewards b;b.height=height;b.hash=hash;b.time=q.value(0).toLongLong();b.gold=q.value(1).toBool();b.explained=q.value(2).toBool();b.problem=q.value(3).toString();
         q.prepare("SELECT "+columns()+" FROM award WHERE height=? ORDER BY position");q.addBindValue(height);if(q.exec())while(q.next())b.awards.append(award(q));return b;
     }
-    int unexplained()const{if(!open_)return 0;QSqlQuery q(base());return q.exec("SELECT COUNT(*) FROM block WHERE explained=0")&&q.next()?q.value(0).toInt():0;}
+    int unexplained()const{if(!open_)return 0;SqlQuery q(base());return q.exec("SELECT COUNT(*) FROM block WHERE explained=0")&&q.next()?q.value(0).toInt():0;}
     // Newest block first, in payment order inside a block.
     QVector<Award> page(const Filter& filter,qint64 offset,int limit)const{
-        QVector<Award> out;if(!open_)return out;QSqlQuery q(base());q.setForwardOnly(true);
+        QVector<Award> out;if(!open_)return out;SqlQuery q(base());q.setForwardOnly(true);
         q.prepare("SELECT "+columns()+" FROM award"+where(filter)+" ORDER BY height DESC,position LIMIT ? OFFSET ?");bind(q,filter);q.addBindValue(limit);q.addBindValue(offset);
         if(q.exec())while(q.next())out.append(award(q));return out;
     }
     Totals totals()const{return totals(Filter{});}
     Totals totals(const Filter& filter)const{
         // Kept up to date block after block for the chain and for each miner; one ticket is a handful of rows.
-        Totals t;if(!open_)return t;QSqlQuery q(base());const bool one=!filter.ticket.isEmpty();
+        Totals t;if(!open_)return t;SqlQuery q(base());const bool one=!filter.ticket.isEmpty();
         if(one){q.prepare("SELECT grp,COUNT(*),SUM(coin) FROM award"+where(filter)+" GROUP BY grp");bind(q,filter);}
         else{q.prepare("SELECT grp,rows,coin FROM total WHERE owner=?"+QString(filter.group==Group::All?"":" AND grp=?"));q.addBindValue(text(filter.owner));if(filter.group!=Group::All)q.addBindValue(int(filter.group));}
         if(q.exec())while(q.next()){const auto rows=q.value(1).toLongLong(),coin=q.value(2).toLongLong();
@@ -120,7 +118,7 @@ public:
         return t;
     }
     Ticket ticket(const QString& number)const{
-        Ticket t;if(!open_||number.isEmpty())return t;QSqlQuery q(base());q.prepare("SELECT kind,COUNT(*),MAX(merit) FROM award WHERE ticket_number=? GROUP BY kind");q.addBindValue(number);
+        Ticket t;if(!open_||number.isEmpty())return t;SqlQuery q(base());q.prepare("SELECT kind,COUNT(*),MAX(merit) FROM award WHERE ticket_number=? GROUP BY kind");q.addBindValue(number);
         if(q.exec())while(q.next()){const auto kind=Kind(q.value(0).toInt());const int n=q.value(1).toInt();
             if(groupOf(kind)==Group::Golds){t.counts[0]+=n;if(!q.value(2).isNull())t.goldMerit=std::max(t.goldMerit,q.value(2).toDouble());}
             else if(kind==Kind::Silver)t.counts[1]+=n;else if(kind==Kind::Bronze)t.counts[2]+=n;else if(kind==Kind::Rust)t.counts[3]+=n;}
@@ -131,7 +129,7 @@ public:
     using RankedRange=social::RankedRange;
     static constexpr int pointsOf(Kind kind){return groupOf(kind)==Group::Golds?8:kind==Kind::Silver?4:kind==Kind::Bronze?2:kind==Kind::Rust?1:0;}
     QVector<RankedRange> bestRanges(qint64 from,int limit)const{
-        QVector<RankedRange> out;if(!open_)return out;QSqlQuery q(base());q.setForwardOnly(true);
+        QVector<RankedRange> out;if(!open_)return out;SqlQuery q(base());q.setForwardOnly(true);
         q.prepare(QString("SELECT r.request,r.owner,r.time,r.points,r.gold,r.silver,r.bronze,r.rust,r.merit,p.ticket_number,p.start,p.end FROM (SELECT * FROM ranked %1ORDER BY points DESC,merit DESC,time LIMIT ?) r "
                           "LEFT JOIN report p ON p.request=r.request ORDER BY r.points DESC,r.merit DESC,r.time").arg(QString::fromLatin1(from>0?"INDEXED BY ranked_time WHERE time>=? ":"INDEXED BY ranked_points ")));
         if(from>0)q.addBindValue(from);q.addBindValue(limit);if(!q.exec())return out;
@@ -141,12 +139,12 @@ public:
     }
     // Every block one report found, first Gold and follow-ups, in chain order.
     QList<qint64> goldBlocks(const QString& request)const{
-        QList<qint64> out;if(!open_||request.isEmpty())return out;QSqlQuery q(base());q.prepare("SELECT height FROM award WHERE request=? AND grp=0 AND request<>'' ORDER BY height");q.addBindValue(request);
+        QList<qint64> out;if(!open_||request.isEmpty())return out;SqlQuery q(base());q.prepare("SELECT height FROM award WHERE request=? AND grp=0 AND request<>'' ORDER BY height");q.addBindValue(request);
         if(q.exec())while(q.next())out.append(q.value(0).toLongLong());return out;
     }
     // The Golds of the chat's cards, oldest first: the newest ones and the newest merit records, each already judged.
     QVector<social::ChainGold> cardGolds(int limit)const{
-        QVector<social::ChainGold> out;if(!open_)return out;QSqlQuery q(base());q.setForwardOnly(true);
+        QVector<social::ChainGold> out;if(!open_)return out;SqlQuery q(base());q.setForwardOnly(true);
         const QString fields("SELECT height,block,time,owner,merit,ticket_number,gap,first,best FROM award "),order(" ORDER BY height DESC LIMIT ?");QSet<int> seen;
         // Named index: left to itself the planner walks every Gold of the chain to find the records.
         for(const auto& terms:{QString("WHERE grp=0"),"INDEXED BY award_record WHERE grp=0 AND "+record()}){q.prepare(fields+terms+order);q.addBindValue(limit);if(!q.exec())return {};
@@ -158,27 +156,27 @@ public:
         std::sort(out.begin(),out.end(),[](const auto& a,const auto& b){return a.height<b.height;});return out;
     }
 private:
-    QSqlDatabase base()const{return QSqlDatabase::database(name_,false);}
+    SqlBase base()const{return SqlBase(db_);}
     static QString record(){return QString("best IS NOT NULL AND merit>best AND merit>=%1").arg(social::MeritRecordFloor,0,'f',1);}
     // A null QString would be written as NULL, which no comparison of SQL finds again.
     static QVariant text(const QString& s){return s.isNull()?QString(""):s;}
-    static QVariant meta(QSqlDatabase& db,const QString& key){QSqlQuery q(db);q.prepare("SELECT value FROM meta WHERE key=?");q.addBindValue(key);return q.exec()&&q.next()?q.value(0):QVariant{};}
-    static bool setMeta(QSqlDatabase& db,const QString& key,const QVariant& value){QSqlQuery q(db);q.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)");q.addBindValue(key);q.addBindValue(value);return q.exec();}
+    static QVariant meta(SqlBase& db,const QString& key){SqlQuery q(db);q.prepare("SELECT value FROM meta WHERE key=?");q.addBindValue(key);return q.exec()&&q.next()?q.value(0):QVariant{};}
+    static bool setMeta(SqlBase& db,const QString& key,const QVariant& value){SqlQuery q(db);q.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)");q.addBindValue(key);q.addBindValue(value);return q.exec();}
     QVector<Report> reports(const char* column,const QString& value)const{
-        QVector<Report> out;if(!open_)return out;QSqlQuery q(base());q.prepare(QString("SELECT request,ticket_request,ticket_number,owner,ticket,details_root,start,end,height,target_height FROM report WHERE %1=? AND %1<>'' ORDER BY height").arg(QString::fromLatin1(column)));q.addBindValue(value);
+        QVector<Report> out;if(!open_)return out;SqlQuery q(base());q.prepare(QString("SELECT request,ticket_request,ticket_number,owner,ticket,details_root,start,end,height,target_height FROM report WHERE %1=? AND %1<>'' ORDER BY height").arg(QString::fromLatin1(column)));q.addBindValue(value);
         if(q.exec())while(q.next()){Report r;r.request=q.value(0).toString();r.ticketRequest=q.value(1).toString();r.ticketNumber=q.value(2).toString();r.owner=q.value(3).toString();r.ticket=q.value(4).toString();r.detailsRoot=q.value(5).toString();
             r.start=q.value(6).toString();r.end=q.value(7).toString();r.height=q.value(8).toInt();r.targetHeight=q.value(9).toInt();out.append(r);}
         return out;
     }
     static QString columns(){return QStringLiteral("height,block,time,kind,coin,owner,request,ticket_number,gap,lower,merit,claimed_at,pot,shares");}
-    static Award award(const QSqlQuery& q){Award a;a.height=q.value(0).toInt();a.block=q.value(1).toString();a.time=q.value(2).toLongLong();a.kind=Kind(q.value(3).toInt());a.coin=q.value(4).toLongLong();a.owner=q.value(5).toString();a.request=q.value(6).toString();
+    static Award award(const SqlQuery& q){Award a;a.height=q.value(0).toInt();a.block=q.value(1).toString();a.time=q.value(2).toLongLong();a.kind=Kind(q.value(3).toInt());a.coin=q.value(4).toLongLong();a.owner=q.value(5).toString();a.request=q.value(6).toString();
         a.ticketNumber=q.value(7).toString();a.gap=q.value(8).toULongLong();a.lower=q.value(9).toString();if(!q.value(10).isNull())a.merit=q.value(10).toDouble();a.claimedAt=q.value(11).toInt();a.pot=q.value(12).toLongLong();a.shares=q.value(13).toInt();return a;}
     static QString where(const Filter& f){QStringList terms;if(!f.owner.isEmpty())terms<<"owner=?";if(!f.ticket.isEmpty())terms<<"ticket_number=?";if(f.group!=Group::All)terms<<"grp=?";return terms.isEmpty()?QString():" WHERE "+terms.join(" AND ");}
-    static void bind(QSqlQuery& q,const Filter& f){if(!f.owner.isEmpty())q.addBindValue(f.owner);if(!f.ticket.isEmpty())q.addBindValue(f.ticket);if(f.group!=Group::All)q.addBindValue(int(f.group));}
-    static bool writeAwards(QSqlDatabase& db,const BlockRewards& block){
-        QSqlQuery q(db),sum(db);q.prepare("INSERT INTO award(height,position,block,time,kind,grp,coin,owner,request,ticket_number,gap,lower,merit,claimed_at,first,best,pot,shares) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    static void bind(SqlQuery& q,const Filter& f){if(!f.owner.isEmpty())q.addBindValue(f.owner);if(!f.ticket.isEmpty())q.addBindValue(f.ticket);if(f.group!=Group::All)q.addBindValue(int(f.group));}
+    static bool writeAwards(SqlBase& db,const BlockRewards& block){
+        SqlQuery q(db),sum(db);q.prepare("INSERT INTO award(height,position,block,time,kind,grp,coin,owner,request,ticket_number,gap,lower,merit,claimed_at,first,best,pot,shares) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
         sum.prepare("INSERT INTO total(owner,grp,rows,coin) VALUES(?,?,1,?) ON CONFLICT(owner,grp) DO UPDATE SET rows=rows+1,coin=coin+excluded.coin");
-        QSqlQuery score(db);score.prepare("INSERT INTO ranked(request,owner,time,points,gold,silver,bronze,rust,merit) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(request) DO UPDATE SET "
+        SqlQuery score(db);score.prepare("INSERT INTO ranked(request,owner,time,points,gold,silver,bronze,rust,merit) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(request) DO UPDATE SET "
             "points=points+excluded.points,gold=gold+excluded.gold,silver=silver+excluded.silver,bronze=bronze+excluded.bronze,rust=rust+excluded.rust,merit=MAX(merit,excluded.merit)");
         for(int i=0;i<block.awards.size();++i){const auto& a=block.awards[i];const int group=int(groupOf(a.kind));
             if(const int points=pointsOf(a.kind);points&&!a.request.isEmpty()){
@@ -186,7 +184,7 @@ private:
                 for(int k=0;k<9;++k)score.bindValue(k,ranked[k]);if(!score.exec())return false;}
             // What a Gold was when it was found: the first one of its miner, and the best merit of the chain before it.
             QVariant first,best;
-            if(group==int(Group::Golds)){QSqlQuery had(db);had.prepare("SELECT 1 FROM total WHERE owner=? AND grp=0");had.addBindValue(text(a.owner));if(!had.exec())return false;first=!had.next();
+            if(group==int(Group::Golds)){SqlQuery had(db);had.prepare("SELECT 1 FROM total WHERE owner=? AND grp=0");had.addBindValue(text(a.owner));if(!had.exec())return false;first=!had.next();
                 best=meta(db,"best_merit");if(std::isfinite(a.merit)&&(best.isNull()||a.merit>best.toDouble())&&!setMeta(db,"best_merit",a.merit))return false;}
             const QVariant values[]{block.height,i,text(block.hash),block.time,int(a.kind),group,a.coin,text(a.owner),text(a.request),text(a.ticketNumber),a.gap,text(a.lower),std::isfinite(a.merit)?QVariant(a.merit):QVariant(),a.claimedAt,first,best,a.pot,a.shares};
             for(int k=0;k<18;++k)q.bindValue(k,values[k]);if(!q.exec())return false;
@@ -196,12 +194,15 @@ private:
         return true;
     }
     bool attach(){
-        name_="pgn-rewards-"+QUuid::createUuid().toString(QUuid::WithoutBraces);auto db=QSqlDatabase::addDatabase("QSQLITE",name_);db.setDatabaseName(path_);if(!db.open())return false;
-        QSqlQuery q(db);
+        const auto file=path_.toUtf8();
+        if(sqlite3_open_v2(file.constData(),&db_,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_FULLMUTEX,nullptr)!=SQLITE_OK){
+            error_=db_?QString::fromUtf8(sqlite3_errmsg(db_)):QString("cannot open %1").arg(path_);return false;}
+        auto db=base();SqlQuery q(db);
+        const auto failed=[&]{error_=db.error();return false;};
         for(const auto* sql:{"PRAGMA journal_mode=WAL","PRAGMA synchronous=NORMAL","PRAGMA busy_timeout=250","CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value) WITHOUT ROWID"})
-            if(!q.exec(QString::fromLatin1(sql)))return false;
+            if(!q.exec(QString::fromLatin1(sql)))return failed();
         // Another format may hold tables of the same name: the identity is read before anything else is created.
-        const auto identity=meta(db,"identity");if(identity.isValid()&&identity.toString()!=identity_)return false;
+        const auto identity=meta(db,"identity");if(identity.isValid()&&identity.toString()!=identity_){error_="another chain or format";return false;}
         for(const auto* sql:{
             "CREATE TABLE IF NOT EXISTS block(height INTEGER PRIMARY KEY,hash TEXT NOT NULL,time INTEGER NOT NULL,target INTEGER NOT NULL,gold INTEGER NOT NULL,explained INTEGER NOT NULL,problem TEXT NOT NULL)",
             "CREATE INDEX IF NOT EXISTS block_unexplained ON block(height) WHERE explained=0",
@@ -213,11 +214,11 @@ private:
             "CREATE TABLE IF NOT EXISTS total(owner TEXT NOT NULL,grp INTEGER NOT NULL,rows INTEGER NOT NULL,coin INTEGER NOT NULL,PRIMARY KEY(owner,grp)) WITHOUT ROWID",
             "CREATE TABLE IF NOT EXISTS report(request TEXT PRIMARY KEY,ticket_request TEXT NOT NULL,ticket_number TEXT NOT NULL,owner TEXT NOT NULL,ticket TEXT NOT NULL,details_root TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,height INTEGER NOT NULL,target_height INTEGER NOT NULL,pass INTEGER NOT NULL) WITHOUT ROWID",
             "CREATE INDEX IF NOT EXISTS report_ticket ON report(ticket_request,height) WHERE ticket_request<>''"})
-            if(!q.exec(QString::fromLatin1(sql)))return false;
-        if(!q.exec("CREATE INDEX IF NOT EXISTS award_record ON award(height DESC) WHERE grp=0 AND "+record()))return false;
-        if(!identity.isValid()&&!setMeta(db,"identity",identity_))return false;
+            if(!q.exec(QString::fromLatin1(sql)))return failed();
+        if(!q.exec("CREATE INDEX IF NOT EXISTS award_record ON award(height DESC) WHERE grp=0 AND "+record()))return failed();
+        if(!identity.isValid()&&!setMeta(db,"identity",identity_))return failed();
         return open_=true;
     }
-    QString name_,path_,identity_;bool open_{},joins_{};qint64 pass_{};
+    sqlite3* db_{};QString path_,identity_,error_;bool open_{},joins_{};qint64 pass_{};
 };
 }

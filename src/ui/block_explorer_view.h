@@ -356,7 +356,7 @@ class BlockExplorerView final:public QWidget {
     void openRewardStore(const QByteArray& genesisCoinbase){
         genesisCoinbase_=genesisCoinbase;const auto policy=QCryptographicHash::hash(genesisCoinbase,QCryptographicHash::Sha256);rewardStore_=std::make_unique<rewards::RewardStore>();
         // A disk that refuses is replaced by the memory of this run: the views read one place only.
-        if((rewardsInMemory_||!rewardStore_->open(services_.rewardsDirectory,rw_.genesis,policy))&&!rewardStore_->open({},rw_.genesis,policy)){rw_.problem="The rewards cannot be kept: "+QSqlDatabase::database().lastError().text();return;}
+        if((rewardsInMemory_||!rewardStore_->open(services_.rewardsDirectory,rw_.genesis,policy))&&!rewardStore_->open({},rw_.genesis,policy)){rw_.problem="The rewards cannot be kept: "+rewardStore_->lastError();return;}
         const auto kept=rewardStore_->last();if(!kept)return;
         if(!rw_.ledger->restore(kept->ledger)||rw_.ledger->height()!=kept->height||rw_.ledger->hash()!=kept->hash){rw_.ledger=std::make_unique<rewards::Ledger>(*rw_.policy);return rewardStore_->clear();}
         rw_.restored=true;
