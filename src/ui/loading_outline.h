@@ -98,10 +98,15 @@ protected:
         painter.drawPath(outline);
         const double length = outline.length(), tail = std::min(70., length * .25);
         const double head = double(now % 1600) / 1600.;
-        for (int part = 0; part < 12; ++part) {
+        // From the tail to the head in opaque tones: translucent pieces would show every joint as a bead.
+        const QColor far("#4a3f2c"), near("#ffcf8a");
+        constexpr int Parts = 24;
+        for (int part = Parts; part > 0; --part) {
             const auto at = [&](double back) { double t = head - back * tail / length; t -= std::floor(t); return outline.pointAtPercent(t); };
-            painter.setPen(QPen(amber(qRound(245 * (1 - part / 12.))), 2.4, Qt::SolidLine, Qt::RoundCap));
-            painter.drawLine(at(part / 12.), at((part + 1) / 12.));
+            const double light = 1 - double(part) / Parts;
+            const auto mix = [&](int from, int to) { return int(std::lerp(double(from), double(to), light)); };
+            painter.setPen(QPen(QColor(mix(far.red(), near.red()), mix(far.green(), near.green()), mix(far.blue(), near.blue())), 2.2, Qt::SolidLine, Qt::RoundCap));
+            painter.drawLine(at(double(part) / Parts), at(double(part - 1) / Parts));
         }
     }
 
