@@ -508,7 +508,8 @@ class WorkRelayTests(unittest.TestCase):
 
         def slow_verify(kind, data):
             if kind == "audit":
-                sim.net.deliver()  # what node 2 sent so far reaches node 3's Core
+                for _ in range(4):
+                    sim.net.deliver()  # what node 2 sent so far reaches node 3's Core (one frame per call)
                 seen.append([sim.net.inv_to[3, h.hex()] for h in ids])
             return verify(kind, data)
         sim = Sim([1, 2, 3], line(3), verify_2=slow_verify)
@@ -525,7 +526,7 @@ class WorkRelayTests(unittest.TestCase):
         relay._bodies.extend((1, h, "reservation", r) for h, r in zip(ids, reservations))
         relay._take_bodies(sim.clock())
         self.assertEqual(seen, [[1, 1, 1, 1]], "announced to node 3 before node 2 judged the ordinary piece")
-        self.assertEqual(len(frames), 1, "in one frame")
+        self.assertEqual(len(frames), 2, "the first at once, the next ones together")
 
     def test_a_burst_of_local_urgent_pieces_leaves_in_one_frame(self):
         """Astra, NO-GO of 20 Dec 2026, replayed: four local reservations published before any answer, then one
