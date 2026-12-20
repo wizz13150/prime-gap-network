@@ -37,6 +37,11 @@ private:
     static constexpr int Margin=6;static constexpr double Inside=30;
 };
 
+inline QIcon searchGlass(){
+    QPixmap image(32,32);image.setDevicePixelRatio(2);image.fill(Qt::transparent);QPainter p(&image);p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(QColor("#8fb3b6"),1.6,Qt::SolidLine,Qt::RoundCap));p.drawEllipse(QPointF(7,7),4.5,4.5);p.drawLine(QPointF(10.5,10.5),QPointF(14,14));return QIcon(image);
+}
+
 // One switch per stage: a click hides or shows its tickets (Alex, 16 Dec 2026). It is also the table's legend.
 class StageSwitches final:public QWidget {
 public:
