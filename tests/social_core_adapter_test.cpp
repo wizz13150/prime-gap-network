@@ -41,8 +41,8 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir tem
  const auto response=[&](SendResult r){assert(r.identity==request.identity&&r.channel==request.channel&&r.requestId==request.requestId);if(r.outcome==SendOutcome::Accepted)++accepted;else if(r.outcome==SendOutcome::Posted)++posted;else if(r.outcome==SendOutcome::Rejected)++rejected;else ++uncertain;};
  QByteArray original;
  assert(leaderboardNumber("167000000000000000")=="1.670e17");
- assert(leaderboardNumber("9999500000000000")==QString::fromUtf8("≈1.000e16"));
- assert(leaderboardNumber("9007199254740993")==QString::fromUtf8("≈9.007e15"));
+ assert(leaderboardNumber("9999500000000000")=="1.000e16");
+ assert(leaderboardNumber("9007199254740993")=="9.007e15"&&!leaderboardNumber("211812345678901234").contains(QString::fromUtf8("\u2248")));
  assert(leaderboardNumber("1356")=="1356");
  {
   ReadRequest ranking{Section::Miners,context.identity};QJsonArray args;assert(leaderboardArguments(ranking,args));
