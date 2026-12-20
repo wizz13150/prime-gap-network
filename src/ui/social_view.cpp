@@ -6,8 +6,11 @@
 #include "social/social_timeline.h"
 #include "ui/social_channel_delegate.h"
 #include <utility>
+#include <atomic>
 #include <QTextCharFormat>
 #include <QThreadPool>
+#include <QSaveFile>
+#include <QJsonDocument>
 #include "ui/render/horizon_coin_navigation.h"
 #include "ui/render/horizon_workspace_style.h"
 #include "ui/social_light_style.h"
@@ -398,6 +401,7 @@ bool SocialView::saveDrafts(){
 void SocialView::setLeaderboardCacheScope(QString directory, QString genesis){
     leaderboardCacheDirectory_=std::move(directory);
     leaderboardCacheGenesis_=std::move(genesis);
+    restoreChainCards();
     restoreLeaderboard();
     updateAccess();
 }
@@ -420,7 +424,7 @@ void SocialView::setIdentity(social::Identity identity){
     if(identity_.valid()){loadError_=store_.load(identity_,drafts_);loadFailed_=!loadError_.isEmpty();const auto key=store_.path(identity_);if(pending_.contains(key)){drafts_=pending_.value(key);dirty_=true;}else if(pending_.size()>=64){loadFailed_=true;loadError_="Recover pending drafts before editing another identity.";}}
     for(auto& p:pages_){++p.generation;++p.threadGeneration;p.threadBusy=false;if(p.thread)p.thread->clear();p.loaded=p.busy=p.replyMode=false;p.entries.clear();p.miners.clear();p.selectedId.clear();p.nextCursor.clear();p.chatHistoryGeneration.clear();p.observedUtc={};p.leaderboardPeriod.reset();if(p.windowInfo){p.windowInfo->clear();p.windowInfo->setToolTip({});}
         if(p.list){QSignalBlocker block(p.list);p.list->clear();}if(p.detail)p.detail->clear();if(p.ranking)p.ranking->setRowCount(0);if(p.journey)p.journey->setCurrentIndex(0);}
-    leaderboardCache_={};chainCards_.clear();
+    leaderboardCache_={};chainCards_.clear();restoreChainCards();
     // Another identity, or none: the old count must not keep the SOCIAL dot lit until the next good read.
     if(unreadTotal_){unreadTotal_=0;if(unreadTotalChanged)unreadTotalChanged(0);}
     leaderboardWaiters_={};
@@ -534,12 +538,34 @@ void SocialView::readThread(){
     });
 }
 
+void SocialView::setChainGolds(QVector<social::ChainGold> golds){
+    if(chainGolds_&&chainGolds_->size()==golds.size()&&(golds.isEmpty()||(chainGolds_->last().block==golds.last().block
+        &&chainGolds_->first().block==golds.first().block)))return;
+    chainGolds_=std::move(golds);rebuildChainCards();
+}
+void SocialView::rebuildChainCards(){
+    if(!chainGolds_)return;
+    // Names come from the ranking this view already read: owner script -> (id, name). A Gold is paid to one of
+    // the miner's signing scripts, not to its social profile script: the same order as social_members.h.
+    QHash<QString,QPair<QString,QString>> names;
+    const auto name=[&names](const QString& script,const social::Miner& miner){
+        if(!script.isEmpty()&&!names.contains(script))names.insert(script,{miner.id,miner.name});};
+    for(const auto& snapshot:leaderboardCache_)if(snapshot)for(const auto& miner:snapshot->miners){
+        if(miner.publicIdentity)for(const auto& script:miner.publicIdentity->signingScripts)name(script,miner);
+        name(miner.profileScript,miner);
+    }
+    auto cards=social::chainCardsFromGolds(*chainGolds_,names);
+    if(cards.size()==chainCardsFromChain_.size()&&std::equal(cards.begin(),cards.end(),chainCardsFromChain_.begin(),
+        [](const social::ChainCard& a,const social::ChainCard& b){return a.id==b.id&&a.minerName==b.minerName&&a.title==b.title;}))return;
+    chainCardsFromChain_=std::move(cards);
+    if(social::chainCardChannel(currentChannel()))renderChat();
+}
 void SocialView::renderChat(){
     auto& p=pages_[0];auto* chat=static_cast<SocialChatList*>(p.list);
     social::TimelineInput input;input.entries=p.entries;input.self=identity_.subject;input.firstNewId=firstNewId_;
     input.selfNames={selfName_,selfName_.section(QString::fromUtf8(" \u00b7 "),0,0)};const auto channel=currentChannel();
     for(const auto& waiting:pendingMessages_)if(waiting.channel==channel)input.pending.append(waiting);
-    if(social::chainCardChannel(channel))input.cards=chainCards_.cards();
+    if(social::chainCardChannel(channel))input.cards=chainGolds_?chainCardsFromChain_:chainCards_.cards();
     if(!chat->setRows(social::timeline(input),[this]{filter(0);}))filter(0);
 }
 void SocialView::renderList(int i){
@@ -661,11 +687,18 @@ void SocialView::fetchLeaderboard(const social::ReadRequest& request,social::Ser
         if(error.isEmpty()){
             if(namesVerified)weak->updateCachedLeaderboardNames(snapshot.miners,request.window);
             auto& cache=weak->leaderboardCache_.at(index);
-            // Two readings of the same period show what the chain just did.
-            if(weak->chainCards_.observe(cache?&*cache:nullptr,snapshot)&&social::chainCardChannel(weak->currentChannel()))weak->renderChat();
+            // Two readings of the same period show what the chain just did. After a restart (an update), the last reading
+            // saved on disk for this period is the one compared: a record set while Horizon was closed still gets its card.
+            std::optional<social::Snapshot> saved;
+            if(!cache)saved=social::leaderboard_cache::load(weak->leaderboardCacheDirectory_,weak->leaderboardCacheGenesis_,snapshot.window);
+            if(weak->chainCards_.observe(cache?&*cache:saved?&*saved:nullptr,snapshot)){
+                weak->saveChainCards();
+                if(social::chainCardChannel(weak->currentChannel()))weak->renderChat();
+            }
             cache=snapshot;
             cache->access.reset();
             weak->saveLeaderboard(*cache);
+            weak->rebuildChainCards();  // names of new miners, from this reading
             if(index==static_cast<int>(social::Window::Day)&&weak->ownMinersListener_){
                 QVector<social::Miner> own;for(const auto& m:snapshot.miners)if(weak->ownLeaderboardRow(m))own.append(m);
                 weak->ownMinersListener_(own);
@@ -696,6 +729,35 @@ void SocialView::fetchLeaderboard(const social::ReadRequest& request,social::Ser
     });
 }
 
+// The chain's cards outlive a restart: one file per genesis, beside the saved leaderboard readings.
+QString SocialView::chainCardsFile() const{
+    if(leaderboardCacheDirectory_.isEmpty()||!social::Identity{leaderboardCacheGenesis_,"public"}.valid())return {};
+    return QDir(leaderboardCacheDirectory_).filePath(leaderboardCacheGenesis_+"/chain-cards.json");
+}
+void SocialView::restoreChainCards(){
+    chainCards_.clear();
+    if(identity_.valid()&&identity_.genesis!=leaderboardCacheGenesis_)return;
+    const auto filename=chainCardsFile();if(filename.isEmpty())return;
+    QFile file(filename);if(!file.open(QIODevice::ReadOnly)||file.size()>256*1024)return;
+    const auto data=QJsonDocument::fromJson(file.readAll()).object();
+    if(data.value("schema")!="PGN_SOCIAL_CHAIN_CARDS_V1"||data.value("genesis")!=leaderboardCacheGenesis_)return;
+    chainCards_.restore(data.value("cards").toArray());
+}
+void SocialView::saveChainCards(){
+    const auto filename=chainCardsFile();if(filename.isEmpty()||(identity_.valid()&&identity_.genesis!=leaderboardCacheGenesis_))return;
+    const auto bytes=QJsonDocument(QJsonObject{{"schema","PGN_SOCIAL_CHAIN_CARDS_V1"},{"genesis",leaderboardCacheGenesis_},
+        {"cards",chainCards_.toJson()}}).toJson(QJsonDocument::Compact);
+    // Saves leave in order: an older one that ends last never replaces a newer one (Fable audit of lots 141-142).
+    static std::atomic<quint64> issued{0},written{0};
+    const auto revision=++issued;
+    QThreadPool::globalInstance()->start([filename,bytes,revision]{
+        if(!QDir().mkpath(QFileInfo(filename).absolutePath()))return;
+        QLockFile lock(filename+".lock");if(!lock.tryLock(5000))return;
+        if(revision<=written.load())return;
+        QSaveFile file(filename);if(!file.open(QIODevice::WriteOnly))return;file.write(bytes);
+        if(file.commit())written.store(revision);
+    });
+}
 void SocialView::saveLeaderboard(const social::Snapshot& snapshot){
     if(leaderboardCacheDirectory_.isEmpty()||snapshot.identity.genesis!=leaderboardCacheGenesis_)return;
     leaderboardCacheRevision_=qMax(leaderboardCacheRevision_+1,QDateTime::currentMSecsSinceEpoch());
@@ -800,7 +862,7 @@ void SocialView::warmLeaderboard(){
                           social::Window::Month,social::Window::AllTime}){
         const auto index=static_cast<int>(window);
         const auto& cached=leaderboardCache_.at(index);
-        if(window==active||!leaderboardWindows_.contains(window)||(!visible&&window!=social::Window::Day)||
+        if(window==active||!leaderboardWindows_.contains(window)||(!visible&&window!=social::Window::Day&&window!=social::Window::AllTime)||
            !leaderboardWaiters_.at(index).isEmpty()||now<leaderboardWarmAfter_.at(index)||
            (cached&&leaderboardFresh(*cached,now)))continue;
         leaderboardWarmAfter_.at(index)=now+60;
@@ -865,8 +927,12 @@ void SocialView::setOwnMiningAddress(const QString& address){
 
 bool SocialView::revealLeaderboardOperator(const QString& id){
     auto& page=pages_[3];
-    const auto owner=std::find_if(page.miners.cbegin(),page.miners.cend(),
-                                  [&](const auto& miner){return matchesLeaderboardOwner(miner,id);});
+    auto owner=std::find_if(page.miners.cbegin(),page.miners.cend(),
+                            [&](const auto& miner){return matchesLeaderboardOwner(miner,id);});
+    // ME on a node that does not mine (ALEX, 19 Dec 2026): its own operator has no row, but the rows of the same
+    // identity mined elsewhere (same Social profile or mining address) are "me" too; the best placed is shown.
+    if(owner==page.miners.cend())owner=std::find_if(page.miners.cbegin(),page.miners.cend(),
+                                                    [&](const auto& miner){return ownLeaderboardRow(miner);});
     if(owner==page.miners.cend())return false;
     for(int row=0;row<page.ranking->rowCount();++row){
         auto* item=page.ranking->item(row,0);
@@ -893,8 +959,12 @@ void SocialView::jumpToOwnLeaderboardRow(){
     leaderboardOwnerReader_([weak,generation](QString id,QString error){
         if(!weak||weak->leaderboardJumpGeneration_!=generation)return;
         if(!error.isEmpty()||!QRegularExpression("^([0-9a-f]{64}|0014[0-9a-f]{40})$").match(id).hasMatch()){
-            weak->pageState(3,"ready",error.isEmpty()?QString("Your mining profile has no verified operator."):error);
-            return;
+            // A node that never mined has no operator of its own: the rows of its identity mined elsewhere still count.
+            if(weak->ownMiningScript_.isEmpty()&&weak->identity_.subject.isEmpty()){
+                weak->pageState(3,"ready",error.isEmpty()?QString("Your mining profile has no verified operator."):error);
+                return;
+            }
+            id.clear();
         }
         if(weak->revealLeaderboardOperator(id))return;
         auto& page=weak->pages_[3];
@@ -913,7 +983,7 @@ void SocialView::scanLeaderboardForOwner(const QString& id,social::ReadRequest r
         if(error.isEmpty())error=social::validate(snapshot,request);
         if(!error.isEmpty()){weak->pageState(3,"error",error);return;}
         const bool found=std::any_of(snapshot.miners.cbegin(),snapshot.miners.cend(),
-                                     [&](const auto& miner){return matchesLeaderboardOwner(miner,id);});
+                                     [&](const auto& miner){return matchesLeaderboardOwner(miner,id)||weak->ownLeaderboardRow(miner);});
         if(found){
             const auto offset=request.cursor.isEmpty()?0:request.cursor.section(':',1,1).toLongLong();
             weak->resolveLeaderboardNames(std::move(snapshot),[weak,id,generation,offset](social::Snapshot named,QString nameError){
@@ -928,7 +998,7 @@ void SocialView::scanLeaderboardForOwner(const QString& id,social::ReadRequest r
         }else if(!snapshot.nextCursor.isEmpty()){
             auto next=request;next.cursor=snapshot.nextCursor;
             QTimer::singleShot(0,weak,[weak,id,next,generation]{if(weak)weak->scanLeaderboardForOwner(id,next,generation);});
-        }else weak->pageState(3,"ready","Your miner has no verified activity in the total ranking.");
+        }else weak->pageState(3,"ready","Nothing mined yet with this identity: no row in the total ranking.");
     });
 }
 void SocialView::refreshPublicNames(){

@@ -23,6 +23,8 @@ public:
     ~SocialView()override;
     void setIdentity(social::Identity identity);
     void setLeaderboardCacheScope(QString directory, QString genesis);
+    // Every Gold of the chain, read from the blocks by a full node: the cards then come from the chain alone.
+    void setChainGolds(QVector<social::ChainGold> golds);
     void setLeaderboardNameReader(social::LeaderboardNameReader reader);
     void setLeaderboardTipReader(std::function<QString()> reader);
     void setLeaderboardOwnerReader(std::function<void(std::function<void(QString,QString)>)> reader);
@@ -104,7 +106,9 @@ private:
     int unreadTotal_{};
     std::optional<QVector<social::Participant>> chatParticipants_;QVector<social::MemberRow> memberRows_;
     void renderMembers();           // people of the channel and miners at work, from data already loaded
-    social::ChainCards chainCards_;  // what the chain did while this Horizon watched
+    social::ChainCards chainCards_;  // what the chain did while this Horizon watched (light mode)
+    std::optional<QVector<social::ChainGold>> chainGolds_;QVector<social::ChainCard> chainCardsFromChain_;
+    void rebuildChainCards();
     QWidget* replyBar_{};QLabel* replyLabel_{};QString chatReplyId_;
     void confirmLink(const QString& url);
     QString firstNewId_; // first message that arrived while the reader was in the history
@@ -121,6 +125,7 @@ private:
     void profileAction(const QString& action,const QString& id);
     void selectLeaderboardWindow(int window,bool restoreSaved=true);
     bool restoreLeaderboard();
+    QString chainCardsFile() const;void restoreChainCards();void saveChainCards();
     void fetchLeaderboard(const social::ReadRequest& request,social::Services::Reply reply,bool retryExpired=true);
     void resolveLeaderboardNames(social::Snapshot snapshot, social::Services::Reply reply);
     void reuseLeaderboardNames(social::Snapshot& snapshot) const;

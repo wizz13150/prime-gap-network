@@ -18,6 +18,12 @@ namespace pgn::test::utc {
 inline int checks=0;
 inline void expect(bool good,const char* why){++checks;if(!good)throw std::runtime_error(why);}
 template<class T>inline T* control(QWidget& root,const QString& name){auto* p=root.findChild<T*>(name);expect(p,"Missing UTC leaderboard control");return p;}
+// Refresh away from Chat also reads the chat for the new-message dot (07630ae0, 10 Dec 2026):
+// the ranking read is then not the last one. Answer the ranking read itself.
+template<class P>inline P rankingRead(const QVector<P>& reads){
+    for(auto i=reads.size();i-->0;)if(reads[i].request.section==social::Section::Miners)return reads[i];
+    expect(false,"Refresh did not read the ranking");return reads.last();
+}
 inline QJsonObject page(qint64 offset=0,bool more=true){
     const QJsonObject row{{"operator_id",QString(64,offset?'3':'2')},{"tickets_reported","1"},{"tickets_validated","1"},{"audits_finalized_valid","2"},{"validated_search_positions","9007199254740993"},{"last_activity_height",99}};
     return {{"schema","PGN_LEADERBOARD_V1"},{"genesis",QString(64,'a')},{"bestblockhash",QString(64,'c')},{"height",100},{"offset",offset},{"next_offset",offset+1},{"total",more?offset+2:offset+1},{"more",more},{"sort","validated_search_positions_desc_then_operator_id_asc"},{"rows",QJsonArray{row}}};
@@ -66,7 +72,7 @@ inline void run(QApplication& app,const QString& path){
     const auto answer=[&](const Pending& call,QJsonObject value){Snapshot out;const auto error=decodeLeaderboard(call.request,value,out);call.done(std::move(out),error);};
     answer(pending.last(),page());auto* table=control<QTableWidget>(view,"pgn-social-miners");auto* window=control<QComboBox>(view,"pgn-social-miner-window");auto* interval=control<QLabel>(view,"pgn-social-miner-interval");
     expect(table->rowCount()==1&&interval->text().isEmpty()&&window->currentIndex()==0,"Total presentation changed");
-    view.refresh();const auto oldTotal=pending.last();window->setCurrentIndex(1);const auto firstDay=pending.last();
+    view.refresh();const auto oldTotal=rankingRead(pending);window->setCurrentIndex(1);const auto firstDay=pending.last();
     expect(firstDay.request.window==Window::Day&&firstDay.request.cursor.isEmpty()&&table->rowCount()==0,"Changing period retained Total rows/cursor");
     answer(oldTotal,page());expect(table->rowCount()==0,"Late Total response replaced Today");
     const auto dateUtc=QDateTime::currentDateTimeUtc().date();
@@ -89,7 +95,7 @@ inline void run(QApplication& app,const QString& path){
     more->click();answer(pending.last(),today(page(1,false),utcDay));expect(table->rowCount()==2,"Anchored continuation failed");
     view.refresh();auto newDay=today(page(0,false),utcDay);newDay.insert("bestblockhash",QString(64,'d'));answer(pending.last(),newDay);
     expect(table->rowCount()==1&&interval->text().contains(nextDayLabel),"Refresh did not establish the replacement snapshot");
-    view.refresh();const auto staleDay=pending.last();window->setCurrentIndex(0);answer(staleDay,newDay);
+    view.refresh();const auto staleDay=rankingRead(pending);window->setCurrentIndex(0);answer(staleDay,newDay);
     expect(table->rowCount()==1&&interval->text().isEmpty(),"Returning to cached Total lost its rows or accepted late Today");
     window->setCurrentIndex(1);
     expect(table->rowCount()==1&&interval->text().contains(dayLabel),"Returning to Today lost the freshly cached rows");
@@ -135,7 +141,7 @@ inline void run(QApplication& app,const QString& path){
     expect(table->rowCount()==1&&interval->text()==monthLabel,"This month cleared while its refresh was pending");
     answer(pending.last(),freshMonth);
 
-    view.refresh();const auto stale=pending.last();view.setIdentity({identity.genesis,"SYNTHETIC-OTHER-ACCOUNT"});answer(stale,newDay);
+    view.refresh();const auto stale=rankingRead(pending);view.setIdentity({identity.genesis,"SYNTHETIC-OTHER-ACCOUNT"});answer(stale,newDay);
     expect(table->rowCount()==0&&interval->text().isEmpty(),"Identity change retained old rows/UTC interval or accepted stale callback");
     view.close();
 }
@@ -406,7 +412,7 @@ inline void runStartupCache(const QString& scratch)
     expect(table->rowCount()==1 && stack->currentIndex()==0 && status->text().contains("Saved ranking"),
         "Transient read failure hid the startup cache");
     view.refresh();
-    auto next = calls.last();
+    auto next = rankingRead(calls);
     apply(next, modified("Live Miner", 102));
     expect(table->rowCount()==1 && table->item(0,0)->text().startsWith("Live Miner · ") && stack->currentIndex()==0 &&
         status->text().startsWith("Updated") && more->isEnabled(), "Verified refresh did not replace stale data");

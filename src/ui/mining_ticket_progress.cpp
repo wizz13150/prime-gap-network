@@ -1052,8 +1052,11 @@ bool MiningTicketProgress::event(QEvent* event){
  return QWidget::event(event);
 }
 void MiningTicketProgress::mouseMoveEvent(QMouseEvent* event){
- pointer_=event->position();QString closest;double distance=12.;
- for(const auto& hit:hits_){const double d=std::hypot(pointer_.x()-hit.point.x(),pointer_.y()-hit.point.y());if(d<distance){distance=d;closest=hit.pair;}}
+ // LO (Alex, 19 Dec 2026): a hand could not aim at one point of the line. A precision cross, and a magnet: the
+ // nearest ticket within 28 px along the line (and 16 px across it) is taken, closest first.
+ pointer_=event->position();QString closest;double distance=1e9;
+ for(const auto& hit:hits_){const double dx=std::abs(pointer_.x()-hit.point.x()),dy=std::abs(pointer_.y()-hit.point.y());
+  if(dx>28.||dy>16.)continue;const double d=std::hypot(dx,dy);if(d<distance){distance=d;closest=hit.pair;}}
  const bool showingReport=property("pgn_ticket_report_tooltip").toBool();
  const auto reportTip=reportTooltipAt(pointer_);
  const bool showReport=!reportTip.isEmpty();
@@ -1064,7 +1067,7 @@ void MiningTicketProgress::mouseMoveEvent(QMouseEvent* event){
   QToolTip::hideText();
  }
  if(showReport!=showingReport)setProperty("pgn_ticket_report_tooltip",showReport);
- hovered_=closest;setCursor(hovered_.isEmpty()?Qt::ArrowCursor:Qt::PointingHandCursor);if(overlay_)overlay_->update();
+ hovered_=closest;setCursor(Qt::CrossCursor);if(overlay_)overlay_->update();
 }
 void MiningTicketProgress::leaveEvent(QEvent* event){
  if(property("pgn_ticket_report_tooltip").toBool()){QToolTip::hideText();setProperty("pgn_ticket_report_tooltip",false);}
