@@ -10,7 +10,7 @@ namespace {
 RPCMethod getpgnprofilebinding(){
  return RPCMethod{"getpgnprofilebinding","Read the signed public activity-profile association of an exact native operator.",{
   {"operator_id",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"Exact native operator"}},
-  RPCResult{RPCResult::Type::OBJ_DYN,"","Current attribution",{{RPCResult::Type::ANY,"field","Snapshot and association state"}}},
+  RPCResult{RPCResult::Type::OBJ_DYN,"","Current attribution",{{RPCResult::Type::ELISION,"","Snapshot and association state"}}},
   RPCExamples{""},[](const RPCMethod&,const JSONRPCRequest& request)->UniValue{
    const auto op=request.params[0].get_str();
    if(op.size()!=64||op.find_first_not_of("0123456789abcdef")!=std::string::npos)
@@ -31,7 +31,7 @@ RPCMethod submitsocialevent() {
       RPCResult{RPCResult::Type::OBJ_DYN,
                 "",
                 "Explicit queue/commit state",
-                {{RPCResult::Type::ANY, "field", "State and provenance"}}},
+                {{RPCResult::Type::ELISION, "", "State and provenance"}}},
       RPCExamples{""},
       [](const RPCMethod &, const JSONRPCRequest &request) -> UniValue {
         return pgn::social::Submit(request.params[0].get_str(),
@@ -53,7 +53,7 @@ RPCMethod getsocialevents() {
       RPCResult{RPCResult::Type::OBJ_DYN,
                 "",
                 "Verified records and next cursor",
-                {{RPCResult::Type::ANY, "field", "Page and provenance"}}},
+                {{RPCResult::Type::ELISION, "", "Page and provenance"}}},
       RPCExamples{""},
       [](const RPCMethod &, const JSONRPCRequest &request) -> UniValue {
         const auto generation = request.params[0].isNull()
@@ -85,7 +85,7 @@ RPCMethod getsocialpeers() {
       RPCResult{RPCResult::Type::OBJ_DYN,
                 "",
                 "Local relay state",
-                {{RPCResult::Type::ANY, "field", "Capabilities and queue"}}},
+                {{RPCResult::Type::ELISION, "", "Capabilities and queue"}}},
       RPCExamples{""},
       [](const RPCMethod &, const JSONRPCRequest &) -> UniValue {
         return pgn::social::Peers();
@@ -98,14 +98,14 @@ RPCMethod submitsocialdisplaylink(){
     {"name_b64",RPCArg::Type::STR,RPCArg::Optional::NO,"Canonical UTF-8 name encoded as Base64"},
     {"salt",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"Exact 32-byte opening salt"}
   }}},
- RPCResult{RPCResult::Type::OBJ_DYN,"","Bounded asynchronous display admission",{{RPCResult::Type::ANY,"field","State, ID and reason"}}},RPCExamples{""},
+ RPCResult{RPCResult::Type::OBJ_DYN,"","Bounded asynchronous display admission",{{RPCResult::Type::ELISION,"","State, ID and reason"}}},RPCExamples{""},
  [](const RPCMethod&,const JSONRPCRequest& request)->UniValue{return pgn::social::SubmitDisplayLink(request.params[0].get_str(),request.params[1]);}};
 }
 RPCMethod getsocialdisplaylinks(){
  return RPCMethod{"getsocialdisplaylinks","Read at most100 current display names, bound to Native snapshot and explicit S/K consent. Invalid entries do not authorize or block others. Names grant no roles.",
  {{"social_scripts",RPCArg::Type::ARR,RPCArg::Optional::NO,"One through100 exact Social scripts, or Native operator IDs when leaderboard_tip is supplied",{{"social_script",RPCArg::Type::STR,RPCArg::Optional::NO,"Public Social script or Native operator ID"}}},
   {"leaderboard_tip",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Exact current Native tip for names without leaderboard statistics"}},
- RPCResult{RPCResult::Type::OBJ_DYN,"","Current-display-only projection; loading/unavailable explicit",{{RPCResult::Type::ANY,"field","Snapshot, per-input state and provenance"}}},RPCExamples{""},
+ RPCResult{RPCResult::Type::OBJ_DYN,"","Current-display-only projection; loading/unavailable explicit",{{RPCResult::Type::ELISION,"","Snapshot, per-input state and provenance"}}},RPCExamples{""},
  [](const RPCMethod&,const JSONRPCRequest& request)->UniValue{
   const auto& values=request.params[0].get_array();if(values.empty()||values.size()>100)throw JSONRPCError(RPC_INVALID_PARAMETER,"One through100 display targets required");
   std::vector<std::string> scripts;for(const auto& value:values.getValues()){const auto script=value.isStr()?value.get_str():std::string{};scripts.push_back(script.size()<=256?script:std::string{});}
