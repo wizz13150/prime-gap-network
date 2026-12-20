@@ -170,7 +170,7 @@ class AutonomousWorker:
             tasks.extend(Slot(job, i, target=None if None in target else target) for i in slots)
         return tuple(tasks)
 
-    def tell_taken(self, worker, head, tasks, since=None):
+    def tell_taken(self, worker, head, tasks, since=None, seen=None):
         """The miner signs the very audits it takes, so that its neighbours' tables show them violet and nobody can
         paint another one in its name. Signed for all those it keeps, then for each as its search begins.
         False: this node knows that another one took or answered it. Its silence never costs the miner its work.
@@ -189,6 +189,8 @@ class AutonomousWorker:
                                                     dict(request=taken[0][0], answers=answers))
             except Exception:
                 continue
+            if seen is not None:
+                seen.append(reply)
             return reply.get("accepted") is not False
         # No node answered. A search never begins on silence, nor on a take alone (Astra, 20 Dec 2026): the audit
         # stays offered and is taken again later. A take alone (no since) only paints the tables.
@@ -293,9 +295,24 @@ class AutonomousWorker:
         return redraw[0] if redraw else (answer, found)
 
     def _perform(self, worker, task, submit):
-        since = int(time.time())
-        if not self.tell_taken(worker, None, (task,), since):
-            return False  # two miners never compute one audit: decided before the native batch starts
+        # The second of a search is kept on disk, under the cards' claim (Astra, 20 Dec 2026, bench zero-doublon31):
+        # a miner cut while searching came back with a new second; its own earlier search, still held by its door
+        # for an hour, ranked first, and the audit it held stayed blocked. It takes the same search again, never
+        # prolonged; a door that forgot it is asked for a new one, and decides.
+        since, kept = _search_second(worker, task)
+        if kept and kept.get("answer") is not None and kept.get("beacon") == task.job.draw.beacon:
+            # Computed already, its answer not confirmed yet (a cut, a queued send): only sent again, once at a time,
+            # never computed twice (Astra, 20 Dec 2026).
+            return self._send_kept(worker, task, since, kept["answer"], submit)
+        seen = []
+        if not self.tell_taken(worker, None, (task,), since, seen):
+            # Silence or a refusal keeps the first second until its hour is over: only a door that says it no longer
+            # holds this search (forgotten) is asked for a new one.
+            if not (kept and seen and isinstance(seen[-1], dict) and seen[-1].get("forgotten") is True):
+                return False  # two miners never compute one audit: decided before the native batch starts
+            since, _ = _search_second(worker, task, fresh=True)
+            if not self.tell_taken(worker, None, (task,), since):
+                return False
         # Signed as before too (93ef19f0): a node older than the second of a search holds it for two minutes.
         self.tell_taken(worker, None, (task,))
         while True:
@@ -321,8 +338,28 @@ class AutonomousWorker:
         else:
             worker.status("Audit failed: this search differs from the miner's deposit")
         body = dict(request=job.placed.subject, answers={"autonomous": _answer_wire(job, answer, points)})
+        # Kept before the claim is let go: a card or a restart that takes this search again only sends it.
+        _keep_answer(worker, task, since, body)
+        return self._send_kept(worker, task, since, body, submit)
+
+    def _send_kept(self, worker, task, since, body, submit):
+        """Send this computed answer, one sending at a time per audit in this process; forgotten on the door's
+        receipt of it."""
+        path = _search_file(worker, task)
+        with _sending_lock:
+            if path is not None and path in _sending:
+                return True  # its sending is under way
+            if path is not None:
+                _sending.add(path)
 
         def send():
+            try:
+                return deliver()
+            finally:
+                with _sending_lock:
+                    _sending.discard(path)
+
+        def deliver():
             # The answer is computed at the end of the miner's own search, often just as a block arrives: the
             # node refuses it until it has read that block. The answer stays valid, so it is sent again.
             from light_work_client import WorkConnectionError
@@ -335,6 +372,7 @@ class AutonomousWorker:
                     continue
                 if (isinstance(reply, dict) and reply.get("request") == body["request"]
                         and reply.get("slot") == task.slot and reply.get("accepted") is True):
+                    _forget_search(worker, task, since)
                     return True
             worker.status("Autonomous audit answer not confirmed")
             return False
@@ -365,6 +403,89 @@ def audit_outranked():
     """While this thread computes an autonomous audit: the event set once another miner's search of it ranks
     first. The native engine stops on it as on a taken ticket (desktop_light_worker.run_jobs). None otherwise."""
     return getattr(_watching, "event", None)
+
+
+def _search_file(worker, task):
+    """Where the second of this miner's search of this audit is kept: the cards' shared folder, else the miner's own
+    state. None when the miner has neither (then a search is never resumed, as before)."""
+    client = getattr(worker, "client", worker)
+    root = getattr(client, "card_root", None)
+    if root is None:
+        cycle = getattr(worker, "cycle", None)
+        root = getattr(getattr(cycle, "outbox", None), "root", None)
+    if root is None:
+        return None
+    report = task.job.draw.report
+    name = hashlib.sha256(repr((report.request, report.identity.hex(), task.slot)).encode()).hexdigest()[:40]
+    return Path(root) / "audit-searches" / (name + ".json")
+
+
+def _search_record(worker, task):
+    report = task.job.draw.report
+    return dict(genesis=str(getattr(getattr(worker, "client", worker), "genesis", "")),
+                actor=getattr(getattr(worker, "cycle", None), "script", None), request=report.request,
+                report=report.identity.hex(), slot=task.slot)
+
+
+def _search_second(worker, task, fresh=False):
+    """(second, kept): the second this miner's search of this audit began and its kept record, read again when this
+    very search (same chain, miner, report and place) began less than its hold ago; else now and None, written
+    before the door is asked. Called under the cards' claim (perform), so a sibling card never reads a second another one is using."""
+    path, record, now = _search_file(worker, task), _search_record(worker, task), int(time.time())
+    if path is None:
+        return now, None
+    if not fresh:
+        try:
+            kept = json.loads(path.read_text())
+            since = kept.get("since")
+            if ({k: kept.get(k) for k in record} == record and type(since) is int
+                    and 0 <= now - since < SEARCH_HOLD_SECONDS):
+                return since, kept
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_suffix(".part")
+        part.write_text(json.dumps(dict(record, since=now)))
+        os.replace(part, path)
+        for old in path.parent.glob("*.json"):  # searches past their hold are never taken again
+            try:
+                if old != path and now - json.loads(old.read_text())["since"] >= SEARCH_HOLD_SECONDS:
+                    old.unlink()
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+    except OSError:
+        pass  # not kept: a restart asks for a new search, as before
+    return now, None
+
+
+_sending, _sending_lock = set(), Lock()
+
+
+def _keep_answer(worker, task, since, body):
+    """The answer computed for this search, kept with its second and draw until its door confirms it."""
+    path = _search_file(worker, task)
+    if path is None:
+        return
+    try:
+        part = path.with_suffix(".part")
+        part.write_text(json.dumps(dict(_search_record(worker, task), since=since, beacon=task.job.draw.beacon,
+                                        answer=body)))
+        os.replace(part, path)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def _forget_search(worker, task, since):
+    """Once its door confirmed the answer of this very search (same second)."""
+    path = _search_file(worker, task)
+    if path is None:
+        return
+    try:
+        if json.loads(path.read_text()).get("since") == since:
+            path.unlink()
+    except (OSError, ValueError, AttributeError):
+        pass
 
 
 def _card_claim(worker, task):
@@ -783,6 +904,10 @@ class AutonomousRounds:
                     outranked = any(self._outranked(key, slot, actor, since) for key, slot, _ in keys)
                     if not again and not outranked:
                         if not -SKEW <= since - time.time() <= SKEW:
+                            if -SEARCH_HOLD_SECONDS < since - time.time() < -SKEW:
+                                # A search this door does not hold (or no longer): taken again after a cut, it is
+                                # told so, and asks for a new one (Astra, 20 Dec 2026). Nothing is held.
+                                return dict(request=request, accepted=False, outranked=False, forgotten=True)
                             # As a door of self reservations (04827c29): never a search dated by another clock.
                             raise InvalidScope("A search that does not begin now")
                         break
@@ -792,7 +917,9 @@ class AutonomousRounds:
                     # only while this very search is still held here on the same draw (Astra, 20 Dec 2026).
                     if outranked or attempt or time.time() >= settled:
                         held = not outranked and all(self._searching(key, slot, actor, since)
-                                                     and self._current(key, beacon) for key, slot, beacon in keys)
+                                                     and self._current(key, beacon)
+                                                     and self._open_to(key, slot, actor, since)
+                                                     for key, slot, beacon in keys)
                         if not held and not outranked and len(keys) == 1:
                             redraw = self._redraw(*keys[0], actor, since)
                             if redraw is not None:
@@ -853,6 +980,17 @@ class AutonomousRounds:
         p = job.placed
         return dict(head=self.head, head_height=self.height, deposit=p.deposit.script().hex(), block=p.block,
                     height=p.height, position=p.position, path=list(p.path), draw=draw, slots=[slot])
+
+    def _open_to(self, report, slot, actor, since):
+        """May this search of this place still be computed (Astra, 20 Dec 2026): no answer, no receipt, the miner
+        still admitted, the place free for it. A search taken again after a cut is held only then. Caller holds the
+        lock."""
+        found = self._find(*report)
+        if found is None:
+            return False
+        subject, job = found[0], found[1]
+        return (subject not in self.service.receipt_pieces and job.draw.allowed(actor)
+                and self._free(subject, job, slot, actor, since))
 
     def _searching(self, report, slot, actor, since):
         """Is this very search (miner and second) held here, not outranked? Caller holds the lock."""

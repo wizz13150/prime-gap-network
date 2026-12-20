@@ -331,8 +331,13 @@ class OpenAuditService:
             return None
 
     def _verify(self, actor, signature, message):
+        """True; False for a signature that does not hold; None when this node's Core cannot tell now. A relayed take
+        is then judged again later: a Core slow or cut for a moment never refuses a neighbour's valid piece nor
+        strikes it (Astra, 20 Dec 2026, bench zero-doublon33: Core calls up to 3 s)."""
         try:
             return self.gateway.work_signer.verify(actor, signature, message) is True
+        except (CoreObservationError, CoreRpcUnavailable, OSError, HTTPException):
+            return None
         except Exception:
             return False
 

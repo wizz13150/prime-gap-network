@@ -1,11 +1,13 @@
 """Prepare and admit scoped Gold blocks through the native Core RPC."""
 
+from collections import OrderedDict
 from contextlib import closing
 from compact_audit_relay import AUDIT_LEASE_SECONDS
 from hashlib import sha256
 import json
 import sqlite3
 import struct
+import threading
 from time import time
 
 from compact_gold_batches import CompactGoldBatches
@@ -124,6 +126,8 @@ def _claim_payload(claim):
     return _compact_envelope(claim, tag, MAX_GOLD_CLAIM_HEX)
 
 
+DEPOSITS_READ = 512  # deposits whose reading is kept (a few kB each)
+
 class RecentGoldReports:
     window_seconds = 600
 
@@ -199,6 +203,7 @@ class PlannedGoldSettlement:
             raise ValueError("Expected an approved report plan and exact Gold parent")
         self.gateway = gateway
         self.autonomous_admits = autonomous_admits  # None: the local Core judges each deposit
+        self._deposits_read, self._deposits_lock = OrderedDict(), threading.Lock()
         if rules_for(gateway.genesis).autonomous_audits_from:
             if autonomous_curve is None:
                 import witness_curve as autonomous_curve
@@ -675,9 +680,22 @@ class PlannedGoldSettlement:
         admits = self._deposit_admission(parent, height)
         try:
             script = canonical_hex(raw)
-            item = Deposit.read(self.gateway.genesis, script, self.autonomous_curve, self.autonomous_verify)
-            lease = reservation(item.report, self.autonomous_verify)
-            if item.report != claim or not admits(claim, lease):
+            key = self.gateway.genesis, script
+            with self._deposits_lock:
+                known = self._deposits_read.get(key)
+            if known is None:
+                # The costly part of a check is the reading of the deposit's bytes (curve and signatures), the same
+                # for the relay's verdict and the gateway's admission (Astra, 20 Dec 2026, bench zero-doublon33:
+                # 0.15 s, twice per report, on the relay's one thread). A reading that succeeded is kept; what can
+                # change (its deadline, the branch, its admission) is judged each time, below.
+                item = Deposit.read(self.gateway.genesis, script, self.autonomous_curve, self.autonomous_verify)
+                known = item.report, reservation(item.report, self.autonomous_verify)
+                with self._deposits_lock:
+                    self._deposits_read[key] = known
+                    while len(self._deposits_read) > DEPOSITS_READ:
+                        self._deposits_read.popitem(last=False)
+            report, lease = known
+            if report != claim or not admits(claim, lease):
                 raise InvalidScope("Different report or assignment")
             # A report already in a block may still bring its owner a Gold: only its assignment counts here.
             if self.autonomous_admits is None and self.admitted_deposits(parent, height, [script], winner=0) != [True]:
