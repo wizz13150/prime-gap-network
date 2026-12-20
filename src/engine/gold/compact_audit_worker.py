@@ -266,7 +266,7 @@ class CompactAuditHandoff:
         # An audit is taken when its calculation is next (request_lookup), not a whole ticket before: meanwhile
         # another miner computes it too, and the slower one works for nothing (17 Dec 2026).
         self._take_audits, self._left_audits = AUDIT_SLOTS_PER_TICKET, False
-        self._lookup_withdrawn = False
+        self._lookup_withdrawn = self._taking = False
 
     def request_lookup(self, *, min_interval=0.0):
         """Ask the background relay lookup (prepare_audits) to look again now, out of its back-off.
@@ -288,19 +288,32 @@ class CompactAuditHandoff:
     def withdraw_lookup(self):
         """The ticket loop goes on without waiting any more: no audit is taken until it asks again. Bench
         zero-doublon44 (20 Dec 2026): a request left open took three audits as a ticket began. They stayed closed to
-        every other miner, were computed elsewhere, then refused to this one a whole ticket later."""
+        every other miner, were computed elsewhere, then refused to this one a whole ticket later.
+        False: a take is already being signed. The loop waits for it and computes it first."""
         with self._lookup_lock:
             self._lookup_waiting, self._lookup_withdrawn = [], True
+            return not self._taking
+
+    def _may_take(self):
+        return bool(self._take_audits) and not self._lookup_withdrawn
+
+    def _begin_take(self):
+        """One decision with withdraw_lookup: either this take comes back to the loop, or it is never signed."""
+        with self._lookup_lock:
+            self._taking = self._may_take()
+            return self._taking
 
     def _head_moved(self, head):
         """A new head may carry this miner's audits: the lookup looks now, without asking for an audit to take
         (Astra, 20 Dec 2026: request_lookup would allow a take ahead of the ticket loop)."""
         self._lookup_wake.set()
 
-    def _lookup_found_nothing(self):
+    def _lookup_found_nothing(self, asked):
+        """Answers the requests this pass began with. A later one waits for the next pass, which begins at once."""
         with self._lookup_lock:
-            waiting, self._lookup_waiting = self._lookup_waiting, []
-        for request in waiting:
+            self._lookup_waiting = [request for request in self._lookup_waiting if request not in asked]
+            self._taking = False
+        for request in asked:
             request.finished.set()
 
     def _sleep_until_requested(self, seconds, cancelled):
@@ -1286,8 +1299,10 @@ class CompactAuditHandoff:
         while not cancelled():
             prepared = []
             searched = False  # True only when this pass's open audit round got its node's answer (_round_reached)
-            self._take_audits = limit if self._lookup_asked_at is None or self._lookup_waiting else 0
-            self._left_audits = False
+            with self._lookup_lock:
+                asked = tuple(self._lookup_waiting)
+                self._take_audits = limit if self._lookup_asked_at is None or asked else 0
+                self._left_audits = self._taking = False
             try:
                 prepared.extend(self.open_audit_round(self.cycle._ready_head())[:limit])
                 reached = self._round_reached  # the round turns an unreachable node into "nothing": read it now
@@ -1308,7 +1323,9 @@ class CompactAuditHandoff:
                     if cancelled():
                         return ()
                     head = prepared_batch[0] if prepared_batch is not None else self.cycle._ready_head()
-                    prepared.extend(self.take_gold_batch(cancelled, limit, prepared_batch, expected_head=head) or ())
+                    if self._may_take():  # the same permission as the audits of open_audit_round
+                        prepared.extend(self.take_gold_batch(lambda: cancelled() or self._lookup_withdrawn, limit,
+                                                             prepared_batch, expected_head=head) or ())
                 warned = False
                 searched = reached
             except WorkServiceUnavailable:
@@ -1318,6 +1335,8 @@ class CompactAuditHandoff:
                     self._attention("Gold audit needs attention", error)
                     warned = True
             if prepared:
+                with self._lookup_lock:
+                    self._lookup_waiting = []
                 return tuple(prepared)
             if searched:  # never after a failed search: an unreachable node must not use up the rosette attempts
                 # One round over every due record, one attempt each (Astra, 20 Dec 2026: an empty pass offered one
@@ -1325,7 +1344,7 @@ class CompactAuditHandoff:
                 # pass has nothing else to do, and a restart finds the same records.
                 for _ in range(max(1, len(self._rosettes_due))):
                     self._offer_due_rosettes(cancelled)
-            self._lookup_found_nothing()
+            self._lookup_found_nothing(asked)
             remaining = idle * uniform(0.85,1.15)
             idle = min(60.0,idle*2)
             self._sleep_until_requested(remaining, cancelled)
@@ -1914,15 +1933,17 @@ class CompactAuditHandoff:
                 if opening.report.owner == self.cycle.script and dict(job["work"]).get("solo") is not True:
                     continue  # its own Gold only under the solo bootstrap, as its node says
                 jobs.append(OpenAuditJob(opening, dict(job["work"])))
-            if self.autonomous is not None and work.get("autonomous") and (
-                    not self._take_audits or self._lookup_withdrawn):
+            if self.autonomous is not None and work.get("autonomous") and not self._may_take():
                 self._left_audits = True
             elif self.autonomous is not None and work.get("autonomous"):
                 try:
                     # Signed for what this miner keeps, never for what it leaves.
                     taken = self.autonomous.assignments(self, head, work)[:max(0, self._take_audits - len(jobs))]
+                    if taken and not self._begin_take():
+                        taken, self._left_audits = (), True  # the ticket began while these were being checked
                     jobs.extend(taken)
-                    self.autonomous.tell_taken(self, head, taken)
+                    if taken:
+                        self.autonomous.tell_taken(self, head, taken)
                 except (KeyError, TypeError, ValueError) as error:
                     self._attention("Autonomous audit needs attention", error)
             return tuple(jobs)

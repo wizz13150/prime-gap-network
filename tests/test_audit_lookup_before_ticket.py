@@ -170,10 +170,8 @@ class NoAuditTakenAsATicketBegins(unittest.TestCase):
             miner, takes = Miner(folder), []
 
             def take(cancelled, limit, prepared, *, expected_head=None):
-                if miner.handoff._take_audits and not getattr(miner.handoff, "_lookup_withdrawn", False):
-                    takes.append(monotonic())
-                    return (SimpleNamespace(expires_at=None),)
-                return ()
+                takes.append(monotonic())
+                return (SimpleNamespace(expires_at=None),)
 
             miner.handoff.take_gold_batch = take
             # A loaded machine: the request made near the end of the search is too old when the ticket ends.
@@ -208,6 +206,52 @@ class NoAuditTakenAsATicketBegins(unittest.TestCase):
                 handoff._open_audit_work = slow
                 self.assertEqual(handoff.open_audit_round(HEAD), ())
                 self.assertEqual(handoff.autonomous.tell_taken.call_count, 1)
+
+                handoff.request_lookup()
+                handoff._open_audit_work = lambda head, held: work
+                handoff.autonomous.assignments.side_effect = lambda *a: (handoff.withdraw_lookup(), ("audit",))[1]
+                self.assertEqual(handoff.open_audit_round(HEAD), ())  # the ticket began while the deposit was checked
+                self.assertEqual(handoff.autonomous.tell_taken.call_count, 1)
+
+                handoff.request_lookup()
+                handoff.autonomous.assignments.side_effect = None
+                free = []
+                handoff.autonomous.tell_taken.side_effect = lambda *a: free.append(handoff.withdraw_lookup())
+                self.assertEqual(handoff.open_audit_round(HEAD), ("audit",))
+                self.assertEqual(free, [False], "the loop left while the take was being signed")
+
+    def test_a_request_made_during_a_pass_is_answered_by_the_next_pass(self):
+        with tempfile.TemporaryDirectory() as folder:
+            handoff = Miner(folder).handoff
+            passes, requests, seen = [], [], []
+
+            def look(head):
+                passes.append(monotonic())
+                seen.append(bool(requests) and requests[-1].finished.is_set())
+                return ("audit",) if len(passes) == 2 else ()
+
+            def take(cancelled, limit, prepared, *, expected_head=None):
+                requests.append(handoff.request_lookup())
+                return ()
+            handoff.open_audit_round, handoff.take_gold_batch = look, take
+            self.assertEqual(handoff.prepare_audits(lambda: len(passes) > 3, 3), ("audit",))
+        self.assertEqual(seen, [False, False], "a request was answered by a pass that began before it")
+
+    def test_audits_taken_are_computed_when_the_ticket_ends_past_its_hour(self):
+        for error in (cycle.TicketHourOver, cycle.WorkPlanChanged):
+            with self.subTest(error=error.__name__), tempfile.TemporaryDirectory() as folder:
+                box = {"from": float("inf")}
+                miner = Miner(folder, audit_from=lambda: box["from"])
+
+                def search(assignment, run_job, on_native_finished=None):
+                    box["from"] = monotonic() + 1.0
+                    sleep(SEARCH)
+                    raise error("over")
+                miner.miner.compute_planned = search
+                with self.assertRaises(error):
+                    miner.run()
+                self.assertTrue(miner.audit_given)
+                self.assertEqual([name for name, _ in miner.events], ["audit"])
 
 
 class LookupRequest(unittest.TestCase):
