@@ -10,13 +10,14 @@ from contextlib import closing
 from itertools import chain
 import logging
 import sqlite3
+from time import time
 
 from gold_audit_proof import MAX_GOLD_SCRIPT_BYTES, ROSETTE_TAG, rosette_batch
 from gold_publication import pushed_payload
 from horizon_core_rpc import CoreRpcError
 from horizon_gold_proof import canonical_hex, compact
 from horizon_gold_publications import Reader
-from light_gateway import CoreObservationError, InvalidScope, _hash, _wire
+from light_gateway import CoreObservationError, HeadChanged, InvalidScope, _hash, _wire
 from relay_open_audits import SETTLE_DEPTH as _KEEP_DEPTH
 
 # One new confirmation head per tip plus one older head to catch up after
@@ -28,6 +29,14 @@ _SELECTIONS = 4
 _SWEEP = 32             # waiting claims looked at again per relay turn after a new head
 MAX_WAITING = 8192      # claims held before neighbours' ones wait at their sender (about 32 MB); own ones always enter
 _ANNOUNCED_BYTES = 8 << 20
+# Claims handed over with their report, before a block carries its audit: Core cannot judge them yet. They wait here
+# like Bitcoin's orphan transactions for their parent (TxOrphanage), bounded, and are judged again at each new head.
+MAX_EARLY = 4096
+MAX_EARLY_BYTES = 16 << 20
+MAX_EARLY_REPORT_BYTES = 2 * MAX_GOLD_SCRIPT_BYTES  # what one rosette-claims call can carry
+_EARLY_LIFETIME = 2 * 3600  # the ticket hour, then as long again for its audit to reach a block
+_EARLY_STATES = 100         # requests per getpgnauditstate call (Core's batch bound)
+_EARLY_JUDGED = 64          # audited reports whose early claims are judged in one relay turn
 _GOLD_DOMAINS = {b"PGN/SCIENCE-BLOCK/1\0": False, b"PGN/SCIENCE-BLOCK/2\0": True}  # -> individual membership proof
 
 
@@ -41,6 +50,36 @@ def claim_wire_key(entry):
         raise ValueError("Noncanonical rosette claim record")
     segment = int.from_bytes(entry[32:36], "little") & 0x7fff_ffff
     return entry[:32], segment, record
+
+
+def rosette_entries(script):
+    """Each claim of a canonical rosette claim output, with its key, as rosette_batch takes them."""
+    payload = pushed_payload(canonical_hex(script), ROSETTE_TAG)
+    reader = Reader(payload)
+    reader.domain(b"PGN/GOLD-ROSETTE-CLAIMS/2\0" if payload.startswith(b"PGN/GOLD-ROSETTE-CLAIMS/2\0")
+                  else b"PGN/GOLD-ROSETTE-CLAIMS/1\0")
+    entries = []
+    for _ in range(reader.count()):
+        start = reader.at
+        reader.take(32)
+        opens_roots = int.from_bytes(reader.take(4), "little") >> 31
+        reader.count()
+        reader.take(32 * reader.count())
+        reader.field(len(payload))
+        reader.field(len(payload))
+        if opens_roots:
+            reader.take(64)
+        entry = payload[start:reader.at]
+        entries.append((claim_wire_key(entry), entry))
+    reader.end()
+    return entries
+
+
+def _key_or_none(wire):
+    try:
+        return claim_wire_key(wire) if type(wire) is bytes else None
+    except ValueError:
+        return None
 
 
 def _lower_prime(evidence):
@@ -97,11 +136,13 @@ def gold_position(proof):
 
 
 class CompactGoldRosettes:
-    def __init__(self, gateway, database):
+    def __init__(self, gateway, database, *, clock=time):
         self.gateway = gateway
         self.database = database
+        self.clock = clock
         self.revision = 0       # moves with the waiting claims: the relay rebuilds its list only then
         self._swept = None, None
+        self._ripened = None    # the head at which the early claims were last judged
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_rosette_claims (
                        genesis TEXT NOT NULL, gap TEXT NOT NULL, entry BLOB NOT NULL,
@@ -114,6 +155,9 @@ class CompactGoldRosettes:
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_rosette_heads (
                        genesis TEXT NOT NULL, anchor TEXT NOT NULL, checked TEXT NOT NULL,
                        PRIMARY KEY(genesis,anchor))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_rosette_early (
+                       genesis TEXT NOT NULL, request TEXT NOT NULL, entry BLOB NOT NULL, received INTEGER NOT NULL,
+                       PRIMARY KEY(genesis,entry))""")
             for table in ("claims", "reserve"):
                 db.execute(f"""CREATE INDEX IF NOT EXISTS compact_gold_rosette_{table}_request
                            ON compact_gold_rosette_{table}(genesis,substr(entry,1,32))""")
@@ -200,15 +244,31 @@ class CompactGoldRosettes:
         except ValueError:
             raise InvalidScope("Expected a canonical Gold rosette claim output") from None
         head = self.gateway._ready_head(payload["head_hash"], "Gold rosette claims")
-        rows = self._checked(head["head_hash"], payload["claims"])
-        self.gateway._ready_head(head["head_hash"], "Gold rosette claims")
+        tip, requests, processed = head["head_hash"], None, ()
+        try:
+            rows = self._checked(tip, payload["claims"])
+        except InvalidScope:
+            requests = self._too_early(tip, payload["claims"])
+            # Its audit may already be in a block, one claim of it refused for another reason: judged now.
+            rows, processed = self._judge(tip, sorted(self._audited(tip, requests)))
+        self.gateway._ready_head(tip, "Gold rosette claims")
+        self._keep(tip, rows, processed)
+        early = 0 if requests is None else self._waiting_for(requests)
+        if requests is not None and not rows and not early:
+            raise InvalidScope("Rosette claim rejected at the selected Gold tip")
+        return {"schema": "PGN_LIGHT_ROSETTE_CLAIMS_V1", **head, "verified": len(rows), "early": early,
+                "combined_rosettes_retained": True}
+
+    def _keep(self, head, rows, processed=()):
+        """Queue the claims Core verified at this head and set aside those a block already paid; in the same
+        transaction, take the judged early claims out of their table (never before: Astra, 20 Dec 2026, 16:16)."""
         genesis = self.gateway.genesis
         try:
             with closing(sqlite3.connect(self.database)) as db, db:
                 removed = False
                 for gap, _, wire, confirmed in rows:
                     if confirmed:
-                        self._confirmed(db, genesis, head["head_hash"], gap, wire, staged=True)
+                        self._confirmed(db, genesis, head, gap, wire, staged=True)
                     else:
                         if db.execute("DELETE FROM compact_gold_rosette_reserve WHERE genesis=? AND gap=?",
                                       (genesis, gap)).rowcount:
@@ -219,11 +279,146 @@ class CompactGoldRosettes:
                     db.execute("""DELETE FROM compact_gold_rosette_heads WHERE genesis=? AND NOT EXISTS (
                                   SELECT 1 FROM compact_gold_rosette_reserve WHERE genesis=?
                                   AND anchor=compact_gold_rosette_heads.anchor)""", (genesis, genesis))
+                for wire in processed:
+                    db.execute("DELETE FROM compact_gold_rosette_early WHERE genesis=? AND entry=?", (genesis, wire))
         except sqlite3.Error as error:
             raise CoreObservationError("Gold rosette claim queue is unavailable") from error
         self.revision += 1
-        return {"schema": "PGN_LIGHT_ROSETTE_CLAIMS_V1", **head, "verified": len(rows),
-                "combined_rosettes_retained": True}
+
+    # ------------------------------------------------------------ claims handed over before their audit's block
+    def _too_early(self, head, script):
+        """Core refuses a near miss until a block carries its audit. Its owner hands it over with its report and may
+        never come back: computing its next ticket, it no longer looks (bench zero-doublon41-w25, 20 Dec 2026, plages
+        71 and 34: no claim ever reached a node). The claims of a report this node holds wait here, judged again once
+        a block carries the audit, as Bitcoin keeps an orphan transaction until its parent arrives (TxOrphanage).
+        Bounded in count and bytes, per report and in all; one claim per near miss. Returns the requests named."""
+        try:
+            entries = rosette_entries(script)
+        except ValueError:
+            raise InvalidScope("Rosette claim rejected at the selected Gold tip") from None
+        genesis, now = self.gateway.genesis, int(self.clock())
+        requests = sorted({key[0][::-1].hex() for key, _ in entries})
+        refused = InvalidScope("Rosette claim rejected at the selected Gold tip")
+        try:
+            with closing(sqlite3.connect(self.database, timeout=30, isolation_level=None)) as db:
+                db.execute("BEGIN IMMEDIATE")  # the bounds and the insertion in one writer (Astra, point a)
+                try:
+                    if db.execute("""SELECT 1 FROM sqlite_master WHERE type='table'
+                                     AND name='compact_gold_reports'""").fetchone() is None:
+                        raise refused
+                    for request in requests:
+                        if db.execute("SELECT 1 FROM compact_gold_reports WHERE genesis=? AND request_id=?",
+                                      (genesis, request)).fetchone() is None:
+                            raise refused  # not a report held here: nothing is kept for a stranger
+                    count, size = db.execute("""SELECT COUNT(*), COALESCE(SUM(LENGTH(entry)),0)
+                                                FROM compact_gold_rosette_early WHERE genesis=?""", (genesis,)).fetchone()
+                    held = {}
+                    for request, wire in db.execute(f"""SELECT request, entry FROM compact_gold_rosette_early
+                                                        WHERE genesis=? AND request IN ({",".join("?" * len(requests))})""",
+                                                    (genesis, *requests)):
+                        held.setdefault(request, []).append(wire)
+                    keys = {request: {_key_or_none(wire) for wire in wires} for request, wires in held.items()}
+                    added = []
+                    for key, wire in entries:
+                        request = key[0][::-1].hex()
+                        if key in keys.setdefault(request, set()):
+                            continue  # one claim per near miss: a second encoding never waits beside the first
+                        keys[request].add(key)
+                        held.setdefault(request, []).append(wire)
+                        added.append((request, wire))
+                    if (count + len(added) > MAX_EARLY or size + sum(len(w) for _, w in added) > MAX_EARLY_BYTES
+                            or any(sum(map(len, wires)) > MAX_EARLY_REPORT_BYTES for wires in held.values())):
+                        raise refused
+                    for request, wire in added:
+                        db.execute("INSERT OR IGNORE INTO compact_gold_rosette_early VALUES (?,?,?,?)",
+                                   (genesis, request, wire, now))
+                    db.execute("COMMIT")
+                except BaseException:
+                    db.execute("ROLLBACK")
+                    raise
+        except sqlite3.Error as error:
+            raise CoreObservationError("Gold rosette claim queue is unavailable") from error
+        return requests
+
+    def _waiting_for(self, requests):
+        with closing(sqlite3.connect(self.database)) as db:
+            return db.execute(f"""SELECT COUNT(*) FROM compact_gold_rosette_early WHERE genesis=?
+                                  AND request IN ({",".join("?" * len(requests))})""",
+                              (self.gateway.genesis, *requests)).fetchone()[0]
+
+    def _audited(self, head, requests):
+        """The requests whose audit a block of this branch carries: Core judges their near misses from then on. One
+        call per hundred requests, Core's own batch bound."""
+        audited = set()
+        for start in range(0, len(requests), _EARLY_STATES):
+            rows = self.gateway._call("getpgnauditstate", [0, _EARLY_STATES, None, requests[start:start + _EARLY_STATES],
+                                                           head])
+            if type(rows) is not list:
+                raise CoreObservationError("Unreadable audit state")
+            audited.update(row["request_id"] for row in rows
+                           if type(row) is dict and row.get("audited") is True and type(row.get("request_id")) is str)
+        return audited & set(requests)
+
+    def _judge(self, head, requests):
+        """Core's verdict at this head on the early claims of these audited reports: (verified rows, judged wires).
+        Nothing is written here. A batch never exceeds the native limit nor holds two claims of one near miss; one
+        claim refused leaves the others through (_qualified)."""
+        genesis, rows, processed = self.gateway.genesis, [], []
+        for request in requests:
+            with closing(sqlite3.connect(self.database)) as db:
+                wires = [wire for wire, in db.execute("""SELECT entry FROM compact_gold_rosette_early
+                                                         WHERE genesis=? AND request=? ORDER BY rowid""",
+                                                      (genesis, request))]
+            chunks, chunk, keys = [], [], set()
+            for wire in wires:
+                key = _key_or_none(wire)
+                processed.append(wire)  # judged, damaged or a second encoding: it leaves the table either way
+                if key is None or key in keys:
+                    continue
+                keys.add(key)
+                try:
+                    rosette_batch((k, w) for _, k, w in chunk + [(None, key, wire)])
+                    chunk.append((None, key, wire))
+                except ValueError:
+                    if chunk:
+                        chunks.append(chunk)
+                    chunk = [(None, key, wire)]
+            chunks += [chunk] if chunk else []
+            for part in chunks:
+                try:
+                    rows += self._checked(head, rosette_batch((k, w) for _, k, w in part))
+                except InvalidScope:
+                    rows += self._qualified(head, part)
+                except ValueError:
+                    continue  # a single claim over the native limit: it never rides
+        return rows, processed
+
+    def _ripen(self, head):
+        """At each new head, once: drop the early claims past their lifetime, read the audit state of every waiting
+        report (at most MAX_EARLY, a hundred per call: none waits unseen, Astra point 2) and judge those a block now
+        carries, the oldest first, _EARLY_JUDGED per relay turn. Never from the Gold block's
+        preparation (Astra, point a). A turn that could not finish tries again at the next relay turn."""
+        if self._ripened == head:
+            return
+        genesis = self.gateway.genesis
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("DELETE FROM compact_gold_rosette_early WHERE genesis=? AND received<?",
+                       (genesis, int(self.clock()) - _EARLY_LIFETIME))
+            requests = [request for request, in db.execute(
+                """SELECT request FROM compact_gold_rosette_early WHERE genesis=?
+                   GROUP BY request ORDER BY MIN(rowid)""", (genesis,))]
+        if not requests:
+            self._ripened = head
+            return
+        try:
+            audited = [request for request in requests if request in self._audited(head, requests)]
+            rows, processed = self._judge(head, audited[:_EARLY_JUDGED])
+            self.gateway._ready_head(head, "early rosette claims")
+        except (CoreObservationError, HeadChanged, InvalidScope):
+            return  # nothing written: the claims stay for the next turn
+        self._keep(head, rows, processed)
+        if len(audited) <= _EARLY_JUDGED:
+            self._ripened = head
 
     # ------------------------------------------------------------ claims travelling between nodes
     def held(self, entry):
@@ -297,6 +492,7 @@ class CompactGoldRosettes:
         Every node now holds the claims of all miners, and one that finds no Gold would keep the paid ones for
         ever: announced again, and first in line at its next Gold. Returns False once nothing is left to look at."""
         genesis = self.gateway.genesis
+        self._ripen(head)
         if self._swept[0] != head:
             self._recover(head, genesis)
             self._swept = head, 0
