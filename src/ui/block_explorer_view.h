@@ -119,7 +119,7 @@ class BlockExplorerView final:public QWidget {
     QGridLayout* factsGrid_{};QVector<QPair<QLabel*,QLabel*>> facts_;
     QJsonObject selected_,selectedTransaction_,snapshot_;int pageTop_{-1},listedTop_{-1};bool followLatest_{true};
     // Alex 20 Dec 2026: the same pager as tab 02 (TablePager), one page = one Core block page.
-    static constexpr int BlockPageRows=25;TablePager* blockPager_{};QLabel* blockPageTotal_{};
+    static constexpr int BlockPageRows=25;int fillTip_{-1};TablePager* blockPager_{};QLabel* blockPageTotal_{};
     // Rewards, read block after block from 1 to the tip.
     struct RewardState { std::optional<rewards::Policy> policy;std::unique_ptr<rewards::Ledger> ledger;rewards::ReportBook book;QHash<int,qint64> targets;std::map<int,rewards::BlockRewards> blocks;
         int tip{-1};QString genesis;bool reading{},ticketsRead{},retried{},fresh{};QString problem;int ticketOffset{};
@@ -599,9 +599,24 @@ public:
             guard->detailBusy_=false;guard->presentBlock(block,error);
         });
     }
+    // Alex 20 Dec 2026 16:55: the live snapshot reads the last 12 blocks only, so the first page stopped half way until a
+    // page was clicked. Its older rows come from the page already shown, by parent hash; what is still missing is read once.
+    QJsonArray completedLiveRows(QJsonArray rows)const{
+        const auto shown=snapshot_.value("blocks").toArray();
+        for(const auto& entry:shown){if(rows.size()>=BlockPageRows)break;const auto last=rows.last().toObject(),row=entry.toObject();
+            if(row.value("height").toInteger(-1)==last.value("height").toInteger()-1&&row.value("hash")==last.value("previousblockhash"))rows.append(row);}
+        return rows;
+    }
+    void fillLivePage(int tip){
+        if(fillTip_==tip||!services_.page)return;fillTip_=tip;const QPointer<BlockExplorerView> guard(this);
+        services_.page(-1,[guard](QJsonObject value,QString error){if(!guard)return;if(!error.isEmpty()){guard->fillTip_=-1;return;}
+            if(guard->followLatest_&&value.contains("tip_height")&&value.value("height").toInt(-1)>=guard->pageTop_)guard->presentSnapshot(value);});
+    }
     void presentSnapshot(QJsonObject value,QString error={}){
         if(!error.isEmpty()){status_->setText(error);return;}lookupMine();if(!followLatest_&&!value.contains("tip_height"))return;
-        const auto rows=value.value("blocks").toArray();if(rows.size()>25){status_->setText("Block page exceeds its verified bound");return;}
+        auto rows=value.value("blocks").toArray();if(rows.size()>25){status_->setText("Block page exceeds its verified bound");return;}
+        bool shortPage=false;if(!value.contains("tip_height")&&!rows.isEmpty()){rows=completedLiveRows(rows);value.insert("blocks",rows);
+            shortPage=rows.size()<BlockPageRows&&rows.last().toObject().value("height").toInteger()>0;}
         snapshot_=value;const auto selectedHash=selected_.value("hash").toString();const QSignalBlocker blockSignals(blocks_);const int scroll=blocks_->verticalScrollBar()->value();blocks_->setUpdatesEnabled(false);blocks_->setRowCount(rows.size());if(!rows.isEmpty())pageTop_=rows.first().toObject().value("height").toInt();int selectedRow=-1;
         const auto now=QDateTime::currentSecsSinceEpoch();
         for(int i=0;i<rows.size();++i){const auto row=rows[i].toObject();const QString hash=row.value("hash").toString();const bool gold=row.value("proof_type")=="prime_gap";const auto time=row.value("time").toInteger();
@@ -612,7 +627,7 @@ public:
             blocks_->item(i,0)->setFont(QFont("Consolas",10,QFont::DemiBold));blocks_->item(i,1)->setToolTip(QDateTime::fromSecsSinceEpoch(time).toLocalTime().toString("yyyy-MM-dd HH:mm:ss"));
             blocks_->item(i,0)->setToolTip(hash);if(hash==selectedHash)selectedRow=i;}
         if(selectedRow>=0)blocks_->selectRow(selectedRow);else blocks_->clearSelection();blocks_->verticalScrollBar()->setValue(scroll);blocks_->setUpdatesEnabled(true);
-        refreshBlockRosettes();
+        refreshBlockRosettes();if(shortPage)fillLivePage(value.value("height").toInt(-1));
         // A block that just arrived lights up for a moment at the top of the list.
         if(followLatest_&&!rows.isEmpty()){const int top=rows.first().toObject().value("height").toInt();
             if(listedTop_>=0&&top>listedTop_){for(int c=0;c<5;++c)if(auto* item=blocks_->item(0,c))item->setBackground(QColor("#0d4948"));const QPointer<BlockExplorerView> guard(this);

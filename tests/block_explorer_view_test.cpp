@@ -99,6 +99,18 @@ int main(int argc,char** argv){QApplication app(argc,argv);QFont font("Segoe UI"
  pageNext->click();require(outTree->findItems("Output 52",Qt::MatchExactly).size()==1&&!pageNext->isEnabled(),"Final output page is incomplete or skips its end");
  bounded.inspectHash(a);defer=true;pageNext->click();require(!deferred.empty(),"Deferred block page fixture did not start");bounded.inspectHash(b);deferred.back()({},{});require(bounded.property("pgn_explorer_selected_block").toJsonObject().value("hash")==b,"Late transaction-page response overwrote newer block selection");
  // Gold is a subset of non-genesis blocks; coordination must not be the total height.
+ { // Alex 20 Dec 2026: the first page is full at once, and stays full when a block arrives.
+  const auto linked=[](int top,int count){const auto name=[](int h){return QString::number(h,16).rightJustified(64,'0');};QJsonArray rows;for(int h=top;h>top-count&&h>=0;--h)rows.append(QJsonObject{{"hash",name(h)},{"height",h},{"time",1700000000+h},{"nTx",1},{"proof_type","coordination"},{"previousblockhash",h>0?name(h-1):QString{}}});return rows;};
+  std::vector<BlockExplorerServices::Reply> reads;std::vector<int> wanted;
+  BlockExplorerServices live{[](QString,auto){},[](int,auto){},[&](int height,auto done){wanted.push_back(height);reads.push_back(std::move(done));},[](QString,QString,auto){}};
+  BlockExplorerView first(live,nullptr,"test");first.resize(1380,900);first.show();auto* list=first.findChild<QTableWidget*>("pgn-native-network-blocks");
+  auto shot=page(487,a);shot["blocks"]=linked(487,12);first.presentSnapshot(shot);require(wanted.size()==1&&wanted[0]==-1,"A short first page did not read its missing blocks");
+  first.presentSnapshot(shot);require(wanted.size()==1,"The missing blocks were read twice for one tip");
+  auto full=page(487,a);full["blocks"]=linked(487,25);full["tip_height"]=487;reads[0](full,{});require(list->rowCount()==25&&list->item(24,0)->text()=="463","The first page is not full");
+  first.presentSnapshot(shot);require(list->rowCount()==25,"A live refresh cut the first page again");
+  auto next=page(488,a);next["blocks"]=linked(488,12);first.presentSnapshot(next);require(list->rowCount()==25&&list->item(0,0)->text()=="488"&&list->item(24,0)->text()=="464"&&wanted.size()==1,"A new block shortened the first page or read it again");
+  auto early=page(5,a);early["blocks"]=linked(5,6);BlockExplorerView young(live,nullptr,"test");young.presentSnapshot(early);require(wanted.size()==1,"A chain shorter than one page asked for more");
+ }
  auto counters=page(11354,a);counters["gold_blocks"]=543;bounded.presentSnapshot(counters);
  auto* goldCount=bounded.findChild<QLabel*>("pgn-explorer-gold-height");auto* coordinationCount=bounded.findChild<QLabel*>("pgn-explorer-coordination-blocks");
  require(goldCount&&coordinationCount&&goldCount->text()=="543"&&coordinationCount->text()=="10811","Gold and coordination counters used incorrect total-height semantics");
