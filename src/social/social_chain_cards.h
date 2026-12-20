@@ -138,7 +138,6 @@ inline QVector<ChainCard> chainCardsOf(const QString& channel,const QVector<Chai
 // names: owner script (hex) -> (leaderboard id, name); an owner not in the ranking yet keeps its script as id.
 inline QVector<ChainCard> chainCardsFromGolds(QVector<ChainGold> golds,const QHash<QString,QPair<QString,QString>>& names,
                                               int limit=0){
-    static constexpr double RecordFloor=30.0;
     std::sort(golds.begin(),golds.end(),[](const ChainGold& a,const ChainGold& b){return a.height<b.height;});
     double best=-1;
     QSet<QString> seen;QVector<ChainCard> cards;
@@ -148,9 +147,9 @@ inline QVector<ChainCard> chainCardsFromGolds(QVector<ChainGold> golds,const QHa
         const auto named=names.value(gold.owner);
         ChainCard card;card.minerId=named.first.isEmpty()?gold.owner:named.first;card.minerName=named.second;
         card.time=gold.time>0?QDateTime::fromSecsSinceEpoch(gold.time,QTimeZone::utc()):QDateTime{};card.lastActivityHeight=gold.height;card.rosettes=gold.rosettes;card.gap=gold.gap;
-        const bool first=!seen.contains(gold.owner);seen.insert(gold.owner);
+        const bool first=gold.judged?gold.first:!seen.contains(gold.owner);seen.insert(gold.owner);if(gold.judged)best=gold.best;
         const double beaten=best;
-        const bool known=std::isfinite(gold.merit)&&gold.merit>=0,record=known&&best>=0&&gold.merit>best&&gold.merit>=RecordFloor;
+        const bool known=std::isfinite(gold.merit)&&gold.merit>=0,record=known&&best>=0&&gold.merit>best&&gold.merit>=MeritRecordFloor;
         if(known){best=qMax(best,gold.merit);card.merit=qRound64(gold.merit*100.0);}
         if(record)card.beaten=qRound64(beaten*100.0);
         const auto merit=known?QString::fromUtf8(" \u00b7 merit %1").arg(meritText(gold.merit)):QString{};

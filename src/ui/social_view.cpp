@@ -543,8 +543,8 @@ void SocialView::readThread(){
 }
 
 void SocialView::setChainGolds(QVector<social::ChainGold> golds){
-    if(chainGolds_&&chainGolds_->size()==golds.size()&&(golds.isEmpty()||(chainGolds_->last().block==golds.last().block
-        &&chainGolds_->first().block==golds.first().block)))return;
+    if(chainGolds_&&chainGolds_->size()==golds.size()&&std::equal(golds.begin(),golds.end(),chainGolds_->begin(),
+        [](const social::ChainGold& a,const social::ChainGold& b){return a.block==b.block&&a.rosettes==b.rosettes;}))return;
     chainGolds_=std::move(golds);rebuildChainCards();
 }
 void SocialView::rebuildChainCards(){
@@ -560,7 +560,7 @@ void SocialView::rebuildChainCards(){
     }
     auto cards=social::chainCardsFromGolds(*chainGolds_,names);
     if(cards.size()==chainCardsFromChain_.size()&&std::equal(cards.begin(),cards.end(),chainCardsFromChain_.begin(),
-        [](const social::ChainCard& a,const social::ChainCard& b){return a.id==b.id&&a.minerName==b.minerName&&a.title==b.title;}))return;
+        [](const social::ChainCard& a,const social::ChainCard& b){return a.id==b.id&&a.minerName==b.minerName&&a.title==b.title&&a.rosettes==b.rosettes;}))return;
     chainCardsFromChain_=std::move(cards);
     if(social::chainCardChannel(currentChannel()))renderChat();
 }

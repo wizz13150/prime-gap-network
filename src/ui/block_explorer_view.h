@@ -425,12 +425,8 @@ class BlockExplorerView final:public QWidget {
         blocks_->viewport()->update();
     }
     void emitGoldMerits(){
-        if(onChainGolds){// The newest Golds of the chain, for the chat's cards (Alex, 19 Dec 2026).
-            // Until its report settles, the ticket of a Gold is not known: this Gold is all that is sure.
-            QVector<social::ChainGold> golds;
-            for(const auto& a:rewardStore_->lastGolds(std::numeric_limits<int>::max()))
-                golds.append({a.height,a.block,a.time,a.owner,std::isfinite(a.merit)?a.merit:-1.0,a.ticketNumber.isEmpty()?QList<int>{1,0,0,0}:rewardStore_->ticket(a.ticketNumber).counts,a.gap>0?qint64(a.gap):-1});
-            onChainGolds(golds);}
+        // For the chat's cards (Alex, 19 Dec 2026): the newest Golds and merit records, as many as a channel shows.
+        if(onChainGolds)onChainGolds(rewardStore_->cardGolds(200));
         if(onRewardsRead)onRewardsRead();
     }
     void setQuery(const QString& label,const QString& script,const QString& ticket){

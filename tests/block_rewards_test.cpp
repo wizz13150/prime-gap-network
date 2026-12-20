@@ -1,5 +1,6 @@
 // Rewards of the block explorer: the reading of read_awards (horizon_range_awards.py) on synthetic coinbases.
 // Two Gold blocks: the first publishes three rosette claims, the second pays them from the pots of their colours.
+#include "social/social_chain_cards.h"
 #include "ui/block_explorer_view.h"
 #include <QTemporaryDir>
 #include <iostream>
@@ -106,7 +107,14 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
       require(again.page({{},{},Store::Group::Rosettes},0,100).size()==3&&again.page({b,{},Store::Group::Audits},0,100).size()==again.totals({b,{},Store::Group::Audits}).audits&&again.page({{},"7"},0,9).size()==1&&again.totals({{},"7"}).rows()==1,"a filter lists other rows");
       QList<int> seven{0,0,0,0};for(const auto& a:k2.awards)if(a.ticketNumber=="7")++seven[a.kind==Kind::Silver?1:a.kind==Kind::Bronze?2:a.kind==Kind::Rust?3:0];
       require(again.ticket("7").counts==seven&&again.ticket("7").goldMerit<0&&again.ticket("none").counts==QList<int>{0,0,0,0},"the rosettes of a ticket are wrong");
-      require(again.lastGolds(1).size()==1&&again.lastGolds(1)[0].height==2&&again.lastGolds(9).first().height==1&&again.unexplained()==0,"the newest Golds are wrong");}
+      require(again.unexplained()==0,"an explained block is counted as unexplained");}
+     // The chat's cards read from a few Golds are those the whole list gives.
+     {Store many;require(many.open({},genesis,"policy"),"fixture");QVector<pgn::social::ChainGold> whole;const double merits[]{28,31,29.5,30.2,33,32.9,33,34.25,27,36};
+      for(int h=1;h<=40;++h){rewards::BlockRewards block;block.height=h;block.hash=QString::number(h).rightJustified(64,'0');block.gold=true;rewards::Award gold;gold.kind=Kind::Gold;gold.owner=QString::number(h*h%7);gold.request=block.hash;gold.ticketNumber=QString::number(h);gold.gap=1300+h;
+       gold.merit=h<=10?merits[h-1]:h%9==0?36+h*0.01:28;block.awards<<gold;require(many.add(block,1,"l"),"fixture");whole.append({h,block.hash,0,gold.owner,gold.merit,{1,0,0,0},1300+h});}
+      const auto all=pgn::social::chainCardsFromGolds(whole,{});QVector<pgn::social::ChainCard> expected,found;
+      for(const auto* channel:{"golds","records-golds"}){expected=pgn::social::chainCardsOf(channel,all,5);found=pgn::social::chainCardsOf(channel,pgn::social::chainCardsFromGolds(many.cardGolds(6),{}),5);
+       require(found.size()==5&&std::equal(found.begin(),found.end(),expected.begin(),expected.end(),[](const auto& a,const auto& b){return a.id==b.id&&a.text==b.text&&a.title==b.title&&a.beaten==b.beaten&&a.gap==b.gap&&a.rosettes==b.rosettes;}),channel);}}
      // A later pass over the reports ends at the first known one; a pass cut short is read again whole.
      {rewards::Report fresh;fresh.request="fresh";fresh.ticketNumber="99";
       require(again.beginReports()&&again.addReports({fresh,listed.first()},&joined)&&joined&&again.endReports(),"a later pass did not stop at the known reports");
