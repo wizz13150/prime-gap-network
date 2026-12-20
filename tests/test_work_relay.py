@@ -630,6 +630,48 @@ class WorkRelayTests(unittest.TestCase):
         relay._take_bodies(sim.clock())
         self.assertEqual(judged, [False, False, False, True, True, True])
 
+    def test_a_ready_local_take_leaves_even_when_every_take_judged_in_the_fast_lane_waits(self):
+        """Astra (NO-GO of 20 Dec 2026 on 6eb80889), reproduced: at each fast lane an incoming take waits for its
+        report (verdict None); the lane then sent nothing, and this node's own take stayed queued four passes."""
+        judged = []
+        mine = signed(b"taken-audit-mine" + b"k" * 80)
+        mid = piece_id("taken-audit", mine)
+        pieces = [signed(b"audit-%d" % i + b"w" * 80) for i in range(5)]  # costly, not urgent: storing them sends nothing
+
+        def costly(kind, data):
+            if kind == "taken-audit" and data.startswith(b"wait"):
+                return None  # its report is not here yet: held, not refused
+            if kind == "audit":
+                judged.append(self._sent_to(sim, 2, 3, mid))
+                if len(judged) == 1:
+                    relay.publish("taken-audit", mine, flush=False)  # this node's take, ready
+                late = signed(b"wait-%d" % len(judged) + b"z" * 80)
+                relay._bodies.append((1, piece_id("taken-audit", late), "taken-audit", late))
+            return verify(kind, data)
+        sim = Sim([1, 2, 3], line(3), verify_2=costly)
+        sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
+        relay = sim.relays[2]
+        relay.ready_reply = None
+        relay._bodies.extend((1, piece_id("audit", r), "audit", r) for r in pieces)
+        relay._take_bodies(sim.clock())
+        self.assertEqual(judged, [False, True, True, True, True])
+
+    def test_a_reply_the_fast_lane_cannot_take_never_drops_the_pieces_of_the_turn(self):
+        """Benches zero-doublon26 to 30 (20 Dec 2026): a reply taken by the fast lane raised; the error left the turn,
+        the driver counted it silently, and every piece still to judge in that turn was lost."""
+        sim = Sim([1, 2, 3], line(3))
+        sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
+        relay = sim.relays[2]
+        replies = iter([dict(peer=1, id="x", payload=b"{}")])
+        relay.ready_reply = lambda: next(replies, None)
+        real = relay.handle_reply
+        relay.handle_reply = lambda *a, **k: (_ for _ in ()).throw(TypeError("no defer here")) if k else real(*a, **k)
+        pieces = [signed(b"audit-%d" % i + b"w" * 80) for i in range(3)]
+        relay._bodies.extend((1, piece_id("audit", p), "audit", p) for p in pieces)
+        relay._take_bodies(sim.clock())
+        self.assertTrue(all(piece_id("audit", p) in relay._store for p in pieces), "every piece of the turn judged")
+        self.assertEqual(relay.stats["errors"], 1)
+
     def test_an_urgent_piece_is_never_held_behind_a_costly_judgement(self):
         """Astra (20 Dec 2026): judgements of 700, 50 and 700 ms held the second piece 700 ms, past URGENT_HOLD.
         What waits leaves before a costly piece is judged."""

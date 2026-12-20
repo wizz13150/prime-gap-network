@@ -787,18 +787,24 @@ class WorkRelay:
                     if message is None:
                         break
                     self.stats["fast_replies"] += 1
-                    self.handle_reply(message["peer"], message["id"], message["payload"], defer=True)
+                    try:
+                        self.handle_reply(message["peer"], message["id"], message["payload"], defer=True)
+                    except Exception:
+                        # Never out of the turn: the driver would drop the pieces it is judging (benches
+                        # zero-doublon26 to 30, 20 Dec 2026: a bench wrapper refused defer=, takes and receipts lost).
+                        self.stats["errors"] += 1
                     acted = True
             with self._lock:
                 fast = [b for b in self._bodies if b[2] in CONTROL_KINDS]
                 if fast:
                     self._bodies = deque(b for b in self._bodies if b[2] not in CONTROL_KINDS)
-                urgent = any(self._urgent_first(state) for state in self._peers.values())
             if fast:
                 self.stats["fast_lane"] += len(fast)
                 self._judge_bodies(fast, self.clock())
-            elif acted or urgent:
-                self.flush()
+            with self._lock:
+                urgent = any(self._urgent_first(state) for state in self._peers.values())
+            if acted or urgent:
+                self.flush()  # even when the pieces just judged all wait (a take before its report): what is ready goes
         finally:
             self._fast.release()
 

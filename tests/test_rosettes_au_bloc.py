@@ -1,0 +1,90 @@
+"""The rosettes of an audited report leave at the block that carries its audit, not a minute later.
+
+Bench zero-doublon21 (ALEX, 20 Dec 2026): ranges 67 and 27 audited in block 9 (04:22:28); blocks 10 and 11 came
+4 s and 21 s later; their owners, two Light Miners in long tickets, posted /v1/rosette-claims in the minute of
+04:23, 32 to 90 s after block 9, because the audit lookup learns that an audit is in a block only at its next pass
+and an empty pass backs off up to a minute. Two Golds had passed without them (gate: rosettes_manquantes).
+Astra's design (reponse-astra-rosettes.md, 20 Dec 2026): a new head seen by the status calls the miner makes anyway
+wakes the lookup, without asking for an audit to take; an empty search offers every due record beside the lookup.
+"""
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+SOURCE = Path(os.environ.get("PGN_GOLD_SOURCE") or Path(__file__).resolve().parents[1] / "src/engine/gold")
+sys.path[:0] = [str(SOURCE), str(SOURCE.parents[1] / "protocol"), str(SOURCE.parent / "runtime_host")]
+
+from compact_audit_worker import CompactAuditHandoff  # noqa: E402
+import light_ticket_cycle as cycle  # noqa: E402
+import light_work_client as client  # noqa: E402
+
+GENESIS = client.PRIVATE_FRESH_GOLD_GENESIS
+ACTOR = "5120" + "1" * 64
+
+
+def bare_client(statuses):
+    """The real status path of LightWorkClient; only the gateway exchange is a fake."""
+    light = object.__new__(client.LightWorkClient)
+    light._owned_work = None
+    light._audit_worker_leases, light._audit_paired_batches = {}, {}
+    light._local_audit_progress, light._gold_followup_heads = {}, {}
+    light.head_watchers, light._seen_head = [], None
+    replies = iter(statuses)
+    light._exchange_with_gateway = lambda method, route, schema, payload=None: (next(replies), "gateway")
+    return light
+
+
+class HeadWatch(unittest.TestCase):
+    def test_each_new_head_the_status_calls_see_is_told_once(self):
+        light = bare_client([dict(ready=True, head_hash="a" * 64), dict(ready=True, head_hash="a" * 64),
+                             dict(ready=False, head_hash="b" * 64), dict(ready=True, head_hash="b" * 64)])
+        seen = []
+        light.head_watchers.append(seen.append)
+        for _ in range(4):
+            light.status()
+        self.assertEqual(seen, ["a" * 64, "b" * 64], "once per head, never while the gateway is not ready")
+
+    def test_a_failing_watcher_never_fails_a_status_call(self):
+        light = bare_client([dict(ready=True, head_hash="c" * 64)])
+        light.head_watchers.append(lambda head: 1 / 0)
+        self.assertEqual(light.status()["head_hash"], "c" * 64)
+
+
+class Lookup(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.work = mock.Mock(genesis=GENESIS)
+        self.work.head_watchers = []
+        self.miner = cycle.LightTicketCycle(self.work, actor="actor", actor_script=ACTOR, sign=None,
+                                            state=Path(folder.name))
+        self.miner._ready_head = lambda: "a" * 64
+        self.handoff = CompactAuditHandoff(self.miner, None, None, lambda message: None, rosette_builder=object())
+
+    def test_a_new_head_wakes_the_lookup_without_asking_for_an_audit(self):
+        self.assertIn(self.handoff._head_moved, self.work.head_watchers)
+        self.work.head_watchers[0]("b" * 64)
+        self.assertTrue(self.handoff._lookup_wake.is_set(), "the lookup looks now")
+        self.assertIsNone(self.handoff._lookup_asked_at, "no audit asked for: no take ahead of the ticket loop")
+        self.assertEqual(self.handoff._lookup_waiting, [])
+
+    def test_an_empty_search_offers_every_due_record_beside_the_lookup(self):
+        calls, stop = [], []
+
+        def round_(head):
+            self.handoff._round_reached = True  # the node answered: nothing to audit
+            return []
+        self.handoff.open_audit_round = round_
+        self.handoff.try_one = lambda cancelled, head: None
+        self.handoff._rosettes_due.update({"r1": None, "r2": None, "r3": None})  # three reports audited in one block
+        self.handoff._offer_due_rosettes = lambda cancelled: calls.append("offer")
+        self.handoff._sleep_until_requested = lambda seconds, cancelled: stop.append(True)
+        self.handoff.prepare_audits(lambda: bool(stop), 1)
+        self.assertEqual(calls, ["offer"] * 3, "one attempt for each due record before the pass sleeps")
+
+
+if __name__ == "__main__":
+    unittest.main()
