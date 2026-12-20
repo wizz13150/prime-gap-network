@@ -20,6 +20,7 @@ sys.path[:0] = [str(ROOT / "src/engine/gold"), str(ROOT / "src/engine/runtime_ho
 import autonomous_rounds
 from autonomous_audits import Placed
 from autonomous_deposit import Deposit
+from autonomous_index import VALIDATED
 import autonomous_witness_proto as proto
 import light_gateway
 from light_gateway import LightGateway
@@ -121,6 +122,18 @@ class DepositPoints(unittest.TestCase):
         data = b"".join(witness_curve.compute_xonly_pubkey((i + 1).to_bytes(32, "big"))[0] for i in range(100))
         roots = {proto.check_deposit(curve, self.report(data), bytes(bytearray(data))).root for _ in range(5)}
         self.assertEqual((len(asked), len(roots)), (100, 1))
+
+    def test_the_reader_of_the_blocks_brings_its_own_curve(self):
+        """It trusts the points Core checked, with a plain namespace: such a curve cannot be a cache key."""
+        data = b"".join(witness_curve.compute_xonly_pubkey((i + 1).to_bytes(32, "big"))[0] for i in range(100))
+        for curve in (VALIDATED, witness_curve, VALIDATED):
+            self.assertEqual(proto.check_deposit(curve, self.report(data), data).root, self.report(data).count_root)
+
+    def test_a_curve_that_trusts_never_vouches_for_one_that_checks(self):
+        data = b"\xff" * 3200
+        proto.check_deposit(VALIDATED, self.report(data), data)
+        with self.assertRaises(ValueError):
+            proto.check_deposit(witness_curve, self.report(data), data)
 
     def test_the_report_is_still_compared_every_time(self):
         curve, _ = self.curve()
