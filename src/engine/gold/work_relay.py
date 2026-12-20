@@ -60,6 +60,7 @@ import binascii
 from collections import OrderedDict, deque
 import hashlib
 import json
+import queue
 import re
 from secrets import token_hex
 import threading
@@ -100,6 +101,7 @@ WAKE_MAX = 64         # urgent pieces judged again per wake, oldest deadline fir
 # the network: the relay already marked it seen (Astra, 20 Dec 2026: one failed delivery lost a report for good).
 REDELIVER_DELAYS = (0.5, 1, 2, 4)
 MAX_REDELIVER = 1024
+MAX_BACKGROUND = 256  # deliveries waiting for the writer thread; past it, delivered on the relay's thread
 # Kinds judged and delivered first in one data reply: a take whose report comes in the same reply sees it.
 
 
@@ -338,6 +340,11 @@ class WorkRelay:
         self._given = set()               # keys brought by the pieces accepted since the last wake
         self._wake_queue = OrderedDict()  # pending hashes woken but past WAKE_MAX: judged at the next wakes, once
         self._redeliver = deque()  # (due, tries, h, kind, data): deliveries the application refused for now
+        # Kinds whose delivery writes to the node's database and may wait seconds for its lock (bench zero-doublon34,
+        # 20 Dec 2026: a report's staging up to 2 s on the relay's single thread, a reservation 3 s late behind it).
+        # Set by the node's driver: delivered in order by one writer thread, never on the relay's thread.
+        self.background_kinds = frozenset()
+        self._writes, self._writer = queue.Queue(MAX_BACKGROUND), None
         self._peers = {}                  # peer id -> _Peer
         self._next_refresh = 0.0
         self._rr = 0
@@ -349,7 +356,7 @@ class WorkRelay:
             "inv_frames", "inv_hashes", "get_frames", "get_hashes", "data_frames", "data_pieces",
             "resent", "resend_refused", "not_yet", "stale", "dropped_pending", "verify_error", "missed", "asked_last",
             "full", "send_error", "expired", "silent_backoff", "stalled", "dropped", "stray_reply", "peer_lost", "errors", "bodies_in", "bodies_out", "woken", "redelivered", "undelivered", "fast_lane",
-            "fast_replies", "deferred"), 0)
+            "fast_replies", "deferred", "background", "writer_full"), 0)
 
     # ---------------------------------------------------------------- queries
     def has(self, hexid):
@@ -533,18 +540,50 @@ class WorkRelay:
             return
         now = self.clock()
         for h, kind, data in delivered:
-            self._fast_lane(kind)
-            if self.on_piece(h.hex(), kind, data) is False:
-                with self._lock:
-                    if tries < len(REDELIVER_DELAYS) and len(self._redeliver) < MAX_REDELIVER:
-                        self._redeliver.append((now + REDELIVER_DELAYS[tries], tries + 1, h, kind, data))
-                    else:
-                        self.stats["undelivered"] += 1
+            if kind in self.background_kinds and self._to_writer(h, kind, data, tries):
                 continue
-            if tries:
-                self.stats["redelivered"] += 1
-            if kind in URGENT_KINDS:
-                self._wake_pending()
+            self._fast_lane(kind)
+            self._deliver_one(h, kind, data, tries, now)
+
+    def _deliver_one(self, h, kind, data, tries, now):
+        if self.on_piece(h.hex(), kind, data) is False:
+            with self._lock:
+                if tries < len(REDELIVER_DELAYS) and len(self._redeliver) < MAX_REDELIVER:
+                    self._redeliver.append((now + REDELIVER_DELAYS[tries], tries + 1, h, kind, data))
+                else:
+                    self.stats["undelivered"] += 1
+            return
+        if tries:
+            self.stats["redelivered"] += 1
+        if kind in URGENT_KINDS:
+            self._wake_pending()  # a take waiting for this report is judged again at the next turn
+
+    def _to_writer(self, h, kind, data, tries):
+        """Hand a delivery to the writer thread (started at its first one). False when its queue is full."""
+        with self._lock:
+            if self._writer is None:
+                self._writer = threading.Thread(target=self._write, name="work-relay-writer", daemon=True)
+                self._writer.start()
+        try:
+            self._writes.put_nowait((h, kind, data, tries))
+        except queue.Full:
+            self.stats["writer_full"] += 1
+            return False
+        self.stats["background"] += 1
+        return True
+
+    def _write(self):
+        while True:
+            h, kind, data, tries = self._writes.get()
+            try:
+                self._deliver_one(h, kind, data, tries, self.clock())
+            except Exception:
+                with self._lock:
+                    self.stats["errors"] += 1
+                    if tries < len(REDELIVER_DELAYS) and len(self._redeliver) < MAX_REDELIVER:
+                        self._redeliver.append((self.clock() + REDELIVER_DELAYS[tries], tries + 1, h, kind, data))
+            finally:
+                self._writes.task_done()
 
     def _retry_deliveries(self, now):
         with self._lock:

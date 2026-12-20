@@ -343,21 +343,23 @@ class AutonomousWorker:
         return self._send_kept(worker, task, since, body, submit)
 
     def _send_kept(self, worker, task, since, body, submit):
-        """Send this computed answer, one sending at a time per audit in this process; forgotten on the door's
-        receipt of it."""
+        """Send this computed answer, one sending at a time per audit and draw in this process; forgotten on the
+        door's receipt of it. An answer on a new draw is sent even while the old draw's one still is (Astra, 20 Dec
+        2026: it stayed on disk unsent while the old one failed)."""
         path = _search_file(worker, task)
+        sending = None if path is None else (path, task.job.draw.beacon)
         with _sending_lock:
-            if path is not None and path in _sending:
+            if sending is not None and sending in _sending:
                 return True  # its sending is under way
-            if path is not None:
-                _sending.add(path)
+            if sending is not None:
+                _sending.add(sending)
 
         def send():
             try:
                 return deliver()
             finally:
                 with _sending_lock:
-                    _sending.discard(path)
+                    _sending.discard(sending)
 
         def deliver():
             # The answer is computed at the end of the miner's own search, often just as a block arrives: the

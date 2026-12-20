@@ -339,6 +339,9 @@ class NeighbourRelay:
 
     def start(self):
         self._stop.clear()
+        # A report's delivery stages it in the node's database: one writer thread, never the relay's (bench
+        # zero-doublon34, 20 Dec 2026: up to 2 s each, a reservation 3 s late behind them).
+        self.relay.background_kinds = frozenset({"report"})
         self._thread = threading.Thread(target=self._run, name="gold-neighbour-relay", daemon=True)
         self._thread.start()
 

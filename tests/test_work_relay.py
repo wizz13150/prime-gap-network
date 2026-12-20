@@ -672,6 +672,39 @@ class WorkRelayTests(unittest.TestCase):
         self.assertTrue(all(piece_id("audit", p) in relay._store for p in pieces), "every piece of the turn judged")
         self.assertEqual(relay.stats["errors"], 1)
 
+    def test_a_reservation_never_waits_behind_a_report_written_to_the_database(self):
+        """Bench zero-doublon34 (20 Dec 2026): staging a report in the node's database took up to 2 s on the relay's
+        single thread, and a reservation judged after it reached its neighbours 3 s late. A report is delivered by one
+        writer thread; the reservation is delivered at once, the report once its write is done, and a refusal for
+        now is offered again as before."""
+        import threading
+        sim = Sim([1, 2, 3], line(3))
+        sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
+        relay = sim.relays[2]
+        relay.background_kinds = frozenset({"report"})
+        writing, delivered, refused = threading.Event(), [], []
+
+        def on_piece(hexid, kind, data):
+            if kind == "report":
+                writing.wait(5)
+                if not refused:
+                    refused.append(hexid)
+                    return False  # refused for now: offered again later
+            delivered.append(kind)
+            return True
+        relay.on_piece = on_piece
+        report, reservation = signed(b"report-db" + b"d" * 80), signed(b"reservation-db" + b"e" * 80)
+        relay._deliver([(piece_id("report", report), "report", report),
+                        (piece_id("reservation", reservation), "reservation", reservation)])
+        self.assertEqual(delivered, ["reservation"], "the reservation does not wait for the report's write")
+        writing.set()
+        relay._writes.join()
+        self.assertEqual(len(relay._redeliver), 1, "a report refused for now is offered again")
+        relay._retry_deliveries(sim.clock() + 10)
+        relay._writes.join()
+        self.assertEqual(delivered, ["reservation", "report"])
+        self.assertEqual(relay.stats["background"], 2)
+
     def test_an_urgent_piece_is_never_held_behind_a_costly_judgement(self):
         """Astra (20 Dec 2026): judgements of 700, 50 and 700 ms held the second piece 700 ms, past URGENT_HOLD.
         What waits leaves before a costly piece is judged."""
