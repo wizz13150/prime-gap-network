@@ -274,7 +274,7 @@ private:
    weak->send_->setEnabled(false);weak->request_("sendtoaddress",{recipient,amount},[weak,provider](QJsonValue result,QString failure){if(!weak||weak->providerGeneration_!=provider)return;weak->send_->setEnabled(weak->available_>0);if(!failure.isEmpty())return weak->showError(failure);QMessageBox::information(weak,"Payment submitted","Transaction: "+result.toString());weak->refreshWallet();});
   });
  }
- WalletAccountRequest request_;std::function<bool()> ready_;const QString unit_;bool light_{};QLabel *account_{},*historyStatus_{},*balanceHint_{},*sendAvailable_{},*historyEmpty_{},*addressesEmpty_{};QLabel* balances_[3]{};QTabWidget* tabs_{};QWidget* receivePage_{};QLineEdit *recipient_{},*amount_{},*label_{},*address_{};QPushButton *send_{},*retry_{},*unlock_{},*lock_{},*generate_{};QTableWidget *addresses_{},*transactions_{};QTimer clock_;int pending_{};quint64 refreshGeneration_{},providerGeneration_{};qint64 available_{};
+ WalletAccountRequest request_;std::function<bool()> ready_;const QString unit_;bool light_{};QLabel *account_{},*historyStatus_{},*balanceHint_{},*sendAvailable_{},*historyEmpty_{},*addressesEmpty_{};QLabel* balances_[3]{};QTabWidget* tabs_{};QWidget* receivePage_{};QLineEdit *recipient_{},*amount_{},*label_{},*address_{};QPushButton *send_{},*retry_{},*unlock_{},*lock_{},*generate_{};QTableWidget *addresses_{},*transactions_{};QTimer clock_;int pending_{};bool asked_{};quint64 refreshGeneration_{},providerGeneration_{};qint64 available_{};
 };
 class WalletCoreView final : public QWidget {
 public:
