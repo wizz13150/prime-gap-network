@@ -430,6 +430,30 @@ class LightReservations:
                 files.append(folder / relative / f"light-reservations-w{int(number)}.json")
         return [path for path in files if path != self.path]
 
+    def proven_gold(self):
+        found = self.proven_golds()
+        return found[0] if found else None
+
+    def proven_golds(self, limit=4):
+        """The ranges of the last Golds this identity saw accepted: this card's first, then the other cards', distinct,
+        at most limit. The door checks each on its own chain; each card keeps its own file, so a card that never won
+        showed no proven work and its owner's second ticket was refused (bench zero-doublon41, 20 Dec 2026). An old
+        Gold of this card must not hide a recent one of a sibling (Astra, 20 Dec 2026, 16:16)."""
+        found = [] if self.gold is None else [self.gold]
+        for path in self._sibling_files():
+            try:
+                with path.open("rb") as source:
+                    saved = json.loads(source.read(16385))
+            except (OSError, ValueError):
+                continue
+            if (type(saved) is dict and saved.get("schema") == self.SCHEMA and saved.get("genesis") == self.genesis
+                    and saved.get("owner") == self.owner and type(saved.get("gold")) is str
+                    and saved["gold"].isdigit() and saved["gold"] not in found):
+                found.append(saved["gold"])
+            if len(found) >= limit:
+                break
+        return found[:limit]
+
     def _sibling_done(self, now):
         """The ranges the other cards of this identity computed, still within their signed hour."""
         found = []
@@ -1807,8 +1831,8 @@ class LightWorkClient:
         payload = dict(owner=owner, head_hash=head_hash, done=done)
         if tickets.worker:
             payload["worker"] = tickets.worker  # worker 0 sends nothing: an older door still answers it
-        if tickets.gold is not None:
-            payload["proven_range"] = tickets.gold
+        if tickets.proven_gold() is not None:
+            payload["proven_range"] = tickets.proven_gold()
         offer, gateway = self._door_exchange(gateway, "/v1/self-reservation-offer", payload, head_hash, "offer")
 
         def refuse(message):
@@ -1862,9 +1886,16 @@ class LightWorkClient:
     def _door_deposit(self, tickets, piece, gateway, head_hash, now, *, fresh):
         """Return the signed reservation to use, or None to leave this range."""
         payload = dict(head_hash=head_hash, reservation=piece.wire())
-        if tickets.gold is not None:
-            payload["proven_range"] = tickets.gold
+        proofs = tickets.proven_golds()
+        if proofs:
+            payload["proven_range"] = proofs[0]
         result, gateway = self._door_exchange(gateway, "/v1/self-reservation", payload, head_hash, "reservation")
+        for proof in proofs[1:]:
+            # The same signed piece, the same hour, at the same door: only the named proof changes.
+            if result.get("kept") is True or result.get("refusal") not in ("full", "held"):
+                break
+            result, gateway = self._door_exchange(gateway, "/v1/self-reservation", dict(payload, proven_range=proof),
+                                                  head_hash, "reservation")
         kept, refusal = result.get("kept"), result.get("refusal")
         if kept is True and result.get("range") == str(piece.range) and result.get("deadline") == piece.deadline:
             # The node that holds this ticket is the one that can say it was lost: one door per ticket, a later

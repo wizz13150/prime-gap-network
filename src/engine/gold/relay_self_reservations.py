@@ -39,7 +39,7 @@ from gold_chain_rules import rules_for
 from horizon_core_rpc import CoreRpcError
 from light_gateway import SCRIPT, CoreObservationError, HeadChanged, InvalidScope, _hash
 from relay_gold import decode_piece, encode_piece
-from self_reservations import (FULL, POOL, SKEW, WORKERS, LeaseEnd, PoolShort, SelfReservation, lane_request,
+from self_reservations import (FULL, HELD, POOL, SKEW, WORKERS, LeaseEnd, PoolShort, SelfReservation, lane_request,
                                workers_active)
 from work_relay import STALE
 
@@ -533,8 +533,11 @@ class SelfReservationService:
         check = (lambda: self._check_tip(head)) if store.rules.report_audits_from else None
         known = store.live(now).get(piece.range) == piece
         verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers, before_write=check)
-        if verdict == FULL and proven_range is not None and door.proven(self.gateway, piece.owner, proven_range, head):
-            # Core is asked about proven work only when the quota would refuse the owner.
+        if (verdict in (FULL, HELD) and proven_range is not None
+                and door.proven(self.gateway, piece.owner, proven_range, head)):
+            # Core is asked about proven work only when the quota, or the one live ticket per door of an owner
+            # without proven work, would refuse the owner. HELD too: the second card of an owner with a recent Gold
+            # was refused for good (bench zero-doublon41, 20 Dec 2026: no card above 0 ever had its own ticket).
             verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers, proven=True,
                                   before_write=check)
         if verdict is True:
