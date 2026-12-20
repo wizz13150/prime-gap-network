@@ -1,22 +1,31 @@
 """Alex, 20 Dec 2026: lighten the nodes without losing a function. Bench zero-doublon44 (WIZZ): a node asked its Core for
 the head 250 to 340 times a minute, 250 of them only to list its own announcements every two seconds."""
+from contextlib import closing
+import os
 from pathlib import Path
+import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import types
 import unittest
 from unittest import mock
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src/engine/gold"), str(ROOT / "src/engine/runtime_host"), str(ROOT / "src/protocol"),
                 str(ROOT / "tests")]
 
+import autonomous_rounds
+from autonomous_audits import Placed
+from autonomous_deposit import Deposit
 import autonomous_witness_proto as proto
 import light_gateway
 from light_gateway import LightGateway
 from neighbour_relay import NeighbourRelay
 from native_work_transport import ReplyRouter
+import test_autonomous_audits as audits
 from test_neighbour_relay import FakeCore
 import witness_curve
 
@@ -128,6 +137,78 @@ class DepositPoints(unittest.TestCase):
         for _ in range(3):
             with self.assertRaises(ValueError):
                 proto.check_deposit(curve, self.report(data), data)
+
+
+class FinishedReports(unittest.TestCase):
+    """Bench zero-doublon46 (WIZZ, 20 Dec 2026): a report audited in its block was read and asked of Core again at
+    every turn until its hour was over; the node then read a new block 18 to 26 s late."""
+    HEIGHT = 110
+
+    def setUp(self):
+        with patch.object(audits, "key", witness_curve):
+            scripts = [audits.submit(number, False).script for number in (1, 2, 3)]
+        self.deposits = [Deposit.read(audits.CHAIN, script, witness_curve, audits.verify) for script in scripts]
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store = os.path.join(folder.name, "publications")
+        with closing(sqlite3.connect(store)) as db, db:
+            db.execute("CREATE TABLE compact_gold_deposits (genesis,request_id,report_id,script,deadline)")
+            db.executemany("INSERT INTO compact_gold_deposits VALUES (?,?,?,?,?)", [
+                (audits.CHAIN, d.report.request, d.report.identity[::-1].hex(), script, int(time.time()) + 3600)
+                for d, script in zip(self.deposits, scripts)])
+        self.branch, self.asked, self.read = 0, [], []
+        service = types.SimpleNamespace(
+            genesis=audits.CHAIN, settled={}, _verify=audits.verify, rpc=types.SimpleNamespace(call=self.core),
+            gateway=types.SimpleNamespace(gold_settlement=types.SimpleNamespace(database=store)))
+        self.rounds = autonomous_rounds.AutonomousRounds(service, witness_curve, lambda *_: True)
+        self.rules = types.SimpleNamespace(prior_anchor_open=lambda _: True)
+        read = Deposit.read
+
+        def counted(*args):
+            self.read.append(args[1])
+            return read(*args)
+        counting = patch.object(autonomous_rounds, "Deposit", types.SimpleNamespace(read=counted))
+        counting.start()
+        self.addCleanup(counting.stop)
+
+    def core(self, method, params):
+        self.asked.append((method, params[2]))
+        return {"audited": True}
+
+    def hash(self, height):
+        return "%064x" % (height * 1000 + (self.branch if height >= self.HEIGHT - 1 else 0))
+
+    def block(self, height):
+        """The first two reports are in the block before the tip."""
+        held = self.deposits[:2] if height == self.HEIGHT - 1 and not self.branch else ()
+        return self.hash(height), self.hash(height - 1), tuple(
+            Placed(d, height, self.hash(height), i, ("ab" * 32,)) for i, d in enumerate(held))
+
+    def turn(self):
+        index = self.rounds.index
+        while not index.advance(100, self.HEIGHT, self.hash, self.block):
+            pass
+        for subject in index.pending():  # Core: both audits of these reports are in a block
+            index.settle(subject)
+        self.asked.clear()
+        self.read.clear()
+        found = self.rounds._prior_jobs(self.rules, self.hash(self.HEIGHT), self.HEIGHT, index.pending(), {})
+        self.assertEqual(found, {})
+        return [request for _, request in self.asked], len(self.read)
+
+    def test_a_report_audited_in_its_block_is_not_read_again(self):
+        self.assertEqual([self.turn() for _ in range(3)], [([self.deposits[2].report.request], 1)] * 3)
+
+    def test_it_is_asked_again_when_its_block_leaves_the_branch(self):
+        self.turn()
+        self.branch = 7
+        self.assertEqual((sorted(self.turn()[0])), sorted(d.report.request for d in self.deposits))
+
+    def test_an_index_of_another_tip_decides_nothing(self):
+        self.turn()
+        self.asked.clear()
+        self.rounds._prior_jobs(self.rules, "f" * 64, self.HEIGHT, {}, {})
+        self.assertEqual(len(self.asked), 3)
 
 
 if __name__ == "__main__":

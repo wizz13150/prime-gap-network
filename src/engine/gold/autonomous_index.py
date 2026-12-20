@@ -48,6 +48,10 @@ class ReportIndex:
         """What the chain says at this tip can be kept only once the block of this tip was read."""
         return self.high in self.blocks and self.blocks[self.high][0] == tip
 
+    def requests(self):
+        """The requests of the reports held by the blocks read, audited or not."""
+        return {p.deposit.report.request for _, reports in self.blocks.values() for p in reports}
+
     def settle(self, subject):
         self.settled.setdefault(subject, self.high)
 
