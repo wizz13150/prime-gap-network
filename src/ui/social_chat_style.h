@@ -78,9 +78,9 @@ QPushButton#pgn-social-more-3:hover {background:@Raised;border-color:@BorderStro
 QPushButton#pgn-social-more-3:disabled {background:transparent;color:@TextFaint;border-color:@Base;}
 )QSS"));}
 inline QString SocialLeaderboardTableStyle(){return SocialDark::qss(QStringLiteral(R"QSS(
-QTableWidget#pgn-social-miners {background:@Base;color:@TextSoft;border:0;border-radius:12px;padding:0;outline:0;font:14px "Segoe UI";}
-QTableWidget#pgn-social-miners::item {padding:0;border:0;}
-QTableWidget#pgn-social-miners QWidget {background:@Base;}
+QTableWidget#pgn-social-miners, QTableWidget#pgn-social-record-ranges {background:@Base;color:@TextSoft;border:0;border-radius:12px;padding:0;outline:0;font:14px "Segoe UI";}
+QTableWidget#pgn-social-miners::item, QTableWidget#pgn-social-record-ranges::item {padding:0;border:0;}
+QTableWidget#pgn-social-miners QWidget, QTableWidget#pgn-social-record-ranges QWidget {background:@Base;}
 QHeaderView {background:@Surface;border:0;padding:0;}
 QScrollBar:vertical {background:@Base;width:10px;margin:0;}
 QScrollBar::handle:vertical {background:@Border;min-height:28px;border-radius:5px;}

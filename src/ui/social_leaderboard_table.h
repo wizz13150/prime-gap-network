@@ -78,8 +78,9 @@ public:
     std::function<void(int)> onSort;
     // The words of the seven text columns (the last one is column 11), and the bands above several columns.
     QStringList captions{"Miner","Positions","Reported","Validated","Audits","Last activity","Largest gap"},groups{"","VALIDATED","","","VALIDATED","BLOCK HEIGHT","RECORDED"};
-    // Separated columns, and a line under a band that covers exactly its columns.
-    bool delimited{};
+    // Separated columns, and a line under a band that covers exactly its columns: the miners and the Top 100 alike
+    // (Alex 20 Dec 2026, 23:35: one look for the whole leaderboard).
+    bool delimited{true};
     QList<QPair<QPair<int,int>,QString>> bands{{{6,10},"ROSETTES"},{{2,3},"TICKETS"}};
     explicit LeaderboardHeader(QWidget* parent):QHeaderView(Qt::Horizontal,parent){
         setFocusPolicy(Qt::StrongFocus);setSectionsClickable(true);setSortIndicatorShown(true);setHighlightSections(false);setMouseTracking(true);setFixedHeight(58);setDefaultAlignment(Qt::AlignRight|Qt::AlignVCenter);

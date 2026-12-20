@@ -486,6 +486,9 @@ static void recordRanges(){
     check(asked==0&&table->isVisible()&&!miners->isVisible()&&table->rowCount()==2,"the ranges take the place of the miners");
     check(table->item(0,4)->text()=="14"&&table->item(0,2)->text()=="1.50474e20"&&table->item(0,3)->text()=="1894"&&table->item(0,7)->text()=="1"&&table->item(1,10)->text()=="1","a row tells its range, its ticket, its points and its rosettes");
     check(table->item(1,2)->text()==QString(QChar(0x2014))&&table->item(1,11)->text()==QString(QChar(0x2014)),"an unknown start or merit is not invented");
+    {// Alex 20 Dec 2026, 23:30: under its rows the Top 100 had a white background; it has the miners' dark one.
+     const auto empty=table->viewport()->grab().toImage();const auto below=empty.pixelColor(empty.width()/2,empty.height()-8);
+     check(empty.height()>table->rowViewportPosition(1)+120&&below.lightness()<60,"the empty part of the Top 100 is dark like the miners' table");}
     view.findChild<QPushButton*>("pgn-social-period-today")->click();settle();const auto now=QDateTime::currentSecsSinceEpoch();
     check(asked%86400==0&&asked<=now&&asked>now-2*86400&&!table->isVisible()&&note->text().startsWith("No range"),"the period is passed on and an empty one is said");
     view.findChild<QPushButton*>("pgn-social-mode-miners")->click();settle();check(!note->isVisible()&&!view.findChild<QLineEdit*>("pgn-social-search-3")->isHidden(),"the miners come back");
