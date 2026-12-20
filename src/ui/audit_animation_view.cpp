@@ -134,6 +134,7 @@ void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
  // The graph's legend, periods and time zone sit on the switch's line, with the wallet chart's own buttons
  // (Alex, 16 Dec 2026: "au même niveau que le bouton d'animation").
  d.graphBar=new QWidget(this);
+ d.graphBar->setObjectName("pgn-audit-graph-bar");d.graphBar->setStyleSheet("#pgn-audit-graph-bar,#pgn-audit-graph-bar QLabel{background:transparent;}");
  auto* bar=new QHBoxLayout(d.graphBar);bar->setContentsMargins(0,0,0,0);bar->setSpacing(6);
  const std::pair<QString,const char*> keys[]{
   {QStringLiteral("\u2014 Tickets settled per hour"),"#5fd3a8"},{QStringLiteral("\u2501 2 h average"),"#ffffff"},
