@@ -908,7 +908,9 @@ static bool matchesLeaderboardOwner(const social::Miner& miner,const QString& op
 
 bool SocialView::ownLeaderboardRow(const social::Miner& m)const{
     // Your row: the Social profile linked to it, or the identity this Horizon mines with.
-    return (!m.socialMemberId.isEmpty()&&m.socialMemberId==identity_.subject)||(!ownMiningScript_.isEmpty()&&matchesLeaderboardOwner(m,ownMiningScript_));
+    // The chain links a miner to its Social profile (profileScript): a PC that uses the same profile owns that row
+    // too, even if it never mined (Alex, 20 Dec 2026: ALEX and WIZZ under one identity).
+    return (!identity_.subject.isEmpty()&&(m.socialMemberId==identity_.subject||m.profileScript==identity_.subject))||(!ownMiningScript_.isEmpty()&&matchesLeaderboardOwner(m,ownMiningScript_));
 }
 
 void SocialView::setOwnMinersListener(std::function<void(QVector<social::Miner>)> listener){
@@ -999,7 +1001,7 @@ void SocialView::scanLeaderboardForOwner(const QString& id,social::ReadRequest r
         }else if(!snapshot.nextCursor.isEmpty()){
             auto next=request;next.cursor=snapshot.nextCursor;
             QTimer::singleShot(0,weak,[weak,id,next,generation]{if(weak)weak->scanLeaderboardForOwner(id,next,generation);});
-        }else weak->pageState(3,"ready","This PC has not mined yet, so it has no row. A miner on another PC has its own identity and its own row.");
+        }else weak->pageState(3,"ready","This PC has not mined, so it has no row. If you mine on another PC, import its private profile code here: open your profile at the top right.");
     });
 }
 void SocialView::refreshPublicNames(){

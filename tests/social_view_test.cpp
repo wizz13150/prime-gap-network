@@ -315,6 +315,16 @@ int main(int argc,char** argv){
         check(marked().isEmpty(),"An address with a bad checksum still marks a row");
     }
     {
+        // Alex 20 Dec 2026: a PC that never mined, with the Social profile its owner's miner is linked to, owns that row.
+        QVector<Pending> calls;social::Services service;service.read=[&](auto request,auto done){calls.append({request,done});};
+        ui::SocialView ranking(temp.path()+"/same-profile/drafts.json",service);ranking.resize(1366,900);ranking.show();ranking.setIdentity(A());ranking.selectSection(social::Section::Miners);app.processEvents();
+        auto response=snapshot(calls.last().request);response.miners=miners();response.miners[1].profileScript=A().subject;const auto mine=response.miners[1].id;
+        calls.last().reply(response,{});app.processEvents();
+        auto* grid=find<QTableWidget>(ranking,"pgn-social-miners");QStringList ids;
+        for(int row=0;row<grid->rowCount();++row)if(grid->item(row,0)->data(Qt::UserRole+180).toBool())ids.append(grid->item(row,0)->data(Qt::UserRole).toString());
+        check(ids==QStringList{mine},"The miner linked to this PC's Social profile is not marked as its own row");
+    }
+    {
         // PN (Alex, 7 December): "You" never hides a missing nickname. When the network shows
         // other miners' published names, your own row shows your published name too, beside "You".
         QVector<Pending> calls;social::Services service;service.read=[&](auto request,auto done){calls.append({request,done});};
