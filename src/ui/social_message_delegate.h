@@ -166,12 +166,11 @@ public:
             if(record){painter->drawPolyline(QPolygonF{{c.x()-5,c.y()+4},{c.x()-1.5,c.y()},{c.x()+1,c.y()+2},{c.x()+5,c.y()-4}});
                 painter->drawPolyline(QPolygonF{{c.x()+1.8,c.y()-4},{c.x()+5,c.y()-4},{c.x()+5,c.y()-.8}});}
             else{painter->drawLine(QPointF(c.x()-4,c.y()),QPointF(c.x()+4,c.y()));painter->drawLine(QPointF(c.x(),c.y()-4),QPointF(c.x(),c.y()+4));}}
-        // On the right, the merit in the leaderboard's colour, and what a record beat.
+        // On the right, the merit in the leaderboard's colour and its gap.
         int right=card.right()-16;
+        const auto hundredths=[](qint64 value){return QString("%1.%2").arg(value/100).arg(value%100,2,10,QChar('0'));};
         if(known){
-            const auto hundredths=[](qint64 value){return QString("%1.%2").arg(value/100).arg(value%100,2,10,QChar('0'));};
-            const bool beaten=message.cardBeaten>=0;const QString value=hundredths(message.cardMerit),gap=message.cardGap>0?QString("gap %1").arg(message.cardGap):QString(),
-                was=beaten?"was "+hundredths(message.cardBeaten):QString(),under=gap.isEmpty()&&was.isEmpty()?QString("merit"):gap+(gap.isEmpty()||was.isEmpty()?QString():QString::fromUtf8(" \u00b7 "))+was;
+            const QString value=hundredths(message.cardMerit),under=message.cardGap>0?QString("gap %1").arg(message.cardGap):QString("merit");
             const QFont big=face(record?24:20,QFont::DemiBold),small=face(11);
             // The room of five digits, so that the rosettes of every card stand in the same columns.
             const int wide=qMax(QFontMetrics(big).horizontalAdvance(value),qMax(QFontMetrics(face(24,QFont::DemiBold)).horizontalAdvance("88.88"),QFontMetrics(small).horizontalAdvance(under)));
@@ -200,7 +199,11 @@ public:
          painter->setPen(edge);painter->drawText(QRect(at,line,pill,18),Qt::AlignCenter,shown);at+=pill+9;}
         const auto stamp=social::cardTimeLabel(message,social::timelineStamp(message.time,now,zone));
         const QString rest=message.cardHeight>=0&&!stamp.contains("block ")?QString::fromUtf8("block %1 \u00b7 ").arg(message.cardHeight)+stamp:stamp;
-        painter->setFont(face(12));painter->setPen(D::color(D::TextMuted));
+        // The merit a record beat stands beside the word record, never beside the gap (Alex, 20 Dec 2026).
+        painter->setFont(face(12));
+        if(record&&message.cardBeaten>=0){const QString beat="beat "+hundredths(message.cardBeaten);const int wide=painter->fontMetrics().horizontalAdvance(beat);
+            if(right-at>wide){painter->setPen(D::color(D::TextSoft));painter->drawText(QRect(at,line,wide,18),Qt::AlignLeft|Qt::AlignVCenter,beat);at+=wide+14;}}
+        painter->setPen(D::color(D::TextMuted));
         if(right-at>30)painter->drawText(QRect(at,line,right-at,18),Qt::AlignLeft|Qt::AlignVCenter,painter->fontMetrics().elidedText(rest,Qt::ElideRight,right-at));
     }
     // The "answering …" line of a reply; clicking it shows the original.
