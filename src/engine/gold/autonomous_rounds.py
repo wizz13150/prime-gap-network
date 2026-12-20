@@ -6,7 +6,10 @@ authority for qualification and settlement. No network enables this by default.
 """
 from contextlib import closing
 from dataclasses import dataclass
+import hashlib
 import json
+import os
+from pathlib import Path
 import sqlite3
 from threading import Lock, RLock
 import threading
@@ -187,11 +190,13 @@ class AutonomousWorker:
             except Exception:
                 continue
             return reply.get("accepted") is not False
-        return True  # an older node
+        # No node answered. A search never begins on silence (Astra, 20 Dec 2026): the audit stays offered and is
+        # taken again later. A take alone (no since) only paints the tables: its silence costs nothing.
+        return since is None
 
     def still_first(self, worker, task, since):
-        """False only when this miner's door says another miner's search of this audit ranks first (a door that
-        does not know says nothing: the search goes on)."""
+        """False when this miner's door says another miner's search of this audit ranks first, or that it can no
+        longer hold this search (its draw left the branch). A door that does not answer says nothing: it goes on."""
         taken = [[task.job.draw.report.request, task.job.draw.report.identity[::-1].hex(), task.job.draw.beacon,
                   task.slot]]
         try:
@@ -199,13 +204,31 @@ class AutonomousWorker:
                                                 dict(request=taken[0][0], answers={"taken": taken, "since": since}))
         except Exception:
             return True
-        return not (isinstance(reply, dict) and reply.get("outranked") is True)
+        # Fable, 20 Dec 2026: after a fork the door no longer holds a search whose draw left its branch. It says so
+        # (accepted False): the search stops as when it is outranked.
+        return not (isinstance(reply, dict) and (reply.get("outranked") is True or reply.get("accepted") is False))
 
     def samples(self, worker, task):
         """The function that gives (count, trace) for each centile of this slot."""
         return self.compute
 
     def perform(self, worker, task, submit):
+        """Voie B: the cards of one machine claim an audit in their shared folder before asking the door, so two
+        cards never begin it, even in the same second (which the door, seeing one identity, cannot tell apart)."""
+        claim = _card_claim(worker, task)
+        if claim is False:
+            worker.status("Another card of this miner computes this audit. Moving to other work.")
+            return False
+        try:
+            return self._perform(worker, task, submit)
+        finally:
+            if claim is not None:
+                try:
+                    claim.unlink()
+                except OSError:
+                    pass
+
+    def _perform(self, worker, task, submit):
         since = int(time.time())
         if not self.tell_taken(worker, None, (task,), since):
             return False  # two miners never compute one audit: decided before the native batch starts
@@ -283,6 +306,40 @@ def audit_outranked():
     """While this thread computes an autonomous audit: the event set once another miner's search of it ranks
     first. The native engine stops on it as on a taken ticket (desktop_light_worker.run_jobs). None otherwise."""
     return getattr(_watching, "event", None)
+
+
+def _card_claim(worker, task):
+    """None when this miner has no sibling cards (no shared folder); False when another card holds the audit; else
+    the claim file, removed once this card is done. A claim older than a search's lease is a card that died."""
+    root = getattr(worker, "card_root", None)
+    if root is None:
+        return None
+    report = task.job.draw.report
+    name = hashlib.sha256(repr((report.request, report.identity.hex(), task.job.draw.beacon, task.slot))
+                          .encode()).hexdigest()[:40]
+    folder = Path(root) / "audit-claims"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    path = folder / name
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                if time.time() - path.stat().st_mtime < SEARCH_HOLD_SECONDS:
+                    return False
+                path.unlink()
+            except OSError:
+                return False
+            continue
+        except OSError:
+            return None
+        with os.fdopen(fd, "w") as claim:
+            claim.write(str(getattr(worker, "worker", 0)))
+        return path
+    return False
 
 
 class _SearchOutranked(Exception):
@@ -664,6 +721,11 @@ class AutonomousRounds:
                 found = self._find(number, report)
                 if (found is None or found[1].draw.beacon != beacon
                         or (slot, actor) not in self.offered.get(found[0], ())):
+                    # Astra, 20 Dec 2026: a search this node cannot hold (report not indexed here yet, another draw,
+                    # an offer gone with a new head) was told to go on with nothing held, and another miner was
+                    # handed the same audit. A search goes on only once it is held here.
+                    if since is not None:
+                        accepted = False
                     continue
                 if not self._free(found[0], found[1], slot, actor, since):
                     accepted = False
@@ -865,19 +927,21 @@ class AutonomousRounds:
                     for signature, (who, end, began) in takes.items() if began is not None and now < end}
         if not searches:
             return
-        first = takes[min(searches, key=searches.get)][0]
+        first = takes[min(searches, key=searches.get)]
         for signature in searches:
             who, _, began = takes[signature]
-            if who != first:
+            if (who, began) != (first[0], first[2]):
                 takes[signature] = who, 0, began
 
     def _outranked(self, report, slot, actor, since):
         """Does a search of another miner held here rank before this one (_hold)? A door keeps the first one it
         knows (_free); a search relayed from another door is ranked, alike on every node. Caller holds the lock."""
+        # Voie B (bench zero-doublon7, 20 Dec 2026): two cards of one identity are two searches. A search is its
+        # miner and its second, so another card's earlier search outranks this one as another miner's would.
         now, mine = time.monotonic(), _search_rank(report, actor, slot, since)
         return any(_search_rank(report, who, slot, began) < mine
                    for who, end, began in self.held.get(report, {}).get(slot, {}).values()
-                   if who != actor and began is not None and now < end)
+                   if (who, began) != (actor, since) and began is not None and now < end)
 
     def _holders(self, report, slot, searching=False):
         """The miners whose take or search (searching: search) still holds this audit here. Caller holds the
@@ -903,9 +967,12 @@ class AutonomousRounds:
                 or any(author == actor for author, _ in self.disputes.get(subject, ()))):
             return False
         now = time.monotonic()
-        others = [began for who, end, began in self.held.get(_report_key(job), {}).get(slot, {}).values()
-                  if who != actor and now < end]
-        return not (others if since is None else [began for began in others if began is not None])
+        held = self.held.get(_report_key(job), {}).get(slot, {}).values()
+        if since is None:
+            return not [began for who, end, began in held if who != actor and now < end]
+        # A search yields to any other search held here, another card of the same identity included (Voie B).
+        return not [began for who, end, began in held
+                    if began is not None and (who, began) != (actor, since) and now < end]
 
     def _taken(self, report):
         """{slot: miner} of the audits taken and still awaited, for the ticket table (violet). A miner that stopped
